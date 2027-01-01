@@ -270,7 +270,11 @@ describe('SessionRetargetBar', () => {
       expect.any(Function),
       expect.any(Function),
     );
-    expect(send.mock.calls[1]![1]).toContain('onto origin/release/1');
+    const prompt = send.mock.calls[1]![1];
+    expect(prompt).toContain('onto origin/release/1');
+    expect(prompt).toContain('Stop on mismatch or uncertainty.');
+    expect(prompt).toContain('Do not merge or delete branches.');
+    expect(prompt).toContain('Verify the final remote base, diff and CI.');
     expect(button('session-stack-sync-confirm')).toBeNull();
     rerender({
       ...downstream,
@@ -339,6 +343,45 @@ describe('SessionRetargetBar', () => {
       rerender({ ...downstream, prs });
       expect(container.textContent).toBe('');
     }
+  });
+
+  it('withholds retarget when two same-workspace sessions own the delivery PR', () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, {
+        state: 'merged',
+        headRefName: 'feat/up',
+        baseRefName: 'release/1',
+      }),
+    ];
+    catalog.sessions = [
+      upstream,
+      downstream,
+      { ...downstream, sessionId: 'downstream-copy' },
+    ];
+    const { container } = renderCard(downstream, { retarget: true });
+    expect(container.textContent).toBe('');
+  });
+
+  it('withholds retarget when multiple sessions match the upstream branch', () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, {
+        state: 'merged',
+        headRefName: 'feat/up',
+        baseRefName: 'release/1',
+      }),
+    ];
+    const competing: StackSession = {
+      ...upstream,
+      sessionId: 'zzz-new-parent',
+      prs: [
+        pr(77, { state: 'open', headRefName: 'feat/up', baseRefName: 'main' }),
+      ],
+    };
+    catalog.sessions = [upstream, downstream, competing];
+    const { container } = renderCard(downstream, { retarget: true });
+    expect(container.textContent).toBe('');
   });
 });
 

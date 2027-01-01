@@ -6,8 +6,10 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -15,20 +17,15 @@ import {
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import {
-  exactDeclaredDependency,
-  isDelivery,
-  prBindingIdentity,
-  prRepoKey,
-} from '../sidebar/session-stack';
-import {
+  buildStackRetargetInstruction,
   buildStackSyncFollowUpPrompt,
   pendingRetarget,
+  type PendingStackRetarget,
 } from '../sidebar/session-stack-lifecycle';
 import { Button } from '../ui/button';
 import { isLiveVoiceCard, type SessionCard } from './overview-model';
 
 type Receipt = 'sending' | 'sent' | 'failed';
-type PendingRetarget = NonNullable<ReturnType<typeof pendingRetarget>>;
 
 interface RetargetScope {
   callerId?: string;
@@ -37,14 +34,13 @@ interface RetargetScope {
   send?: (id: string, prompt: string) => Promise<void>;
 }
 
-const RetargetContext = createContext<
-  | (RetargetScope & {
-      receipts: ReadonlyMap<string, Receipt>;
-      inFlight: ReadonlySet<string>;
-      submit: (key: string, id: string, prompt: string) => Promise<void>;
-    })
-  | null
->(null);
+interface RetargetContextValue extends RetargetScope {
+  receipts: ReadonlyMap<string, Receipt>;
+  inFlight: ReadonlySet<string>;
+  submit: (key: string, id: string, prompt: string) => Promise<void>;
+}
+
+const RetargetContext = createContext<RetargetContextValue | null>(null);
 
 function targetLockKey(workspaceCwd: string | undefined, sessionId: string) {
   return `${workspaceCwd ?? ''}\u0000${sessionId}`;
@@ -52,114 +48,141 @@ function targetLockKey(workspaceCwd: string | undefined, sessionId: string) {
 
 export function OverviewRetargetProvider({
   children,
-  ...scope
+  callerId,
+  workspaceCwd,
+  sessions,
+  send,
 }: RetargetScope & { children: ReactNode }) {
   const claimed = useRef(new Set<string>());
   const inFlightTargets = useRef(new Set<string>());
+  const sendQueue = useRef<Promise<void>>(Promise.resolve());
   const [receipts, setReceipts] = useState(new Map<string, Receipt>());
   const [inFlight, setInFlight] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  async function submit(key: string, id: string, prompt: string) {
-    const targetKey = targetLockKey(scope.workspaceCwd, id);
-    if (
-      !scope.send ||
-      claimed.current.has(key) ||
-      inFlightTargets.current.has(targetKey)
-    ) {
-      return;
-    }
-    claimed.current.add(key);
-    inFlightTargets.current.add(targetKey);
-    setInFlight((prev) => new Set(prev).add(targetKey));
-    setReceipts((prev) => new Map(prev).set(key, 'sending'));
-    try {
-      await scope.send(id, prompt);
-      setReceipts((prev) => new Map(prev).set(key, 'sent'));
-    } catch {
-      claimed.current.delete(key);
-      setReceipts((prev) => new Map(prev).set(key, 'failed'));
-    } finally {
-      inFlightTargets.current.delete(targetKey);
-      setInFlight((prev) => {
-        if (!prev.has(targetKey)) return prev;
-        const next = new Set(prev);
-        next.delete(targetKey);
-        return next;
+  const submit = useCallback(
+    async (key: string, id: string, prompt: string) => {
+      const targetKey = targetLockKey(workspaceCwd, id);
+      if (
+        !send ||
+        claimed.current.has(key) ||
+        inFlightTargets.current.has(targetKey)
+      ) {
+        return;
+      }
+      claimed.current.add(key);
+      inFlightTargets.current.add(targetKey);
+      setInFlight((prev) => new Set(prev).add(targetKey));
+      setReceipts((prev) => new Map(prev).set(key, 'sending'));
+      const task = sendQueue.current.then(async () => {
+        try {
+          await send(id, prompt);
+          setReceipts((prev) => new Map(prev).set(key, 'sent'));
+        } catch {
+          claimed.current.delete(key);
+          setReceipts((prev) => new Map(prev).set(key, 'failed'));
+        } finally {
+          inFlightTargets.current.delete(targetKey);
+          setInFlight((prev) => {
+            if (!prev.has(targetKey)) return prev;
+            const next = new Set(prev);
+            next.delete(targetKey);
+            return next;
+          });
+        }
       });
-    }
-  }
+      sendQueue.current = task.catch(() => {});
+      await task;
+    },
+    [send, workspaceCwd],
+  );
+  const value = useMemo<RetargetContextValue>(
+    () => ({
+      callerId,
+      workspaceCwd,
+      sessions,
+      send,
+      receipts,
+      inFlight,
+      submit,
+    }),
+    [callerId, workspaceCwd, sessions, send, receipts, inFlight, submit],
+  );
   return (
-    <RetargetContext.Provider value={{ ...scope, receipts, inFlight, submit }}>
+    <RetargetContext.Provider value={value}>
       {children}
     </RetargetContext.Provider>
   );
 }
 
-function shortBranchName(value: string): string {
-  const trimmed = value.trim();
-  return trimmed.startsWith('origin/')
-    ? trimmed.slice('origin/'.length)
-    : trimmed;
+interface RetargetRow {
+  id: string;
+  name: string;
+  pending: PendingStackRetarget;
+  key: string;
+  instruction: string;
 }
 
-function deliveryPrIdentity(
-  pr: NonNullable<DaemonSessionSummary['prs']>[number],
-): string {
-  return prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
-}
-
-function hasAmbiguousInferredUpstream(
+function deriveRetargetRows(
+  members: readonly DaemonSessionSummary[],
+  visibleCards: readonly (SessionCard | undefined)[],
+  anchorId: string,
+  workspaceCwd: string,
+  callerId: string,
   sessions: readonly DaemonSessionSummary[],
-  target: DaemonSessionSummary,
-  { from, repo, targetPr, upstreamPr }: PendingRetarget,
-): boolean {
-  if (
-    exactDeclaredDependency(targetPr)?.refKey === deliveryPrIdentity(upstreamPr)
-  ) {
-    return false;
-  }
-  const targetBase = shortBranchName(from);
-  const matchedSessions = new Set<string>();
-  const matchedPrs = new Set<string>();
-  for (const session of sessions) {
+): RetargetRow[] {
+  const visible = new Set<string>();
+  for (const card of visibleCards) {
     if (
-      session.sessionId === target.sessionId ||
-      session.workspaceCwd !== target.workspaceCwd
+      card?.workspaceCwd === workspaceCwd &&
+      card.sourceType !== 'standalone' &&
+      !isLiveVoiceCard(card)
+    ) {
+      visible.add(card.sessionId);
+    }
+  }
+  if (!visible.has(anchorId)) return [];
+  const rows: RetargetRow[] = [];
+  for (const target of members) {
+    const id = target.sessionId;
+    if (
+      !id ||
+      id === callerId ||
+      target.workspaceCwd !== workspaceCwd ||
+      target.sourceType === 'standalone' ||
+      isLiveVoiceCard({
+        sourceType: target.sourceType,
+        sourceId: target.sourceId,
+      }) ||
+      target.archivedAt ||
+      target.worktree?.worktreeRemoved
     ) {
       continue;
     }
-    let matched = false;
-    for (const pr of session.prs ?? []) {
-      if (!isDelivery(pr) || prRepoKey(pr) !== repo) continue;
-      const head = pr.headRefName?.trim();
-      if (!head || shortBranchName(head) !== targetBase) continue;
-      matched = true;
-      matchedPrs.add(deliveryPrIdentity(pr));
-    }
-    if (matched) matchedSessions.add(session.sessionId);
+    const pending = pendingRetarget(sessions, target);
+    if (!pending) continue;
+    const prompt = buildStackSyncFollowUpPrompt(pending.lifecycle, target);
+    if (!prompt) continue;
+    rows.push({
+      id,
+      name: target.displayName?.trim() || id,
+      pending,
+      key: JSON.stringify([
+        workspaceCwd,
+        callerId,
+        id,
+        pending.repo,
+        pending.targetPr.number,
+        pending.upstreamPr.number,
+        pending.from,
+        pending.to,
+        pending.targetPr.activity?.headSha,
+        pending.lifecycle.upstreamHeadSha,
+      ]),
+      instruction: buildStackRetargetInstruction(pending, prompt),
+    });
   }
-  return matchedSessions.size > 1 || matchedPrs.size > 1;
-}
-
-function hasUniqueDeliveryOwner(
-  sessions: readonly DaemonSessionSummary[],
-  target: DaemonSessionSummary,
-  targetPr: NonNullable<DaemonSessionSummary['prs']>[number],
-): boolean {
-  const targetIdentity = deliveryPrIdentity(targetPr);
-  const owners = new Set<string>();
-  for (const session of sessions) {
-    if (session.workspaceCwd !== target.workspaceCwd) continue;
-    if (
-      (session.prs ?? []).some(
-        (pr) => isDelivery(pr) && deliveryPrIdentity(pr) === targetIdentity,
-      )
-    ) {
-      owners.add(session.sessionId);
-    }
-  }
-  return owners.size === 1 && owners.has(target.sessionId);
+  return rows;
 }
 
 export function OverviewRetarget({
@@ -173,62 +196,59 @@ export function OverviewRetarget({
 }) {
   const scope = useContext(RetargetContext);
   if (!scope?.send || !scope.callerId || !scope.workspaceCwd) return null;
-  const { workspaceCwd, callerId, sessions, receipts, inFlight, submit } =
-    scope;
-  const visible = new Set<string>();
-  for (const card of visibleCards) {
-    if (
-      card?.workspaceCwd === workspaceCwd &&
-      card.sourceType !== 'standalone' &&
-      !isLiveVoiceCard(card)
-    ) {
-      visible.add(card.sessionId);
-    }
-  }
-  if (!visible.has(anchorId)) return null;
-  return members.map((target) => {
-    const id = target.sessionId;
-    if (
-      !id ||
-      id === callerId ||
-      !visible.has(id) ||
-      target.workspaceCwd !== workspaceCwd ||
-      target.archivedAt ||
-      target.worktree?.worktreeRemoved
-    )
-      return null;
-    const pending = pendingRetarget(sessions, target);
-    if (!pending || !visible.has(pending.lifecycle.upstream.sessionId))
-      return null;
-    const { repo, lifecycle, targetPr, upstreamPr, from, to } = pending;
-    if (hasAmbiguousInferredUpstream(sessions, target, pending)) return null;
-    if (!hasUniqueDeliveryOwner(sessions, target, targetPr)) return null;
-    const prompt = buildStackSyncFollowUpPrompt(lifecycle, target);
-    if (!prompt) return null;
-    const key = JSON.stringify([
-      workspaceCwd,
-      callerId,
-      id,
-      repo,
-      targetPr.number,
-      upstreamPr.number,
-      from,
-      to,
-      targetPr.activity?.headSha,
-      lifecycle.upstreamHeadSha,
-    ]);
-    const instruction = `First verify ${repo} PR #${targetPr.number} is open on this checkout, still targets ${from}, and #${upstreamPr.number} merged into ${to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.\n\n${prompt}`;
-    return (
-      <RetargetAction
-        key={key}
-        pending={pending}
-        name={target.displayName?.trim() || id}
-        receipt={receipts.get(key)}
-        busy={inFlight.has(targetLockKey(workspaceCwd, id))}
-        onConfirm={() => void submit(key, id, instruction)}
-      />
-    );
-  });
+  return (
+    <OverviewRetargetRows
+      members={members}
+      visibleCards={visibleCards}
+      anchorId={anchorId}
+      scope={scope}
+    />
+  );
+}
+
+function OverviewRetargetRows({
+  members,
+  visibleCards,
+  anchorId,
+  scope,
+}: {
+  members: readonly DaemonSessionSummary[];
+  visibleCards: readonly (SessionCard | undefined)[];
+  anchorId: string;
+  scope: RetargetContextValue;
+}) {
+  const {
+    workspaceCwd: workspaceCwdValue,
+    callerId: callerIdValue,
+    sessions,
+    receipts,
+    inFlight,
+    submit,
+  } = scope;
+  const workspaceCwd = workspaceCwdValue!;
+  const callerId = callerIdValue!;
+  const rows = useMemo(
+    () =>
+      deriveRetargetRows(
+        members,
+        visibleCards,
+        anchorId,
+        workspaceCwd,
+        callerId,
+        sessions,
+      ),
+    [members, visibleCards, anchorId, workspaceCwd, callerId, sessions],
+  );
+  return rows.map(({ id, name, pending, key, instruction }) => (
+    <RetargetAction
+      key={key}
+      pending={pending}
+      name={name}
+      receipt={receipts.get(key)}
+      busy={inFlight.has(targetLockKey(workspaceCwd, id))}
+      onConfirm={() => void submit(key, id, instruction)}
+    />
+  ));
 }
 
 function RetargetAction({
@@ -238,7 +258,7 @@ function RetargetAction({
   busy,
   onConfirm,
 }: {
-  pending: PendingRetarget;
+  pending: PendingStackRetarget;
   name: string;
   receipt?: Receipt;
   busy: boolean;
@@ -247,6 +267,7 @@ function RetargetAction({
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
   const focusAfterRender = useRef<'cancel' | 'trigger' | null>(null);
+  const mountedRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -261,6 +282,18 @@ function RetargetAction({
     else if (target === 'trigger') triggerRef.current?.focus();
     else if (sending || receipt === 'sent') statusRef.current?.focus();
     else if (receipt === 'failed') alertRef.current?.focus();
+    else if (!mountedRef.current) {
+      const active = document.activeElement;
+      if (
+        !active ||
+        active === document.body ||
+        (active instanceof HTMLElement &&
+          active.closest('[data-web-shell-overview-stack-details]'))
+      ) {
+        triggerRef.current?.focus();
+      }
+    }
+    mountedRef.current = true;
   }, [confirming, receipt, sending]);
 
   return (

@@ -23,35 +23,55 @@ describe('App stack retarget dispatch gate', () => {
     } as typeof mockWorkspace.capabilities;
   });
 
+  async function overviewSendProp(
+    props: Parameters<typeof renderApp>[0] = {},
+  ): Promise<unknown> {
+    const { container } = renderApp(props);
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )!
+        .click();
+    });
+    await flush();
+    const overview = testState.latestSessionOverviewProps as
+      | (typeof testState.latestSessionOverviewProps & {
+          onSendStackRetarget?: unknown;
+        })
+      | null;
+    return overview?.onSendStackRetarget;
+  }
+
+  it('offers the dispatcher for a connected writable session', async () => {
+    expect(typeof (await overviewSendProp())).toBe('function');
+  });
+
   it.each([false, true])(
     'checks the locked workspace trust when capabilities omit workspaces (trusted: %s)',
     async (trusted) => {
-      const { container } = renderApp({
-        lockedWorkspaceCwd: '/tmp/project',
-        lockedWorkspaceCapability: {
-          id: 'primary',
-          cwd: '/tmp/project',
-          primary: true,
-          trusted,
-        },
-      });
-      await flush();
-      act(() => {
-        container
-          .querySelector<HTMLButtonElement>(
-            '[data-testid="open-sessions-overview"]',
-          )!
-          .click();
-      });
-      await flush();
-      const props = testState.latestSessionOverviewProps as
-        | (typeof testState.latestSessionOverviewProps & {
-            onSendStackRetarget?: unknown;
-          })
-        | null;
-      expect(typeof props?.onSendStackRetarget).toBe(
-        trusted ? 'function' : 'undefined',
-      );
+      expect(
+        typeof (await overviewSendProp({
+          lockedWorkspaceCwd: '/tmp/project',
+          lockedWorkspaceCapability: {
+            id: 'primary',
+            cwd: '/tmp/project',
+            primary: true,
+            trusted,
+          },
+        })),
+      ).toBe(trusted ? 'function' : 'undefined');
     },
   );
+
+  it.each<[string, () => void]>([
+    ['runtime stopped', () => (mockConnection.runtimeStopped = true)],
+    ['session write blocked', () => (mockConnection.loadingTranscript = true)],
+    ['disconnected status', () => (mockConnection.status = 'disconnected')],
+    ['goal gate blocked', () => (mockConnection.goalState = undefined)],
+  ])('withholds the dispatcher when %s', async (_label, prepare) => {
+    prepare();
+    expect(await overviewSendProp()).toBeUndefined();
+  });
 });

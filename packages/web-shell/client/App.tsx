@@ -446,6 +446,7 @@ import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
+import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -29328,17 +29329,20 @@ export function App({
         return (
           <SessionOverviewPanel
             onSendStackRetarget={
-              sendCommandAvailable &&
-              !managedMode &&
-              !sessionWriteBlocked &&
-              !sidebarSwitchingSessionId &&
-              !showMissingSessionState &&
-              connection.status === 'connected' &&
-              !connection.runtimeStopped &&
-              !isGoalGateBlocked() &&
-              (!lockedWorkspaceCapability ||
-                lockedWorkspaceCapability.trusted === true)
-                ? sendStackSyncFollowUp
+              canOfferOverviewStackRetarget({
+                sendAvailable: sendCommandAvailable,
+                managedMode,
+                sessionWriteBlocked,
+                sidebarSwitchingSession: Boolean(sidebarSwitchingSessionId),
+                missingSessionState: showMissingSessionState,
+                connectionStatus: connection.status,
+                runtimeStopped: Boolean(connection.runtimeStopped),
+                goalBlocked: isGoalGateBlocked(),
+                lockedWorkspaceTrusted:
+                  !lockedWorkspaceCapability ||
+                  lockedWorkspaceCapability.trusted === true,
+              })
+                ? sendStackSync
                 : undefined
             }
             onOpenSession={handleOpenSessionFromOverview}

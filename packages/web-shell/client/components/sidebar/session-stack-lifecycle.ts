@@ -782,10 +782,77 @@ function upstreamChainCycles(
   return false;
 }
 
+export interface PendingStackRetarget {
+  lifecycle: StackLifecycle;
+  from: string;
+  to: string;
+  repo: string;
+  upstreamPr: StackPrInfo;
+  targetPr: StackPrInfo;
+}
+
+function deliveryPrIdentity(pr: { number: number; url: string }): string {
+  return prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+}
+
+function hasAmbiguousInferredUpstream(
+  sessions: readonly StackSession[],
+  target: StackSession,
+  { from, repo, targetPr, upstreamPr }: PendingStackRetarget,
+): boolean {
+  if (
+    exactDeclaredDependency(targetPr)?.refKey === deliveryPrIdentity(upstreamPr)
+  ) {
+    return false;
+  }
+  const targetBase = branchRefToken(from);
+  const matchedPrs = new Set<string>();
+  for (const session of sessions) {
+    if (
+      session.sessionId === target.sessionId ||
+      session.workspaceCwd !== target.workspaceCwd
+    ) {
+      continue;
+    }
+    for (const pr of session.prs ?? []) {
+      if (!isDelivery(pr) || prRepoKey(pr) !== repo) continue;
+      const head = branchRefToken(pr.headRefName);
+      if (!head || head !== targetBase) continue;
+      matchedPrs.add(deliveryPrIdentity(pr));
+    }
+  }
+  return matchedPrs.size > 1;
+}
+
+function hasUniqueDeliveryOwner(
+  sessions: readonly StackSession[],
+  target: StackSession,
+  targetPr: StackPrInfo,
+): boolean {
+  const targetIdentity = deliveryPrIdentity(targetPr);
+  const owners = new Set<string>([target.sessionId]);
+  for (const session of sessions) {
+    if (
+      session.sessionId === target.sessionId ||
+      session.workspaceCwd !== target.workspaceCwd
+    ) {
+      continue;
+    }
+    if (
+      (session.prs ?? []).some(
+        (pr) => isDelivery(pr) && deliveryPrIdentity(pr) === targetIdentity,
+      )
+    ) {
+      owners.add(session.sessionId);
+    }
+  }
+  return owners.size === 1;
+}
+
 export function pendingRetarget(
   sessions: readonly StackSession[],
   target: StackSession,
-) {
+): PendingStackRetarget | undefined {
   if (
     !target.prs?.some(
       (pr) => isDelivery(pr) && isActivePr(pr) && pr.baseRefName,
@@ -812,7 +879,27 @@ export function pendingRetarget(
     upstreamChainCycles(sessions, target, lifecycle.upstream)
   )
     return;
-  return { lifecycle, from, to, repo, upstreamPr, targetPr };
+  const pending = { lifecycle, from, to, repo, upstreamPr, targetPr };
+  if (
+    hasAmbiguousInferredUpstream(sessions, target, pending) ||
+    !hasUniqueDeliveryOwner(sessions, target, targetPr)
+  ) {
+    return;
+  }
+  return pending;
+}
+
+export function buildStackRetargetInstructionHeader(
+  retarget: PendingStackRetarget,
+): string {
+  return `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.`;
+}
+
+export function buildStackRetargetInstruction(
+  retarget: PendingStackRetarget,
+  prompt: string,
+): string {
+  return `${buildStackRetargetInstructionHeader(retarget)}\n\n${prompt}`;
 }
 
 function shortId(sessionId: unknown): string {

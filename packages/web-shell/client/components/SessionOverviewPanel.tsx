@@ -154,7 +154,16 @@ import {
   OverviewRowStatusCue,
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
-import { OverviewStackBadge } from './overview/OverviewStackBadge';
+import {
+  OverviewStackBadge,
+  OverviewStackPopoverProvider,
+} from './overview/OverviewStackBadge';
+import {
+  canSendOverviewStackRetargetToWorkspace,
+  canUseWorkspaceMutation,
+  isPrimaryWorkspace,
+  isRegisteredTrustedWorkspace,
+} from './overview/retarget-eligibility';
 import { OverviewRetargetProvider } from './overview/OverviewRetarget';
 import {
   overviewViewport,
@@ -1105,32 +1114,35 @@ function SessionOverviewPanelInner({
   );
 
   const isPrimaryCard = useCallback(
-    (card: SessionCard) => {
-      const workspaceEntry = registeredWorkspaces?.find(
-        (entry) => entry.cwd === card.workspaceCwd,
-      );
-      if (workspaceEntry && !workspaceEntry.trusted) return false;
-      if (workspaceEntry?.primary) return true;
-      return (
-        !workspaceEntry &&
-        !workspaceCatalogAdvertised &&
-        card.workspaceCwd === primaryCwd
-      );
-    },
+    (card: SessionCard) =>
+      isPrimaryWorkspace(
+        registeredWorkspaces,
+        workspaceCatalogAdvertised,
+        primaryCwd,
+        card.workspaceCwd,
+      ),
     [primaryCwd, registeredWorkspaces, workspaceCatalogAdvertised],
   );
   const isRegisteredTrustedCard = useCallback(
     (card: SessionCard) =>
-      registeredWorkspaces?.some(
-        (entry) => entry.cwd === card.workspaceCwd && entry.trusted,
-      ) === true,
+      isRegisteredTrustedWorkspace(registeredWorkspaces, card.workspaceCwd),
     [registeredWorkspaces],
   );
   const canUseSessionMutation = useCallback(
     (card: SessionCard) =>
-      isPrimaryCard(card) ||
-      (isRegisteredTrustedCard(card) && workspaceQualifiedRestCoreEnabled),
-    [isPrimaryCard, isRegisteredTrustedCard, workspaceQualifiedRestCoreEnabled],
+      canUseWorkspaceMutation({
+        registeredWorkspaces,
+        workspaceCatalogAdvertised,
+        primaryCwd,
+        workspaceQualifiedRestCoreEnabled,
+        workspaceCwd: card.workspaceCwd,
+      }),
+    [
+      primaryCwd,
+      registeredWorkspaces,
+      workspaceCatalogAdvertised,
+      workspaceQualifiedRestCoreEnabled,
+    ],
   );
   const isLockedTrustedCard = useCallback(
     (card: SessionCard) =>
@@ -4222,34 +4234,35 @@ function SessionOverviewPanelInner({
       workspaceCwd={connection.workspaceCwd}
       sessions={mergedSessions}
       send={
-        (!workspaceCwd || workspaceCwd === connection.workspaceCwd) &&
-        (workspaceCatalogAdvertised
-          ? registeredWorkspaces?.some(
-              (entry) =>
-                entry.cwd === connection.workspaceCwd &&
-                entry.trusted &&
-                entry.kind !== 'live',
-            )
-          : connection.workspaceCwd === primaryCwd)
+        canSendOverviewStackRetargetToWorkspace({
+          connectionWorkspaceCwd: connection.workspaceCwd,
+          overviewWorkspaceCwd: workspaceCwd,
+          registeredWorkspaces,
+          workspaceCatalogAdvertised,
+          primaryCwd,
+          workspaceQualifiedRestCoreEnabled,
+        })
           ? onSendStackRetarget
           : undefined
       }
     >
-      <OverviewWithSideSession
-        preserveList={overviewView === 'supervisor'}
-        sideSession={sideSession}
-        host={sideSessionHost}
-        displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
-        cardsById={cardsById}
-        sessionByIdentity={sessionByIdentity}
-        registeredWorkspaces={registeredWorkspaces}
-        scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
-        panelRef={panelRef}
-        onOpenFullScreen={openSessionFullScreen}
-        onOpenInNewTab={openInNewTab}
-      >
-        {overviewContent}
-      </OverviewWithSideSession>
+      <OverviewStackPopoverProvider>
+        <OverviewWithSideSession
+          preserveList={overviewView === 'supervisor'}
+          sideSession={sideSession}
+          host={sideSessionHost}
+          displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
+          cardsById={cardsById}
+          sessionByIdentity={sessionByIdentity}
+          registeredWorkspaces={registeredWorkspaces}
+          scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
+          panelRef={panelRef}
+          onOpenFullScreen={openSessionFullScreen}
+          onOpenInNewTab={openInNewTab}
+        >
+          {overviewContent}
+        </OverviewWithSideSession>
+      </OverviewStackPopoverProvider>
     </OverviewRetargetProvider>
   );
 }
