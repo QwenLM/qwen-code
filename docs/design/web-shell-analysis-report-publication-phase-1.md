@@ -57,7 +57,7 @@ For matching, decode HTML entities and common log escapes until the text stabili
 
 After an unquoted colon, recognized English policy statements may pass with a warning. Check each labeled statement separately and require every continuation line to be a recognized instruction. Two policy notes on separate lines can pass. An instruction supplying a specific value or followed by an unexplained line must fail. When the wording is ambiguous, keep publication blocked. For ordinary prose, write a full sentence such as “Passwords must rotate every 90 days.” These checks are heuristic. Reviewers must check the content before confirming.
 
-Keep PNG structure and dimension validation for drafts. At publication, allow image data and known non-text PNG chunks only. Reject text, EXIF, embedded ICC profiles and unknown chunks as invalid images, even for benign metadata. Stripping chunks would change the reviewed image. Reviewers must inspect the visible chart because the text scan does not read pixels.
+Keep PNG structure and dimension validation for drafts. At publication, allow image data and known non-text PNG chunks only, and verify each chunk length against the PNG specification. Reject text, EXIF, embedded ICC profiles and unknown chunks as invalid images, even for benign metadata. Stripping chunks would change the reviewed image. Reviewers must inspect the visible chart because the text scan does not read pixels.
 
 The host must use the same preflight instance for preparation and confirmation. Each instance holds up to 256 pending confirmations for five minutes. Callers sharing that instance also share its capacity. At capacity, reject new preparations and preserve existing confirmations.
 
