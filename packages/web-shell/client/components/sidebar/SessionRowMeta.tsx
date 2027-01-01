@@ -16,23 +16,151 @@ function px(value: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+interface CompactPrLayoutResult {
+  mode: 'inline' | 'wrapped';
+  limit: number;
+  inlineMargin: string;
+}
+
+interface CompactPrLayoutJob {
+  id: symbol;
+  compute: () => CompactPrLayoutResult | null;
+  apply: (layout: CompactPrLayoutResult) => void;
+}
+
+const pendingCompactPrLayouts = new Map<symbol, CompactPrLayoutJob>();
+let cancelScheduledCompactPrFlush: (() => void) | null = null;
+
+function flushCompactPrLayouts() {
+  cancelScheduledCompactPrFlush = null;
+  const jobs = Array.from(pendingCompactPrLayouts.values());
+  pendingCompactPrLayouts.clear();
+  const results: Array<{
+    job: CompactPrLayoutJob;
+    layout: CompactPrLayoutResult;
+  }> = [];
+  for (const job of jobs) {
+    const layout = job.compute();
+    if (layout) results.push({ job, layout });
+  }
+  for (const { job, layout } of results) job.apply(layout);
+}
+
+function scheduleCompactPrLayout(job: CompactPrLayoutJob) {
+  pendingCompactPrLayouts.set(job.id, job);
+  if (cancelScheduledCompactPrFlush) return;
+  if (typeof requestAnimationFrame === 'function') {
+    const frame = requestAnimationFrame(flushCompactPrLayouts);
+    cancelScheduledCompactPrFlush = () => cancelAnimationFrame(frame);
+  } else {
+    const timer = setTimeout(flushCompactPrLayouts, 0);
+    cancelScheduledCompactPrFlush = () => clearTimeout(timer);
+  }
+}
+
+function unscheduleCompactPrLayout(id: symbol) {
+  pendingCompactPrLayouts.delete(id);
+  if (pendingCompactPrLayouts.size === 0 && cancelScheduledCompactPrFlush) {
+    cancelScheduledCompactPrFlush();
+    cancelScheduledCompactPrFlush = null;
+  }
+}
+
+type CompactPrResizeListener = () => void;
+const compactPrResizeListeners = new Map<
+  Element,
+  Set<CompactPrResizeListener>
+>();
+let sharedCompactPrResizeObserver: ResizeObserver | null = null;
+
+function observeCompactPrResize(
+  target: Element,
+  listener: CompactPrResizeListener,
+) {
+  if (typeof ResizeObserver === 'undefined') return;
+  let listeners = compactPrResizeListeners.get(target);
+  if (!listeners) {
+    listeners = new Set();
+    compactPrResizeListeners.set(target, listeners);
+    if (!sharedCompactPrResizeObserver) {
+      sharedCompactPrResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const current = compactPrResizeListeners.get(entry.target);
+          if (!current) continue;
+          for (const notify of Array.from(current)) notify();
+        }
+      });
+    }
+    sharedCompactPrResizeObserver.observe(target);
+  }
+  listeners.add(listener);
+}
+
+function unobserveCompactPrResize(
+  target: Element,
+  listener: CompactPrResizeListener,
+) {
+  const listeners = compactPrResizeListeners.get(target);
+  if (!listeners) return;
+  listeners.delete(listener);
+  if (listeners.size > 0) return;
+  compactPrResizeListeners.delete(target);
+  sharedCompactPrResizeObserver?.unobserve(target);
+  if (compactPrResizeListeners.size === 0) {
+    sharedCompactPrResizeObserver?.disconnect();
+    sharedCompactPrResizeObserver = null;
+  }
+}
+
+const compactPrDirectionListeners = new Set<() => void>();
+let sharedCompactPrDirectionObserver: MutationObserver | null = null;
+
+function subscribeCompactPrDirection(listener: () => void) {
+  compactPrDirectionListeners.add(listener);
+  if (
+    !sharedCompactPrDirectionObserver &&
+    typeof MutationObserver !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    document.documentElement
+  ) {
+    sharedCompactPrDirectionObserver = new MutationObserver(() => {
+      for (const notify of Array.from(compactPrDirectionListeners)) notify();
+    });
+    sharedCompactPrDirectionObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['dir'],
+      subtree: true,
+    });
+  }
+  return () => {
+    compactPrDirectionListeners.delete(listener);
+    if (compactPrDirectionListeners.size === 0) {
+      sharedCompactPrDirectionObserver?.disconnect();
+      sharedCompactPrDirectionObserver = null;
+    }
+  };
+}
+
 function useCompactPrRowLayout(active: boolean) {
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const jobIdRef = useRef<symbol | null>(null);
+  if (!jobIdRef.current) jobIdRef.current = Symbol('compact-pr-row');
 
   useLayoutEffect(() => {
     const wrapper = wrapperRef.current;
     if (!active || !wrapper?.parentElement) return;
     const row = wrapper.parentElement;
-    let resizeObserver: ResizeObserver | undefined;
+    const jobId = jobIdRef.current!;
     let disposed = false;
+    let lastApplied: CompactPrLayoutResult | null = null;
 
-    const measure = () => {
-      if (disposed) return;
+    const measure = (): CompactPrLayoutResult | null => {
+      if (disposed) return null;
       const title = row.querySelector<HTMLElement>(
         ':scope > [data-web-shell-session-title]',
       );
       const meta = wrapper.nextElementSibling;
-      if (!title || !(meta instanceof HTMLElement)) return;
+      if (!title || !(meta instanceof HTMLElement)) return null;
       const rowStyle = getComputedStyle(row);
       const contentWidth =
         row.getBoundingClientRect().width -
@@ -40,10 +168,12 @@ function useCompactPrRowLayout(active: boolean) {
         px(rowStyle.paddingRight) -
         px(rowStyle.borderLeftWidth) -
         px(rowStyle.borderRightWidth);
-      if (contentWidth <= 0) return;
+      if (contentWidth <= 0) return null;
       const titleStyle = getComputedStyle(title);
+      const titleMin =
+        px(rowStyle.getPropertyValue('--compact-pr-title-min')) || 48;
       const titleReserve =
-        48 + px(titleStyle.marginLeft) + px(titleStyle.marginRight);
+        titleMin + px(titleStyle.marginLeft) + px(titleStyle.marginRight);
       let otherWidth = 0;
       let otherCount = 0;
       for (const child of Array.from(row.children)) {
@@ -77,21 +207,57 @@ function useCompactPrRowLayout(active: boolean) {
         meta.getBoundingClientRect().width -
         rowGap * (otherCount + 2) +
         inlineBorrow;
-      const wrapped = markerWidth > available;
-      wrapper.dataset.compactPrMode = wrapped ? 'wrapped' : 'inline';
-      wrapper.style.setProperty(
-        '--compact-pr-marker-limit',
-        `${Math.max(0, available)}px`,
-      );
-      wrapper.style.setProperty(
-        '--compact-pr-inline-margin',
-        inlineBorrow ? '-4px' : '0px',
-      );
+      return {
+        mode: markerWidth > available ? 'wrapped' : 'inline',
+        limit: Math.max(0, available),
+        inlineMargin: inlineBorrow ? '-4px' : '0px',
+      };
     };
 
+    const apply = (layout: CompactPrLayoutResult) => {
+      if (disposed) return;
+      if (
+        lastApplied &&
+        lastApplied.mode === layout.mode &&
+        lastApplied.limit === layout.limit &&
+        lastApplied.inlineMargin === layout.inlineMargin
+      ) {
+        return;
+      }
+      lastApplied = layout;
+      if (wrapper.dataset.compactPrMode !== layout.mode) {
+        wrapper.dataset.compactPrMode = layout.mode;
+      }
+      const limit = `${layout.limit}px`;
+      if (
+        wrapper.style.getPropertyValue('--compact-pr-marker-limit') !== limit
+      ) {
+        wrapper.style.setProperty('--compact-pr-marker-limit', limit);
+      }
+      if (
+        wrapper.style.getPropertyValue('--compact-pr-inline-margin') !==
+        layout.inlineMargin
+      ) {
+        wrapper.style.setProperty(
+          '--compact-pr-inline-margin',
+          layout.inlineMargin,
+        );
+      }
+    };
+
+    const job: CompactPrLayoutJob = { id: jobId, compute: measure, apply };
+    const schedule = () => {
+      if (!disposed) scheduleCompactPrLayout(job);
+    };
     const observed = new Set<Element>();
-    const syncTargets = () => {
-      if (!resizeObserver) return;
+
+    function onResize() {
+      schedule();
+      syncTargets();
+    }
+
+    function syncTargets() {
+      if (!wrapper) return;
       const title = row.querySelector<HTMLElement>(
         ':scope > [data-web-shell-session-title]',
       );
@@ -106,59 +272,46 @@ function useCompactPrRowLayout(active: boolean) {
       for (const child of Array.from(wrapper.children)) targets.add(child);
       for (const element of observed) {
         if (targets.has(element)) continue;
-        resizeObserver.unobserve(element);
+        unobserveCompactPrResize(element, onResize);
         observed.delete(element);
       }
       for (const target of targets) {
         if (observed.has(target)) continue;
-        resizeObserver.observe(target);
+        observeCompactPrResize(target, onResize);
         observed.add(target);
       }
-    };
-
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => {
-        measure();
-        syncTargets();
-      });
-      syncTargets();
     }
-    measure();
 
     const mutationObserver =
       typeof MutationObserver === 'undefined'
         ? undefined
         : new MutationObserver(() => {
             syncTargets();
-            measure();
+            schedule();
           });
-    mutationObserver?.observe(row, {
-      childList: true,
-      attributes: true,
-      attributeFilter: ['dir'],
-    });
+    mutationObserver?.observe(row, { childList: true });
     mutationObserver?.observe(wrapper, { childList: true });
-    for (
-      let ancestor = row.parentElement;
-      ancestor;
-      ancestor = ancestor.parentElement
-    ) {
-      mutationObserver?.observe(ancestor, {
-        attributes: true,
-        attributeFilter: ['dir'],
-      });
-    }
+    const unsubscribeDirection = subscribeCompactPrDirection(schedule);
+    syncTargets();
+    const initial = measure();
+    if (initial) apply(initial);
+
     if (document.fonts?.ready) {
       void document.fonts.ready
         .then(() => {
-          if (!disposed) measure();
+          if (!disposed) schedule();
         })
         .catch(() => {});
     }
     return () => {
       disposed = true;
-      resizeObserver?.disconnect();
+      unscheduleCompactPrLayout(jobId);
+      for (const element of observed) {
+        unobserveCompactPrResize(element, onResize);
+      }
+      observed.clear();
       mutationObserver?.disconnect();
+      unsubscribeDirection();
       delete wrapper.dataset.compactPrMode;
       wrapper.style.removeProperty('--compact-pr-marker-limit');
       wrapper.style.removeProperty('--compact-pr-inline-margin');

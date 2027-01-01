@@ -4732,45 +4732,40 @@ button.livePendingSession:hover {
 .sessionRow:has(> .compactPrMarkers) {
   container: compact-pr-row / inline-size;
   flex-wrap: wrap;
+  --compact-pr-title-min: 48px;
 }
 
 .sessionRow:has(> .compactPrMarkers) > .sessionText {
   flex-basis: 0;
-  min-width: 48px;
+  min-width: var(--compact-pr-title-min);
 }
 
+/* An unmeasured row paints wrapped until the layout effect selects inline. */
 .compactPrMarkers {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  flex: 0 1 auto;
+  flex: 1 0 100%;
+  order: 1;
   gap: 2px;
   min-width: 0;
+  padding-block-end: 4px;
 }
 
-/* Fallback before row measurement is applied; narrow rows wrap the cluster. */
-@container compact-pr-row (max-width: 244px) {
-  .compactPrMarkers {
-    order: 1;
-    flex: 1 0 100%;
-    padding-block-end: 4px;
-  }
+/* Borrow the unused leading gutter, but keep tree controls clear. */
+.sessionRow:not(.compactTreeRow) > .compactPrMarkers {
+  margin-inline-start: -20px;
+}
 
-  /* Borrow the unused leading gutter, but keep tree controls clear. */
-  .sessionRow:not(.compactTreeRow) > .compactPrMarkers {
-    margin-inline-start: -20px;
-  }
+/* Tree rows keep a 6px title gutter; borrowing 4px keeps the RTL PR margin
+   from forcing an extra marker line at the same density. */
+.sessionRow.compactTreeRow > .compactPrMarkers {
+  margin-inline-start: -4px;
+}
 
-  /* Tree rows keep a 6px title gutter; borrowing 4px keeps the RTL PR margin
-     from forcing an extra marker line at the same density. */
-  .sessionRow.compactTreeRow > .compactPrMarkers {
-    margin-inline-start: -4px;
-  }
-
-  .sessionStatusSlot {
-    top: 17px;
-  }
+.sessionRow:has(> .compactPrMarkers) .sessionStatusSlot {
+  top: 17px;
 }
 
 /* Measure against the actual title, action slot, tree and marker widths. */
@@ -4786,33 +4781,6 @@ button.livePendingSession:hover {
 .sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
   .sessionStatusSlot {
   top: 50%;
-}
-
-.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='wrapped'])
-  > .compactPrMarkers {
-  order: 1;
-  flex: 1 0 100%;
-  max-inline-size: none;
-  padding-block-end: 4px;
-}
-
-.sessionRow:not(.compactTreeRow):has(
-    > .compactPrMarkers[data-compact-pr-mode='wrapped']
-  )
-  > .compactPrMarkers {
-  margin-inline-start: -20px;
-}
-
-.sessionRow.compactTreeRow:has(
-    > .compactPrMarkers[data-compact-pr-mode='wrapped']
-  )
-  > .compactPrMarkers {
-  margin-inline-start: -4px;
-}
-
-.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='wrapped'])
-  .sessionStatusSlot {
-  top: 17px;
 }
 
 .compactPrMarkers > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {

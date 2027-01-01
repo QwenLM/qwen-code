@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { SessionRowMeta, type SessionRowMetaProps } from './SessionRowMeta';
@@ -13,8 +13,10 @@ const stackMarker = (
   </span>
 );
 
-function render(props: Partial<SessionRowMetaProps> = {}): void {
-  const base: SessionRowMetaProps = {
+function makeProps(
+  props: Partial<SessionRowMetaProps> = {},
+): SessionRowMetaProps {
+  return {
     useActionSheet: false,
     reserveActionsWidth: false,
     actionsWidthPx: 0,
@@ -33,8 +35,11 @@ function render(props: Partial<SessionRowMetaProps> = {}): void {
     actionsContent: null,
     ...props,
   };
+}
+
+function render(props: Partial<SessionRowMetaProps> = {}): void {
   act(() => {
-    root.render(<SessionRowMeta {...base} />);
+    root.render(<SessionRowMeta {...makeProps(props)} />);
   });
 }
 
@@ -54,6 +59,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('SessionRowMeta stack marker placement', () => {
@@ -222,5 +229,121 @@ describe('SessionRowMeta mobile single-line status badges', () => {
     expect(
       secondary()?.querySelector('[data-web-shell-session-continuation]'),
     ).not.toBeNull();
+  });
+});
+
+describe('SessionRowMeta compact PR row measurement', () => {
+  it('uses the CSS title floor, switches mode, and skips unchanged writes', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      readonly targets = new Set<Element>();
+      constructor(private readonly callback: ResizeObserverCallback) {
+        FakeResizeObserver.instances.push(this);
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+      emit() {
+        this.callback(
+          Array.from(this.targets, (target) => ({
+            target,
+          })) as ResizeObserverEntry[],
+          this as unknown as ResizeObserver,
+        );
+      }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+
+    let rowWidth = 230;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement): DOMRect {
+        const classes = this.getAttribute('class') ?? '';
+        let width = 0;
+        if (this === container) width = rowWidth;
+        else if (this.hasAttribute('data-web-shell-session-title')) width = 180;
+        else if (classes.includes('sessionMetaSlot')) width = 26;
+        else if (this.hasAttribute('data-web-shell-session-background-tag')) {
+          width = 46;
+        } else if (this.hasAttribute('data-web-shell-pr-badge')) width = 100;
+        return {
+          width,
+          height: 20,
+          top: 0,
+          left: 0,
+          right: width,
+          bottom: 20,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      },
+    );
+    container.style.display = 'flex';
+    container.style.columnGap = '2px';
+    container.style.setProperty('--compact-pr-title-min', '64px');
+    const flushFrame = () => {
+      const callback = frames.shift();
+      expect(callback).toBeTruthy();
+      callback!(0);
+    };
+
+    act(() => {
+      root.render(
+        <>
+          <span data-web-shell-session-title style={{ marginInlineEnd: '4px' }}>
+            Long session title
+          </span>
+          <SessionRowMeta
+            {...makeProps({
+              hasPrBadge: true,
+              reserveActionsWidth: true,
+              actionsWidthPx: 26,
+              backgroundTag: (
+                <span data-web-shell-session-background-tag="background-only">
+                  BG
+                </span>
+              ),
+              prBadge: <span data-web-shell-pr-badge="">PR</span>,
+              actionsContent: <button type="button">More</button>,
+            })}
+          />
+        </>,
+      );
+    });
+
+    const wrapper = container.querySelector<HTMLElement>(
+      '[class*="compactPrMarkers"]',
+    )!;
+    expect(wrapper.dataset.compactPrMode).toBe('wrapped');
+    expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toMatch(
+      /^\d+(\.\d+)?px$/,
+    );
+    const setProperty = vi.spyOn(wrapper.style, 'setProperty');
+    const observer = FakeResizeObserver.instances.at(-1)!;
+
+    observer.emit();
+    flushFrame();
+    expect(setProperty).not.toHaveBeenCalled();
+
+    rowWidth = 300;
+    observer.emit();
+    flushFrame();
+    expect(wrapper.dataset.compactPrMode).toBe('inline');
+    expect(setProperty).toHaveBeenCalledWith(
+      '--compact-pr-marker-limit',
+      expect.stringMatching(/^\d+(\.\d+)?px$/),
+    );
   });
 });
