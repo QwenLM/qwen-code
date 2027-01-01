@@ -6,9 +6,21 @@
 
 import { isEditableTarget } from './utils/dom';
 
+function isAltGrCharacter(
+  e: KeyboardEvent,
+  layoutMap: ReadonlyMap<string, string> | null,
+) {
+  const baseKey = layoutMap?.get(e.code);
+  if (baseKey) {
+    return e.key.toLowerCase() !== baseKey.toLowerCase();
+  }
+  return !(e.key.length === 1 && e.key.toLowerCase() === 'n');
+}
+
 export function matchViewShortcut(
   e: KeyboardEvent,
   chatPane: HTMLElement | null,
+  layoutMap: ReadonlyMap<string, string> | null = null,
 ) {
   if (e.repeat || e.isComposing || !(e.metaKey || e.ctrlKey)) return;
 
@@ -20,7 +32,11 @@ export function matchViewShortcut(
       e.shiftKey ||
       e.metaKey === e.ctrlKey ||
       e.defaultPrevented ||
-      e.keyCode === 229
+      e.keyCode === 229 ||
+      // AltGr shares Ctrl+Alt: only the active layout's base KeyN letter
+      // triggers the chord; other Ctrl+Alt characters and dead keys stay with
+      // the editor. Meta+Alt/Option chords are never filtered here.
+      (e.ctrlKey && isAltGrCharacter(e, layoutMap))
     ) {
       return;
     }

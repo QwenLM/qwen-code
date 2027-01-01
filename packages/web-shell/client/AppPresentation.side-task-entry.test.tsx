@@ -32,6 +32,7 @@ function press(
     bubbles: true,
     cancelable: true,
     code: 'KeyN',
+    key: 'n',
     ctrlKey: true,
     altKey: true,
     ...init,
@@ -155,6 +156,56 @@ it.each([
     );
   },
 );
+
+it('leaves AltGr-produced characters to the main composer editor', async () => {
+  const { container } = renderApp();
+  await flush();
+  const chatPane = container.querySelector('[data-web-shell-chat-pane]');
+  expect(chatPane).not.toBeNull();
+  const editor = document.createElement('textarea');
+  editor.setAttribute('data-web-shell-composer-editor', '');
+  chatPane!.append(editor);
+  expect(press({ key: 'ń' }, editor)).toBe(false);
+  await flush();
+  expect(
+    testState.latestArtifactPanelProps?.tabs.some(
+      (tab) => tab.kind === 'side_task',
+    ),
+  ).not.toBe(true);
+});
+
+it('accepts the active layout base letter for Ctrl+Alt+N', async () => {
+  const keyboard = {
+    getLayoutMap: vi.fn().mockResolvedValue(new Map([['KeyN', 'т']])),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  const navigator = window.navigator as Navigator & { keyboard?: unknown };
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'keyboard');
+  Object.defineProperty(navigator, 'keyboard', {
+    configurable: true,
+    value: keyboard,
+  });
+  try {
+    renderApp();
+    await flush();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(keyboard.getLayoutMap).toHaveBeenCalled();
+    expect(press({ key: 'т' })).toBe(true);
+    await flush();
+    expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
+      expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
+    );
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(navigator, 'keyboard', descriptor);
+    } else {
+      delete navigator.keyboard;
+    }
+  }
+});
 
 function setCanDockRightPanel(canDock: boolean) {
   const original = window.matchMedia;

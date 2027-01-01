@@ -937,6 +937,7 @@ import {
   isFocusUnclaimed,
 } from './utils/dom';
 import { matchViewShortcut } from './view-shortcuts';
+import { useKeyboardLayoutMap } from './hooks/use-keyboard-layout-map';
 import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
@@ -5414,6 +5415,7 @@ export function App({
   const nextBtwMessageIdRef = useRef(1);
   const btwAbortControllerRef = useRef<AbortController | null>(null);
   const chatPaneRef = useRef<HTMLDivElement | null>(null);
+  const keyboardLayoutRef = useKeyboardLayoutMap();
   const contextBodyRef = useRef<HTMLDivElement | null>(null);
   const [environmentPanelCanDock, setEnvironmentPanelCanDock] = useState(true);
   const currentSessionIdRef = useRef(connection.sessionId);
@@ -25820,7 +25822,11 @@ export function App({
 
   useEffect(() => {
     const onViewShortcut = (e: KeyboardEvent) => {
-      const shortcut = matchViewShortcut(e, chatPaneRef.current);
+      const shortcut = matchViewShortcut(
+        e,
+        chatPaneRef.current,
+        keyboardLayoutRef.current,
+      );
       let open: (() => void) | undefined;
       if (shortcut === 'sideTask' && sideTaskHotkeyAvailable) {
         open = createEmptySideTask;
@@ -25849,6 +25855,7 @@ export function App({
   }, [
     artifactPanelFullscreen,
     handleSplitExit,
+    keyboardLayoutRef,
     modalDialogOpen,
     openSessionsOverviewFromSidebar,
     openSplitViewFromSidebar,
