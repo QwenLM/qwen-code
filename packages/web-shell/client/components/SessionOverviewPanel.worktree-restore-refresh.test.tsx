@@ -280,12 +280,49 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
 
       const refresh = refreshButton();
       const beforeRetry = targetListRequests();
+      failForCwd = targetCwd;
       await act(async () => refresh.click());
       expect(targetListRequests()).toBe(beforeRetry + 1);
+      expect(container!.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect(container!.querySelector('[role="alert"]')?.textContent).toBe(
+        alerts[0],
+      );
+      expect(container!.textContent).not.toContain('private catalog detail');
+      await act(async () => refresh.click());
+      expect(targetListRequests()).toBe(beforeRetry + 2);
       expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
       expect(container!.querySelector('[role="alert"]')).toBeNull();
     },
   );
+
+  it('keeps a separate live-state failure visible during recovery', async () => {
+    targetCwd = secondary;
+    await renderPanel();
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(
+      restoredClient(secondary),
+    );
+    failForCwd = secondary;
+    await act(async () => restoreButton().click());
+    const cards = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="overview-view-cards"]',
+    )!;
+    await act(async () => cards.click());
+    expect(container!.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    failingLiveCwd = secondary;
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    const alerts = Array.from(
+      container!.querySelectorAll('[role="alert"]'),
+      (alert) => alert.textContent,
+    );
+    expect(alerts).toEqual([
+      expect.stringContaining(
+        'Snapshot restored, but the session did not open.',
+      ),
+      'Failed to load sessions.',
+    ]);
+  });
 
   it('keeps manual retry available when reconnecting during catalog backoff', async () => {
     targetCwd = secondary;
@@ -316,21 +353,50 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     expect(restored.detach).toHaveBeenCalledOnce();
   });
 
+  function restoreChild() {
+    Array.from(container!.querySelectorAll('button'))
+      .find(
+        (button) =>
+          button.textContent === 'Restore snapshot and switch to this session',
+      )!
+      .click();
+  }
+
+  it('allows repeated parent retries while another workspace cannot sync', async () => {
+    targetCwd = primary;
+    await renderPanel(undefined, true);
+    const restored = restoredClient(primary);
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    failingLiveCwd = secondary;
+    failForCwd = primary;
+    await act(async () => restoreChild());
+    const alert = () => container!.querySelector('[role="alert"]')!;
+    const retry = () => alert().querySelector('button')!.click();
+    const message = alert().textContent;
+    expect(message).toContain(
+      'Snapshot restored, but the session did not open.',
+    );
+    const beforeRetry = targetListRequests();
+    failForCwd = primary;
+    await act(async () => retry());
+    expect(targetListRequests()).toBe(beforeRetry + 1);
+    expect(alert().textContent).toBe(message);
+    await act(async () => retry());
+    expect(targetListRequests()).toBe(beforeRetry + 2);
+    expect(alert().textContent).toContain(secondary);
+    expect(container!.textContent).not.toContain('Snapshot restored');
+    expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+    expect(restored.detach).toHaveBeenCalledOnce();
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
   it('retries only the catalog and clears the parent dialog alert after a secondary refresh failure', async () => {
     targetCwd = secondary;
     await renderPanel(undefined, true);
-    const restore = () =>
-      Array.from(container!.querySelectorAll('button'))
-        .find(
-          (button) =>
-            button.textContent ===
-            'Restore snapshot and switch to this session',
-        )!
-        .click();
     const restored = restoredClient(secondary);
     workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
     failForCwd = secondary;
-    await act(async () => restore());
+    await act(async () => restoreChild());
     const alert = container!.querySelector('[role="alert"]')!;
     expect(alert.textContent).toContain(
       'Snapshot restored, but the session did not open.',
@@ -348,7 +414,7 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     workspaceActions.restoreWorktreeSession.mockRejectedValueOnce(
       new Error('private restore detail'),
     );
-    await act(async () => restore());
+    await act(async () => restoreChild());
     const nextAlert = container!.querySelector('[role="alert"]')!;
     expect(nextAlert.textContent).toContain(
       'Could not confirm snapshot restoration.',
