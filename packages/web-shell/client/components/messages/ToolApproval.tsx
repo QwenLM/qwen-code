@@ -960,7 +960,7 @@ export function ToolApproval({
       </div>
 
       {floatingWritePath ? (
-        <div className={styles.desc} id={descId} title={floatingWritePath}>
+        <div className={styles.writePath} id={descId} title={floatingWritePath}>
           <MachineText>{floatingWritePath}</MachineText>
         </div>
       ) : descriptionText && !duplicateWriteTitle ? (
