@@ -241,20 +241,31 @@ describe('qwen-triage: agent tool/permission settings', () => {
       'tools.core must be an array (registration allowlist)',
     );
     for (const t of [
-      'run_shell_command',
-      'read_file',
-      'grep_search',
-      'glob',
-      'write_file',
-      'agent',
-      'enter_worktree',
-      'exit_worktree',
+      'Bash',
+      'Read',
+      'Grep',
+      'Glob',
+      'Write',
+      'Agent',
+      'EnterWorktree',
+      'ExitWorktree',
     ]) {
       assert.ok(core.includes(t), `tools.core must include ${t}`);
     }
     // The whitelist exists to drop network/persistence tools an injected agent
     // could exfiltrate through — they must not be registered.
-    for (const forbidden of ['web_fetch', 'web_search', 'save_memory']) {
+    for (const forbidden of [
+      'web_fetch',
+      'web_search',
+      'save_memory',
+      'WebFetch',
+      'WebSearch',
+      'SaveMemory',
+      'list_directory',
+      'read_file',
+      'write_file',
+      'run_shell_command',
+    ]) {
       assert.ok(
         !core.includes(forbidden),
         `tools.core must NOT register ${forbidden}`,
@@ -266,13 +277,15 @@ describe('qwen-triage: agent tool/permission settings', () => {
     const settings = readTriageSettings();
     const deny = settings.permissions?.deny ?? [];
     for (const d of [
-      'run_shell_command(node)',
-      'run_shell_command(npm)',
-      'run_shell_command(bash)',
-      'run_shell_command(curl)',
-      'run_shell_command(git fetch)',
-      'run_shell_command(git checkout)',
-      'run_shell_command(gh pr checkout)',
+      'Bash(node:*)',
+      'Bash(npm:*)',
+      'Bash(bash:*)',
+      'Bash(curl:*)',
+      'Bash(git fetch:*)',
+      'Bash(git checkout:*)',
+      'Bash(gh pr checkout:*)',
+      'Write(**/.git/config)',
+      'Edit(//**/.git/config)',
     ]) {
       assert.ok(deny.includes(d), `permissions.deny must include ${d}`);
     }
@@ -484,15 +497,6 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     const secretRef = (v) =>
       typeof v === 'string' && v.includes('${{ secrets.');
     for (const s of steps.slice(agentIdx + 1)) {
-      if (s.name === 'Report skipped request') {
-        // The one exception: it runs only when the agent did NOT run.
-        assert.ok(
-          String(s.if).includes("steps.prepare.outputs.decision == 'skip'") &&
-            !String(s.if).includes("decision == 'run'"),
-          'Report skipped request must be gated on the agent not having run',
-        );
-        continue;
-      }
       for (const [key, value] of Object.entries(s.env ?? {})) {
         assert.ok(
           !secretRef(value),
@@ -531,7 +535,7 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     assert.deepEqual(publish.needs, ['resolve-pr']);
     assert.equal(
       publish.if,
-      "${{ always() && needs.resolve-pr.outputs.decision == 'run' }}",
+      "${{ always() && (needs.resolve-pr.outputs.decision == 'run' || needs.resolve-pr.outputs.decision == 'skip' || needs.resolve-pr.outputs.decision == 'unsupported' || needs.resolve-pr.outputs.decision == 'failed') }}",
     );
     assert.equal(publish['runs-on'], 'ubuntu-latest');
     assert.deepEqual(publish.permissions, { contents: 'read' });
@@ -661,7 +665,7 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
     assert.ok(install, 'the pinned CLI install step must exist');
     assert.match(
       String(install.env?.QWEN_CLI_VERSION),
-      /^\d+\.\d+\.\d+$/,
+      /^\d+\.\d+\.\d+(?:-(?:beta|next|rc)\.\d+)?$/,
       'the install must pin an exact CLI version, not a dist-tag',
     );
     assert.ok(
@@ -704,21 +708,19 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
       Array.isArray(core),
       'tools.core must be an array (registration allowlist)',
     );
-    for (const t of [
-      'write_file',
-      'run_shell_command(gh issue view)',
-      'run_shell_command(gh issue list)',
-      'run_shell_command(gh label list)',
-    ]) {
-      assert.ok(core.includes(t), `tools.core must include ${t}`);
-    }
+    assert.deepEqual(
+      core,
+      ['Write', 'Bash'],
+      'tools.core must use canonical bare tool names compatible with both 1.x next and 0.x legacy engines',
+    );
     for (const forbidden of [
+      'write_file',
       'run_shell_command(gh issue comment)',
       'run_shell_command(gh issue edit)',
     ]) {
       assert.ok(
         !core.includes(forbidden),
-        `planner tools.core must not include write command ${forbidden}`,
+        `planner tools.core must not include ${forbidden}`,
       );
     }
     assert.equal(followupJob['runs-on'], 'ubuntu-latest');
@@ -1615,7 +1617,7 @@ describe('qwen-triage: maintainer resolver lives in the publisher', () => {
     const settings = readTriageSettings();
     const deny = settings.permissions?.deny ?? [];
     assert.ok(
-      deny.includes('run_shell_command(*`*)'),
+      deny.includes('Bash(*`*)'),
       'permissions.deny must keep the backtick rule',
     );
     assert.ok(
@@ -3697,6 +3699,8 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     git = true,
     mutate,
     gateHomeMode = 0o700,
+    withCorepackSeed = true,
+    seedMarker,
   }) => {
     const root = mkdtempSync(join(scenarioRoot, 'case-'));
     const ws = join(root, 'ws');
@@ -3714,6 +3718,15 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     const gateDir = join(rt, 'flake-gate');
     mkdirSync(gateDir, { recursive: true });
     chmodSync(gateDir, gateHomeMode);
+    if (withCorepackSeed) {
+      mkdirSync(join(gateDir, 'corepack-seed', 'v1', 'pnpm', '11.24.0'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(gateDir, 'corepack-seed', 'pinned-version'),
+        `${seedMarker ?? '11.24.0'}\n`,
+      );
+    }
     if (list !== null) {
       // Scenarios describe lists as newline text; the wire format is
       // NUL-delimited (the record step emits `git diff -z` through
@@ -4415,6 +4428,25 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     const { res, outputs } = runGate({ layout: UNIT, list: null });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(outputs.flake_verdict, 'error');
+  });
+  it('missing or dot-only corepack markers degrade to the `error` verdict', () => {
+    for (const [marker, options] of [
+      ['missing', { withCorepackSeed: false }],
+      ['.', { seedMarker: '.' }],
+      ['..', { seedMarker: '..' }],
+    ]) {
+      const { res, outputs } = runGate({
+        layout: UNIT,
+        list: 'scripts/tests/a.test.js\n',
+        ...options,
+      });
+      assert.equal(res.status, 0, `${marker}: ${res.stderr}`);
+      assert.equal(outputs.flake_verdict, 'error', marker);
+      assert.match(
+        outputs.flake_summary,
+        /the trusted pinned corepack seed is missing/,
+      );
+    }
   });
 
   it('out-of-scope families are skipped with logged reasons and land `n/a`', () => {

@@ -6,6 +6,7 @@ import type { WebShellLanguage } from '../../i18n';
 import type { WebShellSidebarSessionActionsOptions } from './WebShellSidebar';
 import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import sidebarStyles from './WebShellSidebar.module.css';
+import { writeWorkspaceExpanded } from './workspaceExpansion';
 import { setLivePresence } from '../../live/live-presence';
 import {
   clickSidebarElement as click,
@@ -14,6 +15,7 @@ import {
   flushSidebar,
   installSidebarDomShims,
   makeSidebarSession as makeSession,
+  selectSidebarView,
   useResolvedWebShellSessions,
   sidebarSessionPage,
   useSidebarSessionCatalogQuery,
@@ -564,7 +566,7 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     ).not.toBeNull();
   });
 
-  it('prioritizes the prompt spinner over the background icon and clears it on completion', async () => {
+  it('keeps concurrent background work on the prompt dot and clears its ring on completion', async () => {
     const taskSession = makeSession('background-session', {
       hasActivePrompt: true,
       hasRunningBackgroundTasks: true,
@@ -582,11 +584,9 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       await flushSidebar();
     };
     const busyMarker = () =>
+      container.querySelector(`.${sidebarStyles.sessionStatusDot}`);
+    const fallback = () =>
       container.querySelector(`.${sidebarStyles.sessionLoading}`);
-    const isBackgroundBusy = () =>
-      busyMarker()?.classList.contains(
-        sidebarStyles.sessionLoadingBackground,
-      ) === true;
     await update(true, true);
     expect(
       container.querySelector('[data-web-shell-session-running]'),
@@ -594,47 +594,50 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    // The dot is prompt-gated, so during a turn the busy marker is the only
-    // surface left that can name the background work.
-    expect(busyMarker()?.getAttribute('aria-label')).toBe('Running');
+    expect(busyMarker()?.getAttribute('aria-label')).toBe(
+      'Running · Background tasks running',
+    );
     expect(busyMarker()?.getAttribute('title')).toBe(
       'Running · Background tasks running',
     );
-    expect(isBackgroundBusy()).toBe(true);
+    expect(
+      busyMarker()?.getAttribute('data-web-shell-session-status-icon'),
+    ).toBe('running');
+    expect(busyMarker()?.querySelector('svg')).not.toBeNull();
+    expect(fallback()).toBeNull();
     await update(false, true);
+    expect(fallback()).toBeNull();
     expect(
       container.querySelector('[data-web-shell-session-running]'),
     ).toBeNull();
-    const icon = container.querySelector(
+    const tag = container.querySelector(
       '[data-web-shell-session-background-running]',
     );
-    expect(icon?.getAttribute('aria-label')).toBe('Background tasks running');
-    expect(icon?.querySelector('svg')).toBeNull();
+    const label = 'Main chat idle · Background tasks running';
+    expect(tag?.getAttribute('aria-label')).toBe(label);
+    expect(tag?.getAttribute('title')).toBe(label);
+    expect(tag?.getAttribute('data-web-shell-session-background-tag')).toBe(
+      'background-only',
+    );
+    expect(tag?.querySelector('svg')).not.toBeNull();
     expect(container.querySelector('[aria-label="Active work"]')).toBeNull();
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
     ).toBeNull();
-    // The dot is the named carrier in this shape, so the marker must stay
-    // unnamed and carry no title: the row would otherwise announce the same
-    // string twice, and the title only repeats it.
-    expect(busyMarker()?.getAttribute('aria-label')).toBeNull();
-    expect(busyMarker()?.getAttribute('title')).toBeNull();
-    expect(
-      container.querySelectorAll('[aria-label="Background tasks running"]')
-        .length,
-    ).toBe(1);
-    expect(isBackgroundBusy()).toBe(true);
+    expect(busyMarker()).toBeNull();
     await update(false, false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    expect(isBackgroundBusy()).toBe(false);
-    expect(busyMarker()?.getAttribute('title')).toBeNull();
+    expect(
+      busyMarker()?.hasAttribute('data-web-shell-session-completed-unread'),
+    ).toBe(true);
+    expect(busyMarker()?.querySelector('svg')).toBeNull();
+    expect(fallback()?.getAttribute('aria-label')).toBe('Active work');
     await update(false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    expect(isBackgroundBusy()).toBe(false);
   });
 
   it('keeps the busy marker when background work is the only activity', async () => {
@@ -662,12 +665,15 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     active.data = active.sessions;
     renderSidebar(false);
     await flushSidebar();
-    const marker = container.querySelector(`.${sidebarStyles.sessionLoading}`);
-    expect(marker).not.toBeNull();
-    expect(marker?.getAttribute('aria-label')).toBeNull();
     expect(
-      marker?.classList.contains(sidebarStyles.sessionLoadingBackground),
-    ).toBe(true);
+      container.querySelector(`.${sidebarStyles.sessionLoading}`),
+    ).toBeNull();
+    const marker = container.querySelector(
+      `.${sidebarStyles.sessionBackgroundRunning}`,
+    );
+    expect(marker?.getAttribute('aria-label')).toBe(
+      'Main chat idle · Background tasks running',
+    );
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
     ).toBeNull();
@@ -694,9 +700,7 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(archiveItem!.hasAttribute('data-disabled')).toBe(true);
   });
 
-  it('names background work on the marker when a live-starting row hides the dot', async () => {
-    // A live-starting row swaps the status dot for its own spinner, so the
-    // marker becomes the only carrier and must take the name back.
+  it('names background work on the live-starting spinner', async () => {
     active.sessions = [
       makeSession('live-bg', {
         hasRunningBackgroundTasks: true,
@@ -717,12 +721,14 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       expect(
         container.querySelector('[data-live-starting-session]'),
       ).not.toBeNull();
-      const marker = container.querySelector(
-        `.${sidebarStyles.sessionLoading}`,
-      );
-      expect(marker?.getAttribute('aria-label')).toBe(
-        'Background tasks running',
-      );
+      expect(
+        container.querySelector(`.${sidebarStyles.sessionLoading}`),
+      ).toBeNull();
+      expect(
+        container
+          .querySelector('[data-live-starting-session]')
+          ?.getAttribute('aria-label'),
+      ).toMatch(/.+ · Background tasks running$/);
     } finally {
       setLivePresence(workspace.client, undefined);
     }
@@ -1449,6 +1455,7 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       removeEventListener: vi.fn(),
     })) as unknown as typeof window.matchMedia;
     try {
+      writeWorkspaceExpanded('projects', false);
       active.sessions = [
         makeSession('session-a', {
           displayName: 'Recent coarse row',
@@ -3192,6 +3199,8 @@ describe('WebShellSidebar rail navigation', () => {
 
 describe('Recent sessions shared rows', () => {
   function enableRecentSessions() {
+    // Catalog deletion markers are scoped to the client, not the React root.
+    workspace.client = { ...workspace.client };
     const capabilities = {
       qwenCodeVersion: '1.2.3',
       features: [
@@ -3205,25 +3214,51 @@ describe('Recent sessions shared rows', () => {
     workspace.capabilities = capabilities;
   }
 
-  it('renders after Project using the same row structure, with pin and archive shortcuts before More actions', async () => {
-    enableRecentSessions();
-    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-      sessions: [active.sessions[0]],
-    });
-    renderSidebar();
-    await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    const originalRow = [
+  const recentSelector = '[data-testid="recent-sessions"]';
+  const standaloneSelector = '[data-testid="standalone-active-group"]';
+  const recentSessions = () => container.querySelector(recentSelector);
+
+  function currentRow(label: string, scope: string) {
+    const rows = [
       ...container.querySelectorAll<HTMLElement>(
         `div.${sidebarStyles.sessionRow}`,
       ),
-    ].find(
-      (row) => !recent.contains(row) && row.textContent?.includes('API review'),
-    )!;
+    ];
+    const matching = rows.filter(
+      (row) => !row.closest('[hidden]') && row.textContent?.includes(label),
+    );
+    expect(matching).toHaveLength(1);
+    const row = matching[0]!;
+    expect(row.closest(scope)).not.toBeNull();
+    expect(row.getAttribute('aria-current')).toBe('page');
+    expect(
+      rows.filter((entry) => entry.hasAttribute('aria-current')),
+    ).toHaveLength(1);
+    return row;
+  }
+
+  it('shows only hidden sessions after Project with pin and archive shortcuts before More actions', async () => {
+    enableRecentSessions();
+    connection.sessionId = 'session-b';
+    const another = makeSession('session-c', { groupId: 'group-1' });
+    active.sessions.push(another);
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: active.sessions,
+    });
+    renderSidebar();
+    await flushSidebar();
+    const project = container.querySelector('[data-sidebar-workspace]')!;
+    expect(project.textContent).toContain('API review');
+    expect(recentSessions()).toBeNull();
+    await act(async () => click(groupHeader('Backend')));
+    expect(project.textContent).not.toContain('API review');
+    const recent = recentSessions()!;
+    expect(recent.getAttribute('aria-label')).toBe('Recent activity');
+    expect(recent.textContent).not.toContain('Release notes');
+    expect(recent.querySelector('[data-focus-key="switch"]')).toBeNull();
     const row = recent.querySelector<HTMLElement>(
       `div.${sidebarStyles.sessionRow}`,
     )!;
-    expect(originalRow).toBeDefined();
     expect(
       row.querySelector(`.${sidebarStyles.sessionTextInner}`)?.textContent,
     ).toBe('API review');
@@ -3237,49 +3272,33 @@ describe('Recent sessions shared rows', () => {
     ).toEqual(['Pin', 'Archive', 'More actions']);
     expect(row.textContent).not.toContain('project');
     expect(
-      originalRow.compareDocumentPosition(recent) &
+      project.compareDocumentPosition(recent) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    click(row.querySelector<HTMLButtonElement>('[aria-label="Archive"]')!);
-    await flushSidebar();
-    expect(active.archiveSession).toHaveBeenCalledWith('session-a');
-    workspaceActions.updateSessionOrganization.mockImplementationOnce(
-      async () => {
-        workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-          sessions: [{ ...active.sessions[0], isPinned: true }],
-        });
-      },
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [another],
+    });
+    await act(async () =>
+      click(row.querySelector<HTMLButtonElement>('[aria-label="Archive"]')!),
     );
-    click(recent.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!);
-    await flushSidebar();
+    expect(active.archiveSession).toHaveBeenCalledWith('session-a');
+    expect(recentSessions()!.textContent).not.toContain('API review');
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [{ ...another, isPinned: true }],
+    });
+    await act(async () =>
+      click(
+        recentSessions()!.querySelector<HTMLButtonElement>(
+          '[aria-label="Pin"]',
+        )!,
+      ),
+    );
     expect(workspaceActions.updateSessionOrganization).toHaveBeenCalledWith(
-      'session-a',
+      'session-c',
       { isPinned: true },
     );
     expect(loadSession).not.toHaveBeenCalled();
-    expect(recent.textContent).not.toContain('API review');
-  });
-
-  it('forwards the artifact count when opening a counted recent session', async () => {
-    enableRecentSessions();
-    active.sessions = [
-      makeSession('session-a', {
-        displayName: 'API review',
-        artifactCount: 3,
-      }),
-    ];
-    active.data = active.sessions;
-    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-      sessions: active.sessions,
-    });
-    renderSidebar();
-    await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    const row = recent.querySelector<HTMLElement>(
-      `div.${sidebarStyles.sessionRow}`,
-    )!;
-    await act(async () => click(row));
-    expect(loadSession).toHaveBeenCalledWith('session-a', '/tmp/project', 3);
+    expect(recentSessions()).toBeNull();
   });
 
   it('hides a stale recent row when the pinned catalog already contains it', async () => {
@@ -3292,12 +3311,16 @@ describe('Recent sessions shared rows', () => {
     renderSidebar();
     await flushSidebar();
     expect(
-      container.querySelector('[data-testid="recent-sessions"]')?.textContent,
-    ).not.toContain('API review');
+      container.querySelector('[data-web-shell-pinned-list]')?.textContent,
+    ).toContain('API review');
+    expect(recentSessions()).toBeNull();
+    await selectSidebarView(container, 'Recent activity');
+    expect(recentSessions()!.textContent).not.toContain('API review');
   });
 
   it('refreshes Recent immediately after unpinning without waiting for polling', async () => {
     enableRecentSessions();
+    writeWorkspaceExpanded('projects', false);
     active.sessions = [
       makeSession('session-a', { displayName: 'Pinned chat', isPinned: true }),
     ];
@@ -3307,8 +3330,7 @@ describe('Recent sessions shared rows', () => {
     });
     renderSidebar(false, { sessionActions: { inlineItems: ['pin'] } });
     await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    expect(recent.textContent).not.toContain('Pinned chat');
+    expect(recentSessions()).toBeNull();
     workspaceActions.updateSessionOrganization.mockImplementationOnce(
       async () => {
         active.sessions = [{ ...active.sessions[0], isPinned: false }];
@@ -3324,65 +3346,73 @@ describe('Recent sessions shared rows', () => {
       'session-a',
       { isPinned: false },
     );
-    expect(recent.textContent).toContain('Pinned chat');
+    expect(recentSessions()?.textContent).toContain('Pinned chat');
   });
 
   it.each(['/tmp/project', undefined])(
-    'highlights only the clicked list copy with workspace %s while protecting the actual current session',
+    'highlights the current session once across views and protects it with workspace %s',
     async (workspaceCwd) => {
       enableRecentSessions();
-      active.sessions = [{ ...active.sessions[0], workspaceCwd }];
+      active.sessions = [
+        { ...active.sessions[0], workspaceCwd },
+        active.sessions[1]!,
+      ];
       active.data = active.sessions;
-      connection.sessionId = 'session-a';
       workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-        sessions: [active.sessions[0]],
+        sessions: active.sessions,
       });
       renderSidebar();
       await flushSidebar();
-      const recent = container.querySelector(
-        '[data-testid="recent-sessions"]',
+      const project = '[data-sidebar-workspace]';
+      const original = container.querySelector<HTMLElement>(
+        `${project} section[aria-label="Backend"] div.${sidebarStyles.sessionRow}`,
       )!;
-      const rows = [
-        ...container.querySelectorAll<HTMLElement>(
-          `div.${sidebarStyles.sessionRow}`,
-        ),
-      ];
-      const original = rows.find(
-        (row) =>
-          !recent.contains(row) && row.textContent?.includes('API review'),
-      )!;
-      const copy = recent.querySelector<HTMLElement>(
-        `div.${sidebarStyles.sessionRow}`,
-      )!;
-      click(copy);
+      await act(async () => click(original));
+      expect(loadSession).toHaveBeenCalledOnce();
+      connection.sessionId = 'session-a';
+      renderSidebar();
       await flushSidebar();
-      expect(copy.getAttribute('aria-current')).toBe('page');
-      expect(original.hasAttribute('aria-current')).toBe(false);
+      currentRow('API review', project);
+      expect(recentSessions()).toBeNull();
+      await selectSidebarView(container, 'Recently visited');
+      expect(container.querySelector(project)).toBeNull();
+      expect(recentSessions()!.textContent).not.toContain('Release notes');
+      expect(
+        recentSessions()!.querySelector(`.${sidebarStyles.projectsHeader}`),
+      ).toBeNull();
+      expect(
+        recentSessions()!.querySelector('[aria-label="New session"]'),
+      ).toBeNull();
+      const visited = currentRow('API review', recentSelector);
+      await act(async () => click(visited));
       renderSidebar(false, { currentSessionActive: false });
       await flushSidebar();
-      expect(copy.hasAttribute('aria-current')).toBe(false);
-      expect(original.hasAttribute('aria-current')).toBe(false);
       expect(
-        copy.querySelector<HTMLButtonElement>('[aria-label="Archive"]')!
-          .disabled,
+        recentSessions()!.querySelector('[aria-current="page"]'),
+      ).toBeNull();
+      expect(
+        recentSessions()!.querySelector<HTMLButtonElement>(
+          '[aria-label="Archive"]',
+        )!.disabled,
       ).toBe(true);
       renderSidebar(false, { currentSessionActive: true });
       await flushSidebar();
-      expect(copy.getAttribute('aria-current')).toBe('page');
-      expect(original.hasAttribute('aria-current')).toBe(false);
-      click(original);
-      await flushSidebar();
-      expect(original.getAttribute('aria-current')).toBe('page');
-      expect(copy.hasAttribute('aria-current')).toBe(false);
+      currentRow('API review', recentSelector);
+      await selectSidebarView(container, 'Recent activity');
+      expect(recentSessions()!.textContent).toContain('Release notes');
+      const activity = currentRow('API review', recentSelector);
       expect(
-        copy.querySelector<HTMLButtonElement>('[aria-label="Archive"]')!
+        activity.querySelector<HTMLButtonElement>('[aria-label="Archive"]')!
           .disabled,
       ).toBe(true);
-      expect(loadSession).not.toHaveBeenCalled();
+      await selectSidebarView(container, 'Workspace');
+      expect(recentSessions()).toBeNull();
+      await act(async () => click(currentRow('API review', project)));
+      expect(loadSession).toHaveBeenCalledOnce();
     },
   );
 
-  it('moves standalone selection across copies without restoring the current session again', async () => {
+  it('moves standalone selection across views without restoring the current session again', async () => {
     enableRecentSessions();
     connection.sessionId = 'standalone-chat';
     connection.sessionContext = { kind: 'standalone' };
@@ -3402,76 +3432,73 @@ describe('Recent sessions shared rows', () => {
       onStandaloneNotice: vi.fn(),
     });
     await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    const copy = recent.querySelector<HTMLElement>(
-      `div.${sidebarStyles.sessionRow}`,
-    )!;
-    click(copy);
-    await flushSidebar();
-    expect(copy.getAttribute('aria-current')).toBe('page');
-    const original = container
-      .querySelector('[data-testid="standalone-active-group"]')!
-      .querySelector<HTMLElement>(`div.${sidebarStyles.sessionRow}`)!;
-    click(original);
-    await flushSidebar();
-    expect(original.getAttribute('aria-current')).toBe('page');
-    expect(copy.hasAttribute('aria-current')).toBe(false);
+    currentRow('Standalone title', standaloneSelector);
+    expect(recentSessions()).toBeNull();
+    await selectSidebarView(container, 'Recently visited');
+    expect(container.querySelector(standaloneSelector)).toBeNull();
+    await act(async () =>
+      click(currentRow('Standalone title', recentSelector)),
+    );
+    await selectSidebarView(container, 'Workspace');
+    await act(async () =>
+      click(currentRow('Standalone title', standaloneSelector)),
+    );
+    expect(recentSessions()).toBeNull();
     expect(onLoadStandaloneSession).not.toHaveBeenCalled();
     expect(onSelectCurrentSession).toHaveBeenCalledTimes(2);
   });
+
+  async function startFromRecent(props: { onNewSession: () => boolean }) {
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: active.sessions,
+    });
+    renderSidebar(false, props);
+    await flushSidebar();
+    await act(async () => click(groupHeader('Backend')));
+    const create = recentSessions()!.querySelector<HTMLButtonElement>(
+      '[aria-label="New session"]',
+    )!;
+    await act(async () => click(create));
+    expect(props.onNewSession).toHaveBeenCalledWith(undefined);
+  }
 
   it.each([false, true])(
     'selects the newly created Recent row (standalone=%s)',
     async (standalone) => {
       enableRecentSessions();
       connection.sessionId = 'session-a';
-      connection.sessionContext = standalone
-        ? { kind: 'standalone' }
-        : undefined;
+      if (standalone) {
+        connection.sessionContext = { kind: 'standalone' };
+        writeWorkspaceExpanded('standalone:active', false);
+      }
+      const props = {
+        onNewSession: vi.fn(() => {
+          connection.sessionId = null;
+          return true;
+        }),
+        onLoadStandaloneSession: vi.fn(),
+        onStandaloneNotice: vi.fn(),
+      };
+      await startFromRecent(props);
+      connection.sessionId = 'created-chat';
       const createdSession = makeSession('created-chat', {
         displayName: 'Created chat',
         workspaceCwd: standalone ? '/conversations' : '/tmp/project',
         sourceType: standalone ? 'standalone' : 'default',
       });
-      const onNewSession = vi.fn(() => {
-        connection.sessionId = null;
-        return true;
-      });
-      renderSidebar(false, {
-        onNewSession,
-        onLoadStandaloneSession: vi.fn(),
-        onStandaloneNotice: vi.fn(),
-      });
-      await flushSidebar();
-      const recent = container.querySelector(
-        '[data-testid="recent-sessions"]',
-      )!;
-      const create = recent.querySelector<HTMLButtonElement>(
-        '[aria-label="New session"]',
-      )!;
-      click(create);
-      await flushSidebar();
-      expect(onNewSession).toHaveBeenCalledWith(undefined);
-      connection.sessionId = 'created-chat';
       (standalone
         ? workspace.client.listStandaloneSessionsPage
         : workspace.client.listWorkspaceSessionsPage
-      ).mockResolvedValue({
-        sessions: [createdSession],
-      });
-      renderSidebar(false, {
-        onNewSession,
-        onLoadStandaloneSession: vi.fn(),
-        onStandaloneNotice: vi.fn(),
-      });
+      ).mockResolvedValue({ sessions: [createdSession] });
+      renderSidebar(false, props);
       await flushSidebar();
-      const row = recent.querySelector('[aria-current="page"]');
-      expect(row?.textContent).toContain('Created chat');
+      currentRow('Created chat', recentSelector);
     },
   );
 
   it('resumes the catalog when session loading fails while still connecting', async () => {
     enableRecentSessions();
+    writeWorkspaceExpanded('projects', false);
     connection.status = 'connecting';
     connection.sessionId = 'session-a';
     workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
@@ -3490,7 +3517,7 @@ describe('Recent sessions shared rows', () => {
   });
 
   it.each(['restore', 'managed'])(
-    'clears pending Recent creation when leaving the draft through %s',
+    'keeps the restored session selected in its workspace after leaving the Recent draft through %s',
     async (navigation) => {
       enableRecentSessions();
       connection.sessionId = 'session-a';
@@ -3498,15 +3525,7 @@ describe('Recent sessions shared rows', () => {
         connection.sessionId = null;
         return true;
       });
-      renderSidebar(false, { onNewSession });
-      await flushSidebar();
-      const recent = container.querySelector(
-        '[data-testid="recent-sessions"]',
-      )!;
-      click(
-        recent.querySelector<HTMLButtonElement>('[aria-label="New session"]')!,
-      );
-      await flushSidebar();
+      await startFromRecent({ onNewSession });
       renderSidebar(false, { onNewSession });
       await flushSidebar();
       if (navigation === 'restore') {
@@ -3520,18 +3539,19 @@ describe('Recent sessions shared rows', () => {
       await flushSidebar();
       connection.sessionId = 'session-b';
       connection.loadingTranscript = false;
-      workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-        sessions: [makeSession('session-b', { displayName: 'Restored chat' })],
-      });
       renderSidebar(false, { onNewSession });
       await flushSidebar();
-      expect(recent.textContent).toContain('Restored chat');
-      expect(recent.querySelector('[aria-current="page"]')).toBeNull();
+      currentRow('Release notes', '[data-sidebar-workspace]');
+      expect(recentSessions()!.textContent).toContain('API review');
+      expect(recentSessions()!.textContent).not.toContain('Release notes');
+      expect(
+        recentSessions()!.querySelector('[aria-current="page"]'),
+      ).toBeNull();
     },
   );
 
   it.each(['collapse', 'pin'])(
-    'restores a visible selection after Recent %s',
+    'moves the current row to supplemental activity and back after %s',
     async (action) => {
       enableRecentSessions();
       connection.sessionId = 'session-a';
@@ -3540,40 +3560,36 @@ describe('Recent sessions shared rows', () => {
       });
       renderSidebar();
       await flushSidebar();
-      const recent = container.querySelector(
-        '[data-testid="recent-sessions"]',
+      const project = '[data-sidebar-workspace]';
+      const toggle = container.querySelector<HTMLButtonElement>(
+        `${project} button[aria-expanded]`,
       )!;
-      const copy = recent.querySelector<HTMLElement>(
-        `div.${sidebarStyles.sessionRow}`,
-      )!;
-      click(copy);
-      await flushSidebar();
-      expect(copy.getAttribute('aria-current')).toBe('page');
+      currentRow('API review', project);
+      expect(recentSessions()).toBeNull();
+      await act(async () => click(toggle));
+      const row = currentRow('API review', recentSelector);
+      await act(async () => click(row));
       if (action === 'collapse') {
-        click(
-          recent.querySelector<HTMLButtonElement>('button[aria-expanded]')!,
-        );
+        await act(async () => click(groupHeader('Recent activity')));
+        expect(recentSessions()!.textContent).not.toContain('API review');
+        await act(async () => click(groupHeader('Recent activity')));
+        currentRow('API review', recentSelector);
+        await act(async () => click(toggle));
+        currentRow('API review', project);
       } else {
-        pinned.sessions = [{ ...active.sessions[0], isPinned: true }];
-        pinned.data = pinned.sessions;
-        renderSidebar();
+        workspaceActions.updateSessionOrganization.mockImplementationOnce(
+          async () => {
+            pinned.sessions = [{ ...active.sessions[0], isPinned: true }];
+            pinned.data = pinned.sessions;
+          },
+        );
+        await act(async () =>
+          click(row.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!),
+        );
+        currentRow('API review', '[data-web-shell-pinned-list]');
       }
-      await flushSidebar();
-      expect(
-        recent.querySelector(`div.${sidebarStyles.sessionRow}`),
-      ).toBeNull();
-      const originals = [
-        ...container.querySelectorAll<HTMLElement>(
-          `div.${sidebarStyles.sessionRow}`,
-        ),
-      ].filter(
-        (row) =>
-          !recent.contains(row) && row.textContent?.includes('API review'),
-      );
-      expect(originals.length).toBeGreaterThan(0);
-      expect(
-        originals.some((row) => row.getAttribute('aria-current') === 'page'),
-      ).toBe(true);
+      expect(recentSessions()).toBeNull();
+      expect(loadSession).not.toHaveBeenCalled();
     },
   );
 
@@ -3598,33 +3614,28 @@ describe('Recent sessions shared rows', () => {
       sessionActions: { items: ['details'] },
     });
     await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    await selectSidebarView(container, 'Recent activity');
+    const recent = recentSessions()!;
     expect(recent.textContent).toContain('Independent chat');
     const archive = recent.querySelector<HTMLButtonElement>(
       '[aria-label="Archive"]',
     );
-    if (archive && !archive.disabled) click(archive);
-    await flushSidebar();
+    expect(archive?.disabled).toBe(true);
+    await act(async () => archive!.click());
     expect(workspace.client.archiveStandaloneSessions).not.toHaveBeenCalled();
   });
-  it('does not leave a pending Recent selection when creation is cancelled', async () => {
+
+  it('does not steal selection from the workspace after Recent creation is cancelled', async () => {
     enableRecentSessions();
     connection.sessionId = 'session-a';
     const onNewSession = vi.fn(() => false);
-    renderSidebar(false, { onNewSession });
-    await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    click(
-      recent.querySelector<HTMLButtonElement>('[aria-label="New session"]')!,
-    );
-    await flushSidebar();
+    await startFromRecent({ onNewSession });
+    currentRow('API review', recentSelector);
     connection.sessionId = 'session-b';
-    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-      sessions: [makeSession('session-b')],
-    });
     renderSidebar(false, { onNewSession });
     await flushSidebar();
-    expect(recent.querySelector('[aria-current="page"]')).toBeNull();
+    currentRow('Release notes', '[data-sidebar-workspace]');
+    expect(recentSessions()!.querySelector('[aria-current="page"]')).toBeNull();
   });
 
   it('archives no-workspace sessions through their own endpoint and refreshes both lists', async () => {
@@ -3647,7 +3658,14 @@ describe('Recent sessions shared rows', () => {
       onStandaloneNotice: vi.fn(),
     });
     await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const group = container.querySelector(standaloneSelector)!;
+    expect(group.textContent).toContain('Independent chat');
+    expect(recentSessions()).toBeNull();
+    await act(async () =>
+      click(group.querySelector<HTMLButtonElement>('button[aria-expanded]')!),
+    );
+    const recent = recentSessions()!;
+    expect(recent.textContent).toContain('Independent chat');
     const pin = recent.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!;
     expect(pin.disabled).toBe(true);
     expect(pin.title).toContain('not supported');
@@ -3656,10 +3674,8 @@ describe('Recent sessions shared rows', () => {
     expect(workspace.client.archiveStandaloneSessions).toHaveBeenCalledWith([
       'standalone-chat',
     ]);
-    expect(recent.textContent).not.toContain('Independent chat');
-    expect(
-      container.querySelector('[data-testid="standalone-active-group"]'),
-    ).toBeNull();
+    expect(recentSessions()).toBeNull();
+    expect(container.querySelector(standaloneSelector)).toBeNull();
     expect(active.archiveSession).not.toHaveBeenCalled();
   });
 
@@ -3718,23 +3734,15 @@ describe('Recent sessions shared rows', () => {
       });
       renderSidebar();
       await flushSidebar();
-      const recent = container.querySelector(
-        '[data-testid="recent-sessions"]',
-      )!;
+      expect(recentSessions()).toBeNull();
       const hover = async (element: HTMLElement) => {
         await act(async () => {
           element.dispatchEvent(new Event('pointerover', { bubbles: true }));
           await new Promise((resolve) => setTimeout(resolve, 350));
         });
       };
-      const row = [
-        ...container.querySelectorAll<HTMLElement>(
-          `div.${sidebarStyles.sessionRow}`,
-        ),
-      ].find(
-        (candidate) =>
-          !recent.contains(candidate) &&
-          candidate.textContent?.includes('API review'),
+      const row = container.querySelector<HTMLElement>(
+        `[data-sidebar-workspace="/tmp/project"] section[aria-label="Backend"] div.${sidebarStyles.sessionRow}`,
       )!;
       const otherHoverTargets =
         kind === 'group'
@@ -3828,7 +3836,8 @@ describe('Recent sessions shared rows', () => {
     });
     renderSidebar();
     await flushSidebar();
-    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    await selectSidebarView(container, 'Recent activity');
+    const recent = recentSessions()!;
     const archiveButtons = [
       ...recent.querySelectorAll<HTMLButtonElement>('[aria-label="Archive"]'),
     ];
@@ -4144,5 +4153,33 @@ describe('Recent sessions shared rows', () => {
       ];
       vi.useRealTimers();
     }
+  });
+  it('R12-3: a collapsed primary still loads groups on live state', async () => {
+    // Expansion-scoped groups: a collapsed primary has no catalog to await.
+    const features = ['session_organization', 'workspace_session_live_state'];
+    const workspaces = [
+      { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+    ];
+    connection.capabilities = { v: 1, features, workspaces };
+    workspace.capabilities = { v: 1, features, workspaces };
+    const client = workspace.client as unknown as Record<string, unknown>;
+    client.getWorkspaceSessionLiveState = vi.fn().mockResolvedValue({
+      v: 1,
+      catalogVersion: { revision: 1 },
+      sessions: [],
+    });
+    client.listSessionsCatalog = vi
+      .fn()
+      .mockResolvedValue({ v: 1, workspaces: [] });
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:ws-a',
+      'false',
+    );
+    workspaceActions.listSessionGroups.mockClear();
+    renderSidebar();
+    await act(async () => {
+      for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    });
+    expect(workspaceActions.listSessionGroups).toHaveBeenCalled();
   });
 });

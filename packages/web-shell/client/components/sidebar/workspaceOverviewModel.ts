@@ -15,6 +15,7 @@ import type {
   WorkspaceExtensionProjection,
 } from '@qwen-code/sdk/daemon';
 import type { useI18n } from '../../i18n';
+import { isDiagnosticMcpServerRow } from '../../hooks/mcp-status-row-filter';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -99,10 +100,17 @@ export interface WorkspaceMcpSummary {
 export function summarizeMcp(
   status: DaemonWorkspaceMcpStatus,
 ): WorkspaceMcpSummary {
+  // Bundled built-in servers and runtime-only pool diagnostic rows are
+  // managed outside user MCP settings; exclude them so starting or reclaiming
+  // their pooled process never changes the "configured" count shown here or
+  // on the MCP management page.
+  const managedServers = status.servers.filter(
+    (server) => !isDiagnosticMcpServerRow(server),
+  );
   let connected = 0;
   let failed = 0;
   let disabled = 0;
-  for (const server of status.servers) {
+  for (const server of managedServers) {
     if (server.disabled) {
       disabled += 1;
       continue;
@@ -113,7 +121,7 @@ export function summarizeMcp(
   return {
     initialized: status.initialized,
     discoveryState: status.discoveryState,
-    configured: status.servers.length,
+    configured: managedServers.length,
     connected,
     failed,
     disabled,
@@ -138,7 +146,7 @@ export function summarizeSkills(
 
 export interface WorkspaceExtensionsSummary {
   total: number;
-  active: number;
+  active?: number;
 }
 
 export function summarizeExtensions(
@@ -155,8 +163,8 @@ export function summarizeExtensions(
 export interface WorkspaceChannelsSummary {
   configured: number;
   /** Instances whose worker is connected (fully or partially). */
-  connected: number;
-  failed: number;
+  connected?: number;
+  failed?: number;
 }
 
 export function summarizeChannels(
@@ -367,13 +375,15 @@ export function formatOverviewValue(
       return String(snapshot.skills!.enabled);
     case 'extensions': {
       const ext = snapshot.extensions!;
-      return ext.active === ext.total
+      return ext.active === undefined || ext.active === ext.total
         ? String(ext.total)
         : `${ext.active}/${ext.total}`;
     }
     case 'channels': {
       const ch = snapshot.channels!;
-      return ch.configured === 0 ? '0' : `${ch.connected}/${ch.configured}`;
+      return ch.connected === undefined || ch.configured === 0
+        ? String(ch.configured)
+        : `${ch.connected}/${ch.configured}`;
     }
     case 'context':
       return String(snapshot.context!.fileCount);
@@ -411,6 +421,7 @@ export function overviewDetail(
     }
     case 'extensions': {
       const ext = snapshot.extensions!;
+      if (ext.active === undefined) return String(ext.total);
       return t('sidebar.overview.extensionsDetail', {
         total: ext.total,
         active: ext.active,
@@ -418,6 +429,8 @@ export function overviewDetail(
     }
     case 'channels': {
       const ch = snapshot.channels!;
+      if (ch.connected === undefined || ch.failed === undefined)
+        return String(ch.configured);
       return t('sidebar.overview.channelsDetail', {
         configured: ch.configured,
         connected: ch.connected,

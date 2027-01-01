@@ -38,6 +38,7 @@ export type ModelPurpose =
   | 'suggestion'
   | 'generate'
   | 'hook_prompt'
+  | 'image_understanding'
   | 'web_fetch';
 
 /**

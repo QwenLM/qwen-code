@@ -65,29 +65,41 @@ vi.mock(
     matchRemotes: () => ({ matched: ['origin'] }),
   }),
 );
-vi.mock('./worktree.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./worktree.js')>();
-  return {
-    ...actual,
-    networkGit: (args: string[]) => {
-      const out = actual.networkGit(args);
-      mocks.afterFetch?.();
-      return out;
-    },
-  };
-});
-vi.mock('../review/lib/git.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../review/lib/git.js')>();
-  return {
-    ...actual,
-    gitRaw: (...args: string[]) => {
-      if (mocks.failListings && args.includes('--ignored')) {
-        throw new Error('simulated listing failure (ENOBUFS)');
-      }
-      return actual.gitRaw(...args);
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/worktree.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/autofix-pr/worktree.js')
+      >();
+    return {
+      ...actual,
+      networkGit: (args: string[]) => {
+        const out = actual.networkGit(args);
+        mocks.afterFetch?.();
+        return out;
+      },
+    };
+  },
+);
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/git.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/git.js')
+      >();
+    return {
+      ...actual,
+      gitRaw: (...args: string[]) => {
+        if (mocks.failListings && args.includes('--ignored')) {
+          throw new Error('simulated listing failure (ENOBUFS)');
+        }
+        return actual.gitRaw(...args);
+      },
+    };
+  },
+);
 
 import { runSync } from './sync.js';
 import {

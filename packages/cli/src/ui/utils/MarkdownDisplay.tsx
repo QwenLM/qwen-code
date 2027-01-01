@@ -209,12 +209,13 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
   isPending,
   availableTerminalHeight,
   contentWidth,
-  textColor = theme.text.primary,
+  textColor: explicitTextColor,
   sourceCopyIndexOffsets,
   sourceCopyText,
   showSourceCopyHints = true,
   enforceHeightBudget = false,
 }) => {
+  const textColor = explicitTextColor ?? theme.text.primary;
   const { renderMode } = useRenderMode();
   const showLineNumbers =
     React.useContext(SettingsContext)?.merged.ui?.showLineNumbers ?? true;
@@ -571,7 +572,9 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
       case 'rule':
         addContentBlock(
           <Box key={key}>
-            <Text dimColor>---</Text>
+            <Text color={theme.border.default}>
+              {'─'.repeat(Math.max(3, Math.min(contentWidth, 64)))}
+            </Text>
           </Box>,
         );
         break;
@@ -585,23 +588,43 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
           />,
         );
         break;
-      case 'heading':
+      case 'heading': {
+        const headingColor =
+          explicitTextColor ??
+          (activeTheme.name === 'NoColor'
+            ? undefined
+            : activeTheme.type === 'light'
+              ? block.level === 1
+                ? '#3B4FC4'
+                : block.level === 2
+                  ? '#1D4ED8'
+                  : block.level === 3
+                    ? '#27272A'
+                    : theme.text.secondary
+              : block.level === 1
+                ? '#A5B4FC'
+                : block.level === 2
+                  ? '#93C5FD'
+                  : block.level === 3
+                    ? '#E4E4E7'
+                    : theme.text.secondary);
         addContentBlock(
           <Box key={key}>
             <Text
               bold={block.level <= 3}
-              italic={block.level === 4}
-              color={textColor}
+              italic={block.level >= 4}
+              color={headingColor}
             >
               <RenderInline
                 text={block.text}
-                textColor={textColor}
+                textColor={headingColor}
                 enableInlineMath={renderVisualBlocks}
               />
             </Text>
           </Box>,
         );
         break;
+      }
       case 'list':
         addContentBlock(
           <RenderListItem
@@ -933,11 +956,11 @@ interface RenderBlockquoteProps {
 
 const RenderBlockquoteInternal: React.FC<RenderBlockquoteProps> = ({
   quoteText,
-  textColor = theme.text.primary,
+  textColor = theme.text.secondary,
   enableInlineMath = true,
 }) => (
   <Box paddingLeft={BLOCKQUOTE_PREFIX_PADDING} flexDirection="row">
-    <Text color={theme.text.secondary}>│ </Text>
+    <Text color={theme.ui.comment}>│ </Text>
     <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
       <Text wrap="wrap" color={textColor} italic>
         <RenderInline
@@ -979,13 +1002,16 @@ const RenderListItemInternal: React.FC<RenderListItemProps> = ({
         : `${marker} `;
   const prefixWidth = stringWidth(prefix);
 
+  const prefixColor =
+    checked === true ? theme.status.success : theme.text.secondary;
+
   return (
     <Box
       paddingLeft={indentation + LIST_ITEM_PREFIX_PADDING}
       flexDirection="row"
     >
       <Box width={prefixWidth}>
-        <Text color={textColor}>{prefix}</Text>
+        <Text color={prefixColor}>{prefix}</Text>
       </Box>
       <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
         <Text wrap="wrap" color={textColor}>

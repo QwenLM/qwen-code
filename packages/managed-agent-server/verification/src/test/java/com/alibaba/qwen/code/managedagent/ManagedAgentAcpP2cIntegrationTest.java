@@ -7,8 +7,8 @@ import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
@@ -85,7 +85,7 @@ class ManagedAgentAcpP2cIntegrationTest {
     private static final String SESSION = "s-p2c";
 
     private final HttpClient http = HttpClient.newHttpClient();
-    private final CopyOnWriteArrayList<PublicEvent> events = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<EventRecord> events = new CopyOnWriteArrayList<>();
     private final AtomicBoolean sessionDeleted = new AtomicBoolean(false);
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
@@ -118,11 +118,11 @@ class ManagedAgentAcpP2cIntegrationTest {
         when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
                 isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws-1", "."))))
                 .thenReturn(new CommandAdmission(SESSION, null, "active", false));
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
                 .thenAnswer(invocation -> {
                     long after = invocation.getArgument(3);
-                    List<PublicEvent> page = new ArrayList<>();
-                    for (PublicEvent event : events) {
+                    List<EventRecord> page = new ArrayList<>();
+                    for (EventRecord event : events) {
                         if (event.sequence() > after) {
                             page.add(event);
                         }
@@ -445,7 +445,7 @@ class ManagedAgentAcpP2cIntegrationTest {
         // 2. Synthetic id-less state_resync_required on ReplayCursorExpired.
         sessionDeleted.set(false);
         events.clear();
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
                 .thenThrow(new ReplayCursorExpired(new ReplayWindow(10L, 10L)));
         String resyncConn = initializeHttp();
         try (BufferedReader control = openSse(resyncConn, null, null)) {
@@ -467,7 +467,7 @@ class ManagedAgentAcpP2cIntegrationTest {
         }
 
         // 3. Synthetic id-less stream_error on transient 503 error (no internal detail leakage).
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
                 .thenThrow(new ManagedAgentException(503, "storage_unavailable", "internal sql detail"));
         String errorConn = initializeHttp();
         try (BufferedReader control = openSse(errorConn, null, null)) {
@@ -489,11 +489,11 @@ class ManagedAgentAcpP2cIntegrationTest {
 
         // 4. WebSocket session stream delivers _qwen/notify permission_resolved and state_resync_required.
         events.clear();
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
                 .thenAnswer(invocation -> {
                     long after = invocation.getArgument(3);
-                    List<PublicEvent> page = new ArrayList<>();
-                    for (PublicEvent event : events) {
+                    List<EventRecord> page = new ArrayList<>();
+                    for (EventRecord event : events) {
                         if (event.sequence() > after) {
                             page.add(event);
                         }
@@ -629,9 +629,9 @@ class ManagedAgentAcpP2cIntegrationTest {
         throw new IOException("ACP stream ended before the next frame.");
     }
 
-    private static PublicEvent event(long sequence, String type, Map<String, Object> data, boolean terminal) {
-        return new PublicEvent(1, 1, sequence, "event-" + sequence, SESSION, null, null, null,
-                type, sequence, data, terminal);
+    private static EventRecord event(long sequence, String type, Map<String, Object> data, boolean terminal) {
+        return new EventRecord(TENANT, SESSION, sequence, "event-" + sequence, null, type, data, terminal,
+                null, sequence);
     }
 
     private URI uri(String path) {

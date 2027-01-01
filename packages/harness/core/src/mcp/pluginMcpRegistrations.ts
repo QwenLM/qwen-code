@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import stableStringify from 'json-stable-stringify';
 import type { McpServerRegistration } from './mcpManager.js';
@@ -28,6 +29,11 @@ export function pluginMcpRegistrations(
     name: owner.name,
     path: owner.path,
     id: owner.id,
+    // Two workspaces can use the same cached install and endpoint. Include
+    // the canonical workspace in both the pool digest and OAuth identity.
+    ...(owner.projectDirectory && {
+      projectDirectory: realpathSync(owner.projectDirectory),
+    }),
     ...(owner.version !== undefined && { version: owner.version }),
   };
   const rootsDir = owner.path ?? defaultRootsDir;

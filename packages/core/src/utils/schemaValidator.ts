@@ -210,6 +210,28 @@ function isExactJsonValue(value: unknown): boolean {
 // Each strict schema gets its own isolated Ajv instance cached by object
 // identity so distinct schema objects never collide on `$id` and short-lived
 // schemas are garbage-collected.
+const strictCompileAjvCache = new Map<string, Ajv>();
+const SCHEMA_MAP_KEYS = new Set([
+  'properties',
+  'patternProperties',
+  'dependentSchemas',
+  '$defs',
+  'definitions',
+]);
+function hasSchemaIdKey(
+  v: unknown,
+  seen = new Set<unknown>(),
+  isMapContainer = false,
+): boolean {
+  if (!v || typeof v !== 'object' || seen.has(v)) return false;
+  seen.add(v);
+  if (Array.isArray(v)) return v.some((x) => hasSchemaIdKey(x, seen));
+  if (!isMapContainer && ('$id' in v || 'id' in v)) return true;
+  return Object.entries(v).some(([k, val]) =>
+    hasSchemaIdKey(val, seen, !isMapContainer && SCHEMA_MAP_KEYS.has(k)),
+  );
+}
+
 const strictValidators = new WeakMap<
   object,
   { ajv: Ajv; validate: ValidateFunction }
@@ -292,6 +314,7 @@ export class SchemaValidator {
     // or anything using a custom `format`. Keep typo detection;
     // tolerate the looser-but-still-spec-valid patterns users actually
     // ship in `--json-schema`.
+    const draft2020 = isDraft2020Uri((schema as { $schema?: unknown }).$schema);
     const strictOptions = {
       strictSchema: true, // catches unknown keywords (typos)
       strictRequired: false, // allow `required` without `properties`
@@ -300,17 +323,30 @@ export class SchemaValidator {
       allowUnionTypes: true, // type: ["a","b"]
       allowMatchingProperties: options.allowMatchingProperties === true,
     };
-    const strictAjv: Ajv = isDraft2020Uri(
-      (schema as { $schema?: unknown }).$schema,
-    )
-      ? new Ajv2020Class(strictOptions)
-      : new AjvClass(strictOptions);
-    addFormatsFunc(strictAjv);
+    const reuse = !hasSchemaIdKey(schema);
+    const key = `${draft2020}:${strictOptions.allowMatchingProperties}`;
+    let strictAjv = reuse ? strictCompileAjvCache.get(key) : undefined;
+    if (!strictAjv) {
+      const created: Ajv = new (draft2020 ? Ajv2020Class : AjvClass)(
+        strictOptions,
+      );
+      addFormatsFunc(created);
+      if (reuse) strictCompileAjvCache.set(key, created);
+      strictAjv = created;
+    }
     try {
       strictAjv.compile(schema as AnySchema);
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
+    } finally {
+      if (reuse) {
+        try {
+          strictAjv.removeSchema(schema as AnySchema);
+        } catch {
+          // Ignore cleanup errors for schemas rejected before registration.
+        }
+      }
     }
   }
 

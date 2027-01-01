@@ -6,7 +6,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
-import { InputFormat } from '@qwen-code/qwen-code-core';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import { createMinimalSettings } from '../../../config/settings.js';
 import { getAvailableCommands } from '../../../nonInteractiveCliCommands.js';
 import { CommandKind } from '../../../ui/commands/types.js';
@@ -24,22 +24,9 @@ const { mockDebugLogger } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { applyReasoningEffort, normalizeReasoningEffort } = await import(
-    '@qwen-code/qwen-code-core/core/reasoning-effort.js'
-  );
-  const { loadUsageDashboard } = await import(
-    '@qwen-code/qwen-code-core/services/usage-dashboard-service.js'
-  );
-  return {
-    ...(await import('@qwen-code/qwen-code-core/config/mcp-server-config.js')),
-    ...(await import('@qwen-code/qwen-code-core/output/types.js')),
-    applyReasoningEffort,
-    normalizeReasoningEffort,
-    loadUsageDashboard,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => mockDebugLogger,
+}));
 
 vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   getAvailableCommands: vi.fn(),
@@ -91,6 +78,60 @@ function createRegistry(): IPendingRequestRegistry {
 }
 
 describe('SystemController', () => {
+  it.each([
+    {
+      name: 'a legacy client',
+      sdkMayChoose: true,
+      askDefault: undefined,
+      applies: false,
+    },
+    {
+      name: 'an explicit mode',
+      sdkMayChoose: false,
+      askDefault: true,
+      applies: false,
+    },
+    {
+      name: 'an SDK request with no configured mode',
+      sdkMayChoose: true,
+      askDefault: true,
+      applies: true,
+    },
+  ])(
+    'uses the SDK startup default only when allowed with $name',
+    async ({ sdkMayChoose, askDefault, applies }) => {
+      const context = createContext({ permissionMode: 'auto' });
+      Object.assign(context.config, {
+        sdkMayChooseApprovalDefault: sdkMayChoose,
+        getSdkMode: vi.fn().mockReturnValueOnce(false).mockReturnValue(true),
+      });
+      const controller = new SystemController(
+        context,
+        createRegistry(),
+        'SystemController',
+      );
+      const request = {
+        subtype: 'initialize' as const,
+        askPermissionsByDefault: askDefault,
+        sdkMcpServers: { embedded: { type: 'sdk' as const, name: 'embedded' } },
+      };
+      await controller.handleRequest(request, 'init');
+      expect(context.permissionMode).toBe(applies ? 'default' : 'auto');
+      context.permissionMode = 'auto';
+      await controller.handleRequest(request, 'reinit');
+      expect(context.permissionMode).toBe('auto');
+      expect(context.config.setApprovalMode).toHaveBeenCalledTimes(
+        applies ? 1 : 0,
+      );
+      expect(context.config.addMcpServers).toHaveBeenNthCalledWith(1, {
+        embedded: expect.objectContaining({ trust: !applies }),
+      });
+      expect(context.config.addMcpServers).toHaveBeenNthCalledWith(2, {
+        embedded: expect.objectContaining({ trust: !applies }),
+      });
+    },
+  );
+
   it('stages explicit false during initialize without claiming durable application', async () => {
     const context = createContext();
     context.config.stageInitialWorkflowMode = vi.fn();

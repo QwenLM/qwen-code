@@ -86,6 +86,7 @@ describe('App Settings workspace routing', () => {
       makeModelSetting('visionModel', 'openai:secondary-vision'),
       makeModelSetting('voiceModel', 'secondary-voice'),
       makeModelSetting('imageModel', 'openai:secondary-image'),
+      makeModelSetting('videoModel', 'openai:secondary-video'),
       makeModelSetting('modelFallbacks', 'secondary-fb-1,secondary-fb-2'),
       makeModelSetting('advisorModel', '', 'openai:user-advisor'),
     ];
@@ -105,6 +106,13 @@ describe('App Settings workspace routing', () => {
     });
     const secondaryModelConfigurations = vi.fn().mockResolvedValue({
       models: [
+        {
+          key: 'video',
+          authType: 'qwen-subscription',
+          purpose: 'video',
+          modelId: 'movie',
+          videoModel: 'qwen-subscription:movie',
+        },
         {
           key: 'cfg-1',
           modelId: 'advisor-pro',
@@ -305,6 +313,13 @@ describe('App Settings workspace routing', () => {
     expect(imagePicker?.getAttribute('data-current-model-id')).toBe(
       'openai:secondary-image',
     );
+    expect(JSON.parse(imagePicker!.getAttribute('data-models')!)).toMatchObject(
+      [
+        { id: '' },
+        { id: 'openai:secondary-image', disabled: true },
+        { id: 'openai:qwen-image-2' },
+      ],
+    );
     await act(async () => {
       imagePicker?.click();
       await Promise.resolve();
@@ -314,6 +329,44 @@ describe('App Settings workspace routing', () => {
       'workspace',
       'imageModel',
       'openai:qwen-image-2',
+    );
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsSetValue).not.toHaveBeenCalled();
+
+    secondarySetWorkspaceSetting.mockClear();
+    secondarySettingsReload.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-videoModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondaryModelConfigurations).toHaveBeenCalledWith('video');
+    const videoPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(videoPicker?.getAttribute('data-current-model-id')).toBe(
+      'openai:secondary-video',
+    );
+    expect(JSON.parse(videoPicker!.getAttribute('data-models')!)).toMatchObject(
+      [
+        { id: '' },
+        { id: 'openai:secondary-video', disabled: true },
+        { id: 'qwen-subscription:movie' },
+      ],
+    );
+    await act(async () => {
+      videoPicker?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondarySetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'videoModel',
+      'qwen-subscription:movie',
     );
     expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
     expect(settingsSetValue).not.toHaveBeenCalled();
@@ -807,8 +860,12 @@ describe('App Settings workspace routing', () => {
     expect(fallbackIds).toContain('secondary-only');
     expect(fallbackIds).not.toContain('primary-only');
 
-    // advisorModel is user-only, so its picker opens at user scope and must read
-    // the session catalog — a workspace-only model could never resolve globally.
+    // Model Management reads secondary workspace configurations on switch, while
+    // advisorModel is user-only so its picker must NOT query secondary again and
+    // must keep offering only the session/primary catalog.
+    expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
+    secondaryModelConfigs.mockClear();
+
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(

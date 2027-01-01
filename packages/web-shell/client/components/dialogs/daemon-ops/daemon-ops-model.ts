@@ -16,14 +16,17 @@ export const IDLE_LONG_HELD_MS = 2 * 60 * 60 * 1000;
 export const ACTIVE_LONG_HELD_MS = 6 * 60 * 60 * 1000;
 export const HIGH_QUEUE_THRESHOLD = 2;
 
-export type DiagnosticsSessionFilter =
-  | 'all'
-  | 'running'
-  | 'evicted'
-  | 'releasable';
+export const DIAGNOSTICS_SESSION_FILTERS = [
+  'all',
+  'running',
+  'background',
+  'evicted',
+  'releasable',
+  'pending_permissions',
+] as const;
 
-export const DIAGNOSTICS_SESSION_FILTERS: readonly DiagnosticsSessionFilter[] =
-  ['all', 'running', 'evicted', 'releasable'];
+export type DiagnosticsSessionFilter =
+  (typeof DIAGNOSTICS_SESSION_FILTERS)[number];
 
 export type DiagnosticsSessionRiskKind =
   | 'evicted'
@@ -89,7 +92,8 @@ export function classifyDiagnosticsSession(
   const isCurrent =
     currentSessionId !== undefined && session.sessionId === currentSessionId;
   const canCancel = isRunning;
-  const canRelease = !isRunning && !isCurrent;
+  const canRelease =
+    !isRunning && !session.hasRunningBackgroundTasks && !isCurrent;
 
   const riskFlags: DiagnosticsSessionRiskFlag[] = [];
   if (hasEvictions) {
@@ -136,10 +140,14 @@ export function matchesDiagnosticsSessionFilter(
       return true;
     case 'running':
       return entry.isRunning;
+    case 'background':
+      return entry.session.hasRunningBackgroundTasks === true;
     case 'evicted':
       return entry.hasEvictions;
     case 'releasable':
       return entry.canRelease;
+    case 'pending_permissions':
+      return entry.session.pendingPermissionCount > 0;
   }
 }
 
@@ -149,13 +157,19 @@ export function computeDiagnosticsSessionCounts(
   const counts: DiagnosticsSessionCounts = {
     all: entries.length,
     running: 0,
+    background: 0,
     evicted: 0,
     releasable: 0,
+    pending_permissions: 0,
   };
   for (const entry of entries) {
     if (entry.isRunning) counts.running += 1;
+    if (entry.session.hasRunningBackgroundTasks) counts.background += 1;
     if (entry.hasEvictions) counts.evicted += 1;
     if (entry.canRelease) counts.releasable += 1;
+    if (entry.session.pendingPermissionCount > 0) {
+      counts.pending_permissions += 1;
+    }
   }
   return counts;
 }

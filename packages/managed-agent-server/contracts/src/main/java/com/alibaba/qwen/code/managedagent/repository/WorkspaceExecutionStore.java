@@ -94,8 +94,16 @@ public interface WorkspaceExecutionStore {
 
     public boolean isExternal(ContextBinding binding);
 
+    public default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
+
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority);
+
+    /** Authorizes a registered shared external Workspace without an owning Session. */
+    public default void authorizeExternalWorkspace(String tenantId, String workspaceId,
+            long workspaceGeneration, String actorId) {
+        throw unavailable();
+    }
 
     public void requireExternalExecution(ContextBinding binding);
 

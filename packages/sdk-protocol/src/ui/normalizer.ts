@@ -13,6 +13,7 @@ import type {
 } from '@qwen-code/sdk/daemon/types';
 import { DAEMON_ERROR_KINDS, parseDaemonBackgroundTurn } from '../turns.js';
 import {
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   asKnownDaemonEvent,
   isModLogData,
   isSettingsChangedData,
@@ -31,6 +32,7 @@ import { DAEMON_PLAN_TOOL_CALL_ID } from './types.js';
 import { createDaemonToolResultTextPreview } from './toolPreview.js';
 import {
   capDetails,
+  capToolName,
   getFirstString,
   getOutputText,
   getString,
@@ -116,15 +118,29 @@ export function normalizeDaemonEvent(
     case 'permission_already_resolved':
       return normalizePermissionResolved(event, base);
     case 'model_switched':
-      if (isRecord(event.data) && event.data['subscriptionSignedOut'] === true)
+      if (
+        isRecord(event.data) &&
+        (event.data['initialSelection'] === true ||
+          event.data['subscriptionSignedOut'] === true ||
+          event.data['reconciled'] === true)
+      )
         return [];
-      return [
-        {
-          ...base,
-          type: 'model.changed',
-          modelId: getString(event.data, 'modelId') ?? 'unknown',
-        },
-      ];
+      {
+        const modelId = getString(event.data, 'modelId') ?? 'unknown';
+        const previousModelId = getString(event.data, 'previousModelId');
+        const modelLabel = getString(event.data, 'modelLabel');
+        const previousModelLabel = getString(event.data, 'previousModelLabel');
+        return [
+          {
+            ...base,
+            type: 'model.changed',
+            modelId,
+            ...(previousModelId ? { previousModelId } : {}),
+            ...(modelLabel ? { modelLabel } : {}),
+            ...(previousModelLabel ? { previousModelLabel } : {}),
+          },
+        ];
+      }
     case 'model_switch_failed':
       return [
         {
@@ -303,10 +319,12 @@ export function normalizeDaemonEvent(
       return normalizeSessionBranched(event, base);
 
     case 'prompt_cancelled': {
-      // Forward the optional `reason` (e.g. `'forward_failed'` from the
-      // bridge's C3 compensating broadcast) so consumers can distinguish a
-      // user cancel from a forward failure.
-      const reason = stringField(event.data, 'reason');
+      // Forward the optional cancellation reason (`reason` or `cancelReason`)
+      // so consumers can distinguish user-initiated stops, interaction
+      // timeouts, and forward failures.
+      const reason =
+        stringField(event.data, 'reason') ??
+        stringField(event.data, 'cancelReason');
       return [
         { ...base, type: 'prompt.cancelled', ...(reason ? { reason } : {}) },
       ];
@@ -317,6 +335,8 @@ export function normalizeDaemonEvent(
         ? normalizePromptCancellation(
             isRecord(event.data) ? event.data['promptCancelled'] : undefined,
             base,
+            stringField(event.data, 'reason') ??
+              stringField(event.data, 'cancelReason'),
           )
         : [];
 
@@ -326,6 +346,7 @@ export function normalizeDaemonEvent(
     case 'mid_turn_message_injected':
       return normalizeMidTurnMessageInjected(event, base);
 
+    case 'mid_turn_messages_reordered':
     case 'pending_prompt_added':
     case 'pending_prompt_started':
     case 'pending_prompt_completed':
@@ -342,19 +363,54 @@ export function normalizeDaemonEvent(
               command,
               ...(cwd ? { cwd } : {}),
             },
-            { ...base, type: 'user.text.delta', text: `$ ${command}` },
           ]
         : [];
     }
     case 'user_shell_result': {
-      const exitCode = numberField(event.data, 'exitCode');
-      const aborted =
-        isRecord(event.data) &&
-        (event.data as Record<string, unknown>)['aborted'] === true;
-      const text = aborted
-        ? 'Shell command was aborted'
-        : `Shell command exited with code ${exitCode ?? 'unknown'}`;
-      return [{ ...base, type: 'status', text }];
+      const rawExitCode = isRecord(event.data)
+        ? event.data['exitCode']
+        : undefined;
+      const exitCode =
+        typeof rawExitCode === 'number' && Number.isFinite(rawExitCode)
+          ? rawExitCode
+          : rawExitCode === null
+            ? null
+            : undefined;
+      const rawSignal = isRecord(event.data) ? event.data['signal'] : undefined;
+      const signal =
+        typeof rawSignal === 'number' && Number.isFinite(rawSignal)
+          ? rawSignal
+          : typeof rawSignal === 'string'
+            ? rawSignal
+            : rawSignal === null
+              ? null
+              : undefined;
+      const rawAborted = isRecord(event.data)
+        ? event.data['aborted']
+        : undefined;
+      const rawTimedOut = isRecord(event.data)
+        ? event.data['timedOut']
+        : undefined;
+      const rawTruncated = isRecord(event.data)
+        ? event.data['truncated']
+        : undefined;
+      const error = stringField(event.data, 'error');
+      return [
+        {
+          ...base,
+          type: 'user.shell.result',
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+          ...(typeof rawAborted === 'boolean' ? { aborted: rawAborted } : {}),
+          ...(typeof rawTimedOut === 'boolean'
+            ? { timedOut: rawTimedOut }
+            : {}),
+          ...(typeof rawTruncated === 'boolean'
+            ? { truncated: rawTruncated }
+            : {}),
+          ...(error ? { error } : {}),
+        },
+      ];
     }
 
     case 'mod_log': {
@@ -399,6 +455,7 @@ export function normalizeDaemonEvent(
       return normalizeApprovalModeChanged(event, base);
 
     // ── Workspace events ──────────────────────────────────────
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
     case 'git_branch_changed':
       return [];
 
@@ -463,6 +520,34 @@ export function normalizeDaemonEvent(
         Number.isInteger(revision) &&
         revision >= 0
         ? [{ ...base, type: 'session.source.changed', sessionId, revision }]
+        : [];
+    }
+
+    case 'swarm_updated': {
+      const sessionId = getString(event.data, 'sessionId');
+      const swarmId = getString(event.data, 'swarmId');
+      const head = isRecord(event.data) ? event.data['head'] : undefined;
+      const revision = isRecord(event.data)
+        ? event.data['revision']
+        : undefined;
+      return sessionId &&
+        swarmId &&
+        typeof head === 'number' &&
+        Number.isSafeInteger(head) &&
+        head >= 0 &&
+        typeof revision === 'number' &&
+        Number.isSafeInteger(revision) &&
+        revision >= 0
+        ? [
+            {
+              ...base,
+              type: 'session.swarm.updated',
+              sessionId,
+              swarmId,
+              head,
+              revision,
+            },
+          ]
         : [];
     }
 
@@ -805,6 +890,9 @@ function createBase(
     event.promptId ??
     getString(update?.['_meta'], 'promptId') ??
     backgroundTurn?.turnId;
+  const shellExecutionId =
+    (isRecord(event.data) ? getString(event.data, 'executionId') : undefined) ??
+    getString(update?.['_meta'], 'executionId');
   return {
     ...(event.id !== undefined ? { eventId: event.id } : {}),
     ...(serverTimestamp !== undefined ? { serverTimestamp } : {}),
@@ -816,6 +904,7 @@ function createBase(
     ...(event.originatorClientId
       ? { originatorClientId: event.originatorClientId }
       : {}),
+    ...(shellExecutionId ? { shellExecutionId } : {}),
     ...(opts.includeRawEvent
       ? { rawEvent: { ...event, data: redactSensitiveFields(event.data) } }
       : {}),
@@ -1168,13 +1257,23 @@ function normalizeSessionUpdate(
         const lifecycle = extractToolLifecycle(update);
         const lifecycleCallId =
           getString(update, 'toolCallId') ?? lifecycle?.callId;
-        if (!lifecycle?.toolName || !lifecycleCallId) return [];
+        const lifecycleToolName = capToolName(lifecycle?.toolName);
+        if (!lifecycleToolName || !lifecycleCallId) return [];
+        const rawParentToolCallId = extractParentToolCallId(update);
+        const parentToolCallId =
+          rawParentToolCallId && rawParentToolCallId !== lifecycleCallId
+            ? rawParentToolCallId
+            : undefined;
         return [
           {
             ...base,
             type: 'tool.update' as const,
             toolCallId: lifecycleCallId,
-            toolName: lifecycle.toolName,
+            toolName: lifecycleToolName,
+            ...(lifecycle?.subagentId
+              ? { subagentId: lifecycle.subagentId }
+              : {}),
+            ...(parentToolCallId ? { parentToolCallId } : {}),
             nameOnly: true,
           },
         ];
@@ -1224,7 +1323,30 @@ function normalizeSessionUpdate(
     }
     case 'plan':
       return [normalizePlanUpdate(update, base)];
-    case 'config_option_update':
+    case 'config_option_update': {
+      const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
+      if (meta?.['qwenInitialSelection'] === true) return [];
+      const change = isRecord(meta?.['qwenReasoningEffortChange'])
+        ? meta['qwenReasoningEffortChange']
+        : undefined;
+      const next = getString(change, 'next');
+      const previous = getString(change, 'previous');
+      if (!next || previous === next) return [];
+      return [
+        {
+          ...base,
+          type: 'status',
+          source: 'reasoning_effort_change',
+          data: {
+            ...(previous ? { previous } : {}),
+            next,
+          },
+          text: previous
+            ? `Thinking Effort: ${previous} → ${next}`
+            : `Thinking Effort: ${next}`,
+        },
+      ];
+    }
     case 'current_mode_update':
     case 'session_info_update':
     case 'usage_update':
@@ -1258,12 +1380,14 @@ function extractParentToolCallId(
 }
 
 /**
- * Reads the producer identity the daemon stamps as `_meta.agent`.
+ * Reads the agent identity the daemon stamps as `_meta.agent`.
  *
- * Rejects partial or malformed shapes rather than half-populating them: a
- * client that keys rendering or policy on `agentName` must never see an
- * identity whose `depth`/`kind` disagree with it. Absent means the frame came
- * from the session's root agent, which callers render unattributed.
+ * Validates each field independently (`agentName` non-empty, `kind` one of
+ * `'root' | 'subagent' | 'teammate'`, `depth >= 0`) and drops the whole object
+ * when any field is missing or invalid; it does not cross-check `agentName`
+ * against `depth` or `kind`. Ordinary root-agent frames omit `_meta.agent` and
+ * stay unattributed, though explicit `kind: 'root'` stamps are accepted when
+ * present.
  */
 function extractAgentIdentity(
   update: Record<string, unknown>,
@@ -1298,12 +1422,14 @@ function extractUpdateMeta(
       const sessionId = getString(annotation, 'sessionId');
       const workspaceCwd = getString(annotation, 'workspaceCwd');
       const title = getString(annotation, 'title');
+      const origin = getString(annotation, 'origin');
       if (sessionId && workspaceCwd && !displayMeta['sourceAnnotation']) {
         const source: DaemonInputSourceAnnotation = {
           type: 'source',
           sessionId,
           workspaceCwd,
           ...(title !== undefined ? { title } : {}),
+          ...(origin === 'agent' || origin === 'user' ? { origin } : {}),
         };
         displayMeta['sourceAnnotation'] = source;
       }
@@ -1376,18 +1502,20 @@ function normalizeToolUpdate(
   const resultPreview = createDaemonToolResultTextPreview(
     getString(transcript, 'resultPreviewText') ?? '',
   );
-  const toolName =
+  const lifecycle = extractToolLifecycle(update);
+  const toolName = capToolName(
     getString(update, 'toolName') ??
-    getString(update, 'name') ??
-    (metadata ? getString(metadata, 'toolName') : undefined) ??
-    (metadata ? getString(metadata, 'name') : undefined) ??
-    // Lifecycle frames name the tool only under `_meta.toolLifecycle` (see
-    // transcript-replay's `createTranscriptToolLifecycleUpdate`), so a
-    // subagent tool call whose surviving frame carries no explicit title or
-    // toolName would otherwise project as the generic "Tool". Explicit names
-    // above still win. Read it through the same validator as the metadata-only
-    // arm so one payload gets one trust decision. #16301
-    extractToolLifecycle(update)?.toolName;
+      getString(update, 'name') ??
+      (metadata ? getString(metadata, 'toolName') : undefined) ??
+      (metadata ? getString(metadata, 'name') : undefined) ??
+      // Lifecycle frames name the tool only under `_meta.toolLifecycle` (see
+      // transcript-replay's `createTranscriptToolLifecycleUpdate`), so a
+      // subagent tool call whose surviving frame carries no explicit title or
+      // toolName would otherwise project as the generic "Tool". Explicit names
+      // above still win. Read it through the same validator as the metadata-only
+      // arm so one payload gets one trust decision. #16301
+      lifecycle?.toolName,
+  );
   const toolKind = getString(update, 'kind');
   const explicitTitle = getString(update, 'title');
   const titleIsMachine = metadata?.['titleIsMachine'];
@@ -1420,7 +1548,14 @@ function normalizeToolUpdate(
       ? redactSensitiveFields(update['locations'])
       : undefined;
   const toolCallId = getString(update, 'toolCallId');
-  const status = getString(update, 'status');
+  const wireStatus = getString(update, 'status');
+  // ACP has no cancelled tool status. Only trust the producer's metadata.
+  const status =
+    wireStatus === 'failed' &&
+    toolName?.startsWith('mcp__') &&
+    metadata?.['wasCancelled'] === true
+      ? 'cancelled'
+      : wireStatus;
   if (!toolCallId) {
     return {
       ...base,
@@ -1456,6 +1591,10 @@ function normalizeToolUpdate(
   const subagentType =
     getString(update, 'subagentType') ??
     (metadata ? getString(metadata, 'subagentType') : undefined);
+  const subagentId =
+    getString(update, 'subagentId') ??
+    (metadata ? getString(metadata, 'subagentId') : undefined) ??
+    lifecycle?.subagentId;
   const agent = extractAgentIdentity(update);
   const startedAt = numberField(metadata, 'startedAt');
   const durationMs = numberField(metadata, 'durationMs');
@@ -1478,6 +1617,7 @@ function normalizeToolUpdate(
     ...(serverId ? { serverId } : {}),
     ...(parentToolCallId ? { parentToolCallId } : {}),
     ...(subagentType ? { subagentType } : {}),
+    ...(subagentId ? { subagentId } : {}),
     ...(agent ? { agent } : {}),
     ...(typeof subagentSessionReady === 'boolean'
       ? { subagentSessionReady }
@@ -2473,24 +2613,25 @@ function normalizeAuthDeviceFlowCancelled(
 function normalizePromptCancellation(
   value: unknown,
   base: NormalizedEventBase,
+  fallbackReason?: string,
 ): DaemonUiEvent[] {
   const elapsedMs = numberField(value, 'elapsedMs');
   const cancelledAt = numberField(value, 'cancelledAt');
   const promptId = stringField(value, 'promptId') ?? base.promptId;
-  if (
-    !promptId ||
-    elapsedMs === undefined ||
-    elapsedMs < 0 ||
-    cancelledAt === undefined
-  )
-    return [];
+  const reason =
+    stringField(value, 'reason') ??
+    stringField(value, 'cancelReason') ??
+    fallbackReason;
+  const hasTiming =
+    elapsedMs !== undefined && elapsedMs >= 0 && cancelledAt !== undefined;
+  if (!promptId || (!hasTiming && !reason)) return [];
   return [
     {
       ...base,
       type: 'prompt.cancelled',
       promptId,
-      elapsedMs,
-      serverTimestamp: cancelledAt,
+      ...(hasTiming ? { elapsedMs, serverTimestamp: cancelledAt } : {}),
+      ...(reason ? { reason } : {}),
     },
   ];
 }

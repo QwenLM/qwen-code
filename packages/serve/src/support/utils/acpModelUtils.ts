@@ -12,10 +12,36 @@ import { sortModelEntriesForDisplay } from './model-display-order.js';
 
 export const ACP_ROUTE_ID_PREFIX = 'qwen-route:v1:';
 
+type ModelConfigurationPurpose =
+  | 'chat'
+  | 'fast'
+  | 'vision'
+  | 'image'
+  | 'voice'
+  | 'realtime';
+
+export function getModelConfigurationPurpose(model: {
+  imageOnly?: boolean;
+  voiceOnly?: boolean;
+  realtimeOnly?: boolean;
+  fastOnly?: boolean;
+  visionOnly?: boolean;
+}): ModelConfigurationPurpose {
+  if (model.imageOnly === true) return 'image';
+  if (model.voiceOnly === true) return 'voice';
+  if (model.realtimeOnly === true) return 'realtime';
+  if (model.fastOnly === true) return 'fast';
+  if (model.visionOnly === true) return 'vision';
+  return 'chat';
+}
+
 export function publicProviderBaseUrl(baseUrl: string): string | undefined {
-  if (!/^https?:\/\//i.test(baseUrl.trim())) return undefined;
+  const trimmed = baseUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {
+    return undefined;
+  }
   try {
-    const url = new URL(baseUrl);
+    const url = new URL(trimmed);
     // Clearing the four fields below does not touch `pathname`, so a second
     // authority folded into the path survives all of them and `url.href`
     // re-emits it verbatim: `https://gw/v1/https://user:sk@other/v1` reads
@@ -25,7 +51,7 @@ export function publicProviderBaseUrl(baseUrl: string): string | undefined {
     // differently only by accident of percent-encoding — so reject the shape
     // rather than list it. A legitimate provider endpoint never carries a
     // second scheme in its path.
-    if (/:\/\//.test(url.pathname)) return undefined;
+    if (!isPublicBaseUrlPath(url.pathname)) return undefined;
     url.username = '';
     url.password = '';
     url.search = '';
@@ -34,6 +60,36 @@ export function publicProviderBaseUrl(baseUrl: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function isPublicBaseUrlPath(pathname: string): boolean {
+  let decoded = pathname;
+  for (let pass = 0; pass < 16; pass += 1) {
+    if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) {
+      return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
+    }
+    decoded = next;
+  }
+  return false;
+}
+
+export function channelEndpointDigest(
+  baseUrl: string | undefined,
+): string | undefined {
+  if (baseUrl === undefined) return undefined;
+  const trimmed = baseUrl.trim();
+  if (trimmed === '') return undefined;
+  const digest = createHash('sha256')
+    .update(sanitizeProviderBaseUrl(trimmed))
+    .digest('hex');
+  return `sha256:${digest}`;
 }
 
 function getRouteEndpointIdentity(baseUrl: string | undefined): string | null {
@@ -144,6 +200,13 @@ export function resolveAcpModelOption(
   baseUrl?: string;
   registryBaseUrl?: string | null;
   isRuntime: boolean;
+  routeMeta: {
+    authType: string;
+    baseModelId: string;
+    baseUrl?: string;
+    envKey?: string;
+    isRuntime: boolean;
+  };
 } | null {
   const matched = buildAcpModelOptions(models).find(
     (option) => option.modelId === input.trim(),
@@ -159,6 +222,17 @@ export function resolveAcpModelOption(
       ? { registryBaseUrl: matched.model.registryBaseUrl ?? null }
       : {}),
     isRuntime: matched.model.isRuntimeModel === true,
+    routeMeta: {
+      authType: matched.model.authType,
+      baseModelId: matched.model.id,
+      ...(matched.model.baseUrl !== undefined
+        ? { baseUrl: sanitizeProviderBaseUrl(matched.model.baseUrl) }
+        : {}),
+      ...(matched.model.envKey !== undefined
+        ? { envKey: matched.model.envKey }
+        : {}),
+      isRuntime: matched.model.isRuntimeModel === true,
+    },
   };
 }
 

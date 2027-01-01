@@ -825,25 +825,33 @@ public class RocketMqEventClientsTest {
         RocketMqEventClients.Publisher pub = clients.producer(settings);
         EventSubscriptions owner = clients.owner(settings, listener, ignored -> {}, ManagedTracer.NOOP);
         EventSubscriptions wake = clients.wake(settings, listener, ManagedTracer.NOOP);
-        LiteTopicEventTransport journal = clients.journal(pub, settings);
-
-        byte[] wakeRecord = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
-                + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-buf-1\","
-                + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
-                + "\"kind\":\"wake.requested\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] overflowRecord = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
-                + "\"managedSession\":{\"v\":1,\"sequence\":2,\"eventId\":\"evt-buf-2\","
-                + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
-                + "\"kind\":\"input.accepted\",\"occurredAt\":1760000000001,\"payload\":{}}}\n")
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        journal.publishCommitted(wakeRecord);
-        assertEquals(2, clients.status().bufferedEnvelopes());
-        assertEquals(0L, clients.status().droppedEnvelopes());
-        journal.publishCommitted(overflowRecord);
-        assertEquals(2, clients.status().bufferedEnvelopes());
-        assertEquals(1L, clients.status().droppedEnvelopes());
-        verify(producer, never()).sendAsync(any());
+        try (LiteTopicEventTransport journal = clients.journal(pub, settings)) {
+            byte[] wakeRecord = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                    + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-buf-1\","
+                    + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                    + "\"kind\":\"wake.requested\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] overflowRecord = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                    + "\"managedSession\":{\"v\":1,\"sequence\":2,\"eventId\":\"evt-buf-2\","
+                    + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                    + "\"kind\":\"input.accepted\",\"occurredAt\":1760000000001,\"payload\":{}}}\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            journal.publishCommitted(wakeRecord);
+            long wakeDeadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (clients.status().bufferedEnvelopes() < 2 && System.nanoTime() < wakeDeadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(2, clients.status().bufferedEnvelopes());
+            assertEquals(0L, clients.status().droppedEnvelopes());
+            journal.publishCommitted(overflowRecord);
+            long overflowDeadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (clients.status().droppedEnvelopes() < 1L && System.nanoTime() < overflowDeadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(2, clients.status().bufferedEnvelopes());
+            assertEquals(1L, clients.status().droppedEnvelopes());
+            verify(producer, never()).sendAsync(any());
+        }
 
         clock.addAndGet(Duration.ofSeconds(1).toNanos());
         assertTrue(clients.reconnectIfNeeded());

@@ -6,12 +6,9 @@
  */
 
 import { internalGitArgs, internalGitEnv } from '../utils/gitCommandPolicy.js';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { execFileNoThrow } from '../utils/execFileNoThrow.js';
 
 import { ENV_PLUGIN_GIT_TIMEOUT_MS } from '../config/brand.js';
-
-const execFileAsync = promisify(execFile);
 
 let cachedResult: boolean | null = null;
 
@@ -53,15 +50,11 @@ export function formatPluginTimeoutDuration(
 export async function checkGitAvailable(): Promise<boolean> {
   if (cachedResult !== null) return cachedResult;
 
-  try {
-    await execFileAsync('git', ['--version'], {
-      timeout: 5000,
-      windowsHide: true,
-    });
-    cachedResult = true;
-  } catch {
-    cachedResult = false;
-  }
+  const result = await execFileNoThrow('git', ['--version'], {
+    timeout: 5000,
+    windowsProcessTreeCleanup: { source: 'plugin-git-check' },
+  });
+  cachedResult = result.code === 0;
 
   return cachedResult;
 }
@@ -111,9 +104,27 @@ export async function execPluginGit(
     timeout: number;
   },
 ): Promise<void> {
-  await execFileAsync('git', buildPluginGitArgs(args), {
-    ...options,
+  const result = await execFileNoThrow('git', buildPluginGitArgs(args), {
+    cwd: options.cwd,
+    timeout: options.timeout,
     env: buildPluginGitEnv(),
-    windowsHide: true,
+    windowsProcessTreeCleanup: { source: 'plugin-git' },
   });
+  if (result.code !== 0) {
+    const detail = (result.stderr || result.stdout).trim();
+    throw Object.assign(
+      new Error(
+        detail ||
+          (result.timedOut
+            ? `git timed out after ${options.timeout}ms`
+            : `git failed with exit code ${result.code}`),
+      ),
+      {
+        code: result.code,
+        killed: result.timedOut === true,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      },
+    );
+  }
 }

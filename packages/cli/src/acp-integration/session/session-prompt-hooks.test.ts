@@ -24,7 +24,8 @@ import {
   textParts,
   agentMessageChunks,
   channelWorkflowOrigin,
-  pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -44,6 +45,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
+import { onMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { portableGrant } from '@qwen-code/qwen-code-core/extension/agent-plugins-v1/hook-protocol.js';
@@ -53,6 +55,7 @@ import type { PromptRequest } from '@agentclientprotocol/sdk';
 import * as nonInteractiveCliCommands from '../../nonInteractiveCliCommands.js';
 
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
 } from '@qwen-code/channel-base';
@@ -432,6 +435,8 @@ describe('Session', () => {
           metaRetry?: boolean;
           channel?: boolean;
           channelUserInitiated?: boolean;
+          attendance?: 'human' | 'automated' | 'reported' | readonly string[];
+          dispatchedByDaemon?: boolean;
           internal?: boolean;
         }>([
           {
@@ -503,16 +508,27 @@ describe('Session', () => {
             declared: 'human channel message',
           },
           {
-            name: 'channel turn without display projection',
-            prompt: [{ type: 'text', text: 'composed channel wrapper' }],
-            channel: true,
-            channelUserInitiated: true,
-            declared: 'human channel message',
-          },
-          {
             name: 'machine dispatch without a declaration',
             prompt: [{ type: 'text', text: 'Run this scheduled task now' }],
             internal: true,
+          },
+          ...(
+            ['human', 'automated', 'reported', ['a'.repeat(64)]] as const
+          ).map((attendance) => ({
+            name: `${attendance} channel task retains prompt hook eligibility`,
+            prompt: [
+              { type: 'text' as const, text: 'Process this DingTalk todo' },
+            ],
+            channel: true,
+            channelUserInitiated: true,
+            attendance,
+            declared:
+              attendance === 'human' ? 'human channel message' : undefined,
+          })),
+          {
+            name: 'daemon dispatched user input is already counted',
+            prompt: [{ type: 'text', text: 'queued in Web Shell' }],
+            dispatchedByDaemon: true,
           },
           {
             name: 'empty declaration never falls back to request text',
@@ -541,8 +557,12 @@ describe('Session', () => {
             metaRetry,
             channel,
             channelUserInitiated,
+            attendance,
+            dispatchedByDaemon,
             internal,
           }) => {
+            const attended = vi.fn();
+            onMcpEventAttendance(mockConfig, attended);
             const messageBus = {
               request: vi.fn().mockResolvedValue({ success: true, output: {} }),
             };
@@ -567,6 +587,7 @@ describe('Session', () => {
                     ? { 'qwen.daemon.submittedPrompt': declared }
                     : {}),
                   ...(channel ? { [CHANNEL_PROMPT_META_KEY]: true } : {}),
+                  [CHANNEL_ATTENDANCE_META_KEY]: attendance,
                   ...(channelUserInitiated
                     ? {
                         [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: {
@@ -582,7 +603,7 @@ describe('Session', () => {
                   ...(internal ? { 'qwen.daemon.userPrompt': false } : {}),
                 },
               } as PromptRequest,
-              modelPrompt === undefined
+              modelPrompt === undefined && !dispatchedByDaemon
                 ? undefined
                 : {
                     version: 1,
@@ -600,9 +621,14 @@ describe('Session', () => {
               internal ||
               (channel && !channelUserInitiated)
             ) {
+              expect(attended).not.toHaveBeenCalled();
               expect(messageBus.request).not.toHaveBeenCalled();
               return;
             }
+            const fresh = !dispatchedByDaemon && modelPrompt === undefined;
+            const human =
+              !channel || attendance === 'human' || Array.isArray(attendance);
+            expect(attended).toHaveBeenCalledTimes(fresh && human ? 1 : 0);
             expect(messageBus.request).toHaveBeenCalledWith(
               expect.objectContaining({
                 eventName: 'UserPromptSubmit',
@@ -624,6 +650,8 @@ describe('Session', () => {
         it.each(['default', 'allowed', 'blocked'])(
           'handles command-like delegated text in the %s case',
           async (mode) => {
+            const attended = vi.fn();
+            onMcpEventAttendance(mockConfig, attended);
             const handleSlashCommand = vi.mocked(
               nonInteractiveCliCommands.handleSlashCommand,
             );
@@ -664,6 +692,7 @@ describe('Session', () => {
                 },
               },
             });
+            expect(attended).not.toHaveBeenCalled();
 
             if (mode === 'default') {
               expect(handleSlashCommand).toHaveBeenCalledOnce();
@@ -804,64 +833,6 @@ describe('Session', () => {
           });
 
           expect(textParts(firstSentMessage())).toEqual(['hello']);
-        });
-
-        it('re-appends a suppressed hook block when pre-send compaction replaces history', async () => {
-          pinLegacyLoop();
-          const messageBus = {
-            request: vi.fn().mockResolvedValue({
-              success: true,
-              output: {
-                hookSpecificOutput: {
-                  hookEventName: 'UserPromptSubmit',
-                  additionalContext: 'extra hook context',
-                },
-              },
-            }),
-          };
-          mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-          mockConfig.hasHooksForEvent = vi.fn().mockReturnValue(true);
-          mockChat.getHistory = vi.fn().mockReturnValue([
-            {
-              role: 'user',
-              parts: [
-                { text: 'an earlier prompt' },
-                createUserPromptSubmitContextPart('extra hook context'),
-              ],
-            },
-          ]);
-          mockLlmClient.tryCompressChat.mockResolvedValue({
-            originalTokenCount: 1000,
-            newTokenCount: 200,
-            compressionStatus: core.CompressionStatus.COMPRESSED,
-          });
-          mockChat.sendMessageStream = vi
-            .fn()
-            .mockResolvedValue(createEmptyStream());
-
-          await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'hello' }],
-          });
-
-          const sentText = textParts(firstSentMessage());
-          expect(
-            sentText.filter((text) => text.includes('extra hook context')),
-          ).toHaveLength(1);
-          expect(sentText.at(-1)).toBe(
-            core.wrapUserPromptSubmitContext('extra hook context'),
-          );
-          // Still forwarded: a second compaction inside this send destroys the
-          // copy just appended, and LlmChat's already-present scan is what
-          // keeps the forwarding from becoming a duplicate.
-          expect(
-            vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[4],
-          ).toEqual(
-            expect.objectContaining({
-              suppressedHookContext: 'extra hook context',
-            }),
-          );
         });
 
         it('forwards a suppressed hook block to the send when Session does not compact', async () => {
@@ -1691,38 +1662,6 @@ describe('Session', () => {
             return { tool, executed, confirmed };
           }
 
-          /**
-           * Answers hook requests with raw hook outputs by event name, as the
-           * hook runner does, and lists the inputs each event was fired with.
-           */
-          function hookBus(outputs: Record<string, object> = {}) {
-            const request = vi.fn(async (req: core.HookExecutionRequest) => ({
-              success: true,
-              output: outputs[req.eventName] ?? {},
-            }));
-            mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
-            const calls = (eventName: string) =>
-              request.mock.calls
-                .map(([req], index) => ({
-                  input: req.input,
-                  order: request.mock.invocationCallOrder[index],
-                  eventName: req.eventName,
-                }))
-                .filter((call) => call.eventName === eventName);
-            return {
-              inputs: (eventName: string) =>
-                calls(eventName).map((call) => call.input),
-              order: (eventName: string) => calls(eventName)[0]?.order,
-            };
-          }
-
-          /** A PermissionRequest hook output that allows the call. */
-          const allowOutput = (decision: object = {}) => ({
-            hookSpecificOutput: {
-              decision: { behavior: 'allow', ...decision },
-            },
-          });
-
           async function promptWith(
             args: Record<string, unknown>,
             approvalMode = ApprovalMode.DEFAULT,
@@ -1941,122 +1880,30 @@ describe('Session', () => {
               recordedError('Write(/tmp/c.txt)');
             });
 
-            it('rejects a replacement that needs a user decision', async () => {
-              pinLegacyLoop();
-              const { executed, confirmed } = writeTool((params) => ({
-                requiresUserInteraction: () => params['path'] === '/tmp/c.txt',
-              }));
-              await promptWith({ path: '/tmp/a.txt' });
-
-              expect(executed).toEqual([]);
-              expect(confirmed).toEqual([]);
-              recordedError('needs a user decision');
-            });
-
             it.each([
-              ['blocked', { shouldBlock: true, unavailable: false }, [], 0],
-              [
-                'approved',
-                { shouldBlock: false, unavailable: false },
-                ['/tmp/c.txt'],
-                0,
-              ],
-              [
-                'unavailable',
-                { shouldBlock: true, unavailable: true },
-                ['/tmp/c.txt'],
-                1,
-              ],
+              [core.ToolConfirmationOutcome.ProceedOnce, ['/tmp/c.txt']],
+              [core.ToolConfirmationOutcome.Cancel, []],
             ])(
-              'classifies a replacement in AUTO mode (%s) before its one-time allow',
-              async (_label, verdict, expectedExecuted, expectedWrites) => {
-                pinLegacyLoop();
-                const persistRule = mockHookPermissionUpdates(replacementInput);
-                let denialState: core.AutoModeDenialState = {
-                  consecutiveBlock: 0,
-                  consecutiveUnavailable: 0,
-                  totalBlock: 0,
-                  totalUnavailable: 0,
-                };
-                mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
-                mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
-                mockConfig.getAutoModeDenialState = vi.fn(() => denialState);
-                mockConfig.setAutoModeDenialState = vi.fn((next) => {
-                  denialState = next;
+              'asks the client about a replacement that needs a user decision (%s)',
+              async (optionId, expectedExecuted) => {
+                mockClient.requestPermission = vi.fn().mockResolvedValue({
+                  outcome: { outcome: 'selected', optionId },
                 });
-                mockConfig.getLlmClient = vi.fn().mockReturnValue({
-                  ...mockLlmClient,
-                  getHistoryTail: () => [],
-                });
-                const decision = (value: {
-                  shouldBlock: boolean;
-                  unavailable: boolean;
-                }) => ({
-                  via: 'classifier' as const,
-                  reason: 'test decision',
-                  stage: 'fast' as const,
-                  durationMs: 1,
-                  ...value,
-                });
-                const classify = vi
-                  .spyOn(core, 'evaluateAutoMode')
-                  .mockResolvedValueOnce(
-                    decision({ shouldBlock: true, unavailable: true }),
-                  )
-                  .mockResolvedValueOnce(decision(verdict));
-                const { executed } = writeTool();
-                await promptWith({ path: '/tmp/a.txt' }, ApprovalMode.AUTO);
+                const { executed } = writeTool((params) => ({
+                  requiresUserInteraction: () =>
+                    params['path'] === '/tmp/c.txt',
+                }));
+                await promptWith({ path: '/tmp/a.txt' });
 
-                expect(
-                  classify.mock.calls.map(([input]) => input.toolParams),
-                ).toEqual([{ path: '/tmp/a.txt' }, { path: '/tmp/c.txt' }]);
-                expect(mockClient.requestPermission).not.toHaveBeenCalled();
                 expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
-                expect(hooks.inputs('PreToolUse')).toHaveLength(1);
+                expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+                expect(
+                  vi.mocked(mockClient.requestPermission).mock.calls[0][0]
+                    .toolCall.rawInput,
+                ).toEqual({ path: '/tmp/c.txt' });
                 expect(executed).toEqual(expectedExecuted);
-                expect(persistRule).toHaveBeenCalledTimes(expectedWrites);
-                if (expectedExecuted.length === 0) {
-                  recordedError('test decision');
-                }
               },
             );
-
-            it("resets AUTO recovery from the replacement's fallback once it is approved", async () => {
-              pinLegacyLoop();
-              let denialState: core.AutoModeDenialState = {
-                consecutiveBlock: 0,
-                consecutiveUnavailable: 1,
-                totalBlock: 0,
-                totalUnavailable: 1,
-              };
-              mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
-              mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
-              mockConfig.getAutoModeDenialState = vi.fn(() => denialState);
-              mockConfig.setAutoModeDenialState = vi.fn((next) => {
-                denialState = next;
-              });
-              mockConfig.getLlmClient = vi.fn().mockReturnValue({
-                ...mockLlmClient,
-                getHistoryTail: () => [],
-              });
-              vi.spyOn(core, 'evaluateAutoMode')
-                // The original input needs an ask-rule confirmation...
-                .mockResolvedValueOnce({ via: 'fallback', reason: 'ask_rule' })
-                // ...while the replacement meets an unavailable classifier.
-                .mockResolvedValueOnce({
-                  via: 'classifier',
-                  shouldBlock: true,
-                  unavailable: true,
-                  reason: 'classifier timeout',
-                  stage: 'fast',
-                  durationMs: 1,
-                });
-              const { executed } = writeTool();
-              await promptWith({ path: '/tmp/a.txt' }, ApprovalMode.AUTO);
-
-              expect(executed).toEqual(['/tmp/c.txt']);
-              expect(denialState.consecutiveUnavailable).toBe(0);
-            });
 
             it.each([null, false, 0, ''])(
               'rejects an invalid replacement %j without running any input',
@@ -2628,7 +2475,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2748,6 +2594,8 @@ describe('Session', () => {
             // Not a cancellation: the session is blocked.
             expect(await outcome).toMatchObject({
               code: -32603,
+              // No cause: the message is not suffixed with "(undefined)".
+              message: unknown.message,
               data: { errorKind: 'managed_runtime_outcome_unknown' },
             });
             expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
@@ -2857,6 +2705,27 @@ describe('Session', () => {
           expect(
             tool.build.mock.results[0]!.value.execute,
           ).not.toHaveBeenCalled();
+        });
+
+        it('keeps the error kind of a raw unknown outcome that carries a cause', async () => {
+          // A raw error can reach the prompt catch by a route that bypasses
+          // the tool batch, such as a cancelled turn's settlement.
+          const unknown = new ManagedRuntimeOutcomeUnknownError(
+            'The Runtime worker stopped answering for a tool call.',
+            { cause: new Error('read ECONNRESET') },
+          );
+          mockChat.sendMessageStream = vi.fn().mockRejectedValue(unknown);
+
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'continue' }],
+            }),
+          ).rejects.toMatchObject({
+            code: -32603,
+            message: `${unknown.message} (read ECONNRESET)`,
+            data: { errorKind: 'managed_runtime_outcome_unknown' },
+          });
         });
 
         it('refuses a turn in a session that is blocked', async () => {
@@ -3128,7 +2997,6 @@ describe('Session', () => {
         });
 
         it('delivers Pre and failure context when the tool returns an error', async () => {
-          pinLegacyLoop();
           const execute = vi.fn().mockResolvedValue({
             llmContent: 'Error: disk gone',
             returnDisplay: 'disk gone',
@@ -3147,11 +3015,13 @@ describe('Session', () => {
 
           expect(count(message, 'P02A_PRE')).toBe(1);
           expect(count(message, 'P02A_FAIL')).toBe(1);
-          const text = JSON.stringify(response);
-          expect(text.indexOf('P02A_PRE')).toBeLessThan(
-            text.indexOf('P02A_FAIL'),
-          );
-          expect(uiUpdates()).not.toContain('P02A_FAIL');
+          // Failure context is part of the error, so the client shows it as
+          // well; PreToolUse context is not shown there.
+          expect(response).toEqual({
+            error: 'disk gone\n\nP02A_FAIL\n\nP02A_PRE &lt;x&gt;',
+          });
+          expect(uiUpdates()).toContain('disk gone\\n\\nP02A_FAIL');
+          expect(uiUpdates()).not.toContain('P02A_PRE');
           expect(
             mockChatRecordingService.recordToolResult,
           ).toHaveBeenCalledWith(
@@ -3159,13 +3029,12 @@ describe('Session', () => {
             expect.objectContaining({
               callId: 'call-ctx',
               status: 'error',
-              error: new Error('disk gone'),
+              error: new Error('disk gone\n\nP02A_FAIL'),
             }),
           );
         });
 
         it('delivers Pre and failure context when the tool throws', async () => {
-          pinLegacyLoop();
           const execute = vi.fn().mockRejectedValue(new Error('Tool failed'));
           const { message, response } = await runReadFile(
             contextBus({
@@ -3176,10 +3045,11 @@ describe('Session', () => {
           );
 
           expect(response).toEqual({
-            error: 'Tool failed\n\nP02A_PRE &lt;x&gt;\n\nP02A_FAIL',
+            error: 'Tool failed\n\nP02A_FAIL\n\nP02A_PRE &lt;x&gt;',
           });
           expect(count(message, 'P02A_FAIL')).toBe(1);
-          expect(uiUpdates()).not.toContain('P02A_FAIL');
+          expect(uiUpdates()).toContain('Tool failed\\n\\nP02A_FAIL');
+          expect(uiUpdates()).not.toContain('P02A_PRE');
           expect(
             mockChatRecordingService.recordToolResult,
           ).toHaveBeenCalledWith(
@@ -3188,7 +3058,7 @@ describe('Session', () => {
               callId: 'call-ctx',
               status: 'error',
               errorType: core.ToolErrorType.UNHANDLED_EXCEPTION,
-              error: new Error('Tool failed'),
+              error: new Error('Tool failed\n\nP02A_FAIL'),
             }),
           );
         });
@@ -3420,7 +3290,7 @@ describe('Session', () => {
             },
           });
         });
-        it('adds the recovery hint to a legacy Stop-hook continuation failure', async () => {
+        it('adds the recovery hint to a Stop-hook continuation failure', async () => {
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           mockConfig.hasHooksForEvent = vi
             .fn()

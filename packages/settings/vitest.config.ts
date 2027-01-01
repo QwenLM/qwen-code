@@ -22,6 +22,13 @@ export default defineConfig({
         ),
       },
       {
+        find: '@qwen-code/qwen-code-core/envVarResolver',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/envVarResolver.ts',
+        ),
+      },
+      {
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
       },

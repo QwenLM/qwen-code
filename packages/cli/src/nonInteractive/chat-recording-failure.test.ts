@@ -22,7 +22,7 @@ const { mockWriteStderrLine } = vi.hoisted(() => ({
   mockWriteStderrLine: vi.fn(),
 }));
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 

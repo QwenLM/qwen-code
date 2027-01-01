@@ -68,6 +68,35 @@ it.each([false, true])(
   },
 );
 
+it('keeps the direct-bridge hint inside the block and expires it with the reference', () => {
+  const reference = {
+    text: renderSessionReferences([{ session_id: id }], false, true),
+  };
+  expect(reference.text).toContain('Use read_session');
+  expect(reference.text).toContain('tool_search');
+  expect(reference.text.split('\n')).toHaveLength(4);
+  const tool = {};
+  const config = {
+    getToolRegistry: () => ({ getTool: vi.fn().mockReturnValue(tool) }),
+  } as unknown as Config;
+  registerReadSessionAuthorization(
+    tool,
+    (referencedId, promptId) =>
+      referencedId === id && promptId === 'owning-turn',
+  );
+  const history: Content[] = [{ role: 'user', parts: [reference] }];
+
+  expect(projectSessionReferenceHistory(history, config, 'owning-turn')).toBe(
+    history,
+  );
+  const expired = projectSessionReferenceHistory(history, config, 'next-turn');
+  expect(expired[0]?.parts?.[0]?.text).toContain(
+    'These session references expired.',
+  );
+  expect(expired[0]?.parts?.[0]?.text).not.toContain('tool_search');
+  expect(history[0]?.parts?.[0]).toBe(reference);
+});
+
 it.each(['read_session', 'tools.read_session via exec'])(
   'expires restored legacy instructions for %s without rewriting quoted text',
   (tool) => {

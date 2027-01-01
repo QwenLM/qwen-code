@@ -97,6 +97,15 @@ function mountSidebar(
   return { container, props };
 }
 
+function buttonByText(
+  container: HTMLElement,
+  text: string,
+): Element | undefined {
+  return Array.from(container.querySelectorAll('button')).find((el) =>
+    el.textContent?.includes(text),
+  );
+}
+
 afterEach(() => {
   while (mounted.length > 0) {
     const entry = mounted.pop()!;
@@ -105,44 +114,33 @@ afterEach(() => {
   }
 });
 
-describe('WebShellSidebar liveMonitor navigation entry', () => {
-  it('includes liveMonitor in DEFAULT_PRIMARY_NAV_ITEMS and opens the monitor wall on click', () => {
-    expect(DEFAULT_PRIMARY_NAV_ITEMS).toContain('liveMonitor');
-
-    const onOpenLiveMonitor = vi.fn();
-    const { container } = mountSidebar({
-      onOpenLiveMonitor,
-      activePage: 'monitor',
-    });
-
-    const button = Array.from(container.querySelectorAll('button')).find((el) =>
-      el.textContent?.includes('Live monitor'),
-    );
-    expect(button).toBeDefined();
-    act(() => button!.click());
-    expect(onOpenLiveMonitor).toHaveBeenCalledTimes(1);
+describe('WebShellSidebar retired liveMonitor navigation entry', () => {
+  it('omits liveMonitor from the default primary nav items', () => {
+    expect(DEFAULT_PRIMARY_NAV_ITEMS).not.toContain('liveMonitor');
   });
 
-  it('omits the entry when onOpenLiveMonitor is absent and localizes in zh-CN', () => {
-    const withoutHandler = mountSidebar({ onOpenLiveMonitor: undefined });
-    expect(withoutHandler.container.textContent).not.toContain('Live monitor');
-
-    const zh = mountSidebar({ onOpenLiveMonitor: vi.fn() }, 'zh-CN');
-    expect(zh.container.textContent).toContain('实时监控墙');
+  it('does not render a Live monitor entry even with a legacy active page', () => {
+    const { container } = mountSidebar({ activePage: 'monitor' });
+    expect(buttonByText(container, 'Live monitor')).toBeUndefined();
+    expect(container.textContent).not.toMatch(
+      /sidebar\.liveMonitor|Live monitor/i,
+    );
   });
 
-  it('renders the entry on a non-rail layout when liveMonitor is the only enabled primary nav item', () => {
-    const onOpenLiveMonitor = vi.fn();
+  it('does not localize or render the retired entry in zh-CN', () => {
+    const { container } = mountSidebar({ activePage: 'monitor' }, 'zh-CN');
+    expect(container.textContent).not.toContain('实时监控墙');
+    expect(container.textContent).not.toMatch(/sidebar\.liveMonitor/i);
+  });
+
+  it('keeps the entry absent in the rail layout as well', () => {
     const { container } = mountSidebar({
-      onOpenLiveMonitor,
+      layout: 'rail',
       activePage: 'monitor',
-      primaryNav: { items: ['liveMonitor'] },
     });
-    const button = Array.from(container.querySelectorAll('button')).find((el) =>
-      el.textContent?.includes('Live monitor'),
+    expect(buttonByText(container, 'Live monitor')).toBeUndefined();
+    expect(container.textContent).not.toMatch(
+      /sidebar\.liveMonitor|Live monitor/i,
     );
-    expect(button).toBeDefined();
-    act(() => button!.click());
-    expect(onOpenLiveMonitor).toHaveBeenCalledTimes(1);
   });
 });

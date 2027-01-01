@@ -178,8 +178,8 @@ Launcher-specific flags (before `--`):
 - `--java-home <dir>` / `--java-home=<dir>`: Explicit Java 21 home (fail-fast
   if invalid or not Java 21; never falls back).
 - `--skip-java-build`: Skip SDK and server Maven builds; require an existing
-  `packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`.
-- `--skip-js-build`: Skip JS `npm run build` and `npm run bundle`; require an
+  `packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-<ver>-exec.jar`.
+- `--skip-js-build`: Skip the delegated Managed JS/Web Shell build; require an
   existing `dist/cli.js`.
 - `--runtime-dir <dir>` / `--runtime-dir=<dir>`: Override the staged runtime
   cache directory (default:
@@ -228,37 +228,35 @@ detected versions.
      (stripping XML comments and non-project nested blocks such as `<parent>`,
      `<dependencies>`, `<build>`, `<profiles>`, `<properties>`; failing closed
      on unresolved `${...}` placeholders or invalid coordinates).
-   - Resolve the effective local Maven repository (`-Dmaven.repo.local` from
+   - Resolve the effective local Maven repository (`QWEN_MANAGED_MAVEN_REPO_LOCAL` override > `-Dmaven.repo.local` from
      `MAVEN_ARGS` > `MAVEN_OPTS` > `<localRepository>` in Maven settings >
-     `~/.m2/repository`) and compare source tree mtime (`pom.xml`, `src/`) and
+     `~/.m2/repository`), expand a leading `~` in the override, and compare
+     source tree mtime (`pom.xml`, `src/`) and
      the resolved `qwencode-sdk-<ver>.jar` against a worktree-scoped stamp file
      (`.qwen/managed-local-dev/sdk-java-stamp.json`, recording `repoRoot`,
-     `sdkVersion`, `m2RepoDir`, and `m2JarMtimeMs`). This prevents both stale
-     cross-worktree `~/.m2` artifacts and unnecessary rebuilds when contributors
-     use `-Dmaven.repo.local`.
+     `sdkVersion`, `m2RepoDir`, and `m2JarMtimeMs`). The resolved path is
+     passed explicitly via `-Dmaven.repo.local` so lookup and install never
+     diverge. This prevents both stale cross-worktree `~/.m2` artifacts and
+     unnecessary rebuilds when contributors use `-Dmaven.repo.local`.
    - When stale (and `--skip-java-build` is not set), run
-     `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`
+     `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml clean install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`
      with the discovered `JAVA_HOME`.
 2. **Managed Agent Server (`packages/managed-agent-server`)**:
    - Parse project `<version>` from `packages/managed-agent-server/pom.xml`
      (failing closed on unresolved placeholders or child POMs without a direct
      project `<version>`).
    - Target artifact:
-     `packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`.
+     `packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-<ver>-exec.jar`.
    - Rebuild when the JAR is missing, the sibling SDK was just reinstalled, or
      any POM/source file under `packages/managed-agent-server` (excluding
      `target/`, `verification/`, and `distribution/`) or shared runtime
      contracts under `packages/core/src/managed-runtime/contracts` is newer
      than the JAR, running
-     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`.
+     `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server-local -am -Pmanaged-local-aot clean package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`.
 3. **CLI JS Bundle (`dist/cli.js`)**:
-   - When `--skip-js-build` is not set, build (`npm run build -- --cli-only` +
-     `npm run bundle`) if `dist/cli.js` is missing or older than root
-     `package.json`, `esbuild.config.js`, `scripts/copy_bundle_assets.js`,
-     `packages/cli`, or any workspace package in the CLI dependency closure
-     (transitively resolved from `packages/cli/package.json`, plus the
-     `--cli-only` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/
-     `generated`/`junit.xml`).
+   - Unless `--skip-js-build` is set, the launcher requires both `index.html` and `assets/` in either `dist/web-shell` or `packages/web-shell/dist`. An incomplete UI in both locations triggers the delegated build even if `dist/cli.js` is fresh. If the build stamp identifies the current CLI as a `--no-web` bundle, the launcher asks the build to recheck Web Shell inputs even when UI files exist. This keeps a newer CLI timestamp from masking an earlier UI edit.
+   - When `--skip-js-build` is not set, build (`npm run build -- --managed --no-java`) if `dist/cli.js` is missing or older than the shared global build inputs (`GLOBAL_BUILD_INPUT_PATHS`: root `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig.json`, `.npmrc`, `.pnpmfile.mjs`, `esbuild.config.js`, managed build recipe scripts, and `patches`), the OpenAPI spec (`packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json`), bundle extras (`scripts/esbuild-shims.js`, `scripts/copy_bundle_assets.js`, `integrations/external-context/src`, `docs/users`), `packages/cli`, or any workspace package in the CLI dependency closure (transitively resolved from `packages/cli/package.json`, plus the `worker-gateway` / `generated-ui` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`). Incremental reuse and stage skipping are governed by the Managed build stamps in `.qwen/cache/managed-build-stamps.json`; the launcher samples the watched-source mtime before delegating (clamped to the build start) and records that baseline in `.qwen/managed-local-dev/js-build-stamp.json` after a successful pass, so content-identical touches converge even when `npm run bundle` skips rewriting `dist/cli.js`, while mid-build saves and future-dated sources still trigger a rebuild.
+   - The launcher ignores TypeScript cache files (`*.tsbuildinfo`). It checks directory timestamps under `docs/users` to detect deleted or renamed documents. If the entire directory disappears, the launcher requests a rebuild when `dist/bundled/qc-helper/docs` still contains files.
 4. **Runtime Directory Staging**:
    - Resolve `cliVersion` with the spawned CLI's exact precedence
      (`env.CLI_VERSION || package.json.version`), so the staged manifest always

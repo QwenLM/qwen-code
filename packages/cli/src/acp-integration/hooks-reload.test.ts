@@ -14,9 +14,9 @@ import { loadedProjectHooksHash, reloadHooks } from './hooks-reload.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksForApproval,
-} from '../config/hook-approvals.js';
+} from '@qwen-code/serve/support/config/hook-approvals.js';
 
-vi.mock('../config/hook-approvals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/hook-approvals.js', () => ({
   applyProjectHooksApproval: vi.fn(() => undefined),
   getProjectHooksApprovalState: vi.fn(() => 'pending'),
   getProjectHooksForApproval: vi.fn(() => undefined),

@@ -1,10 +1,13 @@
 package com.alibaba.qwen.code.runtimebroker.http;
 
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -60,26 +63,38 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final RuntimeBrokerService service;
     private final byte[] authorization;
     private final ExecutorService executor;
+    /** Optional Worker observation must not spend the request pool's threads. */
+    private final ExecutorService environmentExecutor;
+    private final ChildResultRelayStore childRelays;
     private final ManagedTracer tracer;
     private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges =
             new ConcurrentHashMap<>();
 
-    RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service) {
-        this(token, service, ManagedTracer.NOOP);
+    private final WorkerEnvironmentRouting environments;
+
+    RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
+            ChildResultRelayStore childRelays, ManagedTracer tracer) {
+        this(token, service, childRelays, tracer, null);
     }
 
     RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
-            ManagedTracer tracer) {
+            ChildResultRelayStore childRelays, ManagedTracer tracer, WorkerEnvironmentRouting environments) {
+        this.environments = environments;
         if (service == null) {
             throw new IllegalArgumentException("service is required");
         }
         this.authorization = ("Bearer " + BrokerValues.requireId(token, "token"))
                 .getBytes(StandardCharsets.UTF_8);
         this.service = service;
+        this.childRelays = childRelays;
         this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
         this.executor = new ThreadPoolExecutor(MAXIMUM_HTTP_THREADS, MAXIMUM_HTTP_THREADS,
                 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_QUEUED_REQUESTS),
                 Thread.ofPlatform().daemon().name("runtime-broker-http-", 0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        this.environmentExecutor = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(16),
+                Thread.ofPlatform().daemon().name("runtime-broker-env-", 0).factory(),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
@@ -132,6 +147,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     @Override
     public void close() {
         executor.shutdownNow();
+        environmentExecutor.shutdownNow();
         for (TracedExchange traced : activeExchanges.values()) {
             unavailable(traced);
         }
@@ -178,7 +194,6 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String bodySessionId = JsonCodec.requiredString(
                         body, "harnessSessionId", "staged deliveries list request");
                 if (!harnessSessionId.equals(bodySessionId)
-                        || lifecycleAuthority(exchange) != null
                         || !Set.of("protocolVersion", "requestId", "harnessSessionId",
                                 "writerId", "writerGeneration").containsAll(body.keySet())) {
                     throw new RuntimeBrokerException(400, "runtime_request_invalid",
@@ -191,11 +206,12 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             "writerGeneration must be a positive integer", false);
                 }
                 complete(exchange, service.listStagedDeliveries(
-                        harnessSessionId, writerId, genNumber.longValue()), entries -> {
+                        harnessSessionId, writerId, genNumber.longValue(), lifecycleAuthority(exchange)), staged -> {
                             Map<String, Object> response = new LinkedHashMap<>();
                             response.put("protocolVersion", 1);
                             response.put("harnessSessionId", harnessSessionId);
-                            response.put("entries", entries);
+                            response.put("entries", staged.entries());
+                            response.put("givenUp", staged.givenUp());
                             return response;
                         });
                 return;
@@ -210,7 +226,6 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String bodySessionId = JsonCodec.requiredString(
                         body, "harnessSessionId", "staged deliveries acknowledge request");
                 if (!harnessSessionId.equals(bodySessionId)
-                        || lifecycleAuthority(exchange) != null
                         || !Set.of("protocolVersion", "requestId", "harnessSessionId", "writerId",
                                 "writerGeneration", "executionCallId", "throughSeq").containsAll(body.keySet())) {
                     throw new RuntimeBrokerException(400, "runtime_request_invalid",
@@ -228,7 +243,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             "writerGeneration and throughSeq must be valid integers", false);
                 }
                 complete(exchange, service.acknowledgeStagedDeliveries(
-                        harnessSessionId, writerId, genNumber.longValue(), executionCallId, seqNumber.longValue()),
+                        harnessSessionId, writerId, genNumber.longValue(), executionCallId, seqNumber.longValue(),
+                        lifecycleAuthority(exchange)),
                         ignored -> {
                             Map<String, Object> response = new LinkedHashMap<>();
                             response.put("protocolVersion", 1);
@@ -257,6 +273,22 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                         "protocolVersion", 1, "harnessSessionId", sessionId, "servers", definitions));
                 return;
             }
+            int ownedExecution = relative.indexOf("/executions/");
+            if ("GET".equals(exchange.getRequestMethod()) && relative.startsWith("/harness-sessions/")
+                    && ownedExecution > 0) {
+                String sessionId = pathId(relative.substring("/harness-sessions/".length(), ownedExecution));
+                String executionCallId = pathId(relative.substring(ownedExecution + "/executions/".length()));
+                Map<String, String> query = query(exchange.getRequestURI());
+                String requestId = requireQuery(query, "requestId");
+                if (!sessionId.equals(requireQuery(query, "harnessSessionId"))) {
+                    throw new IllegalArgumentException("Invalid execution owner request");
+                }
+                enrichSpan(exchange, sessionId, null, executionCallId, requestId, null, null, null);
+                complete(exchange, service.executionOwner(sessionId, executionCallId), owner -> Map.of(
+                        "protocolVersion", 1, "harnessSessionId", sessionId,
+                        "executionCallId", executionCallId, "runtimeSessionId", owner));
+                return;
+            }
             if ("POST".equals(exchange.getRequestMethod())
                     && "/runtimes:capabilities".equals(relative)) {
                 Map<String, Object> body = requestBody(exchange, "capabilities request");
@@ -275,10 +307,48 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                                     "workspaceGeneration", scope.getWorkspaceGeneration(),
                                     "isolationClass", scope.getIsolationClass(), "capabilityDigest", scope.getCapabilityDigest())));
                     if (value.workspaceContext() != null) {
-                        result.put("workspaceContext", Map.of("cwdRelative", value.workspaceContext().cwdRelative(), "contextRevision", value.workspaceContext().contextRevision()));
+                        var context = value.workspaceContext();
+                        result.put("workspaceContext", Map.of("cwdRelative", context.cwdRelative(),
+                                "contextRevision", context.contextRevision(), "projectRelative", context.projectRelative()));
                     }
+                    result.put("grepSupported", value.grepSupported());
                     return result;
                 });
+                return;
+            }
+            if ("POST".equals(exchange.getRequestMethod()) && "/runtimes:confirm-child-dispatch".equals(relative)) {
+                if (childRelays == null) {
+                    throw new RuntimeBrokerException(503, "runtime_broker_unavailable",
+                            "Child dispatch relay is unavailable.", false);
+                }
+                Map<String, Object> body = requestBody(exchange, "child dispatch request");
+                requireProtocol(body);
+                JsonCodec.requiredString(body, "requestId", "child dispatch request");
+                String child = JsonCodec.requiredString(body, "harnessSessionId", "child dispatch request");
+                String prompt = JsonCodec.requiredString(body, "childPromptId", "child dispatch request");
+                String bindingId = JsonCodec.requiredString(body, "expectedBindingId", "child dispatch request");
+                String generation = JsonCodec.requiredString(body, "expectedGeneration", "child dispatch request");
+                if (lifecycleAuthority(exchange) != null) {
+                    throw new IllegalArgumentException("Invalid child dispatch authority");
+                }
+                complete(exchange, service.selectedBinding(child, bindingId, Long.parseLong(generation), null)
+                        .thenApplyAsync(binding -> {
+                            if (!HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
+                                throw new IllegalArgumentException("Expected a shared child Runtime");
+                            }
+                            var scope = binding.getRequest().getScope();
+                            try {
+                                childRelays.recordDispatchRuntime(scope.getTenantId(), child, prompt,
+                                        scope.getWorkspaceId(), Long.parseLong(scope.getWorkspaceGeneration()),
+                                        new ChildResultRelayStore.DispatchRuntime(
+                                                binding.getBindingId(), binding.getGeneration()));
+                            } catch (IllegalStateException error) {
+                                throw new RuntimeBrokerException(409, "runtime_session_conflict",
+                                        error.getMessage(), false, error);
+                            }
+                            return Map.of("protocolVersion", 1, "harnessSessionId", child, "childPromptId", prompt,
+                                    "bindingId", bindingId, "generation", generation);
+                        }, executor), Function.identity());
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod())
@@ -288,15 +358,33 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String requestId = JsonCodec.requiredString(body, "requestId", "warm request");
                 String sessionId = JsonCodec.requiredString(body, "harnessSessionId", "warm request");
                 enrichSpan(exchange, sessionId, null, null, requestId, null, null, null);
-                complete(exchange, service.warm(sessionId, lifecycleAuthority(exchange)), record -> Map.of(
-                        "protocolVersion", 1, "harnessSessionId", sessionId, "ready", true,
-                        "scope", Map.of("tenantId", record.getRequest().getScope().getTenantId(),
-                                "workspaceId", record.getRequest().getScope().getWorkspaceId(),
-                                "workspaceGeneration", record.getRequest().getScope().getWorkspaceGeneration(),
-                                "isolationClass", record.getRequest().getScope().getIsolationClass(),
-                                "capabilityDigest", record.getRequest().getScope().getCapabilityDigest()),
-                        "runtime", Map.of("bindingId", record.getBindingId(), "generation", Long.toString(record.getGeneration()),
-                                "provisionerKind", record.getRequest().getProvisionerKind())));
+                complete(exchange, service.warm(sessionId, lifecycleAuthority(exchange)).thenCompose(record -> {
+                    var scope = record.getRequest().getScope();
+                    Map<String, Object> reply = new LinkedHashMap<>();
+                    reply.put("protocolVersion", 1);
+                    reply.put("harnessSessionId", sessionId);
+                    reply.put("ready", true);
+                    reply.put("scope", Map.of("tenantId", scope.getTenantId(), "workspaceId", scope.getWorkspaceId(),
+                            "workspaceGeneration", scope.getWorkspaceGeneration(), "isolationClass", scope.getIsolationClass(),
+                            "capabilityDigest", scope.getCapabilityDigest()));
+                    reply.put("runtime", Map.of("bindingId", record.getBindingId(), "generation", Long.toString(record.getGeneration()),
+                            "provisionerKind", record.getRequest().getProvisionerKind()));
+                    if (environments == null) {
+                        return CompletableFuture.completedFuture(reply);
+                    }
+                    try {
+                        return CompletableFuture.supplyAsync(() -> environments.warmed(sessionId, record),
+                                environmentExecutor)
+                                .handle((labels, error) -> {
+                                    if (error == null && !labels.isEmpty()) {
+                                        reply.put("workerEnvironment", labels);
+                                    }
+                                    return reply;
+                                });
+                    } catch (RejectedExecutionException overloaded) {
+                        return CompletableFuture.completedFuture(reply);
+                    }
+                }), Function.identity());
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod()) && "/runtimes:authorize-lifecycle".equals(relative)) {
@@ -385,11 +473,20 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         String mountClaimId = body.containsKey("mountClaimId")
                 ? JsonCodec.requiredString(body, "mountClaimId", "acquire request") : null;
         CompletionStage<RuntimeSessionRecord> acquisition;
+        if (body.containsKey("expectedBindingId") != body.containsKey("expectedGeneration")
+                || body.containsKey("recoveryBindingId") != body.containsKey("recoveryGeneration")
+                || body.containsKey("expectedBindingId") && body.containsKey("recoveryBindingId")) {
+            throw new IllegalArgumentException("Invalid Runtime acquisition selector");
+        }
         if (body.containsKey("recoveryBindingId")) {
             acquisition = service.acquireRecovery(harnessSessionId, runtimeSessionId,
                     JsonCodec.requiredString(body, "recoveryBindingId", "acquire request"),
                     Long.parseLong(JsonCodec.requiredString(body, "recoveryGeneration", "acquire request")),
                     lifecycleAuthority(exchange), mountClaimId);
+        } else if (body.containsKey("expectedBindingId")) {
+            acquisition = service.acquirePinned(harnessSessionId, runtimeSessionId, turnKind,
+                    lifecycleAuthority(exchange), mountClaimId, JsonCodec.requiredString(body, "expectedBindingId", "acquire request"),
+                    Long.parseLong(JsonCodec.requiredString(body, "expectedGeneration", "acquire request")));
         } else {
             acquisition = service.acquire(harnessSessionId, runtimeSessionId, turnKind,
                     lifecycleAuthority(exchange), mountClaimId);
@@ -408,6 +505,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     "provisionerKind", service.runtimeProvisionerKind(record)));
             if (service.mcpParkable(record)) {
                 response.put("mcpParkable", true);
+            }
+            if (service.admitsBackgroundWork(record)) {
+                response.put("backgroundWork", true);
             }
             return response;
         });
@@ -533,6 +633,20 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     : service.release(harnessSessionId, runtimeSessionId, drain, lifecycleAuthority(exchange));
             complete(exchange, release, released -> envelope(harnessSessionId,
                             runtimeSessionId, "released", released));
+            return;
+        }
+        if ("POST".equals(exchange.getRequestMethod()) && suffix.endsWith(":drain")) {
+            String runtimeSessionId = pathId(suffix.substring(0, suffix.length() - ":drain".length()));
+            Map<String, Object> body = requestBody(exchange, "drain request");
+            requireProtocol(body);
+            JsonCodec.requiredString(body, "requestId", "drain request");
+            String harnessSessionId = JsonCodec.requiredString(body, "harnessSessionId", "drain request");
+            if (!runtimeSessionId.equals(JsonCodec.requiredString(body, "runtimeSessionId", "drain request"))) {
+                throw new RuntimeBrokerException(409, "runtime_session_conflict", "Runtime Session identity differs", false);
+            }
+            String claim = JsonCodec.requiredString(body, "mountClaimId", "drain request");
+            complete(exchange, service.drain(harnessSessionId, runtimeSessionId, claim, lifecycleAuthority(exchange)),
+                    drained -> envelope(harnessSessionId, runtimeSessionId, "drained", drained));
             return;
         }
         if ("POST".equals(exchange.getRequestMethod())
@@ -730,7 +844,11 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             Boolean.parseBoolean(reconcile), true), spanExecutor(exchange)),
                     observation -> {
                         enrichSpanFromRecord(exchange, observation.getRecord());
-                        return observedExecutionEnvelope(harnessSessionId, runtimeSessionId, observation);
+                        Map<String, Object> response = observedExecutionEnvelope(harnessSessionId, runtimeSessionId, observation);
+                        if (service.isResumable(observation.getRecord())) {
+                            response.put("resumable", true);
+                        }
+                        return response;
                     });
             return;
         }
@@ -989,7 +1107,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         status.put("progressGap", gap);
         status.put("progress", List.of());
         if (record.isSettled()) {
-            status.put("result", record.getResult());
+            status.put("result", record.resultForWire());
         }
         return status;
     }
@@ -1042,6 +1160,10 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     StringUtils.isBlank(message)
                             ? "Tenant guard is contended; retry." : message,
                     true, managedFailure, managedFailure.getDetails());
+        } else if (actual instanceof RejectedExecutionException) {
+            failure = new RuntimeBrokerException(503,
+                    "runtime_broker_overloaded",
+                    "Runtime Broker request capacity is exhausted.", true);
         } else if (actual instanceof IllegalArgumentException) {
             failure = new RuntimeBrokerException(400,
                     "runtime_broker_invalid_request",
@@ -1133,7 +1255,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 || "/tool-sessions:active-holds".equals(relative)
                 || "/runtimes:warm".equals(relative)
                 || "/runtimes:capabilities".equals(relative)
-                || "/runtimes:authorize-lifecycle".equals(relative)) {
+                || "/runtimes:authorize-lifecycle".equals(relative)
+                || "/runtimes:confirm-child-dispatch".equals(relative)) {
             return ROUTE_PREFIX + relative;
         }
         if (relative.startsWith("/executions/")) {
@@ -1163,6 +1286,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             if (suffix.endsWith("/control")) {
                 return ROUTE_PREFIX + "/tool-sessions/{id}/control";
             }
+            if (suffix.endsWith(":drain")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}:drain";
+            }
             if (suffix.endsWith(":release-mount")) {
                 return ROUTE_PREFIX + "/tool-sessions/{id}:release-mount";
             }
@@ -1183,6 +1309,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             }
             if (relative.endsWith("/mcp-definitions")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/mcp-definitions";
+            }
+            if (relative.contains("/executions/")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/executions/{id}";
             }
         }
         return ROUTE_PREFIX + "/*";

@@ -6,6 +6,8 @@ name: 'Qwen Issue Follow-up Bot'
 #   enables real writes for scheduled batch runs.
 # - Legacy repository variable QWEN_ISSUE_FOLLOWUP_BOT_DRY_RUN is still used as
 #   a fallback for scheduled runs.
+# - Optional repository variable QWEN_ISSUE_FOLLOWUP_ENGINE=legacy rolls the
+#   dual-engine CLI back to the 0.x engine without a PR (default: next).
 # - Secret QWEN_CODE_BOT_TOKEN is preferred; CI_BOT_PAT is a fallback (scoped
 #   exclusively to the trusted `publish-followup` job).
 
@@ -28,6 +30,15 @@ on:
         required: false
         default: '10'
         type: 'string'
+      engine:
+        description: 'Dual-engine CLI mode (default follows QWEN_ISSUE_FOLLOWUP_ENGINE or next).'
+        required: false
+        default: 'default'
+        type: 'choice'
+        options:
+          - 'default'
+          - 'next'
+          - 'legacy'
 
 concurrency:
   group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.inputs.issue_number || 'batch' }}"
@@ -82,6 +93,8 @@ jobs:
           SCHEDULED_LIMIT_INPUT: "${{ github.event.inputs.scheduled_limit || '10' }}"
           SCHEDULED_LIMIT_MAX: '50'
           ISSUE_NUMBER_INPUT: '${{ github.event.inputs.issue_number }}'
+          DISPATCH_ENGINE: "${{ github.event.inputs.engine || 'default' }}"
+          REPO_ENGINE: "${{ vars.QWEN_ISSUE_FOLLOWUP_ENGINE || 'next' }}"
         run: |-
           set -euo pipefail
 
@@ -193,19 +206,30 @@ jobs:
             fi
           fi
 
+          if [[ "${EVENT_NAME}" == 'workflow_dispatch' && "${DISPATCH_ENGINE}" != 'default' ]]; then
+            qwen_engine="${DISPATCH_ENGINE}"
+          else
+            qwen_engine="${REPO_ENGINE}"
+          fi
+
+          if [[ "${qwen_engine}" != 'next' && "${qwen_engine}" != 'legacy' ]]; then
+            echo "::error::qwen_engine must be 'next' or 'legacy', got ${qwen_engine}."
+            exit 1
+          fi
+
           echo "dry_run=${dry_run}" >> "${GITHUB_OUTPUT}"
           echo "scheduled_limit=${SCHEDULED_LIMIT_INPUT}" >> "${GITHUB_OUTPUT}"
-          echo "Issue follow-up state: event=${EVENT_NAME} dispatch_dry=${DISPATCH_DRY_RUN} schedule_dry=${SCHEDULE_DRY_RUN} resolved_dry_run=${dry_run} scheduled_limit=${SCHEDULED_LIMIT_INPUT}"
+          echo "qwen_engine=${qwen_engine}" >> "${GITHUB_OUTPUT}"
+          echo "Issue follow-up state: event=${EVENT_NAME} dispatch_dry=${DISPATCH_DRY_RUN} schedule_dry=${SCHEDULE_DRY_RUN} resolved_dry_run=${dry_run} scheduled_limit=${SCHEDULED_LIMIT_INPUT} qwen_engine=${qwen_engine}"
 
       - name: 'Install pinned Qwen CLI'
         id: 'install_qwen'
         env:
-          # Pinned, not `latest`: the CLI is installed from npm at run
-          # time, and every consumer following the dist-tag died on
-          # `npm error notarget` when it moved to an unresolvable version
-          # on 2026-08-15. resolve-pr pins the same version for the same
-          # reason; bump the two together.
-          QWEN_CLI_VERSION: '0.21.10'
+          # Pinned exact dual-engine prerelease, not a mutable dist-tag (`next`
+          # / `latest`), because floating dist-tags can fail with `notarget`
+          # during npm async publish processing. Defaults to the 1.x (`next`)
+          # engine with instant rollback via QWEN_ISSUE_FOLLOWUP_ENGINE=legacy.
+          QWEN_CLI_VERSION: '1.0.0-beta.1'
         run: |-
           set -euo pipefail
           install_dir="${RUNNER_TEMP}/qwen-cli"
@@ -256,6 +280,7 @@ jobs:
           ISSUE_NUMBER: '${{ github.event.inputs.issue_number }}'
           DRY_RUN: '${{ steps.runtime.outputs.dry_run }}'
           SCHEDULED_LIMIT: '${{ steps.runtime.outputs.scheduled_limit }}'
+          QWEN_ENGINE: '${{ steps.runtime.outputs.qwen_engine }}'
           PLAN_FILE: '${{ runner.temp }}/issue-followup-out/followup-plan.json'
           SETTINGS_JSON: |-
             {
@@ -264,10 +289,8 @@ jobs:
               },
               "tools": {
                 "core": [
-                  "write_file",
-                  "run_shell_command(gh issue view)",
-                  "run_shell_command(gh issue list)",
-                  "run_shell_command(gh label list)"
+                  "Write",
+                  "Bash"
                 ],
                 "sandbox": false
               }
@@ -403,8 +426,8 @@ jobs:
             -v "${SAFE_GH_REAL}:/usr/local/bin/gh-real:ro" \
             -e HOME=/tmp -e QWEN_HOME=/tmp/.qwen -e REPOSITORY -e GH_TOKEN \
             -e SAFE_GH_REAL=/usr/local/bin/gh-real -e OPENAI_API_KEY -e OPENAI_BASE_URL \
-            -e OPENAI_MODEL \
-            node:22-bookworm@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e \
+            -e OPENAI_MODEL -e QWEN_ENGINE \
+            ghcr.io/qwenlm/qwen-code-mirror/node@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e \
             timeout --kill-after=30 600 \
             /opt/qwen/node_modules/.bin/qwen --approval-mode yolo "${model_args[@]}" --prompt "${PROMPT_TEXT}" \
             2>&1 | tail -c 65536 > "${planner_log}" || {

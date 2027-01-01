@@ -1132,6 +1132,7 @@ describe('getConnectionAfterSessionClear', () => {
         displayName: 'Session A',
         titleSource: 'manual',
         tokenCount: 42,
+        contextSummaryCount: 12,
         goalState: { v: 2, goal: null, activity: 'idle' },
         restoredArtifacts: [
           {
@@ -1185,6 +1186,7 @@ describe('getConnectionAfterSessionClear', () => {
     expect(next).not.toHaveProperty('displayName');
     expect(next).not.toHaveProperty('titleSource');
     expect(next).not.toHaveProperty('tokenCount');
+    expect(next).not.toHaveProperty('contextSummaryCount');
     expect(next).not.toHaveProperty('goalState');
     expect(next).not.toHaveProperty('restoredArtifacts');
     expect(next).not.toHaveProperty('restoredArtifactsSessionId');
@@ -3877,6 +3879,7 @@ describe('createDaemonSessionActions', () => {
         modeId: 'default',
         planMode: true,
         reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
         getCurrentSessionId: () => getConnection().sessionId,
         retainAttachedSession: () => true,
       });
@@ -3916,7 +3919,7 @@ describe('createDaemonSessionActions', () => {
       expect(session.setConfigOption).toHaveBeenCalledExactlyOnceWith(
         'reasoning_effort',
         'high',
-        { persistIfUnset: true },
+        { persistModelPreference: true },
       );
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(setReasoningEffort).not.toHaveBeenCalled();
@@ -4432,7 +4435,7 @@ describe('createDaemonSessionActions', () => {
     await load;
   });
 
-  it('dispatches a system_overloaded notice when restoreWorktreeSession fails with 503 overload', async () => {
+  it('leaves overload feedback to the caller when restoreWorktreeSession fails', async () => {
     const addNotice = vi.fn((notice) => notice);
     const error = new DaemonHttpError(
       503,
@@ -4456,17 +4459,8 @@ describe('createDaemonSessionActions', () => {
     await expect(
       actions.restoreWorktreeSession('session-b', { workspaceCwd: '/work/b' }),
     ).rejects.toBe(error);
-    expect(addNotice).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        operation: 'load_session',
-        code: 'system_overloaded',
-        severity: 'warning',
-        message:
-          'Restore worktree session failed: System overloaded (cpu_load)',
-        recoverable: true,
-      }),
-    );
-    expect(error).toMatchObject({ _alreadyDispatched: true });
+    expect(addNotice).not.toHaveBeenCalled();
+    expect(error).not.toHaveProperty('_alreadyDispatched');
   });
 
   it('does not dispatch a notice when restoreWorktreeSession fails with a non-overload error', async () => {
@@ -5269,25 +5263,55 @@ describe('createDaemonSessionActions', () => {
     expect(addNotice).not.toHaveBeenCalled();
   });
 
-  it('suppresses a stale saved-workflow failure after switching sessions', async () => {
-    const sessionA = createMockSession('session-a');
-    const sessionB = createMockSession('session-b');
-    const pending = createDeferred<never>();
-    sessionA.client.sessionWorkflowTaskAction.mockReturnValueOnce(
-      pending.promise,
+  describe.each([
+    ['runSavedWorkflow', 'run_saved_workflow', 'Run saved workflow failed'],
+    ['readSavedWorkflow', 'read_saved_workflow', 'Read saved workflow failed'],
+  ] as const)('%s', (method, operation, message) => {
+    it.each([false, true])(
+      'redacts notices and rethrows after session switch: %s',
+      async (switched) => {
+        const session = createMockSession('session-a');
+        const pending = createDeferred<never>();
+        const request =
+          method === 'readSavedWorkflow'
+            ? session.savedWorkflow
+            : session.client.sessionWorkflowTaskAction;
+        request.mockReturnValueOnce(pending.promise);
+        const addNotice = vi.fn((notice) => notice);
+        const { actions, sessionRef } = createActionsHarness({
+          session,
+          addNotice,
+        });
+        const result = actions[method]('deep-review');
+        if (switched)
+          sessionRef.current = createMockSession(
+            'session-b',
+          ) as unknown as DaemonSessionClient;
+        const error = new DaemonHttpError(
+          400,
+          { code: 'workflow_invalid_params', error: '/private/path' },
+          'Rejected input: secret-input',
+        );
+        pending.reject(error);
+        await expect(result).rejects.toBe(error);
+        if (switched) {
+          expect(addNotice).not.toHaveBeenCalled();
+        } else {
+          expect(addNotice).toHaveBeenCalledOnce();
+          expect(addNotice.mock.calls[0][0]).toStrictEqual({
+            category: 'user_action',
+            severity: 'error',
+            operation,
+            code: `daemon.${operation}.failed`,
+            message,
+            ...(method === 'runSavedWorkflow' && {
+              workflowStartError: 'startInvalid',
+            }),
+            recoverable: true,
+          });
+        }
+      },
     );
-    const addNotice = vi.fn((notice) => notice);
-    const { actions, sessionRef } = createActionsHarness({
-      addNotice,
-      session: sessionA,
-    });
-
-    const result = actions.runSavedWorkflow('deep-review');
-    sessionRef.current = sessionB as unknown as DaemonSessionClient;
-    pending.reject(new Error('old saved workflow failed'));
-
-    await expect(result).rejects.toThrow('old saved workflow failed');
-    expect(addNotice).not.toHaveBeenCalled();
   });
 
   it('aborts active prompts and rejects pending session loads when clearing', async () => {
@@ -5523,6 +5547,7 @@ describe('createDaemonSessionActions', () => {
       await actions.cancel();
       await expect(pending).resolves.toBeUndefined();
       expect(session.cancel).toHaveBeenCalledOnce();
+      expect(session.cancel).toHaveBeenCalledWith({ cancelReason: 'user' });
       expect(activePromptsRef.current.size).toBe(0);
       expect(store.dispatch).toHaveBeenCalledWith({
         type: 'assistant.done',
@@ -6425,19 +6450,37 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it.each(['sendPrompt', 'submitPrompt'] as const)(
-    'does not upload or submit when %s cannot classify attachments',
-    async (method) => {
+  it.each([
+    { method: 'sendPrompt' as const, mode: 'reject' as const },
+    { method: 'submitPrompt' as const, mode: 'reject' as const },
+    { method: 'sendPrompt' as const, mode: 'unavailable' as const },
+    { method: 'submitPrompt' as const, mode: 'unavailable' as const },
+  ])(
+    'does not upload or submit when %s cannot classify attachments ($mode)',
+    async ({ method, mode }) => {
       const session = createMockSession('session-a');
-      session.supportedCommands.mockRejectedValueOnce(
-        new Error('commands unavailable'),
-      );
+      if (mode === 'reject') {
+        session.supportedCommands.mockRejectedValueOnce(
+          new Error('commands unavailable'),
+        );
+      } else {
+        session.supportedCommands.mockResolvedValueOnce({
+          ...supportedCommandsStatus('session-a'),
+          availableCommands: [],
+          availableSkills: [],
+          unavailable: true,
+        });
+      }
       const { actions, store } = createActionsHarness({ session });
       await expect(
         actions[method]('/review this diff', {
           images: [{ data: 'AQID', mimeType: 'image/png' }],
         }),
-      ).rejects.toThrow('commands unavailable');
+      ).rejects.toThrow(
+        mode === 'reject'
+          ? 'commands unavailable'
+          : /command metadata is unavailable/i,
+      );
       expect(session.uploadAttachment).not.toHaveBeenCalled();
       expect(session.submitPrompt).not.toHaveBeenCalled();
       expect(store.appendLocalUserMessage).not.toHaveBeenCalled();
@@ -6738,6 +6781,7 @@ describe('createDaemonSessionActions', () => {
         {
           type: 'resource',
           attachmentId: 'report.pdf',
+          pathOnly: true,
           mimeType: 'application/pdf',
           size: 3,
         },
@@ -8124,6 +8168,32 @@ describe('createDaemonSessionActions', () => {
     expect(addNotice).not.toHaveBeenCalled();
   });
 
+  it('passes the queued message, target and position to the active session', async () => {
+    const reorderMidTurnMessages = vi.fn(async () => ({ reordered: true }));
+    const session = { ...createMockSession('s1'), reorderMidTurnMessages };
+    const { actions } = createActionsHarness({ session });
+
+    await expect(
+      actions.reorderMidTurnMessages('a', 'c', 'after', { sessionId: 's1' }),
+    ).resolves.toEqual({ reordered: true });
+    expect(reorderMidTurnMessages).toHaveBeenCalledWith('a', 'c', 'after');
+  });
+
+  it('ignores a stale reorder after switching sessions or disconnecting', async () => {
+    const session = {
+      ...createMockSession('s2'),
+      reorderMidTurnMessages: vi.fn(),
+    };
+    const { actions, sessionRef } = createActionsHarness({ session });
+    const reorder = () =>
+      actions.reorderMidTurnMessages('c', 'a', 'before', { sessionId: 's1' });
+
+    await expect(reorder()).resolves.toEqual({ reordered: false });
+    expect(session.reorderMidTurnMessages).not.toHaveBeenCalled();
+    sessionRef.current = undefined;
+    await expect(reorder()).resolves.toEqual({ reordered: false });
+  });
+
   it('asks the current session to send its queued mid-turn messages now', async () => {
     const session = {
       ...createMockSession('session-a'),
@@ -8263,9 +8333,14 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it.each([false, true])(
-    'updates the default preview only when the daemon seeds it (persisted=%s)',
-    async (persisted) => {
+  it.each([
+    [{ persistIfUnset: true }, false],
+    [{ persistIfUnset: true }, true],
+    [{ persistModelPreference: true }, false],
+    [{ persistModelPreference: true }, true],
+  ] as const)(
+    'updates the default preview only when the daemon persists %j (persisted=%s)',
+    async (opts, persisted) => {
       const session = createMockSession('session-a');
       session.setConfigOption.mockResolvedValueOnce({
         configOptions: reasoningConfigOptions('medium'),
@@ -8281,7 +8356,7 @@ describe('createDaemonSessionActions', () => {
         session,
       });
 
-      await actions.setReasoningEffort('medium', { persistIfUnset: true });
+      await actions.setReasoningEffort('medium', opts);
       expect(getConnection().reasoning?.effort).toBe('medium');
       await actions.clearSession();
       expect(getConnection().models?.[0]?.reasoningPreview?.effort).toBe(
@@ -8773,6 +8848,27 @@ function commandInfo(name: string, source?: string, altNames?: string[]) {
     raw,
   };
 }
+
+it('coalesces source reads only for the same view and event cursor', async () => {
+  const listSources = vi.fn(async () => ({ revision: 1, sources: [] }));
+  const session = {
+    ...createMockSession('parent'),
+    lastEventId: 1,
+    listSources,
+  };
+  const { actions } = createActionsHarness({ session });
+  const legacy = actions.listSources();
+  const first = actions.listSources({ includeSessions: true });
+  const duplicate = actions.listSources({ includeSessions: true });
+  session.lastEventId++;
+  const fresh = actions.listSources({ includeSessions: true });
+  await Promise.all([legacy, first, duplicate, fresh]);
+  expect(listSources.mock.calls).toEqual([
+    [],
+    [{ includeSessions: true }],
+    [{ includeSessions: true }],
+  ]);
+});
 
 describe('accepted attachment sources', () => {
   const file = {

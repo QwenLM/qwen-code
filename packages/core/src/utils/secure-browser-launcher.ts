@@ -19,6 +19,7 @@ const execFileAsync = promisify(execFile);
 type BrowserLaunchOptions = {
   allowFile?: boolean;
   allowedFilePaths?: string[];
+  sensitiveUrl?: boolean;
 };
 
 /**
@@ -31,14 +32,18 @@ type BrowserLaunchOptions = {
  */
 function validateUrl(
   url: string,
-  { allowFile = false, allowedFilePaths }: BrowserLaunchOptions = {},
+  {
+    allowFile = false,
+    allowedFilePaths,
+    sensitiveUrl,
+  }: BrowserLaunchOptions = {},
 ): void {
   let parsedUrl: URL;
 
   try {
     parsedUrl = new URL(url);
   } catch (_error) {
-    throw new Error(`Invalid URL: ${url}`);
+    throw new Error(sensitiveUrl ? 'Invalid URL' : `Invalid URL: ${url}`);
   }
 
   const allowedProtocols = allowFile
@@ -76,11 +81,11 @@ function validateUrl(
  * Opens a URL in the user's default browser securely.
  *
  * On failure (e.g., missing browser binary or command), this function does NOT throw an error.
- * Instead, it logs the URL to the console error stream so the user can open it manually,
- * and resolves successfully to prevent application crashes.
+ * It logs a warning with a manual URL unless the caller marks the URL as sensitive.
  *
  * @param url - The URL to open.
  * @param browserOptions.allowFile - Allow file:// URLs for locally generated reports.
+ * @param browserOptions.sensitiveUrl - Omit the URL and launch error details from diagnostics.
  * @returns A promise that resolves when the attempt is made (whether successful or logged).
  */
 export async function openBrowserSecurely(
@@ -105,18 +110,23 @@ export async function openBrowserSecurely(
     } catch (_error) {
       /* eslint-disable no-console */
       console.warn(
-        `Failed to open BROWSER command ${browserCommand.command}: ${formatLaunchError(
-          _error,
-        )}. Falling back to the platform browser opener.`,
+        browserOptions.sensitiveUrl
+          ? 'Failed to open BROWSER command. Falling back to the platform browser opener.'
+          : `Failed to open BROWSER command ${browserCommand.command}: ${formatLaunchError(
+              _error,
+            )}. Falling back to the platform browser opener.`,
       );
       /* eslint-enable no-console */
     }
   }
 
+  const manualUrl = browserOptions.sensitiveUrl
+    ? ''
+    : ` Please open this URL manually: ${url}`;
   if (!shouldAttemptBrowserLaunch({ ignoreBrowserBlocklist: true })) {
     /* eslint-disable no-console */
     console.warn(
-      `Browser launch is not available in this environment. Please open this URL manually: ${url}`,
+      `Browser launch is not available in this environment.${manualUrl}`,
     );
     /* eslint-enable no-console */
     return;
@@ -204,11 +214,8 @@ export async function openBrowserSecurely(
       }
     }
 
-    // Log the URL so the user can open it manually instead of crashing.
     /* eslint-disable no-console */
-    console.warn(
-      `Failed to open browser automatically. Please open this URL manually: ${url}`,
-    );
+    console.warn(`Failed to open browser automatically.${manualUrl}`);
     /* eslint-enable no-console */
     return;
   }

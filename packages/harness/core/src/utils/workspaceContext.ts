@@ -18,6 +18,11 @@ export interface AddDirectoriesResult {
   failed: Array<{ path: string; error: Error }>;
 }
 
+export interface RemoveDirectoriesResult {
+  removed: string[];
+  failed: Array<{ path: string; error: Error }>;
+}
+
 /**
  * WorkspaceContext manages multiple workspace directories and validates paths
  * against them. This allows the CLI to operate on files from multiple directories
@@ -117,6 +122,38 @@ export class WorkspaceContext {
   }
 
   /**
+   * Removes directories from the workspace.
+   * Initial directories (the working directory and any passed to the constructor)
+   * cannot be removed; directories not in the workspace are ignored.
+   * Emits a single change event if any directories are removed.
+   * @param directories The directory paths to remove (may no longer exist on disk)
+   * @returns Object containing the removed canonical roots and refused inputs
+   */
+  removeDirectories(directories: string[]): RemoveDirectoriesResult {
+    const result: RemoveDirectoriesResult = { removed: [], failed: [] };
+
+    for (const directory of directories) {
+      const resolved = this.canonicalizeDirectory(directory);
+      if (this.initialDirectories.has(resolved)) {
+        result.failed.push({
+          path: directory,
+          error: new Error(`Cannot remove the working directory: ${resolved}`),
+        });
+        continue;
+      }
+      if (this.directories.delete(resolved)) {
+        result.removed.push(resolved);
+      }
+    }
+
+    if (result.removed.length > 0) {
+      this.notifyDirectoriesChanged();
+    }
+
+    return result;
+  }
+
+  /**
    * Adds a path to the read-only list.
    * These paths are allowed for reading but not for writing (unless they are also in the workspace).
    */
@@ -163,6 +200,32 @@ export class WorkspaceContext {
     // as addReadOnlyPath: a realpath-resolved UNC host would not match the
     // paths tools compare against.
     return isNetwork ? absolutePath : fs.realpathSync(absolutePath);
+  }
+
+  /**
+   * The key a directory is stored under, as resolveAndValidateDir computes it.
+   * A directory deleted since it was added resolves through its nearest existing
+   * ancestor, so a symlinked parent (e.g. macOS /var) still yields the stored key.
+   */
+  canonicalizeDirectory(directory: string): string {
+    if (isNetworkShapedPath(directory)) {
+      return directory;
+    }
+    const absolutePath = path.resolve(this.targetDir, directory);
+    const missing: string[] = [];
+    let existing = absolutePath;
+    for (;;) {
+      try {
+        return path.join(fs.realpathSync(existing), ...missing);
+      } catch {
+        const parent = path.dirname(existing);
+        if (parent === existing) {
+          return absolutePath;
+        }
+        missing.unshift(path.basename(existing));
+        existing = parent;
+      }
+    }
   }
 
   /**

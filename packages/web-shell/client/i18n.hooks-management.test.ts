@@ -22,6 +22,7 @@ describe('hooks management catalog parity', () => {
       ['ZH_TW', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_ZH_TW],
       ['RU', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_RU],
       ['AR', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_AR],
+      ['JA', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -48,7 +49,7 @@ describe('hooks management catalog parity', () => {
     ]) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         if (language === 'ar') expect(translated).toMatch(/\p{Script=Arabic}/u);
@@ -76,7 +77,14 @@ describe('hooks management locale behavior', () => {
   });
 
   it('explains hooks.disabled persistence in every locale', () => {
-    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of [
+      'en',
+      'zh-CN',
+      'zh-TW',
+      'ru',
+      'ar',
+      'ja',
+    ] as const) {
       const t = getTranslator(language);
       expect(t('workspaceHooks.reinjectNote')).toContain('hooks.disabled');
       expect(t('workspaceHooks.disabledByKey')).not.toContain('not yet');

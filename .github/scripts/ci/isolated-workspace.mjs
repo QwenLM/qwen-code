@@ -8,7 +8,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getWorkspacePackageJsonPaths } from '../../../scripts/workspaces.js';
-import { CI_PROFILES, classifyChangedFiles } from './classify-profile.mjs';
+import { isInertMarkdownFile } from './classify-profile.mjs';
 
 // A graph leaf alone is insufficient: no-AK, the CLI bundle and Web Shell
 // also load some workspaces by path. Only include audited standalone sources.
@@ -35,6 +35,7 @@ const WEB_SHELL_AUDITED_CONSUMERS = new Set([
 const WEB_TEMPLATES_AUDITED_CONSUMERS = new Set([
   'package.json',
   'packages/cli/package.json',
+  'packages/serve/package.json',
 ]);
 const VALID_CHANGE_STATUSES = new Set([
   'added',
@@ -54,9 +55,14 @@ function isValidEntry(entry, predicate) {
 function isInertDocsEntry(entry) {
   if (!VALID_CHANGE_STATUSES.has(entry?.status)) return false;
   if (typeof entry?.filename !== 'string') return false;
-  if (entry.status === 'renamed' && typeof entry.previous_filename !== 'string')
-    return false;
-  return classifyChangedFiles([entry]) === CI_PROFILES.DOCS_ONLY;
+  if (entry.status === 'renamed') {
+    if (typeof entry.previous_filename !== 'string') return false;
+    return (
+      isInertMarkdownFile(entry.filename) &&
+      isInertMarkdownFile(entry.previous_filename)
+    );
+  }
+  return isInertMarkdownFile(entry.filename);
 }
 
 function manifestConsumers(read, manifests, packageName) {
@@ -97,7 +103,16 @@ export function isolatedWorkspace(files, root) {
     !path.endsWith('/package.json') &&
     !WEB_SHELL_FULL_CI_FILES.has(path);
 
-  if (codeFiles.every((entry) => isValidEntry(entry, isWebShellClient))) {
+  const isWebShellE2ePath = (path) =>
+    typeof path === 'string' && path.startsWith(WEB_SHELL_DIR + '/client/e2e/');
+
+  // Pure web-shell E2E PRs do not need 1,976 web-shell unit tests or shard-1
+  // no-AK; leave them to pr-test-scope.mjs (which skips unit + no-AK while
+  // keeping test_build + web_shell_e2e_smoke).
+  if (
+    codeFiles.every((entry) => isValidEntry(entry, isWebShellClient)) &&
+    !codeFiles.every((entry) => isValidEntry(entry, isWebShellE2ePath))
+  ) {
     const requiredManifests = [
       WEB_SHELL_DIR + '/package.json',
       'packages/web-templates/package.json',

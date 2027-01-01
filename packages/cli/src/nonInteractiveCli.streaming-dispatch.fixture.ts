@@ -57,6 +57,7 @@ export const STREAMING_DISPATCH_GATE_ROWS = [
 function makeModToolHookSession(): ModSession {
   return {
     hasToolHooks: true,
+    hearsTool: () => true,
     initialize: vi.fn().mockResolvedValue(undefined),
     flushLogs: vi.fn(),
     flushOutput: vi.fn().mockResolvedValue(undefined),
@@ -105,7 +106,6 @@ export async function probeStreamingDispatchGate(
   const { config, settings, llmClient, executeToolCallMock } = deps;
   vi.mocked(config.getMaxToolCalls).mockReturnValue(row.maxToolCalls);
   Object.assign(config, {
-    isEventBusAgentLoopEnabled: vi.fn(() => true),
     isStreamingToolDispatchEnabled: vi.fn(() => true),
     getSessionExecutionEngine: vi.fn(() => undefined),
   });

@@ -86,7 +86,17 @@ export async function handleAutoUpdate(
     installationInfo.standaloneDir &&
     isAutoUpdateEnabled
   ) {
-    performStandaloneUpdate(installationInfo.standaloneDir, info.update.latest)
+    (info.update.releaseTag
+      ? performStandaloneUpdate(
+          installationInfo.standaloneDir,
+          info.update.latest,
+          { releaseTag: info.update.releaseTag },
+        )
+      : performStandaloneUpdate(
+          installationInfo.standaloneDir,
+          info.update.latest,
+        )
+    )
       .then((result) => {
         const message =
           result === 'deferred'
@@ -188,7 +198,6 @@ export function setUpdateHandler(
   setUpdateInfo: (info: UpdateObject | null) => void,
   isIdleRef: { current: boolean } = { current: true },
 ) {
-  let successfullyInstalled = false;
   const pendingNotifications: HistoryItemWithoutId[] = [];
 
   const addItemOrDefer = (item: HistoryItemWithoutId) => {
@@ -201,16 +210,6 @@ export function setUpdateHandler(
 
   const handleUpdateReceived = (info: UpdateObject) => {
     setUpdateInfo(info);
-    const savedMessage = info.message;
-    setTimeout(() => {
-      if (!successfullyInstalled) {
-        addItemOrDefer({
-          type: MessageType.INFO,
-          text: savedMessage,
-        });
-      }
-      setUpdateInfo(null);
-    }, 60000);
   };
 
   const handleUpdateFailed = (data?: {
@@ -228,7 +227,6 @@ export function setUpdateHandler(
   };
 
   const handleUpdateSuccess = (data?: { message?: string }) => {
-    successfullyInstalled = true;
     setUpdateInfo(null);
     addItemOrDefer({
       type: MessageType.INFO,

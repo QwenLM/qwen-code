@@ -25,7 +25,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type {
   DaemonStartupPreheatStatus,
   DaemonStartupSnapshot,
-} from '../../packages/cli/src/serve/daemon-status.js';
+} from '@qwen-code/serve/daemon-status.js';
 import {
   DEFAULT_REPO_ROOT,
   gitHead,

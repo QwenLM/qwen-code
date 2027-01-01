@@ -12,9 +12,13 @@ import {
 } from '../services/executionLifecycleService.js';
 import type { TaskRegistry } from './task-registry.js';
 import { ShellTerminationError } from '../utils/ShellCommand.js';
-import { isTerminalStatus, type BashUnifiedTask } from './unified-task.js';
+import {
+  isTerminalStatus,
+  type BashUnifiedTask,
+  type UnifiedTask,
+} from './unified-task.js';
 import type { Config } from '../config/config.js';
-
+import type { BackgroundTaskStatusAttachment } from '../attachments/models/task-attachments.js';
 import {
   createTaskUpdatedEvent,
   createTaskStartedEvent,
@@ -35,8 +39,18 @@ export function bridgeExecutionLifecycleToRegistry(
   options?: { sessionId?: string; config?: Config },
 ): () => void {
   const subscriptions = new Map<string, { taskId: string; dispose: () => void }>();
+  const silentStatusSink = options?.config
+    ? (attachment: BackgroundTaskStatusAttachment) =>
+        options.config!.recordSilentBackgroundTaskStatus(attachment)
+    : undefined;
+  if (silentStatusSink) {
+    registry.setSilentTaskStatusSink(silentStatusSink);
+  }
 
-  const onBackground = (info: BackgroundStartInfo): void => {
+  const registerTask = (
+    info: BackgroundStartInfo,
+    isBackgrounded: boolean,
+  ): void => {
     if (
       options?.sessionId !== undefined &&
       info.sessionId !== options.sessionId
@@ -47,9 +61,11 @@ export function bridgeExecutionLifecycleToRegistry(
     // If already tracked (e.g. agent self-registered), just update isBackgrounded
     const existing = registry.getByExecutionId(info.executionId);
     if (existing && !isTerminalStatus(existing.status)) {
-      if ('isBackgrounded' in existing && !existing.isBackgrounded) {
+      if (isBackgrounded && 'isBackgrounded' in existing && !existing.isBackgrounded) {
         registry.update(existing.id, {
           isBackgrounded: true,
+          ...(existing.type === 'local_bash' &&
+            info.deadlineAt !== undefined && { deadlineAt: info.deadlineAt }),
         } as Partial<BashUnifiedTask>);
         const sessionId = info.sessionId ?? options?.sessionId;
         if (sessionId) {
@@ -67,24 +83,22 @@ export function bridgeExecutionLifecycleToRegistry(
       return;
     }
 
-    // Only auto-create tasks for child_process (shell) executions
-    if (info.executionMethod !== 'child_process') return;
+    if (info.executionMethod === 'none') return;
 
     const publicId = info.taskId ?? String(info.executionId);
     // Older callers expose the PID as their public ID. A later execution may
     // reuse it while the previous task is still visible in history.
-    const baseId = `b-${publicId}`;
+    const baseId =
+      info.executionMethod === 'websocket' ? publicId : `b-${publicId}`;
     const taskId = registry.get(baseId)
       ? `${baseId}-${info.telemetryExecutionId}`
       : baseId;
-    const task: BashUnifiedTask = {
+    const common = {
       id: taskId,
       publicId,
       sessionId: info.sessionId ?? 'default',
       ownerAgentId: info.ownerAgentId,
-      type: 'local_bash',
-      kind: info.taskKind ?? 'bash',
-      status: 'running',
+      status: 'running' as const,
       description: info.label || 'Background command',
       startTime: Date.now(),
       notified: false,
@@ -92,10 +106,22 @@ export function bridgeExecutionLifecycleToRegistry(
       toolUseId: info.toolUseId,
       outputPath: info.outputPath,
       completionBehavior: info.completionBehavior,
-      command: info.command ?? info.label ?? '',
-      isBackgrounded: true,
-      output: info.output || '',
+      isBackgrounded,
     };
+    const task: UnifiedTask =
+      info.executionMethod === 'websocket'
+        ? { ...common, type: 'monitor_ws', isBackgrounded: true }
+        : {
+            ...common,
+            type: 'local_bash',
+            kind: info.taskKind ?? 'bash',
+            shellType: info.shellType,
+            command: info.command ?? info.label ?? '',
+            output: info.output || '',
+            ...(info.deadlineAt !== undefined && {
+              deadlineAt: info.deadlineAt,
+            }),
+          };
 
     registry.register(task);
 
@@ -107,7 +133,7 @@ export function bridgeExecutionLifecycleToRegistry(
           taskId: info.taskId,
           toolUseId: info.toolUseId,
           description: task.description,
-          taskType: 'local_bash',
+          taskType: task.type,
         }),
       );
     }
@@ -134,9 +160,16 @@ export function bridgeExecutionLifecycleToRegistry(
     const unsubExit = ExecutionLifecycleService.onExit(
       info.executionId,
       (exitCode, signal) => {
-        const settledStatus = registry.get(taskId)?.status;
+        const current = registry.get(taskId);
+        if (current?.type === 'local_bash' && !current.isBackgrounded) {
+          registry.remove(taskId);
+          subscriptions.get(info.telemetryExecutionId)?.dispose();
+          subscriptions.delete(info.telemetryExecutionId);
+          return;
+        }
+        const settledStatus = current?.status;
         const status =
-          settledStatus === 'failed' || settledStatus === 'killed'
+          settledStatus && isTerminalStatus(settledStatus)
             ? settledStatus
             : info.shellType === 'powershell' &&
                 signal !== undefined &&
@@ -150,9 +183,11 @@ export function bridgeExecutionLifecycleToRegistry(
         registry.update(taskId, {
           status,
           endTime: Date.now(),
-          exitCode,
+          ...(task.type === 'local_bash'
+            ? { exitCode: exitCode ?? undefined }
+            : {}),
           notified: true,
-        } as Partial<BashUnifiedTask>);
+        });
         if (sessionId) {
           enqueueBackgroundTasksChangedFromRegistry(sessionId, registry);
         }
@@ -177,29 +212,54 @@ export function bridgeExecutionLifecycleToRegistry(
     // Do not export command text, output, file paths or operating-system PIDs.
     if (options?.sessionId !== undefined && info.sessionId !== options.sessionId) return;
     const subscription = subscriptions.get(info.telemetryExecutionId);
-    const task = info.executionMethod === 'child_process'
+    const task = info.executionMethod !== 'none'
       ? subscription && registry.get(subscription.taskId)
       : registry.getByExecutionId(info.executionId);
     if (!task) return;
 
+    if (task.type === 'monitor_ws') {
+      const preserveKilled = task.status === 'killed';
+      registry.update(task.id, {
+        notified: true,
+        ...(!preserveKilled ? { status: info.status } : {}),
+      });
+      return;
+    }
+
     if (task.type === 'local_bash') {
+      const preserveKilled = task.status === 'killed';
       registry.update(task.id, {
         notified: true,
         output: info.output,
-        ...(info.terminationError !== undefined && { terminationError: info.terminationError }),
-        ...(info.terminationError !== undefined || info.timedOut || info.error instanceof ShellTerminationError
-          ? { status: 'failed' }
-          : info.taskKind === 'bash' && info.aborted
-            ? { status: 'killed' }
-            : {}),
+        ...(!preserveKilled &&
+          info.terminationError !== undefined && {
+            terminationError: info.terminationError,
+          }),
+        ...(!preserveKilled &&
+        ((info.taskKind === 'bash' && info.status === 'completed') ||
+          info.terminationError !== undefined ||
+          info.timedOut ||
+          info.error instanceof ShellTerminationError ||
+          (info.taskKind !== undefined && info.aborted))
+          ? { status: info.status }
+          : {}),
       } as Partial<BashUnifiedTask>);
     }
+
   };
 
+  const offForeground = ExecutionLifecycleService.onForegroundBash((info) =>
+    registerTask(info, false),
+  );
+  const onBackground = (info: BackgroundStartInfo) => registerTask(info, true);
   ExecutionLifecycleService.onBackground(onBackground);
   ExecutionLifecycleService.onBackgroundComplete(onComplete);
 
   return () => {
+    if (silentStatusSink) {
+      registry.clearSilentTaskStatusSink(silentStatusSink);
+    }
+    offForeground();
     ExecutionLifecycleService.offBackground(onBackground);
     ExecutionLifecycleService.offBackgroundComplete(onComplete);
     for (const subscription of subscriptions.values()) {

@@ -43,6 +43,7 @@ import type {
 } from '../unavailableModels';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { PASTE_TITLE_MAX_CHARS } from '../utils/largePaste';
+import type { ComposerModelHint } from '../utils/composerModels';
 import type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
@@ -577,7 +578,7 @@ interface ChatEditorRenderProps
   currentModel?: string;
   modelControlsDisabled?: boolean;
   modelRefresh?: ComponentProps<typeof ChatEditor>['modelRefresh'];
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: ComposerModelHint[];
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   sessionWorkflowEnabled?: boolean;
@@ -848,6 +849,24 @@ describe('ChatEditor simple composer', () => {
     );
   });
 
+  it('keeps simple dictation available beside Continue', () => {
+    composerCoreState.hasContent = false;
+    const container = renderChatEditor({
+      customization: simple,
+      visibleToolbarActions: ['voice'],
+      continueAction: { label: 'Continue', pending: false, onClick: vi.fn() },
+    });
+    const play = () =>
+      container.querySelector('[data-web-shell-composer-continue]');
+    expect(play()).not.toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('[data-web-shell-simple-voice]')
+        ?.hidden,
+    ).toBe(false);
+    act(() => voiceButtonState.onActiveChange?.(true));
+    expect(play()).toBeNull();
+  });
+
   it('keeps the editor and controls mounted throughout simple voice capture', () => {
     const container = renderChatEditor({
       customization: simple,
@@ -976,6 +995,32 @@ describe('ChatEditor simple composer', () => {
     expect(container.textContent).toContain('Host right action');
   });
 
+  it('exposes the context ring in simple mode only at high watermark or while compressing', () => {
+    const base: ChatEditorRenderProps = {
+      customization: simple,
+      visibleToolbarActions: ['contextUsage'],
+      tokenCount: 79_000,
+      contextWindow: 100_000,
+      contextUsageKnown: true,
+      onShowContextUsage: vi.fn(),
+    };
+    const container = renderChatEditor(base);
+    const ring = () =>
+      container.querySelector('[data-web-shell-context-usage]');
+    expect(ring()).toBeNull();
+    rerenderChatEditor(container, { ...base, tokenCount: 84_200 });
+    expect(ring()?.getAttribute('aria-label')).toBe('84.2% context used');
+    const compress = vi.fn().mockResolvedValue(undefined);
+    rerenderChatEditor(container, {
+      ...base,
+      tokenCount: 0,
+      contextWindow: 0,
+      contextUsageKnown: false,
+      contextUsageControls: { canCompress: false, compressing: true, compress },
+    });
+    expect(ring()?.getAttribute('data-compressing')).toBe('true');
+  });
+
   it('keeps excluded optional actions out of the simple input and menu', async () => {
     const container = renderChatEditor({
       customization: simple,
@@ -1041,11 +1086,6 @@ describe('ChatEditor simple composer', () => {
       configurable: true,
     });
     await act(async () => {
-      menu
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(composerCoreState.ingestFiles).toHaveBeenCalledWith([file]);
@@ -1090,7 +1130,7 @@ describe('ChatEditor voice toolbar integration', () => {
     expect(composerCoreState.focus).toHaveBeenCalled();
   });
 
-  it('does not insert anything when the finalized dictation is empty', async () => {
+  it('cancels submission without inserting when finalized dictation is blank', async () => {
     composerCoreState.hasContent = true;
     voiceButtonState.flush.mockResolvedValue('   ');
     renderChatEditor({ visibleToolbarActions: ['voice'] });
@@ -1101,7 +1141,7 @@ describe('ChatEditor voice toolbar integration', () => {
       | undefined;
     expect(prepareSubmit).toBeTypeOf('function');
     await act(async () => {
-      await prepareSubmit!();
+      await expect(prepareSubmit!()).rejects.toThrow();
     });
     expect(voiceButtonState.flush).toHaveBeenCalledOnce();
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
@@ -1337,19 +1377,16 @@ describe('ChatEditor add menu (+)', () => {
       workspaceFeaturesEnabled: false,
       attachmentsEnabled: true,
     });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-
-    expect(
-      portalRoot.querySelector('[data-testid="composer-add-menu-file-attach"]'),
-    ).not.toBeNull();
-    expect(
-      portalRoot.querySelector(
-        '[data-testid="composer-add-menu-file-upload"]:not([data-disabled])',
-      ),
-    ).toBeNull();
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click');
+    try {
+      const portal = await openAddSubmenu(container, 'composer-add-menu-file');
+      expect(click).toHaveBeenCalledOnce();
+      expect(
+        portal.querySelector('[data-testid="composer-add-menu-file-attach"]'),
+      ).toBeNull();
+    } finally {
+      click.mockRestore();
+    }
   });
 
   it('stays off by default when the host passes no toolbar list', () => {
@@ -1398,17 +1435,7 @@ describe('ChatEditor add menu (+)', () => {
       visibleToolbarActions: ['addMenu'],
       sessionId: 'session-a',
     });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const staleInput = container.querySelector<HTMLInputElement>(
       'input[type="file"]:not([data-web-shell-upload-input])',
     )!;
@@ -1434,17 +1461,7 @@ describe('ChatEditor add menu (+)', () => {
       visibleToolbarActions: ['addMenu'],
       customization: { fileUploadEnabled: true },
     });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const staleInput = container.querySelector<HTMLInputElement>(
       'input[type="file"]:not([data-web-shell-upload-input])',
     )!;
@@ -1548,17 +1565,7 @@ describe('ChatEditor add menu (+)', () => {
 
   it('routes add-menu attachments through the composer file lane', async () => {
     const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const file = new File(['hello'], 'note.txt', { type: 'text/plain' });
     const input =
       container.querySelector<HTMLInputElement>('input[type=file]')!;
@@ -1576,17 +1583,7 @@ describe('ChatEditor add menu (+)', () => {
 
   it('refocuses the composer when the add-menu file picker is canceled', async () => {
     const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const input =
       container.querySelector<HTMLInputElement>('input[type=file]')!;
     composerCoreState.focus.mockClear();
@@ -1617,7 +1614,10 @@ describe('ChatEditor add menu (+)', () => {
     composerCoreState.workspaceActionsRef.current = {
       globWorkspace: vi.fn().mockResolvedValue({ matches: ['src/index.ts'] }),
     };
-    const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
+    const container = renderChatEditor({
+      visibleToolbarActions: ['addMenu'],
+      managedFileMenu: true,
+    });
     const portalRoot = await openAddSubmenu(
       container,
       'composer-add-menu-reference-file',
@@ -1753,6 +1753,18 @@ describe('ChatEditor context usage ring', () => {
     ).toBeNull();
   });
 
+  it('opens a read-only popover for inferred usage without host callbacks', async () => {
+    const container = renderChatEditor({
+      tokenCount: 100,
+      contextWindow: 1000,
+    });
+    expect(ring(container)!.disabled).toBe(false);
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector('dl')?.textContent).toContain('100 tokens');
+  });
+
   it('keeps explicit unknown separate from Local inferred counts and preserves the Local details action', async () => {
     const openDetails = vi.fn();
     const container = renderChatEditor({
@@ -1764,6 +1776,13 @@ describe('ChatEditor context usage ring', () => {
     });
     expect(ring(container)!.textContent).toBe('');
     await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(openDetails).not.toHaveBeenCalled();
+    const detailsButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View details',
+    )!;
+    await act(async () => detailsButton.click());
     expect(openDetails).toHaveBeenCalledOnce();
     expect(
       document.querySelector('[data-web-shell-context-popover]'),
@@ -1776,7 +1795,7 @@ describe('ChatEditor context usage ring', () => {
     expect(ring(container)!.textContent).toBe('12.3%');
   });
 
-  it('renders in toolbarRight before the voice actions', () => {
+  it('places the desktop model picker between context usage and voice', () => {
     const container = renderChatEditor({
       tokenCount: 34_298,
       contextWindow: 100_000,
@@ -1793,9 +1812,12 @@ describe('ChatEditor context usage ring', () => {
     const liveVoice = container.querySelector(
       '[data-testid="live-voice-button"]',
     )!;
-    // The ring sits immediately left of the voice cluster.
+    const model = container.querySelector('[data-web-shell-model-button]')!;
     expect(
-      button.compareDocumentPosition(liveVoice) &
+      button.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      model.compareDocumentPosition(liveVoice) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
@@ -1888,7 +1910,7 @@ describe('ChatEditor context usage ring', () => {
     expect(getContextUsage).not.toHaveBeenCalled();
   });
 
-  it('opens the details panel when clicked', () => {
+  it('opens the popover on a ring click and reaches the details panel from its button', async () => {
     const onOpenContextUsage = vi.fn();
     const onShowContextUsage = vi.fn();
     const container = renderChatEditor({
@@ -1898,17 +1920,20 @@ describe('ChatEditor context usage ring', () => {
       onShowContextUsage,
     });
 
-    act(() => {
-      ring(container)!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-      );
-    });
-
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(onOpenContextUsage).not.toHaveBeenCalled();
+    expect(onShowContextUsage).not.toHaveBeenCalled();
+    const detailsButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View details',
+    )!;
+    await act(async () => detailsButton.click());
     expect(onOpenContextUsage).toHaveBeenCalledTimes(1);
     expect(onShowContextUsage).not.toHaveBeenCalled();
   });
 
-  it('falls back to a transcript snapshot when the host has no details panel', () => {
+  it('falls back to a transcript snapshot button when the host has no details panel', async () => {
     const onShowContextUsage = vi.fn();
     const container = renderChatEditor({
       tokenCount: 100,
@@ -1916,20 +1941,26 @@ describe('ChatEditor context usage ring', () => {
       onShowContextUsage,
     });
 
-    act(() => {
-      ring(container)!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-      );
-    });
-
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(onShowContextUsage).not.toHaveBeenCalled();
+    const snapshotButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View snapshot',
+    )!;
+    await act(async () => snapshotButton.click());
     expect(onShowContextUsage).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('[data-web-shell-context-popover]'),
+    ).toBeNull();
   });
 
-  it('drops the conversation hint once the click opens the details panel', async () => {
+  it('drops the conversation snapshot button when the host has a details panel', async () => {
     const container = renderChatEditor({
       tokenCount: 100,
       contextWindow: 1000,
       onOpenContextUsage: vi.fn(),
+      onShowContextUsage: vi.fn(),
     });
 
     await act(async () => {
@@ -1941,6 +1972,8 @@ describe('ChatEditor context usage ring', () => {
     expect(tooltip.textContent).not.toContain(
       'Click to view the breakdown in the conversation.',
     );
+    expect(tooltip.textContent).not.toContain('View snapshot');
+    expect(tooltip.textContent).toContain('View details');
   });
 
   it('shows the used/total detail in the hover card on focus', async () => {
@@ -1957,12 +1990,13 @@ describe('ChatEditor context usage ring', () => {
     const tooltip = document.querySelector('[data-web-shell-context-popover]')!;
     expect(tooltip.textContent).toContain('Context Usage');
     expect(tooltip.textContent).toContain('5.4%');
-    expect(tooltip.textContent).toContain('53,600 tokens');
-    expect(tooltip.textContent).toContain('1,000,000 tokens');
-    expect(tooltip.textContent).toContain('Remaining946,400 tokens');
-    expect(tooltip.textContent).toContain(
-      'Click to view the breakdown in the conversation.',
-    );
+    const used = (53_600).toLocaleString();
+    const total = (1_000_000).toLocaleString();
+    const remaining = (946_400).toLocaleString();
+    expect(tooltip.textContent).toContain(`${used} tokens`);
+    expect(tooltip.textContent).toContain(`${total} tokens`);
+    expect(tooltip.textContent).toContain(`Remaining${remaining} tokens`);
+    expect(tooltip.textContent).toContain('View snapshot');
     expect(
       tooltip.querySelector<HTMLElement>('[data-level]')?.style.width,
     ).toBe('5.36%');
@@ -1975,7 +2009,7 @@ describe('ChatEditor context usage ring', () => {
       document.getElementById(
         ring(container)!.getAttribute('aria-describedby')!,
       )?.textContent,
-    ).toBe('53,600 of 1,000,000 tokens used');
+    ).toBe(`${used} of ${total} tokens used`);
   });
 
   it('shows zero remaining capacity when usage exceeds the context window', async () => {
@@ -3813,7 +3847,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toContain('Full Access');
+    expect(trigger.textContent).toBe('Full Access');
+    expect(trigger.getAttribute('aria-description')).toBe('Full Access');
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).not.toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),
@@ -4415,9 +4451,10 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     rerenderChatEditor(container, { ...props, planMode: false });
     expect(button.getAttribute('aria-checked')).toBe('false');
     expect(
-      container.querySelector('[data-toolbar-measure="mode:expanded"]')
-        ?.textContent,
-    ).toContain('Full Access');
+      container
+        .querySelector('[data-web-shell-mode-button]')
+        ?.getAttribute('aria-description'),
+    ).toBe('Full Access');
   });
 
   it.each([
@@ -4601,10 +4638,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 50 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 10 } as DOMRect;
         }
         if (
@@ -4620,16 +4657,17 @@ describe('ChatEditor toolbar popovers', () => {
       .mockImplementation(function () {
         if (!this.hasAttribute('data-web-shell-toolbar-leading')) return 0;
         leadingWidthReads += 1;
-        const modeButton = this.querySelector('[data-web-shell-mode-button]');
-        const expanded = Array.from(
-          modeButton?.querySelectorAll('span') ?? [],
-        ).some((span) => Boolean(span.textContent?.trim()));
-        return expanded ? 101 : 50;
+        return this.querySelector('[data-web-shell-plan-control]')?.textContent
+          ? 101
+          : 50;
       });
 
     try {
       expect(() =>
-        renderChatEditor({ visibleToolbarActions: ['approvalMode'] }),
+        renderChatEditor({
+          visibleToolbarActions: ['approvalMode', 'plan'],
+          onTogglePlan: vi.fn(),
+        }),
       ).not.toThrow();
       expect(leadingWidthReads).toBe(1);
     } finally {
@@ -4638,8 +4676,8 @@ describe('ChatEditor toolbar popovers', () => {
     }
   });
 
-  it('gives the approval label first use of the width toggle space', () => {
-    const mode = '[data-web-shell-mode-button]';
+  it('gives the Plan label first use of the width toggle space', () => {
+    const mode = '[data-web-shell-plan-control]';
     const toggle = 'button[aria-label="Ultra wide"]';
     let toolbarWidth = 213;
     const resizeCallbacks = new Map<Element, () => void>();
@@ -4658,10 +4696,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 68 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 20 } as DOMRect;
         }
         if (this.querySelector(':scope > [data-web-shell-toolbar-leading]')) {
@@ -4681,7 +4719,8 @@ describe('ChatEditor toolbar popovers', () => {
     try {
       const container = renderChatEditor({
         showChatWidthToggle: true,
-        visibleToolbarActions: ['approvalMode', 'widthMode'],
+        visibleToolbarActions: ['approvalMode', 'plan', 'widthMode'],
+        onTogglePlan: vi.fn(),
         onChatWidthModeChange: vi.fn(),
       });
       const toolbar = container.querySelector(
@@ -4774,7 +4813,33 @@ describe('ChatEditor toolbar popovers', () => {
     expect(onSelectModel).toHaveBeenCalledWith('qwen-max');
     expect(
       document.querySelector('[data-web-shell-toolbar-popover]'),
-    ).not.toBeNull();
+    ).toBeNull();
+  });
+
+  it('shows vendor icons on model rows without changing their names', () => {
+    renderChatEditor({
+      visibleToolbarActions: ['model'],
+      availableModels: [
+        {
+          id: 'deepseek-v4.1-flash',
+          label: 'DeepSeek V4.1',
+          authType: 'anthropic',
+          baseUrl: 'https://relay.example/api',
+        },
+        { id: 'qwen-plus', label: 'Qwen Plus' },
+      ],
+    });
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    const vendor = (id: string) =>
+      document
+        .querySelector(`[data-model-id="${id}"] [data-model-vendor]`)
+        ?.getAttribute('data-model-vendor');
+    expect(vendor('deepseek-v4.1-flash')).toBe('deepseek');
+    expect(vendor('qwen-plus')).toBe('qwen');
   });
 
   it.each([
@@ -4785,9 +4850,14 @@ describe('ChatEditor toolbar popovers', () => {
         defaultEffort: 'medium',
         efforts: ['low', 'medium', 'high', 'xhigh'],
       },
-      'medium',
+      ['none', 'low', 'medium', 'high', 'xhigh'],
+      'none',
     ],
-    [{ enabled: false, effort: 'default', efforts: [] }, 'default'],
+    [
+      { enabled: false, effort: 'default', efforts: [] },
+      ['none', 'default'],
+      'default',
+    ],
     [
       {
         enabled: false,
@@ -4795,10 +4865,12 @@ describe('ChatEditor toolbar popovers', () => {
         efforts: ['low', 'high'],
         canEnable: false,
       },
+      ['none', 'low', 'high'],
       undefined,
     ],
     [
       { enabled: false, effort: 'default', efforts: [], canEnable: false },
+      ['none', 'default'],
       undefined,
     ],
     [
@@ -4808,6 +4880,7 @@ describe('ChatEditor toolbar popovers', () => {
         efforts: ['low', 'high'],
         canEnable: false,
       },
+      ['none', 'low', 'high'],
       'none',
     ],
     [
@@ -4818,6 +4891,7 @@ describe('ChatEditor toolbar popovers', () => {
         enableValue: 'default',
         efforts: ['medium'],
       },
+      ['none', 'default'],
       'default',
     ],
     [
@@ -4826,12 +4900,14 @@ describe('ChatEditor toolbar popovers', () => {
         effort: 'medium',
         defaultEffort: 'medium',
         efforts: ['medium'],
+        canDisable: false,
       },
-      'none',
+      ['medium'],
+      undefined,
     ],
   ] as const)(
-    'toggles thinking only when the requested direction is available for %j',
-    async (reasoning, expected) => {
+    'shows leftmost Off (unless mandatory) and restricts locked directions in hover card for %j',
+    async (reasoning, expectedStops, clickTarget) => {
       const onSelectReasoningEffort = vi.fn();
       const container = renderChatEditor({
         visibleToolbarActions: ['model'],
@@ -4845,30 +4921,45 @@ describe('ChatEditor toolbar popovers', () => {
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
           ?.click(),
       );
-      const toggle = document.querySelector<HTMLButtonElement>(
-        '[data-web-shell-thinking-toggle]',
+      expect(
+        document.querySelector('[data-web-shell-model-hover-card]'),
+      ).toBeNull();
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')
+          ?.focus(),
       );
-      expect(toggle).not.toBeNull();
-      await act(async () => toggle?.click());
-      expect(toggle?.isConnected).toBe(true);
-      expect(toggle?.disabled).toBe(expected === undefined);
-      if (expected === undefined) {
-        expect(onSelectReasoningEffort).not.toHaveBeenCalled();
+      const card = document.querySelector('[data-web-shell-model-hover-card]')!;
+      expect(card).not.toBeNull();
+      const buttons = Array.from(
+        card.querySelectorAll<HTMLButtonElement>('[data-web-shell-effort]'),
+      );
+      expect(
+        buttons.map((button) => button.getAttribute('data-web-shell-effort')),
+      ).toEqual(expectedStops);
+      if (clickTarget) {
+        const target = card.querySelector<HTMLButtonElement>(
+          `[data-web-shell-effort="${clickTarget}"]`,
+        )!;
+        expect(target.disabled).toBe(false);
+        await act(async () => target.click());
+        expect(onSelectReasoningEffort).toHaveBeenCalledWith(clickTarget);
       } else {
-        expect(onSelectReasoningEffort).toHaveBeenCalledWith(
-          expected,
-          'toggle',
-        );
+        expect(
+          buttons
+            .filter((button) => button.getAttribute('aria-pressed') === 'false')
+            .every((button) => button.disabled),
+        ).toBe(true);
       }
     },
   );
 
   it.each([
-    ['official', ['low', 'high', 'max']],
-    ['maas-pro', ['high', 'max']],
+    ['official', ['none', 'low', 'high', 'max']],
+    ['maas-pro', ['none', 'high', 'max']],
   ] as const)(
-    'renders only supported DeepSeek %s efforts with off and default controls',
-    async (route, efforts) => {
+    'renders leftmost Off and supported DeepSeek %s efforts in the hover card',
+    async (route, expectedStops) => {
       const onSelectReasoningEffort = vi.fn();
       const props: ChatEditorRenderProps = {
         visibleToolbarActions: ['model'],
@@ -4878,7 +4969,7 @@ describe('ChatEditor toolbar popovers', () => {
           enabled: true,
           effort: 'high',
           defaultEffort: 'high',
-          efforts: [...efforts],
+          efforts: expectedStops.slice(1) as Array<'low' | 'high' | 'max'>,
         },
         onSelectReasoningEffort,
       };
@@ -4887,18 +4978,25 @@ describe('ChatEditor toolbar popovers', () => {
         '[data-web-shell-model-button]',
       )!;
       act(() => modelButton.click());
-      let controls = document.querySelector('[data-web-shell-model-reasoning]');
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>(`[data-model-id="${route}"]`)
+          ?.focus(),
+      );
+      let controls = document.querySelector(
+        '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+      );
       expect(
         Array.from(
           controls?.querySelectorAll('[data-web-shell-effort]') ?? [],
         ).map((button) => button.getAttribute('data-web-shell-effort')),
-      ).toEqual(efforts);
+      ).toEqual(expectedStops);
       expect(
         controls?.querySelector('[data-web-shell-effort="high"]')?.className,
-      ).toContain('reasoningEffortRowActive');
+      ).toContain('hoverCardEffortOptionActive');
       expect(
         controls?.querySelector('[data-web-shell-effort="max"]')?.className,
-      ).not.toContain('reasoningEffortRowActive');
+      ).not.toContain('hoverCardEffortOptionActive');
       await act(async () =>
         controls
           ?.querySelector<HTMLButtonElement>('[data-web-shell-effort="max"]')
@@ -4913,132 +5011,28 @@ describe('ChatEditor toolbar popovers', () => {
         reasoning: { ...props.reasoning!, effort: 'max' },
       });
       act(() => modelButton.click());
-      controls = document.querySelector('[data-web-shell-model-reasoning]');
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>(`[data-model-id="${route}"]`)
+          ?.focus(),
+      );
+      controls = document.querySelector(
+        '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+      );
       expect(
         controls?.querySelector('[data-web-shell-effort="max"]')?.className,
-      ).toContain('reasoningEffortRowActive');
+      ).toContain('hoverCardEffortOptionActive');
       expect(
         controls?.querySelector('[data-web-shell-effort="high"]')?.className,
-      ).not.toContain('reasoningEffortRowActive');
+      ).not.toContain('hoverCardEffortOptionActive');
       await act(async () =>
         controls
-          ?.querySelector<HTMLButtonElement>('[data-web-shell-thinking-toggle]')
+          ?.querySelector<HTMLButtonElement>('[data-web-shell-effort="none"]')
           ?.click(),
       );
-      expect(onSelectReasoningEffort).toHaveBeenLastCalledWith(
-        'none',
-        'toggle',
-      );
-      rerenderChatEditor(container, {
-        ...props,
-        reasoning: { ...props.reasoning!, enabled: false, effort: 'none' },
-      });
-      await act(async () =>
-        document
-          .querySelector<HTMLButtonElement>('[data-web-shell-thinking-toggle]')
-          ?.click(),
-      );
-      expect(onSelectReasoningEffort).toHaveBeenLastCalledWith(
-        'high',
-        'toggle',
-      );
+      expect(onSelectReasoningEffort).toHaveBeenLastCalledWith('none');
     },
   );
-
-  it.each(['model', 'effort'] as const)(
-    'ignores a second effort change while the first is pending in the %s menu',
-    async (menu) => {
-      const write = Promise.withResolvers<void>();
-      const onSelectReasoningEffort = vi.fn(() => write.promise);
-      const container = renderChatEditor({
-        visibleToolbarActions: ['model'],
-        currentModel: 'reasoning-model',
-        availableModels: [{ id: 'reasoning-model' }],
-        reasoning: { enabled: false, effort: 'none', efforts: ['low', 'high'] },
-        onSelectReasoningEffort,
-      });
-      act(() =>
-        container
-          .querySelector<HTMLButtonElement>(`[data-web-shell-${menu}-button]`)!
-          .click(),
-      );
-      const low = document.querySelector<HTMLButtonElement>(
-        '[data-web-shell-effort="low"]',
-      )!;
-      const high = document.querySelector<HTMLButtonElement>(
-        '[data-web-shell-effort="high"]',
-      )!;
-      expect(document.querySelectorAll('[data-model-id]')).toHaveLength(
-        menu === 'model' ? 1 : 0,
-      );
-      act(() => low.click());
-      expect(high.isConnected).toBe(true);
-      expect(high.getAttribute('aria-disabled')).toBe('true');
-      act(() => high.click());
-      expect(onSelectReasoningEffort.mock.calls).toEqual([['low']]);
-      await act(async () => write.resolve());
-      expect(
-        document.querySelector('[data-web-shell-model-reasoning]'),
-      ).toBeNull();
-    },
-  );
-
-  it('keeps the model and effort popovers mutually exclusive', () => {
-    const container = renderChatEditor({
-      visibleToolbarActions: ['model'],
-      currentModel: 'reasoning-model',
-      availableModels: [{ id: 'reasoning-model', label: 'Reasoning Model' }],
-      reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
-      onSelectReasoningEffort: vi.fn(),
-    });
-    const modelButton = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-model-button]',
-    )!;
-    const effortButton = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-effort-button]',
-    )!;
-    const popovers = () =>
-      document.querySelectorAll('[data-web-shell-toolbar-popover]');
-    act(() => effortButton.click());
-    expect(popovers()).toHaveLength(1);
-    expect(document.querySelector('[data-model-id]')).toBeNull();
-    act(() => modelButton.click());
-    expect(popovers()).toHaveLength(1);
-    expect(document.querySelector('[data-model-id]')).not.toBeNull();
-    act(() => effortButton.click());
-    expect(popovers()).toHaveLength(1);
-    expect(document.querySelector('[data-model-id]')).toBeNull();
-  });
-
-  it('localizes every fixed effort tier after a runtime language change', () => {
-    const props: ChatEditorRenderProps = {
-      visibleToolbarActions: ['model'],
-      currentModel: 'reasoning-model',
-      availableModels: [{ id: 'reasoning-model', label: 'Reasoning Model' }],
-      reasoning: {
-        enabled: true,
-        effort: 'max',
-        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-      },
-    };
-    const container = renderChatEditor(props);
-
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
-        ?.click();
-    });
-    const controls = document.querySelector('[data-web-shell-model-reasoning]');
-    expect(controls?.textContent).toContain('High');
-    expect(controls?.textContent).toContain('Max');
-    expect(controls?.textContent).not.toContain('reasoning.effort.');
-
-    rerenderChatEditor(container, { ...props, language: 'zh-CN' });
-    expect(controls?.textContent).toContain('高');
-    expect(controls?.textContent).toContain('最高');
-    expect(controls?.textContent).not.toContain('High');
-    expect(controls?.textContent).not.toContain('reasoning.effort.');
-  });
 
   it('renders an unknown provider default as Thinking without a Default effort', () => {
     const container = renderChatEditor({
@@ -5055,23 +5049,30 @@ describe('ChatEditor toolbar popovers', () => {
     const modelButton = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-model-button]',
     );
-    expect(modelButton?.textContent).toBe('Reasoning Model');
+    expect(modelButton?.textContent).toBe('Reasoning Model · Thinking');
     expect(modelButton?.title).toBe('Reasoning Model · Thinking');
     expect(modelButton?.getAttribute('aria-label')).toContain(
       'Reasoning Model · Thinking',
     );
     expect(
-      container.querySelector('[data-web-shell-effort-button]')?.textContent,
-    ).toBe('Thinking');
+      container.querySelector('[data-web-shell-effort-button]'),
+    ).toBeNull();
 
     act(() => modelButton?.click());
-    const controls = document.querySelector('[data-web-shell-model-reasoning]');
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-model-id="reasoning-model"]')
+        ?.focus(),
+    );
+    const controls = document.querySelector(
+      '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+    );
     expect(controls?.textContent).not.toContain('Default');
     expect(
       Array.from(controls!.querySelectorAll('[data-web-shell-effort]')).map(
         (button) => button.getAttribute('aria-pressed'),
       ),
-    ).toEqual(['false', 'false']);
+    ).toEqual(['false', 'false', 'false']);
   });
 
   it('clears the cached model label when the selection and model catalog are empty', () => {
@@ -5716,6 +5717,9 @@ describe('ChatEditor model picker host content', () => {
       '[data-testid="custom-model-header"]',
     )!;
     expect(
+      document.querySelector('[data-desktop-model-list]')!.contains(header),
+    ).toBe(false);
+    expect(
       header.compareDocumentPosition(row(modelA.id)) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -5731,6 +5735,33 @@ describe('ChatEditor model picker host content', () => {
     );
     act(() => row(modelA.id).focus());
     expect(update.mock.lastCall?.[0].currentModelId).toBe(modelB.id);
+
+    const searchable = {
+      ...props,
+      availableModels: [modelA, modelB, ...extraModels],
+    };
+    rerenderChatEditor(container, searchable);
+    const search = document.querySelector('input[type="search"]')!;
+    const list = document.querySelector('[data-desktop-model-list]')!;
+    expect(list.contains(header)).toBe(false);
+    expect(
+      header.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    open(container);
+    const restore = mockCoarsePointerMedia();
+    try {
+      open(renderChatEditor(searchable));
+      const sheet = document.querySelector(
+        '[data-web-shell-model-sheet-list]',
+      )!;
+      const sh = sheet.querySelector('[data-testid="custom-model-header"]')!;
+      const ss = sheet.querySelector('input[type="search"]')!;
+      expect(
+        ss.compareDocumentPosition(sh) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      restore();
+    }
   });
 
   it('opens the model picker as a bottom sheet on coarse pointers', async () => {
@@ -5754,9 +5785,14 @@ describe('ChatEditor model picker host content', () => {
       expect(sheet.contains(document.activeElement)).toBe(true);
       expect(document.activeElement).not.toBe(sheet.querySelector('input'));
       const controls = sheet.querySelector('[data-web-shell-model-reasoning]')!;
-      expect(controls.querySelectorAll('[data-web-shell-effort]')).toHaveLength(
-        2,
-      );
+      expect(
+        controls.querySelector('[data-web-shell-effort-range]'),
+      ).not.toBeNull();
+      expect(
+        Array.from(controls.querySelectorAll('[data-web-shell-effort]')).map(
+          (button) => button.getAttribute('data-web-shell-effort'),
+        ),
+      ).toEqual(['none', 'low', 'high']);
       const list = sheet.querySelector<HTMLElement>(
         '[data-web-shell-model-sheet-list]',
       )!;
@@ -6652,7 +6688,7 @@ describe('ChatEditor mobile composer actions', () => {
     ).not.toBeNull();
     const shellButton = () =>
       container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Shell mode"]',
+        'button[aria-label="Run command"]',
       );
     expect(shellButton()).toBeNull();
     rerenderChatEditor(container, { visibleToolbarActions: [] });
@@ -6667,7 +6703,7 @@ describe('ChatEditor mobile composer actions', () => {
     renderChatEditor({ visibleToolbarActions: ['addMenu'] });
     await clickButton('Add to message');
     composerCoreState.focus.mockClear();
-    await clickButton('Shell mode');
+    await clickButton('Run command');
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(composerCoreState.focus).toHaveBeenCalledOnce();
     expect(
@@ -6972,7 +7008,7 @@ describe('ChatEditor mobile composer actions', () => {
       'button[aria-label="Input history"]',
     )!;
     const shellButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Shell mode"]',
+      'button[aria-label="Run command"]',
     )!;
     expect(
       historyButton.closest('[data-web-shell-mobile-editing-actions]'),
@@ -7027,7 +7063,7 @@ describe('ChatEditor mobile composer actions', () => {
       mobileComposer();
       renderChatEditor({ visibleToolbarActions: actions });
       await clickButton('Input history');
-      await clickButton('Shell mode');
+      await clickButton('Run command');
       expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
       expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
       expect(
@@ -7065,7 +7101,7 @@ describe('ChatEditor mobile composer actions', () => {
         '[data-web-shell-composer-submit]',
       )!.disabled,
     ).toBe(true);
-    await clickButton('Exit Shell');
+    await clickButton('Exit shell mode');
     expect(composerCoreState.toggleShellMode).not.toHaveBeenCalled();
   });
 
@@ -7669,7 +7705,14 @@ describe('ChatEditor mobile composer actions', () => {
     composerCoreState.shellMode = true;
     const onCancel = vi.fn();
     renderChatEditor({ isRunning: true, onCancel });
-    await clickButton('Exit Shell');
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Exit shell mode"]:not([data-web-shell-shell-mode-exit])',
+    );
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle!.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(onCancel).not.toHaveBeenCalled();
   });
@@ -7739,8 +7782,9 @@ describe('ChatEditor mobile composer actions', () => {
       const modelButton = controlsRow.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-button]',
       )!;
-      expect(modeButton.textContent).toContain('Full Access');
-      expect(modeButton.className).not.toContain('toolBtnCompact');
+      expect(modeButton.textContent).toBe('');
+      expect(modeButton.getAttribute('aria-description')).toBe('Full Access');
+      expect(modeButton.className).toContain('toolBtnCompact');
       expect(planButton.textContent).toContain('Plan');
       expect(modelButton.textContent).toContain('qwen3.5-plus');
       expect(modelButton.className).not.toContain('toolBtnCompact');
@@ -8519,7 +8563,7 @@ describe('ChatEditor mobile composer actions', () => {
     expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
   });
 
-  it('announces the accept on the right key exactly when a completion matches', () => {
+  it('announces caret movement for any non-empty draft', () => {
     mobileComposer('run');
     visibleFollowup();
     const container = renderChatEditor({ visibleToolbarActions: [] });
@@ -8527,7 +8571,7 @@ describe('ChatEditor mobile composer actions', () => {
       container
         .querySelector('[data-web-shell-mobile-caret-right]')
         ?.getAttribute('aria-label'),
-    ).toBe('Accept suggestion');
+    ).toBe('Move cursor right');
     mobileComposer('other');
     rerenderChatEditor(container, { visibleToolbarActions: [] });
     expect(
@@ -8737,6 +8781,7 @@ describe('ChatEditor at mention context fallback', () => {
 });
 
 describe('ChatEditor file upload gating', () => {
+  const uploadOnDrop = { customization: { fileDropAction: 'upload' } } as const;
   const makeWorkspace = (
     features: string[],
     trusted = true,
@@ -9013,7 +9058,7 @@ describe('ChatEditor file upload gating', () => {
   ])('closes a pending choice when routing changes: %j', (props) => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     dispatchDrag(
       container.querySelector('[data-web-shell-composer-editor]')!,
       'drop',
@@ -9023,7 +9068,7 @@ describe('ChatEditor file upload gating', () => {
     expect(
       document.querySelector('[data-web-shell-drop-choice-dialog]'),
     ).not.toBeNull();
-    rerenderChatEditor(container, props);
+    rerenderChatEditor(container, { ...props, managedFileMenu: true });
     expect(
       document.querySelector('[data-web-shell-drop-choice-dialog]'),
     ).toBeNull();
@@ -9031,10 +9076,10 @@ describe('ChatEditor file upload gating', () => {
     expect(workspace.client.uploadWorkspaceFile).not.toHaveBeenCalled();
   });
 
-  it('asks whether dropped files should be referenced or uploaded', () => {
+  it('keeps the drop choice in Managed', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const files = [new File(['png'], 'photo.png', { type: 'image/png' })];
 
@@ -9054,7 +9099,7 @@ describe('ChatEditor file upload gating', () => {
   it('keeps the first drop while its choice dialog is open', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const firstFiles = [new File(['a'], 'first.txt')];
 
@@ -9069,7 +9114,7 @@ describe('ChatEditor file upload gating', () => {
   it('cancels a dropped-file choice without ingesting or uploading', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['x'], 'notes.txt')]);
@@ -9082,7 +9127,10 @@ describe('ChatEditor file upload gating', () => {
   it('closes a dropped-file choice when the session target changes', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({ sessionId: 'session-a' });
+    const container = renderChatEditor({
+      managedFileMenu: true,
+      sessionId: 'session-a',
+    });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['x'], 'notes.txt')]);
@@ -9108,7 +9156,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'a'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(
@@ -9131,7 +9179,7 @@ describe('ChatEditor file upload gating', () => {
   it('lets the attachment ingestion path decide whether a large file can be referenced', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const files = [
       new File([new Uint8Array(512 * 1024 + 1)], 'large.txt', {
@@ -9162,11 +9210,13 @@ describe('ChatEditor file upload gating', () => {
     });
     uploadWorkspaceState.current = workspace;
     const container = renderChatEditor({
-      customization: { fileUploadDirectory: 'uploads' },
+      customization: {
+        fileDropAction: 'upload',
+        fileUploadDirectory: 'uploads',
+      },
     });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
 
     expect(workspace.client.uploadWorkspaceFile).toHaveBeenCalledTimes(1);
@@ -9186,7 +9236,7 @@ describe('ChatEditor file upload gating', () => {
     );
   });
 
-  it('uploads dropped files to the workspace root by default', async () => {
+  it('uploads dropped files to the workspace root when selected in Managed', async () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     workspace.client.uploadWorkspaceFile.mockResolvedValue({
       kind: 'file_upload',
@@ -9195,7 +9245,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'d'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
     chooseDropAction('upload');
@@ -9247,7 +9297,7 @@ describe('ChatEditor file upload gating', () => {
 
   it('clears the file-drop overlay when dragleave omits data-transfer types', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9264,7 +9314,7 @@ describe('ChatEditor file upload gating', () => {
 
   it('keeps the overlay until nested dragenter depth fully drains', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9282,7 +9332,7 @@ describe('ChatEditor file upload gating', () => {
 
   it('clears the upload drag state on window dragend and blur', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9303,7 +9353,7 @@ describe('ChatEditor file upload gating', () => {
   it('suppresses the image-drag highlight while an upload drag is active', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
     composerCoreState.imageDragActive = true;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9321,7 +9371,7 @@ describe('ChatEditor file upload gating', () => {
   it('ignores file drag-and-drop while the composer is disabled', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({ disabled: true });
+    const container = renderChatEditor({ ...uploadOnDrop, disabled: true });
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9368,7 +9418,7 @@ describe('ChatEditor file upload gating', () => {
     expect(container.querySelector('[data-web-shell-upload-strip]')).toBeNull();
   });
 
-  it('lets every file in a mixed batch be referenced', () => {
+  it('attaches mixed drops directly by default', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
     const container = renderChatEditor({});
@@ -9387,8 +9437,7 @@ describe('ChatEditor file upload gating', () => {
     expect(composerCoreState.imageDropCapture).not.toHaveBeenCalled();
     expect(
       document.querySelector('[data-web-shell-drop-choice-dialog]'),
-    ).not.toBeNull();
-    chooseDropAction('reference');
+    ).toBeNull();
     expect(composerCoreState.ingestFiles).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'photo.png' }),
       expect.objectContaining({ name: 'data.csv' }),
@@ -9400,7 +9449,7 @@ describe('ChatEditor file upload gating', () => {
   it('intercepts file drops before the editor and renders status above it', () => {
     const workspace = makeWorkspace(['workspace_file_upload'], true, 1);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9413,7 +9462,6 @@ describe('ChatEditor file upload gating', () => {
       ['Files'],
       [new File(['xx'], 'large.txt')],
     );
-    chooseDropAction('upload');
 
     const strip = container.querySelector('[data-web-shell-upload-strip]');
     expect(drop.defaultPrevented).toBe(true);
@@ -9434,10 +9482,9 @@ describe('ChatEditor file upload gating', () => {
     // the strip — which renders outside the drop-handling surface — exists.
     const workspace = makeWorkspace(['workspace_file_upload'], true, 1);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     dispatchDrag(editor, 'drop', ['Files'], [new File(['xx'], 'large.txt')]);
-    chooseDropAction('upload');
     const strip = container.querySelector('[data-web-shell-upload-strip]')!;
     expect(strip).not.toBeNull();
 
@@ -9624,7 +9671,7 @@ describe('ChatEditor file upload gating', () => {
       event.preventDefault();
       event.stopPropagation();
     });
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const drop = dispatchDrag(
       editor,
@@ -9650,11 +9697,10 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'c'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'report.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
 
     expect(composerCoreState.addTags).toHaveBeenCalledWith(
@@ -9687,11 +9733,10 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'e'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'report.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
 
     const row = container.querySelector(
@@ -9716,7 +9761,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'a'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     const oversized = new File(['x'], 'big.bin');
@@ -9729,7 +9774,6 @@ describe('ChatEditor file upload gating', () => {
       ['Files'],
       [oversized, new File(['ok'], 'small.txt')],
     );
-    chooseDropAction('upload');
     await act(async () => {});
 
     const strip = container.querySelector('[data-web-shell-upload-strip]');
@@ -9751,7 +9795,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'a'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const folder = new File([], 'myfolder');
     const file = new File(['csv'], 'data.csv', { type: 'text/csv' });
@@ -9762,7 +9806,6 @@ describe('ChatEditor file upload gating', () => {
       [folder, file],
       [{ file: folder, isDirectory: true }, { file }],
     );
-    chooseDropAction('upload');
     await act(async () => {});
 
     expect(drop.defaultPrevented).toBe(true);
@@ -9802,12 +9845,11 @@ describe('ChatEditor file upload gating', () => {
       }),
     );
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     expect(composerCoreState.workspaceUploadBusy).toBe(false);
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
     expect(workspace.client.uploadWorkspaceFile).toHaveBeenCalledTimes(1);
     expect(composerCoreState.workspaceUploadBusy).toBe(true);
@@ -9832,11 +9874,13 @@ describe('ChatEditor file upload gating', () => {
     });
     uploadWorkspaceState.current = workspace;
     composerCoreState.addTags.mockClear();
-    const container = renderChatEditor({ sessionId: 'session-a' });
+    const container = renderChatEditor({
+      ...uploadOnDrop,
+      sessionId: 'session-a',
+    });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
     expect(workspace.client.uploadWorkspaceFile).toHaveBeenCalledTimes(1);
     expect(
@@ -9953,7 +9997,10 @@ describe('ChatEditor file upload gating', () => {
       const { workspace, qualifiedClient, workspaceByCwd } =
         makeQualifiedWorkspace(qualifiedFeatures, primaryAndSecondary);
       uploadWorkspaceState.current = workspace;
-      const container = renderChatEditor({ atWorkspaceCwd: '/secondary' });
+      const container = renderChatEditor({
+        ...uploadOnDrop,
+        atWorkspaceCwd: '/secondary',
+      });
       expect(
         container.querySelector('[data-web-shell-upload-input]'),
       ).not.toBeNull();
@@ -9967,7 +10014,6 @@ describe('ChatEditor file upload gating', () => {
         ['Files'],
         [new File(['abc'], 'report.txt')],
       );
-      chooseDropAction('upload');
       await act(async () => {});
 
       expect(workspaceByCwd).toHaveBeenCalledWith('/secondary');
@@ -10605,7 +10651,7 @@ describe('ChatEditor composerIntegrations boundary', () => {
     });
     await act(async () => {
       resolveStaleFlush('must not insert into session 2');
-      await staleFlushPending;
+      await expect(staleFlushPending).rejects.toThrow();
     });
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
 

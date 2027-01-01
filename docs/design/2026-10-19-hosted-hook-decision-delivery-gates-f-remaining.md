@@ -19,13 +19,13 @@ MessageDisplay reload.
 `fg13fFailClosedReplyLossReplaysTheBlockedFailureOnMySql`; the other rows are
 assessed under Remaining arms.
 
-| Case                     | Inject                                                                                                                                                                                                                                                     | Expect                                                                                                                    |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `failclosed-reply-lost`  | A failClosed Hook fails through the fixture's `hook-fail` mode; the broker proxy drops the first settled `hook-status` reply carrying the failure.                                                                                                         | One physical call; the decision is persisted before the tool; the tool never runs; a later read settles the same failure. |
-| `oversized-output`       | A Hook returns an oversized single output and an oversized aggregate output through the Hosted path. The worker bound is already unit-covered, so this cell's subject is the harness aggregate/settle bound and the transport leg. Both bounds are 60 KiB. | The output is a bounded failure under the saved policy; the record does not grow past 60 KiB.                             |
-| `receipt-cap`            | Exhaust the worker's 4096 receipt cap on a PermissionRequest.                                                                                                                                                                                              | The request is denied whatever the fail policy; no second call.                                                           |
-| `running-quota`          | Exhaust the 16-running quota on a PermissionRequest.                                                                                                                                                                                                       | The refusal is `non_blocking_error`, so it denies only under failClosed.                                                  |
-| `message-display-reload` | A MessageDisplay Hook suppresses output; reload the Session.                                                                                                                                                                                               | The suppressed output never appears in the replay.                                                                        |
+| Case                     | Inject                                                                                                                                                                                                                                                     | Expect                                                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `failclosed-reply-lost`  | A failClosed Hook fails through the fixture's `hook-fail` mode; the broker proxy drops the first settled `hook-status` reply carrying the failure.                                                                                                         | One physical call; the decision is persisted before the tool; the tool never runs; the next poll settles the same failure. |
+| `oversized-output`       | A Hook returns an oversized single output and an oversized aggregate output through the Hosted path. The worker bound is already unit-covered, so this cell's subject is the harness aggregate/settle bound and the transport leg. Both bounds are 60 KiB. | The output is a bounded failure under the saved policy; the record does not grow past 60 KiB.                              |
+| `receipt-cap`            | Exhaust the worker's 4096 receipt cap on a PermissionRequest.                                                                                                                                                                                              | The request is denied whatever the fail policy; no second call.                                                            |
+| `running-quota`          | Exhaust the 16-running quota on a PermissionRequest.                                                                                                                                                                                                       | The refusal is `non_blocking_error`, so it denies only under failClosed.                                                   |
+| `message-display-reload` | A MessageDisplay Hook suppresses output; reload the Session.                                                                                                                                                                                               | The suppressed output never appears in the replay.                                                                         |
 
 ## Prerequisites
 
@@ -41,9 +41,8 @@ against the 60 KiB `MAX_BYTES`, receipt under 1 KiB), and the receipt cap and
 the running quota (the 4096-operation worker test). The Hosted cells add the
 transport leg, owner restart and lifecycle; the aggregate/settle bound is
 in-process too (see Remaining arms). `failclosed-reply-lost` adds the
-Hosted path for the wrap: the settled failure reply is dropped, the record
-shows `recovery_blocked` / `outcome_unknown`, and a later status read persists
-the wrapped block before the tool. For `receipt-cap` that marginal
+Hosted path for the wrap: the settled failure reply is dropped, and the next
+status read persists the wrapped block before the tool. For `receipt-cap` that marginal
 value is delivery — a cap refusal crosses the broker as a deny — not the cap
 arithmetic; its 4096 `hook-execute` requests are why the cell is budgeted
 separately.
@@ -68,8 +67,8 @@ Harness model, and no Hosted cell pins that it survives a reload.
 
 ## Mutation witnesses
 
-- `failclosed-reply-lost`: stop dropping the settled failure reply; the record
-  settles immediately and never reads `recovery_blocked`. Remove the
+- `failclosed-reply-lost`: leave the poll loop on the dropped reply; the record
+  then reads `recovery_blocked` and the Turn stops. Remove the
   `failClosed` wrap and the result carries `success:false` with no
   `decision:'block'`, so the tool runs. Rerun the command on a lost reply and
   `hook.call` counts two.

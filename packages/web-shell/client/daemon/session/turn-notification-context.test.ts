@@ -105,6 +105,7 @@ describe('turn notification observer', () => {
     observer.observe('scope', 's', terminal('p', reason));
     expect(notify).toHaveBeenCalledWith({
       key: JSON.stringify(['scope', 'p']),
+      promptId: 'p',
       outcome,
     });
   });
@@ -130,6 +131,7 @@ describe('turn notification observer', () => {
     });
     expect(notify).toHaveBeenCalledWith({
       key: JSON.stringify(['scope', 'p']),
+      promptId: 'p',
       outcome: 'failed',
     });
   });
@@ -526,6 +528,7 @@ describe('turn notification content', () => {
     });
     expect(notify).toHaveBeenLastCalledWith({
       key: JSON.stringify(['scope', 'later']),
+      promptId: 'later',
       outcome: 'completed',
       sessionTitle: 'Title is not the question',
     });
@@ -570,6 +573,19 @@ describe('turn notification content', () => {
         'Title',
       )?.promptText,
     ).toBe('Discuss @attachment:/// tokens');
+  });
+
+  it('strips reply quote protocol headers from notification prompt summaries', () => {
+    const quoted =
+      '> [Quoted reply](qwen-quote://v1/assistant-1)\n> Old reply excerpt\n\nFollow up question';
+    const content = getTurnNotificationContent(
+      terminal(),
+      [block(quoted, { kind: 'user' })],
+      'Title',
+    );
+    expect(content?.promptText).toBe('Follow up question');
+    expect(content?.promptText).not.toContain('qwen-quote://');
+    expect(content?.promptText).not.toContain('[Quoted reply]');
   });
 
   it('keeps visible insight prose while omitting internal segments', () => {

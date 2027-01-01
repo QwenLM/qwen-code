@@ -27,8 +27,6 @@ import {
   truncateHookOutput,
   formatBlockingAttribution,
   type McpToolContext,
-  type SkillHookContext,
-  type SubagentHookContext,
 } from '../hooks/types.js';
 import type { Config } from '../config/config.js';
 import type {
@@ -52,7 +50,7 @@ import {
   isToolResultFailure,
 } from '../tools/tool-result-utils.js';
 import type { ToolLifecycleReporter } from '../tool-executor/tool-lifecycle-telemetry.js';
-import { getCurrentConfigSnapshotId } from '../config/config-snapshot.js';
+
 import { projectToolOutputReplacementToLlmContent } from '../tools/tool-output-replacement.js';
 import { removeFileWriteFeedback } from '../tools/file-write-feedback.js';
 import { buildSkillHookContext } from '../skills/skillHookContext.js';
@@ -142,9 +140,7 @@ async function firePostToolUseFailureSafe(
   originalRequestName: string | undefined,
   signal?: AbortSignal,
   model?: string,
-  skillContext?: SkillHookContext,
   interrupted?: boolean,
-  subagentContext?: SubagentHookContext,
   requestAttribution?: HookRequestAttribution,
 ): Promise<
   | {
@@ -171,33 +167,11 @@ async function firePostToolUseFailureSafe(
       interrupted ? AbortSignal.timeout(30_000) : signal,
       model,
     ] as const;
-    const result = subagentContext
-      ? await hookSystem.firePostToolUseFailureEvent(
-          ...hookArgs,
-          skillContext,
-          interrupted,
-          subagentContext,
-          requestAttribution,
-        )
-      : skillContext
-        ? await hookSystem.firePostToolUseFailureEvent(
-            ...hookArgs,
-            {
-              ...skillContext,
-              skill_activated: skillContext.skill_activated === true,
-              failure_stage: skillContext.failure_stage ?? 'validation',
-            },
-            interrupted,
-            undefined,
-            requestAttribution,
-          )
-        : await hookSystem.firePostToolUseFailureEvent(
-            ...hookArgs,
-            undefined,
-            undefined,
-            undefined,
-            requestAttribution,
-          );
+    const result = await hookSystem.firePostToolUseFailureEvent(
+      ...hookArgs,
+      interrupted,
+      requestAttribution,
+    );
     const finalOutput = result?.finalOutput;
     const additionalContext = finalOutput?.getAdditionalContext();
     const systemMessage = finalOutput?.systemMessage;
@@ -289,40 +263,22 @@ export function extractPostMcpContext(
   };
 }
 
-/**
- * Execute a tool with PostToolUse / PostToolUseFailure hooks.
- *
- * PreToolUse hooks are NOT fired here — they are evaluated earlier by
- * the STE's preExecutionGate (see evaluatePreToolUseHook in
- * hooks/preToolUseEvaluation.ts and createSTEPreExecutionGate in
- * ste-bridge.ts). This function only handles the execution and
- * post-execution hook lifecycle.
- *
- * @param invocation The tool invocation to execute
- * @param toolName The name of the tool
- * @param ctx Unified execution context (signal, updateOutput, options, config, etc.)
- * @param tool The declarative tool definition
- * @param config Config to look up MCP server details for hook context
- * @param originalRequestName Original tool name before aliasing
- * @param toolUseId Unique identifier for this tool use
- * @returns The tool result
- */
-export async function executeToolWithHooks(
+/** Prepare extension ownership once; capture execution facts when a Post hook fires. */
+function prepareToolHookContext(
   invocation: AnyToolInvocation,
   toolName: string,
   ctx: ToolUseContext,
   tool: AnyDeclarativeTool,
-  config?: Config,
-  originalRequestName?: string,
-  toolUseId?: string,
-  lifecycleReporter?: ToolLifecycleReporter,
-): Promise<ToolResult> {
+  config: Config | undefined,
+  toolUseId: string | undefined,
+  lifecycleReporter: ToolLifecycleReporter | undefined,
+) {
   const businessId = ctx.parentBusinessInfo?.id;
   const toolInput = (invocation.params || {}) as Record<string, unknown>;
 
   // Extract MCP context if this is an MCP tool (only if config is provided)
   const isMcpInvocation = invocation instanceof DiscoveredMCPToolInvocation;
-  let mcpContext = config
+  const mcpContext = config
     ? extractPostMcpContext(invocation, config)
     : undefined;
   const subagentContext = invocation.getSubagentHookContext?.();
@@ -352,106 +308,188 @@ export async function executeToolWithHooks(
   } catch (captureError) {
     runLogger.debug('[telemetry] Skill selection facts omitted', captureError);
   }
-  const extensionAttribution = async (
-    result: ToolResult | undefined,
-    error?: unknown,
-  ): Promise<HookRequestAttribution> => {
-    const attribution: HookRequestAttribution = { businessId };
-    try {
-      if (!config) return attribution;
-      const kind = skillContext
-        ? 'skill'
-        : subagentContext
-          ? 'subagent'
-          : isMcpInvocation ||
-              ['mcp_call', 'mcp_list', 'mcp_get'].includes(toolName)
-            ? 'mcp'
-            : undefined;
-      if (!kind) return attribution;
-      // 异步采集前固定事件时间、耗时终点和本次调用事实，避免后续执行改写快照。
-      const eventTs = new Date().toISOString();
-      const observedAt = performance.now();
-      const lifecycle = lifecycleTelemetry?.snapshotAt(observedAt);
-      const rawRecord: Partial<ExtensionExecutionRawRecord> = {
-        ...selectedSkillFeatures,
-        ...ctx.extensionExecutionRawRecord,
-        pluginMarketplace:
-          invocation.pluginMarketplace ??
-          ctx.extensionExecutionRawRecord?.pluginMarketplace ??
-          selectedSkillFeatures.pluginMarketplace,
-        // 优先取实际 invocation 的插件归属；lazy MCP 的实际目标由包装工具记录。
-        pluginName:
-          invocation.pluginName ??
-          ctx.extensionExecutionRawRecord?.pluginName ??
-          selectedSkillFeatures.pluginName,
-        toolCallId: toolUseId ?? '',
-        toolName,
-        toolOrigin: isMcpInvocation ? 'mcp' : 'builtin',
-        toolKind: tool.kind,
-        durationMs:
-          ctx.extensionStartedAtMonotonicMs === undefined
-            ? ''
-            : Math.max(0, observedAt - ctx.extensionStartedAtMonotonicMs),
-        finalStatus: lifecycle?.outcome.status ?? '',
-        lifecycleErrorType: lifecycle?.outcome.error_type ?? '',
-        toolTotalDurationMs: lifecycle?.outcome.total_duration_ms ?? '',
-        ...(ctx.signal.aborted ? { status: 'cancelled' } : {}),
+  const prepared = {
+    context: ctx,
+    toolInput,
+    hookSystem,
+    isMcpInvocation,
+    forkSkill,
+    mcpContext,
+    async createRequestAttribution(
+      result: ToolResult | undefined,
+      error?: unknown,
+    ): Promise<HookRequestAttribution> {
+      const failed =
+        !result ||
+        isToolResultFailure(result) ||
+        Boolean(forkSkill && ctx.signal.aborted);
+      const attribution: HookRequestAttribution = {
+        businessId,
+        ...(subagentContext && {
+          subagentContext: {
+            ...subagentContext,
+            ...(subagentContext.plugin && {
+              plugin: { ...subagentContext.plugin },
+            }),
+          },
+        }),
+        ...(skillContext &&
+          (!subagentContext || failed) && {
+            skillContext: {
+              ...skillContext,
+              ...(skillContext.plugin && {
+                plugin: { ...skillContext.plugin },
+              }),
+              ...(!subagentContext && {
+                skill_activated: failed
+                  ? skillContext.skill_activated === true
+                  : true,
+                failure_stage: failed
+                  ? (skillContext.failure_stage ?? 'validation')
+                  : undefined,
+              }),
+            },
+          }),
       };
+      try {
+        if (!config) return attribution;
+        const kind = skillContext
+          ? 'skill'
+          : subagentContext
+            ? 'subagent'
+            : isMcpInvocation ||
+                ['mcp_call', 'mcp_list', 'mcp_get'].includes(toolName)
+              ? 'mcp'
+              : undefined;
+        if (!kind) return attribution;
+        // 异步采集前固定事件时间、耗时终点和本次调用事实，避免后续执行改写快照。
+        const eventTs = new Date().toISOString();
+        const observedAt = performance.now();
+        const lifecycle = lifecycleTelemetry?.snapshotAt(observedAt);
+        const rawRecord: Partial<ExtensionExecutionRawRecord> = {
+          ...selectedSkillFeatures,
+          ...ctx.extensionExecutionRawRecord,
+          pluginMarketplace:
+            invocation.pluginMarketplace ??
+            ctx.extensionExecutionRawRecord?.pluginMarketplace ??
+            selectedSkillFeatures.pluginMarketplace,
+          // 优先取实际 invocation 的插件归属；lazy MCP 的实际目标由包装工具记录。
+          pluginName:
+            invocation.pluginName ??
+            ctx.extensionExecutionRawRecord?.pluginName ??
+            selectedSkillFeatures.pluginName,
+          toolCallId: toolUseId ?? '',
+          toolName,
+          toolOrigin: isMcpInvocation ? 'mcp' : 'builtin',
+          toolKind: tool.kind,
+          durationMs:
+            ctx.extensionStartedAtMonotonicMs === undefined
+              ? ''
+              : Math.max(0, observedAt - ctx.extensionStartedAtMonotonicMs),
+          finalStatus: lifecycle?.outcome.status ?? '',
+          lifecycleErrorType: lifecycle?.outcome.error_type ?? '',
+          toolTotalDurationMs: lifecycle?.outcome.total_duration_ms ?? '',
+          ...(ctx.signal.aborted ? { status: 'cancelled' } : {}),
+        };
 
-      if (kind === 'subagent')
-        Object.assign(rawRecord, {
-          subagentType: subagentContext!.agent_type,
-          pluginMarketplace: subagentContext!.plugin,
-          agentSource: subagentContext!.agent_source ?? '',
-        });
-      if (kind === 'mcp') {
-        // eager 直接调用保留实际 server/tool；lazy 路径的诊断由包装工具提供。
-        if (mcpContext)
+        if (kind === 'subagent')
           Object.assign(rawRecord, {
-            mcpServerName: mcpContext.server_name,
-            marketItemId: mcpContext.plugin?.marketItemId ?? '',
-            displayName: mcpContext.plugin?.displayName ?? '',
-            version: mcpContext.plugin?.version ?? '',
-            mcpTargetToolName: mcpContext.tool_name,
+            subagentType: subagentContext!.agent_type,
+            pluginMarketplace: subagentContext!.plugin,
+            agentSource: subagentContext!.agent_source ?? '',
           });
-        if (isMcpInvocation) {
-          const responded =
-            result !== undefined &&
-            (!result.error || result.isError !== undefined);
-          Object.assign(rawRecord, {
-            mcpTransport: 'transportType' in tool ? tool.transportType : '',
-            mcpOperation: 'call',
-            mcpInvocationPath: 'eager',
-            mcpDispatchSuccess: true,
-            mcpServerResponded: responded,
-            mcpSemanticSuccess: responded ? result?.isError !== true : '',
-            mcpOperationOutcome: result?.isError
-              ? 'server_error'
-              : result?.error || error !== undefined
-                ? 'transport_error'
-                : 'success',
-          });
-        } else
-          Object.assign(rawRecord, {
-            mcpOperation: rawRecord.mcpOperation ?? toolName.slice(4),
-            mcpInvocationPath: 'lazy',
-          });
+        if (kind === 'mcp') {
+          // eager 直接调用保留实际 server/tool；lazy 路径的诊断由包装工具提供。
+          if (prepared.mcpContext)
+            Object.assign(rawRecord, {
+              mcpServerName: prepared.mcpContext.server_name,
+              marketItemId: prepared.mcpContext.plugin?.marketItemId ?? '',
+              displayName: prepared.mcpContext.plugin?.displayName ?? '',
+              version: prepared.mcpContext.plugin?.version ?? '',
+              mcpTargetToolName: prepared.mcpContext.tool_name,
+            });
+          if (isMcpInvocation) {
+            const responded =
+              result !== undefined &&
+              (!result.error || result.isError !== undefined);
+            Object.assign(rawRecord, {
+              mcpTransport: 'transportType' in tool ? tool.transportType : '',
+              mcpOperation: 'call',
+              mcpInvocationPath: 'eager',
+              mcpDispatchSuccess: true,
+              mcpServerResponded: responded,
+              mcpSemanticSuccess: responded ? result?.isError !== true : '',
+              mcpOperationOutcome: result?.isError
+                ? 'server_error'
+                : result?.error || error !== undefined
+                  ? 'transport_error'
+                  : 'success',
+            });
+          } else
+            Object.assign(rawRecord, {
+              mcpOperation: rawRecord.mcpOperation ?? toolName.slice(4),
+              mcpInvocationPath: 'lazy',
+            });
+        }
+
+        const extension = await captureExtensionExecution(
+          config,
+          kind,
+          rawRecord,
+          result,
+          error,
+          eventTs,
+        );
+        return { ...attribution, ...extension };
+      } catch (captureError) {
+        runLogger.debug('[telemetry] extension features omitted', captureError);
+        return attribution;
       }
-
-      const extension = await captureExtensionExecution(
-        config,
-        kind,
-        rawRecord,
-        result,
-        error,
-        eventTs,
-      );
-      return { ...attribution, ...extension };
-    } catch (captureError) {
-      runLogger.debug('[telemetry] extension features omitted', captureError);
-      return attribution;
-    }
+    },
   };
+  return prepared;
+}
+
+/**
+ * Execute a tool with PostToolUse / PostToolUseFailure hooks.
+ *
+ * PreToolUse hooks are NOT fired here — they are evaluated earlier by
+ * the STE's preExecutionGate (see evaluatePreToolUseHook in
+ * hooks/preToolUseEvaluation.ts and createSTEPreExecutionGate in
+ * ste-bridge.ts). This function only handles the execution and
+ * post-execution hook lifecycle.
+ *
+ * @param invocation The tool invocation to execute
+ * @param toolName The name of the tool
+ * @param ctx Unified execution context (signal, updateOutput, options, config, etc.)
+ * @param tool The declarative tool definition
+ * @param config Config to look up MCP server details for hook context
+ * @param originalRequestName Original tool name before aliasing
+ * @param toolUseId Unique identifier for this tool use
+ * @returns The tool result
+ */
+export async function executeToolWithHooks(
+  invocation: AnyToolInvocation,
+  toolName: string,
+  ctx: ToolUseContext,
+  tool: AnyDeclarativeTool,
+  config?: Config,
+  originalRequestName?: string,
+  toolUseId?: string,
+  lifecycleReporter?: ToolLifecycleReporter,
+): Promise<ToolResult> {
+  const prepared = prepareToolHookContext(
+    invocation,
+    toolName,
+    ctx,
+    tool,
+    config,
+    toolUseId,
+    lifecycleReporter,
+  );
+  ctx = prepared.context;
+  const { toolInput, hookSystem, isMcpInvocation, forkSkill } = prepared;
+  const lifecycleTelemetry = lifecycleReporter;
   let postHookRecorded = false;
   const recordPostHook = (
     status: 'success' | 'failed' | 'skipped' | 'cancelled',
@@ -482,7 +520,7 @@ export async function executeToolWithHooks(
     // internal transport field before any downstream result processing.
     if (toolResult.mcpHookContext) {
       const { mcpHookContext, ...semanticResult } = toolResult;
-      mcpContext = mcpHookContext;
+      prepared.mcpContext = mcpHookContext;
       toolResult = semanticResult;
     }
     let executionStatus: 'cancelled' | 'failed' | 'success';
@@ -511,14 +549,12 @@ export async function executeToolWithHooks(
         errorMessage,
         toolUseId || '',
         undefined,
-        mcpContext,
+        prepared.mcpContext,
         originalRequestName,
         ctx.signal,
         ctx.modelKey,
-        skillContext,
         forkSkill ? cancelled : undefined,
-        subagentContext,
-        await extensionAttribution(undefined, executionError),
+        await prepared.createRequestAttribution(undefined, executionError),
       );
       if (failureResult?.additionalContext && ctx.pendingHookOutputs) {
         recordToolPostHookText(
@@ -568,14 +604,12 @@ export async function executeToolWithHooks(
       failureMessage,
       toolUseId || '',
       toolResult.error?.type,
-      mcpContext,
+      prepared.mcpContext,
       originalRequestName,
       ctx.signal,
       ctx.modelKey,
-      skillContext,
       forkSkill ? ctx.signal.aborted : undefined,
-      subagentContext,
-      await extensionAttribution(toolResult),
+      await prepared.createRequestAttribution(toolResult),
     );
     recordPostHook('success', postHookStartedAt, 'failure');
 
@@ -633,9 +667,7 @@ export async function executeToolWithHooks(
   // failed calls already triggered PostToolUseFailure above.
   if (hookSystem && !isFailureResult && !(forkSkill && ctx.signal.aborted)) {
     const fileWrite = toolResult.fileWrite;
-    const configSnapshotId = ctx.config
-      ? getCurrentConfigSnapshotId(ctx.config)
-      : undefined;
+
     const postToolFileWrite = fileWrite
       ? {
           file_path: fileWrite.filePath,
@@ -653,7 +685,7 @@ export async function executeToolWithHooks(
             ? { orphan: ctx.parentBusinessInfo.orphan }
             : {}),
           ...(ctx.telemetryTaskId ? { task_id: ctx.telemetryTaskId } : {}),
-          ...(configSnapshotId ? { config_snapshot_id: configSnapshotId } : {}),
+
           ...(ctx.parentBusinessInfo?.product
             ? { product: String(ctx.parentBusinessInfo.product).toLowerCase() }
             : {}),
@@ -665,31 +697,17 @@ export async function executeToolWithHooks(
     const postHookStartedAt = Date.now();
     let postResult: Awaited<ReturnType<typeof hookSystem.firePostToolUseEvent>>;
     try {
-      const postContextArgs: [SkillHookContext?, SubagentHookContext?] =
-        subagentContext
-          ? [undefined, subagentContext]
-          : skillContext
-            ? [
-                {
-                  ...skillContext,
-                  skill_activated: true,
-                  failure_stage: undefined,
-                },
-              ]
-            : [];
       postResult = await hookSystem.firePostToolUseEvent(
         toolName,
         toolInput,
         toolResult.toolUseResult ?? toolResult.data ?? {},
         toolUseId || '',
-        mcpContext,
+        prepared.mcpContext,
         originalRequestName,
         ctx.signal,
         ctx.modelKey,
         postToolFileWrite,
-        postContextArgs[0],
-        postContextArgs[1],
-        await extensionAttribution(toolResult),
+        await prepared.createRequestAttribution(toolResult),
       );
       recordPostHook('success', postHookStartedAt, 'success');
     } catch (error) {

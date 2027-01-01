@@ -129,6 +129,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       unexpected.push(path);
       return route.fulfill({ status: 500, json: { error: path } });
     });
@@ -139,9 +143,10 @@ for (const width of [1280, 390]) {
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     await editor.fill('start');
     await editor.press('Enter');
-    await expect(
-      page.locator('[data-managed-workspace-binding]'),
-    ).toContainText('ws-mcp');
+    await expect(page.getByTestId('chat-header-workspace')).toHaveAttribute(
+      'aria-label',
+      /MCP project|ws-mcp/,
+    );
     expect(queries).toBe(0);
     await editor.fill('inspect docs');
     const trigger = page.getByTestId('composer-add-menu-trigger');

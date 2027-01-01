@@ -80,7 +80,7 @@ public class EventTransportConfiguration {
         return provider.producer(properties);
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     public LiteTopicEventTransport liteTopicEventTransport(RocketMqEventClients.Publisher producer,
             RocketMqEventClients provider, ManagedAgentProperties properties,
             ObjectProvider<ManagedTracer> tracer) {

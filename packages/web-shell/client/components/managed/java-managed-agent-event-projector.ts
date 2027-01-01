@@ -21,6 +21,7 @@ export function projectJavaAgentEvent(
     data: normalizeData(type, {
       ...event.data,
       ...(event.itemId ? { itemId: event.itemId } : {}),
+      ...(event.contentPartId ? { contentPartId: event.contentPartId } : {}),
     }),
   };
 }
@@ -31,6 +32,14 @@ export function projectJavaAgentItem(
   if (item.type === 'user_shell') {
     return [
       projectedItemEvent(item, item.firstSequence, 'user_shell', {
+        ...item.attributes,
+        itemId: item.itemId,
+      }),
+    ];
+  }
+  if (item.type === 'context_compaction') {
+    return [
+      projectedItemEvent(item, item.firstSequence, 'context_compacted', {
         ...item.attributes,
         itemId: item.itemId,
       }),
@@ -58,7 +67,11 @@ export function projectJavaAgentItem(
           item,
           part.firstSequence,
           part.type === 'reasoning' ? 'assistant_thought' : 'assistant_delta',
-          { itemId: item.itemId, text: part.text },
+          {
+            itemId: item.itemId,
+            ...(part.partId ? { contentPartId: part.partId } : {}),
+            text: part.text,
+          },
         ),
       );
   }
@@ -71,20 +84,32 @@ export function projectJavaAgentItem(
     // authoritative — a tool still pending when its Turn ended must replay
     // as completed.
     const rawStatus = item.attributes?.['status'];
-    const type = toolEventType(
+    const kind = item.attributes?.['kind'];
+    const waitOnly =
+      kind === 'tool_call_update' &&
+      (rawStatus === 'queued' || rawStatus === 'pending');
+    const status =
       item.status === 'in_progress' && typeof rawStatus === 'string'
         ? rawStatus
-        : item.status,
-    );
+        : item.status;
+    const type =
+      waitOnly && item.status !== 'in_progress'
+        ? 'workspace_wait_ended'
+        : toolEventType(status, kind);
     return [
       projectedItemEvent(
         item,
-        item.firstSequence,
+        type === 'workspace_wait' || type === 'workspace_wait_ended'
+          ? item.lastSequence
+          : item.firstSequence,
         type,
         normalizeData(type, {
           ...item.attributes,
           itemId: item.itemId,
-          status: item.status,
+          status:
+            type === 'workspace_wait' || type === 'workspace_wait_ended'
+              ? rawStatus
+              : item.status,
         }),
       ),
     ];
@@ -116,6 +141,8 @@ function eventType(
   switch (type) {
     case 'user_shell.completed':
       return 'user_shell';
+    case 'context.compacted':
+      return 'context_compacted';
     case 'turn.accepted':
     case 'item.input.added':
       return 'accepted';
@@ -132,7 +159,7 @@ function eventType(
     case 'item.reasoning.delta':
       return 'assistant_thought';
     case 'item.tool_call.updated':
-      return toolEventType(data?.['status']);
+      return toolEventType(data?.['status'], data?.['kind']);
     case 'item.tool_result.updated':
       return 'tool_result_updated';
     case 'turn.completed':
@@ -147,16 +174,28 @@ function eventType(
       return 'stream_gap';
     case 'action.updated':
       return 'action_updated';
+    case 'artifact.created':
+    case 'artifact.updated':
+    case 'artifact.removed':
+      return 'artifact_changed';
     case 'session.context.changed':
     case 'session.approval.changed':
     case 'session.updated':
+    case 'turn.recovery_blocked':
       return 'context_changed';
     default:
       return undefined;
   }
 }
 
-function toolEventType(value: unknown): ManagedAgentSessionEventType {
+function toolEventType(
+  value: unknown,
+  kind: unknown,
+): ManagedAgentSessionEventType {
+  if (kind === 'tool_call_update') {
+    if (value === 'queued') return 'workspace_wait';
+    if (value === 'pending') return 'workspace_wait_ended';
+  }
   const status = typeof value === 'string' ? value.toLowerCase() : '';
   if (['completed', 'failed', 'cancelled', 'success'].includes(status)) {
     return 'tool_completed';
@@ -180,9 +219,11 @@ function normalizeData(
       'tool_result_updated',
     ].includes(type)
   ) {
+    const toolCallId = value['toolCallId'] ?? value['callId'];
     return {
       ...value,
-      toolCallId: value['toolCallId'] ?? value['callId'],
+      toolCallId:
+        typeof toolCallId === 'string' ? toolCallId.trim() : toolCallId,
       toolName: value['toolName'] ?? value['name'],
       failed:
         value['failed'] === true ||

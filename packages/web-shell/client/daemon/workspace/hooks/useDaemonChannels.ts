@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonChannelStartupRequest,
   DaemonChannelUpsertRequest,
@@ -19,12 +19,24 @@ import type {
 } from '../types.js';
 import { useDaemonResource } from './useDaemonResource.js';
 
-interface WorkspaceChannelsResource extends DaemonChannelsResource {
+interface ChannelCatalogScope {
   workspaceCwd: string;
+  catalogScope?: object;
+}
+
+interface WorkspaceChannelsResource extends DaemonChannelsResource {
+  scope: ChannelCatalogScope;
 }
 
 interface DaemonChannelsOptions extends DaemonResourceOptions {
   workspaceCwd?: string;
+  /**
+   * Stable identity token for the current catalog authorization. Keep the same
+   * reference while it is unchanged, and pass a new reference when trust,
+   * workspace, or client changes. An unmemoized object retriggers autoLoad on
+   * every render and never matches the stored result.
+   */
+  catalogScope?: object;
   /**
    * This tab's daemon-registered client id. QR-login routes use it to attribute
    * a login to the tab that created it, so a peer tab neither reattaches nor
@@ -43,6 +55,7 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   const {
     workspaceCwd: requestedWorkspaceCwd,
     clientId,
+    catalogScope,
     ...resourceOptions
   } = options;
   const workspaceCwd = requestedWorkspaceCwd ?? providerWorkspaceCwd;
@@ -56,21 +69,33 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
+  const [errorScopes] = useState(
+    () => new WeakMap<Error, ChannelCatalogScope>(),
+  );
+  const loadSeqRef = useRef(0);
   const load = useCallback(async (): Promise<WorkspaceChannelsResource> => {
     if (!workspaceCwd) {
       throw new Error('Channel management requires a workspace.');
     }
-    const data = workspaceClient
-      ? await Promise.all([
-          workspaceClient.workspaceChannelTypes(),
-          workspaceClient.workspaceChannels(),
-        ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
-      : await actions.loadChannels();
-    return {
-      ...data,
-      workspaceCwd,
-    };
-  }, [actions, workspaceClient, workspaceCwd]);
+    const scope = { workspaceCwd, catalogScope };
+    const seq = ++loadSeqRef.current;
+    try {
+      const data = workspaceClient
+        ? await Promise.all([
+            workspaceClient.workspaceChannelTypes(),
+            workspaceClient.workspaceChannels(),
+          ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
+        : await actions.loadChannels();
+      return { ...data, scope };
+    } catch (error) {
+      const normalized =
+        error instanceof Error ? error : new Error(String(error));
+      if (seq === loadSeqRef.current) {
+        errorScopes.set(normalized, scope);
+      }
+      throw normalized;
+    }
+  }, [actions, catalogScope, errorScopes, workspaceClient, workspaceCwd]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
     autoLoad: false,
@@ -161,8 +186,13 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       ),
     [actions, mutate, workspaceClient],
   );
+  const dataScope = resource.data?.scope;
   const current =
-    resource.data?.workspaceCwd === workspaceCwd ? resource.data : undefined;
+    dataScope?.workspaceCwd === workspaceCwd &&
+    dataScope?.catalogScope === catalogScope
+      ? resource.data
+      : undefined;
+  const errorScope = resource.error && errorScopes.get(resource.error);
   const pairing = useMemo<DaemonChannelPairingActions>(
     () =>
       workspaceClient
@@ -211,7 +241,11 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       ? { catalog: current.catalog, snapshot: current.snapshot }
       : undefined,
     loading: resource.loading,
-    error: resource.error,
+    error:
+      errorScope?.workspaceCwd === workspaceCwd &&
+      errorScope?.catalogScope === catalogScope
+        ? resource.error
+        : undefined,
     reload,
     catalog: current?.catalog ?? [],
     snapshot: current?.snapshot,

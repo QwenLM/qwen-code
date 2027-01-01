@@ -48,6 +48,34 @@ public record TraceContext(String traceparent, String tracestate) {
         return new TraceContext(normalized, normalizeTracestate(rawTracestate));
     }
 
+    /**
+     * Extracts a validated 32-character lowercase hexadecimal W3C {@code traceId}
+     * from a raw {@code traceparent} header value, or {@code null} when absent or invalid.
+     * Never exposes {@code tracestate} or {@code spanId}.
+     */
+    public static String extractTraceId(String rawTraceparent) {
+        TraceContext parsed = parse(rawTraceparent, null);
+        return parsed == null ? null : parsed.traceId();
+    }
+
+    /**
+     * Validates a 32-character lowercase hexadecimal non-zero W3C {@code traceId},
+     * returning it as-is or {@code null} when absent or invalid.
+     */
+    public static String normalizeTraceId(String rawTraceId) {
+        if (rawTraceId == null || rawTraceId.length() != 32 || ZERO_TRACE_ID.equals(rawTraceId)) {
+            return null;
+        }
+        for (int i = 0; i < 32; i++) {
+            char ch = rawTraceId.charAt(i);
+            boolean hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            if (!hex) {
+                return null;
+            }
+        }
+        return rawTraceId;
+    }
+
     public String traceId() {
         return traceparent.substring(3, 35);
     }

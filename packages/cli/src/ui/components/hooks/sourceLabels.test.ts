@@ -10,7 +10,7 @@ import {
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 

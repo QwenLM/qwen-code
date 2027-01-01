@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ShellType } from '../utils/shell/shellProvider.js';
 import type { CompletionBehavior } from '../services/executionLifecycleService.js';
 import type {
   AgentColor,
@@ -15,9 +16,19 @@ import type {
   WorkflowProgressItem,
 } from '../workflows/workflow-types.js';
 import type { Message } from '../protocol/transcript/message.js';
+import type { BusinessInfo } from '../qoder/business-info.js';
+
+export interface AgentWorktreeOwnership {
+  name: string;
+  worktreePath: string;
+  worktreeBranch?: string;
+  headCommit: string;
+  gitRoot: string;
+}
 
 export type TaskType =
   | 'local_bash'
+  | 'monitor_ws'
   | 'local_agent'
   | 'in_process_teammate'
   | 'local_workflow'
@@ -64,6 +75,7 @@ export interface UnifiedTaskBase {
 export interface BashUnifiedTask extends UnifiedTaskBase {
   type: 'local_bash';
   kind?: 'bash' | 'monitor';
+  shellType?: ShellType;
   command: string;
   exitCode?: number;
   terminationError?: string;
@@ -71,7 +83,15 @@ export interface BashUnifiedTask extends UnifiedTaskBase {
   /** Live output buffer. May be mutated in place for performance. */
   output: string;
   timeoutMs?: number;
+  /** Epoch timestamp (ms) when this background Bash command reaches its time limit. */
+  deadlineAt?: number;
   persistent?: boolean;
+}
+
+export interface WebSocketMonitorTask extends UnifiedTaskBase {
+  type: 'monitor_ws';
+  isBackgrounded: true;
+  timeoutMs?: number;
 }
 
 export interface AgentUnifiedTask extends UnifiedTaskBase {
@@ -89,6 +109,15 @@ export interface AgentUnifiedTask extends UnifiedTaskBase {
   result?: string;
   error?: string;
   worktreePath?: string;
+  worktreeBranch?: string;
+  /** Worktree creation metadata retained across parked background wakes so Turn 2 can auto-clean unchanged worktrees. */
+  worktreeOwnership?: AgentWorktreeOwnership;
+  /**
+   * Explicit parked-continuation eligibility flag:
+   * - `true` when a background `local_agent` ended with `GOAL` while owning live background shell work
+   * - `false` when terminal due to `MAX_TURNS`, failure, or manual stop (never auto-woken)
+   */
+  waitingForBackgroundShell?: boolean;
   /** AgentTaskRecord taskId for disk persistence (crash recovery). */
   taskId: string;
   /**
@@ -107,6 +136,10 @@ export interface AgentUnifiedTask extends UnifiedTaskBase {
   isIdle?: boolean;
   /** Abort controller used by structured teammate shutdown. */
   abortController?: AbortController;
+  /** Parent attribution preserved across automatic background wakes. */
+  parentBusinessInfo?: Readonly<BusinessInfo>;
+  /** Bounded in-memory conversation history retained when sessionPersistence is disabled. */
+  retainedMessages?: Message[];
 }
 
 export interface WorkflowUnifiedTask extends UnifiedTaskBase {
@@ -170,6 +203,7 @@ export interface VideoGenUnifiedTask extends UnifiedTaskBase {
 
 export type UnifiedTask =
   | BashUnifiedTask
+  | WebSocketMonitorTask
   | AgentUnifiedTask
   | WorkflowUnifiedTask
   | InternalAgentUnifiedTask

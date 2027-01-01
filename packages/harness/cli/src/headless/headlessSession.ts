@@ -16,7 +16,6 @@ import { parseSdkInputBlock } from '@qwen-code/core';
  */
 
 import { randomUUID } from 'node:crypto';
-import { open } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import {
@@ -40,7 +39,6 @@ import {
   type SDKResultMessage,
   type SessionResumeData,
 } from '@qwen-code/core';
-import { PrintBackgroundStopError } from '../thread-manager/thread-session/turn/backgroundWindDown.js';
 import type { CliArgs } from '../config/config.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { WorktreeStartupRequest } from '../utils/worktreeStartupRequest.js';
@@ -74,7 +72,6 @@ import type {
   ThreadReverseRequestOptions,
 } from '../thread-manager/thread-session/contract/hostContext.js';
 import type { ThreadUserMessage } from '../thread-manager/thread-session/contract/threadSessionTypes.js';
-import { SessionPhaseLog } from '../thread-manager/thread-session/telemetry/sessionPhaseLog.js';
 import type { ThreadManager } from '../thread-manager/threadManager.js';
 import {
   applyUpdatedPermissions,
@@ -82,7 +79,11 @@ import {
 } from './permission.js';
 import { StdioPermissionChannel } from './controlStream.js';
 import { StreamJsonOutput } from './streamJsonOutput.js';
-import { resolveHeadlessResume } from './sessionResume.js';
+import {
+  assertResumeTranscriptWritable,
+  buildHeadlessOpenRequest,
+  resolveHeadlessResume,
+} from './sessionResume.js';
 import { prepareHeadlessSession } from './startup.js';
 import { createStartupModelApplier } from '../startup/applyStartupModel.js';
 import { ToolFailureLog } from './toolFailureLog.js';
@@ -210,8 +211,6 @@ export class HeadlessSession {
     } catch (error) {
       if (error instanceof HeadlessStartupAbort) {
         this.renderFailureResult(error.failure);
-      } else if (error instanceof PrintBackgroundStopError) {
-        this.renderFailureResult(error);
       } else if (
         this.streamJsonOutput &&
         this.openedSessionId &&
@@ -249,6 +248,12 @@ export class HeadlessSession {
     if (this.params.cliArgs.includePartialMessages && !streamJsonOutput) {
       throw new FatalError(
         'Error: --include-partial-messages requires --print and --output-format=stream-json.',
+        1,
+      );
+    }
+    if (this.params.cliArgs.forwardSubagentText && !streamJsonOutput) {
+      throw new FatalError(
+        'Error: --forward-subagent-text requires --print and --output-format=stream-json.',
         1,
       );
     }
@@ -352,55 +357,24 @@ export class HeadlessSession {
         sessionPath: resumedSessionData.forkTranscriptPath,
       };
     }
-    // 恢复/续接沿用源会话身份；fork 沿用 builder 生成的 fork id（与旧入口一致）。
-    const declaredSessionId =
-      this.params.cliArgs.sessionId ?? resumedSessionData?.sessionId;
     try {
-      this.openedSessionId = await this.manager.open({
-        ...(declaredSessionId === undefined
-          ? {}
-          : { sessionId: declaredSessionId }),
-        cwd: this.params.workspaceRoot,
-        cliArgs:
-          resumedSessionData && this.params.cliArgs.resume !== undefined
-            ? { ...this.params.cliArgs, resume: resumedSessionData.sessionId }
-            : this.params.cliArgs,
-        ...(resumedSessionData?.sessionPath
-          ? { resumeTranscriptPath: resumedSessionData.sessionPath }
-          : {}),
-        ...(resumedSessionData?.resumeCandidate
-          ? { resumeCandidate: resumedSessionData.resumeCandidate }
-          : {}),
-        ...(resumedSessionData?.forkTranscriptPath &&
-        resumedSessionData.transcriptReadState
-          ? {
-              resumeData: {
-                ...resumedSessionData,
-                resumeState: resumedSessionData.transcriptReadState,
-                sourceSessionId:
-                  resumedSessionData.sourceSessionId ??
-                  resumedSessionData.sessionId,
-                fileHistorySnapshots:
-                  resumedSessionData.fileHistorySnapshots ?? [],
-              },
-            }
-          : {}),
-        // headless 的 resume/fork 前置链（buildResumedSessionData）已把 fork 副本落盘；
-        // Manager 只接收「已是 fork 产物」的事实，不重复 fork。
-        forked: this.params.cliArgs.forkSession === true,
-        startupMode: 'headless',
-        backgroundWindDownPolicy: this.backgroundWindDownPolicy(),
-        ...(declaredSessionId === undefined
-          ? {}
-          : { phaseLog: new SessionPhaseLog(declaredSessionId) }),
-      });
+      this.openedSessionId = await this.manager.open(
+        buildHeadlessOpenRequest(
+          this.params,
+          resumedSessionData,
+          this.backgroundWindDownPolicy(),
+        ),
+      );
     } finally {
       resumedSessionData?.resumeAttempt?.finish();
     }
     this.host = this.createThreadHost();
-    // 在首个 append 前打开 resume transcript；不可写时在会话 init 之前失败。
-    // 这里用一次 append 打开复刻该时序。
-    await this.assertResumeTranscriptWritable(resumedSessionData?.sessionPath);
+    if (
+      resumedSessionData?.sessionPath &&
+      this.currentConfig().getSessionPersistence()
+    ) {
+      await assertResumeTranscriptWritable(resumedSessionData.sessionPath);
+    }
     await this.applyResumeAndWorktreeState(
       resumedSessionData,
       this.resolveWorktreeStartupRequest(),
@@ -440,18 +414,6 @@ export class HeadlessSession {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  /**
-   * 恢复会话的 transcript 是否可追加；不可写时在 init 帧与任何 turn 之前抛出。
-   */
-  private async assertResumeTranscriptWritable(
-    filePath: string | undefined,
-  ): Promise<void> {
-    if (filePath === undefined) return;
-    if (!this.currentConfig().getSessionPersistence()) return;
-    const handle = await open(filePath, 'a');
-    await handle.close();
   }
 
   private resolveWorktreeStartupRequest(): WorktreeStartupRequest | undefined {

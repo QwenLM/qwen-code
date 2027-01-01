@@ -15,29 +15,36 @@ vi.mock('./components/monitor/LiveMonitorGrid', (importOriginal) => {
   return importOriginal();
 });
 
-describe('App live monitor panel', () => {
-  it('loads the live monitor grid only when opened from the sidebar', async () => {
+describe('App standalone live monitor page removal', () => {
+  it('does not expose or mount a top-level live monitor page or sidebar entry', async () => {
     const { container, unmount } = renderApp();
     await flush();
+
     expect(monitor.loaded).toBe(false);
+    expect(
+      container.querySelector('[data-has-live-monitor-handler="true"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-has-live-monitor-handler="false"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="live-monitor-grid"]'),
+    ).toBeNull();
 
     await act(async () => {
       container
-        .querySelector<HTMLButtonElement>('[data-testid="open-live-monitor"]')
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
         ?.click();
       await Promise.resolve();
     });
     await flush();
-    expect(monitor.loaded).toBe(true);
 
     expect(
-      container
-        .querySelector('[data-testid="inline-panel"]')
-        ?.getAttribute('aria-label'),
-    ).toBe('Live monitor');
-    expect(
-      container.querySelector('[data-testid="live-monitor-grid"]'),
+      container.querySelector('[data-testid="session-overview-panel"]'),
     ).not.toBeNull();
+    expect(monitor.loaded).toBe(false);
     unmount();
   });
 });

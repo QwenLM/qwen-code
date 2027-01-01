@@ -18,7 +18,7 @@ O1b 的 Session 分段目录是捕获字节的唯一持久副本。发布的分�
 
 内部默认值是 1 MiB 分段、每条流最多一个在途发布操作、两条流合计 64 KiB 原始预览缓冲。pipe 在 chunk 进入有界 sink 时同步暂停，收到发布回执后恢复。生产方不得向 O1b 无限排队。发布器根据回执构造有界 page，只产生一个 revision 1 的最终 manifest，并按 O1a 校验 page 和 manifest 实际序列化大小。正常写入不逐段查询 `prefix()`。空输出产生 sealed 的空 stdout/stderr 描述。经过格式化的 Shell 溢出文件仅能作为单独验证的 result 表示复用，不能证明原始 stdout/stderr 完整。
 
-只有观察到 EOF 且所有已接受写入完成后才能 seal。现有退出后 1 秒排空上限用于等待 pipe EOF，不计入因持久化而暂停的时间。继承的未关闭 pipe 超时后产生不完整捕获。取消作用于进程，但已接受的写入仍要排空。存储拒绝或 I/O 失败会锁存捕获故障、停止发布新分段和 page、继续有界排空 pipe，并保留原始进程执行结果。如果 Session 资源仍可写，仍可用 unavailable manifest 记录该结果。完整捕获配短预览只设置 `previewTruncated`，不改变 `captureStatus` 或 `upstreamTruncated`。最终 partial/unavailable 结果不能再升级。
+只有观察到 EOF 且所有已接受写入完成后才能 seal。现有退出后 1 秒排空上限用于等待 pipe EOF，不计入因持久化而暂停的时间。到达上限时 pipe 仍未关闭，说明命令留在后台的进程还占着它，例如没有重定向的 `server &`。此时 Shell 停止该命令的进程组一次（先 SIGTERM，200 ms 后 SIGKILL），再按同样的上限排空一次 pipe，并告知模型发生了什么、后台进程需要重定向输出。否则一条这样的命令就会使捕获不完整并阻塞 Turn。没有占用 pipe 的后台进程不受影响，除非同组中另有进程占用。进程组之外的占用者（例如经过 `setsid`）以及 Windows 上的任何占用者无法这样停止，此时捕获仍不完整。取消作用于进程，但已接受的写入仍要排空。存储拒绝或 I/O 失败会锁存捕获故障、停止发布新分段和 page、继续有界排空 pipe，并保留原始进程执行结果。如果 Session 资源仍可写，仍可用 unavailable manifest 记录该结果。完整捕获配短预览只设置 `previewTruncated`，不改变 `captureStatus` 或 `upstreamTruncated`。最终 partial/unavailable 结果不能再升级。
 
 ## 原始回执与恢复
 
@@ -36,4 +36,4 @@ Tool v3 按 O1a 实现 execute、status、cancel 和 acknowledge 路由，遵守
 
 ## 验证与验收
 
-使用真实文件和 Shell 子进程，并以持有现有 Session lease、真实 authority 与 Tool v3 处理器的子进程作为测试宿主。增量生成 100 MiB，不构造完整输出 Buffer；宿主替换后比较长度、摘要及尾部范围。以 1 GiB 生成和慢发布器验证在途内存有界。覆盖二进制/NUL/无效及跨 chunk UTF-8、分流、空输出、延迟 EOF、继承 pipe、取消，以及产生副作用标记后的磁盘故障。测试回执/ACK 丢失窗口、身份与 ACK 不匹配、v2/v3 冲突、v3 未启用、activation 丢失及 lease/关闭顺序。运行 Java/TS v3 互通和既有 v2/W0c 测试。这些本地测试通过不代表 Hosted 工具循环已发布或支持跨主机恢复。
+使用真实文件和 Shell 子进程，并以持有现有 Session lease、真实 authority 与 Tool v3 处理器的子进程作为测试宿主。增量生成 100 MiB，不构造完整输出 Buffer；宿主替换后比较长度、摘要及尾部范围。以 1 GiB 生成和慢发布器验证在途内存有界。覆盖二进制/NUL/无效及跨 chunk UTF-8、分流、空输出、延迟 EOF、命令进程组内外占用的继承 pipe、忽略 SIGTERM 的遗留进程、取消，以及产生副作用标记后的磁盘故障。测试回执/ACK 丢失窗口、身份与 ACK 不匹配、v2/v3 冲突、v3 未启用、activation 丢失及 lease/关闭顺序。运行 Java/TS v3 互通和既有 v2/W0c 测试。这些本地测试通过不代表 Hosted 工具循环已发布或支持跨主机恢复。

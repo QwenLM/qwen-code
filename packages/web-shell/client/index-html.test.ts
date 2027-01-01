@@ -386,6 +386,18 @@ describe('iOS home-screen document contract', () => {
   });
 });
 
+describe('PWA manifest document contract', () => {
+  // Browsers fetch <link rel="manifest"> with credentials mode "omit" even
+  // on the same origin, so a manifest behind an authenticating proxy gets a
+  // 401 and the app cannot be installed as a PWA.
+  it('requests the manifest with credentials', () => {
+    const link = /<link\b[^>]*rel="manifest"[^>]*>/.exec(readIndexHtml())?.[0];
+
+    expect(link).toContain('href="/manifest.webmanifest"');
+    expect(link).toContain('crossorigin="use-credentials"');
+  });
+});
+
 describe('boot watchdog document contract', () => {
   // The watchdog detects a mount as "#root has a first element child that is
   // not the fallback box". A static child shipped in the HTML — a boot

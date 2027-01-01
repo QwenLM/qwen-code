@@ -9,20 +9,26 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   anchorKey,
+  contentRegistrationAnchors as planContentRegistrationAnchors,
   isUnder,
-  registrationAnchors as planRegistrationAnchors,
   resolveWatchTarget,
   signalRegistrationAnchors as planSignalRegistrationAnchors,
   type RegistrationAnchor,
   type ResolvedWatchTarget,
 } from './anchorPlanner.js';
 import { ChokidarBackendPool } from './chokidarBackend.js';
-import { shouldUseNativeSignals } from './watchBackendPolicy.js';
+import { MissingPathGuard } from './missingPathGuard.js';
+import { isInsideBun, shouldUseNativeSignals } from './watchBackendPolicy.js';
 import { canonicalPath, consumeInternalWrite } from './internalWrites.js';
 import {
   NativeSignalBackend,
   type NativeSignalAnchor,
 } from './nativeSignalBackend.js';
+import {
+  registerDiagnosticFileWatcher,
+  watchPathKind,
+  type FileWatcherDiagnostics,
+} from './watchDiagnostics.js';
 import type {
   FileChangeListener,
   FileChangeOperation,
@@ -111,6 +117,8 @@ export class FileSystemWatcher implements FileWatcher {
   private readonly defaultChokidarBackend: ChokidarBackendPool;
   private readonly fallbackPollingBackend: ChokidarBackendPool;
   private readonly nativeSignalBackend: NativeSignalBackend;
+  private readonly missingPathGuard: MissingPathGuard;
+  private unregisterDiagnostics?: () => void;
   private nextId = 1;
   private started = false;
 
@@ -134,6 +142,12 @@ export class FileSystemWatcher implements FileWatcher {
       (signal, eventPath) => this.handleNativeEvent(signal, eventPath),
       (registrationIds, error) =>
         this.handleNativeError(registrationIds, error),
+    );
+    this.missingPathGuard = new MissingPathGuard(
+      options,
+      (registrationIds) => this.handleMissingPathProgress(registrationIds),
+      (registrationIds, entryPath) =>
+        this.handleGuardedEntryDeleted(registrationIds, entryPath),
     );
   }
 
@@ -162,8 +176,10 @@ export class FileSystemWatcher implements FileWatcher {
     if (this.started) return;
 
     this.started = true;
+    this.unregisterDiagnostics ??= registerDiagnosticFileWatcher(this);
     this.defaultChokidarBackend.start();
     this.fallbackPollingBackend.start();
+    this.missingPathGuard.start();
     try {
       for (const registration of this.registrations.values()) {
         this.refreshWatchTarget(registration);
@@ -187,6 +203,9 @@ export class FileSystemWatcher implements FileWatcher {
       registration.timers.clear();
     }
     this.started = false;
+    this.unregisterDiagnostics?.();
+    this.unregisterDiagnostics = undefined;
+    this.missingPathGuard.stop();
     this.nativeSignalBackend.stop();
     await Promise.all([
       this.defaultChokidarBackend.stop(),
@@ -194,22 +213,81 @@ export class FileSystemWatcher implements FileWatcher {
     ]);
   }
 
+  getDiagnostics(): FileWatcherDiagnostics {
+    let fallbackRegistrations = 0;
+    let uncFallbackRegistrations = 0;
+    for (const registration of this.registrations.values()) {
+      if (!registration.fallback) continue;
+      fallbackRegistrations++;
+      if (watchPathKind(registration.anchor) === 'unc') {
+        uncFallbackRegistrations++;
+      }
+    }
+    const nativeDiag = this.nativeSignalBackend.getDiagnostics();
+    const guardDiag = this.missingPathGuard.getDiagnostics();
+    const defaultDiag = this.defaultChokidarBackend.getDiagnostics();
+    const fallbackDiag = this.fallbackPollingBackend.getDiagnostics();
+
+    let pollingAnchors = fallbackDiag.anchors + guardDiag.pollingAnchors;
+    let uncPollingAnchors =
+      fallbackDiag.uncAnchors + guardDiag.uncPollingAnchors;
+    let pollingWatchedDirs = fallbackDiag.watchedDirs;
+    let pollingWatchedEntries = fallbackDiag.watchedEntries;
+    let uncPollingWatchedDirs = fallbackDiag.uncWatchedDirs;
+    let uncPollingWatchedEntries = fallbackDiag.uncWatchedEntries;
+
+    let nonPollingAnchors = 0;
+    let nonPollingWatchedDirs = 0;
+    let nonPollingWatchedEntries = 0;
+    let uncNonPollingWatchedEntries = 0;
+
+    if (defaultDiag.usePolling) {
+      pollingAnchors += defaultDiag.anchors;
+      uncPollingAnchors += defaultDiag.uncAnchors;
+      pollingWatchedDirs += defaultDiag.watchedDirs;
+      pollingWatchedEntries += defaultDiag.watchedEntries;
+      uncPollingWatchedDirs += defaultDiag.uncWatchedDirs;
+      uncPollingWatchedEntries += defaultDiag.uncWatchedEntries;
+    } else {
+      nonPollingAnchors = defaultDiag.anchors;
+      nonPollingWatchedDirs = defaultDiag.watchedDirs;
+      nonPollingWatchedEntries = defaultDiag.watchedEntries;
+      uncNonPollingWatchedEntries = defaultDiag.uncWatchedEntries;
+    }
+
+    return {
+      started: this.started,
+      registrations: this.registrations.size,
+      fallbackRegistrations,
+      uncFallbackRegistrations,
+      nativeAnchors: nativeDiag.anchors + guardDiag.nativeAnchors,
+      uncNativeAnchors: nativeDiag.uncAnchors + guardDiag.uncNativeAnchors,
+      pollingAnchors,
+      uncPollingAnchors,
+      pollingWatchedDirs,
+      pollingWatchedEntries,
+      uncPollingWatchedDirs,
+      uncPollingWatchedEntries,
+      nonPollingAnchors,
+      nonPollingWatchedDirs,
+      nonPollingWatchedEntries,
+      uncNonPollingWatchedEntries,
+      watchedEntriesCapped:
+        defaultDiag.watchedEntriesCapped || fallbackDiag.watchedEntriesCapped,
+    };
+  }
+
   private unwatch(id: number): void {
     const registration = this.registrations.get(id);
     if (!registration) return;
     for (const timer of registration.timers.values()) clearTimeout(timer);
     this.registrations.delete(id);
-    if (this.usesNativeSignals(registration)) {
-      this.detachNativeRegistration(registration);
-    } else {
-      this.detachChokidarRegistration(registration);
-    }
+    this.detachAllBackends(registration);
   }
 
   /**
    * Picks the narrowest anchor that still observes the requested path:
-   * existing paths watch themselves; missing paths anchor at the nearest
-   * existing ancestor (flat) and wait for creation.
+   * existing paths watch themselves; missing paths use MissingPathGuard.
    */
   private refreshWatchTarget(registration: Registration): void {
     Object.assign(
@@ -229,11 +307,103 @@ export class FileSystemWatcher implements FileWatcher {
     );
   }
 
+  private canUseNativeGuard(registration: Registration): boolean {
+    if (this.options.usePolling === true) return false;
+    if (registration.nativeSignalDisabled) return false;
+    if (isInsideBun() && process.platform !== 'win32') return false;
+    return true;
+  }
+
   private attachRegistration(registration: Registration): void {
+    if (registration.fallback) {
+      if (!registration.missingSegment) {
+        this.refreshWatchTarget(registration);
+      }
+      if (registration.fallback && registration.missingSegment) {
+        const allowNative = this.canUseNativeGuard(registration);
+        this.missingPathGuard.retainCreation(
+          registration.id,
+          registration.missingSegment,
+          allowNative,
+        );
+        if (registration.entryGuards.length > 0) {
+          this.missingPathGuard.retainSymlinkGuards(
+            registration.id,
+            registration.entryGuards,
+            allowNative,
+          );
+        }
+        return;
+      }
+    }
     if (this.usesNativeSignals(registration)) {
       this.attachNativeRegistration(registration);
     } else {
       this.attachChokidarRegistration(registration);
+    }
+  }
+
+  private detachAllBackends(registration: Registration): void {
+    this.missingPathGuard.releaseAll(registration.id);
+    this.detachNativeRegistration(registration);
+    this.detachChokidarRegistration(registration);
+  }
+
+  private handleMissingPathProgress(registrationIds: readonly number[]): void {
+    if (!this.started) return;
+    for (const id of registrationIds) {
+      const registration = this.registrations.get(id);
+      if (!registration || !registration.fallback) continue;
+      this.detachAllBackends(registration);
+      this.refreshWatchTarget(registration);
+      this.attachRegistration(registration);
+      if (!registration.fallback) {
+        if (
+          !consumeInternalWrite(
+            registration.requested,
+            this.internalWriteWindowMs,
+          )
+        ) {
+          this.scheduleNotification(
+            registration,
+            this.usesNativeSignals(registration) ? 'change' : 'add',
+            registration.requested,
+          );
+        }
+      }
+    }
+  }
+
+  private handleGuardedEntryDeleted(
+    registrationIds: readonly number[],
+    entryPath: string,
+  ): void {
+    if (!this.started) return;
+    const suppressed = consumeInternalWrite(
+      entryPath,
+      this.internalWriteWindowMs,
+    );
+    for (const id of registrationIds) {
+      const registration = this.registrations.get(id);
+      if (!registration) continue;
+      const wasFallback = registration.fallback;
+      this.detachAllBackends(registration);
+      this.refreshWatchTarget(registration);
+      this.attachRegistration(registration);
+      if (suppressed) continue;
+      if (!wasFallback) {
+        this.scheduleNotification(
+          registration,
+          this.usesNativeSignals(registration) ? 'change' : 'unlink',
+          registration.requested,
+        );
+      } else if (!registration.fallback) {
+        this.scheduleNotification(
+          registration,
+          this.usesNativeSignals(registration) ? 'change' : 'add',
+          registration.requested,
+        );
+      }
     }
   }
 
@@ -314,9 +484,9 @@ export class FileSystemWatcher implements FileWatcher {
   ): void {
     if (registration.nativeSignalDisabled) return;
     if (error !== undefined) this.options.onError?.(error);
-    this.detachNativeRegistration(registration);
+    this.detachAllBackends(registration);
     registration.nativeSignalDisabled = true;
-    this.attachChokidarRegistration(registration);
+    if (this.started) this.attachRegistration(registration);
     // One conservative refresh closes the gap while switching backends. Do
     // not retry native watching: persistent OS failures must not cause a
     // periodic full resource reload loop.
@@ -384,13 +554,9 @@ export class FileSystemWatcher implements FileWatcher {
   }
 
   private rebindNativeRegistration(registration: Registration): void {
-    this.detachNativeRegistration(registration);
+    this.detachAllBackends(registration);
     this.refreshWatchTarget(registration);
-    if (this.usesNativeSignals(registration)) {
-      this.attachNativeRegistration(registration);
-    } else {
-      this.attachChokidarRegistration(registration);
-    }
+    if (this.started) this.attachRegistration(registration);
   }
 
   private matchesNativeEvent(
@@ -417,11 +583,18 @@ export class FileSystemWatcher implements FileWatcher {
   }
 
   private attachChokidarRegistration(registration: Registration): void {
-    for (const anchor of planRegistrationAnchors(registration)) {
+    for (const anchor of planContentRegistrationAnchors(registration)) {
       this.getChokidarBackend(registration).retain(
         anchor.anchor,
         anchor.flat,
         registration.request.depth,
+      );
+    }
+    if (!registration.fallback && registration.entryGuards.length > 0) {
+      this.missingPathGuard.retainSymlinkGuards(
+        registration.id,
+        registration.entryGuards,
+        this.canUseNativeGuard(registration),
       );
     }
   }
@@ -434,7 +607,7 @@ export class FileSystemWatcher implements FileWatcher {
   }
 
   private detachChokidarRegistration(registration: Registration): void {
-    for (const anchor of planRegistrationAnchors(registration)) {
+    for (const anchor of planContentRegistrationAnchors(registration)) {
       this.getChokidarBackend(registration).release(
         anchor.anchor,
         anchor.flat,
@@ -444,22 +617,36 @@ export class FileSystemWatcher implements FileWatcher {
   }
 
   private rebindChokidarRegistration(registration: Registration): void {
+    const previousBackend = this.getChokidarBackend(registration);
     const previous = new Map(
-      planRegistrationAnchors(registration).map((anchor) => [
+      planContentRegistrationAnchors(registration).map((anchor) => [
         anchorKey(anchor.anchor, anchor.flat),
         anchor,
       ]),
     );
+    this.missingPathGuard.releaseAll(registration.id);
     this.refreshWatchTarget(registration);
+    if (registration.fallback) {
+      for (const anchor of previous.values()) {
+        previousBackend.release(
+          anchor.anchor,
+          anchor.flat,
+          registration.request.depth,
+        );
+      }
+      if (this.started) this.attachRegistration(registration);
+      return;
+    }
+    const nextBackend = this.getChokidarBackend(registration);
     const next = new Map(
-      planRegistrationAnchors(registration).map((anchor) => [
+      planContentRegistrationAnchors(registration).map((anchor) => [
         anchorKey(anchor.anchor, anchor.flat),
         anchor,
       ]),
     );
     for (const [key, anchor] of previous) {
-      if (!next.has(key)) {
-        this.getChokidarBackend(registration).release(
+      if (previousBackend !== nextBackend || !next.has(key)) {
+        previousBackend.release(
           anchor.anchor,
           anchor.flat,
           registration.request.depth,
@@ -467,13 +654,20 @@ export class FileSystemWatcher implements FileWatcher {
       }
     }
     for (const [key, anchor] of next) {
-      if (!previous.has(key)) {
-        this.getChokidarBackend(registration).retain(
+      if (previousBackend !== nextBackend || !previous.has(key)) {
+        nextBackend.retain(
           anchor.anchor,
           anchor.flat,
           registration.request.depth,
         );
       }
+    }
+    if (this.started && registration.entryGuards.length > 0) {
+      this.missingPathGuard.retainSymlinkGuards(
+        registration.id,
+        registration.entryGuards,
+        this.canUseNativeGuard(registration),
+      );
     }
   }
 

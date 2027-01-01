@@ -10,21 +10,24 @@ import {
   type Model,
   type QoderListedModel,
   getSupportedContextWindows,
+  isCustomProviderModel,
   isDirectConnectionModel,
 } from '@qwen-code/core';
 
 import type { SessionModelInfo, SessionModelSource } from './sessionModels.js';
 
 function listedModelSource(model: QoderListedModel): SessionModelSource {
-  if (isDirectConnectionModel(model)) return 'user';
+  if (isDirectConnectionModel(model) || isCustomProviderModel(model)) {
+    return 'user';
+  }
   return model.catalogSource === 'organization' ||
     model.catalogSource === 'custom'
     ? model.catalogSource
     : 'system';
 }
 
-/** Projects a listed server-provider model; direct-connection secrets are not copied. */
-function listedModelToInfo(model: QoderListedModel): SessionModelInfo {
+/** Projects a listed model; direct-connection and Custom Provider secrets are never copied. */
+export function listedModelToInfo(model: QoderListedModel): SessionModelInfo {
   const efforts = model.capabilities.reasoning.supportedEfforts;
   const enabledEfforts = efforts.filter((effort) => effort !== 'none');
   const windows = model.capabilities.contextWindows.map(
@@ -61,14 +64,18 @@ function listedModelToInfo(model: QoderListedModel): SessionModelInfo {
     info.defaultContextWindow = defaultContextWindow;
   }
   info.maxInputTokens = model.limits.maxContextTokens;
-  if (model.limits.maxOutputTokens !== undefined) {
-    info.maxOutputTokens = model.limits.maxOutputTokens;
+  const maxOutputTokens =
+    model.limits.maxOutputTokens ??
+    model.defaultModelConfig?.context?.maxOutputTokens;
+  if (maxOutputTokens !== undefined) {
+    info.maxOutputTokens = maxOutputTokens;
   }
   if (model.tags && model.tags.length > 0) info.tags = [...model.tags];
   if (model.strategies && model.strategies.length > 0) {
     info.strategies = [...model.strategies];
   }
   info.format = model.format ?? connection?.format ?? 'openai';
+  if (model.scene) info.scene = model.scene;
   if (model.serverScene) info.serverScene = model.serverScene;
   if (model.icon) info.icon = model.icon;
   if (model.serverModel) info.serverModel = model.serverModel;
@@ -79,9 +86,10 @@ function listedModelToInfo(model: QoderListedModel): SessionModelInfo {
 }
 
 /**
- * Projects a model snapshot onto the session model list: the server models
- * plus direct-connection models listed by the provider. Custom Provider
- * models stay local to the session.
+ * Projects a model snapshot onto the session model list: server models,
+ * provider-listed direct-connection models, and admitted local Custom Provider
+ * models (labeled `source: "user"`, preserving original model IDs without
+ * credentials).
  */
 export function projectSessionListedModels(
   models: readonly Model[],
@@ -93,7 +101,6 @@ export function projectSessionListedModels(
   const out: SessionModelInfo[] = [];
   const seen = new Set<string>();
   for (const model of models as readonly QoderListedModel[]) {
-    if (model.source !== 'qoder') continue;
     if (
       model.outerProvider !== undefined &&
       requestedOuterProviders !== undefined &&

@@ -26,7 +26,11 @@ vi.mock('../contexts/ConfigContext.js', () => ({
     }),
   }),
 }));
-vi.mock('../contexts/SettingsContext.js', () => ({ useSettings: () => ({}) }));
+vi.mock('../contexts/SettingsContext.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../contexts/SettingsContext.js')>();
+  return { ...actual, useSettings: () => ({}) };
+});
 
 afterEach(cleanup);
 

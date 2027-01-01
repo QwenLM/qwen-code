@@ -340,17 +340,24 @@ sourceType?, sourceId? }`。`cwd` 是表示工作区根目录的线上协议字�
 worktree owner（`S_old`）。
 
 成功时的响应与 create/load 的会话 payload 形状相同，携带 `S_new`、worktree 元数
-据以及 `worktreeState: "persisted-v1"`。该路由从不读取 `X-Qwen-Client-Id`，因此
-`S_new` 以未 attach 的状态启动——但响应体并非不含注册：全新转移的响应体中的
-`clientId` 是 bridge 为这次启动签发的一个 owner 式注册（替代会话的 `attachCount`
-保持为 0），而幂等续接的响应体则省略它。正是非空的客户端注册让 daemon 的空闲清理
-暂不执行，因此不继续使用所签发 id 的调用方必须 detach 它，否则 `S_new` 永远不会
-变得可被回收。调用方把该响应视为替代会话的身份，并通过其正常流程 attach 它；
-Channel 接管返回的客户端并调用 `activateManagedSession`。SDK 与 bridge 的类型复
-用现有的 `DaemonSession` 接口面；不引入新的响应类型。
+据以及 `worktreeState: "persisted-v1"`。该路由接受可选的 `X-Qwen-Client-Id`
+客户端 ID 提示；请求头中的值本身不会被注册。全新转移始终为 `S_new` 签发一个
+owner 式 `clientId`，在替代会话上注册该签发 ID，并在响应体中返回它；幂等续接的
+响应体则省略它。`qwen-channel-worker:<pid>` 提示会把该签发注册标记为
+channel-worker 角色，同时请求体还必须携带 `sourceType: "channel"`（不会从
+`S_old` 继承任何来源元数据）才能被当作渠道会话，并获得 worker-only 容量淘汰与
+空闲 TTL 回收资格——Channel worker 两者都会发送。`S_new` 以未 attach 的状态启动（替代会话的
+`attachCount` 保持为 0），但非空的客户端注册会阻止立即空闲清理，因此不继续使用
+所签发 ID 的调用方必须 detach 响应体中返回的该 ID（detach 提示本身是空操作）；
+空闲 TTL 回收器仍可在 TTL 到期时回收挂着事件泵的渠道替代会话。调用方把该响应视为
+替代会话的身份——detach 或复用时使用返回的 `clientId` 而非提示——并通过其正常
+流程 attach 它；Channel 接管返回的客户端并调用 `activateManagedSession`。SDK 与
+bridge 的类型复用现有的 `DaemonSession` 接口面；不引入新的响应类型。
 
 类型化失败（4xx、有界、不含路径或堆栈）：
 
+- `invalid_client_id`——请求携带了格式非法的 `X-Qwen-Client-Id`。在任何重置
+  工作之前拒绝。
 - `worktree_reset_unsupported`——目标会话没有 Part 4A sidecar，或者不是
   worktree 隔离的。
 - `worktree_reset_active`——该会话有一个活跃的 prompt、一个待处理的交互，或一个

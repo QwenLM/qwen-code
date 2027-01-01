@@ -12,12 +12,7 @@ import {
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
-import {
-  fakeServerHostOptions,
-  headlessLoopPaths,
-  readDebugLogs,
-  sharedLoopRoundCount,
-} from '../test-helper.js';
+import { fakeServerHostOptions, sharedLoopRoundCount } from '../test-helper.js';
 import {
   SDKTestHelper,
   createResultWaiter,
@@ -54,7 +49,6 @@ describe('DW04: native SDK session Workflow mode', () => {
       JSON.stringify({
         security: { auth: { selectedType: 'openai' } },
         tools: { workflowsEnabled: true },
-        experimental: { eventBusAgentLoop: false },
         memory: {
           enableManagedAutoMemory: false,
           enableManagedAutoDream: false,
@@ -88,9 +82,6 @@ describe('DW04: native SDK session Workflow mode', () => {
       QWEN_CODE_SYSTEM_SETTINGS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_DISABLE_WORKFLOWS: '0',
-      // The session stays off the kernel, so it runs the shared loop's
-      // procedural path even where the kernel is on by default.
-      QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: '0',
       QWEN_DEBUG_LOG_FILE: '1',
       QWEN_CODE_DISABLE_CRON: '1',
       OPENAI_API_KEY: 'fake-key',
@@ -174,9 +165,6 @@ describe('DW04: native SDK session Workflow mode', () => {
       ),
     ).toBe(true);
     expect(sharedLoopRoundCount(join(home, 'runtime'))).toBeGreaterThan(0);
-    expect([
-      ...new Set(headlessLoopPaths(readDebugLogs(join(home, 'runtime')))),
-    ]).toEqual(['shared']);
   }, 120_000);
 
   it('honors explicit initial false over saved on and preserves it on the next resume', async () => {

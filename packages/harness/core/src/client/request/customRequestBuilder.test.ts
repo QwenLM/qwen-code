@@ -11,6 +11,7 @@ import {
   type CreateCustomRequestOptions,
 } from './customRequest.js';
 import { CustomRequestBuilder } from './customRequestBuilder.js';
+import { INFERENCE, PUBLIC } from '../endpoint/endpoint.js';
 
 const url = 'https://provider.test/v1/messages?beta=1';
 
@@ -29,6 +30,29 @@ describe('CustomRequestBuilder', () => {
     expect(request.signal).toBeUndefined();
     expect(request.proxy).toBeUndefined();
     expect(request.ip).toBeUndefined();
+    expect(request.skipTlsVerify).toBe(false);
+  });
+
+  it('端点切换与清理不会残留跳过 TLS 标记', () => {
+    const request = CustomRequestBuilder.builder().path('/ping').build();
+    const fallback = {
+      origin: 'https://192.0.2.1',
+      type: INFERENCE,
+      scope: PUBLIC,
+      skipTlsVerify: true,
+    };
+    const domain = {
+      origin: 'https://api.qoder.sh',
+      type: INFERENCE,
+      scope: PUBLIC,
+    };
+    request.setEndpoint(fallback);
+    expect(request.skipTlsVerify).toBe(true);
+    request.removeEndpoint(fallback);
+    expect(request.skipTlsVerify).toBe(false);
+    request.setEndpoint(fallback);
+    request.setEndpoint(domain);
+    expect(request.skipTlsVerify).toBe(false);
   });
 
   it('缺少 URL 时拒绝构建', () => {
@@ -67,6 +91,7 @@ describe('CustomRequestBuilder', () => {
       body: '{"model":"test"}',
       signal,
       proxy: 'http://proxy.test:8080',
+      skipTlsVerify: true,
       connectTimeoutMs: 0,
       responseHeadersTimeoutMs: 100,
       requestTimeoutMs: 200,
@@ -80,6 +105,7 @@ describe('CustomRequestBuilder', () => {
       .body(options.body!)
       .signal(signal)
       .proxy(options.proxy!)
+      .skipTlsVerify(true)
       .connectTimeout(0)
       .responseHeadersTimeout(100)
       .timeout(200)

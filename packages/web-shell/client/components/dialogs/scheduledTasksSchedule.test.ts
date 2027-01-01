@@ -278,4 +278,109 @@ describe('describeLastRun', () => {
     );
     expect(label.startsWith('scheduledTasks.lastChecked(')).toBe(true);
   });
+  it('ignores a PATCH-seeded lastFiredAt anchor when runs are empty', () => {
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          runs: [],
+        },
+        t,
+      ),
+    ).toBe('scheduledTasks.never');
+    const checked = new Date(createdMinute + 180_000).toLocaleString();
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          gate: './probe.sh',
+          gateStatus: {
+            lastAt: createdMinute + 180_000,
+            lastOutcome: 'quiet',
+            quietSinceDelivery: 1,
+            consecutiveFailures: 0,
+          },
+          runs: [],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${checked})`);
+  });
+  it('uses the newest recorded run when runs are present', () => {
+    const newest = new Date(createdMinute + 120_000).toLocaleString();
+    const label = describeLastRun(
+      {
+        createdAt: created,
+        lastFiredAt: createdMinute + 600_000,
+        runs: [{ at: createdMinute + 120_000 }, { at: createdMinute + 60_000 }],
+      },
+      t,
+    );
+    expect(label).toBe(`scheduledTasks.lastFired(when=${newest})`);
+  });
+  it('labels a newer recorded run as a run and a newer gate check as checked', () => {
+    const runNewest = new Date(createdMinute + 240_000).toLocaleString();
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          gate: './probe.sh',
+          gateStatus: {
+            lastAt: createdMinute + 60_000,
+            lastOutcome: 'quiet',
+            quietSinceDelivery: 1,
+            consecutiveFailures: 0,
+          },
+          runs: [{ at: createdMinute + 240_000, kind: 'manual' }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastFired(when=${runNewest})`);
+    const checkNewest = new Date(createdMinute + 300_000).toLocaleString();
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          gate: './probe.sh',
+          gateStatus: {
+            lastAt: createdMinute + 300_000,
+            lastOutcome: 'quiet',
+            quietSinceDelivery: 2,
+            consecutiveFailures: 0,
+          },
+          runs: [{ at: createdMinute + 240_000, gate: 'delivered' }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${checkNewest})`);
+  });
+  it('labels gate-failed and legacy withheld runs as checks even without a current gate', () => {
+    const when = new Date(createdMinute + 240_000).toLocaleString();
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: null,
+          gate: null,
+          runs: [{ at: createdMinute + 240_000, gate: 'failed' }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${when})`);
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: null,
+          gate: null,
+          runs: [{ at: createdMinute + 240_000, withheld: true }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${when})`);
+  });
 });

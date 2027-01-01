@@ -231,6 +231,12 @@ describe('SessionAgentLiveRuns', () => {
     expect(node.textContent).toContain('reviewer');
     expect(node.textContent).toContain('Partial answer');
     expect(node.textContent).toContain('Read: a.ts');
+    expect(
+      node.querySelector('ol .animate-spin[aria-label="Running"]'),
+    ).not.toBeNull();
+    expect(node.querySelector('[data-running]')?.textContent).toBe(
+      'Read: a.ts',
+    );
     expect(node.textContent).toContain(`${(1500).toLocaleString()} tokens`);
     // Tokens sit in the steps' muted block, as on the recorded reply, not
     // loose in the message at body size.
@@ -243,6 +249,27 @@ describe('SessionAgentLiveRuns', () => {
     );
     act(() => stop?.click());
     expect(onCancel).toHaveBeenCalledWith('r1');
+  });
+
+  it('renders only live Codex summaries alongside the streamed answer', () => {
+    const author = { ...run().author, program: 'codex' as const };
+    const { node } = render([
+      run({
+        author,
+        thoughtText: 'Public summary',
+        outputText: 'Partial output',
+      }),
+      run({ runId: 'other', thoughtText: 'Private thought' }),
+      run({
+        runId: 'ended',
+        author,
+        status: 'failed',
+        thoughtText: 'Old summary',
+      }),
+    ]);
+    expect(node.textContent).toContain('Public summary');
+    expect(node.textContent).toContain('Partial output');
+    expect(node.textContent).not.toMatch(/Private thought|Old summary/);
   });
 
   it('shows an unfinished step of a stopped run as stopped, not running', () => {
@@ -341,6 +368,34 @@ describe('SessionAgentLiveRuns', () => {
     expect(
       node.querySelector('[data-testid="session-agent-dismiss"]'),
     ).not.toBeNull();
+  });
+
+  it('renders Codex reasoning summaries line by line and skips blank ones', () => {
+    const codexRun = (thoughtText: string) =>
+      run({
+        status: 'running',
+        author: {
+          agentId: 'builtin:codex',
+          name: 'codex',
+          program: 'codex',
+        },
+        thoughtText,
+      });
+    const { node } = render([codexRun('first\nsecond')]);
+    const lines = [...node.querySelectorAll('div')].filter(
+      (element) =>
+        element.textContent === 'first' || element.textContent === 'second',
+    );
+    expect(lines.map((element) => element.textContent)).toEqual([
+      'first',
+      'second',
+    ]);
+    const blank = render([codexRun(' ')]);
+    expect(
+      [...blank.node.querySelectorAll('div')].filter(
+        (element) => element.textContent === ' ',
+      ),
+    ).toHaveLength(0);
   });
 
   it('shows no reply text for output of only invisible characters', () => {
@@ -489,7 +544,7 @@ describe('squad engagements', () => {
       (entry) => [
         entry.getAttribute('data-state'),
         entry.textContent,
-        entry.querySelector('svg')?.getAttribute('aria-label') ?? null,
+        entry.querySelector('[role="img"]')?.getAttribute('aria-label') ?? null,
       ],
     );
     expect(entries).toEqual([
@@ -497,6 +552,12 @@ describe('squad engagements', () => {
       ['working', 'Aalice', 'working'],
       ['replied', 'Bbob', 'replied'],
     ]);
+    expect(
+      bar?.querySelector('[data-state="working"] .animate-spin'),
+    ).toBeTruthy();
+    expect(
+      bar?.querySelector('[data-state="replied"] .animate-spin'),
+    ).toBeNull();
     // A member's avatar takes its agent's color, as on its replies.
     expect(
       bar?.querySelector('[data-state="working"] [data-tinted="true"]'),

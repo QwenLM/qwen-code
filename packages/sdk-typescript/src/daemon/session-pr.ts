@@ -7,16 +7,30 @@
 import type { DaemonClient } from './DaemonClient.js';
 import type {
   DaemonSessionPrBlockingReviewsResult,
+  DaemonSessionPrDisableAutoMergeResult,
   DaemonSessionPrDismissReviewOptions,
   DaemonSessionPrDismissReviewResult,
+  DaemonSessionPrEnableAutoMergeOptions,
+  DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeInfo,
+  DaemonSessionPrMergeMethod,
+  DaemonSessionPrMergeOptions,
+  DaemonSessionPrMergeResult,
+  DaemonSessionPrRetargetInfo,
+  DaemonSessionPrRetargetOptions,
+  DaemonSessionPrRetargetResult,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
   SessionMetadataResult,
 } from './types.js';
+export type { DaemonSessionPrMergeMethod };
 import {
   isDaemonSessionPrBlockingReviewsResult,
   isDaemonSessionPrInfo,
+  isDaemonSessionPrMergeInfo,
+  isDaemonSessionPrMergeMethod,
+  isDaemonSessionPrRetargetInfo,
   isDaemonSessionPrReviewId,
   type SessionMetadataInput,
 } from '@qwen-code/sdk-protocol/session-pr';
@@ -37,6 +51,24 @@ export type DaemonSessionPrArgs = {
     prNumber: number,
     reviewId: string,
     options: DaemonSessionPrDismissReviewOptions,
+  ];
+  mergeInfo: [sessionId: string, prNumber: number];
+  merge: [
+    sessionId: string,
+    prNumber: number,
+    options: DaemonSessionPrMergeOptions,
+  ];
+  enableAutoMerge: [
+    sessionId: string,
+    prNumber: number,
+    options: DaemonSessionPrEnableAutoMergeOptions,
+  ];
+  disableAutoMerge: [sessionId: string, prNumber: number];
+  retargetInfo: [sessionId: string, prNumber: number];
+  retarget: [
+    sessionId: string,
+    prNumber: number,
+    options: DaemonSessionPrRetargetOptions,
   ];
 };
 
@@ -207,6 +239,244 @@ export async function dismissWorkspaceSessionPrReview(
   return {
     dismissed: true,
     reviewId: trimmedReviewId,
+    ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
+  };
+}
+
+/** Fetch live repository merge policy and auto-merge state for a bound PR. */
+export async function getWorkspaceSessionPrMergeInfo(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+): Promise<DaemonSessionPrMergeInfo> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/merge-info`,
+    'GET /workspaces/:workspace/session/:id/prs/:number/merge-info',
+    { method: 'GET', mode: 'rest' },
+  );
+  if (!isDaemonSessionPrMergeInfo(body)) {
+    throw new Error('Daemon returned an invalid PR merge-info response');
+  }
+  return body;
+}
+
+/** Merge a bound pull request with required optimistic-concurrency head SHA. */
+export async function mergeWorkspaceSessionPr(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+  options: DaemonSessionPrMergeOptions,
+): Promise<DaemonSessionPrMergeResult> {
+  const payload = {
+    method: options.method,
+    expectedHeadSha: options.expectedHeadSha,
+    ...(options.commitTitle !== undefined
+      ? { commitTitle: options.commitTitle }
+      : {}),
+    ...(options.commitMessage !== undefined
+      ? { commitMessage: options.commitMessage }
+      : {}),
+  };
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/merge`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/merge',
+    {
+      method: 'POST',
+      body: payload,
+      mode: 'rest',
+      timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS,
+    },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR merge response');
+  }
+  const v = body as Record<string, unknown>;
+  if (
+    v['merged'] !== true ||
+    !isDaemonSessionPrMergeMethod(v['method']) ||
+    typeof v['message'] !== 'string' ||
+    (v['sha'] !== undefined && typeof v['sha'] !== 'string')
+  ) {
+    throw new Error('Daemon returned an invalid PR merge response');
+  }
+  const validatedPr = parseOptionalRefreshedPr(
+    v['pr'],
+    prNumber,
+    'Daemon returned an invalid PR merge response',
+  );
+  return {
+    merged: true,
+    method: v['method'],
+    message: v['message'],
+    ...(typeof v['sha'] === 'string' ? { sha: v['sha'] } : {}),
+    ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
+  };
+}
+
+/** Enable GitHub Auto-merge on a bound pull request. */
+export async function enableWorkspaceSessionPrAutoMerge(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+  options: DaemonSessionPrEnableAutoMergeOptions,
+): Promise<DaemonSessionPrEnableAutoMergeResult> {
+  const payload = {
+    method: options.method,
+    expectedHeadSha: options.expectedHeadSha,
+    ...(options.commitTitle !== undefined
+      ? { commitTitle: options.commitTitle }
+      : {}),
+    ...(options.commitMessage !== undefined
+      ? { commitMessage: options.commitMessage }
+      : {}),
+  };
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/auto-merge`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/auto-merge',
+    {
+      method: 'POST',
+      body: payload,
+      mode: 'rest',
+      timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS,
+    },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR enable-auto-merge response');
+  }
+  const v = body as Record<string, unknown>;
+  if (
+    v['autoMergeEnabled'] !== true ||
+    !isDaemonSessionPrMergeMethod(v['method']) ||
+    (v['enabledAt'] !== undefined && typeof v['enabledAt'] !== 'string')
+  ) {
+    throw new Error('Daemon returned an invalid PR enable-auto-merge response');
+  }
+  const validatedPr = parseOptionalRefreshedPr(
+    v['pr'],
+    prNumber,
+    'Daemon returned an invalid PR enable-auto-merge response',
+  );
+  return {
+    autoMergeEnabled: true,
+    method: v['method'],
+    ...(typeof v['enabledAt'] === 'string'
+      ? { enabledAt: v['enabledAt'] }
+      : {}),
+    ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
+  };
+}
+
+/** Disable GitHub Auto-merge on a bound pull request. */
+export async function disableWorkspaceSessionPrAutoMerge(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+): Promise<DaemonSessionPrDisableAutoMergeResult> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/auto-merge/disable`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/auto-merge/disable',
+    {
+      method: 'POST',
+      body: {},
+      mode: 'rest',
+      timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS,
+    },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error(
+      'Daemon returned an invalid PR disable-auto-merge response',
+    );
+  }
+  const v = body as Record<string, unknown>;
+  if (v['autoMergeDisabled'] !== true) {
+    throw new Error(
+      'Daemon returned an invalid PR disable-auto-merge response',
+    );
+  }
+  const validatedPr = parseOptionalRefreshedPr(
+    v['pr'],
+    prNumber,
+    'Daemon returned an invalid PR disable-auto-merge response',
+  );
+  return {
+    autoMergeDisabled: true,
+    ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
+  };
+}
+
+/** Fetch live base/head/branch metadata for retargeting a bound pull request. */
+export async function getWorkspaceSessionPrRetargetInfo(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+): Promise<DaemonSessionPrRetargetInfo> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/retarget-info`,
+    'GET /workspaces/:workspace/session/:id/prs/:number/retarget-info',
+    { mode: 'rest', timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS },
+  );
+  if (!isDaemonSessionPrRetargetInfo(body)) {
+    throw new Error('Daemon returned an invalid PR retarget-info response');
+  }
+  return body;
+}
+
+/** Change a bound pull request's base branch with live expected-base check. */
+export async function retargetWorkspaceSessionPr(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+  options: DaemonSessionPrRetargetOptions,
+): Promise<DaemonSessionPrRetargetResult> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/retarget`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/retarget',
+    {
+      method: 'POST',
+      body: {
+        baseBranch: options.baseBranch,
+        expectedBaseRefName: options.expectedBaseRefName,
+      },
+      mode: 'rest',
+      timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS,
+    },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR retarget response');
+  }
+  const v = body as Record<string, unknown>;
+  if (
+    v['retargeted'] !== true ||
+    typeof v['previousBaseRefName'] !== 'string' ||
+    typeof v['baseRefName'] !== 'string' ||
+    (v['headRefName'] !== undefined && typeof v['headRefName'] !== 'string')
+  ) {
+    throw new Error('Daemon returned an invalid PR retarget response');
+  }
+  const validatedPr = parseOptionalRefreshedPr(
+    v['pr'],
+    prNumber,
+    'Daemon returned an invalid PR retarget response',
+  );
+  return {
+    retargeted: true,
+    previousBaseRefName: v['previousBaseRefName'],
+    baseRefName: v['baseRefName'],
+    ...(typeof v['headRefName'] === 'string'
+      ? { headRefName: v['headRefName'] }
+      : {}),
     ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
   };
 }

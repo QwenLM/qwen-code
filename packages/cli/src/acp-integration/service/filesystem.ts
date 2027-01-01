@@ -6,7 +6,7 @@
 
 import type {
   AgentSideConnection,
-  FileSystemCapability,
+  FileSystemCapabilities,
   ReadTextFileRequest,
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
@@ -151,7 +151,7 @@ export class AcpFileSystemService implements FileSystemService {
   constructor(
     private readonly connection: AgentSideConnection,
     private readonly sessionId: string,
-    private readonly capabilities: FileSystemCapability,
+    private readonly capabilities: FileSystemCapabilities,
     private readonly fallback: FileSystemService,
     private readonly options: AcpFileSystemServiceOptions = {},
   ) {}
@@ -169,9 +169,10 @@ export class AcpFileSystemService implements FileSystemService {
     // read the retry as a live backstop for daemon reads.
     let response: ReadTextFileResponse;
     try {
-      response = await this.connection.readTextFile(
+      const result = await this.connection.readTextFile(
         toAcpReadTextFileRequest(params, this.sessionId),
       );
+      response = { ...result, _meta: result._meta ?? undefined };
     } catch (error) {
       const errorCode = getErrorCode(error);
 

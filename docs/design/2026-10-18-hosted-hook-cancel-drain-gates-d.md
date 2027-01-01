@@ -40,7 +40,7 @@ once the unit is empty (`hook-command-cgroup.ts:227-248`,
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cancel-held-command`           | A `PreToolUse` command Hook holds with a descendant that ignores SIGTERM; cancel the operation through the Harness route. | The command gets SIGTERM; the descendant survives it, so the unit is only emptied by `cgroup.kill` after the grace. The record settles `cancelled` and only then reports; the unit reaches `populated 0`; exactly one physical call; `failClosed` turns the cancelled outcome into a block and the tool never runs. |
 | `timeout-held-command`          | The same held command with a 2 s Hook timeout and a descendant that ignores SIGTERM.                                      | The command times out, its output is not applied, the record settles with `outcome=timeout`, the unit is killed and reaches `populated 0`, and the model sees the block instead of the file body.                                                                                                                   |
-| `cancel-with-stopped-worker`    | The same held command; SIGSTOP the durable worker, then cancel through the Harness route.                                 | The cancel is recorded, but the owner cannot answer: the record stays `recovery_blocked` / `outcome_unknown`, the command and its descendant keep the unit populated, and no second call happens.                                                                                                                   |
+| `cancel-with-stopped-worker`    | The same held command; SIGSTOP the durable worker, then cancel through the Harness route.                                 | The cancel is recorded, but the owner cannot answer: for more than a minute the record reports no end and the command and its descendant keep the unit populated. After SIGCONT the repeated cancel reaches the owner, the record settles `cancelled`, the unit drains, and no second call happens.                 |
 | `cancel-with-dropped-reply`     | The same held command; the broker proxy drops the `hook-cancel` control reply after the worker aborted.                   | The cancel is already recorded, so the later status poll of the same owner settles it: the record is `cancelled`, the unit drains once, exactly one physical call, and the proxy log proves the drop.                                                                                                               |
 | `delete-drains-held-async-hook` | An acknowledged async `PreToolUse` command holds with a TERM-ignoring descendant; `DELETE` the Session.                   | The async command and its descendant are drained before `SessionEnd` and `SessionDelete` run, each lifecycle event runs exactly once, and the Session is released only after they settle.                                                                                                                           |
 
@@ -59,10 +59,9 @@ Each witness must turn its cell red before the slice merges.
   `processUnit.terminate` returns, so the record reaches its terminal state
   while the unit is still populated. `awaitTerminalDrained` inspects the
   first terminal observation, so both cells fail on the populated unit.
-- `cancel-with-stopped-worker`: drop the honest unknown commit in `status()`
-  (the branch that records `recovery_blocked` / `outcome_unknown` when the
-  owner cannot answer). The record stays `running`, so the state assertion
-  fails.
+- `cancel-with-stopped-worker`: leave the `fire` loop on a lookup without an
+  answer. The record then reports `recovery_blocked` / `outcome_unknown` while
+  the worker is stopped, so the state assertion fails.
 - `cancel-with-dropped-reply`: break the operation-id idempotency of the
   cancel dispatch (or remove the status re-poll that resolves the same
   occurrence). The retry then issues a second physical call, or the record

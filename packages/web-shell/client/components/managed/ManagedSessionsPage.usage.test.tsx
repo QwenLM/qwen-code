@@ -224,7 +224,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     );
     await render(provider);
     expect(buttonByText('Outputs')).toBeUndefined();
-    const opener = buttonByText('Usage & Time');
+    const opener = buttonByText('Session usage and time');
     expect(opener).toBeTruthy();
     await act(async () => {
       opener!.click();
@@ -255,11 +255,11 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     // Embedded layout (no hostSessionOnly) renders the page-level Refresh button.
     await render(provider);
     await act(async () => {
-      buttonByText('Usage & Time')!.click();
+      buttonByText('Session usage and time')!.click();
       await flush();
     });
     expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
-    expect(buttonByText('Usage & Time')).toBeTruthy();
+    expect(buttonByText('Session usage and time')).toBeTruthy();
 
     // Find the page-level Refresh button by visible text (distinct from the
     // panel's own icon-only Refresh button whose textContent is empty).
@@ -277,7 +277,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     // (the summary-gated embedded header opener disappears and Loading… renders).
     expect(getSession.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
     expect(release).toBeTruthy();
-    expect(buttonByText('Usage & Time')).toBeUndefined();
+    expect(buttonByText('Session usage and time')).toBeUndefined();
     expect(document.body.textContent).toContain('Loading…');
     // During the reload window, last-known capabilities must keep Usage open
     // and never fall back to provider.toolResults (Outputs).
@@ -309,7 +309,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     );
     await render(providerA);
     await act(async () => {
-      buttonByText('Usage & Time')!.click();
+      buttonByText('Session usage and time')!.click();
       await flush();
     });
     expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
@@ -324,7 +324,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
       pageRefresh.click();
       await flush();
     });
-    expect(buttonByText('Usage & Time')).toBeUndefined();
+    expect(buttonByText('Session usage and time')).toBeUndefined();
     expect(document.body.textContent).toContain('Loading…');
 
     // Switch to a second provider over the same sessionId while its summary
@@ -343,7 +343,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
       vi.fn().mockResolvedValue(makeSummary('s0', DIAGNOSTICS_ONLY)),
     );
     await render(provider);
-    const opener = buttonByText('Usage & Time')!;
+    const opener = buttonByText('Session usage and time')!;
     expect(opener).toBeTruthy();
     const observedMarkers: Array<string | undefined> = [];
     opener.addEventListener(

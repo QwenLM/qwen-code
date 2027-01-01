@@ -14,6 +14,7 @@ import type { OAuthCredentials, OAuthToken } from './token-storage/types.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
 import { getErrnoCode, getErrorMessage } from '../utils/errors.js';
 import { OAuthUtils } from './oauth-utils.js';
+import { revokeMcpRemoteTokens } from './oauth-revocation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   withMcpOAuthRefreshLock,
@@ -1552,6 +1553,68 @@ export class MCPOAuthProvider {
     }
 
     return token;
+  }
+
+  /**
+   * Best-effort revocation per RFC 7009, followed by unconditional local
+   * credential deletion. Remote failures never block clearing local tokens.
+   */
+  async revokeAndClearCredentials(
+    serverName: string,
+    config?: MCPOAuthConfig,
+    mcpServerUrl?: string,
+  ): Promise<void> {
+    let credentials: OAuthCredentials | null = null;
+    let storedEntryMayExist = false;
+    let readFailed = false;
+    try {
+      credentials = await this.tokenStorage.getCredentials(serverName);
+      if (credentials) {
+        storedEntryMayExist = true;
+      } else {
+        try {
+          const storedServers = await this.tokenStorage.listServers();
+          storedEntryMayExist = storedServers.includes(serverName);
+        } catch (listError) {
+          storedEntryMayExist = true;
+          debugLogger.debug(
+            `Failed to enumerate stored OAuth credentials for '${serverName}': ${getErrorMessage(listError)}`,
+          );
+        }
+      }
+    } catch (error) {
+      readFailed = true;
+      debugLogger.debug(
+        `Failed to read OAuth credentials for '${serverName}' before revocation: ${getErrorMessage(error)}`,
+      );
+    }
+
+    if (!credentials && !storedEntryMayExist && !readFailed) {
+      return;
+    }
+
+    if (credentials) {
+      try {
+        await revokeMcpRemoteTokens(
+          serverName,
+          credentials,
+          config,
+          mcpServerUrl,
+        );
+      } catch (error) {
+        debugLogger.debug(
+          `Remote OAuth token revocation failed for '${serverName}': ${getErrorMessage(error)}`,
+        );
+      }
+    }
+
+    try {
+      await this.tokenStorage.deleteCredentials(serverName);
+    } catch (error) {
+      if (!/no credentials found/i.test(getErrorMessage(error))) {
+        throw error;
+      }
+    }
   }
 
   private async refreshTokenWithLock(

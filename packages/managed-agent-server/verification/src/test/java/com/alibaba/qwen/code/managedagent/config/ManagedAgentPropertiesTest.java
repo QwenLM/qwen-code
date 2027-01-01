@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.HostedCleanupRetryCoordinator;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleCoordinator;
 import com.alibaba.qwen.code.managedagent.session.WakeRecovery;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.ChildResultRelay;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -201,6 +202,12 @@ public class ManagedAgentPropertiesTest {
         assertThatThrownBy(properties::validateWorkspaceFiles)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("max-payload-bytes");
+        properties.getClientFiles().setMaxPayloadBytes(ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES + 1);
+        assertThatThrownBy(properties::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("max-payload-bytes");
+        properties.getClientFiles().setMaxPayloadBytes(ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
         properties.getClientFiles().setMaxPayloadBytes(61440);
         properties.getClientFiles().setRequestTtl(java.time.Duration.ZERO);
         assertThatThrownBy(properties::validateWorkspaceFiles)
@@ -350,7 +357,6 @@ public class ManagedAgentPropertiesTest {
     private static final java.util.Set<String> MILLIS_BINDINGS =
             java.util.Set.of(
                     "Auth.allowedDrift",
-                    "Events.batchInterval",
                     "Events.materializeInterval",
                     "RuntimeBroker.childWorkspaceGitTimeout",
                     "Retention.scanDelay",
@@ -405,10 +411,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 44 is the current field
+        // exceptions would go unchecked. 50 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(44);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(50);
     }
 
     @Test
@@ -428,8 +434,7 @@ public class ManagedAgentPropertiesTest {
                         "qwen.managed-agent.dispatch.lease-duration=120",
                         "qwen.managed-agent.runtime-broker.v3-result-window=1800000",
                         "qwen.managed-agent.auth.allowed-drift=120000",
-                        "qwen.managed-agent.events.materialize-interval=250",
-                        "qwen.managed-agent.events.batch-interval=150")
+                        "qwen.managed-agent.events.materialize-interval=250")
                 .withUserConfiguration(PropertiesConfiguration.class)
                 .run(started -> {
                     assertThat(started).hasNotFailed();
@@ -445,9 +450,6 @@ public class ManagedAgentPropertiesTest {
                     assertThat(started.getBean(ManagedAgentProperties.class)
                             .getEvents().getMaterializeInterval())
                             .isEqualTo(java.time.Duration.ofMillis(250));
-                    assertThat(started.getBean(ManagedAgentProperties.class)
-                            .getEvents().getBatchInterval())
-                            .isEqualTo(java.time.Duration.ofMillis(150));
                 });
     }
 
@@ -1405,6 +1407,12 @@ public class ManagedAgentPropertiesTest {
                     + ".concurrency")).isTrue();
             assertThat(source.containsProperty("qwen.managed-agent.automation"
                     + ".scanner-threads")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".scanner-queue-capacity")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".scanner-pages-per-scan")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".sharding-enabled")).isTrue();
         });
         var runner = new ApplicationContextRunner()
                 .withUserConfiguration(PropertiesConfiguration.class)
@@ -1436,7 +1444,13 @@ public class ManagedAgentPropertiesTest {
             assertThat(automation.getMaxSlotsPerTick()).isEqualTo(1000);
             assertThat(automation.getConcurrency()).isEqualTo(4);
             assertThat(automation.getScannerThreads()).isEqualTo(4);
+            assertThat(automation.getScannerQueueCapacity()).isEqualTo(100);
+            assertThat(automation.getScannerPagesPerScan()).isEqualTo(1);
+            assertThat(automation.isShardingEnabled()).isFalse();
         });
+        runner.withPropertyValues("QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED=true")
+                .run(started -> assertThat(started.getBean(ManagedAgentProperties.class)
+                        .getAutomation().isShardingEnabled()).isTrue());
         for (String override : List.of(
                 "QWEN_MANAGED_AGENT_AUTOMATION_ENABLED=false",
                 "qwen.managed-agent.automation.enabled=false")) {
@@ -1449,11 +1463,26 @@ public class ManagedAgentPropertiesTest {
     }
 
     @Test
+    public void onlyActiveShardingRequiresTheHeartbeatToOutlastTheScanDelay() {
+        var properties = new ManagedAgentProperties();
+        var automation = properties.getAutomation();
+        automation.setLease(automation.getScanDelay());
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
+        automation.setShardingEnabled(true);
+        assertThatThrownBy(properties::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("lease to exceed scan-delay");
+        automation.setEnabled(false);
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
+    }
+
+    @Test
     public void automationTunablesRefuseNonPositiveValuesAtStartup() {
         List<Consumer<ManagedAgentProperties>> invalid = List.of(
                 p -> p.getAutomation().setMaxSlotsPerTick(0),
                 p -> p.getAutomation().setConcurrency(0),
                 p -> p.getAutomation().setScannerThreads(0),
+                p -> p.getAutomation().setScannerQueueCapacity(0),
+                p -> p.getAutomation().setScannerPagesPerScan(0),
                 p -> p.getAutomation().setScanDelay(
                         java.time.Duration.ZERO),
                 p -> p.getAutomation().setLease(java.time.Duration.ZERO),
@@ -1541,5 +1570,66 @@ public class ManagedAgentPropertiesTest {
         assertThat(ManagedAgentProperties.childWorkspacesSupportedOn("Windows Server 2022")).isFalse();
         assertThat(ManagedAgentProperties.utf8FileNames("UTF-8")).isTrue();
         assertThat(ManagedAgentProperties.utf8FileNames("ANSI_X3.4-1968")).isFalse();
+    }
+
+    @Test
+    public void localGithubAuthFallbackRequiresLocalProcessWithoutSsh() {
+        ManagedAgentProperties valid = new ManagedAgentProperties();
+        valid.getRuntimeBroker().setEnabled(true);
+        valid.getRuntimeBroker().setProvisioner("local-process");
+        valid.getRuntimeBroker().setCredentialKeyId("k1");
+        valid.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        valid.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        valid.validateWorkspaceFiles();
+
+        ManagedAgentProperties nonLocal = new ManagedAgentProperties();
+        nonLocal.getRuntimeBroker().setEnabled(true);
+        nonLocal.getRuntimeBroker().setProvisioner("static");
+        nonLocal.getRuntimeBroker().setCredentialKeyId("k1");
+        nonLocal.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        nonLocal.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        assertThatThrownBy(nonLocal::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+
+        ManagedAgentProperties brokerOff = new ManagedAgentProperties();
+        brokerOff.getRuntimeBroker().setEnabled(false);
+        brokerOff.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        assertThatThrownBy(brokerOff::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+
+        ManagedAgentProperties sshEnabled = new ManagedAgentProperties();
+        sshEnabled.getHarness().setEnabled(true);
+        sshEnabled.getHarness().setWorkspaceFilesEnabled(true);
+        sshEnabled.getSessionStore().setEnabled(true);
+        sshEnabled.getRuntimeBroker().setEnabled(true);
+        sshEnabled.getRuntimeBroker().setProvisioner("local-process");
+        sshEnabled.getRuntimeBroker().setIsolationClass("session");
+        sshEnabled.getRuntimeBroker().setCredentialKeyId("k1");
+        sshEnabled.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        sshEnabled.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        sshEnabled.getRuntimeBroker().getSsh().setEnabled(true);
+        sshEnabled.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node(
+                "remote", "Remote", "remote-host", "/node", "/cli.js", "/state",
+                List.of("/work"), 41270, "0.25.1", List.of())));
+        assertThatThrownBy(sshEnabled::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+    }
+
+    @Test
+    void validatesLocalWarmPoolSizeDefaultAndRange() {
+        ManagedAgentProperties defaults = new ManagedAgentProperties();
+        assertThat(defaults.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
+
+        for (int invalid : List.of(-1,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE + 1)) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getRuntimeBroker().setLocalWarmPoolSize(invalid);
+            assertThatThrownBy(properties::validateWorkspaceFiles)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("local-warm-pool-size");
+        }
     }
 }

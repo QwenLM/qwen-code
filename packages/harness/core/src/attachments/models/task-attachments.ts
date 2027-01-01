@@ -20,10 +20,11 @@ import { systemReminder } from '../message-helpers.js';
 /** Point-in-time snapshot of a background task captured from the live registry at compaction. */
 export class BackgroundTaskStatusAttachment extends BaseAttachment {
   readonly type = 'background_task_status' as const;
-  declare kind: 'agent' | 'shell' | 'monitor';
+  declare kind: 'agent' | 'shell' | 'monitor' | 'workflow';
   declare taskId: string;
   declare description: string;
   declare status?: 'running' | 'completed' | 'failed' | 'killed';
+  declare stoppedBy?: 'user' | 'sdk';
   declare command?: string;
   declare progress?: string;
   declare error?: string;
@@ -38,9 +39,20 @@ export class BackgroundTaskStatusAttachment extends BaseAttachment {
 
   override toUserMessages(): ModelStreamUserMessage[] {
     if (this.status === 'killed') {
+      const actor =
+        this.stoppedBy === 'user'
+          ? ' by the user'
+          : this.stoppedBy === 'sdk'
+            ? ' by the user or by the app connected to this session'
+            : '';
+      const guidance = this.stoppedBy
+        ? this.kind === 'workflow'
+          ? ' No result will follow unless the user has it resumed.'
+          : ' Do not start it again unless the user asks.'
+        : '';
       return [
         systemReminder(
-          `Background ${this.kind} ${quoteTaskField(this.taskId)} (${quoteTaskField(this.description)}) was stopped.`,
+          `Background ${this.kind} ${quoteTaskField(this.taskId)} (${quoteTaskField(this.description)}) was stopped${actor}.${guidance}`,
         ),
       ];
     }

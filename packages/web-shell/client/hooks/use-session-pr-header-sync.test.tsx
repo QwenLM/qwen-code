@@ -88,6 +88,214 @@ describe('mergeSessionSummary', () => {
     expect(cleared.branch).toBeUndefined();
   });
 
+  it('applies explicit dependency clears from /status and drops non-delivery edges', () => {
+    const upstream = { number: 3, url: 'https://github.com/a/b/pull/3' };
+    const base = {
+      number: 42,
+      url: 'https://github.com/example/repo/pull/42',
+      source: 'create' as const,
+    };
+    const prev = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrs: [upstream] }],
+    });
+    const cleared = mergeSessionSummary(
+      prev,
+      makeSummary('s1', { prs: [base] }),
+      'status',
+    );
+    expect(cleared.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+
+    const review = mergeSessionSummary(
+      prev,
+      makeSummary('s1', {
+        prs: [{ ...base, role: 'review', dependsOnPrs: [upstream] }],
+      }),
+      'status',
+    );
+    expect(review.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+
+    const observedPrev = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          dependsOnPrs: [upstream],
+          activity: { observedAt: '2026-12-12T06:00:00.000Z' },
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', { prs: [base] }),
+        'status',
+      ).prs?.[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', {
+          prs: [
+            {
+              ...base,
+              activity: { observedAt: '2026-12-11T06:00:00.000Z' },
+            },
+          ],
+        }),
+        'status',
+      ).prs?.[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', {
+          prs: [
+            {
+              ...base,
+              activity: { observedAt: '2026-12-13T06:00:00.000Z' },
+            },
+          ],
+        }),
+        'status',
+      ).prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+  });
+
+  it('orders dependency state by its update marker and adopts fresh role clears', () => {
+    const upstream = { number: 3, url: 'https://github.com/a/b/pull/3' };
+    const base = {
+      number: 42,
+      url: 'https://github.com/example/repo/pull/42',
+      source: 'create' as const,
+    };
+    const t1 = '2026-12-12T06:00:00.000Z';
+    const t2 = '2026-12-12T07:00:00.000Z';
+    const t3 = '2026-12-12T08:00:00.000Z';
+    const withEdge = (updatedAt: string) => ({
+      ...base,
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: updatedAt,
+    });
+    const edge = makeSummary('s1', { prs: [withEdge(t2)] });
+    const staleNoEdge = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrsUpdatedAt: t1 }],
+    });
+    expect(
+      mergeSessionSummary(edge, staleNoEdge, 'status').prs?.[0],
+    ).toMatchObject({ dependsOnPrs: [upstream], dependsOnPrsUpdatedAt: t2 });
+
+    const cleared = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrsUpdatedAt: t2 }],
+    });
+    const staleEdge = makeSummary('s1', {
+      prs: [withEdge(t1)],
+    });
+    expect(
+      mergeSessionSummary(cleared, staleEdge, 'status').prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+
+    const freshClear = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrsUpdatedAt: t3 }],
+    });
+    expect(
+      mergeSessionSummary(edge, freshClear, 'status').prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+
+    const staleReview = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          role: 'review',
+          activity: { observedAt: t1 },
+        },
+      ],
+    });
+    const freshClearedRole = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t2,
+          activity: { observedAt: t2 },
+        },
+      ],
+    });
+    const merged = mergeSessionSummary(staleReview, freshClearedRole, 'status')
+      .prs?.[0];
+    expect(merged?.role).toBeUndefined();
+    expect(merged?.dependsOnPrs).toEqual([upstream]);
+
+    const clearVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${base.url}/files`,
+          dependsOnPrsUpdatedAt: t3,
+          activity: { observedAt: t3 },
+        },
+      ],
+    });
+    const variantMerged = mergeSessionSummary(edge, clearVariant, 'status')
+      .prs?.[0];
+    expect(variantMerged).not.toHaveProperty('dependsOnPrs');
+    expect(variantMerged?.dependsOnPrsUpdatedAt).toBe(t3);
+
+    const edgeVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${base.url}/files`,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t3,
+        },
+      ],
+    });
+    const keptEdge = mergeSessionSummary(edge, edgeVariant, 'status').prs?.[0];
+    expect(keptEdge).toMatchObject({
+      url: base.url,
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: t3,
+    });
+
+    const attestedUrl = 'https://github.com/QwenLM/qwen-code/pull/42';
+    const attestedEdge = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: attestedUrl,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t2,
+        },
+      ],
+    });
+    const attestedVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${attestedUrl}/files`,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t3,
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(attestedEdge, attestedVariant, 'status').prs?.[0]
+        ?.url,
+    ).toBe(attestedUrl);
+  });
+
+  it('preserves a role when neither side carries a newer status observation', () => {
+    const pr = {
+      number: 42,
+      url: 'https://github.com/example/repo/pull/42',
+      source: 'create' as const,
+    };
+    const prev = makeSummary('s1', { prs: [{ ...pr, role: 'review' }] });
+    const next = makeSummary('s1', { prs: [{ ...pr }] });
+    expect(mergeSessionSummary(prev, next, 'status').prs?.[0]?.role).toBe(
+      'review',
+    );
+  });
+
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {
     const newerCatalogSummary = makeSummary('s1', {
       prs: [
@@ -991,5 +1199,26 @@ describe('mergeSessionSummary', () => {
     expect(mergeSessionSummary(prev, otherSession, 'status')).toBe(
       otherSession,
     );
+  });
+
+  it('clears retryStatus when a catalog or status summary no longer reports retrying', () => {
+    const retrying = makeSummary('s1', {
+      hasActivePrompt: true,
+      retryStatus: {
+        attempt: 1,
+        maxRetries: 7,
+        delayMs: 60_000,
+        retryAt: 1_900_000_000_000,
+        statusCode: 503,
+      },
+    });
+    for (const source of ['catalog', 'status'] as const) {
+      const merged = mergeSessionSummary(
+        retrying,
+        makeSummary('s1', { hasActivePrompt: false }),
+        source,
+      );
+      expect(merged.retryStatus).toBeUndefined();
+    }
   });
 });

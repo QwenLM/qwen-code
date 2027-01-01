@@ -10,6 +10,7 @@ import {
   isWorkflowAncestorTrustResponse,
   parseWorkflowAncestorTrustRequest,
 } from '@qwen-code/acp-bridge/workflowAncestorTrust';
+import { requestDaemon } from './child-protocol.js';
 
 export const WORKFLOW_ANCESTOR_TRUST_TIMEOUT_MS = 2000;
 
@@ -52,8 +53,8 @@ export function createParentWorkflowAncestorTrustProvider(
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const response = await Promise.race([
-        connection.extMethod(WORKFLOW_ANCESTOR_TRUST_METHOD, { ...request }),
-        new Promise<Record<string, unknown>>((resolve) => {
+        requestDaemon(connection, WORKFLOW_ANCESTOR_TRUST_METHOD, request),
+        new Promise<unknown>((resolve) => {
           timer = setTimeout(
             () => resolve({}),
             WORKFLOW_ANCESTOR_TRUST_TIMEOUT_MS,

@@ -10,6 +10,14 @@ Add a collapsible Recent sessions section after Project and before Archived in t
 
 Merge top-level, unarchived ordinary sessions from trusted, visible workspaces on the current daemon with no-workspace sessions when supported. Exclude channel, Live and child sessions. Show the five newest sessions initially and expand to at most twenty. Exclude pinned sessions, including immediately after pinning. The header has a hover/focus New task action that invokes the same cwd-less creation flow as the top navigation button, expands Recent sessions, and selects the new session here once it receives an ID. Cancellation or failure clears that pending selection. Sort by the selected session ordering: `recencyAt` when the daemon supports `session_recency_sort`, otherwise activity (`updatedAt`, bounded below by `createdAt`). Explicit question-time and update-time orderings remain available. Show source information in the standard session details hover card. Preserve the collapse preference.
 
+In this example from the original design, Project is collapsed and Recent sessions remains expanded.
+
+![Five recent sessions listed between Project and Archived, with a New task button beside the section heading](images/sidebar-recent-sessions.png)
+
+Hover over a different session to check its workspace path without switching chats.
+
+![The details card shows the workspace path for the hovered row while the active session stays highlighted](images/sidebar-recent-sessions-details.png)
+
 ## Implementation
 
 Read workspace and standalone catalogs independently of project expansion. Use organized workspace pages with the `all` group when supported so pinned metadata is available. When a multi-workspace daemon advertises `session_catalog_batch`, send up to 64 trusted workspaces per `POST /sessions/catalog` and retry in groups of 20 for older daemons with that limit. Fall back to per-workspace `GET /workspace/:id/sessions` for unsupported batches or individual 413 responses. Require workspace-qualified REST support, respect workspace locks, and use the existing open callbacks on the focused daemon only.

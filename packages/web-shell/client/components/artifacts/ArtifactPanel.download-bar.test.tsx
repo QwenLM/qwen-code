@@ -152,17 +152,24 @@ describe('ArtifactDetail workspace download bar', () => {
         '[data-web-shell-workspace-download-frame]',
       ),
     ).toHaveLength(1);
-    await act(async () => {
-      htmlContainer
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Download index.html"]',
-        )
-        ?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(downloads).toEqual(['index.html']);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        htmlContainer
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Download index.html"]',
+          )
+          ?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(downloads).toEqual(['index.html']);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:artifact-detail');
+    } finally {
+      vi.useRealTimers();
+    }
 
     const mdContainer = await renderDetail(
       {

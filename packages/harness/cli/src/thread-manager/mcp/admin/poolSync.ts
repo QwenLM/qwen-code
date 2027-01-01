@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { McpSelectionFlags } from '../../../config/mcpSelection.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   clearAllPluginCaches,
@@ -30,6 +31,7 @@ export interface McpPoolDiff {
 }
 
 export interface UserPoolSyncDeps {
+  readonly mcpSelection?: McpSelectionFlags;
   getMcpManager(): McpManager | undefined;
   readUserSettings(): LoadedSettings;
   /** What the pool was given at startup: the baseline of the first diff. */
@@ -130,6 +132,7 @@ export class UserPoolSync {
       // A file that cannot be read never tears servers down.
       const settings = requireReadable(this.deps.readUserSettings());
       const next = await collectDaemonUserMcpRegistrations(settings, {
+        selection: this.deps.mcpSelection,
         factory: this.deps.pluginManagerFactory,
       });
       // Syncing without the plugins would release their servers.

@@ -157,6 +157,7 @@ final class ManagedSessionUsageRollup {
         private final Map<String, ObjectNode> models = new LinkedHashMap<>();
         private final Map<String, JsonNode> recent = new LinkedHashMap<>();
         private boolean observed;
+        private boolean allV2 = true;
         private boolean samplesTruncated;
         private boolean breakdownOmitted;
         private long revision;
@@ -202,6 +203,9 @@ final class ManagedSessionUsageRollup {
 
         private void add(JsonNode stats) {
             observed = true;
+            if (stats.path("version").asInt(1) < 2) {
+                allV2 = false;
+            }
             revision = sum(revision, stats.path("snapshotRevision").asLong());
             observedAt = Math.max(observedAt, stats.path("observedAt").asLong());
             stats.path("coverage").path("gaps").forEach(gap -> reasons.add(gap.asText()));
@@ -253,10 +257,18 @@ final class ManagedSessionUsageRollup {
         }
 
         ObjectNode snapshot() {
-            ObjectNode result = JSON.objectNode().put("version", 1).put("snapshotRevision", revision).put("observedAt", observedAt)
+            int version = allV2 ? 2 : 1;
+            ObjectNode result = JSON.objectNode().put("version", version).put("snapshotRevision", revision)
+                    .put("observedAt", observedAt)
                     .put("modelBreakdownOmitted", breakdownOmitted)
                     .put("samplesTruncated", samplesTruncated || recent.size() > 20);
             ManagedModelDiagnostics.GAPS.stream().filter(reasons::contains).forEach(result.putObject("coverage").putArray("gaps")::add);
+            if (!allV2) {
+                stripV2Timing(totals);
+                sources.elements().forEachRemaining(ManagedSessionUsageRollup::stripV2Timing);
+                stripV2Timing(overflow);
+                models.values().forEach(model -> stripV2Timing(model.path("metrics")));
+            }
             result.set("totals", totals);
             result.set("sources", sources);
             result.set("overflow", overflow);
@@ -265,6 +277,12 @@ final class ManagedSessionUsageRollup {
                     .thenComparing(sample -> sample.path("executionId").asText()))
                     .skip(Math.max(0, recent.size() - 20)).forEach(result.putArray("recent")::add);
             return result;
+        }
+    }
+
+    private static void stripV2Timing(JsonNode bucket) {
+        if (bucket.path("timing") instanceof ObjectNode timing) {
+            timing.remove(List.of("totalTimedGenerationMs", "totalOutputSpeedTokens", "totalOutputSpeedDurationMs"));
         }
     }
 

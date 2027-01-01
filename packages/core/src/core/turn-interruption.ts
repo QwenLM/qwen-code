@@ -15,6 +15,7 @@ import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
   isApiHistoryDeliveredNotificationTurn,
   isApiHistoryDirectoryContext,
+  isInheritedSideTaskPrompt,
 } from '../utils/api-history-metadata.js';
 
 /**
@@ -86,12 +87,23 @@ export function recoveryHistoryBoundary(
   let prefix = getStartupContextLength(history, { includeCompressed: true });
   // A pending call is structural for rewind, but still needs recovery.
   if (history[prefix - 1]?.parts?.some((part) => part.functionCall)) prefix--;
-  return Math.max(prefix, completedToolCallBoundary(history, toolCallIds));
+  const boundary = Math.max(
+    prefix,
+    completedToolCallBoundary(history, toolCallIds),
+  );
+  // An unanswered parent prompt is context, not a turn the child can retry.
+  // Use the same boundary when detecting interruptions and stripping for retry.
+  for (let i = history.length - 1; i >= boundary; i--) {
+    const entry = history[i]!;
+    if (entry.role !== 'user') break;
+    if (isInheritedSideTaskPrompt(entry)) return i + 1;
+  }
+  return boundary;
 }
 
 // `<task-notification>`, the envelope the background registries wrap a
 // notification's `modelText` in.
-// Seven construction sites in six modules: `packages/cli/src/serve/create-sub-session.ts`,
+// Seven construction sites in six modules: `packages/serve/src/create-sub-session.ts`,
 // `packages/core/src/services/monitorRegistry.ts` (two),
 // `packages/core/src/services/backgroundShellRegistry.ts`,
 // `packages/core/src/agents/background-tasks.ts`,

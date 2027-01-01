@@ -15,6 +15,7 @@ export type WebShellSidebarFooterItem =
   | 'update'
   | 'version'
   | 'theme'
+  | 'fontScale'
   | 'sessionsOverview'
   | 'workspacesOverview'
   | 'splitView'
@@ -28,6 +29,7 @@ export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
   'update',
   'version',
   'theme',
+  'fontScale',
   'sessionsOverview',
   'splitView',
   'daemonStatus',

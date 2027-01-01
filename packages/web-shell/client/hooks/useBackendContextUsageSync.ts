@@ -25,12 +25,13 @@ export function isBackendSlashCommandBlocked(
   capabilities: Pick<
     ResolvedWebShellBackendCapabilities,
     'plan' | 'contextUsage' | 'approval'
-  >,
+  > & { tasks?: boolean },
 ): boolean {
   return (
     (commandName === 'plan' && !capabilities.plan) ||
     (commandName === 'context' && !capabilities.contextUsage) ||
-    (commandName === 'approval-mode' && !capabilities.approval)
+    (commandName === 'approval-mode' && !capabilities.approval) ||
+    (commandName === 'tasks' && capabilities.tasks === false)
   );
 }
 
@@ -84,6 +85,7 @@ export function runBackendCompressSlashCommand(
   notify: (
     key: 'contextUsage.compressing' | 'contextUsage.compressUnavailable',
   ) => void,
+  instructions?: string,
 ): void {
   if (!controls?.canCompress) {
     notify(
@@ -93,7 +95,11 @@ export function runBackendCompressSlashCommand(
     );
     return;
   }
-  void controls.compress();
+  if (instructions) {
+    void controls.compress({ instructions });
+  } else {
+    void controls.compress();
+  }
 }
 
 /**

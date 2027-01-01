@@ -22,6 +22,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+  hostileLaneEnvPatch,
+  withLaneEnvPollution,
+} from './lane-env-test-helper.mjs';
+import { createVitest, parseCLI } from 'vitest/node';
 import { parse, stringify } from 'yaml';
 
 import { hooks as pnpmHooks, workspacePackageNames } from '../../.pnpmfile.mjs';
@@ -51,6 +56,19 @@ const huskyTestEnv = {
   GIT_CONFIG_COUNT: '1',
   GIT_CONFIG_KEY_0: 'core.hooksPath',
   GIT_CONFIG_VALUE_0: '.husky/_',
+};
+// The lane script scopes workspaces from these CI job variables; the lane
+// fixtures pin full-lane behavior, so no spawn may inherit them.
+const ciSelectionEnv = {
+  GITHUB_EVENT_NAME: '',
+  QWEN_CI_WORKSPACE: '',
+  QWEN_CI_AFFECTED_WORKSPACES: '',
+  QWEN_CI_EXTRA_TESTS: '',
+  QWEN_CI_SKIP_UNIT_TESTS: '',
+  QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+  QWEN_CI_UNIT_TEST_ONLY: '',
+  QWEN_CI_TEST_CACHE_FILE: '',
+  QWEN_CI_AFFECTED_TESTS_FILE: '',
 };
 
 function readPackageJson() {
@@ -1047,11 +1065,11 @@ describe('package scripts', () => {
     );
     const job = workflow.jobs.install;
 
-    expect(job.strategy.matrix.os).toEqual([
-      'ubuntu-latest',
-      'macos-latest',
-      'windows-latest',
-    ]);
+    expect(job.strategy.matrix.os).toBe(
+      '${{ fromJSON((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && \'["ubuntu-latest","macos-latest","windows-latest"]\' || \'["ubuntu-latest"]\') }}',
+    );
+    expect(workflow.on.schedule).toEqual([{ cron: '29 16 * * *' }]);
+    expect(workflow.on).toHaveProperty('workflow_dispatch');
     expect(job.strategy['fail-fast']).toBe(false);
     expect(
       job.steps.find(
@@ -1093,7 +1111,7 @@ describe('package scripts', () => {
     // while queued (GitHub keeps only one pending run per concurrency group
     // regardless of cancel-in-progress).
     expect(workflow.concurrency.group).toBe(
-      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
     );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
@@ -1632,6 +1650,7 @@ describe('package scripts', () => {
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
+              ...ciSelectionEnv,
               LANES: lanes,
               STUB_CALLS: calls,
               STUB_WORKSPACES: pkgGet,
@@ -1674,6 +1693,11 @@ describe('package scripts', () => {
         expect([...passing.calls].sort()).toEqual(
           [mainSuites, sideWorkspaces, standalone, scriptsUnit].sort(),
         );
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe('0');
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         const order = (calls, line) => calls.indexOf(line);
         expect(order(passing.calls, sideWorkspaces)).toBeLessThan(
           order(passing.calls, standalone),
@@ -2027,6 +2051,7 @@ describe('package scripts', () => {
           SIDE_LANE_LOG: '',
           GITHUB_STEP_SUMMARY: '',
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
+          ...ciSelectionEnv,
           STUB_CALLS: calls,
           STUB_WORKSPACES: JSON.stringify(allWorkspaces),
           STUB_FAIL: fail,
@@ -2092,6 +2117,11 @@ describe('package scripts', () => {
       const harness = laneRetryHarness();
       try {
         const { run, rpcReport, passing, sideWorkspaces } = harness;
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe(passing.rc);
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         // A suite whose every test passed can still exit non-zero because
         // Vitest's worker->main RPC budget expired on a contended host: main
         // runs 43018456551 and 43016357976 went red with 902 of 902 tests
@@ -2665,20 +2695,15 @@ describe('package scripts', () => {
   it('bounds the CI unit step so a hang fails instead of stalling', () => {
     // #10490's run 3 was cancelled at ~60 minutes, leaving behind
     // orphaned test processes; a stall reads as a timeout, not a failure.
-    // The cap is 55, not the earlier 45: the coverage-bearing post-merge main
-    // lane measured 41.1min honest on the two-leg lane of that date, so 45 left
-    // under four minutes of headroom and contended push runs timed out with
-    // zero assertion failures.
-    // Coverage is not the only route there — a pull_request run with coverage
-    // off timed out at 45 too, its CLI leg alone at 34.8min. Both events need
-    // the headroom; the measurements are in docs/developers/development/
-    // ci-variables.md.
+    // A recent main shard finished in 54m58s. The 60-minute step cap leaves
+    // five more minutes for loaded hosts, while the 75-minute job cap reserves
+    // time for setup and diagnostics. See docs/developers/development/ci-variables.md.
     const job = getWorkflowJob(
       readWorkflow('.github/workflows/ci.yml'),
       'test',
     );
     const step = getWorkflowStep(job, 'Run tests and generate reports');
-    expect(step).toContain('timeout-minutes: 55');
+    expect(step).toContain('timeout-minutes: 60');
     // The step cap is the one that must fire: it fails the step and leaves
     // the job alive for the diagnostic steps below it, while a job timeout
     // cancels the job and skips them.
@@ -2701,12 +2726,38 @@ describe('package scripts', () => {
   it('limits SDK integration tests through the forks pool', () => {
     const packageJson = readPackageJson();
 
-    expect(packageJson.scripts['test:integration:sdk:sandbox:none']).toContain(
-      '--poolOptions.forks.maxForks 2',
+    for (const script of [
+      'test:integration:sdk:sandbox:none',
+      'test:integration:sdk:sandbox:docker',
+      'test:integration:sdk:release',
+    ]) {
+      expect(packageJson.scripts[script]).toContain(
+        '--poolOptions.forks.maxForks 2',
+      );
+    }
+  });
+
+  it('selects exactly the named test file for each SDK release filter', async () => {
+    const { scripts } = readPackageJson();
+    const { filter, options } = parseCLI(
+      scripts['test:integration:sdk:release'],
     );
-    expect(
-      packageJson.scripts['test:integration:sdk:sandbox:docker'],
-    ).toContain('--poolOptions.forks.maxForks 2');
+    expect(filter.length).toBeGreaterThan(0);
+
+    const suite = await createVitest('test', { ...options, watch: false });
+    try {
+      for (const entry of filter) {
+        const files = await suite.globTestSpecifications([
+          path.posix.normalize(entry),
+        ]);
+        expect(
+          files.map(({ moduleId }) => path.normalize(moduleId)),
+          entry,
+        ).toEqual([path.resolve(root, 'integration-tests', entry)]);
+      }
+    } finally {
+      await suite.close();
+    }
   });
 
   it('cleans package build artifacts before checking the serve fast path bundle', () => {
@@ -3106,8 +3157,11 @@ describe('package scripts', () => {
     expect(workspaceTestStep).toContain(
       '.github/scripts/run-release-workspace-tests.sh',
     );
-    expect(workspaceTestScript).toContain('npm run test:release:workspaces');
-    expect(workspaceTestScript).not.toContain('npm run test:ci');
+    expect(workspaceTestScript).toContain(
+      "NODE_OPTIONS='--max-old-space-size=3072'",
+    );
+    expect(workspaceTestScript).toContain("'--coverage.enabled=false'");
+    expect(workspaceTestScript).not.toContain('npm run test:ci --workspaces');
     expect(scriptsTestStep).toContain('npm run test:scripts');
     for (const cappedStep of [workspaceTestStep, scriptsTestStep]) {
       for (const name of ['VITEST_MAX_THREADS', 'VITEST_MAX_FORKS']) {
@@ -3134,8 +3188,8 @@ describe('package scripts', () => {
       ) || [];
 
     // The validation jobs reuse the anchored install step; only the anchor
-    // definition plus prepare, build_release, and publish are textual copies.
-    expect(installSteps.length).toBe(4);
+    // definition plus prepare and publish are textual copies.
+    expect(installSteps.length).toBe(3);
     for (const installStep of installSteps.slice(0, 2)) {
       expect(installStep).toContain('npm run generate');
     }
@@ -3481,8 +3535,8 @@ describe('package scripts', () => {
         );
 
         // A historical 5-package commit (frozen to the literal 5 pre-riscv64
-        // package names without linux-riscv64) must pass with all 9 Unix
-        // executables verified.
+        // package names without linux-riscv64) must pass with all 10 Unix
+        // executables verified (darwin-x64 ships session-scan since S3).
         const fivePkgManifest = {
           ...JSON.parse(originalDistPkg),
           optionalDependencies: {
@@ -3495,7 +3549,7 @@ describe('package scripts', () => {
         };
         writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
         const fivePkgResult = checkReleaseTarballExecBits(distDir);
-        expect(fivePkgResult.entries).toHaveLength(9);
+        expect(fivePkgResult.entries).toHaveLength(10);
         expect(
           fivePkgResult.entries.some(([name]) =>
             name.startsWith('linux-riscv64:'),
@@ -3673,7 +3727,7 @@ describe('package scripts', () => {
       ['.github/workflows/release.yml', 'publish', 'Publish npm packages'],
       [
         '.github/workflows/release-sdk.yml',
-        'release-sdk',
+        'publish',
         'Publish @qwen-code/sdk',
       ],
       [
@@ -3710,7 +3764,6 @@ describe('package scripts', () => {
     }
 
     for (const packageDirectory of [
-      'integrations/external-context-mem0',
       'packages/audio-capture',
       'packages/cli',
       'packages/channels/base',
@@ -3739,17 +3792,16 @@ describe('package scripts', () => {
   });
 
   it('fast-tracks trusted autofix issue triggers before LLM assessment', () => {
-    const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
-    const issueJob = getWorkflowJob(workflow, 'issue-autofix');
-    const scanStep = getWorkflowStep(issueJob, 'Find candidate issues');
-    const fastTrackStep = getWorkflowStep(issueJob, 'Fast-track decision');
-    const assessStep = getWorkflowStep(issueJob, 'Assess candidates');
-
-    expect(issueJob.indexOf(scanStep)).toBeLessThan(
-      issueJob.indexOf(fastTrackStep),
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
     );
-    expect(issueJob.indexOf(fastTrackStep)).toBeLessThan(
-      issueJob.indexOf(assessStep),
+    const scanJob = getWorkflowJob(issueWorkflow, 'scan');
+    const scanStep = getWorkflowStep(scanJob, 'Find candidate issues');
+    const fastTrackStep = getWorkflowStep(scanJob, 'Fast-track decision');
+    const assessJob = getWorkflowJob(issueWorkflow, 'assess');
+
+    expect(scanJob.indexOf(scanStep)).toBeLessThan(
+      scanJob.indexOf(fastTrackStep),
     );
     expect(fastTrackStep).toContain("id: 'fasttrack'");
     expect(fastTrackStep).toContain('FAST_TRACK=false');
@@ -3759,24 +3811,33 @@ describe('package scripts', () => {
     expect(fastTrackStep).toContain(
       'Fast-tracked: trusted trigger bypasses LLM assessment.',
     );
-    expect(assessStep).toContain(
-      "steps.fasttrack.outputs.fast_tracked != 'true'",
+    // Assessment moved to its own job in the issue-lane split, so "before
+    // assessment" is now scan exporting the flag plus assess gating on it.
+    expect(scanJob).toContain(
+      "fast_tracked: '${{ steps.fasttrack.outputs.fast_tracked }}'",
     );
+    expect(assessJob).toContain("needs: ['scan']");
+    expect(assessJob).toContain("needs.scan.outputs.fast_tracked != 'true'");
+    expect(assessJob).toContain("name: 'Assess candidates'");
   });
 
   it('skips autofix install-time prepare without disabling dependency scripts', () => {
     const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
+    );
 
     // review-address restores the shared build-cli bundle instead of
-    // compiling, so its install step is npm ci only; the other two jobs
+    // compiling, so its install step is npm ci only; the other jobs
     // still build from sources. Husky hooks are re-armed after the
     // prepare-skip only where git commits happen (build-cli never commits).
-    for (const [jobName, stepName, armsHooks] of [
-      ['issue-autofix', 'Install dependencies and build', true],
-      ['build-cli', 'Install dependencies and build', false],
-      ['review-address', 'Install dependencies', true],
+    for (const [source, jobName, stepName, armsHooks] of [
+      [issueWorkflow, 'assess', 'Install dependencies and build', true],
+      [issueWorkflow, 'develop', 'Install dependencies and build', true],
+      [workflow, 'build-cli', 'Install dependencies and build', false],
+      [workflow, 'review-address', 'Install dependencies', true],
     ]) {
-      const job = getWorkflowJob(workflow, jobName);
+      const job = getWorkflowJob(source, jobName);
       const installStep = getWorkflowStep(job, stepName);
 
       expect(installStep).toContain("QWEN_SKIP_PREPARE: '1'");
@@ -3792,6 +3853,9 @@ describe('package scripts', () => {
 
   it('runs changed autofix tests instead of full touched-package suites', () => {
     const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
+    );
     const reviewVerificationRunner = readWorkflow(
       '.github/scripts/run-autofix-review-verification.sh',
     );
@@ -3799,7 +3863,7 @@ describe('package scripts', () => {
 
     for (const verificationBody of [
       getWorkflowStep(
-        getWorkflowJob(workflow, 'issue-autofix'),
+        getWorkflowJob(issueWorkflow, 'develop'),
         'Verification gate',
       ),
       reviewVerificationRunner,
@@ -3808,7 +3872,7 @@ describe('package scripts', () => {
         'npm run test --workspace "${p}" --if-present -- --changed origin/main --passWithNoTests',
       );
       expect(verificationBody).toContain(
-        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh"',
+        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh" --tests)',
       );
       expect(verificationBody).toContain('pkg.scripts?.test');
       expect(verificationBody).toContain('!= *vitest*');

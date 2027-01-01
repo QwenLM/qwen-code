@@ -29,7 +29,10 @@ export interface DismissPrReviewDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pr: DaemonSessionPrInfo;
-  prActions: SessionPrActionHandlers;
+  prActions: Pick<
+    Required<SessionPrActionHandlers>,
+    'listBlockingReviews' | 'dismissReview'
+  >;
   onDismissed: (outcome: {
     dismissedCount: number;
     pr?: DaemonSessionPrInfo;

@@ -53,6 +53,8 @@ test('packages the complete JRE and server with version, target and digest', () 
   const manifest = copyManagedLocalRuntime(options);
   const output = options.destination;
   assert.equal(manifest.cliVersion, options.version);
+  assert.equal(manifest.runtimeVersion, options.version);
+  assert.equal(manifest.protocolVersion, 1);
   assert.equal(manifest.target, options.target);
   assert.match(manifest.serverSha256, /^[a-f0-9]{64}$/u);
   assert.deepEqual(
@@ -74,6 +76,21 @@ test('packages the complete JRE and server with version, target and digest', () 
   assert.equal(
     fs.statSync(path.join(output, 'jre/bin/java')).mode & 0o777,
     0o755,
+  );
+});
+
+test('supports explicit runtimeVersion and protocolVersion while rejecting invalid protocolVersion', () => {
+  const manifest = copyManagedLocalRuntime({
+    ...options,
+    runtimeVersion: '0.25.0',
+    protocolVersion: 2,
+  });
+  assert.equal(manifest.cliVersion, '0.25.3');
+  assert.equal(manifest.runtimeVersion, '0.25.0');
+  assert.equal(manifest.protocolVersion, 2);
+  assert.throws(
+    () => copyManagedLocalRuntime({ ...options, protocolVersion: 0 }),
+    /positive integer protocolVersion/u,
   );
 });
 

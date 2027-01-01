@@ -70,10 +70,7 @@ import {
   updateCronTask,
   updateCronTaskExpiry,
 } from './cron-tasks.js';
-import {
-  buildWakeupMetadata,
-  emitCronTaskLifecycle,
-} from './cron-telemetry.js';
+import { buildWakeupMetadata } from './cron-telemetry.js';
 
 // ---------------------------------------------------------------------------
 // Process-level helpers
@@ -523,6 +520,7 @@ export class CronManager {
       // registry itself, so the scheduler has one seam and cannot reach the
       // claim side that belongs to the agent loop.
       fireContext: {
+        getSessionId: () => this.getSessionId(),
         nextFireSeq: (taskId) => this.nextCronFireSeq(taskId),
         getIdleMs: (now) => this.getUserIdleDurationMs(now),
         getLastRequestGap: (now) => this.fires.getLastRequestGap(now),
@@ -1108,11 +1106,7 @@ export class CronManager {
       // The wakeup fields live on the registered fire so the executed row carries
       // them too, keeping it a superset of the triggered row.
       this.fires.registerFire(meta, fire);
-      emitCronTaskLifecycle({
-        ...meta,
-        ...fire,
-        cron_stage: 'triggered',
-      });
+
     } catch {
       // Suppress — observability must not break the loop.
     }

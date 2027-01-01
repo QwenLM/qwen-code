@@ -1101,6 +1101,35 @@ describe('workspace actions', () => {
     expect(usageDashboard1).toHaveBeenCalledTimes(3);
   });
 
+  it('coalesces concurrent usage requests only for the same date', async () => {
+    const usageDashboard = vi.fn(async ({ date }: { date: string }) => ({
+      date,
+    }));
+    const client = { usageDashboard } as unknown as DaemonClient;
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => client,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: '',
+    });
+    const dates = ['2026-03-01', '2026-03-02', '2026-03-01', '', undefined];
+    const results = await Promise.all(
+      dates.map((date) => actions.loadUsageDashboard({ date })),
+    );
+    expect(results.map((result) => result.date)).toEqual(dates);
+    expect(usageDashboard).toHaveBeenCalledTimes(4);
+    usageDashboard
+      .mockResolvedValueOnce({ date: '2026-03-01' })
+      .mockResolvedValueOnce({ date: '2026-03-02' });
+    const relative = await Promise.all([
+      actions.loadUsageDashboard({ date: 'yesterday' }),
+      actions.loadUsageDashboard({ date: 'yesterday' }),
+    ]);
+    expect(relative.map((result) => result.date)).toEqual([
+      '2026-03-01',
+      '2026-03-02',
+    ]);
+  });
+
   it('separates coalescing by range and heatmapDays and clears rejected in-flight entries', async () => {
     const usageDashboard = vi
       .fn()

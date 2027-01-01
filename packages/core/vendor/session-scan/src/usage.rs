@@ -14,9 +14,11 @@ use crate::json::{
     parse_strict_iso8601_ms, scan_string_token, trim_js_line_bytes, write_json_f64, Depth1,
     Depth1Step, JsonParser,
 };
+use crate::platform::{
+    file_dev_ino, file_stamp, open_regular_nofollow, FileStamp, SafeOpen, USAGE_READ_BUF_SIZE,
+};
 #[cfg(not(unix))]
 use crate::platform::system_time_to_ms;
-use crate::platform::{file_dev_ino, file_stamp, open_regular_nofollow, FileStamp, SafeOpen};
 #[cfg(unix)]
 use crate::platform::{find_lf_fast, pread_at_unix};
 #[cfg(unix)]
@@ -38,7 +40,6 @@ impl From<io::Error> for UsageScanError {
 
 const MAX_USAGE_LINE_BYTES: usize = 128 * 1024 * 1024;
 
-const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
 #[cfg(unix)]
 const USAGE_SINGLE_FILE_MT_MIN_BYTES: u64 = 16 * 1024 * 1024;
 #[cfg(unix)]
@@ -3868,6 +3869,12 @@ fn cmd_summarize_usage_projects_dir_with_io<W: Write + Send>(
                     }
                 }
             }
+            write!(
+                guard,
+                "{{\"type\":\"plan\",\"discovered\":{},\"toScan\":{}}}\n",
+                total_discovered,
+                scan_tasks.len()
+            )?;
             guard.flush()
         })();
         if let Err(e) = emit_discovery_res {
@@ -4197,6 +4204,7 @@ mod tests {
         super::parse_usage_discovery_manifest_checked(stdin_buf).expect("valid test manifest")
     }
 
+    #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     fn scan_one_usage_file(
         idx: usize,
@@ -4752,6 +4760,7 @@ mod tests {
         assert_eq!(raw_last_top_level_timestamp(nested.as_bytes()), Ok(None));
     }
 
+    #[cfg(unix)]
     fn usage_result_bytes(result: &UsageFileResult) -> Vec<u8> {
         let mut out = Vec::new();
         write_usage_file_result(&mut out, result, None).unwrap();
@@ -6716,6 +6725,88 @@ mod tests {
             resume_meta.prefix_fingerprint.as_deref(),
             usage_prefix_fingerprint_unix(&f2, resume_meta.scanned_size).as_deref()
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn projects_dir_emits_plan_frame_before_scan_results() {
+        let dir = std::env::temp_dir().join(format!(
+            "qwen-usage-plan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let chats = dir.join("proj-a").join("chats");
+        fs::create_dir_all(&chats).unwrap();
+        let make_line = |sid: &str| {
+            format!(
+                "{{\"sessionId\":\"{sid}\",\"cwd\":\"/w\",\"uuid\":\"u1\",\"parentUuid\":null,\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n\
+                 {{\"sessionId\":\"{sid}\",\"cwd\":\"/w\",\"uuid\":\"u2\",\"parentUuid\":\"u1\",\"timestamp\":\"2026-12-22T00:00:01.000Z\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"2026-12-22T00:00:01.000Z\",\"response_id\":\"{sid}-r1\",\"model\":\"qwen3\",\"duration_ms\":10,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15,\"prompt_id\":\"{sid}-p1\"}}}}}}\n"
+            )
+        };
+        let p1 = chats.join("s1.jsonl");
+        let p2 = chats.join("s2.jsonl");
+        let p3 = chats.join("s3.jsonl");
+        fs::write(&p1, make_line("s1")).unwrap();
+        fs::write(&p2, make_line("s2")).unwrap();
+        fs::write(&p3, make_line("s3")).unwrap();
+
+        // Mark s1 as unchanged via its exact file fingerprint in manifest stdin.
+        let m1 = fs::metadata(&p1).unwrap();
+        let stamp1 = file_stamp(&m1);
+        let (dev1, ino1) = file_dev_ino(&m1);
+        let manifest = format!(
+            "C\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            p1.to_str().unwrap(),
+            m1.len(),
+            stamp1.mtime_secs,
+            stamp1.mtime_nanos,
+            dev1.map_or(String::new(), |d| d.to_string()),
+            ino1.map_or(String::new(), |i| i.to_string()),
+        );
+
+        let mut out = Vec::new();
+        let stop = AtomicBool::new(false);
+        assert!(
+            cmd_summarize_usage_projects_dir_with_io(
+                dir.to_str().unwrap(),
+                None,
+                false,
+                true,
+                1,
+                false,
+                &manifest,
+                &mut out,
+                &stop,
+            )
+            .is_ok()
+        );
+
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let disc_pos = lines
+            .iter()
+            .position(|l| l.contains("\"type\":\"disc\""))
+            .expect("expected disc frame for cached s1");
+        let plan_pos = lines
+            .iter()
+            .position(|l| l == &"{\"type\":\"plan\",\"discovered\":3,\"toScan\":2}")
+            .expect("expected plan frame with discovered=3, toScan=2");
+        let first_file_pos = lines
+            .iter()
+            .position(|l| l.contains("\"type\":\"file\""))
+            .expect("expected file frames for s2 and s3");
+        let file_count = lines
+            .iter()
+            .filter(|l| l.contains("\"type\":\"file\""))
+            .count();
+
+        assert!(disc_pos < plan_pos, "plan must follow disc frames");
+        assert!(plan_pos < first_file_pos, "plan must precede file frames");
+        assert_eq!(file_count, 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

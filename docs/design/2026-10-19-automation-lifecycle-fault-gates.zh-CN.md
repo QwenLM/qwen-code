@@ -2,8 +2,11 @@
 
 [English](2026-10-19-automation-lifecycle-fault-gates.md) | [简体中文](2026-10-19-automation-lifecycle-fault-gates.zh-CN.md)
 
-状态：`disable-span`、按 run 的取消格、`retire-at-intent`、「关闭后跳过」格与
-「turn 在飞时拒绝关闭」格已实现并实跑绿；取消矩阵其余部分已定界但未实现。
+状态：第 1 片（`retire-at-intent`、`retire-committed-intent`、`disable-span`、
+「关闭后跳过」格与「turn 在飞时拒绝关闭」格）与第 2 片（按 run 取消格、兄弟
+run 隔离、已结算 run 拒绝、幂等取消/触发重放、`skip` 重叠拒绝及 `queue_one`
+排队 run 取消）均已实现并在真实 MySQL 上实跑绿；仅被扣住的 cancel 绝不重投
+仍在本片范围之外。
 
 Issue：#14446，FG11 tracker。`d` 行记载按 run 取消已由 #14526 实现，并声明
 retire、disable、close 与 round 级取消矩阵并未因该合并而结清。
@@ -37,11 +40,12 @@ retire、retire 之后无 slot fire），FG11b 钉住账本周围的存储故障
 
 ## 第 1 片：retire、disable、close
 
-| 格子                 | 构造                                                                                    | 预期                                                                                                                                                 |
-| -------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `retire-at-intent`   | occurrence 已提交、Harness 尚未准入 `fire_run` 时 retire（relay 扣住操作）              | occurrence 结算为 `skipped`/`definition_retired` 且 attempts 为 0；不提交 run、不起模型 Turn，claim 绝不为 `unknown`                                 |
-| `disable-span`       | 以禁用状态创建定义，跨两个到期 slot 后再 enable                                         | 禁止期内不产生 `fired` occurrence 与 run；重新 enable 后第一个 slot 恰好 fire 一次                                                                   |
-| `close-queued-input` | 关闭一个挂着存活定义的 Session，并启用 Workspace 生命周期（持久 broker、0700 状态目录） | 关闭完成，其后的 slot 记 `skipped`/`session_not_active`，且不起模型 Turn；turn 在飞时的关闭请求被 `409 turn_active` 拒绝，因此关闭永远到不了排队输入 |
+| 格子                      | 构造                                                                                                              | 预期                                                                                                                                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retire-at-intent`        | occurrence 已提交、Harness 尚未准入 `fire_run` 时 retire（relay 扣住操作）                                        | occurrence 结算为 `skipped`/`definition_retired` 且 attempts 为 0；不提交 run、不起模型 Turn，claim 绝不为 `unknown`                                                                                    |
+| `retire-committed-intent` | revision 1（`intent`）提交后在 store relay 扣住 revision 2（`dispatch`），SIGKILL 并拉起替换 Harness，随后 retire | 替换 Harness 在不派发 revision 2 的前提下提交 retire；scanner 对已 retire 定义的 `firing` occurrence 发起重驱，在 revision 2 直接结算为 `cancelled`/`not_started_proven`，无 wake input 且不起模型 Turn |
+| `disable-span`            | 以禁用状态创建定义，跨两个到期 slot 后再 enable                                                                   | 禁止期内不产生 `fired` occurrence 与 run；重新 enable 后第一个 slot 恰好 fire 一次                                                                                                                      |
+| `close-queued-input`      | 关闭一个挂着存活定义的 Session，并启用 Workspace 生命周期（持久 broker、0700 状态目录）                           | 关闭完成，其后的 slot 记 `skipped`/`session_not_active`，且不起模型 Turn；turn 在飞时的关闭请求被 `409 turn_active` 拒绝，因此关闭永远到不了排队输入                                                    |
 
 ## 第 2 片：取消矩阵
 
@@ -49,20 +53,18 @@ retire、retire 之后无 slot fire），FG11b 钉住账本周围的存储故障
 
 - 被取消的 run 依据其已提交的证明进入 `cancelled`，occurrence 恰好结算一次；
 - schedule、未来 slot、兄弟 run 与前台工作不受影响；
-- 在任何尝试之前被取消的排队 input 结算且不调用模型——**仍未结清**。公开面上确实
-  会形成队列：在 `queue_one` overlap 策略下（以及 `allow` 在并发额度未满时），准入
-  会放行第一次 run 仍活跃时的第二次手动 fire，因为 `hasOpenTurn` 只读公开的
+- 在任何尝试之前被取消的排队 input 结算且不调用模型——**已交付**
+  （`fg11dQueueOneAdmitsASecondFireOnMySql`）。在 `queue_one` overlap 策略下，
+  准入会放行第一次 run 仍活跃时的第二次手动 fire，因为 `hasOpenTurn` 只读公开的
   `ma_turn` 行，而自动化 wake turn 记在 journal 侧；`countRefusal` 对 `queue_one`
-  在一个活跃 run 时即放行。第二个 run 会提交，其 input 停在 journal 里——正是「在任何
-  尝试前取消、且不调用模型地结算」要处理的对象。可达性这一半已交付：
-  `fg11dQueueOneAdmitsASecondFireOnMySql` 钉住第二次 fire 在 `queue_one` 下被放行
-  ——独立的 run id 与 `fired` 的 occurrence——并钉住第一个 turn 保持被扣住期间
-  不出现它的 prompt。该空集由被扣住的 turn 产生、不是 overlap 臂的性质，本格用有界
-  驻留给它一个观测窗。取消那一半仍未结清：对该排队 run 发 task cancel 会被接受，
-  而 run 仍为 `running`（本地实测，未入门禁），因为队列由 turn 结算、不由取消结算。
-  `fg11dSecondFireIsRefusedWhileTheFirstRunsOnMySql` 钉的范围更窄：在默认 `skip`
-  策略下，一个活跃 run 时的第二次 fire 被 `409 automation_run_skipped` 拒绝，记
-  `skipped`/`overlap`，其后不提交 run——钉的是这次拒绝，不是那条准入臂；
+  在一个活跃 run 时即放行。第二个 run 会提交，其 input 停在被扣住的 turn 之后、
+  驻留窗口内不出现 prompt。对排队 task 发起公开 `TASK_CANCEL` 会持久写入
+  `cancel.requested` 而不干扰活跃 run；待活跃 turn 放行并结算为 `completed` 后，
+  wake 泵检测到 `cancelRequested(turn.turnId)`，不调用模型即结算该排队 input，将
+  排队 run 提交为 `cancelled`/`not_started_proven`、模型调用次数为 0，且 schedule
+  保持 `live`。`fg11dSecondFireIsRefusedWhileTheFirstRunsOnMySql` 钉的范围更窄：
+  在默认 `skip` 策略下，一个活跃 run 时的第二次 fire 被 `409 automation_run_skipped`
+  拒绝，记 `skipped`/`overlap`，其后不提交 run——钉的是这次拒绝，不是那条准入臂；
 - 自然完成的 run 保留其结果——已交付：结算之后到达的取消被
   `409 task_action_unavailable`（`The task does not accept a cancellation now.`）
   拒绝，run 保持 `completed`、occurrence 保持 `fired`；
@@ -81,14 +83,16 @@ retire、retire 之后无 slot fire），FG11b 钉住账本周围的存储故障
 
 - 这些格子不执行 Workspace 工具、不触及发布；FG11f 负责那些，并受其设计
   中记录的执行授权缺口阻塞。
-- `retire-at-intent` 是 Harness 准入前的 retire，不是已提交的 intent。relay 在
-  Harness 看到 `fire_run` 之前扣住它，因此只有 occurrence、没有 `automation_run`：
-  此时 retire 让 occurrence 以 `skipped`/`definition_retired` 收口、attempts 为 0，
-  没有可取消的 run。已提交 intent 是另一条路径——`HostedAutomationSession.fire()`
-  在定义于其下 retire 后取消它已持有的 `intent`，由 CLI 侧用例「ends a claim its
-  definition retired under as cancelled, never started」钉成 `cancelled` 与
-  `not_started_proven`。本车道不执行那条分支，缺口在此保留，而不是被这一格当作
-  已结清。
+- `retire-at-intent`（`fg11dRetireAtIntentSettlesTheClaimOnMySql`）覆盖 Harness
+  准入前的 retire（relay 在 Harness 看到 `fire_run` 之前扣住它，因此 occurrence 以
+  `skipped`/`definition_retired` 收口、attempts 为 0、无 `automation_run`）。
+  `retire-committed-intent`（`fg11dRetireCommittedIntentCancelsNeverStartedOnMySql`）
+  在打包栈上覆盖独立的已提交 `intent` 分支：revision 1（`admitted`/`intent`）提交后
+  在 store relay 扣住 revision 2（`dispatch`）并强杀 Harness（避免同进程内存中的
+  `unsettledAppend` 自动重提 revision 2），替换 Harness 提交 `retireSchedule`，随后
+  scanner 经 `findFiringSchedules` 发起重驱并落入 `HostedAutomationSession.fire()` 的
+  终态定义分支，直接在 revision 2 结算为 `cancelled`/`not_started_proven`，无 wake
+  input 且不起模型 Turn。
 - `close-*` 需要的是 Workspace 生命周期，而不只是一个带工作区的 Session。close 路由经
   `SessionLifecycleService.admit` 准入，动作存储在缺失执行登记事实时拒绝绑定的 Session：
   `ManagedActionStore` 抛 `409 workspace_unavailable`，消息
@@ -99,13 +103,15 @@ retire、retire 之后无 slot fire），FG11b 钉住账本周围的存储故障
   注册在 guard 不自启用的宿主上生效。四者齐备后关闭会完成，下一个 slot 记
   `skipped`/`session_not_active`。turn 在飞时的关闭请求被 `409 turn_active` 拒绝，
   因此关闭从不会决定排队输入的命运：那个队列由 turn 决定，不由关闭决定。
-- 排队输入那一支是可达的，因此本车道把它留作未结清，而不是用一次拒绝把它关掉。
+- 在 `queue_one` 下，只要活跃 wake turn 仍扣在模型上，排队 run 就会保持 `running`
+  （wake 泵仅在活跃 turn 结束后拾取下一条 input）；对排队 task 发起取消会持久写入
+  `cancel.requested` 而不打断活跃 run，放行活跃 turn 后 wake 泵不调用模型即把排队
+  input 结算为 `cancelled`/`not_started_proven`。
   `fg11dSecondFireIsRefusedWhileTheFirstRunsOnMySql` 跑在默认 `skip` 策略下，此时
   `countRefusal` 在一个活跃 run 时即拒绝：它钉的是这次拒绝，不是 open-Turn 臂——
   这里 `hasOpenTurn` 根本走不到（`ma_turn` 只存公开 turn，本格唯一的公开 turn 是
-  `createSession` 完成的预热 turn）。在 `queue_one` 下同一次 fire 会被准入，队列
-  §确定形成——不需要竞态——这正是上面那条 criterion 仍未结清的原因。所有准入臂
-  都回答同一个理由 `overlap`，因此任何基于拒绝正文的断言都分辨不出是哪一条臂。
+  `createSession` 完成的预热 turn）。所有准入臂都回答同一个理由 `overlap`，因此任何
+  基于拒绝正文的断言都分辨不出是哪一条臂。
 - task cancel 需要投影的任务 id，而不是 run 记录 id：传 `arun_…` 会得到
   `task_not_found`，而 `GET /v1/agents/sessions/{id}/tasks` 返回的 id 会被
   接受。把 wake turn 一直扣在模型上时，取消会赢：task 与 run 都在一秒内结算为
@@ -114,6 +120,32 @@ retire、retire 之后无 slot fire），FG11b 钉住账本周围的存储故障
   扣留点；决定结果的是释放顺序，而不是夹具。
 - 取消期间的租约接管不在范围内，与 FG11c 一致。
 - stream gap 门禁（FG11e）不在此处。
+
+## 变异见证（FG11d 剩余格子）
+
+- **`queue_one` 排队 run 取消（`fg11dQueueOneAdmitsASecondFireOnMySql`）**：
+  禁用 `packages/serve/src/hosted-harness-session/wake-scheduler.ts` 中的
+  `session.automations?.cancelRequested(turn.turnId) === true` 谓词后，wake 泵会在
+  活跃 turn 结束后继续为排队 run 发起模型调用；用例在 `[the queued run settles cancelled]`
+  处变红（`expected: "cancelled" but was: "completed"`，耗时 `20.06 s`），逐字节
+  还原后复绿。
+- **`retire-committed-intent`（`fg11dRetireCommittedIntentCancelsNeverStartedOnMySql`）**：
+  移除 `packages/serve/src/hosted-automation-session.ts` 中已提交 `intent` 重放分支的
+  `isTerminalRunState(schedule.run.state)` 判定后，scanner 重驱会继续派发 revision 2
+  并在已 retire 的定义上跑出模型 Turn；用例在 `[the held intent settles cancelled]` 处
+  变红（`expected: "cancelled" but was: "completed"`，耗时 `33.93 s`），逐字节还原后
+  复绿。
+
+## 预算
+
+在 Linux x86_64（JDK 21、MySQL 8.0.46）上，两个剩余 FG11d 格实测耗时为
+`21.63–22.16 s`（`fg11dRetireCommittedIntentCancelsNeverStartedOnMySql`）与
+`19.76–23.30 s`（`fg11dQueueOneAdmitsASecondFireOnMySql`，扩展取消结算前已按
+`13 s` 计入）。增加 `49 s`（`24.2 s` 增量成本的 2 倍：新用例较慢样本 `22.2 s` 加
+既有 `queue_one` 用例取消与结算增量余量 `2.0 s`）后，`hostedForkHealthySeconds`
+由 `13276 s` 调至 `13325 s`，`hosted-harness-mysql` fork 超时由 `14176 s` 调至
+`14225 s`，Verify 步骤上限由 `247 min` 调至 `248 min`，job setup 余量由 `23 min`
+调至 `22 min`，job 总上限保持 `360 min` 不变（仍高于 `13 min` 下限 `9 min`）。
 
 ## 验收
 

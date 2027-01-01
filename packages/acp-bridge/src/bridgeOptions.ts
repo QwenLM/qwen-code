@@ -8,39 +8,70 @@
  * `BridgeOptions` and the daemon-host injection seam (`DaemonStatusProvider`)
  * for the ACP bridge factory. Lifted to `@qwen-code/acp-bridge` so the
  * bridge package owns the construction contract independently of
- * `cli/src/serve/`.
+ * `serve/src/`.
  */
 
 import type {
   ApprovalMode,
   DaemonBridgeTelemetryMetrics,
-  SubSessionWorkspaceBinding,
 } from '@qwen-code/qwen-code-core';
 import {
   MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
-import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import type { ChannelFactory } from './channel.js';
-import type { PermissionPolicy } from './permission.js';
-import type { PermissionAuditPublisher } from './permissionMediator.js';
+import type {
+  ChannelDeliveryHostResult,
+  ChannelDeliveryTarget,
+  ScheduledDeliveryStage,
+} from '@qwen-code/acp-protocol/child/families/channel.js';
+import type {
+  LiveScreenContextCaptureInfo,
+  LiveScreenContextCaptureResult,
+  LiveSpeakToUserInfo,
+  LiveTaskToolRequestInfo,
+} from '@qwen-code/acp-protocol/child/families/live.js';
+import type {
+  CreateSubSessionParams,
+  CreateSubSessionResult,
+  QuerySubSessionsParams,
+  SessionReferencePage,
+  SessionReferenceParams,
+  SubSessionQueryResult,
+  SubSessionWorkspaceBinding,
+  UpdateAutofixWatchParams,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
+import type {
+  CurrentSessionScheduledTaskCreateParams,
+  CurrentSessionScheduledTaskCreateResult,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
+import type {
+  ExternalToolGuardPrepareParams,
+  ExternalToolGuardPrepareResult,
+} from '@qwen-code/acp-protocol/child/families/tool-guard.js';
+import type { ChannelFactory } from './channel/channel.js';
+import type { PermissionPolicy } from './permission/permission.js';
+import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
 } from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
-import type { PromptLedgerRecord } from './prompt-ledger.js';
+import type { JournalGrowthSessionLimit } from './replay/replayWindowLimits.js';
+import type {
+  PromptLedgerEntry,
+  PromptLedgerRecord,
+} from './replay/prompt-ledger.js';
+import type { SharedSessionReaper } from './session/shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
   BridgeSessionTranscriptPage,
   BridgeSessionTranscriptPageRequest,
 } from './bridgeTypes.js';
-import type { WorkflowAncestorTrustHandler } from './workflow-ancestor-trust.js';
+import type { WorkflowAncestorTrustHandler } from './session/workflow-ancestor-trust.js';
 
 export type BridgeExecutionEngine = SessionExecutionEngine;
 // The ACP host writes this receipt and the Bridge checks it: one definition.
@@ -81,6 +112,12 @@ export type DiagnosticLineSink = (
  */
 export interface PromptLedgerSink {
   appendSync(sessionId: string, record: PromptLedgerRecord): void;
+  /**
+   * Optional side-entry append for metadata records such as
+   * `awaiting_user_input`. Best-effort; absent on sinks that only persist
+   * core prompt records.
+   */
+  appendEntrySync?(sessionId: string, entry: PromptLedgerEntry): void;
   /**
    * Uuid of the transcript's last record right now, or `undefined` when
    * there is no transcript evidence (fresh session, unreadable file). The
@@ -144,34 +181,13 @@ export type BridgeMcpAuthenticationAdmission = (
  * `sessionId` and `promptId` are revalidated by BridgeClient against its
  * runtime-owned active entry before this reaches the host handler.
  */
-export interface ExternalToolGuardPrepareRequest {
-  readonly sessionId: string;
-  /**
-   * Runtime-owned active-prompt binding. Absent for context-less shell
-   * checks: subagent reasoning loops, cron turns, background notifications,
-   * and resumed background agents run without an invocation context by
-   * design. A host policy that requires a live prompt must fail closed when
-   * the binding is missing.
-   */
-  readonly promptId?: string;
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly arguments: Readonly<Record<string, unknown>>;
-  /** Child-runtime provenance, not a model argument or an OS credential. */
-  readonly permissionChecked?: boolean;
+export interface ExternalToolGuardPrepareRequest
+  extends ExternalToolGuardPrepareParams {
   /** Daemon-owned current session working directory. */
   readonly effectiveCwd?: string;
-  /**
-   * Directory the child will actually run the tool in, when it differs from
-   * the session's own. Untrusted: the host validates it against state it
-   * owns before using it as a containment basis.
-   */
-  readonly invocationCwd?: string;
 }
 
-export type ExternalToolGuardPrepareResult =
-  | { readonly allowed: true }
-  | { readonly allowed: false; readonly reason?: string };
+export type { ExternalToolGuardPrepareResult };
 
 export type ExternalToolGuardHandler = (
   request: ExternalToolGuardPrepareRequest,
@@ -184,7 +200,7 @@ export type ExternalToolGuardHandler = (
  *
  * The bridge is intentionally agnostic about how its host computes
  * these cells; production `qwen serve` provides
- * `cli/src/serve/daemon-status-provider.ts` which wraps
+ * `serve/src/daemon-status-provider.ts` which wraps
  * `buildEnvStatusFromProcess` + `buildDaemonPreflightCells`. Future
  * Mode A / in-process consumers may omit the provider entirely; the
  * bridge falls back to idle placeholders so `getWorkspaceEnvStatus`
@@ -352,6 +368,11 @@ export interface BridgeOptions {
    * lifecycle operations.
    */
   sessionLifecycle?: BridgeSessionLifecycle;
+  /**
+   * Optional diagnostic callback invoked when an ACP control-plane status/RPC
+   * call settles or times out. Callback errors are ignored.
+   */
+  onControlRpcOutcome?: (outcome: { timedOut: boolean }) => void;
   /**
    * Per-session SSE replay ring depth. Sets `ringSize` on every
    * `new EventBus(...)` the bridge constructs (both fresh sessions
@@ -540,7 +561,7 @@ export interface BridgeOptions {
    * status cells (env snapshot, daemon preflight). Production
    * `qwen serve` provides
    * `createDaemonStatusProvider()` from
-   * `cli/src/serve/daemon-status-provider.ts`.
+   * `serve/src/daemon-status-provider.ts`.
    *
    * **When omitted**: the bridge returns idle placeholders for
    * `getWorkspaceEnvStatus` (full envelope with empty `cells: []`
@@ -573,6 +594,19 @@ export interface BridgeOptions {
   promptLedger?: PromptLedgerSink;
 
   /**
+   * Use the child's filesystem and transcript. Denies ACP host file requests
+   * even when `fileSystem` is provided, disables same-host staging and
+   * workspace artifacts, and reads transcript pages and workflow history
+   * from the child.
+   *
+   * Skips host restoration of titles, recency, and the last user prompt time,
+   * automatic Git `baseCommit` capture, host prompt-time persistence, and the
+   * host prompt ledger. The bridge uses explicit `baseCommit` values and tracks
+   * live prompt times in memory.
+   */
+  privateTranscript?: boolean;
+
+  /**
    * Whether ACP text reads are delegated to the client filesystem service.
    * Defaults to true for generic ACP, IDE, remote, and virtual-filesystem
    * compatibility. Same-host runtimes may set false so the child uses its
@@ -595,7 +629,7 @@ export interface BridgeOptions {
    * IDE companion using the bridge directly), BridgeClient's inline
    * proxy is used — preserves the pre-F1 behavior verbatim so
    * existing test fixtures don't need updating and channels /
-   * IDE keep working without depending on `cli/src/serve/fs/`.
+   * IDE keep working without depending on `serve/src/fs/`.
    */
   fileSystem?: BridgeFileSystem;
   /**
@@ -685,6 +719,12 @@ export interface BridgeOptions {
    */
   sessionReapIntervalMs?: number;
   /**
+   * Optional daemon-wide shared session reaper scheduler. When provided,
+   * the bridge participates in the shared timer only while it holds one or
+   * more active sessions, avoiding per-workspace idle timers.
+   */
+  sharedSessionReaper?: SharedSessionReaper;
+  /**
    * A session with zero SSE subscribers and no active prompt that has
    * not received a heartbeat for this many milliseconds is reaped.
    * Note: `clientIds.size` is intentionally NOT checked — the reaper
@@ -711,9 +751,8 @@ export interface BridgeOptions {
    * `0` (the default for direct bridge embedders) preserves the original
    * behavior: close fires immediately when the session is idle. Library
    * consumers embedding the bridge directly are unaffected unless they opt in
-   * by setting this value. `qwen serve` defaults this to `90000` (90 s) for
-   * both prompt-settle and last-client-detach retention (at most four
-   * detached-retained entries per workspace runtime); pass
+   * by setting this value. `qwen serve` defaults this to `300000` (5 min) for
+   * both prompt-settle and last-client-detach retention; pass
    * `--session-prompt-settled-close-grace-ms 0` to restore immediate close.
    *
    * The grace hold lives in `entryIsAutoCloseCandidate`, which gates
@@ -723,6 +762,25 @@ export interface BridgeOptions {
    * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum number of detached idle sessions retained hot within the
+   * `sessionPromptSettledCloseGraceMs` window per workspace bridge.
+   *
+   * `0` disables detached retention (immediate close on last detach);
+   * `Infinity` allows retention up to `maxSessions - 1`. When omitted,
+   * bridges configured with an explicit `maxSessions` (and `qwen serve`)
+   * adaptively derive `clamp(Math.floor(maxSessions / 4), 4, 16)`, while
+   * direct bridge embedders that omit both keep the legacy cap of `4`.
+   */
+  maxDetachedRetainedSessions?: number;
+  /**
+   * Short TTL (in ms) for reusing a recently refreshed `generatedUi` receipt
+   * during warm session attaches when no context/MCP/config/workspace
+   * invalidation has occurred. `0` (default for direct bridge embedders)
+   * always re-queries the owner on attach; `qwen serve` enables a short
+   * window (`15000` ms) invalidated immediately on config/MCP/workspace reload.
+   */
+  generatedUiRefreshCacheTtlMs?: number;
   /**
    * Maximum number of concurrent live sessions (including in-flight spawns and
    * cold restores) hosted by a single ACP child process for this workspace.
@@ -760,7 +818,7 @@ export interface BridgeOptions {
    *
    * Backed by a process-scoped registry the serve layer populates on
    * `mcp_register` and clears on `mcp_unregister` / WS close (see
-   * `cli/src/serve/acp-http/client-mcp-sender-registry.ts`). When omitted
+   * `serve/src/acp-http/client-mcp-sender-registry.ts`). When omitted
    * (tests, Mode A consumers, channels / IDE companion), the child never
    * receives an SDK MCP runtime server, so the method is never called.
    */
@@ -775,15 +833,38 @@ export interface BridgeOptions {
    * reports itself unavailable (daemon-only).
    */
   onCreateSubSession?: CreateSubSessionHandler;
+  previewDesktopProject?: (input: unknown) => {
+    readonly request: Readonly<
+      import('./bridgeTypes.js').DesktopProjectRequest
+    >;
+    commit(
+      assertActive: () => void,
+    ): Promise<import('./bridgeTypes.js').DesktopProjectResult>;
+  };
   onQuerySubSessions?: (
-    info: { callerSessionId: string } & SubSessionQuery,
+    info: Omit<QuerySubSessionsParams, 'requestId'>,
     signal: AbortSignal,
-  ) => Promise<Record<string, unknown>>;
+  ) => Promise<SubSessionQueryResult>;
+  /** Probe for a source workspace, or read one page pinned to its generation. */
+  onSessionReference?: (
+    request: Omit<SessionReferenceParams, 'callerSessionId' | 'promptId'>,
+  ) => Promise<
+    { workspaceGeneration: string } | SessionReferencePage | undefined
+  >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
+  resolveSessionAccess?: (
+    source: string,
+    directory: string,
+  ) => { root: string; generation?: string } | undefined;
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
+  onUpdateAutofixWatch?: (
+    request: Omit<UpdateAutofixWatchParams, 'promptId'> & {
+      assertCallerPromptActive: () => void;
+    },
+  ) => Promise<void>;
   /** Handles one child-initiated Channel delivery attempt. The bridge
    * authenticates the session and publishes the sanitized result event. */
   onChannelDelivery?: ChannelDeliveryHandler;
@@ -818,85 +899,23 @@ export {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 };
-
-/** Ceiling on the sub-session display name. It is a label — the launcher
- * truncates it to 60 chars for display anyway. */
-export const MAX_SUB_SESSION_NAME_CHARS = 200;
+export { MAX_SUB_SESSION_NAME_CHARS } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 
 /**
  * Payload the bridge forwards to {@link BridgeOptions.onCreateSubSession} when
  * the `create_sub_session` tool requests a sub-session.
  */
-export interface CreateSubSessionInfo {
-  isolation?: 'worktree';
-  /** Stack the new worktree on another session's committed HEAD in the same
-   * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
-  baseSessionId?: string;
-  /** Stack the new worktree on an existing Git ref in the same workspace.
-   * Requires `isolation: 'worktree'`; excludes `baseSessionId`. */
-  baseRef?: string;
-  /** Read-only stack metadata for the session list; never orders execution.
-   * Requires `isolation: 'worktree'`; `baseSessionId` is merged in. */
-  dependsOnSessionIds?: string[];
-  /** Prompt to run in the freshly-spawned sub-session. */
-  prompt: string;
-  /** When the request resolves: `'sent'` = as soon as the prompt is dispatched;
-   * `'first-turn'` = after the sub-session's first turn completes (result
-   * returned). Extensible — more criteria may be added later. */
-  completion: 'sent' | 'first-turn';
-  /** Optional model service id for the sub-session (falls back to default). */
-  model?: string;
-  /** Optional named group for a scheduled-task run session. */
-  groupId?: string;
-  /** Optional display name for the sub-session in the session list. */
-  name?: string;
-  /**
-   * Registered workspace (absolute path or id) to run the sub-session in.
-   * Absent means the caller's workspace. Never set for scheduled-task runs.
-   */
-  workspace?: string;
-  workspaceGeneration?: string;
-  /** A linked daemon to run it on; `workspace` names a workspace there. */
-  daemon?: string;
-  /** Revalidate YOLO because the calling tool skipped one-time approval. */
-  requiresYolo?: true;
-  /** Revalidate AUTO because the authorization was automatic, not human. */
-  requiresAutoMode?: true;
-  /**
-   * An existing session in `workspace` to send the prompt to.
-   * Never set for scheduled-task runs.
-   */
-  sessionId?: string;
-  /** Optional immutable creator attribution for the fresh session. */
-  sourceType?: string;
-  /** Optional source-specific identifier paired with `sourceType`. */
-  sourceId?: string;
-  /**
-   * The calling session's id. REQUIRED, and authenticated against the
-   * connection's owned sessions before it reaches the host — it keys the
-   * per-caller concurrency bucket and the depth-1 nesting gate, so a caller
-   * that could omit it would face neither.
-   */
-  callerSessionId: string;
+export interface CreateSubSessionInfo
+  extends Omit<CreateSubSessionParams, 'planApprovalId'> {
+  /** Host-owned authorization for a new, local plan implementation. */
+  approvedPlan?: {
+    mode: ApprovalMode;
+    cwd: string;
+    assertCurrent(): void;
+  };
 }
 
-/** Result the daemon host returns for a create-sub-session request. `result`
- * (the sub-session's first-turn output) is present only for `'first-turn'`. */
-export interface CreateSubSessionResult {
-  sessionId: string;
-  worktreePath?: string;
-  /** Canonical workspace for the session link. */
-  workspaceCwd?: string;
-  result?: string;
-  stopReason?: string;
-  /** Whether the parent lineage was durably written to the sub-session's
-   * transcript. `false` = live-only (gone from the persisted list after a
-   * daemon restart). Absent when the spawn carried no parent. */
-  parentSessionPersisted?: boolean;
-  /** The task id a `sent` completion will carry, when it is not `sessionId`:
-   * one session can report several completions to the same caller. */
-  taskId?: string;
-}
+export type { CreateSubSessionResult };
 
 /** Daemon-host callback that spawns a sub-session and (for `'first-turn'`) waits
  * for its first turn. Returns a Promise so the tool can block on the result. */
@@ -908,26 +927,15 @@ export type ResolveSubSessionWorkspaceHandler = (
   callerSessionId: string,
   workspace: string,
   daemon?: string,
+  sessionId?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
-export interface CurrentSessionScheduledTaskCreateInfo {
-  callerSessionId: string;
-  promptId: string;
-  cron: string;
-  prompt: string;
-  recurring: boolean;
-  /** Shell command run at each fire outside the model (a scheduled-task gate). */
-  gate?: string;
-  assertCallerPromptActive: () => void;
-}
+export type CurrentSessionScheduledTaskCreateInfo =
+  CurrentSessionScheduledTaskCreateParams & {
+    assertCallerPromptActive: () => void;
+  };
 
-export interface CurrentSessionScheduledTaskCreateResult {
-  id: string;
-  cron: string;
-  /** The gate stored with the task, or null for none: echoed so the child can
-   * tell a daemon that dropped a requested gate. */
-  gate?: string | null;
-}
+export type { CurrentSessionScheduledTaskCreateResult };
 
 export type CurrentSessionScheduledTaskCreateHandler = (
   info: CurrentSessionScheduledTaskCreateInfo,
@@ -935,36 +943,17 @@ export type CurrentSessionScheduledTaskCreateHandler = (
 
 export const MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS = 32_000;
 
-export interface LiveScreenContextCaptureInfo {
-  callerSessionId: string;
-}
-
-export interface LiveScreenContextCaptureResult {
-  appName: string;
-  windowTitle?: string;
-  accessibilityText: string;
-  screenshotPath: string;
-}
+export type { LiveScreenContextCaptureInfo, LiveScreenContextCaptureResult };
 
 export type LiveScreenContextCaptureHandler = (
   info: LiveScreenContextCaptureInfo,
 ) => Promise<LiveScreenContextCaptureResult>;
 
-export const LIVE_TASK_TOOL_NAMES = [
-  'list_threads',
-  'read_thread',
-  'wait_threads',
-  'send_message_to_thread',
-  'create_thread',
-] as const;
-
-export type LiveTaskToolName = (typeof LIVE_TASK_TOOL_NAMES)[number];
-
-export interface LiveTaskToolRequestInfo {
-  callerSessionId: string;
-  name: LiveTaskToolName;
-  arguments: Record<string, unknown>;
-}
+export {
+  LIVE_TASK_TOOL_NAMES,
+  type LiveTaskToolName,
+} from '@qwen-code/acp-protocol/child/families/live.js';
+export type { LiveTaskToolRequestInfo };
 
 export type LiveTaskToolRequestHandler = (
   info: LiveTaskToolRequestInfo,
@@ -972,10 +961,7 @@ export type LiveTaskToolRequestHandler = (
 
 export const MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS = 32_000;
 
-export interface LiveSpeakToUserInfo {
-  callerSessionId: string;
-  message: string;
-}
+export type { LiveSpeakToUserInfo };
 
 export type LiveSpeakToUserHandler = (
   info: LiveSpeakToUserInfo,
@@ -983,14 +969,6 @@ export type LiveSpeakToUserHandler = (
 
 // Canonical set — cli channel-delivery-ipc.ts and bridgeClient.ts import this;
 // sdk-typescript events.ts carries an independent copy with a cross-check test.
-export type ChannelDeliveryErrorCode =
-  | 'channel_worker_unavailable'
-  | 'channel_delivery_timeout'
-  | 'channel_delivery_invalid'
-  | 'channel_delivery_rejected'
-  | 'channel_delivery_queue_full'
-  | 'channel_delivery_failed';
-
 export const CHANNEL_DELIVERY_ERROR_CODES: ReadonlySet<string> = new Set([
   'channel_worker_unavailable',
   'channel_delivery_timeout',
@@ -1000,10 +978,36 @@ export const CHANNEL_DELIVERY_ERROR_CODES: ReadonlySet<string> = new Set([
   'channel_delivery_failed',
 ]);
 
-export interface ChannelDeliveryTarget {
-  channelName: string;
-  type: 'user' | 'chat';
-  id: string;
+export type {
+  ChannelDeliveryErrorCode,
+  ChannelDeliverySingleHostResult,
+} from '@qwen-code/acp-protocol/child/families/channel.js';
+export type { ChannelDeliveryHostResult, ChannelDeliveryTarget };
+
+export function isChannelDeliveryReplyStarts(
+  value: unknown,
+  textLength: number,
+): value is number[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length >= textLength
+  ) {
+    return false;
+  }
+  let previous = 0;
+  for (const start of value) {
+    if (
+      typeof start !== 'number' ||
+      !Number.isInteger(start) ||
+      start <= previous ||
+      start >= textLength
+    ) {
+      return false;
+    }
+    previous = start;
+  }
+  return true;
 }
 
 export type ChannelDeliveryInfo = {
@@ -1013,6 +1017,8 @@ export type ChannelDeliveryInfo = {
   promptId?: string;
   taskId?: string;
   firedAt?: number;
+  stage?: ScheduledDeliveryStage;
+  replyStarts?: number[];
 } & (
   | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
   | {
@@ -1022,27 +1028,6 @@ export type ChannelDeliveryInfo = {
       firedAt: number;
     }
 );
-
-export type ChannelDeliverySingleHostResult =
-  | { status: 'delivered' }
-  | { status: 'skipped' }
-  | {
-      status: 'failed';
-      code: ChannelDeliveryErrorCode;
-      error: string;
-    };
-
-export type ChannelDeliveryHostResult =
-  | ChannelDeliverySingleHostResult
-  | {
-      status: 'batch';
-      results: Array<
-        ChannelDeliverySingleHostResult & {
-          deliveryId: string;
-          channelName: string;
-        }
-      >;
-    };
 
 export type ChannelDeliveryHandler = (
   info: ChannelDeliveryInfo,

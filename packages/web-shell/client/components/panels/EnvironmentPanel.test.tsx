@@ -24,12 +24,14 @@ vi.mock('../BranchPickerPopover', async () => {
       onOpenChange,
       side,
       status,
+      onOpenPrs,
     }: {
       children: ReactNode;
       open: boolean;
       onOpenChange: (open: boolean) => void;
       side?: string;
       status?: { branch: string | null; operation?: string };
+      onOpenPrs?: () => void;
     }) =>
       createElement(
         'div',
@@ -39,9 +41,17 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-side': side,
           'data-status-branch': status?.branch ?? undefined,
           'data-status-operation': status?.operation ?? undefined,
+          'data-has-open-prs': String(Boolean(onOpenPrs)),
           onClick: () => onOpenChange(true),
         },
         children,
+        onOpenPrs
+          ? createElement('button', {
+              type: 'button',
+              'data-testid': 'branch-picker-open-prs',
+              onClick: () => onOpenPrs(),
+            })
+          : null,
       ),
   };
 });
@@ -244,6 +254,24 @@ describe('EnvironmentPanel', () => {
     ).toBe('false');
   });
 
+  it('forwards onOpenGitPrs to the branch picker action', () => {
+    const onOpenGitPrs = vi.fn();
+    const view = mount({
+      gitWorkspaceCwd: '/work/qwen-code',
+      gitCwd: '/work/qwen-code',
+      onOpenGitPrs,
+    });
+
+    const picker = view.querySelector('[data-testid="branch-picker"]');
+    expect(picker?.getAttribute('data-has-open-prs')).toBe('true');
+    const prsButton = view.querySelector<HTMLButtonElement>(
+      '[data-testid="branch-picker-open-prs"]',
+    );
+    expect(prsButton).not.toBeNull();
+    act(() => prsButton?.click());
+    expect(onOpenGitPrs).toHaveBeenCalledTimes(1);
+  });
+
   it('filters sections through environment-panel items', () => {
     const view = mount({
       items: ['subagents'],
@@ -364,11 +392,12 @@ describe('EnvironmentPanel', () => {
       view.querySelectorAll('button[aria-expanded="true"] svg'),
     ).toHaveLength(0);
     expect(view.textContent).toContain('Explore code');
-    expect(view.textContent).toContain('npm run build');
+    expect(view.textContent).toContain('Run build');
     expect(view.textContent).toContain('Development server');
     const agentItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Explore code'),
     );
+    expect(agentItem).toBeDefined();
     expect(agentItem?.firstElementChild?.querySelector('svg')).toBeNull();
     expect(
       agentItem?.querySelector(
@@ -376,14 +405,15 @@ describe('EnvironmentPanel', () => {
       ),
     ).not.toBeNull();
     const completedItem = Array.from(view.querySelectorAll('ul button')).find(
-      (button) => button.textContent?.includes('npm run build'),
+      (button) => button.textContent?.includes('Run build'),
     );
+    expect(completedItem).toBeDefined();
     expect(
       completedItem?.querySelector('svg.lucide-square-terminal'),
     ).not.toBeNull();
-    expect(
-      completedItem?.querySelector('[title="npm run build"]'),
-    ).not.toBeNull();
+    expect(completedItem?.querySelector('[title]')?.getAttribute('title')).toBe(
+      'Run build\nnpm run build',
+    );
     expect(
       completedItem?.querySelector(
         '[data-status="failed"] svg.lucide-circle-x',
@@ -392,17 +422,24 @@ describe('EnvironmentPanel', () => {
     const monitorItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Development server'),
     );
+    expect(monitorItem).toBeDefined();
     expect(
       monitorItem?.querySelector('svg.lucide-square-activity'),
     ).not.toBeNull();
     expect(
       monitorItem?.querySelector(
-        '[data-status="running"] svg.lucide-loader-circle',
+        '[data-status="running"] svg[aria-hidden="true"] circle[stroke-opacity]',
       ),
     ).not.toBeNull();
-    const cancelledItem = Array.from(view.querySelectorAll('ul button')).find(
-      (button) => button.textContent?.includes('sleep 300'),
+    const settledToggle = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-tasks-settled-toggle"]',
     );
+    expect(settledToggle).not.toBeNull();
+    act(() => settledToggle?.click());
+    const cancelledItem = Array.from(view.querySelectorAll('ul button')).find(
+      (button) => button.textContent?.includes('Wait'),
+    );
+    expect(cancelledItem).toBeDefined();
     expect(
       cancelledItem?.querySelector(
         '[data-status="cancelled"] svg.lucide-circle-stop',
@@ -1927,12 +1964,12 @@ describe('EnvironmentPanel sub-sessions', () => {
     ).toEqual(['devbox']);
   });
 
-  it('reports a launch waiting on an answer instead of its run status', () => {
+  it('reports an unspecified input wait without assuming a question', () => {
     const view = mount({
       subSessions: [launch({ waitingForInput: true })],
     });
 
-    expect(view.textContent).toContain('Needs your answer');
+    expect(view.textContent).toContain('User input needed');
     expect(subSessionRows(view)[0]?.textContent).not.toContain('Running');
   });
 
@@ -1944,7 +1981,7 @@ describe('EnvironmentPanel sub-sessions', () => {
     });
 
     expect(view.textContent).toContain('Completed');
-    expect(view.textContent).not.toContain('Needs your answer');
+    expect(view.textContent).not.toContain('User input needed');
   });
 
   it('falls back to the short session id when the launch label is blank', () => {
@@ -1959,5 +1996,20 @@ describe('EnvironmentPanel sub-sessions', () => {
     const view = mount({ subSessions: [launch()] });
 
     expect(subSessionRows(view)[0]?.disabled).toBe(true);
+  });
+
+  it('exposes the Session Overview shortcut in the sub-sessions header when available', () => {
+    const onOpenSubSessionsOverview = vi.fn();
+    const view = mount({
+      subSessions: [launch()],
+      onOpenSubSessionsOverview,
+    });
+
+    const button = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-sub-sessions-open-overview"]',
+    );
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onOpenSubSessionsOverview).toHaveBeenCalledWith(button);
   });
 });

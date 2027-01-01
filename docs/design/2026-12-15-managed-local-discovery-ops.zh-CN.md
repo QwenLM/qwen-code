@@ -90,7 +90,9 @@
 
 并发汇总以下六个只读诊断切片，各切片独立容错降级（单个探针异常不拖垮整体状态响应）：
 
-1. **Java 控制面（`java`）：** 以 2 秒超时、`redirect: 'manual'` 探测 `${javaUrl}/actuator/health/readiness`，并用流式读取限制响应体最多 `64 KiB`（达到上限即取消 reader，而非无界 `response.text()` 全量缓冲），提取顶层状态与组件安全状态（`readinessState`、`db`、`harnessContract`），并在已知 `javaPid` 时核查进程存活。
+1. **Java 控制面（`java` 与 `controlPlane`）：**
+   - 以 2 秒超时、`redirect: 'manual'` 探测 `${javaUrl}/actuator/health/readiness`，并用流式读取限制响应体最多 `64 KiB`（达到上限即取消 reader，而非无界 `response.text()` 全量缓冲）。`application-managed-local.yml` 在仅本机回环监听的本地 profile 下开启 `management.endpoint.health.group.readiness.show-details: always`，使 `readinessState`、`db`、`harnessContract` 组件状态与脱敏故障详情在真实本地运行中可见，并在已知 `javaPid` 时核查进程存活。
+   - 当配置了 `localOps.harnessToken` 时，并发探测 `GET ${javaUrl}/internal/managed-ops/v1/status`（严格归属 internal listener，采用常量时间 `Authorization: Bearer <harnessToken>` 鉴权，失败返回 `403 managed_ops_refused`，成功带 `Cache-Control: no-store`）。只读聚合活跃/已挂 Harness 会话、活跃/挂起/恢复阻塞轮次、待处理审批动作、恢复阻塞会话头、Harness 认领积压（`count`、`oldestAgeMs`）、JVM 堆/非堆/线程/GC 与 Druid 连接池压力（`active`、`idle`、`maxActive`、`waitThreads`、`connectErrors`）。SQL 负载查询失败时标记 `workloadUnavailable: true` 但仍保留 JVM 与连接池指标；对旧版打包 `server.jar` 返回 404 时优雅降级为 `controlPlane: undefined`。恢复阻塞、认领积压（`>= 15s`）、连接池压力或负载查询失败会降级 `overallStatus` 并抬升对应 `managed_local_*` 问题项。
 2. **Hosted Harness（`harness`）：** 以 `O_NOFOLLOW` + 常规文件校验 + 64 KiB 上限读取 `<dataDir>/harness/hosted-harness-health.json`，返回 `state`（生产端状态 `ACCEPTING | QUIESCING | DRAINED`）、`pollStatus`、`pid`、`pidAlive`、`instanceId`、带范围校验的时间戳字段（越界数值归一为 `null` 而不抛异常）以及陈旧判定（距 `updatedAt` 超 `60s` 或进程已退出）。`QUIESCING`/`DRAINED` 映射为 `status: 'draining'`；`DRAINED` 或进程退出使 `overallStatus` 升为 `'error'`。
 3. **存储与磁盘（`storage`）：** 独立统计 `<dataDir>/database` 与 `<dataDir>/logs`，再与其余 `<dataDir>` 条目的有界 `lstat` 遍历（绝不跟随软链、跳过已统计的顶层目录、限制深度 4 与 2000 条目）相加；当有界遍历被截断时置 `dataDirectoryBytesTruncated: true`，保证总计绝不小于已测量子项。通过 `fs.promises.statfs(dataDirectory)` 计算磁盘可用/总容量与已用百分比。
 4. **持久化 Runtime Worker（`workers`）：** 扫描 Java `LocalRuntimeStore` 写入的 `<dataDir>/runtime/*.json`（拒绝软链、单文件上限 64 KiB、最多读取 256 个文件）。当记录文件超过 256 个时按 `lstat` mtime 降序挑选最新记录，并通过 `truncated` / `itemsTruncated` 披露 256 文件与 50 条摘要上限。Linux 下对 `ticks:<n>` 核对 `/proc/<pid>/stat` 启动 ticks 并排除僵尸/退出态（避免 PID 复用误判），非 Linux 回退至 `isProcessAlive(pid)`。启动前的 `INTENT` / `LAUNCHING` 记录（`pid: 0`）不计为陈旧。汇总 `total`、`alive`、`ready`、`retiring`、`retired`、`stale` 及至多 50 条 worker 摘要。
@@ -117,11 +119,18 @@
 - 新建独立组件 `packages/web-shell/client/components/managed/ManagedLocalOpsCard.tsx`、配套样式模块 `ManagedLocalOpsCard.module.css` 及支持 transcript stub 剥离的多语言目录 `managed-local-ops-messages.ts` / `.transcript-stub.ts`（完整覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 5 种语言），注册进 `vite.lib.config.ts` 并接入各语言 catalog。`/managed/local/ops` 的 DTO 统一定义在 `@qwen-code/sdk/daemon` 并由 CLI 生产端与 WebShell 消费端共同导入。卡片表面色使用 `--secondary`（在明暗主题均不同于 `--card`），等宽日志 `<pre>` 同时设置 `dir="ltr"` 与 `direction: ltr; unicode-bidi: isolate`，保证 RTL 语言下日志仍可正常阅读。
 - 在 `DaemonStatusDialog.tsx` 的总览标签页以最小接线挂载（仅当 `managedLocalOpsEnabled` 为真时渲染，默认读取 `hasManagedAppMarker()`，并由 `App.tsx` 在 `managedAgentProvider` 激活时传入），对普通非 Managed Daemon 零额外请求。
 - 功能包含：
-  - 整体健康状态徽标与手动刷新按钮；
-  - Java 控制面 readiness 与组件摘要、Hosted Harness `state`/`pollStatus`/`pid`；
-  - 数据目录（含部分统计披露）、H2 数据库、日志体积与磁盘余量；
-  - 持久化 runtime worker 存活摘要（含截断披露）与门控后的 SQL writer 租约接管倒计时提示；
+  - 整体健康状态徽标、Managed 栈总内存（RSS）标签与手动刷新按钮；
+  - Java 控制面 readiness、组件状态、脱敏后的非 UP 组件详情与 Java RSS；
+  - Hosted Harness `state`/`pollStatus`/`pid`/RSS、`bootId` 与已落盘的 `suspension` 挂起/冷启动计数（非零异常计数高亮提示）；
+  - 存储分项（`database`、`logs`、`workspaces`、`backups`、`runtime`、部分统计披露、磁盘余量）及 `storage-meta.json` 中的 H2 备份摘要（备份份数、最近备份时间/原因、上次成功 CLI 版本）；
+  - 持久化 runtime worker 存活摘要（含存活 Worker 总 RSS、单 Worker RSS 与启动时间悬浮提示、截断披露）与门控后的 SQL writer 租约接管倒计时提示；
+  - 紧凑的运行配置与资源子卡（Managed 总 RSS、审批模式、模型目录数与默认模型、Java 版本与来源、Server JAR 指纹与 CLI 版本、本地 MCP/Hook manifest 桥接状态）；
   - 按需拉取 `server.log` / `harness.log` 尾部日志（含来源 `aria-pressed` 状态、刷新、复制与截断/脱敏提示）。
+- **Daemon Status 主干深度联动（`managed-local-ops-diagnostics.ts`、`DaemonStatusDialog.tsx`、`daemon-status-export.ts`、`useAppDaemonHealth.ts`）：**
+  - 将 Managed 本地栈状态与推导出的 `managed_local_*` 问题项合并至 `DaemonStatusDialog` 顶部 `effectiveStatus` 总状态徽标与 Issues 卡片（支持一键跳转到 `data-daemon-section="managed-local"`），避免 Java/Harness 异常时顶部仍显示绿色 `OK`。
+  - 使 `/managed/local/ops/status` 静默轮询与弹窗 5 秒自动刷新同步（在途请求去重、遵守暂停与标签页可见性、404 自动停止）。
+  - 在「复制诊断（Copy diagnostics）」剪贴板导出中追加脱敏后的 `Local Managed runtime:` 完整分段。
+  - 在本地融合 Managed 应用（存在 `meta[name="qwen-managed-app"]` 标记）下，即便处于 `managedMode` 也保持侧边栏健康指示灯与「设置 -> Daemon 状态」跳转可用，同时不影响无该标记的远程/通用 `managedAgentProvider` 隔离语义。
 
 ## 6. 验收标准
 

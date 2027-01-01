@@ -263,7 +263,9 @@ export const useExtensionUpdates = (
     extensionUpdatesReducer,
     initialExtensionUpdatesState,
   );
-  const extensions = extensionManager.getLoadedExtensions();
+  const extensions =
+    extensionManager.getExtensionsForUpdate?.() ??
+    extensionManager.getLoadedExtensions();
 
   useEffect(() => {
     (async () => {

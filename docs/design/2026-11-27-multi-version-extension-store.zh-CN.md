@@ -8,11 +8,11 @@
 
 ## 问题背景与现状
 
-在现有 Extension Management V2（[extension-management-v2.md](extension-management-v2.md)）架构下，所有已安装扩展都唯一存放在 `<QWEN_HOME>/extensions/<name>/`，且 `ExtensionStore` 在全局强制校验扩展名唯一。传入 `--scope workspace` 只是为这唯一一份产物写入 `defaultActivation: 'disabled'` 及对应工作区的 `enabled` 覆盖策略。
+在现有 Extension Management V2（[extension-management-v2.md](extension-management-v2.md)）架构下，所有已安装扩展都唯一存放在 `<QWEN_HOME>/extensions/<name>/`，且 `ExtensionStore` 在全局强制校验扩展名（不区分大小写）唯一。传入 `--scope workspace` 只是为这唯一一份产物写入 `defaultActivation: 'disabled'` 及对应工作区的 `enabled` 覆盖策略。
 
 因此，开发者无法在同一台机器的不同工作区里同时运行同名扩展的不同版本或不同本地 `link` 分支，也无法在共享同一版本产物时隔离不同工作区的配置。
 
-`#18339` 早期讨论的方案是把扩展物理装进 `<workspace>/.qwen/extensions/<name>/` 并另建第二套按工作区隔离的事务 Store。虽然形态上与 `.qwen/skills/` 对称，但 Extension 具备可执行能力（MCP 进程、Shell/HTTP Hooks、LSP、JS Workflows、Channels），将可执行产物放入业务 Git 仓库会引入显著的安全与架构复杂度：包括 `git pull` 绕过项目级 Hook/MCP 审批、在工作区内暴露新的 Auto-Mode 自我修改提权面、维护双 Store 事务与同盘 `.extension-tmp/`、双 generation 同步以及跨 Store 凭证引用计数。
+`#18339` 早期讨论的方案是把扩展物理装进 `<workspace>/.qwen/extensions/<name>/` 并另建第二套按工作区隔离的事务 Store。虽然形态上与 `.qwen/skills/` 对称，但 Extension 具备可执行能力（MCP 进程、Shell/HTTP Hooks、LSP、JS Workflows、Channels），将可执行产物放入业务 Git 仓库会引入显著的安全与架构复杂度：包括 `git pull` 绕过项目级 Hook/MCP 审批、在工作区内暴露新的 Auto-Mode 自我修改提权面、维护双 Store 事务与跨文件系统 `.extension-tmp/` 暂存、双 generation 同步以及跨 Store 凭证引用计数。
 
 ## 目标与非目标
 
@@ -89,7 +89,7 @@ npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来�
 
 复制版本化产物时会跳过源目录根部的设置文件和安装元数据。对内容寻址的来源，如果安装会复制符号链接指向的内容，就将这些内容纳入摘要。
 
-版本化安装的用户级配置在同名扩展的不同版本之间共享。非敏感值存放在 `extension-store/user-settings/<name>/.env`，并在同名不同来源之间共享。敏感值使用按已解析安装来源稳定（即去掉版本键后的扩展稳定 ID）、而非按版本 ID 变化的 Keychain 命名空间。解析为不同产物的同名扩展相互隔离各自的密钥；解析为相同产物并去重复用的等价扩展共享其用户设置（含密钥），且不会再次提示。非敏感偏好保持按名共享。切换、卸载或回收版本槽位会保留用户级配置。工作区级配置仍优先于用户级配置，并按版本与工作区隔离。安装只询问两层配置中都缺失的值。全局主安装保留既有配置存储方式。
+版本化安装的非敏感用户级配置存放在 `extension-store/user-settings/<name>/.env`，并在同名扩展的不同来源之间共享。敏感值使用按已解析安装来源稳定（即去掉版本键后的扩展稳定 ID）、而非按版本 ID 变化的 Keychain 命名空间：解析为不同产物的同名扩展相互隔离各自的密钥，解析为相同产物并去重复用的等价扩展共享其用户设置（含密钥），且不会再次提示。切换、卸载或回收版本槽位会保留用户级配置。工作区级配置仍优先于用户级配置，并按版本与工作区隔离。安装只询问两层配置中都缺失的值。全局主安装保留既有配置存储方式。
 
 在受信任的工作区，运行时会把当前选中版本声明的配置传给它的 MCP 服务器。配置值只保存在对应的服务器配置中，不进入进程全局环境或扩展目录视图。
 
@@ -106,7 +106,7 @@ CLI 设置命令对版本槽位使用这套隔离存储。
 
 - `qwen extensions install <source> --scope workspace`：安装到版本槽位（若完全同版已存在则幂等复用），并仅为当前工作区互斥激活。
 - `qwen extensions link <path> --scope workspace`：将本地源码分支链接到当前工作区专属的版本槽位。
-- `qwen extensions list [--all]`：默认显示全局主安装与当前工作区激活的版本。`--all` 显示所有已安装的版本、槽位名及绑定的工作区路径。
+- `qwen extensions list [--all]`：默认显示当前工作区的生效视图（当前工作区绑定的各版本，无论启用或禁用，以及未被遮蔽的全局主安装）。`--all` 显示所有已安装的版本、槽位名及绑定的工作区路径。
 - `qwen extensions uninstall <name> [--slot <slot|primary>]`：移除当前工作区的版本绑定。可用 `list --all` 显示的精确槽位名（或 `primary` 指定被遮蔽的全局主安装）显式选择目标。版本化产物在最后一个引用移除后仍保留，需通过 `prune` 回收。卸载全局主安装仍会删除其产物。
 - `qwen extensions prune [--dry-run] [--missing-workspaces]`：回收无引用的版本槽位（可选先清除已删除工作区的失效绑定）。
 
@@ -114,7 +114,7 @@ CLI 设置命令对版本槽位使用这套隔离存储。
 
 - **旧版二进制兼容**：旧版二进制忽略 `<QWEN_HOME>/extension-versions/`，继续读写 `<QWEN_HOME>/extensions/` 与 `extension-enablement.json`（同名多版本时按主/默认条目确定性投影）。
 - **Daemon 兼容**：现有 Daemon 请求指定工作区激活时，仍安装主副本，并只在该工作区启用。CLI 的工作区安装和链接命令会明确请求版本槽位。
-- **目录重命名与临时 Worktree**：重命名后的工作区使用新的路径键，与现有 Folder Trust 和 V2 激活语义一致。旧路径的引用会保留。
+- **目录重命名与临时 Worktree**：重命名后的工作区使用新的路径键，与现有 Folder Trust 和 V2 激活语义一致。旧路径的引用会保留，直到执行 `qwen extensions prune --missing-workspaces` 显式清除。
 - **团队共享**：通过 Git 共享项目推荐扩展有意与二进制产物存储解耦，留待后续声明式项目清单方案实现。
 
 ## 验证计划与验收标准

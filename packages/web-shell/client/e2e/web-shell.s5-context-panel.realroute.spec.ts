@@ -30,8 +30,13 @@ test('context usage renders from a real loopback HTTP backend @smoke', async ({
     .locator('[data-web-shell-composer-editor]')
     .first()
     .waitFor({ state: 'visible' });
-  // Open via the composer context ring, exercising the real route.
+  // Open via the composer context ring popover, exercising the real route.
   await page.locator('[data-web-shell-context-usage]').click();
+  const popover = page.locator('[data-web-shell-context-popover]');
+  await expect(popover).toBeVisible();
+  await popover
+    .getByRole('button', { name: 'View details', exact: true })
+    .click();
   const aside = page.locator('aside[aria-label="Right panel"]');
   await expect(aside).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Context Usage' })).toBeVisible();

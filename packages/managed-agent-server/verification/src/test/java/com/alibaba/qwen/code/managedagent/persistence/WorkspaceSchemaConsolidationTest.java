@@ -61,11 +61,13 @@ class WorkspaceSchemaConsolidationTest {
         var parent = new ContextBinding("tenant", "root", 1, "storage", ".", "config", 1);
         long now = System.currentTimeMillis();
         var admitted = store.admit("tenant", "parent-session", "run", parent, now);
-        var first = store.claim(admitted, "old-worker", now, 100);
-        var second = store.claim(admitted, "new-worker", now + 101, 1000);
+        var first = store.claim(admitted, "old-worker", now, 60_000);
+        assertThat(store.claim(admitted, "new-worker", now + 60_001, 60_000)).isNull();
+        jdbc.update("UPDATE ma_operation SET claim_until = claim_until - 60001");
+        var second = store.claim(admitted, "new-worker", now, 60_000);
         assertThat(second.claimGeneration()).isEqualTo(first.claimGeneration() + 1);
         assertThat(store.transition(first, "old-worker", JdbcChildWorkspaceStore.READY, Map.of(), now + 102)).isFalse();
-        assertThat(store.renew(first, "old-worker", now + 2000, now + 102)).isFalse();
+        assertThat(store.renew(first, "old-worker", 60_000, now + 102)).isFalse();
         assertThat(store.transition(second, "new-worker", JdbcChildWorkspaceStore.READY,
                 Map.of("base_commit", "base", "child_cwd_relative", "children/run"), now + 102)).isTrue();
         store.release(first, "old-worker", now + 103);
@@ -126,7 +128,7 @@ class WorkspaceSchemaConsolidationTest {
         var storage = new ContextBinding("tenant", "root", 1, "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         long now = System.currentTimeMillis();
         var admitted = store.admit("tenant", "parent", "run", storage, now);
-        var original = store.claim(admitted, "original-worker", now, 1000);
+        var original = store.claim(admitted, "original-worker", now, 60_000);
         String step = authority.holdForMaintenance(storage, admitted.childWorkspaceId(), original.claimGeneration());
         String originalHolder = jdbc.queryForObject("SELECT holder_id FROM ma_storage_owner", String.class);
         assertThat(authority.releaseStaleMaintenance(now + 60_000, 0)).isZero();
@@ -136,14 +138,15 @@ class WorkspaceSchemaConsolidationTest {
         assertThat(identity.get("recoveryBlocker")).isEqualTo("maintenance_stop_unverified");
         assertThatThrownBy(() -> recovery.reconcileAfterReboot(storage, admitted.childWorkspaceId(), original.claimGeneration(),
                 (String) identity.get("executionId"))).isInstanceOf(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException.class);
-        assertThat(store.claim(admitted, "replacement-worker", now + 1001, 60_000)).isNull();
+        jdbc.update("UPDATE ma_operation SET claim_until = claim_until - 60001");
+        assertThat(store.claim(admitted, "replacement-worker", now, 60_000)).isNull();
         assertThat(recovery.inspect(storage, admitted.childWorkspaceId(), original.claimGeneration())).isEqualTo(identity);
         assertThat(jdbc.queryForObject("SELECT maintenance_generation FROM ma_storage_owner", Long.class))
                 .isEqualTo(original.claimGeneration());
         authority.releaseMaintenance(storage, admitted.childWorkspaceId(), original.claimGeneration() + 1, step);
         assertThat(jdbc.queryForObject("SELECT holder_id FROM ma_storage_owner", String.class)).isEqualTo(originalHolder);
         authority.releaseMaintenance(storage, admitted.childWorkspaceId(), original.claimGeneration(), step);
-        var replacement = store.claim(admitted, "replacement-worker", now + 1001, 60_000);
+        var replacement = store.claim(admitted, "replacement-worker", now, 60_000);
         authority.holdForMaintenance(storage, admitted.childWorkspaceId(), replacement.claimGeneration());
         assertThat(jdbc.queryForObject("SELECT holder_id FROM ma_storage_owner", String.class)).isNotEqualTo(originalHolder);
     }

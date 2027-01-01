@@ -9,6 +9,9 @@ import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 import type { DaemonReasoningControls } from '@qwen-code/web-shell/daemon-react-sdk';
 
 export type SelectionResult = void | boolean | Promise<void | boolean>;
+export type EffortSelectOptions =
+  | 'toggle'
+  | { dismiss?: boolean; source?: 'toggle' };
 type Choice = { id: string; effort: ReasoningSelection };
 
 export function reasoningPreviewSupports(
@@ -138,7 +141,10 @@ export function useComposerEffort({
   }, [key, scope.sessionId]);
 
   const selectEffort = useCallback(
-    async (value: ReasoningSelection, source?: 'toggle') => {
+    async (
+      value: ReasoningSelection,
+      sourceOrOptions?: EffortSelectOptions,
+    ) => {
       if (
         request.current ||
         !onEffort ||
@@ -147,6 +153,14 @@ export function useComposerEffort({
         !reasoningPreviewSupports(reasoning, value)
       )
         return;
+      const source =
+        typeof sourceOrOptions === 'string'
+          ? sourceOrOptions
+          : sourceOrOptions?.source;
+      const dismiss =
+        typeof sourceOrOptions === 'string'
+          ? false
+          : (sourceOrOptions?.dismiss ?? !source);
       const token = Symbol();
       request.current = token;
       setBusy(true);
@@ -156,7 +170,7 @@ export function useComposerEffort({
           : onEffort(value));
         if (token !== request.current || result === false) return;
         remember(key, { id: currentModel, effort: value });
-        if (!source) close();
+        if (dismiss) close();
       } catch {
         // The owning surface reports action errors.
       } finally {
@@ -170,8 +184,8 @@ export function useComposerEffort({
   );
 
   async function selectModel(id: string, effort?: ReasoningSelection) {
-    if (request.current || disabled || !onModel) return;
     if (id === currentModel && effort) return selectEffort(effort);
+    if (request.current || disabled || !onModel) return;
     const token = Symbol();
     request.current = token;
     setBusy(true);

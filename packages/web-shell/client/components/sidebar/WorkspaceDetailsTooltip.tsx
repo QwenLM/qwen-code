@@ -23,8 +23,9 @@ import {
   SquareTerminalIcon,
   WebhookIcon,
 } from 'lucide-react';
+import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { useI18n } from '../../i18n';
-import { BranchPickerPopover } from '../BranchPickerPopover';
+import type { BranchPickerPopover } from '../BranchPickerPopover';
 import {
   deriveStatus,
   gitBranchAriaLabel,
@@ -42,7 +43,10 @@ import {
   type WorkspaceSessionStats,
 } from './workspaceOverviewModel';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
-import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
+import {
+  getSessionDetailsFocus,
+  SidebarHoverSuppressionContext,
+} from './sidebar-hover-suppression';
 import sidebarStyles from './WebShellSidebar.module.css';
 
 function cx(...classes: Array<string | false | undefined>): string {
@@ -86,13 +90,18 @@ interface WorkspaceDetailsTooltipProps {
    * plain-text summary the demand-loading pass left behind.
    */
   gitActions?: {
+    // Only the local sidebar can import the daemon-backed picker at runtime.
+    BranchPickerPopover: typeof BranchPickerPopover;
     workspaceCwd: string;
     onOpenDiff: () => void;
     onOpenCommit?: () => void;
+    onOpenPrs?: () => void;
+    onOpenWorktrees?: () => void;
     onStatusRefreshed: (status: DaemonWorkspaceGitStatus) => void;
     /** A checkout creates no SSE event, so the row must re-read the branch. */
     onBranchChanged: () => void;
   };
+  onOpenGit?: (trigger: HTMLButtonElement | null) => void;
   onOpenChange?: (open: boolean) => void;
   /**
    * Optional handler invoked when the user clicks a manageable overview row
@@ -188,12 +197,14 @@ export function WorkspaceDetailsTooltip({
   onOpenPathLocally,
   onOpenTerminalLocally,
   gitActions,
+  onOpenGit,
   onOpenChange,
   onOpenOverviewItem,
   manageableItems,
   children,
 }: WorkspaceDetailsTooltipProps) {
   const { t, isRtl } = useI18n();
+  const narrow = useIsLargeScreen('(max-width: 639px)');
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
   const [open, setOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -277,7 +288,12 @@ export function WorkspaceDetailsTooltip({
     if ((byHover && hoverSuppressedRef.current) || open) return;
     window.clearTimeout(openTimerRef.current);
     openTimerRef.current = window.setTimeout(() => {
-      if (byHover && hoverSuppressedRef.current) return;
+      if (
+        byHover &&
+        (hoverSuppressedRef.current ||
+          getSessionDetailsFocus(anchorRef.current).keyboardOwned)
+      )
+        return;
       openedByHoverRef.current = byHover;
       setOpen(true);
     }, 300);
@@ -406,6 +422,13 @@ export function WorkspaceDetailsTooltip({
           const pointerType = lastPointerDownTypeRef.current;
           lastPointerDownTypeRef.current = null;
           if (pointerType === 'touch') return;
+          if (
+            event.target instanceof HTMLElement &&
+            (event.target.dataset.webShellSuppressTooltipFocus === '1' ||
+              event.target.closest('[data-workspace-actions]'))
+          ) {
+            return;
+          }
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay(false);
           }
@@ -419,6 +442,7 @@ export function WorkspaceDetailsTooltip({
         onKeyDownCapture={() => {
           lastPointerDownTypeRef.current = null;
         }}
+        onDragStartCapture={() => close(false)}
         onPointerDownCapture={(event) => {
           lastPointerDownTypeRef.current = event.pointerType || null;
           close();
@@ -429,7 +453,7 @@ export function WorkspaceDetailsTooltip({
       </PopoverAnchor>
       <PopoverContent
         ref={contentRef}
-        side={isRtl ? 'left' : 'right'}
+        side={narrow ? 'bottom' : isRtl ? 'left' : 'right'}
         align="start"
         sideOffset={0}
         collisionBoundary={collisionBoundary ?? undefined}
@@ -510,7 +534,7 @@ export function WorkspaceDetailsTooltip({
             // and rely on portal mount order; on narrow/touch viewports the branch
             // picker opens as a Drawer whose z-index explicitly exceeds
             // --web-shell-popover-z-index so it still paints above this card.
-            <BranchPickerPopover
+            <gitActions.BranchPickerPopover
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}
               workspaceCwd={gitActions.workspaceCwd}
@@ -520,6 +544,8 @@ export function WorkspaceDetailsTooltip({
               onStatusRefreshed={gitActions.onStatusRefreshed}
               onOpenDiff={gitActions.onOpenDiff}
               onOpenCommit={gitActions.onOpenCommit}
+              onOpenPrs={gitActions.onOpenPrs}
+              onOpenWorktrees={gitActions.onOpenWorktrees}
             >
               <button
                 type="button"
@@ -542,7 +568,27 @@ export function WorkspaceDetailsTooltip({
                   aria-hidden="true"
                 />
               </button>
-            </BranchPickerPopover>
+            </gitActions.BranchPickerPopover>
+          ) : onOpenGit ? (
+            <button
+              type="button"
+              className={cx(
+                sidebarStyles.sessionDetailsRow,
+                sidebarStyles.sessionDetailsRowButton,
+              )}
+              aria-label={`${t('branchPicker.label')}: ${gitBranchAriaLabel(branch, gitStatus, t)}`}
+              data-web-shell-workspace-git
+              onClick={() => {
+                close(false);
+                onOpenGit(anchorRef.current?.querySelector('button') ?? null);
+              }}
+            >
+              {branchRowContent}
+              <ChevronRightIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+            </button>
           ) : (
             <div className={sidebarStyles.sessionDetailsRow}>
               {branchRowContent}

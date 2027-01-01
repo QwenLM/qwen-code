@@ -295,9 +295,24 @@ describe('Desktop OSS mirror workflow', () => {
     expect(prepare.outputs.already_published).toBe(
       '${{ steps.published.outputs.already_published }}',
     );
-    expect(releaseYaml.jobs.build.needs).toBe('prepare');
-    expect(releaseYaml.jobs.build.if).toBe(
+    expect(releaseYaml.jobs.build_runtime.needs).toBe('prepare');
+    expect(releaseYaml.jobs.build_runtime.if).toBe(
       "${{ needs.prepare.outputs.already_published != 'true' }}",
+    );
+    expect(releaseYaml.jobs.build_dry_run.needs).toEqual([
+      'prepare',
+      'build_runtime',
+    ]);
+    expect(releaseYaml.jobs.build_dry_run.if).toBe(
+      "${{ needs.prepare.outputs.already_published != 'true' && github.event_name != 'release' && inputs.dry_run != false }}",
+    );
+    expect(releaseYaml.jobs.build.needs).toEqual([
+      'prepare',
+      'desktop_shell',
+      'build_runtime',
+    ]);
+    expect(releaseYaml.jobs.build.if).toBe(
+      "${{ needs.prepare.outputs.already_published != 'true' && (github.event_name == 'release' || inputs.dry_run == false) && github.repository == 'QwenLM/qwen-code' }}",
     );
     expect(releaseYaml.jobs.publish.needs).toContain('prepare');
     expect(releaseYaml.jobs.publish.if).toBe(
@@ -444,9 +459,7 @@ describe('Desktop OSS mirror workflow', () => {
 
   it('mirrors only published stable Desktop releases', () => {
     expect(syncWorkflow).not.toContain('pull_request:');
-    expect(releaseWorkflow).toContain(
-      "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || 'publish' }}",
-    );
+    expect(releaseYaml.concurrency.group).toMatch(/^desktop-release-/);
     // Both flags write the same tag; splitting the group would race them.
     expect(releaseYaml.concurrency.group).not.toContain('inputs.draft');
     expect(releaseYaml.concurrency.group).not.toContain('inputs.clobber');
@@ -507,6 +520,44 @@ describe('Desktop OSS mirror workflow', () => {
     expect(checkWorkflow).toContain("actions: 'read'");
     expect(checkWorkflow).toContain("contents: 'write'");
     expect(checkWorkflow).toContain("id-token: 'write'");
+    expect(checkWorkflow).toContain("issues: 'write'");
+    expect(checkWorkflow).toContain("pull-requests: 'read'");
+  });
+
+  it('files and reconciles failure issues only for real Desktop releases', () => {
+    const report = releaseYaml.jobs['report-failure'];
+    const reconcile = releaseYaml.jobs['reconcile-failure'];
+    for (const job of [report, reconcile]) {
+      expect(job.if).toContain("github.repository == 'QwenLM/qwen-code'");
+      expect(job.if).toContain("github.event_name != 'workflow_call'");
+      expect(job.if).toContain(
+        "(github.event_name == 'release' || (!inputs.verify_only && inputs.dry_run == false))",
+      );
+      expect(job.needs).toEqual([
+        'prepare',
+        'desktop_shell',
+        'build_runtime',
+        'build',
+        'verify_rpm_install',
+        'publish',
+        'sync-oss',
+      ]);
+    }
+    for (const jobName of [
+      'prepare',
+      'desktop_shell',
+      'build_runtime',
+      'build',
+      'verify_rpm_install',
+      'publish',
+      'sync-oss',
+    ]) {
+      expect(report.if).toContain(`needs.${jobName}.result == 'failure'`);
+    }
+    expect(reconcile.if).toContain("needs.sync-oss.result == 'success'");
+    expect(reconcile.if).toContain(
+      "(github.event_name == 'workflow_dispatch' && (inputs.draft == true || inputs.prerelease == true) && needs.sync-oss.result == 'skipped')",
+    );
   });
 
   it('configures the STS session token and authenticates before configuring', () => {
@@ -788,22 +839,31 @@ describe('Desktop OSS mirror workflow', () => {
     const publish = getWorkflowJob(releaseWorkflow, 'publish');
     expect(publish).toContain("environment:\n      name: 'production-release'");
   });
+
+  it('publishes Desktop releases and stable feed with the CI bot PAT', () => {
+    const createStep = releaseYaml.jobs.publish.steps.find(
+      ({ name }) => name === 'Create GitHub release',
+    );
+    expect(createStep.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(feedUpdateStep.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
+  });
 });
 
 describe('Desktop release event', () => {
-  it('limits the signing environment to official RPM builds outside dry runs', () => {
-    const { prepare, build } = releaseYaml.jobs;
+  it('limits the signing environment to official builds outside dry runs', () => {
+    const { prepare, build_dry_run: dryRun, build } = releaseYaml.jobs;
     const key = prepare.steps.find((step) => step.id === 'rpm_key');
     expect(key.if).toBe(
       "github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || inputs.dry_run == false)",
     );
     expect(key.run).toContain('packages/desktop/RPM-GPG-KEY-Qwen-Code');
-    const scope =
-      "matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != ''";
+    expect(dryRun.environment).toBeUndefined();
     expect(build.environment).toEqual({
-      name: `\${{ ${scope} && 'production-release' || '' }}`,
+      name: 'production-release',
       deployment: false,
     });
+    const scope =
+      "matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != ''";
     const installers = build.steps.find((step) => step.id === 'installers');
     for (const secret of [
       'TAURI_SIGNING_RPM_KEY',
@@ -902,16 +962,18 @@ describe('Desktop release event', () => {
     const uploads = build.steps.filter((step) =>
       step.uses?.startsWith('actions/upload-artifact@'),
     );
-    expect(uploads).toHaveLength(2);
+    expect(uploads).toHaveLength(3);
     const metadata = uploads.find((step) => step.if === 'inputs.verify_only');
     expect(metadata.with).toMatchObject({
       path: '${{ runner.temp }}/verified-updates/*',
       'if-no-files-found': 'error',
       'retention-days': 1,
     });
-    expect(uploads.find((step) => step !== metadata).if).toContain(
-      '!inputs.verify_only',
-    );
+    const releaseUploads = uploads.filter((step) => step !== metadata);
+    expect(releaseUploads).toHaveLength(2);
+    for (const upload of releaseUploads) {
+      expect(upload.if).toContain('!inputs.verify_only');
+    }
     const verifier = build.steps.find((step) =>
       step.run?.includes('verify-desktop-updater.mjs'),
     );
@@ -931,7 +993,7 @@ describe('Desktop release event', () => {
 
   it('installs historical Qwen Code refs with their available lockfile', () => {
     const install = getWorkflowStep(
-      getWorkflowJob(releaseWorkflow, 'build'),
+      getWorkflowJob(releaseWorkflow, 'build_runtime'),
       'Install Qwen Code dependencies',
     );
     expect(install).toContain("shell: 'bash'");

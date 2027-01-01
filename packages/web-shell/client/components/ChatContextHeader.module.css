@@ -3,6 +3,7 @@
   min-width: 0;
   min-height: 52px;
   flex: 1 1 auto;
+  container-type: inline-size;
   align-items: center;
   gap: 0;
   padding-block: 8px;
@@ -11,7 +12,7 @@
 
 .content {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   color: var(--foreground);
   font-size: var(
     --web-shell-text-base,
@@ -147,9 +148,7 @@
   white-space: nowrap;
 }
 
-/* Stacked-session position. Deliberately narrower than the parent breadcrumb:
-   it carries a position, not a name, so the full phrase stays in aria-label
-   and title while the pill shows only `2/3`. */
+/* Keep the position compact even when a warning replaces the layers icon. */
 .stackEntry {
   display: inline-flex;
   flex: 0 0 auto;
@@ -255,10 +254,8 @@ button.stackEntry:focus-visible {
     max-width: min(110px, 34%);
   }
 
-  /* The position alone is enough here; the icon would cost a third of the
-     pill's width on a header that already truncates the session title. Match
-     the collapsed breadcrumb's 30px box. */
-  .stackEntry svg {
+  /* A direct jump has no chooser where a touch user could see the blocker. */
+  .stackEntry .stackEntryLayers {
     display: none;
   }
 
@@ -275,6 +272,20 @@ button.stackEntry:focus-visible {
   .stackEntryReadOnly {
     display: none;
   }
+}
+
+.location {
+  display: flex;
+  min-width: 0;
+  max-width: 40%;
+  flex: 0 1 auto;
+  align-items: center;
+  overflow: hidden;
+  margin-inline: 8px;
+}
+
+.location:empty {
+  display: none;
 }
 
 .actions {
@@ -312,10 +323,33 @@ button.workspaceIcon {
   background: var(--accent);
 }
 
-.workspaceIcon svg {
+.workspaceIcon > svg,
+.workspaceIconFolder {
   width: 15px;
   height: 15px;
   stroke-width: 1.7;
+}
+
+.workspaceRemoteWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.workspaceRemoteBadge {
+  position: absolute;
+  inset-inline-end: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  padding: 1px;
+  border-radius: 50%;
+  background: var(--background);
+  color: var(--agent-blue-500);
+  stroke-width: 2;
+  pointer-events: none;
 }
 
 /* The tooltip is the only place the workspace behind an icon-only trigger can
@@ -459,8 +493,9 @@ button.workspaceIcon {
     min-height: 44px;
   }
 
-  .action[aria-haspopup='menu'],
-  .action[data-testid='chat-header-new-session'] {
+  .header[data-compact] .action,
+  .header[data-compact] button.workspaceIcon,
+  .action[aria-haspopup='menu'] {
     min-width: 44px;
   }
 }
@@ -468,6 +503,10 @@ button.workspaceIcon {
 @media (max-width: 420px) {
   .header {
     padding-inline: 2px 4px;
+  }
+
+  .location {
+    margin-inline: 4px;
   }
 
   .actions {

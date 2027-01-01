@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
 import com.alibaba.qwen.code.managedagent.ManagedExtensionProjectionContractTest;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.RestoreHead;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedRecoveryImages.PublishRequest;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -124,6 +125,27 @@ class ManagedRecoveryImagesTest {
     }
 
     @Test
+    void aPublicationAndTheSealResolveInEitherOrder() {
+        // Publication first: the image outlives the seal and is offered to the successor.
+        RestoreHead first = head();
+        var bound = images.publish(TENANT, SESSION, TOKEN, request(first, "bound", "one"));
+        seal(first);
+        journal.acquire();
+        assertThat(images.select(TENANT, WORKSPACE, SESSION, head())).isEqualTo(bound);
+
+        // Seal first: a publication the Store reads only afterwards is refused,
+        // and stays refused after a successor takes over.
+        commitMonitor("image-monitor-1");
+        RestoreHead second = head();
+        var late = request(second, "late", "two");
+        seal(second);
+        assertCode(() -> images.publish(TENANT, SESSION, TOKEN, late), "managed_session_writer_conflict");
+        journal.acquire();
+        assertCode(() -> images.publish(TENANT, SESSION, TOKEN, late), "managed_session_writer_conflict");
+        assertThat(images.select(TENANT, WORKSPACE, SESSION, head())).isEqualTo(bound);
+    }
+
+    @Test
     void retirementDeletesTheImagesBeforeCollectionCompletes() {
         images.publish(TENANT, SESSION, TOKEN, request(head(), "retired", "body"));
         jdbc.update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
@@ -140,6 +162,11 @@ class ManagedRecoveryImagesTest {
 
     private RestoreHead head() {
         return sessions.restore(TENANT, WORKSPACE, SESSION, TOKEN);
+    }
+
+    private void seal(RestoreHead head) {
+        tx.executeWithoutResult(status -> sessions.sealWriter(TENANT, SESSION, TOKEN,
+                new SealWriterRequest(WORKSPACE, WRITER, head.writerGeneration())));
     }
 
     private void commitMonitor(String name) {

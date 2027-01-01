@@ -107,6 +107,38 @@ describe('<ScrollableList /> mouse scrolling', () => {
     expect(lastFrame()).toContain('item-0');
   });
 
+  it('ignores wheel events outside the viewport rect so dropdown wheel does not bleed through', async () => {
+    const listRef = createRef<ScrollableListRef<Item>>();
+    const renderItem = ({ item }: { item: Item }) => <Text>{item.label}</Text>;
+    const Wrapper = () => (
+      <ScrollableList<Item>
+        ref={listRef}
+        hasFocus
+        data={makeItems(50)}
+        renderItem={renderItem}
+        estimatedItemHeight={estimatedItemHeight}
+        keyExtractor={keyExtractor}
+        initialScrollIndex={0}
+        containerHeight={5}
+        width={40}
+        showScrollbar={false}
+      />
+    );
+
+    const { stdin, rerender } = render(withKeypress(<Wrapper />));
+    rerender(withKeypress(<Wrapper />));
+    await act(async () => {});
+    expect(listRef.current?.getScrollState().scrollTop).toBe(0);
+
+    // Viewport mock is { x: 0, y: 0, width: 40, height: 5 } (1-based rows 1..5).
+    // Wheel at row 12 (e.g. over a suggestion dropdown below the transcript) must be ignored.
+    await act(async () => {
+      for (let i = 0; i < 5; i++) stdin.write(wheelDown(5, 12));
+    });
+    await flushScrollFrame();
+    expect(listRef.current?.getScrollState().scrollTop).toBe(0);
+  });
+
   it('preserves one row per event for a wheel burst within the viewport budget', async () => {
     const listRef = createRef<ScrollableListRef<Item>>();
     const renderItem = ({ item }: { item: Item }) => <Text>{item.label}</Text>;

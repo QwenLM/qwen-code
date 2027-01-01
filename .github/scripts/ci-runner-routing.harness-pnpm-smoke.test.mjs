@@ -110,6 +110,39 @@ describe('harness-ci.yml and pnpm-worktree-smoke.yml ECS routing', () => {
     );
   });
 
+  it('harness-ci.yml runs for the trees the new CLI is built from', () => {
+    assert.deepEqual(harnessDoc.on.pull_request.paths, [
+      'packages/acp-protocol/**',
+      'packages/harness/**',
+      'packages/qwen/**',
+      'packages/serve/**',
+      'packages/settings/**',
+      '.github/workflows/harness-ci.yml',
+      '!packages/serve/**/*.md',
+      '!packages/serve/**/*.test.*',
+      '!packages/serve/**/*.spec.*',
+      '!packages/serve/**/__tests__/**',
+      '!packages/serve/**/__snapshots__/**',
+      '!packages/settings/**/*.md',
+      '!packages/settings/**/*.test.*',
+      '!packages/settings/**/*.spec.*',
+      '!packages/settings/**/__tests__/**',
+      '!packages/settings/**/__snapshots__/**',
+    ]);
+    // Negations must stay scoped to packages/serve and packages/settings so
+    // packages/qwen tests and packages/harness tests/SKILL.md remain gated.
+    const negations = harnessDoc.on.pull_request.paths.filter((p) =>
+      p.startsWith('!'),
+    );
+    for (const pattern of negations) {
+      assert.match(
+        pattern,
+        /^!packages\/(?:serve|settings)\//,
+        `unexpected negation outside serve/settings: ${pattern}`,
+      );
+    }
+  });
+
   it('harness-ci.yml routes trusted PRs and dispatches to ECS with hosted fallbacks', () => {
     const runsOn = String(harnessJob['runs-on']);
     assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);

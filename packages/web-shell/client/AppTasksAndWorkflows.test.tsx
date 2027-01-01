@@ -1516,6 +1516,28 @@ describe('App session callbacks', () => {
     );
   });
 
+  it('localizes an uncertain workflow start without announcing failure', async () => {
+    const onToast = vi.fn();
+    testState.notices = [
+      {
+        id: 'start-timeout',
+        operation: 'run_saved_workflow',
+        category: 'user_action',
+        severity: 'error',
+        code: 'daemon.run_saved_workflow.failed',
+        message: 'English fallback',
+        workflowStartError: 'startTimeout',
+        createdAt: Date.now(),
+      },
+    ];
+    renderApp({ language: 'zh-CN', onToast });
+    await flush();
+    expect(onToast).toHaveBeenCalledWith(
+      'error',
+      expect.stringMatching(/可能已启动.*刷新.*运行中.*历史/),
+    );
+  });
+
   it('provides the Workflow menu by default and honors explicit action lists', () => {
     const { rerender } = renderApp();
     expect(testState.latestChatEditorProps?.visibleToolbarActions).toEqual(
@@ -1975,6 +1997,12 @@ describe('App session callbacks', () => {
   });
 
   it('opens details and compresses through the composer with the header entry hidden', async () => {
+    const usageConnection = mockConnection as typeof mockConnection & {
+      tokenCount?: number;
+      contextWindow?: number;
+    };
+    usageConnection.tokenCount = 338;
+    usageConnection.contextWindow = 1000;
     mockConnection.commands = [
       { name: 'compress', description: '', source: 'builtin-command' },
     ];
@@ -2014,8 +2042,8 @@ describe('App session callbacks', () => {
     );
     const panelButton = Array.from(
       document.body.querySelectorAll('button'),
-    ).find((button) => button.textContent === 'Compressing…')!;
-    expect(panelButton.disabled).toBe(true);
+    ).find((button) => button.textContent === 'Cancel compression')!;
+    expect(panelButton.disabled).toBe(false);
     await act(async () => {
       finish({ stopReason: 'end_turn' });
       await compression;
@@ -2023,9 +2051,7 @@ describe('App session callbacks', () => {
     expect(
       testState.latestChatEditorProps!.contextUsageControls?.result?.kind,
     ).toBe('completed');
-    expect(document.body.textContent).toContain(
-      'Compression completed. Context usage refreshed.',
-    );
+    expect(document.body.textContent).toContain('Compressed: 338 → 60 tokens');
   });
 
   it('keeps composer controls stable when an unrelated pane registers or leaves', async () => {
@@ -2732,6 +2758,24 @@ describe('App session callbacks', () => {
       await flush();
       expect(testState.latestBtwMessageProps?.isPending).toBe(true);
 
+      scope.dataset.webShellAnalysisPanel = 'dock';
+      act(() => {
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        mockSessionActions.btwSessionStream.mock.calls.at(-1)?.[1]?.signal
+          ?.aborted,
+      ).toBe(false);
+      expect(testState.latestBtwMessageProps?.isPending).toBe(true);
+      delete scope.dataset.webShellAnalysisPanel;
+
       // A keyboard scope is not a text surface; a button inside it cancels.
       const event = new KeyboardEvent('keydown', {
         key,
@@ -3143,59 +3187,6 @@ describe('App session callbacks', () => {
     await flush();
     expect(document.querySelector('[class*="btwPanel"]')).toBeNull();
   });
-
-  it.each(['Enter', ' '])(
-    'keeps a settled explanation when %s is consumed by the waiting minigame',
-    async (key) => {
-      const shell: DaemonSessionShellTaskStatus = {
-        kind: 'shell',
-        id: 'shell-running',
-        label: 'npm run build',
-        description: 'npm run build',
-        status: 'running',
-        startTime: 2,
-        runtimeMs: 20,
-        command: 'npm run build',
-        cwd: '/tmp/project',
-      };
-      // Render the StreamingStatus trailing slot so the real minigame trigger
-      // mounts, and keep the streaming state non-idle so the open flag sticks.
-      testState.streamingState = 'responding';
-      testState.renderStreamingTrailing = true;
-      const { container } = renderApp();
-      await flush();
-      const trigger = container.querySelector(
-        '[data-component="waiting-minigame-trigger"]',
-      );
-      expect(trigger).not.toBeNull();
-      await act(async () => {
-        trigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        await Promise.resolve();
-      });
-      await flush();
-      await act(async () => {
-        testState.latestTaskChipsOnExplainTask?.(shell);
-        await Promise.resolve();
-      });
-      await flush();
-      expect(testState.latestBtwMessageProps?.isPending).toBe(false);
-      testState.prompt = '';
-
-      // The open minigame owns Enter/Space (pause/restart); the guard yields,
-      // so the settled explanation survives. Panel survival is decided by the
-      // guard alone, independent of whether the board also prevents default.
-      const event = new KeyboardEvent('keydown', {
-        key,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        document.body.dispatchEvent(event);
-      });
-      await flush();
-      expect(document.querySelector('[class*="btwPanel"]')).not.toBeNull();
-    },
-  );
 
   it.each(['switch', 'tab', 'option', 'checkbox', 'radio'])(
     'keeps a settled explanation when Enter activates a %s',
@@ -6530,11 +6521,22 @@ describe('App session callbacks', () => {
       .querySelector('[data-testid="terminal-panel"]')
       ?.getAttribute('data-terminal-id');
     expect(terminalId).toBeTruthy();
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
-        ?.click(),
+    const close = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Terminate and close: Terminal"]',
     );
+    expect(close).not.toBeNull();
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    act(() => close?.click());
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Running commands may stop'),
+    );
+    expect(mockReleaseWebTerminal).not.toHaveBeenCalled();
+    expect(close?.isConnected).toBe(true);
+    act(() => close?.click());
+    confirm.mockRestore();
     expect(mockReleaseWebTerminal).toHaveBeenCalledWith(terminalId);
   });
 
@@ -6633,7 +6635,9 @@ describe('App session callbacks', () => {
         ],
       },
     ];
-    const { container } = renderApp();
+    const { container } = renderApp({
+      rightPanel: { items: ['review'] },
+    });
 
     act(() => {
       container
@@ -6948,7 +6952,15 @@ describe('App session callbacks', () => {
       container.querySelectorAll<HTMLButtonElement>(
         '[data-testid="environment-panel"] ul button',
       ),
-    ).find((button) => button.textContent?.includes('/opt/bin/node server.js'));
+    ).find((button) =>
+      button.textContent?.includes('Run the development server'),
+    );
+    expect(shellButton).toBeDefined();
+    // The row title prefers the description, so the raw command must stay
+    // reachable through the row tooltip.
+    expect(
+      shellButton?.querySelector('[title]')?.getAttribute('title'),
+    ).toContain('/opt/bin/node server.js');
 
     act(() => shellButton?.click());
 

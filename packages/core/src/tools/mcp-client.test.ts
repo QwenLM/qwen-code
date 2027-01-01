@@ -68,6 +68,7 @@ import {
   probeMcpServerForOAuth,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
@@ -86,6 +87,11 @@ const TEST_MCP_TOOL_IDLE_TIMEOUT_MS = 300000;
 vi.mock('node:fs', () => ({
   existsSync: mockExistsSync,
 }));
+vi.mock('../services/lazy-worktree-paths.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../services/lazy-worktree-paths.js')>();
+  return { ...actual, isLazyWorktreeSync: () => false };
+});
 vi.mock('@modelcontextprotocol/client/stdio');
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => {
   const actual =
@@ -1051,8 +1057,16 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
       expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.CONNECTED);
-      mockedClient.onerror?.(new Error('ECONNRESET'));
+      const expandedSecret = 'standalone-expanded-secret';
+      setMCPServerExpandedSecrets(serverName, [expandedSecret]);
+      mockedClient.onerror?.(new Error(`ECONNRESET argv=${expandedSecret}`));
       expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.DISCONNECTED);
+      const errorLogs = mockDebugLogger.error.mock.calls
+        .map((args) => args.map(String).join(' '))
+        .join('\n');
+      expect(errorLogs).not.toContain(expandedSecret);
+      expect(errorLogs).toContain('[redacted]');
+      expect(getMCPServerLastError(serverName)).not.toContain(expandedSecret);
       removeMCPServerStatus(serverName);
     });
 
@@ -3448,21 +3462,27 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // but `McpClient.connect()`'s catch block could still fire afterwards
       // and call `updateStatus(DISCONNECTED)`. The `isDisconnecting` guard
       // inside `McpClient.updateStatus` must prevent that resurrection.
-      closableClient(
-        { close: vi.fn() },
-        { connect: vi.fn().mockRejectedValue(new Error('connect failed')) },
+      let failConnect: (error: Error) => void = () => {};
+      const connect = vi.fn(
+        () =>
+          new Promise<void>((_, reject) => {
+            failConnect = reject;
+          }),
       );
+      closableClient({ close: vi.fn() }, { connect });
       const client = newClient('racy-server');
 
       // Kick off connect() but don't await it; it will reject and run its
       // catch block which calls updateStatus(DISCONNECTED).
       const connectPromise = client.connect();
+      await vi.waitFor(() => expect(connect).toHaveBeenCalled());
 
       // Simulate the disable path running before connect's catch fires.
       await client.disconnect();
       removeMCPServerStatus('racy-server');
 
       // Now let the rejected connect propagate.
+      failConnect(new Error('connect failed'));
       await expect(connectPromise).rejects.toThrow('connect failed');
 
       // The entry must remain absent — no resurrection.
@@ -3474,6 +3494,20 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // `removeMCPServerStatus` already dropped (persisting until process
       // exit and misattributing to a later re-added incarnation).
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
+    });
+
+    it('does not start a transport that was created after the client was closed', async () => {
+      const transport = { close: vi.fn() };
+      const connect = vi.fn();
+      closableClient(transport, { connect });
+      const client = newClient('closed-early');
+
+      const connecting = client.connect();
+      await client.disconnect();
+
+      await expect(connecting).rejects.toThrow('Connection closed');
+      expect(connect).not.toHaveBeenCalled();
+      expect(transport.close).toHaveBeenCalled();
     });
 
     it('disconnect() propagates DISCONNECTED to the global registry', async () => {

@@ -43,6 +43,7 @@ import {
   type ChatPaneStatus,
   type PaneHeaderActionsRenderer,
 } from './ChatPane';
+import type { SenderSessionOpener } from '../messageSenderContext';
 import { SplitViewMaximizedTabs } from './SplitViewMaximizedTabs';
 import { SplitViewSessionPicker } from './SplitViewSessionPicker';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -161,6 +162,10 @@ export interface SplitViewProps {
   onPanesChange?: (sessionIds: string[]) => void;
   /** Report the resolved owners of mounted panes for the app-level poller. */
   onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+  /** Report the active pane and its resolved workspace, or undefined when unknown. */
+  onActivePaneChange?: (
+    pane: { sessionId: string; workspaceCwd?: string } | undefined,
+  ) => void;
   onAssistantTurnSettled?: (event: WebShellAssistantTurnSettledEvent) => void;
   /**
    * Report panes surfacing approvals, including hidden panes. Keep stable while
@@ -177,6 +182,7 @@ export interface SplitViewProps {
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onOpenGoals?: () => void;
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
+  onOpenSession?: SenderSessionOpener;
   onOpenMonitor?: (
     task: DaemonSessionMonitorTaskStatus,
     sessionId: string,
@@ -229,6 +235,7 @@ export function SplitView({
   showSessionDetails = true,
   onPanesChange,
   onPaneWorkspacesChange,
+  onActivePaneChange,
   onAssistantTurnSettled,
   onPendingPanesChange,
   onExit,
@@ -240,6 +247,7 @@ export function SplitView({
   mountUnavailableModelTooltip,
   onOpenGoals,
   onRightPanelOpen,
+  onOpenSession,
   onOpenMonitor,
   onPaneArtifactsChange,
   registerContextUsageControls,
@@ -680,6 +688,14 @@ export function SplitView({
     onPaneWorkspacesChange([...cwds]);
   }, [onPaneWorkspacesChange, paneIds, workspaceCwd, workspaceCwdById]);
   useEffect(() => () => onPaneWorkspacesChange?.([]), [onPaneWorkspacesChange]);
+  useEffect(() => {
+    onActivePaneChange?.(
+      activeId
+        ? { sessionId: activeId, workspaceCwd: workspaceCwdById.get(activeId) }
+        : undefined,
+    );
+  }, [activeId, onActivePaneChange, workspaceCwdById]);
+  useEffect(() => () => onActivePaneChange?.(undefined), [onActivePaneChange]);
 
   const addPane = useCallback(
     (sessionId: string) => {
@@ -1245,6 +1261,7 @@ export function SplitView({
                       isActive={activeId === sessionId}
                       onApprovalChange={handleApprovalChange}
                       onStatusChange={handlePaneStatusChange}
+                      onOpenSessionInChat={onOpenSessionInChat}
                       onOpenInChat={
                         onOpenSessionInChat
                           ? () =>
@@ -1282,6 +1299,7 @@ export function SplitView({
                       }
                       onOpenGoals={onOpenGoals}
                       onRightPanelOpen={onRightPanelOpen}
+                      onOpenSession={onOpenSession}
                       onOpenMonitor={onOpenMonitor}
                       onPaneArtifactsChange={onPaneArtifactsChange}
                       registerContextUsageControls={

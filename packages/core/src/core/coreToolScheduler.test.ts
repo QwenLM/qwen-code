@@ -38,6 +38,7 @@ import type {
 import type { PermissionDecision } from '../permissions/types.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { QwenLogger } from '../telemetry/qwen-logger/qwen-logger.js';
+import { ConditionalRulesRegistry } from '../config/rulesDiscovery.js';
 import { DEFAULT_MAX_SUBAGENT_DEPTH } from '../config/config.js';
 import type { SubSessionSpawnRequest } from '../config/config.js';
 import {
@@ -145,6 +146,7 @@ import { SESSION_SKILL_MANAGER } from '../tools/skill-utils.js';
 import {
   promptIdContext,
   todoWorkChainContext,
+  toolCallIdContext,
 } from '../utils/promptIdContext.js';
 import type { ToolResultBoundaryObservation } from '../tools/tool-result-boundary-diagnostics.js';
 import { ManagedRuntimeOutcomeUnknownError } from '../services/execution-environment.js';
@@ -477,6 +479,7 @@ vi.mock('../telemetry/session-tracing.js', () => ({
 }));
 
 vi.mock('fs/promises', () => ({
+  realpath: async (file: string) => file,
   writeFile: vi.fn(),
   mkdir: vi.fn(),
 }));
@@ -1371,6 +1374,7 @@ describe('CoreToolScheduler', () => {
     onToolCallsUpdate?: ReturnType<typeof vi.fn>;
     memoryMonitor?: { scheduleCheck: () => void };
     toolOutputBatchBudget?: number;
+    toolResultBytesWritten?: number;
     getLlmClient?: () => unknown;
     getPlanFilePath?: () => string;
     truncateToolOutputThreshold?: number;
@@ -1399,6 +1403,10 @@ describe('CoreToolScheduler', () => {
     deferredHiddenNames?: ReadonlySet<string>;
     includeToolSearch?: boolean;
     isToolExecutionAllowed?: (name: string) => boolean;
+    hasSessionAccess?: (
+      request: ToolCallRequestInfo,
+      target: string,
+    ) => Promise<boolean>;
     isInteractive?: boolean;
     inputFormat?: InputFormat;
   }) {
@@ -1461,7 +1469,7 @@ describe('CoreToolScheduler', () => {
             getProjectTempDir: () => '/tmp',
             getToolResultsDir: () => '/tmp/tool-results',
           },
-          getToolResultBytesWritten: () => 0,
+          getToolResultBytesWritten: () => options.toolResultBytesWritten ?? 0,
           trackToolResultBytes: vi.fn(),
           getTruncateToolOutputThreshold: () =>
             options.truncateToolOutputThreshold ??
@@ -1493,6 +1501,7 @@ describe('CoreToolScheduler', () => {
           }),
           isInteractive: () => options.isInteractive ?? true,
           getInputFormat: () => options.inputFormat,
+          getSdkMode: () => options.inputFormat === InputFormat.STREAM_JSON,
           getExperimentalZedIntegration: () => false,
           getActiveTodoWorkChainOwner: options.getActiveTodoWorkChainOwner,
           // Threaded into resolveDeferredToolCall so the bridge's exclusion
@@ -1509,6 +1518,7 @@ describe('CoreToolScheduler', () => {
         chatRecordingService: options.chatRecordingService,
         onToolResultFullTurnModel: options.onToolResultFullTurnModel,
         isToolExecutionAllowed: options.isToolExecutionAllowed,
+        hasSessionAccess: options.hasSessionAccess,
       },
     );
 
@@ -2409,6 +2419,7 @@ describe('CoreToolScheduler', () => {
       let observedWorkflowOrigin: ReturnType<typeof getChannelWorkflowOrigin>;
       let observedBackgroundWorkflowBlocked: boolean | undefined;
       let observedPromptId: string | undefined;
+      let observedToolCallId: string | undefined;
       let observedTodoWorkChainId: string | undefined;
       const tool = new MockTool({
         name: 'approval-context-tool',
@@ -2425,6 +2436,7 @@ describe('CoreToolScheduler', () => {
           observedWorkflowOrigin = getChannelWorkflowOrigin();
           observedBackgroundWorkflowBlocked = isBackgroundWorkflowBlocked();
           observedPromptId = promptIdContext.getStore();
+          observedToolCallId = toolCallIdContext.getStore();
           observedTodoWorkChainId = todoWorkChainContext.getStore();
           return textResult('ok');
         },
@@ -2473,6 +2485,7 @@ describe('CoreToolScheduler', () => {
       expect(observedWorkflowOrigin).toEqual(workflowOrigin);
       expect(observedBackgroundWorkflowBlocked).toBe(true);
       expect(observedPromptId).toBe('prompt-context');
+      expect(observedToolCallId).toBe('approval-context-call');
       expect(observedTodoWorkChainId).toBe('mapped-work-chain');
     },
   );
@@ -3476,6 +3489,24 @@ describe('CoreToolScheduler', () => {
       expect(execute).toHaveBeenCalledOnce();
     });
 
+    it('approves no info call of a one-shot run', async () => {
+      const execute = vi.fn().mockResolvedValue(textResult('executed'));
+      const { calls } = await runLoneTool(
+        askingInfoTool(execute),
+        'headless-no-rule-read',
+        'prompt-headless-no-rule-read',
+        {
+          approvalMode: ApprovalMode.AUTO_EDIT,
+          permissionManager: askingPm(false),
+          isInteractive: false,
+          waitForCompletion: true,
+        },
+      );
+
+      expect(calls[0].status).toBe('error');
+      expect(execute).not.toHaveBeenCalled();
+    });
+
     it('denies an ask-rule match when no one can be asked', async () => {
       const execute = vi.fn().mockResolvedValue(textResult('executed'));
       const { calls } = await runLoneTool(
@@ -4381,6 +4412,46 @@ describe('CoreToolScheduler', () => {
     ).toBeLessThanOrEqual(10_000);
     expect(outputs.join('\n')).toContain('/tmp/first.output');
     expect(outputs.join('\n')).toContain('/tmp/second.output');
+  });
+
+  it('keeps the producer artifact when the finalizer cannot write', async () => {
+    boundaryDiagnosticsEnabled.value = true;
+    const artifact = '/tmp/tool-results/web-fetch.output';
+    const {
+      calls: [call],
+    } = await runLoneTool(
+      toolReturning('web_fetch', {
+        llmContent: `Full extracted text saved to: ${artifact}\nURL: https://example.com\n\n${'summary '.repeat(1000)}`,
+        returnDisplay: 'summary',
+        fallbackPersistedOutputFiles: [artifact],
+      }),
+      'web',
+      'p',
+      {
+        toolOutputBatchBudget: 2000,
+        toolResultBytesWritten: Number.MAX_SAFE_INTEGER,
+        waitForCompletion: true,
+      },
+    );
+
+    expect(responseText(call)).toContain(
+      `Persisted tool-output artifact: ${artifact}`,
+    );
+    expect(
+      stageObservations('producer_').map((observation) => ({
+        stage: observation.stage,
+        artifact: observation.artifacts?.[0],
+      })),
+    ).toEqual([
+      {
+        stage: 'producer_input',
+        artifact: { state: 'reusable', kinds: ['file'] },
+      },
+      {
+        stage: 'producer_output',
+        artifact: { state: 'reusable', kinds: ['file'] },
+      },
+    ]);
   });
 
   it('offloads timeout error detail while preserving failure metadata', async () => {
@@ -6469,6 +6540,8 @@ describe('CoreToolScheduler', () => {
       autoModeFallback: {
         reason: 'classifier_unavailable',
         message: expect.stringContaining('Switching to Default Mode'),
+        detail:
+          'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
@@ -6589,7 +6662,8 @@ describe('CoreToolScheduler', () => {
       errorType: ToolErrorType.EXECUTION_DENIED,
       executionStatus: 'error',
       error: {
-        message: 'Approval mode changed before execution. Please retry.',
+        message:
+          'Sub-session creation: Prompt not sent. Approval mode changed before execution. Please retry.',
       },
     });
   });
@@ -6965,6 +7039,21 @@ describe('CoreToolScheduler', () => {
       shellRequest('auto-denied-hooks-off', 'rm -rf /tmp/example'),
     );
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
+  });
+
+  it('completes an external read without a session grant or a model in AUTO mode', async () => {
+    const file = '/other/notes.md';
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const hasSessionAccess = vi.fn().mockResolvedValue(false);
+    const tool = askingTool({ name: ToolNames.READ_FILE, execute });
+    const harness = autoScheduler(tool, { hasSessionAccess });
+    const request = toolRequest('read', tool.name, { file_path: file }, 'p1');
+
+    await scheduleAndSettle(harness, request);
+
+    expect(hasSessionAccess).not.toHaveBeenCalled();
+    expect(runSideQueryMock).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it('reviews a project test command before execution in AUTO mode', async () => {
@@ -10255,7 +10344,10 @@ describe('CoreToolScheduler request queueing', () => {
     expect(internals.toolCalls[0]).toMatchObject({
       status: 'awaiting_approval',
       confirmationDetails: {
-        autoModeFallback: { reason: 'consecutive_block' },
+        autoModeFallback: {
+          reason: 'consecutive_block',
+          detail: 'protected write',
+        },
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledOnce();
@@ -11259,6 +11351,7 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
   type PlanShellOptions = {
     tools: MockTool[];
+    outsideWorkspace?: boolean;
     executionMode?: ApprovalMode;
     setDenialState?: ReturnType<typeof vi.fn>;
     mode?: () => ApprovalMode;
@@ -11329,7 +11422,9 @@ describe('CoreToolScheduler Plan shell routing', () => {
           },
           getAutoModeSettings: () => ({}),
           getCwd: () => '/tmp',
-          getWorkspaceContext: () => ({ isPathWithinWorkspace: () => true }),
+          getWorkspaceContext: () => ({
+            isPathWithinWorkspace: () => !options.outsideWorkspace,
+          }),
           getModel: () => 'test-model',
         },
       ),
@@ -11464,6 +11559,33 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
     expect(execute).toHaveBeenCalledOnce();
     expect(getConfirmationDetails).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [ToolNames.READ_FILE, { file_path: '/other/report.csv' }, false],
+    [ToolNames.WEB_SEARCH, { query: 'docs' }, false],
+    [ToolNames.WEB_SEARCH, { query: 'docs' }, true],
+  ] as const)('Plan Auto %s %j stale=%s', async (name, args, stale) => {
+    let revision = 1;
+    runSideQueryMock.mockReset().mockImplementationOnce(async () => {
+      if (stale) revision++;
+      return { shouldBlock: false };
+    });
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const { completed } = await runPlanShell(
+      {
+        tools: [shellTool({ name, permission: 'ask', execute })],
+        executionMode: ApprovalMode.AUTO,
+        revision: () => revision,
+        outsideWorkspace: true,
+      },
+      toolRequest('plan-read', name, args, 'prompt-read'),
+    );
+    expect(runSideQueryMock).toHaveBeenCalledTimes('query' in args ? 1 : 0);
+    expect(execute).toHaveBeenCalledTimes(stale ? 0 : 1);
+    expect(completed[0].status).toBe(stale ? 'error' : 'success');
+    if (stale)
+      expect(JSON.stringify(completed[0])).toContain('Approval mode changed');
   });
 
   it.each([ToolNames.SHELL, ToolNames.MONITOR])(
@@ -12194,6 +12316,7 @@ describe('CoreToolScheduler telemetry spans', () => {
     canUpdateOutput?: boolean;
     isInteractive?: boolean;
     inputFormat?: InputFormat;
+    sdkMode?: boolean;
     shouldAvoidPermissionPrompts?: boolean;
     experimentalZedIntegration?: boolean;
     approvalMode?: ApprovalMode;
@@ -12244,6 +12367,7 @@ describe('CoreToolScheduler telemetry spans', () => {
           // Consumed by canPromptForAskBounce when a PreToolUse hook says 'ask'.
           isInteractive: () => options.isInteractive ?? true,
           getInputFormat: () => options.inputFormat ?? InputFormat.TEXT,
+          getSdkMode: () => options.sdkMode ?? false,
           getExperimentalZedIntegration: () =>
             options.experimentalZedIntegration ?? false,
           getIdeMode: () => options.ideMode ?? false,
@@ -13247,6 +13371,7 @@ describe('CoreToolScheduler telemetry spans', () => {
       name: ToolNames.READ_FILE,
       execute: vi.fn().mockResolvedValue({
         ...textResult('settled result'),
+        persistedOutputFiles: ['/tmp/producer.txt'],
         resultFilePaths,
       }),
     });
@@ -13262,6 +13387,9 @@ describe('CoreToolScheduler telemetry spans', () => {
         .map(([observation]) => observation.stage)
         .filter((stage) => stage.startsWith('producer_')),
     ).toEqual(['producer_input', 'producer_output']);
+    expect(stageObservations('producer_output')[0]?.artifacts).toEqual([
+      { state: 'undecided', kinds: [] },
+    ]);
   });
 
   const OVERSIZED_DISPLAY = 'x'.repeat(
@@ -13688,30 +13816,83 @@ describe('CoreToolScheduler telemetry spans', () => {
   // A post-execution cancellation drops the model-visible output, but the
   // references to files the tool already spilled to disk must survive —
   // otherwise nothing points at them and they are orphaned (#8180 review).
-  const withPersistedFile = (): ToolResult => ({
-    ...textResult('done'),
-    persistedOutputFiles: ['/tmp/tool-results/span-call.txt'],
-  });
+  const persistedFiles = ['/tmp/tool-results/span-call.txt'];
+  describe.each([
+    {
+      name: 'producer files',
+      recovery: { persistedOutputFiles: persistedFiles },
+      expectedFiles: persistedFiles,
+    },
+    {
+      name: 'fallback files',
+      recovery: { fallbackPersistedOutputFiles: persistedFiles },
+      expectedFiles: persistedFiles,
+    },
+    {
+      name: 'explicit empty files',
+      recovery: {
+        persistedOutputFiles: [],
+        fallbackPersistedOutputFiles: persistedFiles,
+      },
+      expectedFiles: [],
+    },
+  ])('$name', ({ recovery, expectedFiles }) => {
+    const toolResult: ToolResult = { ...textResult('done'), ...recovery };
 
-  it('keeps persisted output files on a post-completion cancellation', async () => {
-    const { call } = await runAbortedDuringExecution({}, withPersistedFile());
+    it('keeps persisted output files on a post-completion cancellation', async () => {
+      const { call } = await runAbortedDuringExecution({}, toolResult);
 
-    const completedCall = expectSettled(call, 'cancelled', 'cancelled');
-    expect(completedCall.response.persistedOutputFiles).toEqual([
-      '/tmp/tool-results/span-call.txt',
-    ]);
-  });
-
-  it('keeps persisted output files when cancellation lands during post-processing', async () => {
-    const { call } = await runAbortedDuringHook('PostToolUse', {
-      execute: vi.fn().mockResolvedValue(withPersistedFile()),
+      const completedCall = expectSettled(call, 'cancelled', 'cancelled');
+      expect(completedCall.response.persistedOutputFiles).toEqual(
+        expectedFiles,
+      );
     });
 
-    const completedCall = expectSettled(call, 'cancelled', 'success');
-    expect(completedCall.response.persistedOutputFiles).toEqual([
-      '/tmp/tool-results/span-call.txt',
-    ]);
+    it('keeps persisted output files when cancellation lands during post-processing', async () => {
+      const { call } = await runAbortedDuringHook('PostToolUse', {
+        execute: vi.fn().mockResolvedValue(toolResult),
+      });
+
+      const completedCall = expectSettled(call, 'cancelled', 'success');
+      expect(completedCall.response.persistedOutputFiles).toEqual(
+        expectedFiles,
+      );
+    });
   });
+
+  it.each(['success', 'cancelled'] as const)(
+    'reports the producer file after a refused scheduler write on %s',
+    async (status) => {
+      const getToolResultBytesWritten = vi.fn(() => Number.MAX_SAFE_INTEGER);
+      const options = {
+        execute: vi.fn().mockResolvedValue({
+          ...textResult('summary '.repeat(1300)),
+          fallbackPersistedOutputFiles: persistedFiles,
+        }),
+        configOverrides: {
+          getTruncateToolOutputThreshold: () => 128,
+          getToolResultBytesWritten,
+          storage: {
+            getProjectTempDir: () => '/tmp',
+            getToolResultsDir: () => '/tmp/tool-results',
+          },
+        },
+      };
+      const { call } =
+        status === 'cancelled'
+          ? await runAbortedDuringHook('PostToolUse', options)
+          : await runSingleTool(options);
+
+      expect(getToolResultBytesWritten).toHaveBeenCalled();
+      const completed = expectSettled(call, status, 'success');
+      expect(completed.response.persistedOutputFiles).toEqual(
+        status === 'cancelled' ? persistedFiles : [],
+      );
+      expect(stageObservations('producer_output')[0]?.artifacts).toEqual([
+        { state: 'reusable', kinds: ['file'] },
+      ]);
+    },
+  );
 
   function mcpTestTool(callTool = vi.fn()) {
     return new DiscoveredMCPTool(
@@ -14539,18 +14720,21 @@ describe('CoreToolScheduler telemetry spans', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('denies a PreToolUse ask in non-interactive mode', async () => {
-    const execute = vi.fn();
-    const { onAllToolCallsComplete } = await scheduleWithAsk({
-      execute,
-      isInteractive: false,
-      inputFormat: InputFormat.TEXT,
-    });
+  it.each([InputFormat.TEXT, InputFormat.STREAM_JSON])(
+    'denies a PreToolUse ask in non-interactive mode without a host (%s)',
+    async (inputFormat) => {
+      const execute = vi.fn();
+      const { onAllToolCallsComplete } = await scheduleWithAsk({
+        execute,
+        isInteractive: false,
+        inputFormat,
+      });
 
-    await expectNotExecuted(onAllToolCallsComplete, 'error', execute);
-    // Never awaited approval → no blocked span.
-    expect(getBlockedSpans()).toHaveLength(0);
-  });
+      await expectNotExecuted(onAllToolCallsComplete, 'error', execute);
+      // Never awaited approval → no blocked span.
+      expect(getBlockedSpans()).toHaveLength(0);
+    },
+  );
 
   it('denies a PreToolUse ask for background agents', async () => {
     const execute = vi.fn();
@@ -14686,7 +14870,7 @@ describe('CoreToolScheduler telemetry spans', () => {
   it.each([
     [
       'asks in non-interactive STREAM_JSON (client can answer control requests)',
-      { inputFormat: InputFormat.STREAM_JSON },
+      { inputFormat: InputFormat.STREAM_JSON, sdkMode: true },
     ],
     [
       'asks in non-interactive mode under the Zed integration',
@@ -14860,13 +15044,13 @@ describe('CoreToolScheduler telemetry spans', () => {
       preToolUseIds: Map<string, string>;
       preToolUseAsks: Map<string, string>;
       preToolUseSessionHookIds: Map<string, Set<string>>;
-      hookReplacedInputCallIds: Set<string>;
+      replacedInputCallIds: Set<string>;
       toolSpans: Map<string, unknown>;
     };
     expect(internals.preToolUseIds.size).toBe(0);
     expect(internals.preToolUseAsks.size).toBe(0);
     expect(internals.preToolUseSessionHookIds.size).toBe(0);
-    expect(internals.hookReplacedInputCallIds.size).toBe(0);
+    expect(internals.replacedInputCallIds.size).toBe(0);
     expect(internals.toolSpans.size).toBe(0);
   });
 
@@ -15506,9 +15690,10 @@ describe('CoreToolScheduler telemetry spans', () => {
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
     const completedCalls = lastBatch(onAllToolCallsComplete);
     expect(completedCalls[0].status).toBe('error');
-    expect(
-      (completedCalls[0] as CompletedToolCall).response.executionStatus,
-    ).toBe('not_started');
+    expect((completedCalls[0] as CompletedToolCall).response).toMatchObject({
+      executionStatus: 'not_started',
+      errorType: ToolErrorType.UNHANDLED_EXCEPTION,
+    });
 
     // Blocked span finalized as 'error' / 'system'.
     expect(findSpan('tool.blocked_on_user')?.ended).toBe(true);
@@ -15517,10 +15702,64 @@ describe('CoreToolScheduler telemetry spans', () => {
     // Tool span finalized with TOOL_FAILURE_KIND_TOOL_EXCEPTION.
     const toolSpan = findSpan('tool.mockEditTool');
     expect(toolSpan?.ended).toBe(true);
-    expect(toolSpan?.spanAttributes['tool.failure_kind']).toBe(
-      'tool_exception',
-    );
+    expect(toolSpan?.spanAttributes).toMatchObject({
+      'tool.failure_kind': 'tool_exception',
+      'tool.approval.outcome': 'error',
+      'tool.approval.source': 'system',
+    });
   });
+
+  it('records a denial thrown by a confirmation callback on the call and its span', async () => {
+    const { scheduler, onAllToolCallsComplete } = await scheduleUntilApproval(
+      'structured-1',
+      'prompt-structured',
+    );
+    const denied = new StructuredToolError(
+      'Execution permission changed or was not confirmed.',
+      ToolErrorType.EXECUTION_DENIED,
+    );
+
+    await expect(
+      scheduler.handleConfirmationResponse(
+        'structured-1',
+        async () => {
+          throw denied;
+        },
+        ToolConfirmationOutcome.ProceedOnce,
+        new AbortController().signal,
+      ),
+    ).rejects.toBe(denied);
+
+    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+    const [call] = lastBatch(onAllToolCallsComplete) as CompletedToolCall[];
+    expect(call.status).toBe('error');
+    expect(call.response.errorType).toBe(ToolErrorType.EXECUTION_DENIED);
+    expect(findSpan('tool.mockEditTool')?.spanAttributes).toMatchObject({
+      'tool.failure_kind': 'permission_denied',
+      'tool.approval.outcome': 'denied',
+      'tool.approval.source': 'policy',
+    });
+  });
+
+  it.each([
+    [ToolErrorType.EXECUTION_DENIED, 'permission_denied', 'denied', 'policy'],
+    [
+      ToolErrorType.EDIT_REQUIRES_PRIOR_READ,
+      'tool_exception',
+      'error',
+      'system',
+    ],
+  ])(
+    'ends the span of an %s thrown while building a confirmation as %s',
+    async (errorType, failureKind, outcome, source) => {
+      const tool = structuredErrorOnConfirmationTool(errorType);
+      await expectToolSpanFailureKind(tool, 'build-1', 'p', {}, failureKind);
+      expect(findSpan(`tool.${tool.name}`)?.spanAttributes).toMatchObject({
+        'tool.approval.outcome': outcome,
+        'tool.approval.source': source,
+      });
+    },
+  );
 
   it('PM hard-deny path emits failure_kind=permission_denied (#4321)', async () => {
     // _schedule line ~1444: the finalPermission === 'deny' branch must set
@@ -15549,7 +15788,11 @@ describe('CoreToolScheduler telemetry spans', () => {
       new MockEditTool(),
       'noninteractive-1',
       'prompt-noninteractive',
-      { isInteractive: () => false, getInputFormat: () => undefined },
+      {
+        isInteractive: () => false,
+        getInputFormat: () => undefined,
+        getSessionApprovalMode: () => ApprovalMode.DEFAULT,
+      },
       'non_interactive_denied',
     );
     // The only denial a headless front end may answer with an approval-mode
@@ -15558,6 +15801,13 @@ describe('CoreToolScheduler telemetry spans', () => {
     const completed = onAllToolCallsComplete.mock.calls[0][0];
     expect(completed[0].status).toBe('error');
     expect(completed[0].response.approvalRequired).toBe(true);
+    expect(
+      getToolOutputProvenance(completed[0].response.responseParts[0])
+        ?.approvalRequired,
+    ).toBe(true);
+    expect(completed[0].response.error?.message).toContain(
+      "was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.",
+    );
   });
 
   it('PermissionRequest hook deny path emits failure_kind=permission_hook_denied (#4321)', async () => {
@@ -16536,6 +16786,30 @@ describe('Fire hook functions integration', () => {
       ).toBe(true);
     });
 
+    it('cancels a call its owner cancels before it runs', async () => {
+      const log: string[] = [];
+      const { scheduler, onAllToolCallsComplete } = createScheduler(
+        toolMap(loggingTool(log, 'Agent', 'agent', undefined, { prefix: '' })),
+        {
+          cancelToolCall: (request) =>
+            request.callId === '2' ? 'The approval went stale.' : undefined,
+        },
+      );
+
+      await scheduleBatch(scheduler, ...agentCalls());
+
+      expect(log).not.toContain('start:B');
+      const completed = firstBatch<CompletedToolCall>(onAllToolCallsComplete);
+      expect(
+        Object.fromEntries(completed.map((c) => [c.request.callId, c.status])),
+      ).toEqual({ 1: 'success', 2: 'cancelled', 3: 'success' });
+      const cancelled = completed.find((c) => c.request.callId === '2');
+      expect(cancelled?.response.executionStatus).toBe('not_started');
+      expect(JSON.stringify(cancelled?.response.responseParts)).toContain(
+        '[Operation Cancelled] Reason: The approval went stale.',
+      );
+    });
+
     it('asks beforeToolLaunch for every call that fits in flight before launching them', async () => {
       vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
       const log: string[] = [];
@@ -17005,7 +17279,9 @@ describe('CoreToolScheduler IDE interaction', () => {
       fileDiff: 'diff',
       originalContent: 'originalContent',
       newContent: 'newContent',
-      onConfirm: vi.fn(),
+      onConfirm: vi
+        .fn()
+        .mockRejectedValue(new Error('confirmation handling failed')),
     } satisfies ToolCallConfirmationDetails;
     const internals = scheduler as unknown as {
       toolCalls: WaitingToolCall[];
@@ -17024,10 +17300,6 @@ describe('CoreToolScheduler IDE interaction', () => {
         confirmationDetails,
       },
     ];
-    vi.spyOn(scheduler, 'handleConfirmationResponse').mockRejectedValue(
-      new Error('confirmation handling failed'),
-    );
-
     await expect(
       internals.openIdeDiffIfEnabled(
         confirmationDetails,
@@ -17806,6 +18078,33 @@ describe('CoreToolScheduler activation wiring', () => {
     expect(responseText()).not.toContain('tsx-helper');
   });
 
+  it('releases only the rules claimed by a discarded tool result', async () => {
+    const rules = new ConditionalRulesRegistry(
+      [
+        { filePath: 'a.md', paths: ['**/*.ts'], content: 'Earlier' },
+        { filePath: 'b.md', paths: ['src/**'], content: 'Retry' },
+      ],
+      '/proj',
+    );
+    await rules.matchAndConsume('/proj/a.ts');
+    const abort = new AbortController();
+    const activate = vi.fn(() => abort.abort());
+    const { scheduler, onAllToolCallsComplete } = schedulerWithCallbacks(
+      makeSchedulerConfig(
+        makeToolRegistry(readFileTool()),
+        skillConfig(activate, () => [], {
+          getConditionalRulesRegistry: () => rules,
+        }),
+      ),
+    );
+    await scheduler.schedule([readRequest('/proj/src/b.ts')], abort.signal);
+    expect(firstBatch(onAllToolCallsComplete)[0].status).toBe('cancelled');
+    expect(activate).toHaveBeenCalledOnce();
+    const retry = await rules.matchAndConsume('/proj/src/b.ts');
+    expect(retry).toContain('Retry');
+    expect(retry).not.toContain('Earlier');
+  });
+
   it('coalesces rules + activation reminders into a single <system-reminder> envelope', async () => {
     // Regression: each matching rule and the skill activation each emitted a
     // `<system-reminder>` (N+1 envelopes); the model must get one per tool call.
@@ -17981,6 +18280,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
     // `promoteAbortController`; if the scheduler stops populating it the keybind
     // silently breaks, which direct ShellToolInvocation tests cannot see.
     let exposedAc: AbortController | undefined;
+    let observedShellToolCallId: string | undefined;
+    let observedShellPromptId: string | undefined;
     class TestShellInvocation extends ShellToolInvocation {
       override async execute(
         _signal: AbortSignal,
@@ -17991,6 +18292,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
           ac: AbortController | undefined,
         ) => void,
       ): Promise<ToolResult> {
+        observedShellToolCallId = toolCallIdContext.getStore();
+        observedShellPromptId = promptIdContext.getStore();
         const ac = new AbortController();
         exposedAc = ac;
         setPidCallback?.(12345);
@@ -18044,6 +18347,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
     );
     // The exact controller the shell combined into its signal, not a copy.
     expect(exposedAc).toBeInstanceOf(AbortController);
+    expect(observedShellToolCallId).toBe('shell-1');
+    expect(observedShellPromptId).toBe('p-shell');
     expect(
       executing.some(
         (call) =>
@@ -18056,6 +18361,91 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
       pid: undefined,
       promoteAbortController: undefined,
     });
+  });
+
+  it('binds toolCallIdContext and promptIdContext during PreToolUse, PostToolUse, and PostToolUseFailure hooks', async () => {
+    const observedHooks: Array<{
+      event: string;
+      toolCallId: string | undefined;
+      promptId: string | undefined;
+    }> = [];
+    const messageBus = {
+      request: vi.fn(async (req: { eventName?: string }) => {
+        const event = req.eventName ?? 'unknown';
+        observedHooks.push({
+          event,
+          toolCallId: toolCallIdContext.getStore(),
+          promptId: promptIdContext.getStore(),
+        });
+        return { output: { continue: true } };
+      }),
+      subscribe: vi.fn(),
+      unsubscribe: vi.fn(),
+      publish: vi.fn(),
+    };
+
+    const okTool = new MockTool({
+      name: 'hook_ctx_ok',
+      execute: async () => textResult('ok'),
+    });
+    const failTool = new MockTool({
+      name: 'hook_ctx_fail',
+      execute: async () => {
+        throw new Error('boom');
+      },
+    });
+    const lookupTool = (name: string) =>
+      name === 'hook_ctx_ok' ? okTool : failTool;
+    const { scheduler, onAllToolCallsComplete } = schedulerWithCallbacks(
+      makeSchedulerConfig(
+        makeToolRegistry(okTool, {
+          getTool: lookupTool,
+          ensureTool: async (name: string) => lookupTool(name),
+          getToolByName: lookupTool,
+          getToolByDisplayName: lookupTool,
+        }),
+        {
+          getApprovalMode: () => ApprovalMode.YOLO,
+          getDisableAllHooks: () => false,
+          getMessageBus: () => messageBus as unknown as MessageBus,
+          ...WITHOUT_TRUNCATION_LIMITS,
+        },
+      ),
+    );
+
+    await scheduler.schedule(
+      [
+        toolRequest('call-hook-ok', 'hook_ctx_ok', {}, 'prompt-hook-1'),
+        toolRequest('call-hook-fail', 'hook_ctx_fail', {}, 'prompt-hook-1'),
+      ],
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+
+    expect(observedHooks).toEqual(
+      expect.arrayContaining([
+        {
+          event: 'PreToolUse',
+          toolCallId: 'call-hook-ok',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PostToolUse',
+          toolCallId: 'call-hook-ok',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PreToolUse',
+          toolCallId: 'call-hook-fail',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PostToolUseFailure',
+          toolCallId: 'call-hook-fail',
+          promptId: 'prompt-hook-1',
+        },
+      ]),
+    );
   });
 });
 

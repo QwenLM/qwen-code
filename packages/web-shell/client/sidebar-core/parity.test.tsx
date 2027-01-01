@@ -357,8 +357,8 @@ describe('sidebar shared-row parity (real Daemon and Managed consumers)', () => 
       expect(meta.style.getPropertyValue('--session-actions-width')).not.toBe(
         '',
       );
-      // Running rows carry the shared right-edge loading spinner.
-      expect(findByClass(row, styles.sessionLoading)).toBeTruthy();
+      expect(row.querySelector(`.${styles.sessionLoading}`)).toBeNull();
+      expect(row.querySelectorAll('[aria-label="Running"]')).toHaveLength(1);
     },
   );
 
@@ -397,7 +397,7 @@ describe('keyboard and accessibility contracts of the shared row', () => {
     expect(daemon.selectSpy).not.toHaveBeenCalled();
   });
 
-  it('D2: both desktop rows hide the decorative running dot, not the slot', () => {
+  it('D2: both desktop rows expose the running name in the left slot', () => {
     const managed = rigs.find((rig) => rig.name === 'managed')!;
     const daemon = rigs.find((rig) => rig.name === 'daemon')!;
     const managedSlot = findByClass(
@@ -410,11 +410,9 @@ describe('keyboard and accessibility contracts of the shared row', () => {
     );
     for (const slot of [managedSlot, daemonSlot]) {
       expect(slot.hasAttribute('aria-hidden')).toBe(false);
-      expect(
-        slot
-          .querySelector('[data-web-shell-session-running]')
-          ?.getAttribute('aria-hidden'),
-      ).toBe('true');
+      const dot = slot.querySelector('[data-web-shell-session-running]');
+      expect(dot?.getAttribute('aria-label')).toBe('Running');
+      expect(dot?.hasAttribute('aria-hidden')).toBe(false);
     }
   });
 });

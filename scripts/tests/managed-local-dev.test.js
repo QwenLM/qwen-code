@@ -21,6 +21,7 @@ import {
   probeJavaHome,
   readConfiguredManagedJavaHome,
   readMavenProjectVersion,
+  recordJsBuildStamp,
   resolveJava21Home,
   runManagedLocalDev,
   stageManagedRuntime,
@@ -41,6 +42,12 @@ describe.skipIf(process.platform === 'win32')(
     afterEach(() => {
       fs.rmSync(root, { recursive: true, force: true });
     });
+
+    function createWebShell(repoRoot) {
+      const dir = path.join(repoRoot, 'dist', 'web-shell');
+      fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.html'), '<html/>');
+    }
 
     function createFakeJdk(
       parentDir,
@@ -449,7 +456,7 @@ describe.skipIf(process.platform === 'win32')(
         '{"version":"0.30.0"}',
       );
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
-      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'cli');
       const cliFresh = new Date(Date.now() + 15_000);
       fs.utimesSync(cliEntry, cliFresh, cliFresh);
@@ -598,7 +605,7 @@ describe.skipIf(process.platform === 'win32')(
           version: '0.30.0',
         }),
       );
-      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'cli');
       const base = Date.now();
       const setMtime = (filePath, offsetMs) => {
@@ -613,6 +620,22 @@ describe.skipIf(process.platform === 'win32')(
       expect(watchPaths).not.toContain(
         path.join(repoRoot, 'packages', 'vscode-ide-companion'),
       );
+
+      // `--cli-only` extras that `--managed --no-java` does not build must not
+      // keep `needsJsBuild` in a stale loop when edited.
+      for (const extra of ['node-repl', 'channels/plugin-example']) {
+        const extraDir = path.join(repoRoot, 'packages', ...extra.split('/'));
+        fs.mkdirSync(path.join(extraDir, 'src'), { recursive: true });
+        fs.writeFileSync(
+          path.join(extraDir, 'package.json'),
+          JSON.stringify({ name: `@qwen-code/${extra}`, version: '0.30.0' }),
+        );
+        const extraSrc = path.join(extraDir, 'src', 'index.ts');
+        fs.writeFileSync(extraSrc, 'export {};');
+        setMtime(extraSrc, 12_000);
+        expect(collectCliSourceWatchPaths(repoRoot)).not.toContain(extraDir);
+      }
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
 
       const settingsSrc = path.join(
         repoRoot,
@@ -645,6 +668,208 @@ describe.skipIf(process.platform === 'win32')(
       fs.writeFileSync(esbuildConfig, 'export {};');
       setMtime(esbuildConfig, 35_000);
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
+
+      // Managed build recipe scripts are part of the delegated build closure.
+      fs.writeFileSync(cliEntry, 'cli');
+      setMtime(cliEntry, 36_000);
+      const buildPackageScript = path.join(
+        repoRoot,
+        'scripts',
+        'build_package.js',
+      );
+      fs.mkdirSync(path.dirname(buildPackageScript), { recursive: true });
+      fs.writeFileSync(buildPackageScript, '// changed recipe');
+      setMtime(buildPackageScript, 37_000);
+      expect(
+        collectCliSourceWatchPaths(repoRoot).some(
+          (p) => path.resolve(p) === path.resolve(buildPackageScript),
+        ),
+      ).toBe(true);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
+
+      // Root manifest edits must still trigger the delegated build (which now
+      // hashes the root manifest in its global input digest).
+      fs.writeFileSync(cliEntry, 'cli');
+      setMtime(cliEntry, 50_000);
+      const rootManifest = path.join(repoRoot, 'package.json');
+      fs.writeFileSync(
+        rootManifest,
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.1' }),
+      );
+      setMtime(rootManifest, 55_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
+    });
+
+    it('requires a complete Web Shell even when the runtime bundle matches the stamp', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const shell = path.join(repoRoot, 'packages', 'web-shell', 'dist');
+      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      fs.writeFileSync(cliEntry, 'cli');
+      fs.mkdirSync(shell, { recursive: true });
+      fs.writeFileSync(path.join(shell, 'transcript.js'), 'transcript');
+      const check = () => needsJsBuild({ repoRoot, cliEntry }).rebuild;
+      expect(check()).toBe(true);
+      recordJsBuildStamp({ repoRoot, cliEntry });
+      fs.writeFileSync(path.join(shell, 'index.html'), '<html/>');
+      expect(check()).toBe(true);
+      fs.mkdirSync(path.join(shell, 'assets'));
+      expect(check()).toBe(false);
+      fs.rmSync(path.join(shell, 'index.html'));
+      expect(check()).toBe(true);
+    });
+
+    it('records a successful delegated-build baseline so content-identical touches converge', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const cliSrcDir = path.join(repoRoot, 'packages', 'cli', 'src');
+      const sourceFile = path.join(cliSrcDir, 'index.ts');
+      const stampPath = path.join(
+        repoRoot,
+        '.qwen',
+        'managed-local-dev',
+        'js-build-stamp.json',
+      );
+      fs.mkdirSync(cliSrcDir, { recursive: true });
+      createWebShell(repoRoot);
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      const base = Date.now();
+      const setMtime = (filePath, offsetMs) => {
+        const t = new Date(base + offsetMs);
+        fs.utimesSync(filePath, t, t);
+      };
+      fs.writeFileSync(cliEntry, 'cli');
+      setMtime(cliEntry, 10_000);
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      setMtime(sourceFile, 20_000);
+
+      // Source is newer than cli.js initially.
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+      // Simulate a successful delegated pass whose bundle was skipped because
+      // the content digest was unchanged: cli.js mtime stays put, yet the
+      // posted baseline must clear the trigger on the next launch.
+      recordJsBuildStamp({ repoRoot, cliEntry, stampPath });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        false,
+      );
+
+      // Re-saving identical content bumps mtime again; it must converge after
+      // the next recorded pass instead of looping forever.
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      setMtime(sourceFile, 40_000);
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+      recordJsBuildStamp({ repoRoot, cliEntry, stampPath });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        false,
+      );
+
+      // A real content change still triggers a rebuild.
+      fs.writeFileSync(sourceFile, 'export const x = 2;\n');
+      setMtime(sourceFile, 60_000);
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+    });
+
+    it('clamps explicit pre-build baselines and future-dated sources', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const sourceFile = path.join(
+        repoRoot,
+        'packages',
+        'cli',
+        'src',
+        'index.ts',
+      );
+      const stampPath = path.join(
+        repoRoot,
+        '.qwen',
+        'managed-local-dev',
+        'js-build-stamp.json',
+      );
+      fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+      createWebShell(repoRoot);
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(cliEntry, 'cli');
+      const now = Date.now();
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      const past = new Date(now - 60_000);
+      fs.utimesSync(sourceFile, past, past);
+
+      // Source saved after the baseline was sampled must still rebuild.
+      recordJsBuildStamp({
+        repoRoot,
+        cliEntry,
+        stampPath,
+        sourceMtimeMs: now - 120_000,
+      });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+
+      // A future-dated source must be clamped instead of pinning the baseline
+      // ahead of later edits.
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      const future = new Date(now + 365 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(sourceFile, future, future);
+      recordJsBuildStamp({
+        repoRoot,
+        cliEntry,
+        stampPath,
+        sourceMtimeMs: future.getTime(),
+      });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+      fs.utimesSync(sourceFile, past, past);
+      recordJsBuildStamp({ repoRoot, cliEntry, stampPath });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        false,
+      );
+    });
+
+    it('warns instead of aborting when the JS build stamp cannot be written', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const stampPath = path.join(
+        repoRoot,
+        '.qwen',
+        'managed-local-dev',
+        'js-build-stamp.json',
+      );
+      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      fs.writeFileSync(cliEntry, 'cli');
+      fs.mkdirSync(stampPath, { recursive: true });
+
+      const warnings = [];
+      expect(() =>
+        recordJsBuildStamp({
+          repoRoot,
+          cliEntry,
+          stampPath,
+          log: (line) => warnings.push(line),
+        }),
+      ).not.toThrow();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/failed to write JS build stamp/);
     });
 
     it('orchestrates incremental builds, runtime staging, and launches serve --managed with passthrough flags', async () => {
@@ -669,7 +894,7 @@ describe.skipIf(process.platform === 'win32')(
           repoRoot,
           'packages',
           'managed-agent-server',
-          'server',
+          'server-local',
           'target',
         ),
         { recursive: true },
@@ -691,6 +916,8 @@ describe.skipIf(process.platform === 'win32')(
         Buffer.from('504b0304', 'hex'),
         Buffer.from('managed-server-jar'),
       ]);
+      fs.mkdirSync(path.join(repoRoot, 'dist'));
+      fs.writeFileSync(path.join(repoRoot, 'dist', 'cli.js'), 'runtime');
       const commands = [];
       const runCommand = vi.fn((cmd, args, opts) => {
         commands.push({ cmd, args, javaHome: opts.env.JAVA_HOME });
@@ -714,15 +941,15 @@ describe.skipIf(process.platform === 'win32')(
               repoRoot,
               'packages',
               'managed-agent-server',
-              'server',
+              'server-local',
               'target',
-              'qwen-managed-agent-server-0.1.0-alpha-exec.jar',
+              'qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
             ),
             jarBytes,
           );
         }
-        if (cmd === 'npm' && args.includes('bundle')) {
-          fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
+        if (cmd === 'npm' && args.includes('--managed')) {
+          createWebShell(repoRoot);
           fs.writeFileSync(
             path.join(repoRoot, 'dist', 'cli.js'),
             'console.log("ok")',
@@ -740,6 +967,14 @@ describe.skipIf(process.platform === 'win32')(
         return child;
       });
 
+      const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
+      fs.mkdirSync(path.join(devStateDir, 'sdk-java-stamp.json'), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(devStateDir, 'js-build-stamp.json'), {
+        recursive: true,
+      });
+      const stampLogs = [];
       const env = makeEnv();
       const res = await runManagedLocalDev(
         ['--port', '4180', '--managed-data-dir', '/tmp/managed-dev', '--open'],
@@ -753,20 +988,39 @@ describe.skipIf(process.platform === 'win32')(
           isBun: false,
           runCommand,
           spawnServer,
-          log: () => {},
+          log: (line) => stampLogs.push(line),
           writeStdout: () => {},
         },
       );
 
       expect(res.exitCode).toBe(0);
       expect(
+        stampLogs.filter((line) =>
+          line.includes('failed to write SDK build stamp'),
+        ),
+      ).toHaveLength(1);
+      expect(
+        stampLogs.filter((line) =>
+          line.includes('failed to write JS build stamp'),
+        ),
+      ).toHaveLength(1);
+      expect(
         commands.map((c) => `${c.cmd} ${c.args[c.args.length - 1]}`),
       ).toEqual([
         'mvn -Dmaven.javadoc.skip=true',
         'mvn -Dspotbugs.skip=true',
-        'npm --cli-only',
-        'npm bundle',
+        'npm --no-java',
       ]);
+      expect(commands[2].args).toEqual([
+        'run',
+        'build',
+        '--',
+        '--managed',
+        '--no-java',
+      ]);
+      expect(commands[1].args).toEqual(
+        expect.arrayContaining(['-pl', 'server-local', '-am']),
+      );
       expect(commands.every((c) => c.javaHome === jdk21.home)).toBe(true);
       expect(spawned).toHaveLength(1);
       expect(spawned[0].args.slice(1)).toEqual([
@@ -829,6 +1083,66 @@ describe.skipIf(process.platform === 'win32')(
         '--port',
         '4181',
       ]);
+
+      const secretArgs = [
+        '--managed-db-password',
+        'split-db-secret',
+        '--managed-db-password=inline-db-secret',
+        '--token',
+        'split-token-secret',
+        '--token=inline-token-secret',
+      ];
+      const redactedArgs = [
+        '--managed-db-password',
+        '[REDACTED]',
+        '--managed-db-password=[REDACTED]',
+        '--token',
+        '[REDACTED]',
+        '--token=[REDACTED]',
+      ];
+      let secretStdout = '';
+      await runManagedLocalDev(
+        ['--skip-java-build', '--skip-js-build', '--dry-run', ...secretArgs],
+        {
+          repoRoot,
+          env,
+          homeDir,
+          platform: 'linux',
+          arch: 'x64',
+          nodeVersion: '22.23.4',
+          isBun: false,
+          runCommand,
+          spawnServer,
+          log: () => {},
+          writeStdout: (chunk) => {
+            secretStdout += chunk;
+          },
+        },
+      );
+      expect(secretStdout).not.toMatch(/split-|inline-/u);
+      expect(JSON.parse(secretStdout).command.slice(-6)).toEqual(redactedArgs);
+
+      const logs = [];
+      await runManagedLocalDev(
+        ['--skip-java-build', '--skip-js-build', ...secretArgs],
+        {
+          repoRoot,
+          env,
+          homeDir,
+          platform: 'linux',
+          arch: 'x64',
+          nodeVersion: '22.23.4',
+          isBun: false,
+          runCommand,
+          spawnServer,
+          log: (line) => logs.push(line),
+          writeStdout: () => {},
+        },
+      );
+      const startLine = logs.find((line) => line.includes('Starting:'));
+      expect(startLine).toContain(redactedArgs.join(' '));
+      expect(logs.join('\n')).not.toMatch(/split-|inline-/u);
+      expect(spawned.at(-1).args.slice(-6)).toEqual(secretArgs);
     });
   },
 );

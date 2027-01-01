@@ -127,6 +127,53 @@ it('clears an observer selection on an empty model switch after logout', () => {
   expect(after.contextWindow).toBeUndefined();
 });
 
+it('updates contextWindow from known models on model_switched and preserves it when unknown', () => {
+  const models = [
+    { id: 'model-a', label: 'Model A', contextWindow: 65_536 },
+    { id: 'model-b', label: 'Model B', contextWindow: 262_144 },
+    { id: 'model-c', label: 'Model C' },
+  ];
+  const switched = applyEvent(
+    {
+      status: 'connected',
+      currentModel: 'model-a',
+      contextWindow: 65_536,
+      models,
+    },
+    {
+      v: 1,
+      id: 1,
+      type: 'model_switched',
+      data: { sessionId: 'session-a', modelId: 'model-b' },
+    } as DaemonEvent,
+  );
+  expect(switched.currentModel).toBe('model-b');
+  expect(switched.contextWindow).toBe(262_144);
+
+  const preserved = applyEvent(switched, {
+    v: 1,
+    id: 2,
+    type: 'model_switched',
+    data: { sessionId: 'session-a', modelId: 'model-c' },
+  } as DaemonEvent);
+  expect(preserved.currentModel).toBe('model-c');
+  expect(preserved.contextWindow).toBe(262_144);
+
+  const sameModelOverride = applyEvent(
+    {
+      ...switched,
+      contextWindow: 512_000,
+    },
+    {
+      v: 1,
+      id: 3,
+      type: 'model_switched',
+      data: { sessionId: 'session-a', modelId: 'model-b' },
+    } as DaemonEvent,
+  );
+  expect(sameModelOverride.contextWindow).toBe(512_000);
+});
+
 function availableCommandsEvent(
   availableCommands: Array<Record<string, unknown>>,
   availableSkills: string[],
@@ -840,6 +887,27 @@ describe('mapWorkspaceSkills', () => {
 });
 
 describe('updateConnectionFromDaemonEvent', () => {
+  it('accepts absolute summary counts from the main session including rewinds', () => {
+    const event = (count: unknown, parentToolCallId?: string): DaemonEvent => ({
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'session_info_update',
+          _meta: { contextSummaryCount: count, parentToolCallId },
+        },
+      },
+    });
+    const first = applyEvent(
+      { status: 'connected', workspaceCwd: '/workspace' },
+      event(10),
+    );
+    expect(first.contextSummaryCount).toBe(10);
+    expect(applyEvent(first, event(11, 'child'))).toBe(first);
+    for (const invalid of [undefined, -1, 1.5, '11'])
+      expect(applyEvent(first, event(invalid))).toBe(first);
+    expect(applyEvent(first, event(0)).contextSummaryCount).toBe(0);
+  });
   it('updates and clears the authoritative Goal snapshot', () => {
     const goal = {
       goalId: 'goal-1',
@@ -2085,4 +2153,82 @@ describe('Workflow mode configuration', () => {
       ).toBeUndefined();
     },
   );
+});
+
+it('preserves reasoningPreview and description when applySessionConfigContext updates models', () => {
+  const providers = workspaceProvidersWithConfigOptions([
+    {
+      id: 'reasoning_effort',
+      currentValue: 'high',
+      options: [{ value: 'none' }, { value: 'low' }, { value: 'high' }],
+      _meta: { 'qwenCode/reasoning': { defaultEffort: 'high' } },
+    },
+  ]);
+  providers.providers[0]!.models[0]!.description = 'Flagship coding model';
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    providers,
+    models: mapProviderStatus(providers).models,
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+      state: {
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    },
+    current.models,
+  );
+  expect(after.models).toEqual([
+    expect.objectContaining({
+      id: 'qwen3.8-max',
+      description: 'Flagship coding model',
+      reasoningPreview: {
+        enabled: true,
+        effort: 'high',
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+      },
+    }),
+  ]);
+});
+
+it('preserves provider route metadata when session context replaces model details', () => {
+  const providers = workspaceProvidersWithConfigOptions(undefined);
+  const providerModel = providers.providers[0]!.models[0]!;
+  providerModel.preferenceKey = 'qwen-oauth/qwen3.8-max#route-a';
+  providerModel.registryRouteKey = 'route-a';
+  providerModel.endpointHost = 'api.example.test';
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    providers,
+    models: mapProviderStatus(providers).models,
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'session-route',
+      workspaceCwd: '/workspace',
+      state: {
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    },
+    current.models,
+  );
+  expect(after.models?.[0]).toMatchObject({
+    id: 'qwen3.8-max',
+    preferenceKey: 'qwen-oauth/qwen3.8-max#route-a',
+    registryRouteKey: 'route-a',
+    endpointHost: 'api.example.test',
+  });
 });

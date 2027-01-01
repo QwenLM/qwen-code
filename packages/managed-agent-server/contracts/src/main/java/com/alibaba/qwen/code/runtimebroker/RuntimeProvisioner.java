@@ -61,6 +61,27 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Provisions with Broker-created credentials and optionally returns the
+     * {@link RuntimeAttestation} already fetched during startup verification.
+     * The Broker still validates a returned attestation independently before
+     * recording the binding ready.
+     */
+    public default CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        return provision(request, seed).thenApply(
+                lease -> lease == null ? null : new ProvisionedRuntime(lease, null));
+    }
+
+    /** Lease returned by provisioning together with any startup attestation already obtained. */
+    public record ProvisionedRuntime(RuntimeLease lease, RuntimeAttestation attestation) {
+        public ProvisionedRuntime {
+            if (lease == null) {
+                throw new IllegalArgumentException("lease is required");
+            }
+        }
+    }
+
+    /**
      * Ensures the physical resource for a durable placement and returns its
      * scheduler handle. The default fails: a provisioner that opts into a
      * durable kind must implement the durable provisioning path.
@@ -98,6 +119,14 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Whether the provider confirms that the Worker of a saved binding is gone for good. It changes nothing:
+     * {@link #reconcile} returns the same fact as evidence.
+     */
+    default CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
+        return CompletableFuture.completedFuture(false);
+    }
+
+    /**
      * Clears only physical holders of the saved generation after durable stop proof.
      * The same backstop as {@link #reconcile} applies: the claim stays
      * renewed for the call, and a never-answering call is retried later.
@@ -122,6 +151,18 @@ public interface RuntimeProvisioner extends AutoCloseable {
     /** Stop eligibility belongs to the saved placement, not another routed provider. */
     public default boolean supportsDrainedStop(RuntimeBindingRecord binding) {
         return binding != null && supportsKind(binding.getRequest().getProvisionerKind()) && supportsDrainedStop();
+    }
+
+    /** Return a PID only for an exact, verified local registration. */
+    public default Long registeredLocalPid(String requestId, String handleJson) {
+        return null;
+    }
+
+    public default void trimIdleWorker(RuntimeBindingRecord released) { }
+
+    /** Read-only recovery. A null receipt still requires the full acknowledgement and stop sequence. */
+    default CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        return CompletableFuture.completedFuture(null);
     }
 
     public default CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {

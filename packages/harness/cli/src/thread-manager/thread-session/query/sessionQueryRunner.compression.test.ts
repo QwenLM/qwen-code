@@ -6,6 +6,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import {
+  CompressionStatus,
+  createAssistantMessage,
+  createToolResultMessage,
+  createUserMessage,
+} from '@qwen-code/core';
+import { createCompactBoundaryMessage } from '../../../../../core/src/compression-v2/boundary.js';
 import type {
   CacheSafeQuerySnapshot,
   CompressionPipeline,
@@ -42,9 +49,15 @@ function createCompactFixture() {
     getEffectiveContextWindow: vi.fn(),
   } as unknown as Config;
   const compress = vi.fn(
-    async (..._args: Parameters<CompressionPipeline['compress']>) => ({
+    async (
+      ..._args: Parameters<CompressionPipeline['compress']>
+    ): ReturnType<CompressionPipeline['compress']> => ({
       newHistory: null,
-      info: { originalTokenCount: 123, newTokenCount: 123, compressionStatus: 'noop' },
+      info: {
+        originalTokenCount: 123,
+        newTokenCount: 123,
+        compressionStatus: CompressionStatus.NOOP,
+      },
     }),
   );
   const snapshot: CacheSafeQuerySnapshot = {
@@ -76,6 +89,51 @@ function createCompactFixture() {
 }
 
 describe('SessionQueryRunner manual compression model snapshot', () => {
+  it('returns new delivery records separately from the full installed context', async () => {
+    const { runner, compress } = createCompactFixture();
+    const kept = createAssistantMessage({
+      messageId: 'kept',
+      model: 'test',
+      blocks: [{ type: 'tool_use', id: 'read-call', name: 'Read', input: {} }],
+    });
+    const result = createToolResultMessage(
+      [
+        {
+          type: 'tool_result',
+          tool_use_id: 'read-call',
+          content: 'Read output',
+          is_error: false,
+        },
+      ],
+      kept.uuid,
+    );
+    const prior = [kept, result];
+    const boundary = createCompactBoundaryMessage({
+      trigger: 'manual',
+      preTokens: 123,
+    });
+    const summary = createUserMessage('Summary', { isCompactSummary: true });
+    const newHistory = [boundary, summary, ...prior];
+    const restored = createUserMessage('Restored context', { isMeta: true });
+    Object.assign(runner, { messages: prior });
+    const applied = vi
+      .spyOn(runner, 'applyPostCompact')
+      .mockResolvedValue([...newHistory, restored]);
+    compress.mockResolvedValueOnce({
+      newHistory,
+      info: {
+        originalTokenCount: 123,
+        newTokenCount: 12,
+        compressionStatus: CompressionStatus.COMPRESSED,
+      },
+    });
+    const compacted = await runner.compressNow();
+    expect(applied).toHaveBeenCalledWith(prior, newHistory);
+    expect(compacted.newHistory).toEqual([...newHistory, restored]);
+    expect(compacted.messagesToEmit).toEqual([boundary, summary, restored]);
+    expect(kept).not.toHaveProperty('isVisibleInTranscriptOnly');
+  });
+
   it('preserves the exact cached ModelSelection and its complete configuration', async () => {
     const { runner, selection, manager, config, compress, snapshot } = createCompactFixture();
     await runner.compressNow({ customContext: { caller: 'manual' } });
@@ -180,5 +238,57 @@ describe('SessionQueryRunner manual compression model snapshot', () => {
     });
     await expect(runner.compressNow()).rejects.toMatchObject({ name: 'AbortError' });
     expect(compressionAbortControllers.size).toBe(0);
+  });
+
+  it('threads an explicit effectiveModel through applyPostCompact and falls back to config.getModel() when omitted', async () => {
+    const { createAttachmentContext } = await import(
+      '../../../../../core/src/attachments/get-attachments.js'
+    );
+    const { createUserMessage } = await import(
+      '../../../../../core/src/protocol/transcript/conversions.js'
+    );
+    const { runner, config } = createCompactFixture();
+    const getAvailableAgentListing = vi.fn((_model?: string) => [
+      {
+        name: 'Explore',
+        description: 'Fast read-only search agent',
+        toolPolicy: 'Read-only tools',
+      },
+    ]);
+    const toolRegistry = {
+      hasToolEnabled: () => true,
+      getTool: (name: string) =>
+        name === 'Agent'
+          ? { getAvailableAgentListing, isAgentTypeAvailable: () => true }
+          : undefined,
+    };
+    Object.assign(config, {
+      getModel: vi.fn(() => 'live-config-model'),
+      getApprovedPlanPath: () => null,
+      isPlanMode: () => false,
+      getToolRegistry: () => toolRegistry,
+    });
+    Object.assign(runner, {
+      messageUuids: new Set<string>(),
+      attachmentCtx: createAttachmentContext(process.cwd()),
+      runnerConfig: {
+        config,
+        buildAttachmentExternalContext: () => ({
+          agentRegistry: { getAgentListing: getAvailableAgentListing },
+        }),
+      },
+    });
+    const prior = [createUserMessage('prior')];
+    const next = [createUserMessage('summary')];
+
+    await runner.applyPostCompact(prior, next, undefined, 'slash-override-model');
+    expect(getAvailableAgentListing).toHaveBeenLastCalledWith(
+      'slash-override-model',
+    );
+
+    await runner.applyPostCompact(prior, next);
+    expect(getAvailableAgentListing).toHaveBeenLastCalledWith(
+      'live-config-model',
+    );
   });
 });

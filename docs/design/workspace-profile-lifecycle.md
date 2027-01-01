@@ -45,17 +45,32 @@ Native `read_file`, `write_file`, `edit` and `glob` calls in a Shell profile use
 
 The manifest invocation digest follows the original execution protocol. Only a saved `runtimeProtocol: 3` with `dispatchMode: deferred` uses its bare `inputDigest`; a missing or invalid digest blocks cleanup. Its `argsDigest` hashes the complete request and cannot substitute for the input digest. Deferred v3/O2 and H3 start invocations retain their original `argsDigest` comparison; background process holds do not replace the start invocation's identity. Do not select the digest merely by field presence or strip a hash prefix.
 
-A stopped worker does not prove missing output was published. Unknown output remains blocked; do not rerun Shell, start a new capture or rebuild a Monitor to fabricate settlement. A known capture failure is retained as a failure rather than rewritten as successful output.
+A stopped worker does not prove missing output was published. Unknown output remains blocked, except for a [call that was given up](#calls-that-were-given-up); do not rerun Shell, start a new capture or rebuild a Monitor to fabricate settlement. A known capture failure is retained as a failure rather than rewritten as successful output.
 
 ## MCP slice
 
-Reconcile all started configure, raw operations, tool invocations and earlier Hook effects before lifecycle Hooks. A never-dispatched intent may become `not_started_proven` only with supporting evidence. Unknown started effects remain blocked even when the worker is dead.
+Reconcile all started configure, raw operations, tool invocations and earlier Hook effects before lifecycle Hooks. A never-dispatched intent may become `not_started_proven` only with supporting evidence. Unknown started effects remain blocked even when the worker is dead; only the Broker execution of a tool invocation follows the rule for [calls that were given up](#calls-that-were-given-up).
 
 On a live original worker: restore the original owner with recovery acquisition; use each configuration's stable H1 release ID; persist `drained`; release the original Broker RuntimeSession; persist `released`. Releasing the owner before connections would make subsequent H1 status/release unavailable. Include every configuration revision and the owner shared with Hooks, including a Hook-only owner with no MCP configuration.
 
 For a provably stopped original worker, known business and Hook effects plus the trusted matching stop proof can establish local connection closure and release the exact owner. Keep the proof source; do not forge an H1 release acknowledgement or claim remote Session deletion. HTTP DELETE timeout is compatible with local closure when local transport is closed. Endpoints, secrets and connection recipes never enter public receipts. Ordinary MCP worker replacement qualification remains unchanged.
 
 A matching NOT_FOUND observation permits the stopped cleanup path to wait for the original worker's stop receipt while a LOST binding still has saved owners. It does not release them by itself. Persist that receipt before moving the binding into DRAINING or releasing owners; the transition and each stopped-owner release independently check the current lifecycle claim inside the Broker transaction. Unknown dispatched executions still block before stop/release. An MCP resource-phase `workspace_close_identity_unverified` may enter this evidence-checked fallback; execution, authorization and claim failures retain their errors, as does a Shell identity failure. Retries may reuse the original receipt but cannot create a worker, replay effects or manufacture H1 acknowledgements.
+
+## Calls that were given up
+
+The Broker gives a call up as `ABANDONED` when its outcome can never be observed. Its result and output are lost for good, so a close that waits for them can never finish. The close therefore accepts such a call once it is proven that nothing the call started can still write to the Workspace. There are two proofs:
+
+- The call was given up with its lost Runtime, and the binding of that Runtime also has stop evidence.
+- A Worker that restarted in place gave the call up. It does so only after it has confirmed that the earlier process and its commands are gone. The binding stays usable and has no stop evidence. The call then carries the evidence ID of that Worker, which differs from the loss evidence of the binding, so the two cases can be told apart without a new column.
+
+The check runs for every call at each step that required a settled call before, and again inside the final transaction. An accepted call owes no output receipt and no result source. It stays `ABANDONED`, its outcome stays unknown, and nothing is written in place of its output.
+
+These still block the close: an `UNKNOWN` call, a call that was given up on loss evidence alone, and a call whose binding is missing. A settled call of the same Session is verified as before.
+
+The same rule covers a background Shell or Monitor run. Its process has a row of its own, and when that row was given up with one of the two proofs, the run owes neither exit evidence nor a final output manifest. Its record must still say that the run has ended; only a record without a start receipt is accepted as it is, because it cannot name an end. Any other run still needs the exit evidence of its process. See [background work on external Workers](2026-12-30-managed-external-background-work.md).
+
+The rule reads only the saved evidence and does not depend on the provider. It therefore also covers a local Runtime with loss and stop evidence, for example after a verified host reboot.
 
 ## Affected components
 

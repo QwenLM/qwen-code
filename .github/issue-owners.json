@@ -25,11 +25,9 @@
         "chiga0",
         "qqqys",
         "ytahdn",
-        "BenGuanRan",
         "DragonnZhang",
         "callmeYe",
-        "zjunothing",
-        "ZijianZhang989"
+        "zjunothing"
       ]
     },
     {
@@ -58,7 +56,7 @@
     },
     {
       "name": "acp-bridge",
-      "paths": ["packages/acp-bridge/"],
+      "paths": ["packages/acp-bridge/", "packages/acp-protocol/"],
       "owners": ["qqqys"],
       "backups": ["wenshao", "yiliang114"]
     },
@@ -76,21 +74,30 @@
     },
     {
       "name": "cli-acp-integration",
-      "paths": ["packages/cli/src/acp-integration/"],
+      "paths": [
+        "packages/cli/src/acp-integration/",
+        "packages/serve/src/support/acp-integration/"
+      ],
       "owners": ["qqqys"],
       "backups": ["yiliang114"]
     },
     {
       "name": "cli-serve",
-      "paths": ["packages/cli/src/serve/"],
+      "paths": ["packages/serve/src/", "packages/serve/src/support/serve/"],
       "owners": ["wenshao"],
       "backups": ["qqqys", "yiliang114"]
     },
     {
       "name": "cli-ui",
-      "paths": ["packages/cli/src/ui/"],
-      "owners": ["chiga0"],
-      "backups": ["qqqys", "yiliang114"]
+      "paths": ["packages/cli/src/ui/", "packages/serve/src/support/ui/"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114", "chiga0"]
+    },
+    {
+      "name": "cli-opentui",
+      "paths": ["packages/cli/src/ui/opentui/"],
+      "owners": ["qqqys"],
+      "backups": ["chiga0", "yiliang114"]
     },
     {
       "name": "core-auth",
@@ -100,7 +107,12 @@
     },
     {
       "name": "core-config",
-      "paths": ["packages/core/src/config/", "packages/cli/src/config/"],
+      "paths": [
+        "packages/core/src/config/",
+        "packages/cli/src/config/",
+        "packages/serve/src/support/config/",
+        "packages/settings/src/config/"
+      ],
       "owners": ["qqqys"],
       "backups": ["yiliang114"]
     },

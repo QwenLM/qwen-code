@@ -25,7 +25,11 @@
       whatever daemon origin serves this page — never hard-coded.
       The manifest itself is served by the daemon's static handler at /manifest.webmanifest.
     -->
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link
+      rel="manifest"
+      href="/manifest.webmanifest"
+      crossorigin="use-credentials"
+    />
     <!--
       iOS Add-to-Home-Screen reads the apple-* tags, not the manifest (outside
       the EU-only iOS 17.4+ install path): without the icon link the home-screen
@@ -80,23 +84,11 @@
       })();
     </script>
 
-    <!--
-      Apply the stored theme class + theme-color before first paint so the
-      <html> background matches the app theme on mobile. Without this, the
-      iOS Safari rubber-band overscroll and the status-bar / home-indicator
-      safe areas briefly show the default white canvas. Storage key mirrors
-      THEME_STORAGE_KEY in main.tsx. Kept on one line behind the guard below:
-      this comment ships verbatim in the built index.html, so the rationale
-      stays short.
-    -->
-    <!-- prettier-ignore -->
-    <script>
-      !function(){try{var k='qwen-code-web-shell-theme',p=new URLSearchParams(location.search),t=p.get('theme');if(t!=='dark'&&t!=='light'){try{t=localStorage.getItem(k)}catch(_){t=null}}if(t!=='dark'&&t!=='light')t='dark';document.documentElement.classList.add('theme-'+t);var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#ffffff':'#0d0d0d')}catch(e){console.warn('theme-init:',e)}}();
-    </script>
+    <!-- web-shell-theme-boot -->
     <!--
       Favicon is inlined as a data: URI rather than a /favicon.svg file because
       the daemon's public static routes explicitly allow shell/PWA paths (see
-      packages/cli/src/serve/web-shell-static.ts) — a file at the dist root
+      packages/serve/src/web-shell-static.ts) — a file at the dist root
       would never be reachable. The data: URI is allowed by the shell CSP
       (img-src 'self' data: blob:). The encodeURIComponent(svg) encoding
       technique mirrors packages/web-templates/src/export-html/build.mjs;
@@ -185,37 +177,65 @@
       against a null root would be silently dropped.
 
       Invariant: #root must stay empty until React mounts. Mount detection
-      keys off "first child that is not the fallback box", so a static child
-      (e.g. a boot spinner) would read as mounted and disable the watchdog;
-      keep #root empty in index.html. Both terminal states — a real mount,
-      or the fallback being rendered — uninstall the watchdog (listeners,
-      timer, observer) and release its captured errors, so nothing survives
-      a settled boot. The fallback box, once shown, is sticky, so a late
-      timer never overwrites a more specific earlier reason.
+      keys off "any child that is neither the fallback box nor the slow-load
+      notice", so a static child (e.g. a boot spinner) would read as mounted
+      and disable the watchdog; keep #root empty in index.html. When 15s
+      elapses with no captured errors, a non-terminal slow-network (or
+      offline) notice is shown while the watchdog keeps waiting until real
+      mount or a 60s hard timeout. Both terminal states — a real mount, or
+      the fallback being rendered — uninstall the watchdog (listeners, timer,
+      observer) and release its captured errors, so nothing survives a settled
+      boot. The fallback box, once shown, is sticky, so a late timer never
+      overwrites a more specific earlier reason.
     -->
     <!-- prettier-ignore -->
     <script>
       !(function () {
         var GRACE_MS = 15000;
+        var HARD_TIMEOUT_MS = 60000;
         var MAX_ERRORS = 5;
         var errors = [];
         var timer = null;
         var observer = null;
         var pendingInstall = false;
+        var networkListening = false;
+        var graceElapsed = false;
         function rootEl() {
           return document.getElementById('root');
+        }
+        function isOffline() {
+          return typeof navigator !== 'undefined' && navigator.onLine === false;
+        }
+        function isWatchdogNode(el) {
+          return !!(
+            el &&
+            (el.hasAttribute('data-boot-fallback') ||
+              el.hasAttribute('data-boot-slow'))
+          );
         }
         function fallbackPresent() {
           var r = rootEl();
           return !!(r && r.querySelector('[data-boot-fallback]'));
         }
+        function slowNoticeEl() {
+          var r = rootEl();
+          return r ? r.querySelector('[data-boot-slow]') : null;
+        }
         function appMounted() {
           var r = rootEl();
-          return !!(
-            r &&
-            r.firstElementChild &&
-            !r.firstElementChild.hasAttribute('data-boot-fallback')
-          );
+          if (!r) return false;
+          for (
+            var child = r.firstElementChild;
+            child;
+            child = child.nextElementSibling
+          ) {
+            if (!isWatchdogNode(child)) return true;
+          }
+          return false;
+        }
+        function removeSlowNotice() {
+          var node = slowNoticeEl();
+          if (node && node.parentNode) node.parentNode.removeChild(node);
         }
         function pushError(msg) {
           if (errors.length < MAX_ERRORS) errors.push(msg);
@@ -233,9 +253,94 @@
             document.removeEventListener('DOMContentLoaded', installObserver);
             pendingInstall = false;
           }
+          if (networkListening) {
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('offline', onOffline);
+            networkListening = false;
+          }
           window.removeEventListener('error', onError, true);
           window.removeEventListener('unhandledrejection', onRejection);
           errors.length = 0;
+        }
+        function applyPanelTheme(box, btn) {
+          var dark = document.documentElement.classList.contains('theme-dark');
+          var palette = document.documentElement.style;
+          box.style.cssText =
+            'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;font-family:system-ui,sans-serif;text-align:center;background:' +
+            (palette.getPropertyValue('--web-shell-canvas') || (dark ? '#0d0d0d' : '#f8f9fb')) +
+            ';color:' +
+            (palette.getPropertyValue('--web-shell-boot-text') || palette.getPropertyValue('--web-shell-text') || (dark ? '#e5e5e5' : '#24272e'));
+          btn.style.cssText =
+            'padding:8px 20px;border-radius:8px;border:1px solid ' +
+            (palette.getPropertyValue('--web-shell-boot-border') || (dark ? '#444' : '#b9c3d0')) +
+            ';background:' +
+            (palette.getPropertyValue('--web-shell-boot-button') || (dark ? '#222' : '#eef1f5')) +
+            ';color:inherit;font-size:14px;cursor:pointer';
+        }
+        function slowCopy(state) {
+          if (state === 'offline') {
+            return {
+              heading: '当前网络已离线 / You are offline',
+              detail:
+                '网络连接中断，恢复网络后将继续加载，也可点击下方按钮重新加载。 / Network connection is offline. Waiting for connection to return, or reload manually.',
+            };
+          }
+          if (state === 'online-recovered') {
+            return {
+              heading: '网络已恢复，正在继续加载… / Back online, still loading…',
+              detail:
+                '网络已重新连接，正在等待应用完成加载；如长时间无响应请重新加载。 / Connection restored. Waiting for the app to finish loading, or reload if it stays stuck.',
+            };
+          }
+          return {
+            heading: '网络较慢，仍在加载资源… / Still loading on a slow network…',
+            detail:
+              '正在下载应用资源，加载完成后将自动进入，也可手动重新加载。 / Downloading app assets on a slow connection. The app will open automatically once ready, or you can reload.',
+          };
+        }
+        function showSlowNotice(state) {
+          var r = rootEl();
+          if (!r || appMounted() || fallbackPresent()) return;
+          var copy = slowCopy(state);
+          var existing = slowNoticeEl();
+          if (existing) {
+            existing.setAttribute('data-boot-slow', state);
+            var hExisting = existing.querySelector('h1');
+            var pExisting = existing.querySelector('p');
+            if (hExisting) hExisting.textContent = copy.heading;
+            if (pExisting) pExisting.textContent = copy.detail;
+            return;
+          }
+          var box = document.createElement('div');
+          box.setAttribute('data-boot-slow', state);
+          var h = document.createElement('h1');
+          h.style.cssText = 'font-size:18px;margin:0';
+          h.textContent = copy.heading;
+          var p = document.createElement('p');
+          p.style.cssText = 'margin:0;font-size:13px;opacity:.75;max-width:560px';
+          p.textContent = copy.detail;
+          var btn = document.createElement('button');
+          btn.textContent = '重新加载 / Reload';
+          btn.addEventListener('click', function () {
+            location.reload();
+          });
+          applyPanelTheme(box, btn);
+          box.appendChild(h);
+          box.appendChild(p);
+          box.appendChild(btn);
+          r.textContent = '';
+          r.appendChild(box);
+        }
+        function onOnline() {
+          if (appMounted() || fallbackPresent()) return;
+          var node = slowNoticeEl();
+          if (node && node.getAttribute('data-boot-slow') === 'offline') {
+            showSlowNotice('online-recovered');
+          }
+        }
+        function onOffline() {
+          if (appMounted() || fallbackPresent()) return;
+          if (slowNoticeEl()) showSlowNotice('offline');
         }
         function show(reason) {
           var r = rootEl();
@@ -244,14 +349,8 @@
             'data-web-shell-unsupported-browser'
           );
           if (unsupported) reason = unsupported;
-          var dark = document.documentElement.classList.contains('theme-dark');
           var box = document.createElement('div');
           box.setAttribute('data-boot-fallback', '');
-          box.style.cssText =
-            'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;font-family:system-ui,sans-serif;text-align:center;background:' +
-            (dark ? '#0d0d0d' : '#ffffff') +
-            ';color:' +
-            (dark ? '#e5e5e5' : '#1a1a1a');
           var h = document.createElement('h1');
           h.style.cssText = 'font-size:18px;margin:0';
           h.textContent = document.documentElement.hasAttribute(
@@ -273,15 +372,10 @@
           }
           var btn = document.createElement('button');
           btn.textContent = '重新加载 / Reload';
-          btn.style.cssText =
-            'padding:8px 20px;border-radius:8px;border:1px solid ' +
-            (dark ? '#444' : '#ccc') +
-            ';background:' +
-            (dark ? '#222' : '#f5f5f5') +
-            ';color:inherit;font-size:14px;cursor:pointer';
           btn.addEventListener('click', function () {
             location.reload();
           });
+          applyPanelTheme(box, btn);
           box.appendChild(btn);
           r.textContent = '';
           r.appendChild(box);
@@ -313,23 +407,37 @@
           if (isResource) msg += ' (' + (t.src || t.href) + ')';
           if (!isIcon) pushError(msg);
           if (appMounted()) return;
-          // Runtime errors and rejections are captured and surfaced by the
-          // grace timer (or by a later resource failure) so a burst of boot
-          // errors accumulates in the panel instead of being truncated to
-          // the first one.
+          // Runtime errors and rejections are captured during the initial 15s
+          // grace window so a burst of boot errors accumulates in the panel.
+          // Once the 15s slow-load notice is showing, surface any runtime
+          // failure immediately instead of masking it until the 60s hard timeout.
           if (isResource) {
             show(
               'A required resource failed to load: ' +
                 msg +
                 '. This usually happens right after a dev-server or daemon restart — reload the page.'
             );
+          } else if (graceElapsed && !isIcon) {
+            show(
+              'The app encountered an error while starting: ' +
+                msg +
+                '. Reload the page.'
+            );
           }
         }
         function onRejection(e) {
           var reason = e && e.reason;
-          pushError(
-            String((reason && reason.message) || reason || 'unhandled rejection')
+          var msg = String(
+            (reason && reason.message) || reason || 'unhandled rejection'
           );
+          pushError(msg);
+          if (graceElapsed && !appMounted()) {
+            show(
+              'The app encountered an error while starting: ' +
+                msg +
+                '. Reload the page.'
+            );
+          }
         }
         function installObserver() {
           if (pendingInstall) {
@@ -357,12 +465,16 @@
           }
           // A mount that beat this install would never produce a record.
           if (appMounted()) {
+            removeSlowNotice();
             uninstall();
             return;
           }
           if (typeof MutationObserver === 'undefined') return;
           observer = new MutationObserver(function () {
-            if (appMounted()) uninstall();
+            if (appMounted()) {
+              removeSlowNotice();
+              uninstall();
+            }
           });
           observer.observe(root, { childList: true });
         }
@@ -370,16 +482,46 @@
         window.addEventListener('unhandledrejection', onRejection);
         installObserver();
         timer = setTimeout(function () {
-          if (!appMounted()) {
+          timer = null;
+          if (appMounted() || fallbackPresent()) {
+            uninstall();
+            return;
+          }
+          if (errors.length > 0) {
             show(
               'The app did not start within ' +
                 GRACE_MS / 1000 +
                 's. The daemon may be restarting or its access token may have rotated — reload the page.'
             );
+            uninstall();
+            return;
           }
-          // The grace period is over either way: mounted, fallback shown, or
-          // show() declined. Nothing this watchdog can still do is useful.
-          uninstall();
+          graceElapsed = true;
+          showSlowNotice(isOffline() ? 'offline' : 'slow');
+          if (!networkListening) {
+            window.addEventListener('online', onOnline);
+            window.addEventListener('offline', onOffline);
+            networkListening = true;
+          }
+          timer = setTimeout(function () {
+            timer = null;
+            if (appMounted()) {
+              removeSlowNotice();
+            } else {
+              show(
+                isOffline()
+                  ? 'The app did not start within ' +
+                      HARD_TIMEOUT_MS / 1000 +
+                      's while offline. Reconnect to the network and reload the page. / 离线状态下 ' +
+                      HARD_TIMEOUT_MS / 1000 +
+                      ' 秒内未能完成启动，请恢复网络后重新加载页面。'
+                  : 'The app did not start within ' +
+                      HARD_TIMEOUT_MS / 1000 +
+                      's. The daemon may be restarting or its access token may have rotated — reload the page.'
+              );
+            }
+            uninstall();
+          }, HARD_TIMEOUT_MS - GRACE_MS);
         }, GRACE_MS);
       })();
     </script>

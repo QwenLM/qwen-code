@@ -186,10 +186,19 @@ Every accepted task `id >= 1` produces **exactly one** terminal frame (`ok`,
   before `ready` share a single spawn/handshake promise, preventing spawn
   stampedes.
 - **Explicit daemon opt-in and env controls**:
-  - Long-lived hosts (`qwen serve`) call `acquireSessionScannerWorkerMode()`
-    (ref-counted so overlapping hosts in the same process do not disable each
-    other) and release + `shutdownSessionScannerWorkers()` during
-    `serveAppLifecycle.addAppDrain`.
+  - All three long-lived hosts — the interactive CLI, Managed runtime
+    attestation/CSI workers, and the `qwen serve` daemon — acquire through the
+    shared `acquireSessionScannerWorkerLifecycle()` helper
+    (`session-scanner-worker-lifecycle.ts`). It ref-counts
+    `acquireSessionScannerWorkerMode()` so overlapping hosts in one process do
+    not disable each other, and returns an idempotent cleanup that releases this
+    host's hold and calls `shutdownSessionScannerWorkers()` once
+    `hasActiveSessionScannerWorkerOwners()` is false — including when
+    `QWEN_SESSION_SCAN_WORKER=1` forces worker mode, where the env-sensitive
+    `isSessionScannerWorkerEnabled()` would still report `true`. The CLI
+    registers that cleanup via `registerCleanup` (interactive, non-Zed only),
+    Managed workers run it from `close()`, and the daemon registers it directly
+    as a `serveAppLifecycle.addAppDrain` step.
   - Opt-in override: `QWEN_SESSION_SCAN_WORKER=1`.
   - Kill switches: `QWEN_DISABLE_RUST_SESSION_SCAN=1`,
     `QWEN_SESSION_SCAN_DISABLE=1`, `QWEN_DISABLE_RUST_SESSION_SCAN_WORKER=1`,

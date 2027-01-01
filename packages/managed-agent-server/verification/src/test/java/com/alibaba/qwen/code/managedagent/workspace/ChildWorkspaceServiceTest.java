@@ -67,8 +67,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "qwen.managed-agent.harness.enabled=false",
-        // The context's own scan judges claims by the real clock, while
-        // these tests drive their own service on a fake one.
+        // The context's own scan would drive the rows these tests drive.
         "qwen.managed-agent.child-workspace.scan-delay=1h"
 })
 @DisabledOnOs(value = OS.WINDOWS, disabledReason = "Child Workspaces are not supported on Windows")
@@ -169,15 +168,18 @@ class ChildWorkspaceServiceTest {
         assertThat(bound.getWorkspaceId()).isEqualTo(parent.workspace().getWorkspaceId());
         // #13753 I2: the merge is recorded while the child runs and waits,
         // at no cost, for its close; nothing touches the running worktree.
+        long asked = databaseNow();
         Row waiting = service.finish(parent.tenantId(), parent.sessionId(), "run-1", JdbcChildWorkspaceStore.MERGE);
         assertThat(waiting.state()).isEqualTo(JdbcChildWorkspaceStore.READY);
         assertThat(waiting.finishRequest()).isEqualTo(JdbcChildWorkspaceStore.MERGE);
         assertThat(waiting.attempts()).isZero();
-        assertThat(waiting.nextRetryAt()).isEqualTo(clock.get() + ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
+        assertThat(waiting.nextRetryAt()).isBetween(asked + ChildWorkspaceService.CHILD_CLOSE_DELAY_MS,
+                databaseNow() + ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
+        assertThat(waiting.due()).isFalse();
         assertThat(waiting.lastError()).isEqualTo("The child Session bound to this Workspace is not closed.");
         assertThat(child).isDirectory();
         jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE session_id = ?", childSession);
-        clock.addAndGet(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
+        elapse(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
         assertThat(service.finish(parent.tenantId(), parent.sessionId(), "run-1", JdbcChildWorkspaceStore.MERGE).state())
                 .isEqualTo(JdbcChildWorkspaceStore.READY);
 
@@ -186,7 +188,7 @@ class ChildWorkspaceServiceTest {
         Files.writeString(project.resolve("f.txt"), "PARENT\nb\nc\nd\ne\n");
         assertThat(project.resolve("new.txt")).doesNotExist();
         close(childSession);
-        clock.addAndGet(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
+        elapse(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
         Row merged = service.finish(parent.tenantId(), parent.sessionId(), "run-1", JdbcChildWorkspaceStore.MERGE);
 
         assertThat(merged.state()).isEqualTo(JdbcChildWorkspaceStore.MERGED);
@@ -630,7 +632,7 @@ class ChildWorkspaceServiceTest {
         assertThat(asked.state()).isEqualTo(JdbcChildWorkspaceStore.READY);
         Files.writeString(copy.resolve("stray.txt"), "stray\n");
         close(child);
-        clock.addAndGet(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
+        elapse(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
         Row discarded = service.finish(parent.tenantId(), parent.sessionId(), "run-1", JdbcChildWorkspaceStore.MERGE);
 
         assertThat(discarded.state()).isEqualTo(JdbcChildWorkspaceStore.DISCARDED);
@@ -660,7 +662,7 @@ class ChildWorkspaceServiceTest {
         // The copy lies in the parent's storage, so a shell there can change it.
         Files.writeString(root.resolve(ready.childCwdRelative()).resolve("stray.txt"), "stray\n");
         close(child);
-        clock.addAndGet(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
+        elapse(ChildWorkspaceService.CHILD_CLOSE_DELAY_MS);
         service.scan();
 
         Row discarded = service.find(parent.tenantId(), parent.sessionId(), "run-1");
@@ -719,10 +721,12 @@ class ChildWorkspaceServiceTest {
         String key = storageKey(parent.workspace());
         jdbc.update("UPDATE ma_storage_owner SET holder_id = 'a-tool-turn' WHERE physical_id = ?", key);
 
+        long asked = databaseNow();
         Row parked = service.prepare(parent.tenantId(), parent.sessionId(), "run-1");
         assertThat(parked.state()).isEqualTo(JdbcChildWorkspaceStore.PREPARING);
         assertThat(parked.attempts()).isZero();
-        assertThat(parked.nextRetryAt()).isEqualTo(clock.get() + ChildWorkspaceService.BUSY_DELAY_MS);
+        assertThat(parked.nextRetryAt()).isBetween(asked + ChildWorkspaceService.BUSY_DELAY_MS,
+                databaseNow() + ChildWorkspaceService.BUSY_DELAY_MS);
         assertThat(parked.lastError()).contains("Workspace is not available for this operation");
         assertThat(root.resolve(ChildWorktreeGit.CONTAINER)).doesNotExist();
 
@@ -730,7 +734,7 @@ class ChildWorkspaceServiceTest {
         assertThat(service.find(parent.tenantId(), parent.sessionId(), "run-1").state())
                 .isEqualTo(JdbcChildWorkspaceStore.PREPARING);
         jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL WHERE physical_id = ?", key);
-        clock.addAndGet(ChildWorkspaceService.BUSY_DELAY_MS);
+        elapse(ChildWorkspaceService.BUSY_DELAY_MS);
         service.scan();
         assertThat(service.find(parent.tenantId(), parent.sessionId(), "run-1").state())
                 .isEqualTo(JdbcChildWorkspaceStore.READY);
@@ -742,15 +746,12 @@ class ChildWorkspaceServiceTest {
         ContextBinding storage = parent.workspace();
         Row row = store.admit(parent.tenantId(), parent.sessionId(), "run-1", storage, clock.get());
         Row other = store.admit(parent.tenantId(), parent.sessionId(), "run-2", storage, clock.get());
-        // Physical admission uses the database clock; expiry is forced below.
-        clock.set(System.currentTimeMillis());
         Row first = store.claim(row, "a", clock.get(), ChildWorkspaceService.LEASE_MS);
         Row rival = store.claim(other, "a", clock.get(), ChildWorkspaceService.LEASE_MS);
 
         String firstStep = leases.holdForMaintenance(storage, first.childWorkspaceId(), first.claimGeneration());
         assertBroker(() -> leases.holdForMaintenance(storage, rival.childWorkspaceId(), rival.claimGeneration()),
                 "workspace_busy");
-        clock.addAndGet(ChildWorkspaceService.LEASE_MS + 1);
         jdbc.update("UPDATE ma_operation SET claim_until = (" + ManagedSchemaTime.SQL_NOW + " + -1000) WHERE operation_kind = 'CHILD_WORKSPACE'");
         assertThat(jdbc.queryForObject("SELECT claim_until < " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE tenant_id = ? AND operation_kind = 'CHILD_WORKSPACE' AND operation_id = ?", Boolean.class,
                 parent.tenantId(), rival.childWorkspaceId())).isTrue();
@@ -786,7 +787,7 @@ class ChildWorkspaceServiceTest {
         other.scan();
         assertThat(other.find(parent.tenantId(), parent.sessionId(), "run-1").state())
                 .isEqualTo(JdbcChildWorkspaceStore.PREPARING);
-        clock.addAndGet(ChildWorkspaceService.LEASE_MS + 1);
+        elapse(ChildWorkspaceService.LEASE_MS + 1);
         other.scan();
         assertThat(other.find(parent.tenantId(), parent.sessionId(), "run-1").state())
                 .isEqualTo(JdbcChildWorkspaceStore.READY);
@@ -797,7 +798,7 @@ class ChildWorkspaceServiceTest {
         // Same state, newer claim: only the claim generation tells them apart.
         Row second = store.admit(parent.tenantId(), parent.sessionId(), "run-2", parent.workspace(), clock.get());
         Row first = store.claim(second, "worker-a", clock.get(), ChildWorkspaceService.LEASE_MS);
-        clock.addAndGet(ChildWorkspaceService.LEASE_MS + 1);
+        elapse(ChildWorkspaceService.LEASE_MS + 1);
         Row taken = store.claim(second, "worker-a", clock.get(), ChildWorkspaceService.LEASE_MS);
         assertThat(taken.state()).isEqualTo(first.state());
         assertThat(store.transition(first, "worker-a", JdbcChildWorkspaceStore.FAILED,
@@ -921,7 +922,7 @@ class ChildWorkspaceServiceTest {
         }
         warmer.provider = provider(root);
         Files.writeString(project.resolve("keep.txt"), "the parent's later edit\n");
-        clock.addAndGet(ChildWorkspaceService.LEASE_MS);
+        elapse(ChildWorkspaceService.LEASE_MS);
         service.scan();
         Row merged = service.find(parent.tenantId(), parent.sessionId(), "run-1");
         assertThat(merged.state()).isEqualTo(JdbcChildWorkspaceStore.MERGED);
@@ -980,7 +981,7 @@ class ChildWorkspaceServiceTest {
         assertThat(row.attempts()).isEqualTo(1);
         for (int attempt = 0; attempt < ChildWorkspaceService.MAX_ATTEMPTS
                 && !JdbcChildWorkspaceStore.BLOCKED.equals(row.state()); attempt++) {
-            clock.addAndGet(120_000);
+            elapse(120_000);
             service.scan();
             row = service.find(parent.tenantId(), parent.sessionId(), "run-1");
         }
@@ -997,7 +998,7 @@ class ChildWorkspaceServiceTest {
         Row row = store.admit(parent.tenantId(), parent.sessionId(), "run-1", parent.workspace(), clock.get());
         assertThat(store.claim(row, "worker-a", clock.get(), ChildWorkspaceService.LEASE_MS)).isNotNull();
         assertThat(store.claim(row, "worker-a", clock.get(), ChildWorkspaceService.LEASE_MS)).isNull();
-        assertThat(store.findDue(clock.get(), 10)).noneMatch(due -> due.childRunId().equals("run-1")
+        assertThat(store.findDue(10)).noneMatch(due -> due.childRunId().equals("run-1")
                 && due.parentSessionId().equals(parent.sessionId()));
         service.scan();
         assertThat(service.find(parent.tenantId(), parent.sessionId(), "run-1").state())
@@ -1007,16 +1008,18 @@ class ChildWorkspaceServiceTest {
     @Test
     void aRunningStepRenewsItsClaim() throws Exception {
         var parent = createSession("project");
+        AtomicLong asked = new AtomicLong();
+        AtomicLong claimedUntil = new AtomicLong();
         AtomicLong renewedUntil = new AtomicLong();
         ChildWorkspaceProvider slow = provider(root);
         warmer.provider = new ChildWorkspaceProvider() {
             @Override
             public Path storageRoot(ContextBinding binding) {
-                long started = clock.addAndGet(1_000);
-                for (int wait = 0; wait < 200 && renewedUntil.get() < started + ChildWorkspaceService.LEASE_MS - 500;
-                        wait++) {
+                asked.set(databaseNow());
+                claimedUntil.set(claimUntil(parent));
+                for (int wait = 0; wait < 200 && renewedUntil.get() <= claimedUntil.get(); wait++) {
                     sleep(10);
-                    renewedUntil.set(jdbc.queryForObject("SELECT FLOOR(claim_until) FROM ma_operation WHERE operation_kind = 'CHILD_WORKSPACE' AND session_id = ?", Long.class, parent.sessionId()));
+                    renewedUntil.set(claimUntil(parent));
                 }
                 return slow.storageRoot(binding);
             }
@@ -1030,8 +1033,30 @@ class ChildWorkspaceServiceTest {
         Row ready = service.prepare(parent.tenantId(), parent.sessionId(), "run-1");
 
         assertThat(ready.state()).isEqualTo(JdbcChildWorkspaceStore.READY);
-        assertThat(renewedUntil.get()).isBetween(clock.get() + ChildWorkspaceService.LEASE_MS - 500,
-                clock.get() + ChildWorkspaceService.LEASE_MS + 500);
+        assertThat(renewedUntil.get()).isGreaterThan(claimedUntil.get());
+        // A renewal grants a whole lease again, counted from the time it ran.
+        assertThat(renewedUntil.get()).isBetween(asked.get() + ChildWorkspaceService.LEASE_MS,
+                databaseNow() + ChildWorkspaceService.LEASE_MS);
+    }
+
+    private long claimUntil(StoreModels.SessionRecord parent) {
+        return jdbc.queryForObject("SELECT claim_until FROM ma_operation WHERE operation_kind = 'CHILD_WORKSPACE' AND session_id = ?",
+                Long.class, parent.sessionId());
+    }
+
+    private long databaseNow() {
+        return jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+    }
+
+    /** Ages this test's claims and retries as if that much time had passed. */
+    private void elapse(long millis) {
+        clock.addAndGet(millis);
+        for (String tenant : tenants) {
+            jdbc.update("UPDATE ma_operation SET claim_until = GREATEST(claim_until, ?) - ?,"
+                    + " available_at = GREATEST(available_at, ?) - ?"
+                    + " WHERE tenant_id = ? AND operation_kind = 'CHILD_WORKSPACE'",
+                    millis, millis, millis, millis, tenant);
+        }
     }
 
     private static void sleep(long millis) {
@@ -1084,7 +1109,7 @@ class ChildWorkspaceServiceTest {
         assertThat(blocked.state()).isEqualTo(JdbcChildWorkspaceStore.BLOCKED);
         assertThat(blocked.outcomeCode()).isEqualTo(ChildWorkspaceException.DIVERGED);
         assertThat(blocked.finishRequest()).isNull();
-        clock.addAndGet(120_000);
+        elapse(120_000);
         service.scan();
         assertThat(service.find(parent.tenantId(), parent.sessionId(), "run-1")).isEqualTo(blocked);
 
@@ -1122,7 +1147,7 @@ class ChildWorkspaceServiceTest {
             updateChild("UPDATE ma_workspace SET child_state = ? WHERE child_workspace_id = ?", state, row.childWorkspaceId());
             Row dead = store.claim(store.find(parent.tenantId(), parent.sessionId(), "run-1"), "dead-worker", clock.get(), 1_000);
             String step = leases.holdForMaintenance(parent.workspace(), dead.childWorkspaceId(), dead.claimGeneration());
-            clock.addAndGet(1_001);
+            elapse(1_001);
             service.scan();
             assertThat(store.claim(dead, "replacement", clock.get(), 60_000)).as(state).isNull();
             assertThat(holder(parent.workspace())).as(state).isEqualTo(maintenanceHolder(dead));
@@ -1141,12 +1166,12 @@ class ChildWorkspaceServiceTest {
         Row dead = store.claim(row, "dead-worker", clock.get(), 1_000);
         leases.holdForMaintenance(parent.workspace(), dead.childWorkspaceId(), dead.claimGeneration());
         warmer.provider = null;
-        clock.addAndGet(1_001);
+        elapse(1_001);
 
         // Neither the capability switch nor a grace period proves the original process stopped.
         service.scan();
         assertThat(holder(parent.workspace())).isEqualTo(maintenanceHolder(dead));
-        clock.addAndGet(ChildWorkspaceService.RESUMABLE_GRACE_MS);
+        elapse(ChildWorkspaceService.RESUMABLE_GRACE_MS);
         service.scan();
 
         assertThat(holder(parent.workspace())).isEqualTo(maintenanceHolder(dead));
@@ -1169,7 +1194,7 @@ class ChildWorkspaceServiceTest {
             }
         };
         store.admit(parent.tenantId(), parent.sessionId(), "run-1", parent.workspace(), clock.get());
-        clock.addAndGet(1);
+        sleep(2);
         store.admit(parent.tenantId(), parent.sessionId(), "run-2", parent.workspace(), clock.get());
         Row dead = store.claim(store.admit(parent.tenantId(), parent.sessionId(), "run-3", parent.workspace(),
                 clock.get()), "dead-worker", clock.get(), 60_000);
@@ -1177,7 +1202,6 @@ class ChildWorkspaceServiceTest {
                 dead.childWorkspaceId());
         String completedStep = leases.holdForMaintenance(parent.workspace(), dead.childWorkspaceId(), dead.claimGeneration());
         leases.releaseMaintenance(parent.workspace(), dead.childWorkspaceId(), dead.claimGeneration(), completedStep);
-        clock.addAndGet(2);
 
         service.scan();
 
@@ -1239,15 +1263,13 @@ class ChildWorkspaceServiceTest {
     }
 
     @Test
-    void theScanTheMigrationGateAndTheHoldSweepReadThroughIndexes() {
-        // None of the three tables is pruned: each read must key on what it
+    void theScanAndTheMigrationGateReadThroughIndexes() {
+        // The table is not pruned: each read must key on what it
         // filters, not scan the accumulated history.
         assertThat(indexColumns("ma_operation", "idx_ma_operation_due"))
                 .containsExactly("operation_kind", "delivery_state", "available_at");
         assertThat(indexColumns("ma_operation", "idx_ma_operation_storage"))
                 .containsExactly("storage_id", "operation_kind", "state");
-        assertThat(indexColumns("ma_storage_owner", "idx_execution_lease_maintenance"))
-                .containsExactly("maintenance_id");
     }
 
     private List<String> indexColumns(String table, String index) {

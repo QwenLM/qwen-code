@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   useActions,
   useConnection,
@@ -20,11 +20,23 @@ export function useSessionSources() {
   const signals = useWorkspaceEventSignals();
   const supported =
     connection.capabilities?.features.includes('session_sources') === true;
+  const includeSessions =
+    connection.capabilities?.features.includes('session_source_sessions') ===
+    true;
   const enabled =
     supported &&
     connection.status === 'connected' &&
     Boolean(connection.sessionId) &&
     !connection.catchingUp;
+  const isFreshEmptySession = connection.freshEmptySession === true;
+  const sourcesVersion = signals?.sourcesVersion ?? 0;
+  const freshBaselineRef = useRef<{
+    owner: typeof owner;
+    version: number;
+  } | null>(null);
+  if (freshBaselineRef.current?.owner !== owner) {
+    freshBaselineRef.current = { owner, version: sourcesVersion };
+  }
   const [state, setState] = useState<
     SessionSourcesResult & {
       owner: typeof owner;
@@ -34,11 +46,11 @@ export function useSessionSources() {
     }
   >({
     owner,
-    revision: -1,
+    revision: isFreshEmptySession ? 0 : -1,
     sources: [],
-    loading: enabled,
+    loading: enabled && !isFreshEmptySession,
     error: null,
-    hydrated: false,
+    hydrated: isFreshEmptySession,
   });
   const request = useRef(0);
 
@@ -53,7 +65,7 @@ export function useSessionSources() {
       error: null,
     }));
     try {
-      const result = await actions.listSources();
+      const result = await actions.listSources({ includeSessions });
       if (request.current !== id || !owner.isCurrent()) return;
       setState((previous) => ({
         ...(previous.owner === owner && previous.revision > result.revision
@@ -71,14 +83,33 @@ export function useSessionSources() {
         error: error instanceof Error ? error.message : String(error),
       }));
     }
-  }, [actions, enabled, owner]);
+  }, [actions, enabled, includeSessions, owner]);
 
   useEffect(() => {
+    if (
+      enabled &&
+      isFreshEmptySession &&
+      sourcesVersion === freshBaselineRef.current?.version
+    ) {
+      setState((previous) =>
+        previous.owner === owner && previous.hydrated && !previous.loading
+          ? previous
+          : {
+              owner,
+              revision: 0,
+              sources: [],
+              loading: false,
+              error: null,
+              hydrated: true,
+            },
+      );
+      return;
+    }
     void refresh();
     return () => {
       request.current += 1;
     };
-  }, [refresh, signals?.sourcesVersion]);
+  }, [enabled, isFreshEmptySession, owner, refresh, sourcesVersion]);
 
   const upsert = useCallback(
     async (input: SessionSourceInput) => {
@@ -131,9 +162,15 @@ export function useSessionSources() {
   );
   const current =
     state.owner === owner && owner.isCurrent() ? state : undefined;
+  const sources = useMemo(() => {
+    const entries = current?.sources ?? [];
+    return includeSessions
+      ? entries
+      : entries.filter((entry) => entry.kind !== 'session');
+  }, [current?.sources, includeSessions]);
   return {
     supported,
-    sources: current?.sources ?? [],
+    sources,
     revision: current?.revision ?? -1,
     hydrated: current?.hydrated ?? false,
     loading: enabled && (current?.loading ?? true),

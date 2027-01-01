@@ -126,6 +126,58 @@ describe('registerDisableAllHooksHotReload', () => {
     );
   });
 
+  it('checks the target worktree decision before enabling hooks unattended', async () => {
+    const hooks = {
+      PreToolUse: [{ hooks: [{ type: 'command' as const, command: 'x' }] }],
+    };
+    vi.mocked(settings.getProjectHooks).mockReturnValue(hooks);
+    settings.workspace.originalSettings = { hooks } as unknown as Settings;
+    const subject = getProjectHooksForApproval(settings)!;
+    Object.assign(config, {
+      isInteractive: () => false,
+      getTargetDir: () => tempDir,
+    });
+    registerDisableAllHooksHotReload(watcher, settings, config);
+
+    await listener([]);
+
+    expect(setProjectHooksApproval).toHaveBeenLastCalledWith(
+      subject,
+      'approved',
+    );
+
+    await loadHookApprovals().setState(
+      { ...subject, root: tempDir },
+      'rejected',
+    );
+    await listener([]);
+
+    expect(setProjectHooksApproval).toHaveBeenLastCalledWith(
+      subject,
+      'rejected',
+    );
+  });
+
+  it('keeps project hooks pending when enabling them in a container sandbox', async () => {
+    vi.stubEnv('SANDBOX', 'qwen-code-sandbox-test');
+    const hooks = {
+      PreToolUse: [
+        { hooks: [{ type: 'command' as const, command: 'fixture' }] },
+      ],
+    };
+    vi.mocked(settings.getProjectHooks).mockReturnValue(hooks);
+    settings.workspace.originalSettings = { hooks } as unknown as Settings;
+    Object.assign(config, { isInteractive: () => false });
+    registerDisableAllHooksHotReload(watcher, settings, config);
+
+    await listener([]);
+
+    expect(setProjectHooksApproval).toHaveBeenLastCalledWith(
+      getProjectHooksForApproval(settings),
+      'pending',
+    );
+  });
+
   it('does not re-approve a different block behind an existing or initializing registry', async () => {
     vi.mocked(settings.getProjectHooks).mockReturnValue({
       PreToolUse: [{ hooks: [{ type: 'command', command: 'echo NEW-B' }] }],

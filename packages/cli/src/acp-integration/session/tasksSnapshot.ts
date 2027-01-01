@@ -127,6 +127,7 @@ function serializeAgentTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('subagentType', entry.subagentType),
     isBackgrounded: entry.isBackgrounded,
+    isIdle: false,
     // Nested-agent lineage for client-side tree rendering. AgentTask uses
     // `null` parentAgentId for top-level launches — normalize to absent.
     ...optionalField('parentAgentId', entry.parentAgentId ?? undefined),
@@ -162,13 +163,15 @@ export function serializeShellTask(
     | 'cwd'
     | 'pid'
     | 'exitCode'
+    | 'signal'
     | 'error'
     | 'toolUseId'
-  >,
+  > & { truncatedIds?: readonly string[] },
   now: number,
 ): ServeSessionShellTaskStatus {
   return {
     kind: 'shell',
+    isBackgrounded: true,
     id: entry.id,
     label: entry.description || entry.command,
     description: entry.description,
@@ -181,8 +184,12 @@ export function serializeShellTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
+    ...optionalField('signal', entry.signal),
     ...optionalField('error', entry.error),
-    ...optionalField('toolUseId', entry.toolUseId),
+    ...optionalField(
+      'toolUseId',
+      entry.truncatedIds?.includes('toolUseId') ? undefined : entry.toolUseId,
+    ),
   };
 }
 
@@ -207,6 +214,7 @@ function serializeMonitorTask(
     ...optionalField('cwd', entry.cwd),
     ...optionalField('maxEvents', entry.maxEvents),
     ...optionalField('idleTimeoutMs', entry.idleTimeoutMs),
+    ...optionalField('source', entry.source),
     ...(shouldIncludeEvents &&
     entry.recentEvents &&
     entry.recentEvents.length > 0
@@ -366,11 +374,17 @@ export function buildSessionTasksStatus(
     )
     .sort((a, b) => a.createdAt - b.createdAt);
 
+  const videoTasks = config.getVideoTaskManager?.().list();
+  const startingWorkflowRunIds = includeWorkflows
+    ? (config.getWorkflowRunRegistry().listStartingBackgroundRunIds?.() ?? [])
+    : [];
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     now,
     tasks,
+    ...(videoTasks?.length ? { videoTasks } : {}),
+    ...(startingWorkflowRunIds.length ? { startingWorkflowRunIds } : {}),
     scheduledTasks,
   };
 }

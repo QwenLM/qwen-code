@@ -25,6 +25,19 @@ class HostedAgentDefinitionRequestTest {
     }
 
     @Test
+    void externalPackageChildrenAreOptInAcrossCreateAndRecoveryCopies() {
+        var create = CreateHarnessSession.builder().harnessSessionId(SESSION).toolProfile("hosted-workspace-shell/1")
+                .publicChildAgentsVersion(1);
+        assertFalse(create.build().toJson().containsKey("externalPackageChildren"));
+        assertEquals(true, create.externalPackageChildren(true).build().toJson().get("externalPackageChildren"));
+        var load = new LoadHarnessSession(SESSION).withPublicChildAgentsVersion(1);
+        assertFalse(load.toJson().containsKey("externalPackageChildren"));
+        var enabled = load.withExternalPackageChildren(true).withForegroundOnly(false).withChildWorkspaces(false)
+                .withStoppedMessages().forLifecycle("close", 1);
+        assertEquals(true, enabled.toJson().get("externalPackageChildren"));
+    }
+
+    @Test
     void sessionSkillReferencesSurviveEveryLoadCopy() {
         var ref = Map.<String, Object>of("resourceId", "skills", "kind", "managed-agent-skills",
                 "schemaVersion", 1, "byteLength", 128, "digest", "d".repeat(64));
@@ -45,6 +58,11 @@ class HostedAgentDefinitionRequestTest {
                 .workspaceInstructionsRef(workspace).userInstructionsRef(null).build().toJson();
         assertEquals(workspace, wire.get("workspaceInstructionsRef"));
         assertFalse(wire.containsKey("userInstructionsRef"));
+        assertFalse(wire.containsKey("workspaceRulesRef"));
+        var rules = Map.<String, Object>of("resourceId", "workspace-rules-" + "b".repeat(64),
+                "kind", "managed-workspace-rules", "schemaVersion", 1, "byteLength", 7, "digest", "b".repeat(64));
+        assertEquals(rules, CreateHarnessSession.builder().harnessSessionId(SESSION).workspaceRulesRef(rules)
+                .build().toJson().get("workspaceRulesRef"));
     }
 
     @Test

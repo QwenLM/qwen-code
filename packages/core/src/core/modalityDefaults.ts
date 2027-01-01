@@ -7,7 +7,10 @@
 import type { InputModalities } from './contentGenerator.js';
 import { normalize } from './tokenLimits.js';
 import { lookupModelCatalog } from '../models/model-catalog.js';
-import { parseModelReasoningCapabilities } from './reasoning-effort.js';
+import {
+  parseModelReasoningCapabilities,
+  reasoningModelName,
+} from './reasoning-effort.js';
 
 const FULL_MULTIMODAL: InputModalities = {
   image: true,
@@ -132,13 +135,16 @@ const MODALITY_PATTERNS: Array<[RegExp, InputModalities]> = [
   // -------------------
   // Other open-weight vision models, commonly served through Ollama, vLLM and
   // other OpenAI-compatible servers: Meta's Llama 3.2 Vision and Llama 4,
-  // LLaVA, and Mistral's Pixtral and Small 3.1 / 3.2 all accept images.
+  // LLaVA, Mistral's Pixtral and Small 3.1 / 3.2, and Google's Gemma 3 and
+  // Gemma 4 all accept images. Gemma 3 1B and 270M are text-only.
   // -------------------
   [/^llama-?3\.2-(?:\d+b-)?vision/, { image: true }],
   [/^llama-?4(?:-|$)/, { image: true }],
   [/^llava/, { image: true }],
   [/^pixtral/, { image: true }],
   [/^mistral-small-?3\.[12](?:-|$)/, { image: true }],
+  [/^gemma-?3(?!-(?:1b|270m))(?:-|$)/, { image: true }],
+  [/^gemma-?4(?:-|$)/, { image: true }],
 ];
 
 /**
@@ -154,6 +160,16 @@ export function defaultModalities(model: string): InputModalities {
   const norm = normalize(model);
   const fromCatalog = { ...lookupModelCatalog(norm)?.modalities };
   delete fromCatalog.pdf;
+  // normalize() drops Ollama's size tag, so `gemma3:1b` (text-only) would
+  // otherwise read as the vision sizes of `gemma3`.
+  if (/(?:^|[/:])gemma-?3:1b(?:-|$)/i.test(model.trim())) {
+    return fromCatalog;
+  }
+  // Ollama's Gemma 4 E-size tags (`gemma4:e4b`) are not size tags to
+  // normalize(), which keeps only `e4b`, so the family row never sees them.
+  if (/(?:^|[/:])gemma-?4:e\d+b(?:-|$)/i.test(model.trim())) {
+    return { ...fromCatalog, image: true };
+  }
   for (const [regex, modalities] of MODALITY_PATTERNS) {
     if (regex.test(norm)) {
       return { ...fromCatalog, ...modalities };
@@ -191,10 +207,32 @@ export function isTieredEffortQwenPrefix(model: string | undefined): boolean {
   if (!model) {
     return false;
   }
-  const normalized = model.toLowerCase();
+  const normalized = reasoningModelName(model).toLowerCase();
   return (
     normalized.startsWith('qwen-latest-series-invite-') ||
     normalized.startsWith('qwen4')
+  );
+}
+
+// Keep toggle-only models and unverified 3.8 aliases exact. A provider
+// starting with "qwen" must not select a protocol for an unrelated model.
+export function qwenReasoningModelId(model: string): string {
+  if (!model.includes('/')) return model;
+  const name = reasoningModelName(model);
+  return name === 'qwen3.8-max' ||
+    name === 'qwen3.8-flash' ||
+    isTieredEffortQwenPrefix(name)
+    ? name
+    : '';
+}
+
+export function isQwenReasoningModel(model: string): boolean {
+  // Keep the existing family gate for e.g. qwen/qwen3.7-plus without
+  // granting a toggle-only manifest entry to an unverified route.
+  return isQwenFamilyWireModel(
+    isQwenFamilyWireModel(model)
+      ? reasoningModelName(model)
+      : qwenReasoningModelId(model),
   );
 }
 
@@ -209,7 +247,7 @@ export function isQwen4NativeEffortModel(model: string | undefined): boolean {
   if (!model) {
     return false;
   }
-  const normalized = model.toLowerCase();
+  const normalized = reasoningModelName(model).toLowerCase();
   return (
     normalized.startsWith('qwen4-max') || normalized.startsWith('qwen4-35b')
   );
@@ -230,15 +268,15 @@ export function isTieredEffortWireModel(
   const reasoning = parseModelReasoningCapabilities(configuredReasoning);
   if (reasoning) {
     return (
-      isQwenFamilyWireModel(model) &&
+      isQwenReasoningModel(model) &&
       !reasoning.toggleOnly &&
       reasoning.disableField === 'reasoning_effort'
     );
   }
-  const normalized = model.toLowerCase();
+  const normalized = qwenReasoningModelId(model).toLowerCase();
   return (
     normalized.startsWith('qwen3.8-max') ||
     normalized.startsWith('qwen3.8-flash') ||
-    isTieredEffortQwenPrefix(model)
+    isTieredEffortQwenPrefix(normalized)
   );
 }

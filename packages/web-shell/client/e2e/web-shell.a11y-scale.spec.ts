@@ -21,7 +21,7 @@ const TABLE_MARKDOWN = [
   '| Surface | Contrast (Light) | Base Size | 150% Scale | Status |',
   '| --- | --- | --- | --- | --- |',
   '| Muted metadata | 6.77:1 on #ffffff | 12px | 18px | Pass |',
-  '| Secondary text | 7.88:1 on #f3f3f5 | 13px | 19.5px | Pass |',
+  '| Secondary text | 7.88:1 on #f3f3f5 | 13px | 19.8px | Pass |',
   '| Enhanced table | 19.79:1 on #ffffff | 14px | 21px | Pass |',
 ].join('\n');
 
@@ -170,7 +170,9 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
       '[data-selection-copy-table] table',
     );
     const headerTitle = Array.from(
-      document.querySelectorAll<HTMLElement>('header span, header div'),
+      document.querySelectorAll<HTMLElement>(
+        'header button, header span, header div',
+      ),
     ).find(
       (el) =>
         el.childElementCount === 0 &&
@@ -186,11 +188,16 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
   expect(beforeSizes.tableFont).toBeCloseTo(14, 0);
   expect(beforeSizes.headerFont).toBeCloseTo(14, 0);
 
-  // 2. Apply --web-shell-font-scale: 1.5 directly on [data-web-shell-root].
+  // 2. Select the 150% (xxlarge) preference so the shell provider applies the
+  // xxlarge token ladder, including the non-linear secondary-text floor.
   await page.evaluate(() => {
-    const root = document.querySelector<HTMLElement>('[data-web-shell-root]');
-    if (!root) throw new Error('Missing [data-web-shell-root]');
-    root.style.setProperty('--web-shell-font-scale', '1.5');
+    window.localStorage.setItem('qwen-code-web-shell-font-scale', 'xxlarge');
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'qwen-code-web-shell-font-scale',
+        newValue: 'xxlarge',
+      }),
+    );
   });
 
   // Wait for both table font and transitioned toolbar button font to settle at 150%.
@@ -216,12 +223,14 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
         };
       }),
     )
-    .toEqual({ tableFont: 21, copyBtnFont: 19.5 });
+    .toEqual({ tableFont: 21, copyBtnFont: 19.8 });
 
   // Measure context header, enhanced table & toolbar metrics before opening the right panel (wide container).
   const mainSurfaceMetrics = await page.evaluate(() => {
     const headerTitle = Array.from(
-      document.querySelectorAll<HTMLElement>('header span, header div'),
+      document.querySelectorAll<HTMLElement>(
+        'header button, header span, header div',
+      ),
     ).find(
       (el) =>
         el.childElementCount === 0 &&
@@ -332,7 +341,7 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
         return title ? parseFloat(getComputedStyle(title).fontSize) : 0;
       }),
     )
-    .toBeCloseTo(24, 0);
+    .toBeCloseTo(22.4, 0);
 
   const dialogMetrics = await dialog.evaluate((el) => {
     const style = getComputedStyle(el);
@@ -363,7 +372,7 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
   expect(
     wcagContrastHex(dialogMetrics.mutedFg, dialogMetrics.bg),
   ).toBeGreaterThanOrEqual(6.0);
-  expect(dialogMetrics.titleFont).toBeCloseTo(24, 0);
+  expect(dialogMetrics.titleFont).toBeCloseTo(22.4, 0);
   expect(dialogMetrics.titleLineHeight).toBeGreaterThanOrEqual(30);
   expect(dialogMetrics.dialogOverflowX).toBeLessThanOrEqual(2);
   expect(dialogMetrics.pageOverflowX).toBeLessThanOrEqual(1);

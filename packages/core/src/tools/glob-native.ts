@@ -20,6 +20,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import {
+  buildSanitizedRipgrepEnv,
   isRipgrepThreadEagain,
   resolveHealthyRipgrep,
   withSingleRipgrepThread,
@@ -75,15 +76,24 @@ function getAbortReason(signal: AbortSignal): unknown {
   );
 }
 
-function segmentMatchesDotOrDotDot(segment: ParseReturnFiltered): boolean {
-  if (typeof segment === 'string') {
-    return segment === '.' || segment === '..';
-  }
-  if (segment === GLOBSTAR) {
-    return false;
-  }
-  return segment.test('.') || segment.test('..');
+function segmentCanMatch(
+  segment: ParseReturnFiltered,
+  literal: string,
+): boolean {
+  return typeof segment === 'string'
+    ? segment === literal
+    : segment !== GLOBSTAR && segment.test(literal);
 }
+
+const NATIVE_MINIMATCH_OPTIONS: MinimatchOptions = {
+  braceExpandMax: 10_000,
+  dot: true,
+  nocase: true,
+  nocomment: true,
+  nonegate: true,
+  optimizationLevel: 2,
+  platform: process.platform as MinimatchOptions['platform'],
+};
 
 export function prepareNativeGlobPattern(
   effectivePattern: string,
@@ -96,12 +106,7 @@ export function prepareNativeGlobPattern(
   }
 
   const options: MinimatchOptions = {
-    braceExpandMax: 10_000,
-    dot: true,
-    nocase: true,
-    nocomment: true,
-    nonegate: true,
-    optimizationLevel: 2,
+    ...NATIVE_MINIMATCH_OPTIONS,
     platform: platform as MinimatchOptions['platform'],
   };
 
@@ -142,7 +147,10 @@ export function prepareNativeGlobPattern(
       if (segment === GLOBSTAR) {
         rowHasGlobstar = true;
         hasGlobstar = true;
-      } else if (segmentMatchesDotOrDotDot(segment)) {
+      } else if (
+        segmentCanMatch(segment, '.') ||
+        segmentCanMatch(segment, '..')
+      ) {
         return null;
       }
     }
@@ -156,6 +164,136 @@ export function prepareNativeGlobPattern(
     matcher,
     ...(!hasGlobstar && maxDepth > 0 ? { maxDepth } : {}),
   };
+}
+
+function extractConcreteGlobPrefix(branch: string): string {
+  const firstMagic = branch.search(/[*?[{]/);
+  if (firstMagic === -1) return branch;
+  const slash = Math.max(
+    branch.lastIndexOf('/', firstMagic),
+    branch.lastIndexOf('\\', firstMagic),
+  );
+  if (slash <= 0) return branch.startsWith('/') ? '/' : '.';
+  if (slash === 2 && WINDOWS_DRIVE_PREFIX_RE.test(branch)) {
+    return branch.slice(0, 3);
+  }
+  return branch.slice(0, slash);
+}
+
+export function globPatternLeavesRoots(
+  pattern: string,
+  baseDirs: readonly string[],
+  isAllowedTarget: (concreteTarget: string) => boolean,
+): boolean {
+  if (baseDirs.length === 0) return true;
+  let matcher: Minimatch;
+  try {
+    matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
+  } catch {
+    return true;
+  }
+  if (matcher.set.some((row) => row.some((s) => segmentCanMatch(s, '..')))) {
+    return true;
+  }
+  return matcher.globSet.some((expanded) => {
+    if (path.isAbsolute(expanded)) {
+      if (LITERAL_DOT_SEGMENT_RE.test(expanded)) return true;
+    } else if (
+      process.platform === 'win32' &&
+      WINDOWS_DRIVE_PREFIX_RE.test(expanded)
+    ) {
+      return true;
+    }
+    // Every branch is judged by its resolved target, never by lexical
+    // containment: a workspace-relative spelling can be a symlink out of it.
+    const prefix = extractConcreteGlobPrefix(expanded);
+    return (
+      path.isAbsolute(prefix)
+        ? [prefix]
+        : baseDirs.map((dir) => path.resolve(dir, prefix))
+    ).some((target) => !isAllowedTarget(target));
+  });
+}
+
+export function getGlobPatternConcreteTargets(
+  pattern: string,
+  baseDirs: readonly string[],
+): string[] {
+  return inspectGlobPattern(pattern, baseDirs, []).paths;
+}
+
+export function inspectGlobPattern(
+  pattern: string,
+  baseDirs: readonly string[],
+  sensitiveNames: readonly string[],
+): { paths: string[]; sensitivePattern: boolean } {
+  let matcher: Minimatch;
+  try {
+    matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
+  } catch {
+    return { paths: [pattern], sensitivePattern: true };
+  }
+  // A concrete prefix ends before the directory in e.g. **/{src,.ssh}/*.
+  const sensitivePattern =
+    sensitiveNames.length > 0 &&
+    matcher.set.some((row, index) =>
+      row.some((segment, column) => {
+        const part = matcher.globParts[index]?.[column];
+        if (
+          segment === GLOBSTAR ||
+          part === '*' ||
+          part === '*.*' ||
+          part === '.*'
+        ) {
+          return false;
+        }
+        return sensitiveNames.some((name) => segmentCanMatch(segment, name));
+      }),
+    );
+  const targets = new Set<string>();
+  for (const branch of matcher.globSet) {
+    if (/^\\(?:\\|\?\?\\)/.test(branch)) {
+      targets.add(branch);
+      continue;
+    }
+    const prefix = extractConcreteGlobPrefix(branch);
+    if (path.isAbsolute(prefix)) {
+      targets.add(prefix);
+      continue;
+    }
+    for (const baseDir of baseDirs) {
+      targets.add(path.resolve(baseDir, prefix));
+    }
+  }
+  return { paths: [...targets], sensitivePattern };
+}
+
+export function splitPathlessGlobBranches(pattern: string): {
+  relativeBranches: string[];
+  absoluteBranches: Array<{ pattern: string; prefix: string }>;
+} | null {
+  let branches: readonly string[];
+  try {
+    branches = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS).globSet;
+  } catch {
+    return null;
+  }
+  const relativeBranches: string[] = [];
+  const absoluteBranches: Array<{ pattern: string; prefix: string }> = [];
+  for (const branch of branches) {
+    if (
+      path.isAbsolute(branch) ||
+      (process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(branch))
+    ) {
+      absoluteBranches.push({
+        pattern: branch,
+        prefix: extractConcreteGlobPrefix(branch),
+      });
+    } else {
+      relativeBranches.push(branch);
+    }
+  }
+  return { relativeBranches, absoluteBranches };
 }
 
 function hasSymlinkAncestorBetween(
@@ -409,20 +547,6 @@ function buildNativeWalkPlan(
   };
 }
 
-function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
-  // Strip any case variant (for Windows env case-insensitivity) and pin
-  // RIPGREP_CONFIG_PATH empty so user-level rg configs cannot inject flags
-  // such as `--follow` or `--no-ignore`.
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
-      env[key] = value;
-    }
-  }
-  env['RIPGREP_CONFIG_PATH'] = '';
-  return env;
-}
-
 async function runRipgrepFileWalk(
   command: string,
   rgArgs: readonly string[],
@@ -437,7 +561,6 @@ async function runRipgrepFileWalk(
     let settled = false;
     let stopped = false;
     let hitLimit = false;
-    let invalidUtf8 = false;
     let pending: Buffer = Buffer.alloc(0);
     let stderr = '';
     const matchedPaths: string[] = [];
@@ -538,8 +661,8 @@ async function runRipgrepFileWalk(
       return;
     }
 
-    // Consume raw bytes: a lossy string decode would turn a non-UTF-8 filename
-    // into a U+FFFD path that does not exist on disk, which the JS walk omits.
+    // Consume raw bytes with a strict decoder: undecodable entries are skipped
+    // rather than conflated with a legitimate U+FFFD filename or fabricated.
     const consumePending = (flushRemainder: boolean) => {
       let start = 0;
       for (;;) {
@@ -567,10 +690,9 @@ async function runRipgrepFileWalk(
       try {
         raw = pathDecoder.decode(slice);
       } catch {
-        invalidUtf8 = true;
-        stopped = true;
-        terminateChild();
-        return false;
+        // Skip undecodable entries instead of aborting the whole walk; a
+        // legitimate same-named U+FFFD path (if present) is kept and counted once.
+        return true;
       }
       processRawPath(raw);
       return !stopped;
@@ -623,16 +745,6 @@ async function runRipgrepFileWalk(
       }
       if (!stopped) {
         consumePending(true);
-      }
-      if (invalidUtf8) {
-        settleResolve({
-          ok: false,
-          paths: [],
-          hitLimit: false,
-          retrySingleThread: false,
-          stderr: 'ripgrep emitted a path that is not valid UTF-8',
-        });
-        return;
       }
       if (hitLimit) {
         settleResolve({

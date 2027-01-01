@@ -19,6 +19,13 @@ import type {
 } from './managed-agent-provider';
 import { failureRetryDelayMs, useManagedSession } from './use-managed-session';
 
+const flushFrame = () =>
+  act(async () => {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+  });
+
 function event(
   id: number,
   type: ManagedAgentSessionEvent['type'] = 'assistant_delta',
@@ -94,6 +101,7 @@ describe('useManagedSession', () => {
     } as unknown as ManagedAgentProvider;
     mountReact(<Probe provider={api} />);
     await flushReact();
+    await flushFrame();
     expect(latest!.events.map((row) => row.id)).toEqual([10, 11, 12]);
     await act(async () => {
       await latest!.loadOlder();
@@ -106,6 +114,7 @@ describe('useManagedSession', () => {
     await act(async () => {
       emitNew();
     });
+    await flushFrame();
     expect(latest!.events.map((row) => row.id)).toEqual([1, 10, 13]);
     expect(api.getTranscript).toHaveBeenCalledTimes(2);
   });
@@ -159,6 +168,7 @@ describe('useManagedSession', () => {
     await act(async () => {
       deliver();
     });
+    await flushFrame();
     expect(latest!.events.map((row) => row.id)).toEqual([1, 10, 11, 13]);
     expect(latest!.events[0]!.data).toEqual({ itemId: 'old', text: 'AB' });
     expect(latest!.events.at(-1)!.data).toEqual({ itemId: 'old', text: 'C' });
@@ -538,6 +548,8 @@ describe('useManagedSession', () => {
       capabilities: bound(1, 'preparing').capabilities,
       planModeSupported: false,
     });
+    expect(latest!.summaryRequestSeq).toBe(2);
+    expect(latest!.getLatestSummaryRequestSeq()).toBe(3);
     await act(async () => {
       await latest!.refreshSummary();
       await latest!.refreshSummary();
@@ -553,6 +565,8 @@ describe('useManagedSession', () => {
   it('refreshes only the summary on context events and preserves a higher revision', async () => {
     const bound = (revision: number) => ({
       sessionId: 'session-1',
+      workerEnvironment:
+        revision === 3 ? undefined : { platform: 'linux', arch: 'old' },
       workspace: {
         workspaceId: 'ws',
         cwdRelative: `dir-${revision}`,
@@ -560,10 +574,17 @@ describe('useManagedSession', () => {
         state: 'ready' as const,
       },
     });
+    let finish!: () => void;
+    const refresh = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     const getSession = vi
       .fn()
       .mockResolvedValueOnce(bound(1))
-      .mockResolvedValueOnce(bound(3))
+      .mockImplementationOnce(async () => {
+        await refresh;
+        return bound(3);
+      })
       .mockResolvedValue(bound(2));
     const getTranscript = vi.fn().mockResolvedValue(transcript(1));
     let emit!: () => void;
@@ -595,15 +616,32 @@ describe('useManagedSession', () => {
     await act(async () => {
       root!.render(<Probe />);
     });
+    expect(latest.summary?.workerEnvironment?.arch).toBe('old');
     await act(async () => {
       emit();
     });
+    expect(latest.summary?.workerEnvironment).toBeUndefined();
+    getSession.mockResolvedValueOnce({
+      ...bound(3),
+      workerEnvironment: { platform: 'linux', arch: 'new' },
+    });
+    await act(async () => {
+      await latest.refreshSummary();
+    });
+    await act(async () => finish());
+    expect(latest.summary?.workerEnvironment?.arch).toBe('new');
     expect(latest.summary?.workspace?.contextRevision).toBe(3);
     expect(getTranscript).toHaveBeenCalledTimes(1);
     await act(async () => {
       await latest.refreshSummary();
     });
     expect(latest.summary?.workspace?.contextRevision).toBe(3);
+    expect(latest.summary?.workerEnvironment?.arch).toBe('new');
+    getSession.mockResolvedValueOnce(bound(3));
+    await act(async () => {
+      await latest.refreshSummary();
+    });
+    expect(latest.summary?.workerEnvironment).toBeUndefined();
     expect(latest.events.map((item) => item.id)).toEqual([1, 2]);
   });
 
@@ -908,6 +946,9 @@ describe('useManagedSession', () => {
       expect(calls).toBe(0);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3_300);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(16);
       });
       expect(latest?.stoppedReason).toBeUndefined();
       expect(calls).toBe(1);
@@ -2429,7 +2470,7 @@ describe('useManagedSession', () => {
       mountReact(<Probe provider={provider} />);
       await flushReact();
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(16);
       });
       expect(latest?.events.map((item) => item.id)).toEqual([1, 2]);
       // The poll books its terminal session-leg verdict at t=3000.
@@ -2716,7 +2757,7 @@ describe('useManagedSession', () => {
       expect(latest?.stoppedReason).toBe('history pruned');
       expect(calls).toBe(0);
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(3_016);
       });
       expect(calls).toBe(1);
       expect(latest?.stoppedReason).toBeUndefined();
@@ -6353,7 +6394,7 @@ describe('useManagedSession', () => {
       // A live event advances the stream: every booked condition ends.
       await act(async () => {
         releaseEvent();
-        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(16);
       });
       expect(latest?.events.map((item) => item.id)).toEqual([1, 2]);
       expect(latest?.error).toBeUndefined();
@@ -7473,7 +7514,7 @@ describe('useManagedSession', () => {
         root!.render(<Probe sessionId="session-2" />);
       });
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(16);
       });
       expect(latest?.events.map((item) => item.id)).toEqual([1, 2, 3]);
       expect(provider.getTranscript).toHaveBeenCalledTimes(2);

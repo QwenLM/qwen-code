@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -104,7 +105,9 @@ class WorkspaceCreationAdmissionLockTest {
     @ParameterizedTest
     @ValueSource(strings = {"default", "grant", "inactive", "registration"})
     void lockingResolutionSeesChangesAfterAnEarlierReadView(String mutation) {
-        transactions.executeWithoutResult(status -> {
+        var readView = new TransactionTemplate(transactions.getTransactionManager());
+        readView.setIsolationLevel(readViewIsolation());
+        readView.executeWithoutResult(status -> {
             boolean mysql = Boolean.TRUE.equals(jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection -> {
                 boolean isMySql = "MySQL".equals(connection.getMetaData().getDatabaseProductName());
                 if (isMySql) {
@@ -126,6 +129,10 @@ class WorkspaceCreationAdmissionLockTest {
             }
             assertCurrentResolution(mutation);
         });
+    }
+
+    protected int readViewIsolation() {
+        return TransactionDefinition.ISOLATION_DEFAULT;
     }
 
     protected void assertCurrentResolution(String mutation) {

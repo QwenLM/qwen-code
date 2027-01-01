@@ -4,6 +4,7 @@ import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs.js';
 import {
   CARE_MODE_MESSAGES_AR,
   CARE_MODE_MESSAGES_EN,
+  CARE_MODE_MESSAGES_JA,
   CARE_MODE_MESSAGES_RU,
   CARE_MODE_MESSAGES_ZH,
   CARE_MODE_MESSAGES_ZH_TW,
@@ -13,13 +14,14 @@ import * as careModeStub from './care-mode-messages.transcript-stub.js';
 describe('care-mode i18n catalogs and transcript stub', () => {
   const enKeys = Object.keys(CARE_MODE_MESSAGES_EN).sort();
 
-  it('keeps exact key parity across EN, ZH, ZH_TW, RU, and AR', () => {
+  it('keeps exact key parity across EN, ZH, ZH_TW, RU, AR, and JA', () => {
     expect(enKeys.length).toBeGreaterThan(0);
     for (const [, catalog] of [
       ['ZH', CARE_MODE_MESSAGES_ZH],
       ['ZH_TW', CARE_MODE_MESSAGES_ZH_TW],
       ['RU', CARE_MODE_MESSAGES_RU],
       ['AR', CARE_MODE_MESSAGES_AR],
+      ['JA', CARE_MODE_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
     }
@@ -27,7 +29,7 @@ describe('care-mode i18n catalogs and transcript stub', () => {
 
   it('resolves every careMode key in all five locales without English leakage or simplified glyphs in zh-TW', () => {
     const en = getTranslator('en');
-    const locales = ['zh-CN', 'zh-TW', 'ru', 'ar'] as const;
+    const locales = ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const;
 
     for (const key of enKeys) {
       const enText = en(key);
@@ -52,6 +54,7 @@ describe('care-mode i18n catalogs and transcript stub', () => {
     expect(getTranslator('zh-TW')('careMode.title')).toBe('關懷模式');
     expect(getTranslator('ru')('careMode.title')).toBe('Режим заботы');
     expect(getTranslator('ar')('careMode.title')).toBe('وضع الرعاية');
+    expect(getTranslator('ja')('careMode.title')).toBe('ケアモード');
   });
 
   it('exports empty objects for every locale in the transcript stub', () => {
@@ -60,5 +63,6 @@ describe('care-mode i18n catalogs and transcript stub', () => {
     expect(careModeStub.CARE_MODE_MESSAGES_ZH_TW).toEqual({});
     expect(careModeStub.CARE_MODE_MESSAGES_RU).toEqual({});
     expect(careModeStub.CARE_MODE_MESSAGES_AR).toEqual({});
+    expect(careModeStub.CARE_MODE_MESSAGES_JA).toEqual({});
   });
 });

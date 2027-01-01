@@ -172,12 +172,11 @@ describe('SessionDetailsTooltip', () => {
       'Background tasks running',
       'Finished',
     ],
-    // Unread dot with a turn in flight: the hidden background dot is named
-    // by the suffix, exactly as in the running arm.
+    // Keep the unread dot, but describe the current concurrent work.
     [
       { hasActivePrompt: true, hasRunningBackgroundTasks: true },
-      'Finished · Background tasks running',
-      undefined,
+      'Main chat running · Background tasks running',
+      'Finished',
     ],
     // Blocked states stay pinned above the unread dot.
     [{ isWaitingForPermission: true }, 'Needs approval', 'Finished'],
@@ -220,47 +219,66 @@ describe('SessionDetailsTooltip', () => {
   );
 
   it.each([
-    [{ hasActivePrompt: true }, false, 'Running', 'sessionStatusDotRunning'],
+    [
+      { hasActivePrompt: true },
+      false,
+      'Running',
+      'running',
+      'sessionStatusDotRunning',
+    ],
     [
       { hasRunningBackgroundTasks: true },
       false,
       'Background tasks running',
+      'background',
       'sessionBackgroundRunning',
     ],
-    // A turn in flight hides the row's background dot, so the combined
-    // label still carries the green running dot, not the amber one.
+    // A turn in flight takes precedence over the background-only glyph, so the
+    // combined label carries the running spinner while naming background work.
     [
       { hasActivePrompt: true, hasRunningBackgroundTasks: true },
       false,
-      'Running · Background tasks running',
+      'Main chat running · Background tasks running',
+      'running',
       'sessionStatusDotRunning',
     ],
     [
       { hasActivePrompt: true, isWaitingForPermission: true },
       false,
       'Needs approval',
-      null,
+      'approval',
+      'sessionApprovalDot',
     ],
     [
       { hasRunningBackgroundTasks: true, isWaitingForUserQuestion: true },
       false,
       'User input needed · Background tasks running',
-      null,
+      'question',
+      'sessionQuestionDot',
     ],
-    [{}, false, 'Idle', null],
-    // The unread dot outranks the running dot on the row; the popover keeps
-    // the tower there instead of claiming a running turn.
-    [{ hasActivePrompt: true }, true, 'Finished', null],
-    // The background dot outranks the unread dot, in the popover as on the row.
+    [{ hasTurnError: true }, false, 'Error', 'error', 'sessionErrorDot'],
+    [{}, false, 'Idle', null, null],
+    // The unread dot outranks a stale running cue and echoes the static blue dot.
+    [{ hasActivePrompt: true }, true, 'Finished', 'unread', 'sessionStatusDot'],
+    // Concurrent work names the live activity while retaining the unread dot.
+    [
+      { hasActivePrompt: true, hasRunningBackgroundTasks: true },
+      true,
+      'Main chat running · Background tasks running',
+      'unread',
+      'sessionStatusDot',
+    ],
+    // The background icon outranks the unread dot, in the popover as on the row.
     [
       { hasRunningBackgroundTasks: true },
       true,
       'Background tasks running',
+      'background',
       'sessionBackgroundRunning',
     ],
   ])(
-    'mirrors the sidebar row status dot: %s',
-    async (flags, unread, expected, dotClass) => {
+    'mirrors the sidebar row status icon: %s',
+    async (flags, unread, expected, expectedKind, expectedClass) => {
       vi.useFakeTimers();
       const container = document.createElement('div');
       document.body.appendChild(container);
@@ -287,22 +305,30 @@ describe('SessionDetailsTooltip', () => {
         await openDetails(container);
         const details = document.querySelector('[role="dialog"]');
         expect(details?.textContent).toContain(expected);
-        const dot = details?.querySelector(
+        const slot = details?.querySelector(
           '[class*="sessionDetailsStatusDot"]',
         );
-        if (dotClass) {
-          expect(dot).not.toBeNull();
-          expect(dot?.querySelector(`[class*="${dotClass}"]`)).not.toBeNull();
-          // The two dot colors are mutually exclusive: a mutant emitting both
-          // classes must fail here, not only in the browser capture.
-          const otherClass =
-            dotClass === 'sessionStatusDotRunning'
-              ? 'sessionBackgroundRunning'
-              : 'sessionStatusDotRunning';
-          expect(dot?.querySelector(`[class*="${otherClass}"]`)).toBeNull();
+        if (expectedKind && expectedClass) {
+          expect(slot).not.toBeNull();
+          const icon = slot?.querySelector(
+            `[data-web-shell-session-status-icon="${expectedKind}"]`,
+          );
+          expect(icon).not.toBeNull();
+          expect(
+            slot?.querySelector(`[class*="${expectedClass}"]`),
+          ).not.toBeNull();
+          if (expectedKind === 'running') {
+            expect(
+              slot?.querySelector('[class*="sessionBackgroundRunning"]'),
+            ).toBeNull();
+          } else if (expectedKind === 'background') {
+            expect(
+              slot?.querySelector('[class*="sessionStatusDotRunning"]'),
+            ).toBeNull();
+          }
           expect(details?.querySelector('svg.lucide-radio-tower')).toBeNull();
         } else {
-          expect(dot).toBeNull();
+          expect(slot).toBeNull();
           expect(
             details?.querySelector('svg.lucide-radio-tower'),
           ).not.toBeNull();
@@ -407,7 +433,7 @@ describe('SessionDetailsTooltip', () => {
       ).toContain('Merge conflict');
       expect(
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
-      ).toContain('CI failing (6)');
+      ).toContain('Checks failing (6)');
       expect(
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
       ).toContain('CI / unit (+5 more)');
@@ -800,7 +826,7 @@ describe('SessionDetailsTooltip', () => {
     }
   });
 
-  it('defers to the PR badge tooltip when hovering over a PR badge inside the row', async () => {
+  it('keeps the same details dialog when crossing between badge and row', async () => {
     vi.useFakeTimers();
     resetPrAttentionAckForTests();
     const container = document.createElement('div');
@@ -824,6 +850,7 @@ describe('SessionDetailsTooltip', () => {
         root.render(
           <I18nProvider language="en">
             <SessionDetailsTooltip
+              sidebarRow
               session={{
                 sessionId: 'pr-badge-avoid-overlap',
                 workspaceCwd: '/workspace',
@@ -848,7 +875,7 @@ describe('SessionDetailsTooltip', () => {
       const title = container.querySelector('[data-test-title]')!;
       const badge = container.querySelector('a[data-web-shell-pr-badge]')!;
 
-      // Hovering directly over the PR badge must not open the outer details popover.
+      // Enter the badge directly, without first crossing the title.
       act(() => {
         badge.dispatchEvent(
           new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
@@ -857,9 +884,11 @@ describe('SessionDetailsTooltip', () => {
       await act(async () => {
         vi.advanceTimersByTime(400);
       });
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-
-      // Sliding off the PR badge back onto the session title opens the outer details popover.
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog?.querySelector('[data-pr-signal="conflict"]')).toBeTruthy();
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
       act(() => {
         title.dispatchEvent(
           new MouseEvent('pointerover', {
@@ -872,9 +901,7 @@ describe('SessionDetailsTooltip', () => {
       await act(async () => {
         vi.advanceTimersByTime(350);
       });
-      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-
-      // Sliding back onto the PR badge immediately closes the outer details popover.
+      expect(document.querySelector('[role="dialog"]')).toBe(dialog);
       act(() => {
         badge.dispatchEvent(
           new MouseEvent('pointerover', {
@@ -882,6 +909,12 @@ describe('SessionDetailsTooltip', () => {
             cancelable: true,
             relatedTarget: title,
           }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -907,7 +940,7 @@ describe('SessionDetailsTooltip', () => {
     }
   });
 
-  it('keeps keyboard-focused PR badge legend and session details popover mutually exclusive', async () => {
+  it('shares keyboard badge focus and hover without a second legend', async () => {
     vi.useFakeTimers();
     resetPrAttentionAckForTests();
     const container = document.createElement('div');
@@ -932,6 +965,7 @@ describe('SessionDetailsTooltip', () => {
           <I18nProvider language="en">
             <div>
               <SessionDetailsTooltip
+                sidebarRow
                 session={{
                   sessionId: 'row-a',
                   workspaceCwd: '/workspace',
@@ -947,6 +981,7 @@ describe('SessionDetailsTooltip', () => {
                 </div>
               </SessionDetailsTooltip>
               <SessionDetailsTooltip
+                sidebarRow
                 session={{
                   sessionId: 'row-b',
                   workspaceCwd: '/workspace',
@@ -971,16 +1006,15 @@ describe('SessionDetailsTooltip', () => {
         'a[data-web-shell-pr-badge]',
       )!;
 
-      // 1. Focus the badge (opening its legend), then hover the same row's
-      // title: once the 300ms hover delay fires, the legend closes so only the
-      // session details popover stays open.
+      const rowADialog = () =>
+        document.querySelector('[role="dialog"][aria-label="Row A"]');
       act(() => {
         badgeA.focus();
       });
       expect(
         document.querySelector('[data-web-shell-pr-badge-tooltip]'),
-      ).not.toBeNull();
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      ).toBeNull();
+      expect(rowADialog()).not.toBeNull();
 
       act(() => {
         titleA.dispatchEvent(
@@ -995,19 +1029,15 @@ describe('SessionDetailsTooltip', () => {
         document.querySelector('[data-web-shell-pr-badge-tooltip]'),
       ).toBeNull();
 
-      // 2. Reverse sequence: focusing the badge while the details popover is
-      // open closes the details popover and opens the badge legend.
+      const dialog = rowADialog();
       act(() => {
         badgeA.blur();
         badgeA.focus();
       });
-      expect(
-        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
-      ).not.toBeNull();
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-
-      // 3. Cross-row sequence: hovering another row's title while row A's
-      // badge legend is focused closes row A's legend before opening row B.
+      expect(rowADialog()).toBe(dialog);
+      act(() => {
+        titleA.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+      });
       act(() => {
         titleB.dispatchEvent(
           new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
@@ -1021,7 +1051,9 @@ describe('SessionDetailsTooltip', () => {
         document.querySelector('[data-web-shell-pr-badge-tooltip]'),
       ).toBeNull();
 
-      // 4. Queued hover timer is cancelled if a badge legend opens before 300ms.
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+      expect(rowADialog()).toBe(dialog);
+      expect(document.activeElement).toBe(badgeA);
       act(() => {
         titleB.dispatchEvent(
           new MouseEvent('pointerout', { bubbles: true, cancelable: true }),
@@ -1030,27 +1062,15 @@ describe('SessionDetailsTooltip', () => {
       await act(async () => {
         vi.advanceTimersByTime(150);
       });
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(rowADialog()).toBe(dialog);
 
       act(() => {
-        titleA.dispatchEvent(
-          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        badgeA.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
       });
-      await act(async () => {
-        vi.advanceTimersByTime(150);
-      });
-      act(() => {
-        badgeA.blur();
-        badgeA.focus();
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-      });
-      expect(
-        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
-      ).not.toBeNull();
       expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(badgeA);
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
@@ -1097,8 +1117,8 @@ describe('SessionDetailsTooltip', () => {
   it.each([
     [{ isWaitingForPermission: true }, false, 'Needs approval'],
     [{ isWaitingForUserQuestion: true }, false, 'User input needed'],
-    [{ hasActivePrompt: true }, false, 'Running'],
-    [{ hasActivePrompt: true }, true, 'Finished'],
+    [{ hasActivePrompt: true }, false, 'Main chat running'],
+    [{ hasActivePrompt: true }, true, 'Main chat running'],
   ])(
     'composes the background suffix exactly once on every suffixed arm: %s',
     async (flags, unread, label) => {
@@ -1209,7 +1229,7 @@ describe('SessionDetailsTooltip', () => {
       await openDetails(container);
       const details = document.querySelector('[role="dialog"]');
       expect(details?.textContent).toContain(
-        'Running · Background tasks running',
+        'Main chat running · Background tasks running',
       );
     } finally {
       act(() => root.unmount());
@@ -2339,6 +2359,8 @@ describe('SessionDetailsTooltip', () => {
       prompt: '/autofix-pr https://github.com/o/r/pull/9501 --in-place --watch',
       sessionId: 'session-1',
       workspaceCwd: '/work/qwen-code',
+      surfaceFailure: true,
+      failureFallback: expect.any(String),
     });
     expect(startInNewSession).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -2568,6 +2590,7 @@ describe('SessionDetailsTooltip', () => {
       sessionId: 'session-owner',
       workspaceCwd: '/work/qwen-code',
       failureFallback: 'Could not resume the watch',
+      surfaceFailure: true,
     });
     expect(startInNewSession).not.toHaveBeenCalled();
 
@@ -2951,7 +2974,7 @@ describe('SessionDetailsTooltip', () => {
     }
   });
 
-  it('orders active PRs ahead of terminal PRs, collapses 2+ terminal PRs only when active PRs exist, and resets expansion on reopen or session switch', () => {
+  it('folds desktop history, keeps the sheet threshold and resets expansion on reopen or session switch', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -2976,7 +2999,7 @@ describe('SessionDetailsTooltip', () => {
               label={sessionId}
               time="1m ago"
               completedUnread={false}
-              variant={options?.variant ?? 'popover'}
+              variant={options?.variant ?? 'sidebar'}
               resetSignal={options?.resetSignal ?? true}
             />
           </I18nProvider>,
@@ -2991,8 +3014,7 @@ describe('SessionDetailsTooltip', () => {
       ).map((el) => el.getAttribute('data-web-shell-session-pr-group'));
 
     try {
-      // Lower negative boundary: 2 active + 1 terminal renders all 3 inline
-      // (active newest-first, then the single terminal PR) with no toggle.
+      // Even a single historical PR is folded behind active desktop rows.
       renderContent('s-one-terminal', [
         { number: 101, url: 'https://github.com/o/r/pull/101', state: 'open' },
         { number: 102, url: 'https://github.com/o/r/pull/102', state: 'open' },
@@ -3002,10 +3024,11 @@ describe('SessionDetailsTooltip', () => {
           state: 'merged',
         },
       ]);
-      expect(prGroupNumbers()).toEqual(['102', '101', '103']);
+      expect(prGroupNumbers()).toEqual(['102', '101']);
       expect(
-        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
-      ).toBeNull();
+        container.querySelector('[data-web-shell-session-pr-terminal-toggle]')
+          ?.textContent,
+      ).toBe('Merged / closed PRs (1)');
 
       // Boundary positive: 1 active + 2 terminal collapses the terminal PRs.
       const mixedPrs = [
@@ -3070,7 +3093,7 @@ describe('SessionDetailsTooltip', () => {
       });
       expect(prGroupNumbers()).toEqual(['201']);
 
-      // All-terminal session with 3 PRs never collapses.
+      // Keep the badge's primary PR visible even without an active PR.
       renderContent('s-all-terminal', [
         {
           number: 301,
@@ -3088,10 +3111,13 @@ describe('SessionDetailsTooltip', () => {
           state: 'merged',
         },
       ]);
+      expect(prGroupNumbers()).toEqual(['303']);
+      const history = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-terminal-toggle]',
+      )!;
+      expect(history.textContent).toBe('Merged / closed PRs (2)');
+      act(() => history.click());
       expect(prGroupNumbers()).toEqual(['303', '302', '301']);
-      expect(
-        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
-      ).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();

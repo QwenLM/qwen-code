@@ -47,7 +47,12 @@ class Mem0MemoryProviderTest {
     }
 
     @AfterEach
-    void close() { server.stop(0); }
+    void close() {
+        if (provider != null) {
+            provider.close();
+        }
+        server.stop(0);
+    }
 
     private Query query(String operation, String content, String id) {
         return new Query("workspace", "writer", 1, operation, "prompt", "call",

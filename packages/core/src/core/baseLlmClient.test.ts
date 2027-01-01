@@ -289,7 +289,11 @@ describe('BaseLlmClient', () => {
           { color: 'cyan' },
           { maxAttempts: 1, boundedRetries: true },
         );
-        expectRetriedWith({ maxAttempts: 1, persistentMode: false });
+        expectRetriedWith({
+          maxAttempts: 1,
+          persistentMode: false,
+          boundedRetries: true,
+        });
         vi.mocked(retryWithBackoff).mockClear();
         await generateJsonWith({ color: 'blue' });
         expectRetriedWith({ persistentMode: true });
@@ -610,6 +614,23 @@ describe('BaseLlmClient', () => {
         authType: AuthType.USE_OPENAI,
       });
 
+    it('keeps explicitly bounded text requests out of persistent retries', async () => {
+      vi.mocked(isUnattendedMode).mockReturnValue(true);
+      try {
+        await summarize({ maxAttempts: 3, boundedRetries: true });
+        expectRetriedWith({
+          maxAttempts: 3,
+          persistentMode: false,
+          boundedRetries: true,
+        });
+        vi.mocked(retryWithBackoff).mockClear();
+        await summarize({ maxAttempts: 3 });
+        expectRetriedWith({ maxAttempts: 3, persistentMode: true });
+      } finally {
+        vi.mocked(isUnattendedMode).mockReturnValue(false);
+      }
+    });
+
     it('routes through generateContentStream, concatenates deltas, trims once, and captures final-chunk usage', async () => {
       const usage = {
         promptTokenCount: 11,
@@ -671,6 +692,15 @@ describe('BaseLlmClient', () => {
 
       expect(mockGenerateContentStream).toHaveBeenCalledWith(
         expect.objectContaining({ promptCacheSharing: true }),
+        '',
+      );
+    });
+
+    it('forwards the system-only cache marker to the provider request', async () => {
+      await summarize({ promptCacheSystemOnly: true });
+
+      expect(mockGenerateContentStream).toHaveBeenCalledWith(
+        expect.objectContaining({ promptCacheSystemOnly: true }),
         '',
       );
     });
@@ -887,6 +917,20 @@ describe('BaseLlmClient', () => {
       );
     };
 
+    // No fast model, so 'fast' resolves to no selector at all. The early
+    // return then applies on its own terms, and unlike the late fallback of
+    // `createRuntimeViewForModel` it still reports the main generator's window.
+    const mainWindow = 64_000;
+    const noFastModel = (mainBaseUrl?: string) => {
+      vi.mocked(crossProviderConfig.getFastModel).mockReturnValue(undefined);
+      vi.mocked(crossProviderConfig.getContentGeneratorConfig).mockReturnValue({
+        model: 'main-model',
+        authType: AuthType.QWEN_OAUTH,
+        ...(mainBaseUrl && { baseUrl: mainBaseUrl }),
+        contextWindowSize: mainWindow,
+      });
+    };
+
     beforeEach(() => {
       vi.mocked(retryWithBackoff).mockImplementation(
         async (fn) => await (fn as () => Promise<unknown>)(),
@@ -927,6 +971,36 @@ describe('BaseLlmClient', () => {
       expect(resolved.retryAuthType).toBe(AuthType.QWEN_OAUTH);
       expect(getResolvedModel).not.toHaveBeenCalled();
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('rides the main route for a selector that resolves to nothing', async () => {
+      noFastModel();
+
+      const resolved = await resolve('fast');
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.model).toBe('main-model');
+      expect(resolved.contextWindowSize).toBe(mainWindow);
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('rides it too when that selector is pinned to the main endpoint', async () => {
+      const mainBaseUrl = 'https://main.invalid/v1';
+      noFastModel(mainBaseUrl);
+
+      const resolved = await resolve(`fast\0${mainBaseUrl}`);
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.contextWindowSize).toBe(mainWindow);
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('leaves it when that selector is pinned to another endpoint', async () => {
+      noFastModel('https://main.invalid/v1');
+
+      const resolved = await resolve('fast\0https://other.invalid/v1');
+
+      expect(resolved.contextWindowSize).toBeUndefined();
     });
 
     it('returns the main generator for a provider-qualified selector naming the main model', async () => {
@@ -1322,6 +1396,15 @@ describe('BaseLlmClient', () => {
       ).rejects.toThrow(
         'Model "openai:real-model" at baseUrl "https://wrong-url.example.com" is not registered',
       );
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for an unresolvable alias pinned to another baseUrl', async () => {
+      getResolvedModel.mockReturnValue(undefined); // the bare alias resolves nowhere
+
+      await expect(
+        resolve('fast\0https://other.example.com', { failClosed: true }),
+      ).rejects.toThrow(/not registered/i);
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
     });
 
@@ -1918,20 +2001,31 @@ describe('BaseLlmClient', () => {
       expect(sentBudget()).toBeUndefined();
     });
 
-    it('does not cap a Gemini side query at the stale 8k output row', async () => {
+    it('does not cap a Gemini side query at the 8k fallback output row', async () => {
       // The Gemini/Vertex wire (`llm-content-generator.ts`) and the OpenAI
       // Responses wire (`responses-pipeline.ts`) never consulted
       // `defaultOutputCeiling`, so they sent no output limit at all. Emitting
-      // one unconditionally would cap every `gemini-2.5-*` side query at 8_192
-      // (`OUTPUT_PATTERNS`'s `[/^gemini-/, LIMITS['8k']]` row) against a
-      // 65_536 backend default — `/summary`, web-fetch extraction and the
-      // vision bridge truncated with no `finishReason` to reveal it.
-      useWindow('gemini-2.5-pro', 1_000_000);
+      // one unconditionally would cap every side query on a model that falls
+      // to `OUTPUT_PATTERNS`'s `[/^gemini-/, LIMITS['8k']]` row at 8_192, even
+      // where the backend allows more — `/summary`, web-fetch extraction and
+      // the vision bridge truncated with no `finishReason` to reveal it.
+      useWindow('gemini-2.0-flash', 1_000_000);
 
-      await askText('gemini-2.5-pro', 100);
+      await askText('gemini-2.0-flash', 100);
 
       expect(sentBudget()).not.toBe(8_192);
       expect(sentBudget()).toBeUndefined();
+    });
+
+    it('trims a Gemini 2.5 side query to the room left in a smaller window', async () => {
+      // Gemini 2.5's 64_000 ceiling exceeds the room a 100_000-token prompt
+      // leaves in a 128_000 window, so the window binds and the budget is
+      // emitted, where the old 8_192 ceiling never reached it.
+      useWindow('gemini-2.5-pro', 128_000);
+
+      await askText('gemini-2.5-pro', 100_000);
+
+      expect(sentBudget()).toBe(28_000);
     });
 
     it('never requests a ceiling >= the window, even for a small prompt', async () => {

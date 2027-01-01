@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { BranchPickerPopover } from '../BranchPickerPopover';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import type { WorkspaceOverviewSnapshot } from './workspaceOverviewModel';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
@@ -21,11 +22,13 @@ vi.mock('../BranchPickerPopover', async () => {
       open,
       onOpenChange,
       onBranchChanged,
+      onOpenPrs,
     }: {
       children: ReactNode;
       open: boolean;
       onOpenChange: (open: boolean) => void;
       onBranchChanged?: () => void;
+      onOpenPrs?: () => void;
     }) =>
       createElement(
         'div',
@@ -33,6 +36,7 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-testid': 'branch-picker',
           'data-open': String(open),
           'data-has-branch-changed': String(Boolean(onBranchChanged)),
+          'data-has-open-prs': String(Boolean(onOpenPrs)),
         },
         cloneElement(children as ReactElement, {
           onClick: () => onOpenChange(true),
@@ -42,6 +46,13 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-testid': 'branch-picker-close',
           onClick: () => onOpenChange(false),
         }),
+        onOpenPrs
+          ? createElement('button', {
+              type: 'button',
+              'data-testid': 'branch-picker-open-prs',
+              onClick: () => onOpenPrs(),
+            })
+          : null,
       ),
   };
 });
@@ -390,6 +401,34 @@ describe('WorkspaceDetailsTooltip', () => {
     expect(onOpenTerminalLocally).toHaveBeenCalledTimes(1);
   });
 
+  it('cancels pending focus details when dragging a workspace', async () => {
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceDetailsTooltip
+            label="Project"
+            cwd="/project"
+            overview={undefined}
+            items={[]}
+          >
+            <div>
+              <button draggable>Project</button>
+            </div>
+          </WorkspaceDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+    const trigger = container.querySelector('button')!;
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(new Event('dragstart', { bubbles: true }));
+      vi.advanceTimersByTime(500);
+    });
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('opens on keyboard focus with the same delay as hover', async () => {
     vi.useFakeTimers();
     await act(async () => {
@@ -604,6 +643,7 @@ function gitStatus(
 }
 
 const gitActions = {
+  BranchPickerPopover,
   workspaceCwd: '/work/qwen-code',
   onOpenDiff: () => {},
   onOpenCommit: () => {},
@@ -1125,5 +1165,38 @@ describe('WorkspaceDetailsTooltip interactive overview facets', () => {
 
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('forwards gitActions.onOpenPrs to BranchPickerPopover', async () => {
+    const onOpenPrs = vi.fn();
+    await openDetails(
+      <WorkspaceDetailsTooltip
+        label="api"
+        cwd="/work/api"
+        branch="main"
+        overview={snapshot}
+        items={[]}
+        gitActions={{
+          BranchPickerPopover,
+          workspaceCwd: '/work/api',
+          onOpenDiff: vi.fn(),
+          onOpenPrs,
+          onStatusRefreshed: vi.fn(),
+          onBranchChanged: vi.fn(),
+        }}
+      >
+        <button type="button">api</button>
+      </WorkspaceDetailsTooltip>,
+    );
+
+    const picker = document.querySelector('[data-testid="branch-picker"]');
+    expect(picker?.getAttribute('data-has-open-prs')).toBe('true');
+    const prsTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="branch-picker-open-prs"]',
+    );
+    await act(async () => {
+      prsTrigger!.click();
+    });
+    expect(onOpenPrs).toHaveBeenCalledTimes(1);
   });
 });

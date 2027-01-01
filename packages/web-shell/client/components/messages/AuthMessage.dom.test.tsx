@@ -471,31 +471,42 @@ function fillInput(label: string, value: string) {
 }
 
 async function toggleAdvanced() {
-  const toggle = container!.querySelector<HTMLButtonElement>(
-    'button[aria-expanded]:not([role])',
-  )!;
+  const toggle = Array.from(
+    container!.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+  ).find((button) =>
+    button.textContent?.includes('Advanced Config (optional)'),
+  );
+  if (!toggle) throw new Error('Missing Advanced Config toggle');
+  const wasExpanded = toggle.getAttribute('aria-expanded') === 'true';
   await act(async () => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe(String(!wasExpanded));
+}
+
+function pressEnter(target: Element) {
+  return act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+}
+
+async function openFormatOptions() {
+  const trigger = container!.querySelector('[aria-label="API format"]')!;
+  await pressEnter(trigger);
+  return Array.from(document.querySelectorAll('[role="option"]'));
 }
 
 async function chooseFormat(name: string) {
-  const trigger = container!.querySelector('[aria-label="API format"]')!;
-  const enter = (target: Element) =>
-    act(async () => {
-      target.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      );
-    });
-  await enter(trigger);
-  const options = Array.from(document.querySelectorAll('[role="option"]'));
-  expect(options.map((option) => option.textContent)).toEqual([
-    'OpenAI-compatible · Chat Completions',
-    'OpenAI-compatible · Responses',
-    'Anthropic-compatible',
-  ]);
-  await enter(options.find((option) => option.textContent?.includes(name))!);
+  const options = await openFormatOptions();
+  await pressEnter(
+    options.find((option) => option.textContent?.includes(name))!,
+  );
 }
 
-async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
+async function openCustomForm(
+  wireApi?: 'responses' | 'chat-completions',
+  documentationUrl?: string,
+) {
   actions.getAuthProviders.mockResolvedValue({
     v: 1,
     workspaceCwd: '/workspace',
@@ -506,6 +517,7 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
         description: '',
         protocol: 'openai',
         showAdvancedConfig: true,
+        ...(documentationUrl ? { documentationUrl } : {}),
         protocolOptions: ['openai', 'anthropic'],
         steps: [
           'protocol',
@@ -542,12 +554,17 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
     ),
   );
   await clickButton('Custom');
+  return { onClose };
+}
+
+async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
+  const result = await openCustomForm(wireApi);
   if (wireApi === 'responses') {
     await chooseFormat('Responses');
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Base URL"]')
         ?.value,
-    ).toBe('https://api.openai.com');
+    ).toBe('');
   }
   fillInput('Base URL', 'https://models.example/v1');
   fillInput('API Key', 'test-secret-do-not-display');
@@ -556,13 +573,22 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
     wireApi ? 'qwen3-asr-flash' : 'model-a, model-b, model-a',
   );
   await toggleAdvanced();
-  return { onClose };
+  return result;
 }
 
 describe('AuthMessage model configuration', () => {
   it('limits formats to the catalog and removes the OpenAI API after switching', async () => {
     await openAdvanced('responses');
-    await chooseFormat('Anthropic');
+    expect(container!.textContent).toContain('2 / 3');
+    const options = await openFormatOptions();
+    expect(options.map((option) => option.textContent)).toEqual([
+      'OpenAI-compatible · Chat Completions',
+      'OpenAI-compatible · Responses',
+      'Anthropic-compatible',
+    ]);
+    await pressEnter(
+      options.find((option) => option.textContent?.includes('Anthropic'))!,
+    );
     await clickButton('Review configuration');
     expect(actions.installAuthProvider).not.toHaveBeenCalled();
     expect(container!.textContent).toContain('3 / 3');
@@ -578,6 +604,109 @@ describe('AuthMessage model configuration', () => {
       baseUrl: 'https://models.example/v1',
     });
     expect(request).not.toHaveProperty('wireApi');
+  });
+
+  it('shows exactly one documentation link when the custom descriptor has one', async () => {
+    await openCustomForm(undefined, 'https://docs.example.test');
+    const links = container!.querySelectorAll(
+      'a[href="https://docs.example.test"]',
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0]?.textContent).toBe('Documentation');
+  });
+
+  it('renders no documentation link when the custom descriptor omits it', async () => {
+    await openCustomForm();
+    expect(container!.querySelectorAll('a[href]')).toHaveLength(0);
+  });
+
+  it('keeps the per-step documentation link for non-custom providers', async () => {
+    actions.getAuthProviders.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/workspace',
+      providers: [
+        {
+          id: 'qwencloud-provider',
+          label: 'QwenCloud provider',
+          description: '',
+          protocol: 'openai',
+          steps: ['baseUrl', 'apiKey'],
+          documentationUrl: 'https://docs.example.test',
+        },
+      ],
+      groups: [
+        {
+          id: 'qwencloud',
+          label: 'QwenCloud',
+          description: '',
+          providerIds: ['qwencloud-provider'],
+        },
+      ],
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <I18nProvider language="en">
+          <AuthMessage
+            activateSessionSubscriptionModel={vi.fn()}
+            onMessage={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await clickButton('QwenCloud');
+    await clickButton('QwenCloud provider');
+    expect(
+      container.querySelector('a[href="https://docs.example.test"]')
+        ?.textContent,
+    ).toBe('Documentation');
+    await clickButton('next');
+    expect(
+      container.querySelector('a[href="https://docs.example.test"]')
+        ?.textContent,
+    ).toBe('Documentation: https://docs.example.test');
+  });
+
+  it('starts the custom form with an empty base URL and refuses to install it', async () => {
+    await openCustomForm();
+    const input = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Base URL"]',
+    )!;
+    expect(input.value).toBe('');
+    expect(input.getAttribute('placeholder')).toBe(
+      'https://api.example.com/v1',
+    );
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Base URL cannot be empty.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it('rejects base URLs containing credentials without installing', async () => {
+    await openAdvanced();
+    fillInput('Base URL', 'https://user:token@gw.example/v1');
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Enter a valid HTTP or HTTPS URL without credentials.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-HTTP(S) base URLs without installing', async () => {
+    await openAdvanced();
+    fillInput('Base URL', 'ftp://example.test/v1');
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Enter a valid HTTP or HTTPS URL without credentials.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
   });
 
   it('focuses missing fields and reopens invalid advanced settings', async () => {

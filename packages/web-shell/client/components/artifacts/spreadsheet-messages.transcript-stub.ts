@@ -9,3 +9,4 @@ export const SPREADSHEET_MESSAGES_ZH = {};
 export const SPREADSHEET_MESSAGES_ZH_TW = {};
 export const SPREADSHEET_MESSAGES_RU = {};
 export const SPREADSHEET_MESSAGES_AR = {};
+export const SPREADSHEET_MESSAGES_JA = {};

@@ -103,6 +103,8 @@ export interface HistoryItemDisplayProps {
   availableTerminalHeightAssistant?: number;
   isExpandable?: boolean;
   isFirstThinking?: boolean;
+  forceFoldThinking?: boolean;
+  thinkingExpandHintKey?: string;
   isToolGroupBoundary?: boolean;
   suppressNarration?: boolean;
   category?: SpacingCategory;
@@ -126,6 +128,8 @@ export function areHistoryItemPropsEqual(
         next.availableTerminalHeightAssistant &&
       prev.isExpandable === next.isExpandable &&
       prev.isFirstThinking === next.isFirstThinking &&
+      prev.forceFoldThinking === next.forceFoldThinking &&
+      prev.thinkingExpandHintKey === next.thinkingExpandHintKey &&
       prev.isToolGroupBoundary === next.isToolGroupBoundary &&
       prev.suppressNarration === next.suppressNarration &&
       prev.category === next.category &&
@@ -143,6 +147,8 @@ export const HistoryItemDisplay: React.FC<HistoryItemDisplayProps> = ({
   availableTerminalHeightAssistant,
   isExpandable,
   isFirstThinking = false,
+  forceFoldThinking = false,
+  thinkingExpandHintKey,
   isToolGroupBoundary = false,
   suppressNarration = false,
   category,
@@ -209,6 +215,8 @@ export const HistoryItemDisplay: React.FC<HistoryItemDisplayProps> = ({
           thought={itemForDisplay.thought}
           terminalWidth={terminalWidth}
           isFirstThinking={isFirstThinking}
+          forceFold={forceFoldThinking}
+          expandHintKey={thinkingExpandHintKey}
         />
       )}
       {itemForDisplay.type === 'hint' && (
@@ -335,9 +343,12 @@ export const HistoryItemDisplay: React.FC<HistoryItemDisplayProps> = ({
     </>
   );
 
+  const freezeLayoutKey = `${terminalWidth}:${availableTerminalHeight ?? ''}:${availableTerminalHeightAssistant ?? ''}:${forceFoldThinking ? 1 : 0}:${thinkingExpandHintKey ?? ''}`;
+
   return (
     <HistoryItemFrame
       terminalWidth={terminalWidth}
+      layoutKey={freezeLayoutKey}
       category={category}
       prevCategory={prevCategory}
     >
@@ -348,16 +359,17 @@ export const HistoryItemDisplay: React.FC<HistoryItemDisplayProps> = ({
 
 export function HistoryItemFrame({
   terminalWidth,
+  layoutKey = terminalWidth,
   category,
   prevCategory,
   children,
 }: Pick<
   HistoryItemDisplayProps,
   'terminalWidth' | 'category' | 'prevCategory'
-> & { children: ReactNode }) {
+> & { layoutKey?: number | string; children: ReactNode }) {
   return (
     <HistoryItemErrorBoundary>
-      <OffscreenFreeze layoutKey={terminalWidth}>
+      <OffscreenFreeze layoutKey={layoutKey}>
         <MessageSlot
           category={category}
           prevCategory={prevCategory}

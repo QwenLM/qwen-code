@@ -93,15 +93,19 @@ async function fixture(root) {
       JSON.stringify({ info: { version: '1.46.0' } }),
     'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__baseline.sql':
       'select 1;',
-    'packages/managed-agent-server/src/main/java/db/migration/V9__latest.java':
-      'class Latest {}',
+    'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V9__latest.sql':
+      'select 9;',
+    'packages/managed-agent-server/src/main/java/db/migration/V99__retired.java':
+      'class Retired {}',
+    'packages/managed-agent-server/persistence/src/main/resources/db/migration/V100__retired.sql':
+      'select 100;',
     'packages/sdk-typescript/src/daemon/capabilities.ts':
       "export const SERVE_PROTOCOL_VERSION = 'v1' as const;\n",
-    'packages/cli/src/serve/managed-runtime-broker-client.ts':
+    'packages/serve/src/managed-runtime-broker-client.ts':
       'export const MANAGED_RUNTIME_BROKER_PROTOCOL_VERSION = 2 as const;\n',
-    'packages/cli/src/serve/hosted-harness-contract.ts': await readFile(
+    'packages/serve/src/hosted-harness-contract.ts': await readFile(
       new URL(
-        '../../packages/cli/src/serve/hosted-harness-contract.ts',
+        '../../packages/serve/src/hosted-harness-contract.ts',
         import.meta.url,
       ),
       'utf8',
@@ -119,6 +123,14 @@ async function fixture(root) {
   for (const [, main] of ADMIN_COMMANDS) {
     files[mainSource(main)] =
       'class Main { public static void main(String[] args) {} }\n';
+  }
+  for (const [source] of DOCUMENTATION) {
+    if (source.startsWith('docs/design/')) {
+      files[source] = await readFile(
+        new URL(`../../${source}`, import.meta.url),
+        'utf8',
+      );
+    }
   }
   for (const [relative, contents] of Object.entries(files)) {
     const file = path.join(root, relative);
@@ -461,11 +473,11 @@ test('the shipped documents reach each other by their archive names', async () =
     const now = [...after.matchAll(pattern)];
     assert.equal(now.length, before.length, destination);
     before.forEach(([, target], index) => {
-      const named = shipped.get(
-        path.posix.normalize(
-          path.posix.join(path.posix.dirname(source), target),
-        ),
-      );
+      const linked = path.posix.join(path.posix.dirname(source), target);
+      const named = shipped.get(linked);
+      if (linked.startsWith('docs/design/managed-git-')) {
+        assert.ok(named, `${source} links to an unpackaged guide: ${target}`);
+      }
       if (named !== undefined) {
         const resolved = path.posix.join(
           path.posix.dirname(destination),
@@ -1177,7 +1189,7 @@ test('rejects stale or ambiguous safety defaults', async (context) => {
     },
     {
       name: 'commented lifecycle v2 default',
-      file: 'packages/cli/src/serve/hosted-harness-contract.ts',
+      file: 'packages/serve/src/hosted-harness-contract.ts',
       contents:
         "/*\nprocess.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'\n*/\nconst profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? ''\n).split(',');\n",
       error:
@@ -1185,7 +1197,7 @@ test('rejects stale or ambiguous safety defaults', async (context) => {
     },
     {
       name: 'legacy lifecycle v2 default omits confined Shell',
-      file: 'packages/cli/src/serve/hosted-harness-contract.ts',
+      file: 'packages/serve/src/hosted-harness-contract.ts',
       contents:
         "const profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??\n  'hosted-workspace-files/1,hosted-workspace-shell/1'\n).split(',');\n",
       error:

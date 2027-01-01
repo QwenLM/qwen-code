@@ -11,7 +11,11 @@ import type { Content, PartListUnion } from '@google/genai';
 import path from 'path';
 import type { ToolResultDisplay } from './tools.js';
 import type { Config } from '../config/config.js';
-import { SkillManager } from '../skills/skill-manager.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import {
+  SkillManager,
+  resolveProjectSkillsAnchorRoot,
+} from '../skills/skill-manager.js';
 import type { SkillConfig } from '../skills/types.js';
 import type { ToolResult } from './tools.js';
 import { partToString } from '../utils/partUtils.js';
@@ -27,6 +31,9 @@ import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { ToolNames } from './tool-names.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
+import type { ChatRecord } from '../services/chatRecordingService.js';
+import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 
 // Type for accessing protected methods in tests
 type SkillToolWithProtectedMethods = SkillTool & {
@@ -161,11 +168,16 @@ describe('SkillTool', () => {
       // Read by refreshSkills, validateToolParams and execute to apply the
       // user's `skills.disabled` filter; empty by default, per-test overrides.
       getDisabledSkillNames: vi.fn().mockReturnValue(new Set<string>()),
+      isInteractive: vi.fn().mockReturnValue(true),
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(false),
       isSkillEnabled: vi.fn(
         (skill: SkillConfig) =>
           !config.getDisabledSkillNames().has(skill.name.toLowerCase()),
       ),
     } as unknown as Config;
+    // The bare `vi.mock` above auto-mocks the whole module, including the
+    // anchor resolver `skill.ts` calls before recording usage.
+    vi.mocked(resolveProjectSkillsAnchorRoot).mockReturnValue('/test/project');
 
     changeListeners = [];
     mockSkillManager = {
@@ -183,6 +195,7 @@ describe('SkillTool', () => {
       }),
       getParseErrors: vi.fn().mockReturnValue(new Map()),
       hasDiscoveryErrors: vi.fn().mockReturnValue(false),
+      hasDiscoveryReadErrors: vi.fn().mockReturnValue(false),
       getCachedSkills: vi.fn().mockReturnValue(mockSkills),
       // "All skills active" by default so unconditional-skill tests are
       // unaffected by the `paths:` conditional-skill gating.
@@ -1159,13 +1172,81 @@ describe('SkillTool', () => {
       expect(recordAutoSkillUsage).not.toHaveBeenCalled();
     });
 
-    it("L3 default is 'ask' so AUTO mode routes through the classifier", async () => {
-      // Skills load user-defined code that runs with the agent's tool access (a
-      // privileged sink). This used to be 'allow'; the AUTO scheduler
-      // short-circuits at L4 on 'allow', so the classifier projection from
-      // PR #4151 was never reached and skill invocations bypassed its review.
+    it('leaves interactive Skill loads on ask by default', async () => {
       const permission = await inv('code-review').getDefaultPermission();
       expect(permission).toBe('ask');
+    });
+
+    it('rechecks Plan full access after loading a text skill', async () => {
+      config.getApprovalMode = () => ApprovalMode.PLAN;
+      config.getPrePlanMode = () => ApprovalMode.YOLO;
+      config.getPlanExecutionMode = () => undefined;
+      loads(mockSkills[0]);
+      expect(await inv('code-review').getDefaultPermission()).toBe('allow');
+      const pending = inv('code-review').getDefaultPermission();
+      config.getPlanExecutionMode = () => ApprovalMode.DEFAULT;
+      expect(await pending).toBe('ask');
+      expect(await inv('code-review').getDefaultPermission()).toBe('ask');
+    });
+
+    describe.each(['one-shot', 'Plan + YOLO'])('in %s', (mode) => {
+      const text: SkillConfig = {
+        ...mockSkills[0],
+        allowedTools: undefined,
+        hooks: undefined,
+      };
+      const permission = (skill = inv('code-review')) =>
+        skill.getDefaultPermission();
+
+      beforeEach(() => {
+        if (mode === 'one-shot') {
+          vi.mocked(config.isInteractive).mockReturnValue(false);
+        } else {
+          config.getApprovalMode = () => ApprovalMode.PLAN;
+          config.getPlanExecutionMode = () => ApprovalMode.YOLO;
+        }
+      });
+
+      it.each<[string, Partial<SkillConfig>, 'allow' | 'ask']>([
+        ['only text', {}, 'allow'],
+        ['a model', { model: 'fast' }, 'allow'],
+        ['empty lists', { allowedTools: [], hooks: {} }, 'allow'],
+        ['allowedTools', { allowedTools: ['Edit'] }, 'ask'],
+        ['hooks', { hooks: { PreToolUse: [] } }, 'ask'],
+        ['no model invocation', { disableModelInvocation: true }, 'ask'],
+      ])('loads a skill with %s: %s %s', async (_name, extra, expected) => {
+        loads({ ...text, ...extra });
+        expect(await permission()).toBe(expected);
+      });
+
+      it('asks for a command, a disabled skill and a failed load', async () => {
+        loads(null);
+        expect(await permission()).toBe('ask');
+        loads(text);
+        setDisabled('code-review');
+        expect(await permission()).toBe('ask');
+        setDisabled();
+        loadFails('unreadable');
+        expect(await permission()).toBe('ask');
+      });
+
+      it('loads the skill it checked, not a later skill or command', async () => {
+        const executor = setExecutor(vi.fn().mockResolvedValue('command'));
+        loads(text);
+        const invocation = inv('code-review');
+        expect(await permission(invocation)).toBe('allow');
+
+        const later = { ...text, body: 'changed', allowedTools: ['Edit'] };
+        loads(later);
+        setSkills([{ ...later, disableModelInvocation: true }]);
+        await skillTool.refreshSkills();
+        setDisabled('code-review');
+        const result = await invocation.execute();
+
+        expect(partToString(result.llmContent)).toContain(text.body);
+        expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+        expect(executor).not.toHaveBeenCalled();
+      });
     });
 
     it('should provide correct description', () => {
@@ -1442,6 +1523,71 @@ describe('SkillTool', () => {
         expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
           trustGated: false,
         });
+      });
+
+      it('restores only effects approved after a one-shot text-only load', async () => {
+        const recorded = (id: string, result: ToolResult): Content[] => [
+          content(
+            'model',
+            fnCall(ToolNames.SKILL, { skill: gatedSkill.name }, id),
+          ),
+          content(
+            'user',
+            ...convertToFunctionResponse(
+              ToolNames.SKILL,
+              id,
+              result.llmContent,
+              result,
+            ),
+          ),
+        ];
+        const resume = (history: Content[]) => {
+          const messages: ChatRecord[] = history.map((message, index) => ({
+            uuid: `message-${index}`,
+            parentUuid: index > 0 ? `message-${index - 1}` : null,
+            sessionId: 'test-session',
+            cwd: '/project',
+            version: 'test',
+            timestamp: '2026-12-24T00:00:00Z',
+            type: message.role === 'model' ? 'assistant' : 'tool_result',
+            message,
+          }));
+          return restore(
+            buildSessionHistoryFromConversation({
+              messages: JSON.parse(JSON.stringify(messages)) as ChatRecord[],
+            }).apiHistory,
+          );
+        };
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+        loads({ ...gatedSkill, allowedTools: undefined, hooks: undefined });
+        const first = inv(gatedSkill.name);
+        expect(await first.getDefaultPermission()).toBe('allow');
+        const textHistory = recorded('text', await first.execute());
+
+        vi.mocked(config.isInteractive).mockReturnValue(true);
+        await resume(textHistory);
+        expectLoadedNames(gatedSkill.name);
+        expectNoSideEffects();
+
+        loads(gatedSkill);
+        const next = inv(gatedSkill.name);
+        expect(await next.getDefaultPermission()).toBe('ask');
+        const approved = await next.execute();
+        expect(partToString(approved.llmContent)).toContain('already loaded');
+        const history = [...textHistory, ...recorded('approved', approved)];
+        vi.clearAllMocks();
+
+        await resume(history);
+        expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
+          trustGated: false,
+        });
+        expect(registerSkillHooks).toHaveBeenCalledTimes(1);
+        vi.clearAllMocks();
+
+        caches([{ ...gatedSkill, allowedTools: ['Write'] }]);
+        await resume(history);
+        expectLoadedNames(gatedSkill.name);
+        expectNoSideEffects();
       });
 
       it('does not re-arm a Skill recorded only inside exec output', async () => {

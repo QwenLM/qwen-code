@@ -25,6 +25,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.managedagent.workspace.ChildDispatchEvidence;
 import com.alibaba.qwen.code.managedagent.workspace.ChildLifecycleAdmissions;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -128,6 +129,11 @@ public class SessionLifecycleCoordinator {
     private SessionResourceGcWakeup resourceGcWakeup;
 
     @Autowired(required = false)
+    public void setDelegations(DelegationCloseCascade delegations) {
+        this.delegations = delegations;
+    }
+
+    @Autowired(required = false)
     public void setSessionResourceGcWakeup(SessionResourceGcWakeup wakeup) {
         this.resourceGcWakeup = wakeup;
     }
@@ -165,6 +171,7 @@ public class SessionLifecycleCoordinator {
     private final ChildLifecycleAdmissions childCloses;
     private final ManagedAgentService sessions;
     private final ChildWorkspaceStore childWorkspaces;
+    private DelegationCloseCascade delegations;
     private final ObjectProvider<RuntimeBrokerOperations> brokerProviders;
     // Lazy provider: the relay service depends on ManagedAgentService, so a
     // constructor parameter here could form a cycle. Used to close the
@@ -291,11 +298,13 @@ public class SessionLifecycleCoordinator {
         LeaseRenewalRunner.RenewalHandle renewal;
         try {
             renewal = runner.startFixedDelay(
-                    period,
+                    leaseDuration, period,
                     () -> store.renewLifecycleOperation(tenantId, sessionId,
                             operationId, owner, claimed.claimGeneration(),
                             leaseDuration),
-                    ignored -> {});
+                    error -> LOG.warn("Managed Session operation lease renewal failed"
+                                    + " tenant={} session={} operation={}",
+                            tenantId, sessionId, operationId, error));
         } catch (RejectedExecutionException stopped) {
             span.setAttribute("managed_agent.outcome", "shutdown_abandoned");
             span.recordSafeError(stopped);
@@ -824,7 +833,15 @@ public class SessionLifecycleCoordinator {
         }
         if (operation.kind() == OperationKind.CLOSE
                 || operation.kind() == OperationKind.DELETE) {
-            cascadeChildScopes(operation);
+            // Either may still owe work, and neither waits for the other to start.
+            try {
+                cascadeChildScopes(operation);
+            } finally {
+                if (delegations != null) {
+                    delegations.stop(operation.tenantId(), operation.sessionId(),
+                            body -> runLifecycleChildOperation(operation, body));
+                }
+            }
         }
         if (bound && operationIsLifecycle(operation)) {
             if (lifecycle == null || !RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())) {
@@ -1096,51 +1113,28 @@ public class SessionLifecycleCoordinator {
             boolean recordReady = body.childSessionId() != null;
             boolean provablyUnstarted = false;
             if (childSessionId != null && !recordReady) {
-                // The started call binds evidence, never a lease's
-                // memory: a creation key is an attempt id, not a start,
-                // and a READY binding's absence says nothing — a retired
-                // (RELEASED/LOST) binding still proves the dispatch it
-                // once was, and the child Session's own dispatched Turn
-                // is proof all by itself (the G3 pair: a submission mark
-                // or a harness epoch — a Turn whose admission never
-                // landed is a pre-admission failure and proves nothing).
-                // A start is proven by the body's committed dispatch
-                // facts, by a binding row in ANY state, or by that Turn;
-                // with none of the three the never-started pairing is
-                // the honest one. The SDK's refusal and transport-
-                // ambiguous throws are plain RuntimeExceptions
-                // (HarnessHttpFailure,
-                // MutationOutcomeUnknownException): a journal-side
-                // failure owes its revision, but must never skip the
-                // child's own physical close behind it.
-                RuntimeBindingRecord binding = findBinding(tenantId,
-                        childSessionId);
-                ChildResultRelayStore.TurnLine childTurn = childScopes
-                        .latestTurn(tenantId, childSessionId);
-                if (body.runtimeBindingId() == null
-                        && body.dispatchId() == null && binding == null
-                        && (childTurn == null || !childTurn.dispatched())) {
-                    // Nothing to replay and nothing that ever ran: the
-                    // only honest read of the create→attach window is
-                    // that the creation never attached. The run settles
-                    // `started: false` on its evidence, not on a leaded
-                    // row re-armed forever on behalf of proof it lacks.
-                    provablyUnstarted = true;
-                } else {
-                    try {
-                        repairChildRecord(operation, scope.childRunId(),
-                                body, childSessionId, creationKey, binding);
-                        recordReady = true;
-                    } catch (RuntimeException unfixed) {
-                        journalDebt = true;
-                        LOG.warn("Managed Session close cascade cannot"
-                                        + " rebuild a child's record"
-                                        + " tenant={} session={}"
-                                        + " childRun={} child={} — debt"
-                                        + " owed; failure={}",
-                                tenantId, sessionId, scope.childRunId(),
-                                childSessionId, unfixed.getMessage());
+                try {
+                    RuntimeBindingRecord binding = null;
+                    if (body.runtimeBindingId() == null || body.runtimeGeneration() == null) {
+                        var evidence = ChildDispatchEvidence.read(childScopes,
+                                brokerProviders == null ? null : brokerProviders.getIfAvailable(),
+                                tenantId, sessionId, scope.childRunId(), creationKey == null
+                                        ? ManagedAgentService.childCreationKey(sessionId, scope.childRunId()) : creationKey,
+                                childSessionId, true);
+                        binding = evidence.binding();
+                        provablyUnstarted = body.dispatchId() == null && binding == null
+                                && (evidence.turn() == null || evidence.turn().preAdmissionTerminal());
                     }
+                    if (!provablyUnstarted) {
+                        repairChildRecord(operation, scope.childRunId(), body, childSessionId, creationKey, binding);
+                        recordReady = true;
+                    }
+                } catch (RuntimeException unfixed) {
+                    // Journal repair may remain unproven. Physical close is still owed.
+                    journalDebt = true;
+                    LOG.warn("Managed Session close cascade cannot rebuild a child's record tenant={} session={}"
+                                    + " childRun={} child={} — debt owed; failure={}", tenantId, sessionId,
+                            scope.childRunId(), childSessionId, unfixed.getMessage());
                 }
             }
             boolean stopRequestCommitted = false;
@@ -1408,19 +1402,5 @@ public class SessionLifecycleCoordinator {
         } else {
             harness.runChildOperation(parent.tenantId(), parent.sessionId(), childBody);
         }
-    }
-
-    /** The newest binding row proving a child's dispatch identity, in
-     * ANY state — or null when no Runtime Broker is wired (legacy
-     * deployment shapes) or no row ever stood. A retired row still
-     * proves the dispatch it once was; warmth is a separate question
-     * the relay answers READY-only. */
-    private RuntimeBindingRecord findBinding(String tenantId,
-            String sessionId) {
-        RuntimeBrokerOperations broker = brokerProviders == null ? null
-                : brokerProviders.getIfAvailable();
-        return broker == null ? null
-                : broker.findLatestBindingByHarnessSessionAnyState(tenantId,
-                        sessionId);
     }
 }

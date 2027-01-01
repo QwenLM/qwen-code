@@ -14,6 +14,10 @@ import {
 } from '../../test/sidebarHarness';
 import type { ActivityEntry } from './activity-model';
 
+const capturedPalette = vi.hoisted(() => ({
+  onOpenSettings: undefined as (() => void) | undefined,
+}));
+
 const { connection, workspace, workspaceActions, active, activity } =
   vi.hoisted(() => {
     const active = {
@@ -53,6 +57,7 @@ const { connection, workspace, workspaceActions, active, activity } =
           getWorkspaceOrder: vi.fn().mockResolvedValue({ cwds: [] }),
           setWorkspaceOrder: vi.fn().mockResolvedValue({ cwds: [] }),
           searchWorkspaceSessions: vi.fn().mockResolvedValue({ results: [] }),
+          listWorkspaceSessionsPage: vi.fn(),
           workspaceByCwd: vi.fn(() => ({
             listWorkspaceSessions: vi.fn().mockResolvedValue([]),
             workspaceGit: vi
@@ -89,7 +94,15 @@ const { connection, workspace, workspaceActions, active, activity } =
         retry: vi.fn(),
         archive: vi.fn(),
         undo: vi.fn(),
-        loadPreview: vi.fn(),
+        loadPreview: vi.fn().mockResolvedValue(undefined),
+        options: undefined as
+          | {
+              open: boolean;
+              sortBy?: string;
+              groupByParent?: boolean;
+              sourceType?: string;
+            }
+          | undefined,
       },
     };
   });
@@ -134,8 +147,14 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
 vi.mock('./use-activity-catalog', () => ({
   activityKey: (workspaceCwd: string, sessionId: string) =>
     JSON.stringify([workspaceCwd, sessionId]),
-  useActivityCatalog: (options: { open: boolean }) => {
+  useActivityCatalog: (options: {
+    open: boolean;
+    sortBy?: string;
+    groupByParent?: boolean;
+    sourceType?: string;
+  }) => {
     activity.open = options.open;
+    activity.options = options;
     return activity;
   },
 }));
@@ -146,19 +165,59 @@ vi.mock('./SessionSearchDialog', () => ({
       session: { sessionId: string };
       workspaceCwd: string;
     }) => void;
-  }) => (
-    <button
-      data-testid="session-search-result"
-      onClick={() =>
-        props.onSelect({
-          session: { sessionId: 'search-hit' },
-          workspaceCwd: '/tmp/project',
+    commandPalette?: {
+      onOpenWorkflows?: () => void;
+      selectedWorkspaceCwd?: string | null;
+      onOpenPlugins?: () => void;
+      onOpenScheduledTasks?: () => void;
+      onOpenEventInbox?: () => void;
+      onOpenPrWatches?: () => void;
+      onOpenGoals?: () => void;
+      onOpenArtifacts?: () => void;
+      onOpenSessions?: () => void;
+      onOpenWorkspacesOverview?: () => void;
+      onOpenDaemonStatus?: () => void;
+      onOpenSettings?: () => void;
+      onOpenSkills?: () => void;
+    };
+  }) => {
+    capturedPalette.onOpenSettings = props.commandPalette?.onOpenSettings;
+    return (
+      <button
+        data-testid="session-search-result"
+        data-has-workflows={String(
+          Boolean(props.commandPalette?.onOpenWorkflows),
+        )}
+        data-selected-workspace={
+          props.commandPalette?.selectedWorkspaceCwd ?? 'none'
+        }
+        data-palette-actions={Object.entries({
+          skills: props.commandPalette?.onOpenSkills,
+          plugins: props.commandPalette?.onOpenPlugins,
+          scheduledTasks: props.commandPalette?.onOpenScheduledTasks,
+          eventInbox: props.commandPalette?.onOpenEventInbox,
+          prWatches: props.commandPalette?.onOpenPrWatches,
+          goals: props.commandPalette?.onOpenGoals,
+          artifacts: props.commandPalette?.onOpenArtifacts,
+          sessions: props.commandPalette?.onOpenSessions,
+          workspacesOverview: props.commandPalette?.onOpenWorkspacesOverview,
+          daemonStatus: props.commandPalette?.onOpenDaemonStatus,
+          settings: props.commandPalette?.onOpenSettings,
         })
-      }
-    >
-      Search result
-    </button>
-  ),
+          .filter(([, value]) => Boolean(value))
+          .map(([key]) => key)
+          .join(',')}
+        onClick={() =>
+          props.onSelect({
+            session: { sessionId: 'search-hit' },
+            workspaceCwd: '/tmp/project',
+          })
+        }
+      >
+        Search result
+      </button>
+    );
+  },
 }));
 
 const { I18nProvider } = await import('../../i18n');
@@ -261,6 +320,9 @@ async function openDisplayMenu(): Promise<void> {
   });
 }
 
+const submenuRadio =
+  '[data-slot="dropdown-menu-sub-content"] [role="menuitemradio"]';
+
 async function openGroupBy(): Promise<void> {
   await openDisplayMenu();
   const trigger = Array.from(
@@ -279,7 +341,7 @@ async function openGroupBy(): Promise<void> {
 async function selectGroupBy(label: string): Promise<void> {
   await openGroupBy();
   const item = Array.from(
-    document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    document.body.querySelectorAll<HTMLElement>(submenuRadio),
   ).find((candidate) => candidate.textContent === label);
   expect(item).toBeDefined();
   await act(async () => {
@@ -303,7 +365,7 @@ async function selectWorkspaceFilter(label: string): Promise<void> {
     await Promise.resolve();
   });
   const item = Array.from(
-    document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    document.body.querySelectorAll<HTMLElement>(submenuRadio),
   ).find((candidate) => candidate.textContent === label);
   expect(item).toBeDefined();
   await act(async () => {
@@ -335,6 +397,9 @@ beforeEach(() => {
   activity.retry.mockClear();
   onLoadSession.mockClear();
   workspaceActions.updateSessionOrganization.mockReset().mockResolvedValue({});
+  workspace.client.listWorkspaceSessionsPage
+    .mockReset()
+    .mockResolvedValue({ sessions: [] });
   workspace.client.getWorkspaceOrder
     .mockReset()
     .mockResolvedValue({ cwds: [] });
@@ -376,7 +441,7 @@ describe('WebShellSidebar session grouping', () => {
       );
     });
     const detailed = document.querySelector<HTMLElement>(
-      '[role="menuitemradio"][data-state="unchecked"]',
+      `${submenuRadio}[data-state="unchecked"]`,
     )!;
     expect(detailed.textContent).toBe('Detailed');
     await act(async () => clickSidebarElement(detailed, true));
@@ -452,7 +517,7 @@ describe('WebShellSidebar session grouping', () => {
       );
     });
     const detailed = document.querySelector<HTMLElement>(
-      '[role="menuitemradio"][data-state="unchecked"]',
+      `${submenuRadio}[data-state="unchecked"]`,
     )!;
     await act(async () => clickSidebarElement(detailed, true));
     await flushSidebar();
@@ -633,7 +698,7 @@ describe('WebShellSidebar session grouping', () => {
     expect(container.textContent).toContain('Pinned');
     expect(
       container.querySelector('[data-testid="recent-sessions"]'),
-    ).not.toBeNull();
+    ).toBeNull();
     expect(
       container.querySelector('button[aria-label="Collapse all workspaces"]'),
     ).toBeNull();
@@ -652,16 +717,180 @@ describe('WebShellSidebar session grouping', () => {
     ]);
   });
 
+  it('hides the palette Workflows action when workflows are disabled for the active workspace', async () => {
+    connection.sessionId = undefined;
+    connection.sessionContext = undefined;
+    connection.workspaceCwd = '/tmp/project';
+    connection.supportedCommands = undefined;
+    const onOpenWorkflows = vi.fn();
+    const appPalette = {
+      workspaceSettings: [],
+      settingsAvailable: true,
+      projectFeaturesAvailable: true,
+      workspaceSettingsWritable: true,
+      hasLiveSetup: false,
+      hasModelManagement: false,
+      commands: [],
+      onOpenSettingTarget: vi.fn(),
+      onRunCommand: vi.fn(),
+      onNewSession: vi.fn(() => true),
+      shortcutDisabled: false,
+    };
+    const workspacesWithWorkflows = (workflowsEnabled: boolean) =>
+      [
+        { ...capabilities.workspaces[0], workflowsEnabled },
+        { ...capabilities.workspaces[1], workflowsEnabled },
+      ] as typeof capabilities.workspaces;
+
+    renderSidebar({
+      commandPalette: appPalette,
+      workspaces: workspacesWithWorkflows(false),
+      onOpenWorkflows,
+    });
+    const search = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search sessions"]',
+    )!;
+    await act(async () => search.click());
+    expect(
+      document.body
+        .querySelector('[data-testid="session-search-result"]')
+        ?.getAttribute('data-has-workflows'),
+    ).toBe('false');
+    expect(
+      document.body
+        .querySelector('[data-testid="session-search-result"]')
+        ?.getAttribute('data-selected-workspace'),
+    ).toBe('/tmp/project');
+
+    renderSidebar({
+      commandPalette: appPalette,
+      workspaces: workspacesWithWorkflows(true),
+      onOpenWorkflows,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      document.body
+        .querySelector('[data-testid="session-search-result"]')
+        ?.getAttribute('data-has-workflows'),
+    ).toBe('true');
+  });
+
+  it('gates palette actions to the host-customized sidebar navigation', async () => {
+    connection.sessionId = undefined;
+    connection.sessionContext = undefined;
+    connection.workspaceCwd = '/tmp/project';
+    const appPalette = {
+      workspaceSettings: [],
+      settingsAvailable: true,
+      projectFeaturesAvailable: true,
+      workspaceSettingsWritable: true,
+      hasLiveSetup: false,
+      hasModelManagement: false,
+      commands: [],
+      onOpenSettingTarget: vi.fn(),
+      onRunCommand: vi.fn(),
+      onNewSession: vi.fn(() => true),
+      onOpenSkills: vi.fn(),
+      shortcutDisabled: false,
+    };
+    renderSidebar({
+      commandPalette: appPalette,
+      primaryNav: { items: ['newTask'] },
+      footer: { items: ['theme'] },
+      onOpenPlugins: vi.fn(),
+      onOpenScheduledTasks: vi.fn(),
+      onOpenEventInbox: vi.fn(),
+      onOpenPrWatches: vi.fn(),
+      onOpenGoals: vi.fn(),
+      onOpenArtifacts: vi.fn(),
+      onOpenWorkflows: vi.fn(),
+      onOpenWorkspacesOverview: vi.fn(),
+      onOpenDaemonStatus: vi.fn(),
+      onOpenSettings: vi.fn(),
+    });
+    const search = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search sessions"]',
+    )!;
+    await act(async () => search.click());
+    expect(
+      document.body
+        .querySelector('[data-testid="session-search-result"]')
+        ?.getAttribute('data-palette-actions'),
+    ).toBe('');
+  });
+
+  it('routes the palette settings action through the host footer settings override', async () => {
+    connection.sessionId = undefined;
+    connection.sessionContext = undefined;
+    connection.workspaceCwd = '/tmp/project';
+    const appPalette = {
+      workspaceSettings: [],
+      settingsAvailable: true,
+      projectFeaturesAvailable: true,
+      workspaceSettingsWritable: true,
+      hasLiveSetup: false,
+      hasModelManagement: false,
+      commands: [],
+      onOpenSettingTarget: vi.fn(),
+      onRunCommand: vi.fn(),
+      onNewSession: vi.fn(() => true),
+      shortcutDisabled: false,
+    };
+    const onCustomSettings = vi.fn();
+    const onOpenSettings = vi.fn();
+    renderSidebar({
+      commandPalette: appPalette,
+      primaryNav: { items: ['newTask'] },
+      footer: { items: ['settings'], onOpenSettings: onCustomSettings },
+      onOpenSettings,
+    });
+    const search = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search sessions"]',
+    )!;
+    await act(async () => search.click());
+    expect(capturedPalette.onOpenSettings).toBe(onCustomSettings);
+    capturedPalette.onOpenSettings?.();
+    expect(onCustomSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    renderSidebar({
+      commandPalette: appPalette,
+      primaryNav: { items: ['newTask'] },
+      footer: { items: ['settings'] },
+      onOpenSettings,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(capturedPalette.onOpenSettings).toBe(onOpenSettings);
+    capturedPalette.onOpenSettings?.();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
   it('switches modes, persists the choice, and restores workspace sections', async () => {
     activity.entries = [activityEntry('alpha', '/tmp/project')];
+    workspace.client.listWorkspaceSessionsPage.mockImplementation(
+      async (cwd: string) => ({
+        sessions: cwd === '/tmp/project' ? [activity.entries[0]!.session] : [],
+      }),
+    );
+    const recent = () =>
+      container.querySelector('[data-testid="recent-sessions"]');
     renderSidebar();
     await flushSidebar();
     expect(workspaceCwds()).toEqual(['/tmp/project', '/tmp/second']);
+    expect(recent()?.textContent).toContain('alpha');
     expect(
       container.querySelector('span[aria-label="2 workspaces"]'),
     ).not.toBeNull();
     await selectGroupBy('Activity date');
     expect(workspaceCwds()).toEqual([]);
+    expect(recent()).toBeNull();
+    expect(
+      container.querySelector('section[aria-label="Today"]')?.textContent,
+    ).toContain('alpha');
     expect(activity.open).toBe(true);
     expect(container.textContent).toContain('Recent conversations');
     expect(
@@ -679,6 +908,7 @@ describe('WebShellSidebar session grouping', () => {
     ).toBe('activityDate');
     await selectGroupBy('Workspace');
     expect(workspaceCwds()).toEqual(['/tmp/project', '/tmp/second']);
+    expect(recent()?.textContent).toContain('alpha');
     expect(activity.open).toBe(false);
     expect(container.textContent).not.toContain('Recent conversations');
     expect(
@@ -979,5 +1209,51 @@ describe('WebShellSidebar session grouping', () => {
         document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
       ).some((item) => item.textContent?.startsWith('Group by')),
     ).toBe(false);
+  });
+
+  it('mirrors selected sort and source in activity-date requests and falls back when opened', async () => {
+    connection.capabilities = {
+      ...capabilities,
+      features: [
+        ...capabilities.features,
+        'session_source_metadata',
+        'session_recency_sort',
+        'session_last_user_prompt_sort',
+        'session_parent_activity_sort',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    localStorage.setItem(
+      `web-shell:session-group-by:${window.location.origin}`,
+      'activityDate',
+    );
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'lastUserPromptAt',
+    );
+    activity.entries = [activityEntry('alpha', '/tmp/project')];
+    renderSidebar();
+    await flushSidebar();
+    expect(activity.options).toMatchObject({
+      open: true,
+      sortBy: 'lastUserPromptAt',
+      groupByParent: true,
+      sourceType: 'default',
+    });
+    const openActivity = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(openActivity).not.toBeNull();
+    await act(async () => {
+      clickSidebarElement(openActivity!, true);
+      await Promise.resolve();
+    });
+    await flushSidebar();
+    expect(activity.options).toMatchObject({
+      open: true,
+      sortBy: 'recencyAt',
+      groupByParent: false,
+    });
+    expect(activity.options?.sourceType).toBeUndefined();
   });
 });

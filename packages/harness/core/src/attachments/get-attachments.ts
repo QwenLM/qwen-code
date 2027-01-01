@@ -11,7 +11,7 @@
  *
  * getAttachments() orchestrates all generators in three layers:
  *   Layer 1 (sequential): user input processing (@mentions)
- *   Layer 2 (parallel):   state-based generators (changed files, skills, date)
+ *   Layer 2 (parallel):   state-based generators (changed files, skills)
  *   Layer 3 (parallel):   main-thread-only generators (IDE context)
  *
  * A 10-second absolute timeout applies to all generators. Failed generators
@@ -20,8 +20,11 @@
 
 import type { Config } from '../config/config.js';
 import { noteHumanTurn } from '../messaging/outbound-tracking.js';
-import { isGoalHumanInput } from '../input/isHumanCommand.js';
-import { PlanModeExitAttachment } from './models/plan-attachments.js';
+import {
+  isGoalHumanInput,
+  isGenuineUserTurnCommand,
+} from '../input/isHumanCommand.js';
+import { deriveOrigin } from '../input/origin-content-wrapping.js';
 import { createAttachmentMessage } from './factory.js';
 import {
   maybe,
@@ -36,10 +39,7 @@ import {
   getSkillListingAttachments,
   type SkillListingConfig,
 } from './generators/skill-generators.js';
-import {
-  getCodeModeReceiptAttachments,
-  getDateChangeAttachments,
-} from './generators/system-generators.js';
+import { getCodeModeReceiptAttachments } from './generators/system-generators.js';
 import { getEnvironmentAttachments } from './generators/environment-generators.js';
 import {
   seedStaticMemoryPaths,
@@ -49,22 +49,22 @@ import {
   getPlanModeAttachments,
   getPlanModeReentryAttachment,
   getPlanModeExitAttachment,
-  getPlanModeInterTurnAttachment,
   getVerifyPlanReminderAttachment,
 } from './generators/plan-generators.js';
 import {
   getAutoModeAttachments,
   getAutoModeExitAttachment,
+  getYoloBashReminderAttachments,
   getUltraEffortAttachments,
 } from './generators/auto-mode-generators.js';
 import { getGoalStateAttachment } from './generators/goal-generators.js';
+import { getLanguageAttachments } from './generators/language-generators.js';
 import { drainHookOutputAttachments } from './generators/hook-generators.js';
 import { getTeamContextAttachment } from './generators/team-generators.js';
 import { processMcpResourceMentions } from './generators/mcp-resource-generators.js';
 import { getMcpInstructionsDeltaAttachments } from './generators/mcp-generators.js';
 import { getLazyMcpReminderAttachments } from './generators/mcp-lazy-generator.js';
 import {
-  getAvailableAgentTypeNames,
   getAgentListingDeltaAttachments,
   processAgentMentions,
 } from './generators/agent-generators.js';
@@ -76,7 +76,10 @@ import {
   drainPendingPostCompactDeltaAttachments,
 } from './generators/restore-generators.js';
 import { getTodoReminderAttachments } from './generators/todo-generators.js';
-import { getTaskReminderAttachments } from './generators/task-generators.js';
+import {
+  drainPendingBackgroundTaskStatusAttachments,
+  getTaskReminderAttachments,
+} from './generators/task-generators.js';
 import type { TaskStore } from '../tasks/task-store.js';
 import {
   createFileStateCacheWithSizeLimit,
@@ -296,76 +299,7 @@ export async function getAttachments(
     }
   }
 
-  // ── Inter-turn path: inject plan_mode reminder between tool rounds ──
-  // input === null means this is called from agent-loop after a tool round.
-  if (input === null) {
-    const justEntered = ctx.planModeJustEntered ?? false;
-    ctx.planModeJustEntered = false;
-
-    const justExited = ctx.planModeJustExited ?? false;
-    ctx.planModeJustExited = false;
-
-    if (justExited) {
-      // Inject plan_mode_exit immediately so the model knows it can start coding
-      // without waiting for the next human turn. Also disarm the planStateManager
-      // exit flag so the human-turn path doesn't emit a second plan_mode_exit.
-      if (planStateManager) {
-        planStateManager.consumeExitAttachmentFlag();
-      }
-      const planFilePath = ctx.currentPlanFilePath ?? '';
-      results.push(
-        new PlanModeExitAttachment({
-          type: 'plan_mode_exit' as const,
-          planFilePath,
-          // Performance trade-off: assume the plan file exists when we have a path,
-          // since it was just written by the model during plan mode. This avoids a
-          // fileExistsSync() call on the inter-turn hot path. The human-turn path
-          // (getPlanModeExitAttachment) performs a real filesystem check.
-          planExists: planFilePath.length > 0,
-        }),
-      );
-    } else {
-      // Emit at most one inter-turn plan reminder per assistant turn.
-      const alreadyEmitted = ctx.interTurnSparseEmittedThisTurn ?? false;
-      if (!alreadyEmitted) {
-        const isPlanActive = planStateManager?.isActive ?? false;
-        const interTurnAttachments = getPlanModeInterTurnAttachment(
-          isPlanActive,
-          ctx.isMainAgent,
-          ctx.currentPlanFilePath,
-          justEntered,
-          // Only resolve the policy-filtered listing when the reminder will
-          // actually be emitted — the generator returns [] otherwise.
-          isPlanActive
-            ? getAvailableAgentTypeNames(externalContext)
-            : undefined,
-          ctx.config?.isAsyncUserInteractionEnabled() === true,
-        );
-        // Only set the guard flag when we actually emitted something.
-        // getPlanModeInterTurnAttachment returns [] when not in plan mode,
-        // and setting the flag on an empty return would block a later
-        // emission after EnterPlanMode runs mid-turn.
-        if (interTurnAttachments.length > 0) {
-          ctx.interTurnSparseEmittedThisTurn = true;
-        }
-        results.push(...interTurnAttachments);
-      }
-    }
-  } else {
-    // Human-turn boundary: clear flags that are only meaningful mid-turn.
-    // Handles the edge case where enter/exit_plan_mode was the last tool call
-    // in a turn — no inter-turn injection ran to consume the flag.
-    ctx.planModeJustEntered = false;
-    ctx.planModeJustExited = false;
-    ctx.interTurnSparseEmittedThisTurn = false;
-  }
-
   // ── Layer 2: Thread-safe attachments (parallel) ──
-
-  // Plan generators only run on human turns (input !== null) and when
-  // planStateManager is provided. Inter-turn plan reminders use the
-  // lightweight getPlanModeInterTurnAttachment() path above.
-  const shouldRunPlanGenerators = input !== null && !!planStateManager;
 
   // Seed static memory paths for JIT dedup before async generators run.
   seedStaticMemoryPaths(ctx, externalContext);
@@ -412,37 +346,45 @@ export async function getAttachments(
     },
   );
 
-  const planModePromise: Promise<Attachment[]> = shouldRunPlanGenerators
-    ? Promise.resolve(
-        (() => {
-          const reentry = getPlanModeReentryAttachment(
-            ctx,
-            externalContext,
-            planStateManager,
-          );
-          if (reentry.length > 0) return reentry;
-          return getPlanModeAttachments(
-            ctx,
-            externalContext,
-            planStateManager,
-            messages,
-          );
-        })(),
-      )
-    : Promise.resolve([]);
+  // Both human input and tool continuations use the same retained history.
+  // A reentry notice precedes the regular reminder and shares its throttle.
+  const planMode = planStateManager
+    ? getPlanModeAttachments(ctx, externalContext, planStateManager, messages)
+    : [];
+  const reentry =
+    planMode.length > 0 && planStateManager
+      ? getPlanModeReentryAttachment(ctx, externalContext, planStateManager)
+      : [];
 
-  // Re-announcements deferred by a mid-tool compaction. Drained on the first
-  // pass of either kind, because a cancelled tool skips the continuation and
-  // goes straight to the next human turn. On a human turn the plan generator
-  // owns the plan_mode reminder, so a queued copy is dropped when it emitted.
+  // Drain on either kind of pass. A cancelled tool can skip the continuation.
   const deferredPostCompactDeltas = drainPendingPostCompactDeltaAttachments(
     ctx,
     externalContext?.toolRegistry,
   );
-  const deferredPostCompactDeltasPromise = planModePromise.then((planMode) =>
-    planMode.length > 0
-      ? deferredPostCompactDeltas.filter((a) => a.type !== 'plan_mode')
-      : deferredPostCompactDeltas,
+  const deferredKilledTaskKeys = new Set(
+    deferredPostCompactDeltas.flatMap((a) =>
+      a.type === 'background_task_status' && a.status === 'killed'
+        ? [`${a.kind}:${a.taskId}`]
+        : [],
+    ),
+  );
+  // Generate language attachments before assembling Layer 2 so the deferred
+  // queue can drop its language reminder when this turn has a replacement.
+  const languageAttachments = getLanguageAttachments(
+    ctx.config,
+    messages ?? [],
+    deferredPostCompactDeltas,
+  );
+  // A fresh plan reminder replaces the queued copy. Exiting plan mode also
+  // invalidates any queued active-plan prompt.
+  const dropDeferredPlan =
+    planMode.length > 0 || planStateManager?.isActive === false;
+  const deferredPostCompactDeltasPromise = Promise.resolve(
+    deferredPostCompactDeltas.filter(
+      ({ type }) =>
+        (type !== 'plan_mode' || !dropDeferredPlan) &&
+        (type !== 'language' || languageAttachments.length === 0),
+    ),
   );
 
   const layer2Promises: Array<Promise<Attachment[]>> = [
@@ -467,9 +409,22 @@ export async function getAttachments(
     // Changed files (external modifications since last read)
     maybe(
       'getChangedFiles',
-      () => getChangedFiles(ctx),
+      () => getChangedFiles(ctx, externalContext?.memoryContextManager),
       diagnostics,
     ),
+
+    // Hook outputs (queue drain — synchronous; precedes baseline env/agent/skill)
+    Promise.resolve(drainHookOutputAttachments(ctx)),
+
+    // Environment changes on both human turns and tool continuations.
+    maybe(
+      'getEnvironmentAttachments',
+      () => getEnvironmentAttachments(ctx, messages),
+      diagnostics,
+    ),
+
+    // Agent listing delta (initial full list + incremental add/remove)
+    Promise.resolve(getAgentListingDeltaAttachments(ctx, externalContext)),
 
     // Skill listing (delta-based)
     !skipSkillDiscovery && skills !== null
@@ -486,20 +441,6 @@ export async function getAttachments(
         )
       : Promise.resolve([]),
 
-    // Environment changes on both human turns and tool continuations.
-    maybe(
-      'getEnvironmentAttachments',
-      () => getEnvironmentAttachments(ctx, messages),
-      diagnostics,
-    ),
-
-    // Date change detection
-    maybe(
-      'getDateChangeAttachments',
-      () => getDateChangeAttachments(ctx, messages),
-      diagnostics,
-    ),
-
     // Queued commands for this agent (async: resizes and uploads images)
     queuedCommandAttachmentsPromise,
 
@@ -510,21 +451,20 @@ export async function getAttachments(
       diagnostics,
     ),
 
-    // Plan mode: periodic throttled reminder OR one-shot reentry notification — human-turn only.
-    // Inter-turn plan reminders are handled by getPlanModeInterTurnAttachment().
-    // Reentry and normal plan_mode are mutually exclusive: if reentry fires, skip the
-    // periodic reminder (plan_mode_reentry already contains all necessary context).
-    planModePromise,
-
-    // Plan mode: one-shot exit notification — human-turn only.
-    shouldRunPlanGenerators
+    Promise.resolve([...reentry, ...planMode]),
+    planStateManager
       ? Promise.resolve(
-          getPlanModeExitAttachment(ctx, externalContext, planStateManager),
+          getPlanModeExitAttachment(
+            ctx,
+            externalContext,
+            planStateManager,
+            messages,
+          ),
         )
       : Promise.resolve([]),
 
-    // Verify plan reminder: every 10 turns post plan-mode exit — human-turn only.
-    shouldRunPlanGenerators
+    // Only a human turn advances the post-exit verification counter.
+    input !== null && planStateManager
       ? Promise.resolve(getVerifyPlanReminderAttachment(planStateManager))
       : Promise.resolve([]),
 
@@ -537,13 +477,18 @@ export async function getAttachments(
         )
       : Promise.resolve([]),
 
-    // Auto mode: one-shot exit notification — human-turn only.
-    input !== null && isMainThread
+    Promise.resolve(
+      getYoloBashReminderAttachments(ctx, externalContext, messages),
+    ),
+
+    // Only the session owner consumes the exit flag, including on tool rounds.
+    ctx.isMainAgent !== false
       ? Promise.resolve(
           getAutoModeExitAttachment(
             ctx.config?.permission?.autoClassifier,
             ctx.permission?.getSessionId(),
             ctx.permission?.getPermissionMode(),
+            messages,
           ),
         )
       : Promise.resolve([]),
@@ -564,8 +509,8 @@ export async function getAttachments(
       ? Promise.resolve(getGoalStateAttachment(ctx.config))
       : Promise.resolve([]),
 
-    // Hook outputs (queue drain — synchronous)
-    Promise.resolve(drainHookOutputAttachments(ctx)),
+    // Model reply language preference
+    Promise.resolve(languageAttachments),
 
     // CodeMode scripts cancelled with the previous turn. Only where a turn
     // starts, so a receipt never rides a tool continuation; subagents drain
@@ -592,6 +537,11 @@ export async function getAttachments(
         ? [
             ...drainPostCompactRestoreAttachments(ctx),
             ...drainPostCompactPlanAttachment(ctx),
+            ...(isMainThread
+              ? drainPendingBackgroundTaskStatusAttachments(ctx).filter(
+                  (a) => !deferredKilledTaskKeys.has(`${a.kind}:${a.taskId}`),
+                )
+              : []),
           ]
         : [],
     ),
@@ -603,9 +553,6 @@ export async function getAttachments(
     // Kept outside the cacheable prefix so catalog changes do not break the
     // prompt cache.
     Promise.resolve(getLazyMcpReminderAttachments(ctx, externalContext)),
-
-    // Agent listing delta (initial full list + incremental add/remove)
-    Promise.resolve(getAgentListingDeltaAttachments(ctx, externalContext)),
 
     // Workflow opt-in reminder: only when a local TUI prompt contains the
     // standalone UltraCode keyword and the Workflow tool is enabled this turn.
@@ -745,6 +692,9 @@ async function buildQueuedCommandAttachments(
       ? cmd.targetAgentId === undefined || cmd.targetAgentId === agentId
       : cmd.targetAgentId === agentId,
   );
+  const hasHumanTurnInBatch =
+    isMainAgent &&
+    filtered.some((cmd) => isGenuineUserTurnCommand(cmd, deriveOrigin(cmd)));
   const hasQueuedImages = filtered.some(
     (cmd) =>
       cmd.pastedContents !== undefined || hasBase64ImageBlock(cmd.prompt),
@@ -814,6 +764,10 @@ async function buildQueuedCommandAttachments(
           commandMode: cmd.commandMode,
           origin: cmd.origin,
           isMeta: cmd.isMeta,
+          ...(hasHumanTurnInBatch &&
+          deriveOrigin(cmd)?.kind === 'task-notification'
+            ? { inHumanTurn: true }
+            : {}),
           ...(cmd.isUserDecision ? { isUserDecision: true } : {}),
           ...(imagePasteIds?.length ? { imagePasteIds } : {}),
         }),
@@ -1024,5 +978,6 @@ export function createAttachmentContext(
     postCompactCandidates: null,
     postCompactPlanAttachment: null,
     pendingPostCompactDeltaAttachments: null,
+    pendingBackgroundTaskStatusAttachments: [],
   };
 }

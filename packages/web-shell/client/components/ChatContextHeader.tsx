@@ -1,22 +1,26 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CalendarClockIcon,
   CornerUpLeftIcon,
   EllipsisIcon,
   FolderClosedIcon,
   GaugeIcon,
+  FileChartColumnIcon,
+  Globe2Icon,
   LayoutListIcon,
   LayersIcon,
   PackageIcon,
   PanelRightIcon,
-  SquarePenIcon,
+  QrCodeIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { reportLabels } from './table-analysis/session-report';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
 import styles from './ChatContextHeader.module.css';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
@@ -100,6 +104,8 @@ interface ChatContextHeaderProps {
   workspaceName?: string;
   /** Full workspace path, shown as the leading icon's hover tooltip. */
   workspacePath?: string;
+  /** Marks the header workspace icon with a remote globe indicator when backed by a remote worker. */
+  workspaceRemote?: boolean;
   /**
    * Hides the leading workspace icon when the new-task composer's workspace
    * selector is visible and already names the workspace.
@@ -107,6 +113,8 @@ interface ChatContextHeaderProps {
   hideWorkspaceIcon?: boolean;
   environmentOpen: boolean;
   environmentAvailable: boolean;
+  /** Tooltip and accessible name for the environment toggle; defaults to the environment label. */
+  environmentLabel?: string;
   /** Whether the panel holds an in-progress subagent or background task. */
   environmentRunning?: boolean;
   rightPanelOpen: boolean;
@@ -117,6 +125,7 @@ interface ChatContextHeaderProps {
   onOpenFiles?: () => void;
   /** Opens the session token-usage panel; hidden when omitted. */
   onOpenTokenUsage?: () => void;
+  onOpenReport?: () => void;
   /** Opens the session context panel; hidden when omitted. */
   onOpenContextUsage?: () => void;
   /** Session artifact count; the artifact entry shows when greater than 0. */
@@ -137,11 +146,15 @@ interface ChatContextHeaderProps {
   scheduledTaskNextRunAt?: number | null;
   /** Opens the environment panel's scheduled-tasks section; hidden when omitted. */
   onOpenScheduledTasks?: () => void;
-  /** Starts a new session directly from the header (mobile session view). */
-  onNewSession?: () => void;
   compactActions?: boolean;
+  renderMobileAccess?: (
+    className: string,
+    menu?: { anchor: HTMLButtonElement; close: () => void },
+  ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
+  /** Renders an optional trailing action button at the end of header actions. */
+  renderTrailingAction?: (actionClassName: string) => ReactNode;
 }
 
 export function ChatContextHeader({
@@ -152,9 +165,11 @@ export function ChatContextHeader({
   location,
   workspaceName,
   workspacePath,
+  workspaceRemote = false,
   hideWorkspaceIcon,
   environmentOpen,
   environmentAvailable,
+  environmentLabel,
   environmentRunning,
   rightPanelOpen,
   rightPanelAvailable,
@@ -162,6 +177,7 @@ export function ChatContextHeader({
   onToggleRightPanel,
   onOpenFiles,
   onOpenTokenUsage,
+  onOpenReport,
   onOpenContextUsage,
   artifactCount,
   onOpenArtifacts,
@@ -170,11 +186,30 @@ export function ChatContextHeader({
   scheduledTaskActiveCount,
   scheduledTaskNextRunAt,
   onOpenScheduledTasks,
-  onNewSession,
   compactActions,
+  renderMobileAccess,
   renderLeadingAction,
+  renderTrailingAction,
 }: ChatContextHeaderProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const header = useRef<HTMLElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const afterMenuClose = useRef<'qr' | 'artifacts' | null>(null);
+  const [qrAnchor, setQrAnchor] = useState<HTMLButtonElement | null>(null);
+  const [narrow, setNarrow] = useState(true);
+  const canShowQrMenu = compactActions && Boolean(renderMobileAccess);
+  const measureArtifacts = compactActions && Boolean(onOpenArtifacts);
+  useLayoutEffect(() => {
+    if (!canShowQrMenu) setQrAnchor(null);
+  }, [canShowQrMenu]);
+  useLayoutEffect(() => {
+    if (!measureArtifacts || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width < 340);
+    });
+    observer.observe(header.current!);
+    return () => observer.disconnect();
+  }, [measureArtifacts]);
   const panels = [
     {
       icon: LayersIcon,
@@ -182,6 +217,11 @@ export function ChatContextHeader({
       open: onOpenContextUsage,
     },
     { icon: GaugeIcon, label: t('tokenUsage.open'), open: onOpenTokenUsage },
+    {
+      icon: FileChartColumnIcon,
+      label: reportLabels[language][0],
+      open: onOpenReport,
+    },
     {
       icon: PanelRightIcon,
       label: t('chatHeader.toggleRightPanel'),
@@ -212,6 +252,28 @@ export function ChatContextHeader({
             : `${t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })} · ${t('environment.scheduledTasks.nextRun', { when: scheduledCountdown })}`
           : t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })
       : undefined;
+  const showArtifacts =
+    onOpenArtifacts &&
+    artifactCount != null &&
+    (artifactCount > 0 || (rightPanelOpen && artifactsTabActive));
+  const foldArtifacts = compactActions && narrow && showArtifacts;
+  const showTasks = onOpenScheduledTasks && scheduledEntryLabel;
+  const useMenu =
+    compactActions &&
+    (panels.length > 1 ||
+      environmentAvailable ||
+      showTasks ||
+      foldArtifacts ||
+      renderMobileAccess);
+  const activity = environmentAvailable && environmentRunning && (
+    <span
+      className={styles.activityDot}
+      data-testid="chat-header-environment-activity"
+      aria-hidden="true"
+    />
+  );
+  const environmentToggleLabel =
+    environmentLabel ?? t('chatHeader.toggleEnvironment');
   const workspaceLabel = workspaceName ?? t('sidebar.noWorkspace');
   const WorkspaceIcon = onOpenFiles ? 'button' : 'span';
   const workspaceAriaLabel = workspaceName
@@ -219,7 +281,12 @@ export function ChatContextHeader({
     : workspaceLabel;
 
   return (
-    <header className={styles.header} data-testid="chat-context-header">
+    <header
+      ref={header}
+      data-compact={compactActions || undefined}
+      className={styles.header}
+      data-testid="chat-context-header"
+    >
       {!hideWorkspaceIcon && (
         <TooltipProvider delayDuration={300}>
           <Tooltip>
@@ -230,13 +297,30 @@ export function ChatContextHeader({
                 onClick={onOpenFiles}
                 className={styles.workspaceIcon}
                 data-testid="chat-header-workspace"
+                data-workspace-execution={
+                  workspaceRemote ? 'remote-worker' : undefined
+                }
                 aria-label={
                   onOpenFiles
                     ? `${t('files.description')}: ${workspaceAriaLabel}`
                     : workspaceAriaLabel
                 }
               >
-                <FolderClosedIcon />
+                {workspaceRemote ? (
+                  <span className={styles.workspaceRemoteWrap}>
+                    <FolderClosedIcon
+                      className={styles.workspaceIconFolder}
+                      aria-hidden="true"
+                    />
+                    <Globe2Icon
+                      className={styles.workspaceRemoteBadge}
+                      data-testid="chat-header-workspace-remote-icon"
+                      aria-hidden="true"
+                    />
+                  </span>
+                ) : (
+                  <FolderClosedIcon />
+                )}
               </WorkspaceIcon>
             </TooltipTrigger>
             <TooltipContent side="bottom">
@@ -328,54 +412,58 @@ export function ChatContextHeader({
         ) : null}
       </div>
       {location && (
-        <div className="me-2 flex min-w-0 max-w-[40%] shrink items-center">
+        <div className={styles.location} data-testid="chat-header-location">
           {location}
         </div>
       )}
       <div className={styles.actions}>
         {renderLeadingAction?.(styles.action)}
-        {onNewSession && (
-          <button
-            type="button"
-            className={styles.action}
-            data-testid="chat-header-new-session"
-            aria-label={t('sidebar.newChat')}
-            title={t('sidebar.newChat')}
-            onClick={onNewSession}
-          >
-            <SquarePenIcon />
-          </button>
-        )}
-        {environmentAvailable && (
+        {(!compactActions || qrAnchor) &&
+          renderMobileAccess?.(
+            styles.action,
+            compactActions && qrAnchor
+              ? { anchor: qrAnchor, close: () => setQrAnchor(null) }
+              : undefined,
+          )}
+        {environmentAvailable && !useMenu && (
           <button
             type="button"
             className={styles.action}
             data-web-shell-environment-toggle
-            aria-label={t('chatHeader.toggleEnvironment')}
+            aria-label={environmentToggleLabel}
             aria-pressed={environmentOpen}
-            title={t('chatHeader.toggleEnvironment')}
+            title={environmentToggleLabel}
             onClick={onToggleEnvironment}
           >
             <LayoutListIcon />
-            {environmentRunning && (
-              <span
-                className={styles.activityDot}
-                data-testid="chat-header-environment-activity"
-                aria-hidden="true"
-              />
-            )}
+            {activity}
           </button>
         )}
-        {compactActions && panels.length > 1 ? (
+        {useMenu ? (
           <DropdownMenu>
             <DropdownMenuTrigger
+              ref={more}
+              data-testid="chat-header-more-actions"
+              data-web-shell-environment-menu={
+                environmentAvailable || undefined
+              }
               className={styles.action}
               aria-label={t('sidebar.moreActions')}
               title={t('sidebar.moreActions')}
             >
               <EllipsisIcon />
+              {activity}
             </DropdownMenuTrigger>
             <DropdownMenuContent
+              onCloseAutoFocus={(event) => {
+                const open = afterMenuClose.current;
+                afterMenuClose.current = null;
+                if (!open || !more.current) return;
+                event.preventDefault();
+                more.current.focus();
+                if (open === 'qr') setQrAnchor(more.current);
+                else onOpenArtifacts?.();
+              }}
               align="end"
               collisionPadding={8}
               className="w-max max-w-[90vw]"
@@ -390,6 +478,52 @@ export function ChatContextHeader({
                   {label}
                 </DropdownMenuItem>
               ))}
+              {environmentAvailable && (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3"
+                  data-web-shell-environment-toggle
+                  onSelect={onToggleEnvironment}
+                >
+                  <LayoutListIcon />
+                  {environmentToggleLabel}
+                </DropdownMenuItem>
+              )}
+              {showTasks && (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3"
+                  data-web-shell-scheduled-tasks-entry
+                  data-active={!scheduledPausedOnly}
+                  onSelect={onOpenScheduledTasks}
+                >
+                  <CalendarClockIcon />
+                  {scheduledEntryLabel}
+                </DropdownMenuItem>
+              )}
+              {foldArtifacts && (
+                <DropdownMenuCheckboxItem
+                  className="min-h-11 gap-2 ps-3"
+                  data-web-shell-artifacts-entry
+                  checked={rightPanelOpen}
+                  onSelect={() => {
+                    // The drawer must remember More, not the unmounting menu item, as its focus return target.
+                    afterMenuClose.current = 'artifacts';
+                  }}
+                >
+                  <PackageIcon />
+                  {t('chatHeader.openArtifacts', { count: artifactCount })}
+                </DropdownMenuCheckboxItem>
+              )}
+              {renderMobileAccess && (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3"
+                  onSelect={() => {
+                    afterMenuClose.current = 'qr';
+                  }}
+                >
+                  <QrCodeIcon />
+                  {t('localControl.open')}
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         ) : (
@@ -407,50 +541,47 @@ export function ChatContextHeader({
             </button>
           ))
         )}
-        {onOpenScheduledTasks &&
-          scheduledTaskCount != null &&
-          scheduledTaskCount > 0 && (
-            <button
-              type="button"
-              className={`${styles.action} ${styles.scheduledAction}${
-                scheduledPausedOnly ? ` ${styles.scheduledActionPaused}` : ''
-              }`}
-              data-web-shell-scheduled-tasks-entry
-              data-active={scheduledPausedOnly ? 'false' : 'true'}
-              aria-label={scheduledEntryLabel}
-              title={scheduledEntryLabel}
-              onClick={onOpenScheduledTasks}
-            >
-              <CalendarClockIcon />
-              <span className={styles.artifactCount} aria-hidden="true">
-                {!scheduledPausedOnly &&
-                scheduledTaskCount === 1 &&
-                scheduledCountdown
-                  ? scheduledCountdown
-                  : scheduledTaskCount}
-              </span>
-            </button>
-          )}
-        {onOpenArtifacts &&
-          artifactCount != null &&
-          (artifactCount > 0 || (rightPanelOpen && artifactsTabActive)) && (
-            <button
-              type="button"
-              className={`${styles.action} ${styles.artifactAction}`}
-              data-web-shell-artifacts-entry
-              aria-pressed={rightPanelOpen}
-              aria-label={t('chatHeader.openArtifacts', {
-                count: artifactCount,
-              })}
-              title={t('chatHeader.openArtifacts', { count: artifactCount })}
-              onClick={onOpenArtifacts}
-            >
-              <PackageIcon />
-              <span className={styles.artifactCount} aria-hidden="true">
-                {artifactCount}
-              </span>
-            </button>
-          )}
+        {!useMenu && showTasks && (
+          <button
+            type="button"
+            className={`${styles.action} ${styles.scheduledAction}${
+              scheduledPausedOnly ? ` ${styles.scheduledActionPaused}` : ''
+            }`}
+            data-web-shell-scheduled-tasks-entry
+            data-active={scheduledPausedOnly ? 'false' : 'true'}
+            aria-label={scheduledEntryLabel}
+            title={scheduledEntryLabel}
+            onClick={onOpenScheduledTasks}
+          >
+            <CalendarClockIcon />
+            <span className={styles.artifactCount} aria-hidden="true">
+              {!scheduledPausedOnly &&
+              scheduledTaskCount === 1 &&
+              scheduledCountdown
+                ? scheduledCountdown
+                : scheduledTaskCount}
+            </span>
+          </button>
+        )}
+        {showArtifacts && !foldArtifacts && (
+          <button
+            type="button"
+            className={`${styles.action} ${styles.artifactAction}`}
+            data-web-shell-artifacts-entry
+            aria-pressed={rightPanelOpen}
+            aria-label={t('chatHeader.openArtifacts', {
+              count: artifactCount,
+            })}
+            title={t('chatHeader.openArtifacts', { count: artifactCount })}
+            onClick={onOpenArtifacts}
+          >
+            <PackageIcon />
+            <span className={styles.artifactCount} aria-hidden="true">
+              {artifactCount}
+            </span>
+          </button>
+        )}
+        {renderTrailingAction?.(styles.action)}
       </div>
     </header>
   );

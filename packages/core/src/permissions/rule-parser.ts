@@ -69,6 +69,10 @@ import type {
  * Covers all built-in tools plus common aliases (including Claude Code's "Bash").
  */
 export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
+  // Context tools
+  get_context_remaining: 'get_context_remaining',
+  GetContextRemaining: 'get_context_remaining',
+
   // Exec tool
   exec: 'exec',
   Exec: 'exec',
@@ -83,6 +87,7 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Edit tool — "Edit" is also a meta-category covering edit + write_file
   edit: 'edit',
   Edit: 'edit',
+  EditFile: 'edit',
   EditTool: 'edit',
 
   // Notebook Edit tool — also matched by "Edit" meta-category rules
@@ -147,6 +152,14 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   read_mcp_resource: 'read_mcp_resource',
   ReadMcpResource: 'read_mcp_resource',
   ReadMcpResourceTool: 'read_mcp_resource',
+
+  // MCP Events tools
+  mcp_events: 'mcp_events',
+  McpEvents: 'mcp_events',
+  McpEventsTool: 'mcp_events',
+  subscribe_mcp_event: 'subscribe_mcp_event',
+  SubscribeMcpEvent: 'subscribe_mcp_event',
+  SubscribeMcpEventTool: 'subscribe_mcp_event',
 
   // Advisor tool
   advisor: 'advisor',
@@ -282,6 +295,9 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   image_gen: 'image_gen',
   ImageGen: 'image_gen',
   ImageGenTool: 'image_gen',
+  video_gen: 'video_gen',
+  VideoGen: 'video_gen',
+  VideoGenTool: 'video_gen',
 
   // Omni media tools
   omni_downsample_image: 'omni_downsample_image',
@@ -735,7 +751,10 @@ const FILE_TARGETED_TOOLS = new Set([
  *   - **literal** tools (Skill/Task): `Skill(name)` / `Task(type)`
  *
  * If no specifier is available the rule falls back to the bare display name
- * (e.g. `Read`), which matches **all** invocations of that tool category.
+ * (e.g. `WebFetch`), which matches **all** invocations of that tool. Path
+ * tools are the exception: their display names are meta-categories covering
+ * several tools, so without a concrete path they persist no rule at all and
+ * the confirmation stays a one-time prompt.
  *
  * @param ctx - The permission check context (built in coreToolScheduler L4).
  * @returns Rule strings, or an empty list for a one-time root approval.
@@ -779,7 +798,9 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
             : `${posixDir}/**`;
         return [`${displayName}(${specifier})`];
       }
-      return [displayName];
+      // No concrete path: a bare `Read` / `Edit` would grant the whole
+      // meta-category, external paths included, so nothing is persisted.
+      return [];
 
     case 'domain':
       if (ctx.domain) {
@@ -1691,6 +1712,15 @@ function realpathNearestExisting(filePath: string): string | undefined {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Normalize a DNS hostname for permission matching by lowercasing and
+ * stripping a trailing DNS root dot (e.g. "Example.COM." → "example.com").
+ */
+export function normalizeDomainHostname(hostname: string): string {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized.endsWith('.') ? normalized.slice(0, -1) : normalized;
+}
+
+/**
  * Match a domain against a WebFetch domain specifier.
  *
  * Specifier format: `domain:example.com`
@@ -1710,12 +1740,12 @@ export function matchesDomainPattern(
     ? specifier.substring(7).trim()
     : specifier.trim();
 
-  if (!pattern || !domain) {
+  const normalizedDomain = normalizeDomainHostname(domain);
+  const normalizedPattern = normalizeDomainHostname(pattern);
+
+  if (!normalizedPattern || !normalizedDomain) {
     return false;
   }
-
-  const normalizedDomain = domain.toLowerCase();
-  const normalizedPattern = pattern.toLowerCase();
 
   // Exact match
   if (normalizedDomain === normalizedPattern) {

@@ -1348,15 +1348,20 @@ async function removeOwnedLock(
   await fs.unlink(lockPath);
 }
 
-async function assertPathMissing(candidatePath: string): Promise<void> {
+async function pathPresent(candidatePath: string): Promise<boolean> {
   try {
     await fs.lstat(candidatePath);
+    return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw new SessionWriterUnavailableError({
       cause: error instanceof Error ? error : undefined,
     });
   }
+}
+
+async function assertPathMissing(candidatePath: string): Promise<void> {
+  if (!(await pathPresent(candidatePath))) return;
   throw new SessionWriterUnavailableError({
     cause: new Error('Session writer transition claim already exists'),
   });
@@ -1716,6 +1721,37 @@ export function getSessionWriterLockPath(
     'session-writer-locks',
     `${encodeURIComponent(sessionId)}.lock`,
   );
+}
+
+/** A presence check only. Ownership and proof verification still require acquire(). */
+export async function hasSessionWriterFence(
+  runtimeBaseDir: string,
+  sessionId: string,
+): Promise<boolean> {
+  const primary = getSessionWriterLockPath(runtimeBaseDir, sessionId);
+  return (await pathPresent(primary)) || pathPresent(`${primary}.claim`);
+}
+
+export async function inspectLegacyDeletionSeal(
+  raw: string,
+  sessionId: string,
+  runtimeBaseDir: string,
+  transcriptPath: string,
+): Promise<SealedTranscriptProof> {
+  const record = parseLockRecord(raw);
+  if (
+    record?.schema_version !== LOCK_SCHEMA_VERSION ||
+    record.state !== 'sealed' ||
+    record.process_kind !== 'acp' ||
+    record.session_id !== sessionId ||
+    !record.transcript.exists ||
+    record.transcript.relative_path !==
+      getTranscriptRelativePath(runtimeBaseDir, transcriptPath) ||
+    (await lockStateForRecord({ ...record, state: 'active' }, raw)).kind !==
+      'stale'
+  )
+    throw new SessionWriterConflictError();
+  return record.transcript;
 }
 
 export class SessionWriterLease {

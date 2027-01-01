@@ -20,6 +20,7 @@ import {
   traceStartupStep,
   traceStartupStepAsync,
 } from './startupTrace.js';
+import { resetStartupIoQueueSnapshotForTesting } from '../startup/startupIoQueueDiagnostics.js';
 
 vi.mock('./runLogger.js', () => ({ runLogger: { log: vi.fn() } }));
 
@@ -28,8 +29,10 @@ describe('startup breadcrumbs', () => {
     vi.useFakeTimers();
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
     vi.mocked(runLogger.log).mockReset();
+    resetStartupIoQueueSnapshotForTesting();
   });
   afterEach(() => {
+    resetStartupIoQueueSnapshotForTesting();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -44,7 +47,19 @@ describe('startup breadcrumbs', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     const pending = vi.mocked(runLogger.log).mock.calls.filter(([line]) => String(line).includes('state=still_pending'));
     expect(pending).toHaveLength(1);
-    expect(pending[0][1]).toMatchObject({ observation_id: secondId, pid: process.pid, thread_id: threadId, is_main_thread: isMainThread, duration_ms: 5000 });
+    expect(pending[0][1]).toMatchObject({
+      observation_id: secondId,
+      pid: process.pid,
+      thread_id: threadId,
+      is_main_thread: isMainThread,
+      duration_ms: 5000,
+      io_queue_snapshot: expect.objectContaining({
+        active_resources_supported: expect.any(Boolean),
+        resource_watchers: expect.objectContaining({
+          active_watchers: expect.any(Number),
+        }),
+      }),
+    });
     second('rejected');
     second('resolved');
     expect(vi.mocked(runLogger.log).mock.calls.at(-1)?.[1]).toMatchObject({ observation_id: secondId, status: 'rejected', duration_ms: 60_000 });

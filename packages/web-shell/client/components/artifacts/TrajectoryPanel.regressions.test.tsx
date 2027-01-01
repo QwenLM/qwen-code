@@ -11,7 +11,13 @@ import { createRoot } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { TrajectoryPanel } from './TrajectoryPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
-import { mounted, page, text, toolCall } from './trajectory-panel-test-helpers';
+import {
+  mounted,
+  page,
+  text,
+  toolCall,
+  userText,
+} from './trajectory-panel-test-helpers';
 
 async function mountPanel(
   loadPage: TrajectoryNavigation['loader'],
@@ -252,4 +258,47 @@ describe('collapsed detail sections', () => {
       long.length,
     );
   });
+});
+
+describe('cancelled turn copy', () => {
+  const CASES = [
+    { reason: undefined, copy: 'Request stopped' },
+    { reason: 'user', copy: 'You cancelled this request' },
+    { reason: 'permission_timeout', copy: 'Timed out waiting for approval' },
+    { reason: 'question_timeout', copy: 'Timed out waiting for your answer' },
+  ] as const;
+
+  const cancelledTurn = (reason: string | undefined) => ({
+    v: 1,
+    type: 'prompt_cancelled',
+    data: {
+      promptId: 'p1',
+      cancelledAt: 12_000,
+      elapsedMs: 11_000,
+      ...(reason === undefined ? {} : { reason }),
+      _meta: { 'qwen.session.recordId': 'r2' },
+    },
+  });
+
+  for (const { reason, copy } of CASES) {
+    // The reducer fills `block.reason` with the wire enum, and both the fold
+    // row and the inspector used to print that enum verbatim.
+    it(`localizes a ${reason ?? 'reason-less'} cancel in the row and inspector`, async () => {
+      const container = await mountPanel(async () =>
+        page([
+          userText('Inspect the project', 'r1'),
+          cancelledTurn(reason) as never,
+        ]),
+      );
+      const rows = container.querySelectorAll('[data-row-key]');
+      const row = rows[rows.length - 1]!;
+      expect(text(row)).toContain(copy);
+      if (reason !== undefined) expect(text(row)).not.toContain(reason);
+      await act(async () => row.click());
+      const detail = container.querySelector(
+        '[data-testid="trajectory-detail"]',
+      )!;
+      expect(text(detail)).toContain(copy);
+    });
+  }
 });

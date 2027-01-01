@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getRetryableTurnError } from '../utils/promptAdmission.js';
 import {
   createDaemonToolPreview,
   createDaemonTranscriptState,
@@ -108,28 +109,37 @@ it('does not replace a canonical title with permission display metadata', () => 
   }
 });
 
-it('preserves marked quota data when projecting a terminal error', () => {
-  const subscriptionQuota = { type: 'subscription_quota', memberType: 'pro' };
-  const state = reduceDaemonTranscriptEvents(
-    createDaemonTranscriptState(),
-    normalizeDaemonEvent({
-      v: 1,
-      type: 'turn_error',
-      data: {
-        sessionId: 'session',
-        message: 'quota fallback',
-        subscriptionQuota,
-      },
-    }),
-  );
-  expect(transcriptBlocksToDaemonMessages(state.blocks)).toContainEqual(
-    expect.objectContaining({
-      role: 'system',
-      variant: 'error',
-      data: { subscriptionQuota },
-    }),
-  );
-});
+it.each([undefined, 'goal_subscription_quota'])(
+  'preserves quota and selects retries for code %s',
+  (code) => {
+    const subscriptionQuota = { type: 'subscription_quota', memberType: 'pro' };
+    const state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'turn_error',
+        data: {
+          sessionId: 'session',
+          message: 'quota fallback',
+          code,
+          subscriptionQuota,
+        },
+      }),
+    );
+    expect(getRetryableTurnError(state.blocks)).toMatchObject({
+      kind: 'error',
+      source: 'turn_error',
+    });
+    expect(transcriptBlocksToDaemonMessages(state.blocks)).toContainEqual(
+      expect.objectContaining({
+        role: 'system',
+        variant: 'error',
+        retryable: !code,
+        data: { subscriptionQuota },
+      }),
+    );
+  },
+);
 
 function textBlock(
   id: string,
@@ -397,6 +407,9 @@ function toolBlock(
     subagentSessionReady: overrides.subagentSessionReady,
     agent: overrides.agent,
     serverTimestamp: overrides.serverTimestamp,
+    startedAt: overrides.startedAt,
+    completedAt: overrides.completedAt,
+    durationMs: overrides.durationMs,
     clientReceivedAt: createdAt,
     createdAt,
     updatedAt: overrides.updatedAt ?? createdAt,
@@ -404,6 +417,26 @@ function toolBlock(
 }
 
 describe('transcriptBlocksToDaemonMessages', () => {
+  it('projects recorded timing from toolBlock without changing its update default', () => {
+    const span = toolBlock('t1', 'c1', 'completed', 1, {
+      startedAt: 5,
+      completedAt: 9,
+      updatedAt: undefined,
+    });
+    expect(span.updatedAt).toBe(1);
+    expect(transcriptBlocksToDaemonMessages([span])).toMatchObject([
+      { tools: [{ startTime: 5, endTime: 9, durationMs: 4 }] },
+    ]);
+    const measured = toolBlock('t2', 'c2', 'completed', 1, {
+      startedAt: 5,
+      completedAt: 9,
+      durationMs: 2,
+    });
+    expect(transcriptBlocksToDaemonMessages([measured])).toMatchObject([
+      { tools: [{ startTime: 5, endTime: 7, durationMs: 2 }] },
+    ]);
+  });
+
   it('keeps producer identity across live/history projections and separates identical tool results', () => {
     const output = {
       resultDisplay: { type: 'mcp_app', documentId: 'same-content' },
@@ -3076,7 +3109,8 @@ describe('transcriptBlocksToDaemonMessages', () => {
         toolName: 'bash',
         toolKind: 'execute',
         title: 'Shell complete',
-        updatedAt: 4,
+        completedAt: 4,
+        updatedAt: 40,
       }),
     ]);
 
@@ -4440,38 +4474,42 @@ describe('transcriptBlocksToDaemonMessages', () => {
     });
   });
 
-  it('treats compound allow permission resolutions as approved', () => {
-    const messages = transcriptBlocksToDaemonMessages([
-      {
-        id: 'perm-1',
-        kind: 'permission',
-        requestId: 'req-1',
-        sessionId: 'sess-1',
-        title: 'Fetch page',
-        options: [{ optionId: 'allow_once', label: 'Allow', raw: {} }],
-        toolCall: {
-          toolCallId: 'webfetch-1',
-          kind: 'fetch',
-          rawInput: {
-            url: 'https://example.com',
-            prompt: 'read',
+  it.each(['allow_once', 'allow_session_workspace', 'allow_session_directory'])(
+    'keeps a tool in progress after selecting %s',
+    (optionId) => {
+      const messages = transcriptBlocksToDaemonMessages([
+        {
+          id: 'perm-1',
+          kind: 'permission',
+          requestId: 'req-1',
+          sessionId: 'sess-1',
+          title: 'Fetch page',
+          options: [{ optionId, label: 'Allow', raw: {} }],
+          toolCall: {
+            toolCallId: 'webfetch-1',
+            kind: 'fetch',
+            rawInput: {
+              url: 'https://example.com',
+              prompt: 'read',
+            },
           },
+          preview: { kind: 'generic' as const },
+          resolved: `selected:${optionId}`,
+          clientReceivedAt: 1,
+          createdAt: 1,
+          updatedAt: 2,
         },
-        preview: { kind: 'generic' as const },
-        resolved: 'selected:allow_once',
-        clientReceivedAt: 1,
-        createdAt: 1,
-        updatedAt: 2,
-      },
-    ]);
+      ]);
 
-    const tool =
-      messages[0].role === 'tool_group' ? messages[0].tools[0] : undefined;
-    expect(tool).toMatchObject({
-      callId: 'webfetch-1',
-      status: 'in_progress',
-    });
-  });
+      const tool =
+        messages[0].role === 'tool_group' ? messages[0].tools[0] : undefined;
+      expect(tool).toMatchObject({
+        callId: 'webfetch-1',
+        status: 'in_progress',
+      });
+      expect(tool?.endTime).toBeUndefined();
+    },
+  );
 
   it('treats switch-to-default permission resolutions as approved', () => {
     const messages = transcriptBlocksToDaemonMessages([
@@ -4520,7 +4558,8 @@ describe('transcriptBlocksToDaemonMessages', () => {
         toolBlock('tool-1', 'mcp-1', 'completed', 1, {
           toolName: 'mcp__agentic-pai__present_html',
           rawOutput: '{"approved":true}',
-          updatedAt: 3,
+          completedAt: 3,
+          updatedAt: 30,
         }),
         {
           id: 'perm-1',
@@ -5141,17 +5180,18 @@ describe('transcriptBlocksToDaemonMessages', () => {
     ]);
   });
 
-  it('preserves cancellation duration for rendering', () => {
+  it('preserves cancellation duration and reason for rendering', () => {
     const messages = transcriptBlocksToDaemonMessages([
       {
         ...promptCancelledBlock('cancel-1', 20),
         elapsedMs: 10999,
+        reason: 'permission_timeout',
         promptId: 'p1',
       },
     ]);
     expect(messages[0]).toMatchObject({
       source: 'prompt_cancelled',
-      data: { elapsedMs: 10999 },
+      data: { elapsedMs: 10999, reason: 'permission_timeout' },
     });
   });
 

@@ -8,14 +8,14 @@ import { describe, expect, it } from 'vitest';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import {
   MANAGED_SESSION_LIMITS,
-  decodedManagedSessionCommitDigest,
   parseManagedSessionCommitMarkerFromRecordJson,
+  parsedManagedSessionCommitDigest,
 } from './managed-session-records.js';
 
 const digest = 'a'.repeat(64);
 const lastSafe = Number.MAX_SAFE_INTEGER - 1;
 
-describe('decoded commit marker digest', () => {
+describe('parsed commit marker digest', () => {
   it.each<[string, Record<string, unknown>]>([
     ['a first commit', {}],
     ['a later commit', { previousCommitDigest: 'b'.repeat(64) }],
@@ -47,7 +47,7 @@ describe('decoded commit marker digest', () => {
       previousCommitDigest: null,
       ...fields,
     });
-    expect(decodedManagedSessionCommitDigest(marker)).toBe(
+    expect(parsedManagedSessionCommitDigest(marker)).toBe(
       managedToolDigest(marker, MANAGED_SESSION_LIMITS.maxCommitMarkerBytes),
     );
   });

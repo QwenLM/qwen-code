@@ -372,6 +372,50 @@ describe('applyUpdates', () => {
     });
   });
 
+  it('should replace multiple whole records in one update', () => {
+    const original = {
+      model: { name: 'keep', preferences: { old: { contextWindow: 1 } } },
+      agents: {
+        maxParallelAgentsByModel: { old: 2, stale: 3 },
+        builtin: { exploreModel: 'x' },
+      },
+      modelPricing: { old: { input: 1 }, stale: { input: 2 } },
+      hooks: { PreToolUse: [{ hooks: [{ type: 'prompt', model: 'old' }] }] },
+    };
+    const updates = {
+      model: { preferences: { next: { contextWindow: 1 } } },
+      agents: { maxParallelAgentsByModel: { next: 2 } },
+      modelPricing: { next: { input: 1 } },
+      hooks: { PreToolUse: [{ hooks: [{ type: 'prompt', model: 'next' }] }] },
+    };
+
+    const result = applyUpdates(original, updates, false, [
+      ['model', 'preferences'],
+      ['agents', 'maxParallelAgentsByModel'],
+      ['modelPricing'],
+      ['hooks'],
+    ]);
+
+    expect(result).toEqual({
+      model: { name: 'keep', preferences: { next: { contextWindow: 1 } } },
+      agents: {
+        maxParallelAgentsByModel: { next: 2 },
+        builtin: { exploreModel: 'x' },
+      },
+      modelPricing: { next: { input: 1 } },
+      hooks: { PreToolUse: [{ hooks: [{ type: 'prompt', model: 'next' }] }] },
+    });
+
+    expect(
+      applyUpdates(
+        { modelPricing: { old: { input: 1 } } },
+        { modelPricing: {} },
+        false,
+        [['modelPricing']],
+      ),
+    ).toEqual({ modelPricing: {} });
+  });
+
   it('should ignore prototype-pollution keys in updates', () => {
     const original = {};
     const updates = JSON.parse(

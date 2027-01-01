@@ -212,7 +212,10 @@ describe('workflow and action digest updates', () => {
       2,
     );
     assert.match(updated.content, /glibc_floor: '2\.39'/);
-    assert.match(updated.content, /docker\.io\/library\/fedora@sha256:/);
+    assert.match(
+      updated.content,
+      /ghcr\.io\/qwenlm\/qwen-code-mirror\/fedora@sha256:/,
+    );
 
     const secondPass = updateDesktopReleaseYaml(updated.content, NEW_DIGEST);
     assert.equal(secondPass.changed, false);
@@ -252,7 +255,7 @@ describe('workflow and action digest updates', () => {
     );
     assert.match(
       updated.content,
-      /uses: 'docker:\/\/docker\.io\/library\/fedora@sha256:[0-9a-f]{64}'/,
+      /uses: 'docker:\/\/ghcr\.io\/qwenlm\/qwen-code-mirror\/fedora@sha256:[0-9a-f]{64}'/,
     );
   });
 

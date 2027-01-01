@@ -13,7 +13,6 @@ import {
   mockToolRegistry,
   mockChatRecordingService,
   session,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
@@ -49,7 +48,6 @@ describe('Session streaming delta coalescing wiring', () => {
   });
 
   it('coalesces tiny streamed deltas while keeping 0ms first chunk and flushing on prompt settle', async () => {
-    pinLegacyLoop();
     const tokens = [
       'He',
       'llo',
@@ -90,7 +88,6 @@ describe('Session streaming delta coalescing wiring', () => {
   });
 
   it('flushes buffered thought and text deltas strictly before tool_call updates', async () => {
-    pinLegacyLoop();
     mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
     mockToolRegistry.getTool.mockReturnValue({
       name: 'read_file',
@@ -271,16 +268,19 @@ describe('Session streaming delta coalescing wiring', () => {
   it.each([StreamEventType.RETRY, StreamEventType.MODEL_FALLBACK])(
     'separates attempts at %s without a usage frame',
     async (type) => {
-      pinLegacyLoop();
       const chunk = (text: string) => ({
         type: StreamEventType.CHUNK,
         value: { candidates: [{ content: { parts: [{ text }] } }] },
       });
+      const boundary =
+        type === StreamEventType.MODEL_FALLBACK
+          ? { type, info: { fromModel: 'a', toModel: 'b', fallbackIndex: 1 } }
+          : { type };
       vi.mocked(mockChat.sendMessageStream).mockResolvedValueOnce(
         createStreamWithChunks([
           chunk('head'),
           chunk('old'),
-          { type },
+          boundary,
           chunk('new'),
           chunk('tail'),
         ]) as never,
@@ -321,7 +321,6 @@ describe('Session streaming delta coalescing wiring', () => {
   });
 
   it('flushes buffered chunks on cancelPendingPrompt and clears active timers on dispose', async () => {
-    pinLegacyLoop();
     let onBuffered!: () => void;
     const buffered = new Promise<void>((resolve) => {
       onBuffered = resolve;

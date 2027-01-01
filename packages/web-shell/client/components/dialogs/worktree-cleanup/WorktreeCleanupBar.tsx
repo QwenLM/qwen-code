@@ -16,27 +16,33 @@ import styles from './WorktreeCleanup.module.css';
 interface WorktreeCleanupBarProps {
   activeFilter: WorktreeGovernanceFilter;
   counts: WorktreeGovernanceCounts;
+  scopeSafeCount: number;
   selectedSafeCount: number;
   visibleSafeCount: number;
+  forceEligibleCount: number;
   allVisibleSafeSelected: boolean;
   busy: boolean;
   onFilterChange: (filter: WorktreeGovernanceFilter) => void;
   onSelectAllSafe: () => void;
   onClearSelection: () => void;
   onOpenWizard: () => void;
+  onOpenForceWizard: () => void;
 }
 
 export function WorktreeCleanupBar({
   activeFilter,
   counts,
+  scopeSafeCount,
   selectedSafeCount,
   visibleSafeCount,
+  forceEligibleCount,
   allVisibleSafeSelected,
   busy,
   onFilterChange,
   onSelectAllSafe,
   onClearSelection,
   onOpenWizard,
+  onOpenForceWizard,
 }: WorktreeCleanupBarProps) {
   const { t } = useI18n();
   const cleanupTargetCount =
@@ -76,7 +82,7 @@ export function WorktreeCleanupBar({
         <span className={styles.selectionSummary}>
           {t('worktreeOps.select.summary', {
             selected: selectedSafeCount,
-            safe: counts.safe,
+            safe: selectedSafeCount > 0 ? scopeSafeCount : visibleSafeCount,
           })}
         </span>
         <div className={styles.batchActionButtons}>
@@ -118,6 +124,20 @@ export function WorktreeCleanupBar({
                   })}
             </span>
           </button>
+          {forceEligibleCount > 0 && (
+            <button
+              type="button"
+              className={styles.forceCleanupButton}
+              data-testid="worktree-force-cleanup-trigger"
+              disabled={busy}
+              title={t('worktreeOps.action.forceRemoveHint')}
+              onClick={onOpenForceWizard}
+            >
+              {t('worktreeOps.action.forceRemove', {
+                count: forceEligibleCount,
+              })}
+            </button>
+          )}
         </div>
       </div>
     </div>

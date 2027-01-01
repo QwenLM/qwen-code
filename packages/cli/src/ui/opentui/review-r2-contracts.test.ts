@@ -7,6 +7,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('@opentui/core', () => ({
+  RGBA: { defaultForeground: (snapshot: string) => ({ snapshot }) },
   SyntaxStyle: { fromStyles: () => ({}) },
   MouseButton: { LEFT: 0 },
 }));
@@ -25,9 +26,10 @@ import { toHex } from '../themes/color-utils.js';
 afterEach(() => applyThemeMode('dark'));
 
 it.each([
-  [12, false, 0, 6],
-  [11, true, 0, 2],
-  [19, false, 5, 8],
+  [12, false, 0, 7],
+  [11, true, 0, 3],
+  [17, false, 5, 7],
+  [19, false, 5, 2],
 ])(
   'R2-2 mirrors compact model capacity at %i rows (descriptions=%s, errors=%i)',
   (rows, descriptions, errorRows, count) => {
@@ -43,23 +45,23 @@ it.each([
 
 it('R2-4 gives Qwen Light its own readable semantic text and surface colors', () => {
   expect(QwenLight.semanticColors.text).toMatchObject({
-    link: '#326dad',
-    accent: '#7655a3',
-    code: '#28778d',
+    link: '#6351D4',
+    accent: '#6351D4',
+    code: '#0E7490',
   });
   expect(QwenLight.semanticColors.background).toMatchObject({
-    surface: '#ececf0',
-    code: '#f0f0f3',
+    surface: '#EFEFF2',
+    code: '#F4F4F6',
   });
   expect(QwenLight.semanticColors.border).toEqual({
-    default: '#c7c7ce',
-    focused: '#8d819f',
+    default: '#D4D4D8',
+    focused: '#6351D4',
   });
 });
 
 it.each([
-  [QwenDark, '#242424', '#1c1c1c', '#44444b', '#77717f'],
-  [QwenLight, '#ececf0', '#f0f0f3', '#c7c7ce', '#8d819f'],
+  [QwenDark, '#242428', '#18181C', '#3A3A3F', '#8B7CF6'],
+  [QwenLight, '#EFEFF2', '#F4F4F6', '#D4D4D8', '#6351D4'],
 ] as const)(
   'pins %s surface, code and both border tokens',
   (theme, surface, code, border, focused) => {

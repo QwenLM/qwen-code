@@ -13,14 +13,19 @@ import {
   GitMergeIcon,
   GitPullRequestIcon,
   LayersIcon,
+  ListTreeIcon,
   ShieldQuestionIcon,
 } from 'lucide-react';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { formatRetryStatusLabel } from '../sidebar/retry-status-label';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from '../SessionOverviewPanel.module.css';
-import type {
-  OverviewChildAggregate,
-  OverviewPrSummary,
-  SessionCard,
+import {
+  isRetryingCard,
+  type OverviewChildAggregate,
+  type OverviewGroupKind,
+  type OverviewPrSummary,
+  type SessionCard,
 } from './overview-model';
 
 type Translate = (
@@ -43,6 +48,8 @@ export function formatPrSummaryLabel(
       return t('sessionsOverview.progress.prFailingCi', {
         count: summary.count ?? 1,
       });
+    case 'failingVerification':
+      return t('sessionsOverview.progress.prFailingVerification');
     case 'changesRequested':
       return t('sessionsOverview.progress.prChangesRequested');
     case 'unresolvedThreads':
@@ -66,6 +73,7 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   switch (summary.kind) {
     case 'conflict':
     case 'failingCi':
+    case 'failingVerification':
     case 'changesRequested':
       return styles.progressPillError;
     case 'unresolvedThreads':
@@ -80,6 +88,51 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   }
 }
 
+export function getOverviewStatus(card: SessionCard, t: Translate) {
+  const retry = isRetryingCard(card) ? card.retryStatus : undefined;
+  const status = retry ? 'retrying' : card.status;
+  const label = t(`sessionsOverview.status.${status}`);
+  return {
+    status,
+    label,
+    title: retry ? formatRetryStatusLabel(retry, t) : label,
+  } as const;
+}
+
+export function OverviewRowStatusCue({
+  card,
+  t,
+}: {
+  card: SessionCard;
+  t: Translate;
+}) {
+  if (card.status === 'idle') return null;
+  const { status, title } = getOverviewStatus(card, t);
+  return (
+    <span
+      className={cx(
+        'inline-flex shrink-0',
+        status === 'error' ? styles.errorText : styles.attention,
+      )}
+      data-web-shell-session-status-cue={status}
+      aria-hidden="true"
+      title={title}
+    >
+      {status === 'retrying' ? (
+        <span className={styles.retryingDot} aria-hidden="true" />
+      ) : status === 'running' ? (
+        <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
+      ) : status === 'needsApproval' ? (
+        <ShieldQuestionIcon className="size-3.5" aria-hidden="true" />
+      ) : status === 'error' ? (
+        <AlertCircleIcon className="size-3.5" aria-hidden="true" />
+      ) : (
+        <CircleHelpIcon className="size-3.5" aria-hidden="true" />
+      )}
+    </span>
+  );
+}
+
 export function OverviewStatusCell({
   card,
   t,
@@ -87,8 +140,8 @@ export function OverviewStatusCell({
   card: SessionCard;
   t: Translate;
 }) {
-  const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
-    card;
+  const { pendingPromptCount, hasRunningBackgroundTasks, prSummary } = card;
+  const { status, label, title } = getOverviewStatus(card, t);
   const StatusIcon =
     status === 'needsApproval'
       ? ShieldQuestionIcon
@@ -104,24 +157,34 @@ export function OverviewStatusCell({
     <span
       className={cx(
         'inline-flex max-w-full items-center gap-1.5 truncate text-xs',
-        (status === 'needsApproval' || status === 'askUserQuestion') &&
+        (status === 'retrying' ||
+          status === 'needsApproval' ||
+          status === 'askUserQuestion') &&
           styles.attention,
         status === 'error' && styles.errorText,
         status === 'idle' && 'text-muted-foreground',
       )}
       data-web-shell-session-status={status}
-      title={t(`sessionsOverview.status.${status}`)}
+      title={title}
     >
-      {status === 'running' ? (
+      {status === 'retrying' ? (
         <span
-          className={styles.loading}
-          data-web-shell-session-loading
+          className={styles.retryingDot}
+          data-web-shell-session-retrying
           aria-hidden="true"
         />
+      ) : status === 'running' ? (
+        <span
+          className="inline-flex shrink-0"
+          data-web-shell-session-loading
+          aria-hidden="true"
+        >
+          <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
+        </span>
       ) : (
         <StatusIcon className="size-3.5" aria-hidden="true" />
       )}
-      <span className="truncate">{t(`sessionsOverview.status.${status}`)}</span>
+      <span className="truncate">{label}</span>
     </span>
   );
 
@@ -189,14 +252,16 @@ export function OverviewStatusCell({
 export function OverviewMobileProgressStrip({
   card,
   childAggregate,
+  groupKind,
   t,
 }: {
   card: SessionCard;
   childAggregate?: OverviewChildAggregate;
+  groupKind?: OverviewGroupKind;
   t: Translate;
 }) {
-  const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
-    card;
+  const { pendingPromptCount, hasRunningBackgroundTasks, prSummary } = card;
+  const { status, label, title } = getOverviewStatus(card, t);
   const relativeTime = card.updatedAt
     ? formatRelativeTime(card.updatedAt, t)
     : '';
@@ -210,15 +275,18 @@ export function OverviewMobileProgressStrip({
           styles.progressPill,
           status === 'error'
             ? styles.progressPillError
-            : status === 'needsApproval' || status === 'askUserQuestion'
+            : status === 'retrying' ||
+                status === 'needsApproval' ||
+                status === 'askUserQuestion'
               ? styles.progressPillWarning
               : status === 'running'
                 ? styles.progressPillInfo
                 : styles.progressPillMuted,
         )}
         data-web-shell-overview-mobile-status={status}
+        title={status === 'retrying' ? title : undefined}
       >
-        {t(`sessionsOverview.status.${status}`)}
+        {label}
       </span>
       {pendingPromptCount > 0 && (
         <span
@@ -247,7 +315,12 @@ export function OverviewMobileProgressStrip({
         </span>
       )}
       {childAggregate && (
-        <OverviewGroupBadges aggregate={childAggregate} t={t} mobile />
+        <OverviewGroupBadges
+          aggregate={childAggregate}
+          groupKind={groupKind}
+          t={t}
+          mobile
+        />
       )}
       {relativeTime && (
         <span
@@ -265,31 +338,135 @@ export function OverviewGroupBadges({
   aggregate,
   t,
   mobile = false,
+  groupKind = 'parent',
 }: {
   aggregate: OverviewChildAggregate;
   t: Translate;
   mobile?: boolean;
+  groupKind?: OverviewGroupKind;
 }) {
+  const isStackGroup = groupKind === 'stack';
+  const GroupIcon = isStackGroup ? ListTreeIcon : LayersIcon;
+  const summary = [
+    t(
+      isStackGroup
+        ? 'sessionsOverview.stackGroupCount'
+        : 'sessionsOverview.childCount',
+      { count: aggregate.total },
+    ),
+    aggregate.blocked > 0
+      ? t('sessionsOverview.groupBlockedCount', { count: aggregate.blocked })
+      : null,
+    aggregate.downstreamAffected > 0
+      ? t('sessionsOverview.downstreamImpactCount', {
+          count: aggregate.downstreamAffected,
+        })
+      : null,
+    aggregate.attention > 0
+      ? t('sessionsOverview.childAttentionCount', {
+          count: aggregate.attention,
+        })
+      : null,
+    aggregate.error > 0
+      ? t('sessionsOverview.childErrorCount', { count: aggregate.error })
+      : null,
+    aggregate.running > 0
+      ? t('sessionsOverview.childRunningCount', { count: aggregate.running })
+      : null,
+    aggregate.queued > 0
+      ? t('sessionsOverview.progress.queued', { count: aggregate.queued })
+      : null,
+    aggregate.background > 0
+      ? t('sessionsOverview.childBackgroundCount', {
+          count: aggregate.background,
+        })
+      : null,
+    aggregate.prAttention > 0
+      ? t('sessionsOverview.childPrAttentionCount', {
+          count: aggregate.prAttention,
+        })
+      : null,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(' · ');
   return (
     <span
       className={cx(
         'items-center gap-1',
         mobile
-          ? 'inline-flex flex-wrap'
+          ? 'inline-flex shrink-0 flex-nowrap'
           : cx('shrink-0', styles.desktopGroupBadges),
       )}
+      title={mobile ? summary : undefined}
       data-web-shell-overview-child-alerts={mobile ? undefined : ''}
       data-web-shell-overview-mobile-child-alerts={mobile ? '' : undefined}
     >
       <span
         className={cx(styles.progressPill, styles.progressPillMuted)}
         data-web-shell-overview-child-count={
-          mobile ? undefined : aggregate.total
+          mobile || isStackGroup ? undefined : aggregate.total
+        }
+        data-web-shell-overview-stack-group-count={
+          mobile || !isStackGroup ? undefined : aggregate.total
         }
       >
-        <LayersIcon className="size-2.5 shrink-0" aria-hidden="true" />
-        {t('sessionsOverview.childCount', { count: aggregate.total })}
+        <GroupIcon className="size-2.5 shrink-0" aria-hidden="true" />
+        {t(
+          isStackGroup
+            ? 'sessionsOverview.stackGroupCount'
+            : 'sessionsOverview.childCount',
+          { count: aggregate.total },
+        )}
       </span>
+      {(aggregate.merged > 0 || aggregate.mergeReady > 0) && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillSuccess)}
+          data-web-shell-overview-child-progress={
+            mobile ? undefined : `${aggregate.merged}/${aggregate.total}`
+          }
+          data-web-shell-overview-child-ready={
+            mobile || aggregate.mergeReady === 0
+              ? undefined
+              : aggregate.mergeReady
+          }
+        >
+          <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
+          {aggregate.merged > 0 &&
+            t('sessionsOverview.groupMergedCount', {
+              merged: aggregate.merged,
+              count: aggregate.total,
+            })}
+          {aggregate.merged > 0 && aggregate.mergeReady > 0 ? ' · ' : ''}
+          {aggregate.mergeReady > 0 &&
+            t('sessionsOverview.groupMergeReadyCount', {
+              count: aggregate.mergeReady,
+            })}
+        </span>
+      )}
+      {aggregate.blocked > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-blocked={
+            mobile ? undefined : aggregate.blocked
+          }
+        >
+          {t('sessionsOverview.groupBlockedCount', {
+            count: aggregate.blocked,
+          })}
+        </span>
+      )}
+      {aggregate.downstreamAffected > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-downstream={
+            mobile ? undefined : aggregate.downstreamAffected
+          }
+        >
+          {t('sessionsOverview.downstreamImpactCount', {
+            count: aggregate.downstreamAffected,
+          })}
+        </span>
+      )}
       {aggregate.attention > 0 && (
         <span
           className={cx(styles.progressPill, styles.progressPillWarning)}
@@ -321,6 +498,18 @@ export function OverviewGroupBadges({
         >
           {t('sessionsOverview.childRunningCount', {
             count: aggregate.running,
+          })}
+        </span>
+      )}
+      {aggregate.queued > 0 && (
+        <span
+          className={cx(styles.progressPill, styles.progressPillWarning)}
+          data-web-shell-overview-child-queued={
+            mobile ? undefined : aggregate.queued
+          }
+        >
+          {t('sessionsOverview.progress.queued', {
+            count: aggregate.queued,
           })}
         </span>
       )}

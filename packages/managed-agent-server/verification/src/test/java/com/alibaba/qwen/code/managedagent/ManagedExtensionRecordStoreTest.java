@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -47,6 +48,7 @@ import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:managed-extension-records;"
@@ -96,6 +98,18 @@ class ManagedExtensionRecordStoreTest {
                 .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b");
         assertThat(records.listUsageTasks(TENANT, session, 3))
                 .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b", "c");
+
+        var latestTwo = records.listChildRuns(TENANT, session, 2);
+        assertThat(latestTwo.hasMore()).isTrue();
+        assertThat(latestTwo.tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("c", "b");
+        var allRuns = records.listChildRuns(TENANT, session, 3);
+        assertThat(allRuns.hasMore()).isFalse();
+        assertThat(allRuns.tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("c", "b", "a");
+        assertThat(records.listChildRuns("other-tenant", session, 3).tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("3");
+        assertThat(records.listChildRuns("unknown-tenant", session, 3).tasks()).isEmpty();
     }
 
     @Test
@@ -2653,7 +2667,7 @@ class ManagedExtensionRecordStoreTest {
             }
         };
         ManagedTaskService service = new ManagedTaskService(agents, records,
-                racing);
+                racing, mock(SessionDelegationStore.class));
         String cursor = ManagedTaskEventStore.encodeCursor(TENANT, sessionId, taskId, 2);
         assertThatThrownBy(() -> service.queryWebShellTaskEvents(TENANT,
                 TENANT, sessionId, taskId, cursor, 10))

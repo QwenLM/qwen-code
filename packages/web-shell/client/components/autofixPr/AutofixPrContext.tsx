@@ -5,10 +5,14 @@
  */
 
 import { createContext, useContext } from 'react';
-import type { DaemonAutofixPrWatchList } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { AutofixPrWatchesReloadOptions } from '../../hooks/useAutofixPrWatches';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonAutofixPrWatchList,
+} from '@qwen-code/web-shell/daemon-react-sdk';
+import type { AutofixPrWatchesState } from '../../hooks/useAutofixPrWatches';
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
 import type {
+  AutofixFleetAuditTriggerResponse,
   AutofixPrFleetSnapshot,
   WatchFleetMode,
   WatchFleetPreferences,
@@ -16,6 +20,7 @@ import type {
 
 export interface AutofixPrStartSessionRequest {
   prompt: string;
+  prUrl?: string;
   workspaceCwd?: string;
   sessionTitle?: string;
   /** Propagate non-silent dispatch failures to the fleet controller. */
@@ -51,15 +56,48 @@ export interface AutofixPrStartOutcome {
   transport: 'rest' | 'legacy_session' | 'legacy_new_session';
   queued?: boolean;
   degraded?: boolean;
+  paused?: boolean;
+  alreadyInFlight?: boolean;
   error?: string;
 }
+
+export type AutofixPrBatchStartItemResult =
+  | {
+      prKey: string;
+      prNumber: number;
+      prUrl: string;
+      status: 'started';
+      queued: boolean;
+      degraded: boolean;
+    }
+  | {
+      prKey: string;
+      prNumber: number;
+      prUrl: string;
+      status: 'failed';
+      error: string;
+    };
 
 export interface AutofixPrBatchStartSummary {
   total: number;
   started: number;
   queued: number;
   degradedCount: number;
-  failed: Array<{ prNumber: number; prUrl: string; error: string }>;
+  failed: Array<{
+    prNumber: number;
+    prUrl: string;
+    error: string;
+    paused?: boolean;
+  }>;
+  results?: AutofixPrBatchStartItemResult[];
+}
+
+export interface AutofixPrFleetAuditRequest {
+  sessionId: string;
+  prKey: string;
+  workspaceId?: string;
+  workspaceCwd?: string;
+  force?: boolean;
 }
 
 export type AutofixPrFleetNotice =
@@ -75,21 +113,31 @@ export type AutofixPrFleetNotice =
   | { kind: 'paused' }
   | { kind: 'resumed' }
   | { kind: 'control_unsupported' }
+  | {
+      kind: 'audit_triggered';
+      status: AutofixFleetAuditTriggerResponse['status'];
+      prKey: string;
+    }
   | { kind: 'error'; message: string };
 
 export interface AutofixPrFleetContextValue {
   preferences: WatchFleetPreferences;
   setMode: (mode: WatchFleetMode) => void;
   setAuditOnStart: (auditOnStart: boolean) => void;
+  setStrict: (strict: boolean) => void;
   snapshot: AutofixPrFleetSnapshot | null;
   fleetApiAvailable: boolean;
   fleetMutationAvailable: boolean;
+  /** Whether `POST /autofix-pr/fleet/audit` is available on this daemon. */
+  auditMutationAvailable?: boolean;
   /** Whether the Slice 1 direct-start REST route is usable on this daemon. */
   directStartAvailable: boolean;
   pendingPrKeys: ReadonlySet<string>;
   /** Targets admitted to a running batch but not yet dispatched. */
   admittedPrKeys: ReadonlySet<string>;
   queuedPrKeys: ReadonlySet<string>;
+  /** PR keys with an in-flight `POST /autofix-pr/fleet/audit` request. */
+  pendingAuditPrKeys?: ReadonlySet<string>;
   busyAction: 'pause' | 'resume' | 'batch' | null;
   batchProgress: { completed: number; total: number } | null;
   lastNotice: AutofixPrFleetNotice | null;
@@ -103,6 +151,7 @@ export interface AutofixPrFleetContextValue {
   pauseFleet: () => Promise<void>;
   resumeFleet: () => Promise<void>;
   reloadFleet: () => Promise<void>;
+  triggerAudit?: (request: AutofixPrFleetAuditRequest) => Promise<void>;
 }
 
 export interface AutofixPrContextValue {
@@ -111,8 +160,18 @@ export interface AutofixPrContextValue {
   /** Per-workspace watch lists, keyed by `autofixPrWatchesKey`. */
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   error: string | null;
+  /** Per-workspace list error, used when only one workspace is unavailable. */
+  errorForWorkspace?: (workspaceCwd?: string) => string | null;
   loaded: boolean;
-  reload: (options?: AutofixPrWatchesReloadOptions) => Promise<void>;
+  reload: AutofixPrWatchesState['reload'];
+  refresh?: AutofixPrWatchesState['refresh'];
+  refreshing?: boolean;
+  lastSyncedAt?: number | null;
+  locallyStartedPrKeys?: ReadonlySet<string>;
+  markLocallyStarted?: (
+    prKey?: string | null,
+    lookupKey?: string | null,
+  ) => void;
   /**
    * Whether watch state for `workspaceCwd` has been fetched cleanly so absence
    * from `watchIndex` reliably means "not watched". When omitted, defaults to
@@ -129,6 +188,11 @@ export interface AutofixPrContextValue {
   ) => DaemonAutofixPrWatchList | undefined;
   /** Whether a new `/autofix-pr` session can be started for `workspaceCwd`. */
   canStartInWorkspace: (workspaceCwd?: string) => boolean;
+  /** Resolve the confirmed owning workspace cwd for a native watch. */
+  resolveNativeWatchOwnerCwd?: (
+    watch: DaemonAutofixPrWatch,
+    listRoot?: string,
+  ) => string | undefined;
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
   startInNewSession: (request: AutofixPrStartSessionRequest) => Promise<void>;
   /** Run `/autofix-pr` in an existing session, whose own checkout it fixes. */

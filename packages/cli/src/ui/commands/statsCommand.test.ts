@@ -222,6 +222,15 @@ describe('statsCommand', () => {
       // counter (promptCount); distinct values pin that the right one renders.
       nonInteractiveContext.session.stats.userPromptCount = 7;
       nonInteractiveContext.session.stats.promptCount = 9;
+      nonInteractiveContext.services.config = {
+        getContentGeneratorConfig: () => ({ contextWindowSize: 1_000_000 }),
+        getAutoCompactThreshold: () => undefined,
+        autoCompactTokenLimit: 150_000,
+        getLlmClient: () => ({
+          isInitialized: () => true,
+          getChat: () => ({ getLastPromptTokenCount: () => 42 }),
+        }),
+      } as unknown as Config;
 
       const result = (await statsCommand.action(nonInteractiveContext, '')) as {
         type: string;
@@ -233,6 +242,7 @@ describe('statsCommand', () => {
       expect(result.messageType).toBe('info');
       expect(result.content).toContain('Session duration');
       expect(result.content).toContain('Prompts: 7');
+      expect(result.content).toContain('42 / 150,000 / 977,000');
       expect(nonInteractiveContext.ui.addItem).not.toHaveBeenCalled();
     });
 

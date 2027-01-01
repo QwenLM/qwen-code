@@ -101,6 +101,7 @@ export function queryModelSelectContext(input: {
     policyPurpose:
       policyPurpose === 'side_question' ||
       policyPurpose === 'auto_permission' ||
+      policyPurpose === 'image_understanding' ||
       policyPurpose === 'insights' ||
       policyPurpose === 'summary'
         ? 'utility'
@@ -130,6 +131,7 @@ export function createModelSelectionPolicy(
                   : context.purpose === 'plan'
                     ? 'main'
                     : context.purpose === 'auto_permission' ||
+                        context.purpose === 'image_understanding' ||
                         context.purpose === 'insights' ||
                         context.purpose === 'summary'
                       ? 'utility'

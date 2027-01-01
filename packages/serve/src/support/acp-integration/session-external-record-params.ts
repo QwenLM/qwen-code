@@ -31,6 +31,12 @@ export const MAX_EXTERNAL_RECORD_MENTION_IDS = 32;
 export const MAX_EXTERNAL_RECORD_ID_LENGTH = 256;
 /** Longest step title accepted, in characters. */
 export const MAX_EXTERNAL_RECORD_STEP_TITLE_LENGTH = 1_024;
+/** Longest error message accepted, in characters. */
+export const MAX_EXTERNAL_RECORD_ERROR_LENGTH = 4_096;
+/** Longest path / workspaceCwd accepted, in characters. */
+export const MAX_EXTERNAL_RECORD_PATH_LENGTH = 1_024;
+/** Longest ISO timestamp string accepted, in characters. */
+export const MAX_EXTERNAL_RECORD_TIMESTAMP_LENGTH = 64;
 
 const STEP_STATUSES = new Set(['running', 'completed', 'failed']);
 
@@ -39,7 +45,10 @@ const TERMINAL_STATUSES = new Set([
   'failed',
   'cancelled',
   'offline',
+  'indeterminate',
 ]);
+
+const AGENT_PROGRAMS = new Set(['qwen', 'claude', 'codex']);
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -47,6 +56,32 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function isBoundedString(value: unknown, maxLength: number): boolean {
   return typeof value === 'string' && value.length <= maxLength;
+}
+
+function isNonEmptyBoundedString(value: unknown, maxLength: number): boolean {
+  return (
+    typeof value === 'string' && value.length > 0 && value.length <= maxLength
+  );
+}
+
+function isNonNegativeSafeInteger(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isNonNegativeFiniteNumber(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isTimestampValue(value: unknown): boolean {
+  if (isNonNegativeFiniteNumber(value)) return true;
+  if (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_EXTERNAL_RECORD_TIMESTAMP_LENGTH
+  ) {
+    return Number.isFinite(Date.parse(value));
+  }
+  return false;
 }
 
 /** An id list: at most `MAX_EXTERNAL_RECORD_MENTION_IDS` bounded ids. */
@@ -75,24 +110,141 @@ function isSteps(value: unknown): boolean {
 }
 
 function isAuthor(value: unknown): boolean {
-  return (
-    isObject(value) &&
-    typeof value['agentId'] === 'string' &&
-    value['agentId'].length > 0 &&
-    typeof value['name'] === 'string' &&
-    value['name'].length > 0
-  );
+  if (
+    !isObject(value) ||
+    !isNonEmptyBoundedString(value['agentId'], MAX_EXTERNAL_RECORD_ID_LENGTH) ||
+    !isNonEmptyBoundedString(value['name'], MAX_EXTERNAL_RECORD_ID_LENGTH)
+  ) {
+    return false;
+  }
+  if (value['color'] !== undefined && !isBoundedString(value['color'], 64)) {
+    return false;
+  }
+  if (
+    value['program'] !== undefined &&
+    (typeof value['program'] !== 'string' ||
+      !AGENT_PROGRAMS.has(value['program']))
+  ) {
+    return false;
+  }
+  if (
+    value['runtimeId'] !== undefined &&
+    !isBoundedString(value['runtimeId'], MAX_EXTERNAL_RECORD_ID_LENGTH)
+  ) {
+    return false;
+  }
+  if (
+    value['squadName'] !== undefined &&
+    !isBoundedString(value['squadName'], MAX_EXTERNAL_RECORD_ID_LENGTH)
+  ) {
+    return false;
+  }
+  if (
+    value['memberSquadName'] !== undefined &&
+    !isBoundedString(value['memberSquadName'], MAX_EXTERNAL_RECORD_ID_LENGTH)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isRemoteTarget(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (
+    !isNonEmptyBoundedString(
+      value['targetKey'],
+      MAX_EXTERNAL_RECORD_ID_LENGTH,
+    ) ||
+    !isNonEmptyBoundedString(
+      value['displayName'],
+      MAX_EXTERNAL_RECORD_ID_LENGTH,
+    )
+  ) {
+    return false;
+  }
+  if (
+    value['remoteSessionId'] !== undefined &&
+    !isNonEmptyBoundedString(
+      value['remoteSessionId'],
+      MAX_EXTERNAL_RECORD_ID_LENGTH,
+    )
+  ) {
+    return false;
+  }
+  if (
+    value['remotePromptId'] !== undefined &&
+    !isNonEmptyBoundedString(
+      value['remotePromptId'],
+      MAX_EXTERNAL_RECORD_ID_LENGTH,
+    )
+  ) {
+    return false;
+  }
+  if (
+    value['workspaceCwd'] !== undefined &&
+    !isNonEmptyBoundedString(
+      value['workspaceCwd'],
+      MAX_EXTERNAL_RECORD_PATH_LENGTH,
+    )
+  ) {
+    return false;
+  }
+  if (
+    value['instanceLabel'] !== undefined &&
+    !isNonEmptyBoundedString(
+      value['instanceLabel'],
+      MAX_EXTERNAL_RECORD_ID_LENGTH,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isSentTo(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (
+    !isNonEmptyBoundedString(
+      value['sessionId'],
+      MAX_EXTERNAL_RECORD_ID_LENGTH,
+    ) ||
+    !isNonEmptyBoundedString(
+      value['workspaceCwd'],
+      MAX_EXTERNAL_RECORD_PATH_LENGTH,
+    )
+  ) {
+    return false;
+  }
+  if (
+    value['title'] !== undefined &&
+    !isBoundedString(value['title'], MAX_EXTERNAL_RECORD_STEP_TITLE_LENGTH)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isTokenUsage(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const keys = [
+    'inputTokens',
+    'outputTokens',
+    'totalTokens',
+    'thoughtTokens',
+    'cachedReadTokens',
+  ] as const;
+  for (const key of keys) {
+    if (value[key] !== undefined && !isNonNegativeSafeInteger(value[key])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
  * Validate the params of `qwen/control/session/external_record` (everything
  * but `sessionId`, which the caller checks). Returns the request, or the
  * reason it is invalid.
- *
- * Only the fields the ACP child reads are checked, plus the sizes of the
- * lists a record carries (`steps`, `mentionedAgentIds`, `mentionedSquadIds`)
- * so one record cannot grow without bound; the payload is persisted as given
- * otherwise, since the daemon that sent it is a trusted private parent.
  */
 export function parseSessionExternalRecordParams(
   params: Record<string, unknown>,
@@ -125,11 +277,25 @@ export function parseSessionExternalRecordParams(
   ) {
     return 'Invalid or missing external record payload.displayText';
   }
+  if (
+    payload['includeInModelContext'] !== undefined &&
+    typeof payload['includeInModelContext'] !== 'boolean'
+  ) {
+    return 'Invalid external record payload.includeInModelContext';
+  }
+  if (
+    payload['error'] !== undefined &&
+    !isBoundedString(payload['error'], MAX_EXTERNAL_RECORD_ERROR_LENGTH)
+  ) {
+    return 'Invalid or oversized external record payload.error';
+  }
   if (kind === 'agent_message') {
     if (!isAuthor(payload['author'])) {
       return 'Invalid agent_message payload.author';
     }
-    if (typeof payload['runId'] !== 'string' || payload['runId'].length === 0) {
+    if (
+      !isNonEmptyBoundedString(payload['runId'], MAX_EXTERNAL_RECORD_ID_LENGTH)
+    ) {
       return 'Invalid agent_message payload.runId';
     }
     if (
@@ -140,6 +306,57 @@ export function parseSessionExternalRecordParams(
     }
     if (payload['steps'] !== undefined && !isSteps(payload['steps'])) {
       return 'Invalid or oversized agent_message payload.steps';
+    }
+    if (
+      payload['nativeSessionId'] !== undefined &&
+      !isNonEmptyBoundedString(
+        payload['nativeSessionId'],
+        MAX_EXTERNAL_RECORD_ID_LENGTH,
+      )
+    ) {
+      return 'Invalid agent_message payload.nativeSessionId';
+    }
+    if (
+      payload['triggerRecordId'] !== undefined &&
+      !isNonEmptyBoundedString(
+        payload['triggerRecordId'],
+        MAX_EXTERNAL_RECORD_ID_LENGTH,
+      )
+    ) {
+      return 'Invalid agent_message payload.triggerRecordId';
+    }
+    if (
+      payload['totalTokens'] !== undefined &&
+      !isNonNegativeSafeInteger(payload['totalTokens'])
+    ) {
+      return 'Invalid agent_message payload.totalTokens';
+    }
+    if (
+      payload['startedAt'] !== undefined &&
+      !isTimestampValue(payload['startedAt'])
+    ) {
+      return 'Invalid agent_message payload.startedAt';
+    }
+    if (
+      payload['endedAt'] !== undefined &&
+      !isTimestampValue(payload['endedAt'])
+    ) {
+      return 'Invalid agent_message payload.endedAt';
+    }
+    if (
+      payload['durationMs'] !== undefined &&
+      !isNonNegativeFiniteNumber(payload['durationMs'])
+    ) {
+      return 'Invalid agent_message payload.durationMs';
+    }
+    if (payload['usage'] !== undefined && !isTokenUsage(payload['usage'])) {
+      return 'Invalid agent_message payload.usage';
+    }
+    if (
+      payload['squadOutcome'] !== undefined &&
+      payload['squadOutcome'] !== 'no_action'
+    ) {
+      return 'Invalid agent_message payload.squadOutcome';
     }
     return {
       kind,
@@ -162,6 +379,15 @@ export function parseSessionExternalRecordParams(
   }
   if (payload['author'] !== undefined && !isAuthor(payload['author'])) {
     return 'Invalid agent_mention payload.author';
+  }
+  if (payload['sentTo'] !== undefined && !isSentTo(payload['sentTo'])) {
+    return 'Invalid agent_mention payload.sentTo';
+  }
+  if (
+    payload['remoteTarget'] !== undefined &&
+    !isRemoteTarget(payload['remoteTarget'])
+  ) {
+    return 'Invalid agent_mention payload.remoteTarget';
   }
   return {
     kind,

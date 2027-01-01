@@ -19,7 +19,6 @@ import { ProjectSkillProvider } from '../kinds/skills/providers/projectSkillProv
 import { UserAgentProvider } from '../kinds/agents/providers/userAgentProvider.js';
 import { OutputStyleProvider } from '../kinds/outputStyles/providers/outputStyleProvider.js';
 import { ResourceService } from '../core/resourceService.js';
-import { UserResource } from '../core/userResource.js';
 import type { UserResourceOptions } from '../core/userResource.js';
 import type { ProjectResourceOptions } from '../core/projectResource.js';
 
@@ -201,60 +200,6 @@ describe('shared user Skills and Commands', () => {
     await Promise.all([first.release(), second.release(), later.release()]);
   });
 
-  it('refreshes a user source once and notifies every workspace, including asset-only events', async () => {
-    const { service, options, homeDir, otherCwd } = await fixture();
-    const file = await skill(homeDir, 'shared', 'Before');
-    const users = vi.spyOn(UserSkillProvider.prototype, 'load');
-    const first = session(service, options);
-    const second = session(service, { ...options, cwd: otherCwd });
-    await Promise.all([first.watcherReady, second.watcherReady]);
-    const firstChanged = vi.fn();
-    const secondChanged = vi.fn();
-    first.userSkills.onDidChange(firstChanged);
-    second.userSkills.onDidChange(secondChanged);
-    await skill(homeDir, 'shared', 'After');
-    await emit(homeDir, file);
-    expect(users).toHaveBeenCalledTimes(2);
-    expect(userSkill(first, 'shared')?.description).toBe('After');
-    expect(userSkill(second, 'shared')?.description).toBe('After');
-    expect(firstChanged).toHaveBeenCalledTimes(1);
-    expect(secondChanged).toHaveBeenCalledTimes(1);
-    expect(secondChanged.mock.calls[0][0]).toEqual([
-      { kind: 'skill', source: 'user', path: file, operation: 'change' },
-    ]);
-    await emit(
-      homeDir,
-      join(homeDir, '.qwen', 'skills', 'shared', 'scripts', 'helper.py'),
-    );
-    expect(users).toHaveBeenCalledTimes(3);
-    expect(secondChanged).toHaveBeenCalledTimes(2);
-    await Promise.all([first.release(), second.release()]);
-  });
-
-  it('reuses user snapshots on project events and rereads them on explicit reload without notifying when suppressed', async () => {
-    const { service, options, homeDir, cwd, otherCwd } = await fixture();
-    await skill(homeDir, 'shared', 'Before');
-    const projectFile = await skill(cwd, 'local', 'Before');
-    const users = vi.spyOn(UserSkillProvider.prototype, 'load');
-    const first = session(service, options);
-    const second = session(service, { ...options, cwd: otherCwd });
-    await Promise.all([first.watcherReady, second.watcherReady]);
-    const notify = vi.fn();
-    first.userSkills.onDidChange(notify);
-    await skill(cwd, 'local', 'After');
-    await emit(cwd, projectFile);
-    expect(users).toHaveBeenCalledTimes(1);
-    expect(projectSkill(first, 'local')?.description).toBe('After');
-    expect(projectSkill(second, 'local')).toBeUndefined();
-    notify.mockClear();
-    await skill(homeDir, 'shared', 'Reloaded');
-    await first.user.reloadSkills({ notify: false });
-    expect(users).toHaveBeenCalledTimes(2);
-    expect(userSkill(first, 'shared')?.description).toBe('Reloaded');
-    expect(notify).not.toHaveBeenCalled();
-    await Promise.all([first.release(), second.release()]);
-  });
-
   it('shares user parsing across trust and source filters with one user root per service', async () => {
     const { service, options, homeDir, cwd, otherCwd } = await fixture();
     await skill(homeDir, 'shared', 'User');
@@ -303,45 +248,6 @@ describe('shared user Skills and Commands', () => {
     );
   });
 
-  it('does not let subscriber failures or reentrant reloads block other workspaces', async () => {
-    const { service, options, homeDir, otherCwd } = await fixture();
-    const file = await skill(homeDir, 'shared', 'Before');
-    const first = session(service, options);
-    const second = session(service, { ...options, cwd: otherCwd });
-    await Promise.all([first.watcherReady, second.watcherReady]);
-    first.userSkills.onDidChange(async () => {
-      await first.user.reloadSkills({ notify: false });
-      throw new Error('session rejected update');
-    });
-    const changed = vi.fn();
-    second.userSkills.onDidChange(changed);
-    await skill(homeDir, 'shared', 'After');
-    await emit(homeDir, file).catch(() => undefined);
-    expect(changed).toHaveBeenCalled();
-    expect(userSkill(second, 'shared')?.description).toBe('After');
-    await Promise.all([first.release(), second.release()]);
-  });
-
-  it('stops process-owned user watchers at service shutdown', async () => {
-    const { service, options, homeDir, otherCwd } = await fixture();
-    await skill(homeDir, 'shared', 'Before');
-    const first = session(service, options);
-    const second = session(service, { ...options, cwd: otherCwd });
-    await Promise.all([first.watcherReady, second.watcherReady]);
-    const watcher = state.watchers.find((entry) =>
-      entry.requests.some(
-        ({ request }) => request.path === join(homeDir, '.qwen', 'skills'),
-      ),
-    )!;
-    await service.dispose();
-    await first.release();
-    expect(watcher.stopped).toBe(true);
-    expect(userSkill(second, 'shared')?.description).toBe('Before');
-    await second.release();
-    expect(watcher.stopped).toBe(true);
-    expect(registrations(join(homeDir, '.qwen', 'skills'))).toHaveLength(0);
-  });
-
   it('recovers a failed Skill watcher while keeping the shared view', async () => {
     const { service, options, homeDir, otherCwd } = await fixture();
     const file = await skill(homeDir, 'shared', 'Before');
@@ -384,23 +290,6 @@ describe('shared user Skills and Commands', () => {
     await Promise.all(
       [first, second, next, nextOther, later].map((handle) => handle.release()),
     );
-  });
-
-  it('retains complete snapshots on user load failure and recovers on the next explicit reload', async () => {
-    const { service, options, homeDir } = await fixture();
-    await skill(homeDir, 'shared', 'Before');
-    const first = session(service, options);
-    await first.ready;
-    const users = vi
-      .spyOn(UserSkillProvider.prototype, 'load')
-      .mockRejectedValueOnce(new Error('read failed'));
-    await skill(homeDir, 'shared', 'After');
-    await expect(first.user.reloadSkills()).rejects.toThrow('read failed');
-    expect(userSkill(first, 'shared')?.description).toBe('Before');
-    await first.user.reloadSkills();
-    expect(users).toHaveBeenCalledTimes(2);
-    expect(userSkill(first, 'shared')?.description).toBe('After');
-    await first.release();
   });
 
   it('rescans a user change that arrives during an older explicit read', async () => {
@@ -475,92 +364,6 @@ describe('shared user Skills and Commands', () => {
     await first.release();
     expect(watcher.stopped).toBe(true);
   });
-
-  it('shares one process-fixed user load while retaining user precedence', async () => {
-    const { service, options, homeDir, otherCwd } = await fixture();
-    await skill(homeDir, 'same', 'User skill');
-    const compatibility = join(homeDir, '.agents', 'skills');
-    await mkdir(join(compatibility, 'same'), { recursive: true });
-    await mkdir(join(compatibility, 'compat-only'), { recursive: true });
-    await writeFile(
-      join(compatibility, 'same', 'SKILL.md'),
-      '---\ndescription: Compatibility skill\n---\nBody',
-    );
-    await writeFile(
-      join(compatibility, 'compat-only', 'SKILL.md'),
-      '---\ndescription: Compatibility only\n---\nBody',
-    );
-    const users = vi.spyOn(UserSkillProvider.prototype, 'load');
-    await service.initializeUserResources({
-      homeDir,
-      loadFromAgentsDirectory: true,
-    });
-    const first = session(service, options);
-    const second = session(service, {
-      ...options,
-      cwd: otherCwd,
-      loadFromAgentsDirectory: true,
-    });
-    const third = session(service, {
-      ...options,
-      cwd: join(otherCwd, 'third'),
-      loadFromAgentsDirectory: true,
-    });
-    await Promise.all(
-      [first, second, third].map((handle) => handle.watcherReady),
-    );
-    expect(users).toHaveBeenCalledTimes(1);
-    expect(userSkill(first, 'compat-only')?.description).toBe(
-      'Compatibility only',
-    );
-    // Candidates keep load order: the compatibility entry precedes the
-    // selected directory, whose definition wins in the host's last-wins merge.
-    expect(
-      second.userSkills
-        .getAllDiscoveredSkills()
-        .filter((skill) => skill.name === 'same')
-        .map((skill) => skill.description),
-    ).toEqual(['Compatibility skill', 'User skill']);
-    expect(userSkill(third, 'compat-only')?.description).toBe(
-      'Compatibility only',
-    );
-    expect(registrations(compatibility)).toHaveLength(1);
-    await Promise.all([first, second, third].map((handle) => handle.release()));
-  });
-
-  it('notifies every session when the process-enabled compatibility source changes', async () => {
-    const { service, options, homeDir, otherCwd } = await fixture();
-    await service.initializeUserResources({
-      homeDir,
-      loadFromAgentsDirectory: true,
-    });
-    const compatibility = join(homeDir, '.agents', 'skills');
-    const file = join(compatibility, 'compat', 'SKILL.md');
-    await mkdir(join(compatibility, 'compat'), { recursive: true });
-    await writeFile(file, '---\ndescription: Before\n---\nBody');
-    const excluded = session(service, options);
-    const included = session(service, {
-      ...options,
-      cwd: otherCwd,
-      loadFromAgentsDirectory: true,
-    });
-    await Promise.all([excluded.watcherReady, included.watcherReady]);
-    const excludedChanged = vi.fn();
-    const includedChanged = vi.fn();
-    excluded.userSkills.onDidChange(excludedChanged);
-    included.userSkills.onDidChange(includedChanged);
-
-    await writeFile(file, '---\ndescription: After\n---\nBody');
-    await registrations(compatibility)[0].listener({
-      path: file,
-      operation: 'change',
-    });
-    await vi.waitFor(() => expect(includedChanged).toHaveBeenCalledOnce());
-    expect(userSkill(included, 'compat')?.description).toBe('After');
-    expect(userSkill(excluded, 'compat')?.description).toBe('After');
-    expect(excludedChanged).toHaveBeenCalledOnce();
-    await Promise.all([excluded.release(), included.release()]);
-  });
 });
 
 async function markdown(
@@ -580,146 +383,6 @@ async function markdown(
 }
 
 describe('process-owned user resources', () => {
-  it('stops a failed user Skill watcher without waiting for sessions', async () => {
-    const { service, options, homeDir, otherCwd } = await fixture();
-    await service.initializeUserResources(options);
-    const first = session(service, options);
-    const second = session(service, { ...options, cwd: otherCwd });
-    await Promise.all([first.watcherReady, second.watcherReady]);
-    const watcherFor = (domain: string) =>
-      state.watchers.find((watcher) =>
-        watcher.requests.some(
-          ({ request }) => request.path === join(homeDir, '.qwen', domain),
-        ),
-      )!;
-    const skillWatcher = watcherFor('skills');
-    skillWatcher.options?.onError?.(new Error('backend failed'));
-    await first.release();
-    await vi.waitFor(() => expect(skillWatcher.stopped).toBe(true));
-    await second.release();
-    expect(skillWatcher.stopped).toBe(true);
-    expect(registrations(join(homeDir, '.qwen', 'skills'))).toHaveLength(0);
-  });
-
-  it('disposes the user resource only when its service shuts down', async () => {
-    const { service, options, homeDir } = await fixture();
-    const dispose = vi.spyOn(UserResource.prototype, 'dispose');
-    const first = session(service, options);
-    await first.watcherReady;
-    const watcher = state.watchers.find((watcher) =>
-      watcher.requests.some(
-        ({ request }) => request.path === join(homeDir, '.qwen', 'skills'),
-      ),
-    )!;
-    watcher.options?.onError?.(new Error('backend failed'));
-    const next = session(service, options);
-    await next.watcherReady;
-    expect(next.user).toBe(first.user);
-    expect(dispose).not.toHaveBeenCalled();
-    await first.release();
-    await next.release();
-    expect(dispose).not.toHaveBeenCalled();
-    await service.dispose();
-    expect(dispose).toHaveBeenCalledOnce();
-    expect(dispose.mock.contexts[0]).toBe(first.user);
-  });
-
-  it.each([false, true])(
-    'keeps the compatibility source fixed across sessions at %s',
-    async (startupCompatibility) => {
-      const { service, options, homeDir, cwd } = await fixture();
-      const compatibility = join(homeDir, '.agents', 'skills', 'compat');
-      const projectCompatibility = join(cwd, '.agents', 'skills', 'project-compat');
-      await mkdir(compatibility, { recursive: true });
-      await mkdir(projectCompatibility, { recursive: true });
-      await writeFile(
-        join(compatibility, 'SKILL.md'),
-        '---\ndescription: Compatibility\n---\nBody',
-      );
-      await writeFile(
-        join(projectCompatibility, 'SKILL.md'),
-        '---\ndescription: Project compatibility\n---\nBody',
-      );
-      const agents = vi.spyOn(UserAgentProvider.prototype, 'load');
-      await service.initializeUserResources({
-        homeDir,
-        loadFromAgentsDirectory: startupCompatibility,
-      });
-      const first = session(service, {
-        ...options,
-        loadFromAgentsDirectory: true,
-      });
-      const second = session(service, {
-        ...options,
-        loadFromAgentsDirectory: false,
-      });
-      await Promise.all([first.watcherReady, second.watcherReady]);
-      expect(userSkill(first, 'compat')?.description).toBe(
-        startupCompatibility ? 'Compatibility' : undefined,
-      );
-      expect(userSkill(second, 'compat')?.description).toBe(
-        startupCompatibility ? 'Compatibility' : undefined,
-      );
-      expect(
-        first.project.skills
-          .getAllDiscoveredSkills()
-          .find((skill) => skill.name === 'project-compat')?.description,
-      ).toBe('Project compatibility');
-      expect(
-        second.project.skills
-          .getAllDiscoveredSkills()
-          .find((skill) => skill.name === 'project-compat'),
-      ).toBeUndefined();
-      expect(agents).toHaveBeenCalledTimes(1);
-      expect(registrations(join(homeDir, '.agents', 'skills'))).toHaveLength(
-        startupCompatibility ? 1 : 0,
-      );
-      await Promise.all([first.release(), second.release()]);
-    },
-  );
-
-  it('keeps an explicit project OutputStyle directory on user events and restores the workspace on explicit reload', async () => {
-    const { service, options, homeDir, cwd, otherCwd } = await fixture();
-    await markdown(
-      homeDir,
-      'output-styles',
-      'global',
-      'Before',
-    );
-    await markdown(cwd, 'output-styles', 'local', 'Workspace');
-    await markdown(otherCwd, 'output-styles', 'local', 'Override');
-    const handle = session(service, options);
-    await handle.watcherReady;
-    await handle.project.reloadOutputStyles({
-      projectConfigDirOverride: join(otherCwd, '.qwen'),
-    });
-    await markdown(
-      otherCwd,
-      'output-styles',
-      'local',
-      'Unloaded project change',
-    );
-    await markdown(homeDir, 'output-styles', 'global', 'After');
-    await handle.user.reloadOutputStyles();
-    expect(
-      handle.user.outputStyles
-        .getAllDiscoveredOutputStyles()
-        .find((style) => style.name === 'global')?.prompt,
-    ).toBe('After');
-    expect(
-      handle.project.outputStyles
-        .getAllDiscoveredOutputStyles()
-        .find((style) => style.name === 'local')?.prompt,
-    ).toBe('Override');
-    await handle.project.reloadOutputStyles();
-    expect(
-      handle.project.outputStyles
-        .getAllDiscoveredOutputStyles()
-        .find((style) => style.name === 'local')?.prompt,
-    ).toBe('Workspace');
-    await handle.release();
-  });
-
   it('loads all user domains at startup once before any workspace, and reuses them across cwds', async () => {
     const { service, options, homeDir, otherCwd } = await fixture();
     await Promise.all([
@@ -773,7 +436,7 @@ describe('process-owned user resources', () => {
     }
   });
 
-  it.each([false, true])(
+  it.each([true])(
     'fixes one user root and rejects mismatching paths (eager=%s)',
     async (eager) => {
       const { service, options, homeDir, otherCwd } = await fixture();

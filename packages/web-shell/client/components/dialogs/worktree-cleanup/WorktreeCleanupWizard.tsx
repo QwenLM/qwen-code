@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { WorktreeFacts } from './WorktreeFacts';
 import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { Checkbox } from '../../ui/checkbox';
@@ -19,26 +20,57 @@ import styles from './WorktreeCleanup.module.css';
 
 export type WorktreeWizardState =
   | { stage: 'idle' }
-  | { stage: 'preview'; targetPaths: string[] }
+  | {
+      stage: 'preview';
+      targetPaths: string[];
+      protectedCount?: number;
+      forceTargetPaths?: string[];
+      forceConfirmed?: boolean;
+    }
   | { stage: 'running'; progress: WorktreeCleanupProgress; stopping: boolean }
   | { stage: 'summary'; summary: WorktreeCleanupSummary };
 
 interface WorktreeCleanupWizardProps {
   state: WorktreeWizardState;
   entryByPath: ReadonlyMap<string, WorktreeGovernanceEntry>;
-  protectedCount: number;
   onTogglePreviewPath: (path: string) => void;
+  onToggleForceOptIn: () => void;
   onCancelPreview: () => void;
   onConfirmRun: () => void;
   onStopRun: () => void;
   onDismissSummary: () => void;
 }
 
+function ArtifactTags({ entry }: { entry: WorktreeGovernanceEntry }) {
+  const { worktree } = entry;
+  if (!worktree.hasNodeModules && !worktree.hasDist) return null;
+  return (
+    <>
+      {worktree.hasNodeModules && (
+        <span
+          className={styles.tagArtifact}
+          data-testid="worktree-artifact-node-modules"
+        >
+          node_modules
+        </span>
+      )}
+      {worktree.hasDist && (
+        <span
+          className={styles.tagArtifact}
+          data-testid="worktree-artifact-dist"
+        >
+          dist
+        </span>
+      )}
+    </>
+  );
+}
+
 export function WorktreeCleanupWizard({
   state,
   entryByPath,
-  protectedCount,
   onTogglePreviewPath,
+  onToggleForceOptIn,
   onCancelPreview,
   onConfirmRun,
   onStopRun,
@@ -55,32 +87,44 @@ export function WorktreeCleanupWizard({
         (entry): entry is WorktreeGovernanceEntry =>
           entry !== undefined && entry.isSafeToClean,
       );
+    const forceCandidates = (state.forceTargetPaths ?? [])
+      .map((path) => entryByPath.get(path))
+      .filter(
+        (entry): entry is WorktreeGovernanceEntry =>
+          entry !== undefined &&
+          !entry.isSafeToClean &&
+          entry.isForceCleanEligible,
+      );
+    const forceConfirmed = state.forceConfirmed === true;
+    const forceTargetCount = forceConfirmed ? forceCandidates.length : 0;
+    const totalTargetCount = safeTargets.length + forceTargetCount;
+    const previewCount = safeTargets.length + forceCandidates.length;
+    const title =
+      forceCandidates.length > 0
+        ? t('worktreeOps.wizard.batchTitle', { count: previewCount })
+        : t('worktreeOps.wizard.previewTitle', { count: safeTargets.length });
 
     return (
       <section
         className={styles.wizardPanel}
         data-testid="worktree-batch-panel"
-        aria-label={t('worktreeOps.wizard.previewTitle', {
-          count: safeTargets.length,
-        })}
+        aria-label={title}
       >
         <div className={styles.wizardHeader}>
-          <h4 className={styles.wizardTitle}>
-            {t('worktreeOps.wizard.previewTitle', {
-              count: safeTargets.length,
-            })}
-          </h4>
-          {protectedCount > 0 && (
+          <h4 className={styles.wizardTitle}>{title}</h4>
+          {!!state.protectedCount && (
             <span className={styles.wizardProtectedNote}>
               {t('worktreeOps.wizard.protectedSummary', {
-                count: protectedCount,
+                count: state.protectedCount,
               })}
             </span>
           )}
         </div>
-        <p className={styles.wizardNotice}>
-          {t('worktreeOps.wizard.previewNotice')}
-        </p>
+        {forceCandidates.length === 0 && (
+          <p className={styles.wizardNotice}>
+            {t('worktreeOps.wizard.previewNotice')}
+          </p>
+        )}
 
         <div className={styles.previewList}>
           {safeTargets.map((entry) => {
@@ -96,11 +140,13 @@ export function WorktreeCleanupWizard({
                 />
                 <span className={styles.previewItemBody}>
                   <span className={styles.previewItemName}>{name}</span>
+                  <WorktreeFacts entry={entry} />
                   <span className={styles.previewItemPath} dir="ltr">
                     {entry.worktree.path}
                   </span>
                 </span>
                 <span className={styles.rowGovernanceTags}>
+                  <ArtifactTags entry={entry} />
                   {entry.terminalPrState === 'merged' && (
                     <span className={styles.tagMerged}>
                       {t('worktreeOps.badge.mergedPr')}
@@ -122,6 +168,79 @@ export function WorktreeCleanupWizard({
           })}
         </div>
 
+        {forceCandidates.length > 0 && (
+          <div
+            className={styles.forceSection}
+            data-testid="worktree-force-section"
+          >
+            <h5 className={styles.forceTitle}>
+              {t('worktreeOps.wizard.forceSectionTitle', {
+                count: forceCandidates.length,
+              })}
+            </h5>
+            <p className={styles.forceNotice}>
+              {t('worktreeOps.wizard.forceNotice')}
+            </p>
+            <label className={styles.forceOptIn}>
+              <Checkbox
+                checked={forceConfirmed}
+                aria-label={t('worktreeOps.wizard.forceOptIn', {
+                  count: forceCandidates.length,
+                })}
+                onCheckedChange={onToggleForceOptIn}
+              />
+              <span>
+                {t('worktreeOps.wizard.forceOptIn', {
+                  count: forceCandidates.length,
+                })}
+              </span>
+            </label>
+            <div className={styles.previewList}>
+              {forceCandidates.map((entry) => {
+                const name = getWorktreeDisplayName(entry.worktree);
+                return (
+                  <div
+                    key={entry.worktree.path}
+                    className={styles.previewItem}
+                    data-testid="worktree-force-preview-item"
+                  >
+                    <span className={styles.previewItemBody}>
+                      <span className={styles.previewItemName}>{name}</span>
+                      <WorktreeFacts entry={entry} />
+                      <span className={styles.previewItemPath} dir="ltr">
+                        {entry.worktree.path}
+                      </span>
+                    </span>
+                    <span className={styles.rowGovernanceTags}>
+                      <ArtifactTags entry={entry} />
+                      {entry.terminalPrState === 'merged' && (
+                        <span className={styles.tagMerged}>
+                          {t('worktreeOps.badge.mergedPr')}
+                        </span>
+                      )}
+                      {entry.terminalPrState === 'closed' && (
+                        <span className={styles.tagClosed}>
+                          {t('worktreeOps.badge.closedPr')}
+                        </span>
+                      )}
+                      {entry.isStale7d && (
+                        <span className={styles.tagStale}>
+                          {t('worktreeOps.badge.stale7d')}
+                        </span>
+                      )}
+                      {entry.isDirty && (
+                        <span className={styles.tagForced}>
+                          {t('gitWorktrees.dirty', { count: entry.dirtyCount })}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className={styles.wizardFooter}>
           <Button
             type="button"
@@ -136,12 +255,16 @@ export function WorktreeCleanupWizard({
             variant="destructive"
             size="sm"
             data-testid="worktree-batch-confirm"
-            disabled={safeTargets.length === 0}
+            disabled={totalTargetCount === 0}
             onClick={onConfirmRun}
           >
-            {t('worktreeOps.wizard.confirmRemove', {
-              count: safeTargets.length,
-            })}
+            {forceTargetCount > 0
+              ? t('worktreeOps.wizard.confirmForceRemove', {
+                  count: totalTargetCount,
+                })
+              : t('worktreeOps.wizard.confirmRemove', {
+                  count: safeTargets.length,
+                })}
           </Button>
         </div>
       </section>
@@ -195,6 +318,13 @@ export function WorktreeCleanupWizard({
               count: state.progress.refused,
             })}
           </span>
+          {(state.progress.forced ?? 0) > 0 && (
+            <span className={`${styles.statChip} ${styles.statForced}`}>
+              {t('worktreeOps.wizard.statForced', {
+                count: state.progress.forced ?? 0,
+              })}
+            </span>
+          )}
         </div>
         <div className={styles.wizardFooter}>
           <Button
@@ -217,6 +347,7 @@ export function WorktreeCleanupWizard({
   const dirRemainsCount = summary.removed.filter(
     (item) => item.directoryRemains,
   ).length;
+  const forcedCount = summary.removed.filter((item) => item.forced).length;
 
   return (
     <section
@@ -245,6 +376,11 @@ export function WorktreeCleanupWizard({
             count: summary.refused.length,
           })}
         </span>
+        {forcedCount > 0 && (
+          <span className={`${styles.statChip} ${styles.statForced}`}>
+            {t('worktreeOps.wizard.statForced', { count: forcedCount })}
+          </span>
+        )}
       </div>
       {dirRemainsCount > 0 && (
         <p className={styles.wizardNotice}>

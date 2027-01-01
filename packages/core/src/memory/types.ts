@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export const AUTO_SKILL_THRESHOLD = 20;
+
 export const AUTO_MEMORY_TYPES = [
   'user',
   'feedback',
@@ -70,6 +72,14 @@ export interface AutoMemoryMetadata {
   lastDreamTouchedTopics?: AutoMemoryType[];
   lastDreamStatus?: 'updated' | 'noop';
   recentSessionIdsSinceDream?: string[];
+  /** A capacity pass does not consume the ordinary transcript watermark. */
+  lastCapacityDream?: {
+    fingerprint: string;
+    /** Only unfinished claims retain the bounded path/content digests. */
+    pending?: { startedAt: string; inputHashes: string[] };
+    completedAt?: string;
+    sessionId?: string;
+  };
   /**
    * Outcome of the one-time import from the pre-injective (`sanitizeCwd`) key.
    * Recorded for both outcomes so a later read never re-imports a shared
@@ -101,6 +111,7 @@ export interface UserAutoMemoryMetadata {
   updatedAt: string;
   lastDreamAt?: string;
   lastAttemptAt?: string;
+  batchRound?: number;
   dirtyMutations: number;
   status: UserAutoMemoryDreamStatus;
   pendingReason?: 'dirty_mutations' | 'document_limit';

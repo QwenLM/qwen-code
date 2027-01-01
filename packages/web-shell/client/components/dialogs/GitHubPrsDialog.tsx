@@ -4,538 +4,101 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  CheckIcon,
-  ClockIcon,
-  GitMergeIcon,
-  GitPullRequestClosedIcon,
-  GitPullRequestDraftIcon,
-  GitPullRequestIcon,
-  XIcon,
-} from 'lucide-react';
+import { useCallback, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import type {
-  DaemonGitHubPullRequest,
-  DaemonGitHubPullRequestChecks,
-  DaemonGitHubPullRequestList,
-  DaemonGitHubPullRequestsQuery,
+import {
+  WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  type DaemonGitHubPullRequestsQuery,
 } from '@qwen-code/sdk/daemon';
-import { useI18n } from '../../i18n';
-import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
-import { timeAgo } from '../../utils/timeAgo';
-import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
-import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import {
-  PR_LIST_DEFAULT_LIMIT,
-  computePrQuickFilterCounts,
-  filterAndSortPullRequests,
-  formatPrBranchDisplay,
-  isPrNeedsAttention,
-  sanitizeServerSearchQuery,
-  type GitHubPrQuickFilter,
-  type GitHubPrSortOrder,
-  type GitHubPrStateFilter,
-} from './github-prs-filter-model';
-import {
-  findLinkedSessionsForPr,
-  useWorkspacePrSessionLinks,
-  type LinkedPrSession,
-} from './github-prs-session-links';
+  GitHubPrsContentInner,
+  type GitHubPrsContentProps,
+} from './GitHubPrsDialogContent';
+import { useWorkspacePrSessionLinks } from './github-prs-session-links-daemon';
 import { GitHubPrRowActions } from './GitHubPrRowActions';
-import { GitHubPrsFilterBar } from './GitHubPrsFilterBar';
-import styles from './GitHubPrsDialog.module.css';
+import { PrDecisionConsole } from './PrDecisionConsole';
 
-const SEARCH_DEBOUNCE_MS = 400;
+// Daemon-free Pull Requests content lives in the sibling content module so the
+// Managed host can render it without the daemon SDK. This module is the Daemon
+// container: it wires `useWorkspace`, the session-link hook, the per-row Daemon
+// actions and the detail decision console.
+export {
+  GitHubPrsContentInner,
+  type GitHubPrsAdapter,
+  type GitHubPrsContentProps,
+  type PrRowActionsRenderArgs,
+} from './GitHubPrsDialogContent';
 
-function errorCode(error: unknown): string | null {
-  const body =
-    error && typeof error === 'object'
-      ? (error as { body?: unknown }).body
-      : undefined;
-  const code =
-    body && typeof body === 'object'
-      ? (body as { code?: unknown }).code
-      : undefined;
-  return typeof code === 'string' ? code : null;
-}
+type DaemonGitHubPrsContentProps = Omit<GitHubPrsContentProps, 'adapter'>;
 
-function ChecksIcon({ checks }: { checks: DaemonGitHubPullRequestChecks }) {
-  const { t } = useI18n();
-  switch (checks) {
-    case 'passing':
-      return (
-        <span
-          className={styles.checksPassing}
-          title={t('githubPrs.checksPassing')}
-        >
-          <CheckIcon size={12} />
-        </span>
-      );
-    case 'failing':
-      return (
-        <span
-          className={styles.checksFailing}
-          title={t('githubPrs.checksFailing')}
-        >
-          <XIcon size={12} />
-        </span>
-      );
-    case 'pending':
-      return (
-        <span
-          className={styles.checksPending}
-          title={t('githubPrs.checksPending')}
-        >
-          <ClockIcon size={12} />
-        </span>
-      );
-    default:
-      return null;
-  }
-}
-
-function PullRequestStateIcon({
-  state,
-}: {
-  state: DaemonGitHubPullRequest['state'];
-}) {
-  switch (state) {
-    case 'draft':
-      return (
-        <GitPullRequestDraftIcon size={12} className={styles.stateDraft} />
-      );
-    case 'merged':
-      return <GitMergeIcon size={12} className={styles.stateMerged} />;
-    case 'closed':
-      return (
-        <GitPullRequestClosedIcon size={12} className={styles.stateClosed} />
-      );
-    default:
-      return <GitPullRequestIcon size={12} className={styles.stateOpen} />;
-  }
-}
-
-function PullRequestRow({
-  pr,
-  now,
-  workspaceCwd,
-  sessionId,
-  linkedSessions,
-  onOpenSession,
-  onNewWorktreeSession,
-  onBoundToSession,
-}: {
-  pr: DaemonGitHubPullRequest;
-  now: number;
-  workspaceCwd: string;
-  sessionId?: string;
-  linkedSessions: readonly LinkedPrSession[];
-  onOpenSession?: (sessionId: string) => void;
-  onNewWorktreeSession?: () => void;
-  onBoundToSession?: (prUrl: string, sessionId: string) => void;
-}) {
-  const { t, language } = useI18n();
-  const openExternalLink = useExternalLinkOpener();
-  const stateBadge =
-    pr.state === 'merged' ? (
-      <span
-        data-testid={`github-pr-state-badge-merged-${pr.number}`}
-        className={`${styles.badge} ${styles.badgeMerged}`}
-      >
-        {t('workspacePrsS2.badge.merged')}
-      </span>
-    ) : pr.state === 'closed' ? (
-      <span
-        data-testid={`github-pr-state-badge-closed-${pr.number}`}
-        className={`${styles.badge} ${styles.badgeClosed}`}
-      >
-        {t('workspacePrsS2.badge.closed')}
-      </span>
-    ) : null;
-  const reviewBadge =
-    pr.reviewDecision === 'approved' ? (
-      <span className={`${styles.badge} ${styles.badgeApproved}`}>
-        {t('githubPrs.reviewApproved')}
-      </span>
-    ) : pr.reviewDecision === 'changes_requested' ? (
-      <span className={`${styles.badge} ${styles.badgeChanges}`}>
-        {t('githubPrs.reviewChanges')}
-      </span>
-    ) : pr.reviewDecision === 'review_required' ? (
-      <span className={`${styles.badge} ${styles.badgeReviewRequired}`}>
-        {t('githubPrs.reviewRequired')}
-      </span>
-    ) : null;
-  const needsAutofixAttention = isPrNeedsAttention(pr);
-  const branchDisplay = formatPrBranchDisplay(pr);
-
-  return (
-    <div className={styles.prRow} data-testid={`github-pr-row-${pr.number}`}>
-      <a
-        href={pr.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className={styles.prMain}
-        aria-label={t('githubPrs.open', { number: pr.number })}
-        onClick={(event) => openExternalLink(event, pr.url)}
-      >
-        <span className={styles.prLine}>
-          <PullRequestStateIcon state={pr.state} />
-          <span className={styles.prTitle}>{pr.title}</span>
-          {stateBadge}
-          {reviewBadge}
-          <ChecksIcon checks={pr.checks} />
-        </span>
-        <span className={styles.prMeta}>
-          #{pr.number}
-          {branchDisplay.text ? (
-            <>
-              {' · '}
-              <span
-                className={
-                  branchDisplay.isStacked ? styles.stackedBranch : undefined
-                }
-                title={
-                  branchDisplay.isStacked && branchDisplay.baseRefName
-                    ? t('workspacePrsS2.stackedTargetTooltip', {
-                        base: branchDisplay.baseRefName,
-                      })
-                    : undefined
-                }
-              >
-                {branchDisplay.text}
-              </span>
-            </>
-          ) : null}
-          {pr.author ? ` · ${pr.author}` : ''} ·{' '}
-          {timeAgo(pr.updatedAt, now, language)}
-        </span>
-      </a>
-      <AutofixPrActionButton
-        prNumber={pr.number}
-        prUrl={pr.url}
-        prState={pr.state}
-        workspaceCwd={workspaceCwd}
-        prominent={needsAutofixAttention}
-      />
-      <GitHubPrRowActions
-        pr={pr}
-        workspaceCwd={workspaceCwd}
-        sessionId={sessionId}
-        linkedSessions={linkedSessions}
-        onOpenSession={onOpenSession}
-        onNewWorktreeSession={onNewWorktreeSession}
-        onBoundToSession={onBoundToSession}
-      />
-    </div>
-  );
-}
-
-export function GitHubPrsContent({
-  workspaceCwd,
-  sessionId,
-  onOpenSession,
-  onNewWorktreeSession,
-  onSubtitleChange,
-}: {
-  workspaceCwd: string;
-  sessionId?: string;
-  onOpenSession?: (sessionId: string) => void;
-  onNewWorktreeSession?: () => void;
-  onSubtitleChange?: (subtitle: string | undefined) => void;
-}) {
-  const { client } = useWorkspace();
-  const { t } = useI18n();
-  const autofixCtx = useAutofixPrOptional();
-  const watchIndex = autofixCtx?.watchIndex;
-  const { linksByPrUrl, recordBoundSession } =
-    useWorkspacePrSessionLinks(workspaceCwd);
-
-  const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now() / 1000);
-
-  const [stateFilter, setStateFilter] = useState<GitHubPrStateFilter>('open');
-  const [quickFilter, setQuickFilter] = useState<GitHubPrQuickFilter>('all');
-  const [sortOrder, setSortOrder] = useState<GitHubPrSortOrder>('updated');
-  const [searchInput, setSearchInput] = useState('');
-  const [committedSearch, setCommittedSearch] = useState<string | undefined>(
-    undefined,
-  );
-  const committedSearchRef = useRef<string | undefined>(undefined);
-  const [limit, setLimit] = useState(PR_LIST_DEFAULT_LIMIT);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now() / 1000), 60_000);
-    return () => clearInterval(id);
+/**
+ * Pull Requests tab content for Daemon sessions. Loads PRs through the current
+ * Daemon workspace and renders the Daemon-only row actions and decision
+ * console. Managed callers import the daemon-free `GitHubPrsContent` from
+ * `./GitHubPrsDialogContent` and supply their own read-only adapter.
+ */
+export function GitHubPrsContent(props: DaemonGitHubPrsContentProps) {
+  const { client, capabilities } = useWorkspace();
+  const supportsRefresh =
+    capabilities?.features?.includes('workspace_github_prs_refresh') === true;
+  const decisionSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+    ) === true;
+  const [sessionLinksNonce, setSessionLinksNonce] = useState(0);
+  const refreshSessionLinks = useCallback(() => {
+    setSessionLinksNonce((value) => value + 1);
   }, []);
-
-  useEffect(
-    () => () => {
-      if (debounceTimerRef.current !== null) {
-        clearTimeout(debounceTimerRef.current);
-      }
+  const {
+    linksByPrUrl,
+    activityByPrUrl,
+    recordBoundSession: recordBoundSessionOptimistic,
+    stackSessions,
+  } = useWorkspacePrSessionLinks(
+    props.workspaceCwd,
+    (props.reloadNonce ?? 0) + sessionLinksNonce,
+  );
+  const recordBoundSession = useCallback(
+    (prUrl: string, sessionId: string) => {
+      recordBoundSessionOptimistic(prUrl, sessionId);
+      refreshSessionLinks();
     },
-    [],
+    [recordBoundSessionOptimistic, refreshSessionLinks],
   );
-
-  const serverAuthor = quickFilter === 'mine' ? '@me' : undefined;
-
-  const commitServerSearch = (nextRaw: string) => {
-    const nextSearch = sanitizeServerSearchQuery(nextRaw);
-    if (nextSearch === committedSearchRef.current) return;
-    committedSearchRef.current = nextSearch;
-    setCommittedSearch(nextSearch);
-    setLimit(PR_LIST_DEFAULT_LIMIT);
-  };
-
-  const handleSearchInputChange = (nextValue: string) => {
-    setSearchInput(nextValue);
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    if (!nextValue.trim()) {
-      commitServerSearch('');
-      return;
-    }
-    debounceTimerRef.current = setTimeout(() => {
-      debounceTimerRef.current = null;
-      commitServerSearch(nextValue);
-    }, SEARCH_DEBOUNCE_MS);
-  };
-
-  const handleSearchSubmit = () => {
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    commitServerSearch(searchInput);
-  };
-
-  const handleStateFilterChange = (nextState: GitHubPrStateFilter) => {
-    if (nextState === stateFilter) return;
-    setStateFilter(nextState);
-    setLimit(PR_LIST_DEFAULT_LIMIT);
-    if (nextState !== 'open' && quickFilter === 'draft') {
-      setQuickFilter('all');
-    }
-  };
-
-  const handleQuickFilterChange = (nextFilter: GitHubPrQuickFilter) => {
-    if (nextFilter === quickFilter) return;
-    const authorChanged = (quickFilter === 'mine') !== (nextFilter === 'mine');
-    setQuickFilter(nextFilter);
-    if (authorChanged) setLimit(PR_LIST_DEFAULT_LIMIT);
-  };
-
-  const handleResetFilters = () => {
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    setSearchInput('');
-    committedSearchRef.current = undefined;
-    setCommittedSearch(undefined);
-    setQuickFilter('all');
-    setStateFilter('open');
-    setSortOrder('updated');
-    setLimit(PR_LIST_DEFAULT_LIMIT);
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setFailure(null);
-    const hasExplicitQuery =
-      stateFilter !== 'open' ||
-      serverAuthor !== undefined ||
-      committedSearch !== undefined ||
-      limit !== PR_LIST_DEFAULT_LIMIT;
-    const query: DaemonGitHubPullRequestsQuery | undefined = hasExplicitQuery
-      ? {
-          state: stateFilter,
-          ...(serverAuthor ? { author: serverAuthor } : {}),
-          ...(committedSearch ? { search: committedSearch } : {}),
-          limit,
-        }
-      : undefined;
-    const ws = client.workspaceByCwd(workspaceCwd);
-    const request = query
-      ? ws.workspaceGitHubPullRequests(query)
-      : ws.workspaceGitHubPullRequests();
-    request
-      .then((result) => {
-        if (!cancelled) setList(result);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setFailure(errorCode(error) ?? 'unknown');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, workspaceCwd, stateFilter, serverAuthor, committedSearch, limit]);
-
-  const rawPullRequests = useMemo(
-    () => (list?.available ? list.pullRequests : []),
-    [list],
+  const listPullRequests = useCallback(
+    (query: DaemonGitHubPullRequestsQuery) =>
+      client
+        .workspaceByCwd(props.workspaceCwd)
+        .workspaceGitHubPullRequests(query),
+    [client, props.workspaceCwd],
   );
-  const counts = useMemo(
-    () => computePrQuickFilterCounts(rawPullRequests, watchIndex),
-    [rawPullRequests, watchIndex],
+  const detailListFiles = useCallback(
+    (prNumber: number, repo?: string) =>
+      client
+        .workspaceByCwd(props.workspaceCwd)
+        .workspaceGitHubPullRequestFiles(
+          prNumber,
+          undefined,
+          undefined,
+          ...(repo ? [repo] : []),
+        ),
+    [client, props.workspaceCwd],
   );
-  const localSearch = useMemo(() => {
-    const sanitized = sanitizeServerSearchQuery(searchInput);
-    if (
-      sanitized !== undefined &&
-      committedSearch !== undefined &&
-      sanitized === committedSearch
-    ) {
-      return '';
-    }
-    return searchInput;
-  }, [searchInput, committedSearch]);
-  const visiblePullRequests = useMemo(
-    () =>
-      filterAndSortPullRequests(rawPullRequests, {
-        search: localSearch,
-        quickFilter,
-        sortOrder,
-        watchIndex,
-      }),
-    [rawPullRequests, localSearch, quickFilter, sortOrder, watchIndex],
-  );
-
-  const isDefaultView =
-    stateFilter === 'open' &&
-    quickFilter === 'all' &&
-    !searchInput.trim() &&
-    committedSearch === undefined;
-
-  const subtitle = !list?.available
-    ? undefined
-    : isDefaultView
-      ? t('githubPrs.subtitle', { count: rawPullRequests.length })
-      : visiblePullRequests.length !== rawPullRequests.length
-        ? t('workspacePrsS2.subtitleFiltered', {
-            visible: visiblePullRequests.length,
-            total: rawPullRequests.length,
-          })
-        : t('workspacePrsS2.subtitleStateCount', {
-            count: visiblePullRequests.length,
-            state: t(`workspacePrsS2.state.${stateFilter}`),
-          });
-
-  useEffect(() => {
-    onSubtitleChange?.(subtitle);
-  }, [onSubtitleChange, subtitle]);
-
-  const showFilterBar =
-    failure !== 'github_cli_unavailable' &&
-    !(list !== null && !list.available) &&
-    (list !== null || !isDefaultView);
-
-  let body: ReactNode;
-  if (loading && list === null) {
-    body = <div className={styles.placeholder}>{t('githubPrs.loading')}</div>;
-  } else if (failure === 'github_cli_unavailable') {
-    body = (
-      <div className={styles.placeholder}>{t('githubPrs.cliUnavailable')}</div>
-    );
-  } else if (failure !== null) {
-    body = <div className={styles.placeholder}>{t('githubPrs.error')}</div>;
-  } else if (!list || !list.available) {
-    body = (
-      <div className={styles.placeholder}>{t('githubPrs.unavailable')}</div>
-    );
-  } else if (rawPullRequests.length === 0) {
-    body = (
-      <div className={styles.placeholder}>
-        {isDefaultView ? (
-          t('githubPrs.empty')
-        ) : (
-          <div className={styles.emptyFiltered}>
-            <span>
-              {quickFilter === 'all' && !searchInput.trim()
-                ? t('workspacePrsS2.emptyState', {
-                    state: t(`workspacePrsS2.state.${stateFilter}`),
-                  })
-                : t('workspacePrsS2.emptyFiltered')}
-            </span>
-            <button
-              type="button"
-              className={styles.resetFiltersBtn}
-              onClick={handleResetFilters}
-            >
-              {t('workspacePrsS2.resetFilters')}
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  } else if (visiblePullRequests.length === 0) {
-    body = (
-      <div className={styles.placeholder}>
-        <div className={styles.emptyFiltered}>
-          <span>{t('workspacePrsS2.emptyFiltered')}</span>
-          <button
-            type="button"
-            className={styles.resetFiltersBtn}
-            onClick={handleResetFilters}
-          >
-            {t('workspacePrsS2.resetFilters')}
-          </button>
-        </div>
-      </div>
-    );
-  } else {
-    body = (
-      <div className={styles.prList}>
-        {visiblePullRequests.map((pr) => (
-          <PullRequestRow
-            key={pr.number}
-            pr={pr}
-            now={now}
-            workspaceCwd={workspaceCwd}
-            sessionId={sessionId}
-            linkedSessions={findLinkedSessionsForPr(linksByPrUrl, pr.url)}
-            onOpenSession={onOpenSession}
-            onNewWorktreeSession={onNewWorktreeSession}
-            onBoundToSession={recordBoundSession}
-          />
-        ))}
-      </div>
-    );
-  }
-
   return (
-    <div className={styles.content}>
-      {showFilterBar && (
-        <GitHubPrsFilterBar
-          searchInput={searchInput}
-          onSearchInputChange={handleSearchInputChange}
-          onSearchSubmit={handleSearchSubmit}
-          stateFilter={stateFilter}
-          onStateFilterChange={handleStateFilterChange}
-          quickFilter={quickFilter}
-          onQuickFilterChange={handleQuickFilterChange}
-          sortOrder={sortOrder}
-          onSortOrderChange={setSortOrder}
-          counts={counts}
-          truncated={Boolean(list?.truncated)}
-          loadedCount={rawPullRequests.length}
-          limit={list?.limit ?? limit}
-          loading={loading}
-          onLoadMore={setLimit}
-        />
-      )}
-      {body}
-    </div>
+    <GitHubPrsContentInner
+      {...props}
+      listPullRequests={listPullRequests}
+      detailListFiles={detailListFiles}
+      decisionSupported={decisionSupported}
+      renderDecisionConsole={(args) => <PrDecisionConsole {...args} />}
+      renderPrRowActions={(args) => <GitHubPrRowActions {...args} />}
+      supportsRefresh={supportsRefresh}
+      onReload={refreshSessionLinks}
+      readOnly={false}
+      stackSessions={stackSessions}
+      linksByPrUrl={linksByPrUrl}
+      activityByPrUrl={activityByPrUrl}
+      recordBoundSession={recordBoundSession}
+    />
   );
 }

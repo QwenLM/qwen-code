@@ -204,6 +204,9 @@ public class ManagedSideQueryService {
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 1000)
     public void reconcile() {
+        if (!settings.isSideQueriesEnabled() && executions.isEmpty()) {
+            return;
+        }
         try {
             queries.reconcileExpired();
         } catch (RuntimeException unavailable) {

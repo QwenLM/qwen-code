@@ -152,7 +152,6 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'timeline.noActivity': 'لا يوجد نشاط',
   'timeline.sessionTimeline': 'الخط الزمني للجلسة',
   'timeline.outline': 'فهرس المحادثة',
-  'turn.failedCalls': (v) => `استدعاءات فاشلة: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `الجولة ${v?.index ?? 0}`,
   'timeline.chapter': 'فصل من المحادثة',
   'timeline.chapterTurns': (v) => `الجولات (${v?.count ?? 0})`,
@@ -449,6 +448,16 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`
       : 'الملف غير موجود في مساحة العمل',
+  'turnOutputs.sourceChanged': 'تم تعديل الملف المصدر بعد النشر',
+  'turnOutputs.sourceMissing': 'الملف المصدر غير موجود',
+  'turnOutputs.sourceUnavailable': 'الملف المصدر غير متاح',
+  'turnOutputs.downloadCurrentSource': 'تنزيل المصدر الحالي',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `تنزيل ${v?.name ?? ''} (تم تعديل الملف المصدر بعد النشر)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `لم يتم العثور على الملف المصدر في مساحة العمل: ${v.path}`
+      : 'لم يتم العثور على الملف المصدر في مساحة العمل',
   'retry.hint': 'اضغط Ctrl+Y أو انقر لإعادة المحاولة',
   'system.taskNotification': 'إشعار مهمة',
   'background.result': 'نتيجة الخلفية',
@@ -458,6 +467,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'background.details': 'عرض التفاصيل',
   'background.source': 'المصدر',
   'background.pending': 'في انتظار المعالجة',
+  'background.pendingCompact': 'قيد الانتظار',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} جولات أمر صدفة في الخلفية`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} جولات مراقبة`,
@@ -518,8 +528,6 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'managed.shell.unavailable': 'أوامر الصدفة غير متاحة في هذه الجلسة.',
   'managed.shell.idle': 'انتظر حتى تصبح الجلسة خاملة قبل تشغيل أمر الصدفة.',
   'managed.shell.textOnly': 'أدخل أمراً دون مرفقات.',
-  'managed.userShell.timedOut': 'انتهت المهلة',
-  'managed.userShell.exitCode': (v) => `رمز الخروج: ${v?.code}`,
   'shell.result.timedOut': 'انتهت المهلة',
   'shell.result.notices': 'ملاحظات',
   'shell.result.truncated': 'تم اقتطاع معاينة المخرجات',
@@ -545,6 +553,20 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'shell.result.empty': 'لا توجد مخرجات',
   'shell.result.unavailable': 'المخرجات غير متوفرة لاستدعاء الأداة هذا.',
   'shell.result.exited': (v) => `خرج بالرمز ${v?.code}`,
+  'shell.wait.title': 'انتظار مؤقت',
+  'shell.wait.planned': 'المدة المخططة',
+  'shell.wait.actual': 'المدة الفعلية',
+  'shell.card.aborted': 'تم الإيقاف',
+  'shell.card.timedOut': 'انتهت المهلة',
+  'shell.card.failed': 'فشل',
+  'shell.card.exitCode': (v) => `رمز الخروج ${v?.code}`,
+  'shell.card.rerun': 'تشغيل مرة أخرى',
+  'shell.card.edit': 'تحرير الأمر',
+  'shell.card.stop': 'إيقاف',
+  'shell.card.openTerminal': 'فتح في الطرفية',
+  'shell.card.expand': 'عرض الكل',
+  'shell.card.collapse': 'عرض أقل',
+  'shell.card.copyOutput': 'نسخ المخرجات',
   'turnCalls.open': 'عرض استدعاءات الأدوات',
   'turnCalls.arguments': 'الوسائط',
   'turnCalls.result': 'النتيجة',
@@ -610,6 +632,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'mcp.startingNote':
     'ملاحظة: قد يستغرق البدء الأول وقتاً أطول. سيتم تحديث توفر الأدوات تلقائياً.',
   'mcp.source': 'المصدر',
+  'mcp.source.bundled': 'مدمج',
   'mcp.source.extension': 'الإضافة',
   'mcp.source.project': 'MCP المشروع (.mcp.json)',
   'mcp.source.workspace': 'إعدادات مساحة العمل',
@@ -621,6 +644,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'mcp.status.needsApproval': 'يتطلب موافقة',
   'mcp.status.rejected': 'مرفوض',
   'mcp.status.connected': 'متصل',
+  'mcp.status.standby': 'في وضع الاستعداد',
   'mcp.status.disconnectedTitle': 'غير متصل',
   'mcp.status.disabled': 'معطّل',
   'mcp.status.starting': 'جارٍ البدء... (قد يستغرق البدء الأول وقتاً أطول)',
@@ -738,16 +762,38 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'stats.toolTime': 'زمن الأدوات',
   'stats.total': 'الإجمالي',
   'stats.totalReviewed': 'إجمالي الاقتراحات المراجعة:',
+  'stats.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
   'contextUsage.remaining': 'المتبقي',
   'contextUsage.advanced': 'متقدم · الاستخدام حسب الفئة',
   'contextUsage.snapshot': 'لقطة',
   'contextUsage.viewCurrent': 'عرض السياق الحالي',
   'contextUsage.compressing': 'جارٍ الضغط…',
   'contextCompression.result': (v) =>
-    `تم ضغط السياق ${v?.from ?? ''} ← ${v?.to ?? ''}`,
+    `تم ضغط السياق · ${v?.from ?? ''} ← ${v?.to ?? ''} رمز`,
   'contextCompression.instructionsTruncated': (v) =>
     `تم اقتطاع تعليمات الضغط إلى ${v?.max ?? ''} حرفاً.`,
   'contextCompression.noop': 'لا حاجة للضغط.',
+  'reasoning.effort': 'الجهد',
+  'reasoning.effort.none': 'إيقاف',
+  'reasoning.effort.default': 'تشغيل',
+  'reasoning.effort.low': 'منخفض',
+  'reasoning.effort.medium': 'متوسط',
+  'reasoning.effort.high': 'مرتفع',
+  'reasoning.effort.xhigh': 'فائق الارتفاع',
+  'reasoning.effort.max': 'الأقصى',
+  'timelineDivider.model': (v) => `النموذج · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `النموذج · ${v?.from ?? ''} ← ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `جارٍ تبديل النموذج · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `جارٍ تبديل النموذج · ${v?.from ?? ''} ← ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `جهد التفكير · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `جهد التفكير · ${v?.from ?? ''} ← ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `جارٍ تحديث جهد التفكير · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `جارٍ تحديث جهد التفكير · ${v?.from ?? ''} ← ${v?.to ?? ''}…`,
   'trajectory.inspector.truncated': 'تم اقتطاع المحتوى',
   'trajectory.inspector.expand': 'عرض المزيد',
   'todo.allDone': 'اكتملت جميع المهام',
@@ -883,6 +929,15 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   },
   'turn.stopped': 'لقد ألغيت هذا الطلب',
   'turn.stoppedAfter': (v) => `لقد ألغيت هذا الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'تم إيقاف الطلب',
+  'turn.stoppedNeutralAfter': (v) =>
+    `تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout': 'انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout': 'انتهت مهلة انتظار إجابتك؛ تم إيقاف الطلب',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `انتهت مهلة انتظار إجابتك؛ تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
   'message.renderError': 'تعذر عرض هذه الرسالة.',
   'tasks.title': 'مهام الخلفية',
   'tasks.empty': 'لا توجد مهام قيد التشغيل حالياً',
@@ -891,6 +946,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tasks.alreadyStopped': 'المهمة متوقفة بالفعل',
   'tasks.moreAbove': (v) => `^ ${v?.count ?? 0} أخرى بالأعلى`,
   'tasks.moreBelow': (v) => `v ${v?.count ?? 0} أخرى بالأسفل`,
+  'tasks.starting': 'جارٍ البدء',
   'tasks.running': 'قيد التشغيل',
   'tasks.pausing': 'جارٍ الإيقاف المؤقت',
   'tasks.completed': 'مكتمل',
@@ -901,7 +957,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tasks.kind.monitor': 'مراقب',
   'tasks.kind.workflow': 'سير عمل',
   'workflow.graph.waiting': 'في انتظار إرسال أول وكيل…',
-  'workflow.graph.notRecorded': 'لم يُحفظ مخطط تنفيذ لهذا التشغيل.',
+  'workflow.graph.notRecorded': 'لا تتوفر تفاصيل إرسال الوكلاء.',
   'workflow.inline.loading': 'جارٍ تحميل تنفيذ سير العمل المباشر…',
   'workflow.inline.unavailable':
     'تشغيل سير العمل هذا لم يعد متاحاً في الجلسة الحالية.',
@@ -1080,6 +1136,10 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
     const c = v?.count ?? 0;
     return `تم طرح ${arPlural(c, '0 أسئلة', 'سؤال واحد', 'سؤالين', `${c} أسئلة`, `${c} سؤالاً`, `${c} سؤال`)}`;
   },
+  'toolGroup.summary.waited': (v) => {
+    const c = v?.count ?? 0;
+    return `تم الانتظار ${arPlural(c, '0 مرات', 'مرة واحدة', 'مرتين', `${c} مرات`, `${c} مرة`, `${c} مرة`)}`;
+  },
   'toolGroup.summary.otherTools': (v) => {
     const c = v?.count ?? 0;
     return `تم استدعاء ${arPlural(c, '0 أدوات أخرى', 'أداة أخرى واحدة', 'أداتين أخريين', `${c} أدوات أخرى`, `${c} أداة أخرى`, `${c} أداة أخرى`)}`;
@@ -1105,5 +1165,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'thinking.cancelTranslation': 'إلغاء',
   'thinking.closeTranslation': 'إغلاق',
   'thinking.inputTokens': (v) => `رموز الإدخال: ${v?.count ?? '--'}`,
+  'localFiles.device': 'على الجهاز',
+  'localFiles.workspace': 'مساحة العمل',
   'thinking.outputTokens': (v) => `رموز الإخراج: ${v?.count ?? '--'}`,
 };

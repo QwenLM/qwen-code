@@ -105,8 +105,10 @@ function runDeferredTask(name: string, task: () => Promise<void> | void): void {
  * invokes this cleanup again to avoid leaving an active IDE connection behind a
  * stale startup failure state.
  */
-async function disconnectIdeAfterDeferredTimeout(): Promise<void> {
-  const ideClient = await IdeClient.getInstance();
+async function disconnectIdeAfterDeferredTimeout(
+  sandboxed: boolean,
+): Promise<void> {
+  const ideClient = await IdeClient.getInstance({ sandboxed });
   await ideClient.disconnect();
 }
 
@@ -252,11 +254,12 @@ export function startPostRenderPrefetches(
       });
       try {
         const { connectIdeForStartup } = await import('../core/initializer.js');
+        const sandboxed = Boolean(config.getShellExecutionSandbox?.());
         await withTimeout(
           connectIdeForStartup(config),
           'ide_connect',
           DEFERRED_IDE_CONNECT_TIMEOUT_MS,
-          disconnectIdeAfterDeferredTimeout,
+          () => disconnectIdeAfterDeferredTimeout(sandboxed),
         );
         appEvents.emit(AppEvent.StartupIdeConnectionStatusChanged, {
           state: 'connected',

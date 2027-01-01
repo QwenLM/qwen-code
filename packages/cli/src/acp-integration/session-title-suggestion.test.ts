@@ -205,7 +205,7 @@ describe('handleSessionTitleSuggest', () => {
     expect(second.size).toBe(0);
   });
 
-  it('reports a server-side generation timeout as model_error rather than aborted', async () => {
+  it('reports a server-side generation timeout as timeout rather than aborted', async () => {
     vi.useFakeTimers();
     try {
       const { config } = makeConfig({
@@ -245,7 +245,7 @@ describe('handleSessionTitleSuggest', () => {
       expect(result).toEqual({
         sessionId: VALID_ID,
         title: null,
-        reason: 'model_error',
+        reason: 'timeout',
       });
     } finally {
       vi.useRealTimers();

@@ -109,6 +109,7 @@ export const GIT_METADATA_RESTORE_KEYS = [
   'GIT_COMMITTER_DATE',
   'GIT_SSL_CAINFO',
   'GIT_SSL_CAPATH',
+  'GIT_CEILING_DIRECTORIES',
 ] as const;
 const GIT_METADATA_KEYS = new Set(
   GIT_METADATA_RESTORE_KEYS.map((key) => key.toLowerCase()),

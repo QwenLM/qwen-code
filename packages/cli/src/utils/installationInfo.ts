@@ -6,12 +6,15 @@
 
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isGitRepository } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import {
+  isBunRuntime,
+  type JsRuntime,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
-import { getNpmNodePath } from './npm-runtime.js';
+import { getNpmCliPackage, getNpmNodePath } from './npm-runtime.js';
 
 export enum PackageManager {
   NPM = 'npm',
@@ -246,10 +249,24 @@ export async function getHomebrewLatestVersion(
   }
 }
 
+export function isAotPreview(): boolean {
+  return process.execPath.endsWith('/lib/qwen-aot') && isBunRuntime();
+}
+
 export function getInstallationInfo(
   projectRoot: string,
   isAutoUpdateEnabled: boolean,
 ): InstallationInfo {
+  if (isAotPreview()) {
+    return (
+      getStandaloneInstallInfo(process.execPath, isAutoUpdateEnabled) ?? {
+        packageManager: PackageManager.UNKNOWN,
+        isGlobal: false,
+        updateMessage:
+          'AOT installation is incomplete. Reinstall the preview archive.',
+      }
+    );
+  }
   const cliPath = process.argv[1];
   if (!cliPath) {
     return { packageManager: PackageManager.UNKNOWN, isGlobal: false };
@@ -300,8 +317,12 @@ export function getInstallationInfo(
       return standaloneInfo;
     }
 
+    const npmCliPackage = getNpmCliPackage(realPath);
+    const npmPackage = npmCliPackage?.name ?? '@qwen-code/qwen-code';
+    const isDualEngine = npmCliPackage?.isDualEngine ?? false;
+
     // Check for Homebrew
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' && !isDualEngine) {
       try {
         // We do not support homebrew for now, keep forward compatibility for future use
         childProcess.execSync('brew list -1 | grep -q "^qwen-code$"', {
@@ -320,7 +341,7 @@ export function getInstallationInfo(
 
     // Check for pnpm
     if (realPath.includes('/.pnpm/global')) {
-      const updateCommand = 'pnpm add -g @qwen-code/qwen-code@latest';
+      const updateCommand = `pnpm add -g ${npmPackage}@latest`;
       return {
         packageManager: PackageManager.PNPM,
         isGlobal: true,
@@ -333,7 +354,7 @@ export function getInstallationInfo(
 
     // Check for yarn
     if (realPath.includes('/.yarn/global')) {
-      const updateCommand = 'yarn global add @qwen-code/qwen-code@latest';
+      const updateCommand = `yarn global add ${npmPackage}@latest`;
       return {
         packageManager: PackageManager.YARN,
         isGlobal: true,
@@ -353,7 +374,7 @@ export function getInstallationInfo(
       };
     }
     if (realPath.includes('/.bun/bin')) {
-      const updateCommand = 'bun add -g @qwen-code/qwen-code@latest';
+      const updateCommand = `bun add -g ${npmPackage}@latest`;
       return {
         packageManager: PackageManager.BUN,
         isGlobal: true,
@@ -406,19 +427,20 @@ export function getInstallationInfo(
       return {
         packageManager: PackageManager.NPM,
         isGlobal: true,
-        updateMessage:
-          'Update requires sudo. Please run: sudo npm install -g @qwen-code/qwen-code@latest',
+        updateMessage: `Update requires sudo. Please run: sudo npm install -g ${npmPackage}@latest`,
       };
     }
 
-    const updateCommand = 'npm install -g @qwen-code/qwen-code@latest';
+    const updateCommand = `npm install -g ${npmPackage}@latest`;
     return {
       packageManager: PackageManager.NPM,
       isGlobal: true,
-      updateCommand,
-      updateMessage: isAutoUpdateEnabled
-        ? 'Installed with npm. Attempting to automatically update now...'
-        : `Please run ${updateCommand} to update`,
+      // The managed npm updater stages only the single-engine 0.x package.
+      updateCommand: isDualEngine ? undefined : updateCommand,
+      updateMessage:
+        isAutoUpdateEnabled && !isDualEngine
+          ? 'Installed with npm. Attempting to automatically update now...'
+          : `Please run ${updateCommand} to update`,
     };
   } catch (error) {
     debugLogger.error('Failed to detect installation info:', error);
@@ -447,7 +469,10 @@ function getStandaloneInstallInfo(
   isAutoUpdateEnabled: boolean,
 ): InstallationInfo | null {
   const installDir = standaloneInstallDirForCliPath(realPath);
-  if (!installDir || !isStandaloneInstallDir(installDir)) {
+  if (
+    !installDir ||
+    !isStandaloneInstallDir(installDir, realPath.endsWith('/lib/qwen-aot'))
+  ) {
     return null;
   }
 
@@ -462,22 +487,28 @@ function getStandaloneInstallInfo(
     isGlobal: true,
     isStandalone: true,
     standaloneDir: installDir,
-    updateMessage: isAutoUpdateEnabled
-      ? 'Standalone install detected. Attempting to automatically update now...'
-      : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,
+    updateMessage: realPath.endsWith('/lib/qwen-aot')
+      ? isAutoUpdateEnabled
+        ? 'Standalone install detected. Attempting to automatically update now...'
+        : 'Use the preview bin/qwen update to update from the isolated Bun AOT preview channel.'
+      : isAutoUpdateEnabled
+        ? 'Standalone install detected. Attempting to automatically update now...'
+        : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,
   };
 }
 
 function standaloneInstallDirForCliPath(realPath: string): string | null {
   const normalized = realPath.replace(/\\/g, '/');
-  const suffix = '/lib/cli.js';
+  const suffix = normalized.endsWith('/lib/qwen-aot')
+    ? '/lib/qwen-aot'
+    : '/lib/cli.js';
   if (!normalized.endsWith(suffix)) {
     return null;
   }
   return realPath.slice(0, -suffix.length);
 }
 
-function isStandaloneInstallDir(installDir: string): boolean {
+function isStandaloneInstallDir(installDir: string, aot: boolean): boolean {
   try {
     const manifestPath = path.join(installDir, 'manifest.json');
     if (!fs.existsSync(manifestPath)) {
@@ -488,6 +519,7 @@ function isStandaloneInstallDir(installDir: string): boolean {
       name?: unknown;
       target?: unknown;
       runtime?: unknown;
+      flavor?: unknown;
     };
     // Manifest format is produced by writeManifest in create-standalone-package.js.
     if (
@@ -498,6 +530,15 @@ function isStandaloneInstallDir(installDir: string): boolean {
       return false;
     }
 
+    if (aot || manifest.flavor === 'bun-aot-preview') {
+      return (
+        aot &&
+        manifest.flavor === 'bun-aot-preview' &&
+        manifest.runtime === 'bun' &&
+        manifest.target === process.platform + '-' + process.arch &&
+        hasStandaloneArchiveLayout(installDir, manifest.target, 'bun', true)
+      );
+    }
     const runtime: JsRuntime = manifest.runtime === 'bun' ? 'bun' : 'node';
     // Installs from before the v0.18.1 entry-point floor only have the
     // installer's launcher; later archives ship the entry point plus the
@@ -563,13 +604,19 @@ export function hasStandaloneArchiveLayout(
   installDir: string,
   target: string,
   runtime: JsRuntime,
+  aot = false,
 ): boolean {
-  const { entryPoint, interpreter } = standaloneRuntimePaths(
+  const { entryPoint, interpreter, launcher } = standaloneRuntimePaths(
     installDir,
     target,
     runtime,
   );
   return (
+    (!aot ||
+      (fs.existsSync(launcher) &&
+        isStandaloneRuntimeFile(launcher) &&
+        fs.existsSync(path.join(installDir, 'lib', 'qwen-aot')) &&
+        isStandaloneRuntimeFile(path.join(installDir, 'lib', 'qwen-aot')))) &&
     fs.existsSync(entryPoint) &&
     fs.existsSync(interpreter) &&
     isStandaloneRuntimeFile(interpreter)

@@ -19,6 +19,11 @@ class JdbcRuntimeRetentionMySqlIT {
     }
 
     @Test
+    void independentExternalStorageCanUseTheSameMountPathOnMySql() throws Exception {
+        withFreshDatabase(JdbcPlacementGuardTest::verifyExternalPlacement);
+    }
+
+    @Test
     void separateEphemeralExtensionPlacementsMayShareTheWorkerPathOnMySql() throws Exception {
         withFreshDatabase(JdbcPlacementGuardTest::verifyEphemeralPlacement);
     }

@@ -21,6 +21,7 @@ import {
   type AttachmentExternalContext,
   AgentListingDeltaAttachment,
   AgentMentionAttachment,
+  isToolDeclaredForAttachment,
 } from '../types.js';
 import { runLogger } from '../../utils/runLogger.js';
 import { AGENT_TOOL_NAME } from '../../tools/tool-names.js';
@@ -48,10 +49,11 @@ export function getPolicyFilteredAgentListing(
   const registry = externalContext?.agentRegistry;
   if (!registry) return undefined;
 
-  const toolRegistry = externalContext?.toolRegistry;
-  if (toolRegistry && !toolRegistry.hasToolEnabled(AGENT_TOOL_NAME)) {
+  if (isToolDeclaredForAttachment(externalContext, AGENT_TOOL_NAME) === false) {
     return [];
   }
+
+  const toolRegistry = externalContext?.toolRegistry;
 
   if (toolRegistry?.getTool) {
     const agentTool = asAgentPolicyView(toolRegistry.getTool(AGENT_TOOL_NAME));
@@ -124,7 +126,12 @@ export function getAgentListingDeltaAttachments(
 
   const currentNames = new Set(listing.map((a) => a.name));
   const descriptionByName = new Map(
-    listing.map((a) => [a.name, a.description]),
+    listing.map((a) => [
+      a.name,
+      a.toolPolicy
+        ? `${a.description} (Tools: ${a.toolPolicy})`
+        : a.description,
+    ]),
   );
 
   const announced = ctx.announcedAgentTypes;
@@ -181,8 +188,11 @@ export function getAgentListingDeltaAttachments(
     announcedDescriptions.set(name, description);
   }
 
-  const addedLines = addedTypes.map(
-    (name) => `- ${name}: ${descriptionByName.get(name) ?? ''}`,
+  const addedLines = addedTypes.map((name) =>
+    AgentListingDeltaAttachment.formatLine(
+      name,
+      descriptionByName.get(name) ?? '',
+    ),
   );
 
   runLogger.log(

@@ -14,6 +14,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -83,39 +84,49 @@ public final class LeaseRenewalRunner implements AutoCloseable {
         return Math.max(1L, Math.min(renewInterval.toMillis(), leaseDuration.toMillis() / 3L));
     }
 
-    public RenewalHandle startFixedDelay(long periodMillis, BooleanSupplier renew,
-            Consumer<RuntimeException> onError) throws RejectedExecutionException {
+    public RenewalHandle startFixedDelay(Duration leaseDuration, long periodMillis,
+            BooleanSupplier renew, Consumer<RuntimeException> onError)
+            throws RejectedExecutionException {
         AtomicBoolean leaseLost = new AtomicBoolean();
-        ScheduledFuture<?> future = renewals.scheduleWithFixedDelay(() -> {
-            try {
-                if (!renew.getAsBoolean()) {
-                    leaseLost.set(true);
-                }
-            } catch (RuntimeException error) {
-                leaseLost.set(true);
-                onError.accept(error);
-            }
-        }, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> future = renewals.scheduleWithFixedDelay(
+                renewal(leaseDuration, periodMillis, leaseLost, renew, () -> {}, onError),
+                periodMillis, periodMillis, TimeUnit.MILLISECONDS);
         return new RenewalHandle(leaseLost, future);
     }
 
-    public RenewalHandle startFixedRate(long periodMillis, BooleanSupplier renew,
-            Runnable onRenewed, Consumer<RuntimeException> onError)
+    public RenewalHandle startFixedRate(Duration leaseDuration, long periodMillis,
+            BooleanSupplier renew, Runnable onRenewed, Consumer<RuntimeException> onError)
             throws RejectedExecutionException {
         AtomicBoolean leaseLost = new AtomicBoolean();
-        ScheduledFuture<?> future = renewals.scheduleAtFixedRate(() -> {
+        ScheduledFuture<?> future = renewals.scheduleAtFixedRate(
+                renewal(leaseDuration, periodMillis, leaseLost, renew, onRenewed, onError),
+                periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+        return new RenewalHandle(leaseLost, future);
+    }
+
+    // A refused renewal proves the lease is gone. A failed one proves nothing:
+    // the lease stays held until the next attempt could no longer reach it.
+    private static Runnable renewal(Duration leaseDuration, long periodMillis,
+            AtomicBoolean leaseLost, BooleanSupplier renew, Runnable onRenewed,
+            Consumer<RuntimeException> onError) {
+        long retryableNanos = TimeUnit.MILLISECONDS.toNanos(leaseDuration.toMillis() - periodMillis);
+        AtomicLong renewedAt = new AtomicLong(System.nanoTime());
+        return () -> {
+            long startedAt = System.nanoTime();
             try {
                 if (!renew.getAsBoolean()) {
                     leaseLost.set(true);
                 } else if (!leaseLost.get()) {
+                    renewedAt.set(startedAt);
                     onRenewed.run();
                 }
             } catch (RuntimeException error) {
-                leaseLost.set(true);
+                if (System.nanoTime() - renewedAt.get() >= retryableNanos) {
+                    leaseLost.set(true);
+                }
                 onError.accept(error);
             }
-        }, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
-        return new RenewalHandle(leaseLost, future);
+        };
     }
 
     public ScheduledFuture<?> scheduleWithFixedDelay(Runnable command, long periodMillis)

@@ -93,8 +93,11 @@ export function getToolbarExpansionBudget({
   currentExpansionWidth: number;
   gap: number;
 }): number {
-  const fixedLeadingWidth = Math.max(0, leadingWidth - currentExpansionWidth);
-  return Math.max(0, toolbarWidth - rightWidth - fixedLeadingWidth - gap);
+  const fixedWidth = Math.max(
+    0,
+    leadingWidth + rightWidth - currentExpansionWidth,
+  );
+  return Math.max(0, toolbarWidth - fixedWidth - gap);
 }
 
 export type MobileComposerLayoutTier = 'narrow' | 'medium' | 'wide';
@@ -138,7 +141,6 @@ export function resolveMobileComposerRows({
   hasSessionControls: boolean;
   modelLabelReady: boolean;
   visibility: Readonly<{
-    mode: boolean;
     plan: boolean;
     workflow: boolean;
     model: boolean;
@@ -147,7 +149,6 @@ export function resolveMobileComposerRows({
   mobileContextRowVisible: boolean;
   mobileBelowContextRowVisible: boolean;
   showMobileControlsRow: boolean;
-  showModeLabel: boolean;
   showPlanLabel: boolean;
   showWorkflowLabel: boolean;
   showModelLabel: boolean;
@@ -178,7 +179,6 @@ export function resolveMobileComposerRows({
       (!mobileFocused || contextMenuOpen) &&
       hasBelowContext,
     showMobileControlsRow,
-    showModeLabel: showMobileControlsRow ? true : visibility.mode,
     showPlanLabel: showMobileControlsRow ? true : visibility.plan,
     showWorkflowLabel: showMobileControlsRow ? true : visibility.workflow,
     showModelLabel: showMobileControlsRow ? modelLabelReady : visibility.model,
@@ -239,5 +239,110 @@ export function resolveToolbarModelLabel({
     modelLabel: nextConfirmedModelLabel,
     modelLabelReady: Boolean(nextConfirmedModelLabel),
     nextConfirmedModelLabel,
+  };
+}
+
+export function measureMobileLiveToolbarBudget({
+  toolbarWidth,
+  leadingWidth,
+  currentExpansionWidth,
+  gap,
+  toolbarRight,
+  rightGap,
+  toggle,
+  isMobile,
+  showAddMenuAction,
+  mobileVoiceActive,
+  liveVoiceSupported,
+  liveInlineAllowed,
+}: {
+  toolbarWidth: number;
+  leadingWidth: number;
+  currentExpansionWidth: number;
+  gap: number;
+  toolbarRight: HTMLElement;
+  rightGap: number;
+  toggle: HTMLElement | null;
+  isMobile: boolean;
+  showAddMenuAction: boolean;
+  mobileVoiceActive: boolean;
+  liveVoiceSupported: boolean;
+  liveInlineAllowed: boolean;
+}): {
+  labelBudget: number;
+  mobileLiveTriggerFits: boolean;
+} {
+  const toggleSpace = toggle
+    ? toggle.getBoundingClientRect().width + rightGap
+    : 0;
+  const liveInline = isMobile
+    ? toolbarRight.querySelector<HTMLElement>(
+        '[data-web-shell-live-inline-trigger]',
+      )
+    : null;
+  const liveInlineSpace = liveInline
+    ? liveInline.getBoundingClientRect().width +
+      (Number.parseFloat(getComputedStyle(liveInline).marginInlineStart) || 0) +
+      rightGap
+    : 0;
+  const liveInlineActive = liveInline?.dataset.active === 'true';
+  // Measure direct visible children excluding optional controls so a transient
+  // flex-wrap frame cannot under-report toolbarRight's width while Live is enabled.
+  let unwrappedRightWidth = 0;
+  if (isMobile && liveVoiceSupported) {
+    let visibleChildren = 0;
+    for (const child of Array.from(toolbarRight.children)) {
+      if (
+        child === toggle ||
+        (liveInline !== null &&
+          (child === liveInline || child.contains(liveInline)))
+      ) {
+        continue;
+      }
+      const rect = child.getBoundingClientRect();
+      if (rect.width <= 0) continue;
+      const style = getComputedStyle(child);
+      unwrappedRightWidth +=
+        rect.width +
+        (Number.parseFloat(style.marginLeft) || 0) +
+        (Number.parseFloat(style.marginRight) || 0);
+      visibleChildren += 1;
+    }
+    if (visibleChildren > 1) {
+      unwrappedRightWidth += rightGap * (visibleChildren - 1);
+    }
+  }
+  const effectiveRightWidth = Math.max(
+    toolbarRight.getBoundingClientRect().width - toggleSpace - liveInlineSpace,
+    unwrappedRightWidth,
+  );
+  const availableWidth = getToolbarExpansionBudget({
+    toolbarWidth,
+    leadingWidth,
+    rightWidth: Math.ceil(effectiveRightWidth),
+    currentExpansionWidth,
+    gap,
+  });
+  const liveSlotWidth = Math.ceil(46 + rightGap);
+  // On mobile when Live Voice is enabled, reserve the inline action slot before
+  // optional chip labels expand so a short model name never evicts the Live
+  // button while a longer model name keeps it.
+  const mobileLiveTriggerFits =
+    isMobile &&
+    showAddMenuAction &&
+    !mobileVoiceActive &&
+    liveInlineAllowed &&
+    availableWidth >= liveSlotWidth;
+  // When the inactive trigger does not fit on narrow screens (e.g. 375px), an
+  // active Live call still force-mounts the trigger; deduct its live width from
+  // labelBudget so optional chip labels cannot expand into the active button.
+  const reservedLiveWidth = mobileLiveTriggerFits
+    ? liveSlotWidth
+    : liveInlineActive
+      ? Math.ceil(liveInlineSpace)
+      : 0;
+  return {
+    labelBudget: Math.max(0, availableWidth - reservedLiveWidth),
+    mobileLiveTriggerFits,
   };
 }

@@ -116,6 +116,24 @@ rendering. See the
 [package README](https://github.com/QwenLM/qwen-code/blob/main/packages/web-shell/README.md)
 for those variants and the prop contract.
 
+To hide `/approval-mode` from suggestions in the main composer, split panes
+and side sessions, pass `hiddenSlashCommands={['approval-mode']}`. This also
+hides the entry in local `/help`. Use `allowedApprovalModes={[]}` separately
+to disable the picker. Neither option restricts access to the daemon API.
+
+By default, `hiddenSlashCommands` matches commands and skills by name. Hiding `diff`
+also removes a user or workspace skill named `diff` from skill suggestions
+and the `skills` list passed to `renderFooter`. To hide only built-ins and keep
+same-named skills and custom commands, set `hiddenSlashCommandScope="builtins"`
+as the VS Code companion does. This changes only suggestions and local help.
+Managed sessions use a separate command list.
+
+Manual submission still depends on the composer. For example, suppose the
+host hides `plan`, the session is idle, Plan mode is available, and the host
+does not intercept the command. Typing `/plan on` in the main composer sends
+the literal text as a prompt. A split pane or side session handles the same
+command locally and enables Plan mode for that session.
+
 ## Two things to know before designing
 
 **The daemon does not run inference in-process.** It spawns `qwen --acp` child
@@ -143,9 +161,9 @@ hand the daemon token to browsers. Containerised deployments must apply the
 same listener, token, and browser-origin rules. Multi-tenant deployments also
 require an external orchestrator with separate daemons for independent
 security principals — see
-[Deployment and security notes](../users/qwen-serve.md#deployment-and-security-notes)
+[Before you expose it](../users/qwen-serve.md#before-you-expose-it)
 and
-[Multi-session & multi-workspace deployment](../users/qwen-serve.md#multi-session--multi-workspace-deployment)
+[Multi-session & multi-workspace deployment](../users/qwen-serve-sessions.md#multi-session--multi-workspace-deployment)
 in the user guide.
 
 Configured channel webhook ingress (`POST /channels/:channelName/webhooks/:source`)
@@ -196,7 +214,7 @@ every platform `GET /mcp-app-sandbox`. Pass the token by environment rather than
 The Bash examples below pass the Authorization header through a file descriptor
 using the shell's `printf` builtin, keeping the token out of curl's arguments.
 They require Bash, curl, and jq. For cross-device access, terminate TLS as
-described in [HTTPS / TLS for mobile and cross-device access](../users/qwen-serve.md#https--tls-for-mobile--cross-device-access);
+described in [HTTPS / TLS for mobile and cross-device access](../users/qwen-serve-security.md#https--tls);
 the daemon then serves `https://` on the same port, so re-export `DAEMON_URL`
 with the `https://` scheme before running the commands below.
 
@@ -233,11 +251,19 @@ These are the ones a REST integration needs. Treat the rest as internal.
 | Route                                                                                                                                                                   | Purpose                                                                                   |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`POST /session/:id/prompt`](./qwen-serve-protocol.md#post-sessionidprompt)                                                                                             | Submit. Returns `202` on **admission**, not completion                                    |
-| [`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)                                                                                             | Cancel the active prompt only                                                             |
+| [`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)                                                                                             | Cancel the active prompt only; queued prompts behind it continue                          |
+| [`POST /session/:id/retry-now`](./qwen-serve-protocol.md#post-sessionidretry-now)                                                                                       | Skip the active model-retry backoff wait                                                  |
 | [`GET /session/:id/events`](./qwen-serve-protocol.md#get-sessionidevents-sse)                                                                                           | SSE stream. Subscribe **before** prompting                                                |
 | [`GET /session/:id/transcript`](./qwen-serve-protocol.md#get-sessionidtranscript)                                                                                       | Conversation history                                                                      |
 | [`GET /session/:id/context`](./qwen-serve-protocol.md#get-sessionidcontext)                                                                                             | Top-level model, mode, and config-option state; virtual subagents return an empty `state` |
 | [`GET /session/:id/export`](./qwen-serve-protocol.md#get-sessionidexport) · [`GET /session/:id/pending-prompts`](./qwen-serve-protocol.md#get-sessionidpending-prompts) | Export the persisted transcript · list queued prompts                                     |
+
+When a live session is waiting in model-retry backoff, `GET /session/:id/status`
+(and active workspace session rows / live-state) carries an optional
+`retryStatus` object while the session SSE stream emits `retry_status` frames:
+`{sessionId, active: true, attempt, maxRetries, delayMs, retryAt, statusCode?, phase?, errorMessage?}`
+followed by `{sessionId, active: false}` once retrying clears. The state is
+live-only and never persisted; `POST /session/:id/retry-now` skips the wait.
 
 Token usage is not part of this surface: for a top-level session,
 `GET /session/:id/context` returns the live model, mode, and
@@ -256,11 +282,25 @@ in the internal [session lifecycle notes](./daemon/08-session-lifecycle.md#conte
 
 ### Read-only workspace context
 
-| Route                                                                                                                                                  | Purpose                                                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| [`GET /file`](./qwen-serve-protocol.md#get-file) · [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                         | Read a file, or a byte range                                                                                                        |
-| [`GET /stat`](./qwen-serve-protocol.md#get-stat) · [`GET /list`](./qwen-serve-protocol.md#get-list) · [`GET /glob`](./qwen-serve-protocol.md#get-glob) | Path metadata, directory listing, glob                                                                                              |
-| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                  | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
+| Route                                                                                                                                                   | Purpose                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| [`GET /file`](./qwen-serve-protocol.md#get-file) · [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                          | Read a file, or a byte range                                                                                                        |
+| [`GET /stat`](./qwen-serve-protocol.md#get-stat) · [`GET /list`](./qwen-serve-protocol.md#get-list) · [`GET /glob`](./qwen-serve-protocol.md#get-glob)  | Path metadata, directory listing, glob                                                                                              |
+| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                   | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
+| [`GET /workspaces/:workspace/github/prs/:number/discussion-summary`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion-summary) | On-demand read-only PR verification report summary, unresolved review threads, and recent comments via the host `gh` CLI            |
+
+### Session reports
+
+| Route                                                                                      | Purpose                                                            |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| [`GET /session/:id/report`](./qwen-serve-protocol.md#get-sessionidreport)                  | Read the persisted analysis-report draft and its revision          |
+| [`PUT /session/:id/report`](./qwen-serve-protocol.md#put-sessionidreport)                  | Compare-and-swap save a v1 report snapshot                         |
+| [`DELETE /session/:id/report`](./qwen-serve-protocol.md#delete-sessionidreport)            | Delete or explicitly discard a draft while preserving its revision |
+| [`POST /session/:id/report/preview`](./qwen-serve-protocol.md#post-sessionidreportpreview) | Render the saved revision as self-contained HTML                   |
+
+The TypeScript client exposes these operations through `DaemonClient.sessionReport`.
+The route is `persisted-workspace` scoped and does not fall back to the primary
+workspace.
 
 ## Minimal flow
 
@@ -392,6 +432,125 @@ curl -sX POST "$DAEMON_URL/session/$SID/permission/$REQUEST_ID" \
 | Errors           | [Error taxonomy](./daemon/18-error-taxonomy.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Observability    | [Observability](./daemon/19-observability.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Full flag list   | [Configuration](./daemon/17-configuration.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+
+## External supervisor recipe
+
+When another agent runtime or orchestrator drives `qwen serve` sessions
+autonomously — rather than a human UI — build on [Minimal flow](#minimal-flow)
+with a split monitoring loop, queued-prompt steering, and an explicit approval
+strategy. If the orchestrating agent speaks MCP and does not need raw HTTP,
+start with [Drive the daemon through MCP](#drive-the-daemon-through-mcp).
+
+### Monitoring cadence: what to subscribe vs. what to poll
+
+Keep progress detail on SSE and liveness checks on a light status poll:
+
+- **Subscribe to `GET /session/:id/events`** for real-time output,
+  `permission_request` frames, and turn terminals (`turn_complete` /
+  `turn_error`, correlated by `promptId`). On cold reconnects, pass
+  `?maxQueued=1024` (range `16`–`2048`, default `256`; preflight
+  `slow_client_warning`) so live frames arriving during replay do not trip
+  `slow_client_warning` (at 75% backlog) or `client_evicted`. Because the
+  replay ring is bounded (`--event-ring-size`, default `8000`; see
+  [SSE Event Bus](./daemon/10-event-bus.md)), treat any
+  `state_resync_required` frame (`ring_evicted`, `epoch_reset`,
+  `seeded_replay_not_in_ring`, or `replay_budget_exceeded`) as a signal to
+  resync through `POST /session/:id/load` rather than assuming replay is
+  lossless.
+- **Poll `GET /session/:id/status` lightly** (for example every 1–3 s over
+  loopback) for cheap liveness: `hasActivePrompt`, `clientCount`,
+  `isWaitingForPermission`, `pendingInteractionCount`, and live `retryStatus`.
+  `404` means no live session owner; `503` means the owning runtime is
+  temporarily unavailable (see
+  [`GET /session/:id/status`](./qwen-serve-protocol.md#get-sessionidstatus)).
+  During long idle windows between turns, call `POST /session/:id/heartbeat`
+  before `--session-idle-timeout-ms` expires.
+- **Reconcile the FIFO after reconnects with `GET /session/:id/pending-prompts`**
+  (the authoritative `running` / `queued` list; see
+  [`GET /session/:id/pending-prompts`](./qwen-serve-protocol.md#get-sessionidpending-prompts)).
+  Do not key turn completion on `pending_prompt_completed`: it is queue-view
+  bookkeeping only — the first prompt on an idle session emits no queue events,
+  and an errored turn still reports `state: "completed"` while the failure
+  rides on `turn_error` (see
+  [Pending prompt queue](./daemon/09-event-schema.md#pending-prompt-queue)).
+
+```bash
+# 1. Subscribe to SSE with extra live backlog headroom for reconnect replay
+curl -N "$DAEMON_URL/session/$SID/events?maxQueued=1024" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") \
+  -H 'Accept: text/event-stream' -H 'Last-Event-ID: 0'
+
+# 2. Light liveness poll (every 1-3 s locally)
+curl -sH @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") \
+  "$DAEMON_URL/session/$SID/status" | jq '{hasActivePrompt, isWaitingForPermission, pendingInteractionCount, clientCount}'
+
+# 3. Reconcile active and queued prompts after a disconnect
+curl -sH @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") \
+  "$DAEMON_URL/session/$SID/pending-prompts" | jq '.pendingPrompts'
+```
+
+### Steering a running turn (queued prompt + cancel)
+
+A `POST /session/:id/prompt` sent while a turn is active queues behind it in
+the session's FIFO rather than interrupting. `POST /session/:id/cancel` (`204`)
+cancels **only the active prompt** (and resolves any pending permission on that
+turn as `cancelled`); once the active turn finishes winding down with
+`stopReason: "cancelled"`, the daemon promotes the next queued prompt
+automatically without a second `POST /prompt` (see the multi-prompt contract in
+[`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)).
+
+To redirect a long-running session onto a new instruction, enqueue the steering
+prompt first and then cancel the active turn:
+
+```bash
+# Queue the replacement instruction behind the running turn
+curl -sX POST "$DAEMON_URL/session/$SID/prompt" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") -H 'Content-Type: application/json' \
+  -d '{"prompt":[{"type":"text","text":"Stop the refactor and only update the tests."}]}'
+
+# Cancel only the active turn; the queued prompt starts automatically after it winds down
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$DAEMON_URL/session/$SID/cancel" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN")
+# → 204
+```
+
+### Policy-based permission voting
+
+When a supervisor answers `permission_request` frames programmatically (for
+example from an allow/deny policy with an audit log), always vote on the
+canonical session-scoped route `POST /session/:id/permission/:requestId` rather
+than the legacy process-global `POST /permission/:requestId` route, which
+returns `404` for sessions owned by non-primary runtimes (see
+[Permissions](#permissions) and
+[Permission mediation](./daemon/04-permission-mediation.md)). Inspect the
+`options` offered on the `permission_request` frame (`invalid_option_id`
+returns `400`), and enforce a supervisor-side deadline if
+`--permission-response-timeout-ms` remains at its default `0`.
+
+```bash
+export REQUEST_ID='<data.requestId>'
+
+# Allow once (use an optionId offered on the permission_request frame)
+curl -sX POST "$DAEMON_URL/session/$SID/permission/$REQUEST_ID" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") -H 'Content-Type: application/json' \
+  -d '{"outcome":{"outcome":"selected","optionId":"proceed_once"}}'
+
+# Or cancel/deny the pending request
+curl -sX POST "$DAEMON_URL/session/$SID/permission/$REQUEST_ID" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") -H 'Content-Type: application/json' \
+  -d '{"outcome":{"outcome":"cancelled"}}'
+```
+
+### Choosing an approval automation approach
+
+Three built-in mechanisms handle tool approvals at different layers; choose the
+narrowest one that matches your trust boundary:
+
+| Approach                                                                 | Where it enforces                                     | Strengths & limits                                                                                                                                                                                                                                                              | Reference                                                                                                                                  |
+| ------------------------------------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Approval modes** (`tools.approvalMode`)                                | Inside the ACP child before `permission_request`      | Lowest integration effort (`plan`, `default`, `auto-edit`, `auto`, `yolo`). Coarse-grained; untrusted workspaces clamp to `default` (ask), and auto-approved calls emit no `permission_request`.                                                                                | [Approval Mode](../users/features/approval-mode.md)                                                                                        |
+| **API permission voting** (session-scoped HTTP vote)                     | External supervisor over HTTP                         | Custom allow/deny policies, audit trails, and multi-client mediation (`first-responder`, `designated`, `consensus`, `local-only`). Only sees calls that emit `permission_request` — pin `tools.approvalMode` to `default` if every tool call must pass through your supervisor. | [Permissions](#permissions) · [Permission mediation](./daemon/04-permission-mediation.md)                                                  |
+| **Required external Tool Guard** (`--external-tool-guard-mode=required`) | Final pre-execution boundary between daemon and child | Fail-closed allow/deny hook over loopback HTTP(S) (`POST /v1/handshake`, `POST /v1/prepare`), independent of approval mode; advertised as `external_tool_guard` in `/capabilities`. Restricts delegated and background turns while active.                                      | [Required external Tool Guard](../users/qwen-serve-config.md#required-external-tool-guard) · [Configuration](./daemon/17-configuration.md) |
 
 ## Choosing a workspace when ACP capacity is exhausted
 

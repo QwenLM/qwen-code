@@ -13,6 +13,8 @@ import {
   recordWatchTask,
   resetUnattendedFixGrantsForTests,
 } from '../../tools/autofix-pr-grants.js';
+import { ConditionalRulesRegistry } from '../../config/rulesDiscovery.js';
+import type { ToolConfig } from './agent-types.js';
 import { runWithAgentContext } from './agent-context.js';
 import { getToolApprovalMode } from '../../core/permissionFlow.js';
 import * as os from 'node:os';
@@ -80,7 +82,7 @@ const {
     promptConfigSystemPrompt?: string;
     promptConfigInitialMessages?: unknown[];
     runConfig?: { max_turns?: number; max_time_minutes?: number };
-    toolConfig?: { tools?: string[]; disallowedTools?: string[] };
+    toolConfig?: ToolConfig;
     agentId?: string | null;
     taskName?: string;
     subagentId?: string;
@@ -182,7 +184,7 @@ vi.mock('./agent-headless.js', () => ({
       promptConfig: { systemPrompt?: string; initialMessages?: unknown[] },
       _modelConfig: unknown,
       runConfig: { max_turns?: number; max_time_minutes?: number },
-      toolConfig?: { tools?: string[]; disallowedTools?: string[] },
+      toolConfig?: ToolConfig,
       // The next three optional params reflect the real AgentHeadless.create
       // signature (eventEmitter?, hooks?, runtimeView?). Accepting them as
       // `unknown` lets the mock detect if the production call site ever adds
@@ -2085,6 +2087,27 @@ describe('createProductionDispatch', () => {
     });
   });
 
+  it('keeps default workflow rule reminders local to each dispatch', async () => {
+    const parent = new ConditionalRulesRegistry(
+      [{ filePath: 'rule.md', paths: ['src/**'], content: 'Use cents' }],
+      '/repo',
+    );
+    const config = fakeConfig();
+    config.getConditionalRulesRegistry = () => parent;
+    const dispatch = createProductionDispatch(config);
+    await dispatch('one', {});
+    await dispatch('two', {});
+    for (const agent of created) {
+      const rules = agent.toolConfig?.getConditionalRulesRegistry;
+      expect(await rules?.()?.matchAndConsume('/repo/src/a')).toContain(
+        'Use cents',
+      );
+      expect(await rules?.()?.matchAndConsume('/repo/src/b')).toBeUndefined();
+    }
+    expect(created).toHaveLength(2);
+    expect(parent.injectedCount).toBe(0);
+  });
+
   // T11: SendMessage plus tools breaking workflow return/cleanup contracts.
   it('disallows workflow-only floor tools for workflow subagents', async () => {
     await dispatchHello();
@@ -3707,6 +3730,19 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
     await expect(result).rejects.toThrow(
       /^agent\(\{agentType\}\): agent type 'NotARealAgent' not found\.$/,
     );
+  });
+
+  it('passes a run default to production agent creation without replacing explicit models', async () => {
+    const { config, calls } = fakeConfigWithMgr({});
+    await runWf({
+      dispatch: createProductionDispatch(config),
+      defaultModel: 'test:small',
+      script: `await agent('first'); await agent('second', {model:'chosen'})`,
+    });
+    expect(calls.map((call) => call.config.model)).toEqual([
+      'test:small',
+      'chosen',
+    ]);
   });
 
   it('opts.model is threaded into SubagentConfig.model for provider routing', async () => {

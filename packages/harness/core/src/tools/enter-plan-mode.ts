@@ -22,6 +22,7 @@ import {
 } from './tool-names.js';
 import { CORE_TOOL_SET } from './definitions/coreTools.js';
 import { runLogger } from '../utils/runLogger.js';
+import { getEnterPlanModeDescription } from './definitions/tool-prompts/enter-plan-mode.js';
 
 export interface EnterPlanModeParams {
   reason?: string;
@@ -35,6 +36,13 @@ export class EnterPlanModeTool extends BaseDeclarativeTool<
     return MODEL_ONLY_HINTS;
   }
   static readonly Name = ENTER_PLAN_MODE_TOOL_NAME;
+
+  override getModelDescription(
+    _modelId: string,
+    declaredToolNames: ReadonlySet<string>,
+  ): string {
+    return getEnterPlanModeDescription(declaredToolNames);
+  }
 
   constructor(private config: Config) {
     super(
@@ -101,12 +109,6 @@ export class EnterPlanModeInvocation extends BaseToolInvocation<
       };
     }
 
-    // Enter plan state via PlanStateManager (orthogonal to permission mode).
-    this.config.planStateManager.enter();
-    // Reset pre-approved prompts — they were authorized for the previous plan session only.
-    this.config.resetPreApprovedPrompts?.();
-    this.config.notifyPlanStateChanged('model_tool');
-
     // Ensure plans directory exists so that the agent can write the plan file.
     const plansDir = this.config.storage.getPlansDir();
     try {
@@ -115,6 +117,18 @@ export class EnterPlanModeInvocation extends BaseToolInvocation<
       // Log error but don't fail; Write will try again later
       runLogger.error(`Failed to create plans directory: ${plansDir}`, e);
     }
+
+    // Entering after a previous exit starts a new plan iteration: allocate a
+    // fresh file instead of appending to the previous plan.
+    this.config.planStateManager.beginNewPlanIteration(
+      this.config.getSessionId(),
+      plansDir,
+    );
+    // Enter plan state via PlanStateManager (orthogonal to permission mode).
+    this.config.planStateManager.enter();
+    // Reset pre-approved prompts — they were authorized for the previous plan session only.
+    this.config.resetPreApprovedPrompts?.();
+    this.config.notifyPlanStateChanged('model_tool');
 
     // Derive the slug-based plan file path so the model has a concrete target.
     const planFilePath = this.config.planStateManager.getPlanFilePath(
@@ -144,7 +158,8 @@ export class EnterPlanModeInvocation extends BaseToolInvocation<
         `4. Use ${ASK_USER_TOOL_NAME} if you need to clarify the approach\n` +
         `5. Design a concrete implementation strategy\n` +
         `6. When ready, use ${EXIT_PLAN_MODE_TOOL_NAME} to present your plan for approval\n\n` +
-        `**Plan file**: Write your plan to ${planFilePath}\n\n` +
+        `**Plan file**: Write your plan to ${planFilePath}\n` +
+        `This file is scoped to the current plan iteration. Write only the current plan; do not append or preserve earlier plans.\n\n` +
         `Remember: DO NOT write or edit any files yet. This is a read-only exploration and planning phase.`,
       returnDisplay: displayText,
       toolUseResult,

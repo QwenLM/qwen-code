@@ -915,7 +915,6 @@ describe('ensureReviewTmpDir — the guarded set is pinned, not documented', () 
         'commands/review/lib/sandboxed-exec.ts',
         'names the directory to mount it, writes none',
       ],
-      ['commands/review/lib/paths.ts', 'is the guard'],
       [
         'commands/review/compose-review.ts',
         'reads a stop sidecar and removes one; its --out write needs the ' +
@@ -931,12 +930,6 @@ describe('ensureReviewTmpDir — the guarded set is pinned, not documented', () 
         'commands/review/lib/local-diff.ts',
         'names the directory to filter review plumbing out of a captured ' +
           'diff, writes none',
-      ],
-      [
-        'commands/review/lib/worktree.ts',
-        'names the directory to tell whether a path is inside a review ' +
-          'mount; what it writes lands in an OS temp dir or inside a ' +
-          'worktree fetch-pr created under the guard',
       ],
       [
         'commands/review/revert-hunk.ts',
@@ -982,9 +975,7 @@ describe('ensureReviewTmpDir — the guarded set is pinned, not documented', () 
     // has since taken the guard, or vanished, is a stale exemption.
     for (const file of unguardedByDesign.keys()) {
       const src = readFileSync(join(root, file), 'utf8');
-      expect(src.includes('ensureReviewTmpDir(')).toBe(
-        file === 'commands/review/lib/paths.ts',
-      );
+      expect(src.includes('ensureReviewTmpDir(')).toBe(false);
     }
   });
 });

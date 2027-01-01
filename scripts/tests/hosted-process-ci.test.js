@@ -83,6 +83,12 @@ const failoverArms = [
     ['--session-failover', '--harness-only'],
   ],
   [
+    'Run Harness-restart before-first-attempt E2E',
+    'test:e2e:managed-harness-restart-before-first-attempt',
+    ['--session-failover', '--harness-only', '--before-first-attempt'],
+    5,
+  ],
+  [
     'Run Harness-restart in-flight failover E2E',
     'test:e2e:managed-harness-restart-inflight-failover',
     ['--inflight-failover', '--harness-only'],
@@ -350,7 +356,7 @@ describe('Hosted real-process gates', () => {
       'integration-tests/cli/hosted-harness-process.test.ts',
       'integration-tests/helpers/hosted-harness-process.ts',
       'integration-tests/helpers/hosted-session-store.ts',
-      'packages/cli/src/serve/hosted-harness-model.ts',
+      'packages/serve/src/hosted-harness-model.ts',
       '.github/workflows/ci.yml',
     ]) {
       expect(existsSync(new URL(`../../${file}`, import.meta.url)), file).toBe(
@@ -385,11 +391,11 @@ describe('Hosted real-process gates', () => {
     {
       // After the unit tests, so that a Hosted failure cannot skip them, and
       // failing unless every collected case passed.
-      name: 'test_windows',
+      name: 'test_windows_shards',
       step: 'Hosted process suite',
       after: /^Run tests and generate reports$/,
       condition:
-        "${{ !cancelled() && steps.install.outcome == 'success' && needs.classify_pr.outputs.skip_ci != 'true' }}",
+        "${{ !cancelled() && steps.install.outcome == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && matrix.group == 'scripts' }}",
       run: windowsRun,
       minutes: 10,
     },
@@ -408,7 +414,7 @@ describe('Hosted real-process gates', () => {
     },
   );
 
-  it.each(['test_windows', 'test_macos_shards'])(
+  it.each(['test_windows_shards', 'test_macos_shards'])(
     'gates the %s suite on a successful install',
     (name) => {
       // An unknown step id reads as '' and silently disables the condition
@@ -423,7 +429,9 @@ describe('Hosted real-process gates', () => {
   it('keeps Hosted MySQL separate from the non-Hosted MySQL slice and fails on missing tests', () => {
     const job = java.jobs['hosted-harness-mysql'];
     expect(job.services).toBeUndefined();
-    expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
+    expect(job.if).toBe(
+      "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}",
+    );
     const shards = Object.keys(hostedRoster);
     expect(shards).toHaveLength(4);
     expect(hostedRoster['public-workspace']).toEqual([
@@ -432,7 +440,9 @@ describe('Hosted real-process gates', () => {
     ]);
     expect(job.strategy).toEqual({
       'fail-fast': false,
-      matrix: { shard: shards },
+      matrix: {
+        shard: `\${{ fromJSON(inputs.hosted_shards || '${JSON.stringify(shards)}') }}`,
+      },
     });
     expect(job.name).toContain('${{ matrix.shard }}');
     expect(job.env.MYSQL_CONTAINER).toBe(
@@ -442,7 +452,7 @@ describe('Hosted real-process gates', () => {
       (step) => step.name === 'Start MySQL without native AIO',
     );
     expect(mysql.run).toContain(
-      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
     );
     expect(mysql.run).toContain('type=tmpfs,destination=/var/lib/mysql');
     expect(mysql.run).toContain("--publish '127.0.0.1::3306'");
@@ -464,7 +474,8 @@ describe('Hosted real-process gates', () => {
     // Hosted*IT executes only in the separate Hosted lane.
     const nonHostedLane = java.jobs['mysql-integration'];
     expect(nonHostedLane.strategy.matrix.suite).toEqual([
-      'unit',
+      'unit-1',
+      'unit-2',
       'integration',
       'persistence',
     ]);
@@ -472,7 +483,9 @@ describe('Hosted real-process gates', () => {
       nonHostedLane.steps.find(
         (step) => step.name === 'Start the database without native AIO',
       ).run,
-    ).toContain('mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin');
+    ).toContain(
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
+    );
     // Keep daily coverage and run the same suite before Java publication.
     expect(Object.keys(java.on).sort()).toEqual([
       'schedule',
@@ -656,7 +669,7 @@ describe('Hosted real-process gates', () => {
       'node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server',
     );
     expect(mysqlCheck.if).toBe(
-      "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}",
+      "${{ !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}",
     );
     expect(mysqlCheck['continue-on-error']).toBeUndefined();
     expect(job.steps[job.steps.indexOf(run) + 1]).toBe(coverage);
@@ -743,6 +756,14 @@ describe('Hosted real-process gates', () => {
     expect(read(hostedTestPath('HostedHookStreamGapIT'))).toContain(
       '"target/fg13-cases"',
     );
+    // FG6e's public-admission stream-gap evidence lives in
+    // target/fg6e-public-cases/.
+    expect(upload.with.path).toContain(
+      'packages/managed-agent-server/verification/target/fg6e-public-cases/',
+    );
+    expect(
+      read(hostedTestPath('HostedPublicWorkspaceSseGapGateSupport')),
+    ).toContain('"target/fg6e-public-cases"');
     // The boot-lease fault gates copy each Harness log there.
     expect(upload.with.path).toContain(
       'packages/managed-agent-server/verification/target/boot-lease-cases/',
@@ -967,19 +988,20 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (226 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (257 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 33 minutes of setup allowance, above
-    // the 13-minute floor: a Verify that timed out used to skip admission,
+    // The MySQL job's ceiling carries 13 minutes of setup allowance, which
+    // is the floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 316, 349, 33],
-    // Thirty deterministic E2E arms at 10 each plus the capped
+    ['hosted-harness-mysql', 347, 360, 13],
+    // Thirty deterministic E2E arms at 10 each plus the
+    // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
     // bound-session rig at 10 plus the managed-local serve smoke at 10;
     // the capped MySQL tool staging at 10; the allowance is ~13 minutes of
     // setup plus 2.
-    ['hosted-failover-e2e', 340, 355, 15],
+    ['hosted-failover-e2e', 345, 360, 15],
   ])(
     'keeps the %s job ceiling above its summed step ceilings',
     (name, steps, ceiling, allowance) => {
@@ -1011,9 +1033,12 @@ describe('Hosted real-process gates', () => {
       hosted.steps.filter((step) => / E2E$/.test(step.name ?? '')),
     ).toEqual([]);
     expect(hosted.env?.QWEN_E2E_REGISTER_STORAGE).toBeUndefined();
-    expect(job.needs).toBeUndefined();
-    // Its only condition is the fast-tier skip the Hosted MySQL job has.
-    expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
+    expect(job.needs).toEqual(['build-cli-bundle']);
+    expect(job.needs).not.toContain('hosted-harness-mysql');
+    // Runs on every non-fast invocation unless explicitly scoped out on a PR.
+    expect(job.if).toBe(
+      "${{ inputs.tier != 'fast' && inputs.hosted_failover != 'skip' }}",
+    );
     expect(job.services).toBeUndefined();
     expect(job.env.QWEN_E2E_REGISTER_STORAGE).toBe('1');
     // Every arm the job runs has a row above, so none runs unpinned. The
@@ -1030,10 +1055,14 @@ describe('Hosted real-process gates', () => {
         .map((step) => step.name)
         .sort(),
     ).toEqual(failoverArms.map(([name]) => name).sort());
-    // The arms run the bundle and the packaged jar the job builds itself.
+    // The arms run the shared built tree from build-cli-bundle and the
+    // packaged jar the job builds itself.
     const index = (pattern) =>
       job.steps.findIndex((step) => pattern.test(step.run ?? ''));
-    const bundle = index(/corepack pnpm install --frozen-lockfile/);
+    const installDeps = index(/corepack pnpm install --frozen-lockfile/);
+    const unpack = job.steps.findIndex(
+      (step) => step.name === 'Unpack the built tree',
+    );
     const sdk = index(/-f packages\/sdk-java\/qwencode\/pom\.xml .* install$/);
     const pack = index(
       /-f packages\/managed-agent-server\/pom\.xml\s+-DskipTests package$/,
@@ -1041,12 +1070,13 @@ describe('Hosted real-process gates', () => {
     const install = job.steps.findIndex(
       (step) => step.name === 'Install MySQL binaries for the failover E2E',
     );
-    expect(bundle).toBeGreaterThan(-1);
-    expect(job.steps[bundle].run).not.toContain('--ignore-scripts');
-    expect(sdk).toBeGreaterThan(bundle);
+    expect(installDeps).toBeGreaterThan(-1);
+    expect(job.steps[installDeps].run).not.toContain('--ignore-scripts');
+    expect(unpack).toBeGreaterThan(installDeps);
+    expect(sdk).toBeGreaterThan(unpack);
     expect(pack).toBeGreaterThan(sdk);
     expect(install).toBeGreaterThan(pack);
-    for (const step of [bundle, sdk, pack, install]) {
+    for (const step of [installDeps, unpack, sdk, pack, install]) {
       expect(job.steps[step].if).toBeUndefined();
       expect(job.steps[step]['continue-on-error']).toBeUndefined();
     }
@@ -1114,7 +1144,7 @@ describe('Hosted real-process gates', () => {
     expect(step['timeout-minutes']).toBe(10);
     expect(step['continue-on-error']).toBeUndefined();
     const bundle = job.steps.findIndex(
-      (s) => s.name === 'Install, build and bundle CLI',
+      (s) => s.name === 'Unpack the built tree',
     );
     const pack = job.steps.findIndex(
       (s) => s.name === 'Package the Managed Agent server',
@@ -1133,7 +1163,7 @@ describe('Hosted real-process gates', () => {
 
   it.each(failoverArms)(
     'pins the %s arm into the Hosted failover job',
-    (stepName, script, flags) => {
+    (stepName, script, flags, minutes = 10) => {
       const job = java.jobs['hosted-failover-e2e'];
       const install = job.steps.find(
         (step) => step.name === 'Install MySQL binaries for the failover E2E',
@@ -1146,7 +1176,7 @@ describe('Hosted real-process gates', () => {
         `${stepName} must run after the MySQL binaries install`,
       ).toBeGreaterThan(job.steps.indexOf(install));
       expect(step.run).toContain(`npm run ${script}`);
-      expect(step['timeout-minutes'], stepName).toBe(10);
+      expect(step['timeout-minutes'], stepName).toBe(minutes);
       // An earlier arm's failure must not skip this one; a failed setup
       // step still does, through the install step's outcome.
       expect(step.if, stepName).toBe(
@@ -1175,6 +1205,7 @@ describe('Hosted real-process gates', () => {
         '--harness-only',
         '--freeze',
         '--frozen-control-plane',
+        '--before-first-attempt',
         '--g3-verify',
         '--big-output',
         '--loop-skill',
@@ -1327,11 +1358,72 @@ describe('Hosted real-process gates', () => {
       // step to 216 minutes until
       // CI measures it. The boot-lease fault gates add 592 s (2x their
       // measured 295.6 s), moving the fork to 12874 and the step to 226
-      // minutes. The relational check above tolerates anything up to
-      // step*60, so the value is pinned literally here — an unnoticed raise
-      // has no other red to land on.
+      // minutes; the FG11f slice 2 publisher-death arms add 240 s (2x their
+      // measured 119.7 s on Linux JDK 21 + MySQL 8.0.46), moving the fork to
+      // 13114 and the step to 229 minutes; HostedWorkspaceFileEditingIT adds
+      // 60 s, moving the fork to 13174 and the step to 230 minutes; the
+      // FG12c/d idle/pre-drained Spring-restart and post-drained Harness-kill
+      // cells add 109 s (2x their measured 54.0 s on Linux JDK 21 + MySQL
+      // 8.0.46), moving the fork to 13283 and the step to 232 minutes; the
+      // FG12f offline replay and uncommitted-catalog withholding cells add
+      // 89 s (2x their measured 44.4 s on Linux JDK 21 + MySQL 8.0.46),
+      // moving the fork to 13372 and the step to 233 minutes; the FG12d
+      // inherited-stdout drain cell adds 59 s (2x its measured 29.2 s on
+      // Linux JDK 21 + MySQL 8.0.46), moving the fork to 13431 and the step
+      // to 234 minutes; the FG12e remaining replacement cells add 136 s (2x
+      // their measured 67.9 s on Linux JDK 21 + MySQL 8.0.46), moving the
+      // fork to 13567 and the step to 237 minutes; the Stage F
+      // team_state/team_task storage-failure fold-in adds 394 s (2x its
+      // measured 196.9 s on Linux JDK 21 + MySQL 8.0.46: 71.6 s in
+      // HostedTeamLeadMySqlIT plus 125.3 s in
+      // HostedTeamMemberCommandMySqlIT), moving the fork to 13961 and the
+      // step to 243 minutes; the FG11b remaining cells
+      // (revision-race-timeout and store-transport-before-commit) add 62 s
+      // (2x their measured 30.7 s incremental cost on Linux JDK 21 + MySQL
+      // 8.0.46: 12.0 s past the shared minute boundary plus 18.7 s warm
+      // focused run), moving the fork to 14023 and the step to 244 minutes;
+      // the FG11c remaining cells (parked-tool-crash in
+      // HostedAutomationFaultGatesIT and stale-lease-takeover in
+      // HostedAutomationSpringCrashIT) add 153 s (2x their measured 76.3 s
+      // slower sample on Linux JDK 21 + MySQL 8.0.46: 41.3 s plus 34.9 s),
+      // moving the fork to 14176 and the step to 247 minutes; the FG11d
+      // remaining cells (retire-committed-intent and queue_one queued-run
+      // cancel in HostedAutomationFaultGatesIT) add 49 s (2x their measured
+      // 24.2 s incremental cost on Linux JDK 21 + MySQL 8.0.46: 22.2 s
+      // slower sample for the new retire-committed-intent case plus 2.0 s
+      // incremental cancel-and-settle allowance in the queue_one case),
+      // moving the fork to 14225 and the step to 248 minutes; the FG11e
+      // remaining cells (task-stream 409 cursor_expired, delivery-gap
+      // frame drop + floor-crossing projection fallback + permanent
+      // projection gap, and lost activation after a wake_covered_sequence
+      // claim in HostedAutomationFaultGatesIT) add 113 s (2x their
+      // measured 56.5 s slower Linux samples on JDK 21 + MySQL 8.0.46:
+      // 24.7 s plus 9.2 s plus 22.6 s), moving the fork to 14338 and the
+      // step to 249 minutes; the FG6e public Workspace Turn admission
+      // SSE-gap cell in HostedWorkspaceToolTurnIT adds 19 s (2x its
+      // measured 9.3 s slower warm Linux sample on JDK 21 + MySQL 8.0.46),
+      // moving the fork to 14357 and the step to 250 minutes; the FG13c
+      // remaining prompt-Hook and lifecycle-DELETE Harness-kill cells in
+      // HostedHookFaultGatesIT add 75 s (2x their measured 37.5 s warm Linux
+      // samples on JDK 21 + MySQL 8.0.46: 17.1 s plus 20.4 s), moving the
+      // fork to 14432 and the step to 251 minutes; the FG8c Broker-restart
+      // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60 s
+      // (2x its ~30 s Linux budget covering Spring restart and the 10 s
+      // writer-lease lapse), moving the fork to 14492 and the step to
+      // 252 minutes; HostedDynamicModelCatalogProcessIT adds 60 s (~2x its
+      // measured ~28 s runtime), moving the fork to 14552 and the step to
+      // 253 minutes; HostedShellEnvironmentProcessIT adds 115 s (2x its
+      // measured 57.5 s on Linux JDK 21 + MySQL 8.4.4), moving the fork to
+      // 14667 and the step to 255 minutes. HostedSessionDelegationIT adds
+      // 120 s (measured 119.1 s on Linux), moving the fork to 14787 and the
+      // step to 257 minutes. Its later cases take 402 s from classes that CI
+      // measured below their provisional budgets, so neither moves.
+      // The
+      // relational check above tolerates anything up to step*60, so the value
+      // is pinned literally here — an unnoticed raise has no other red to land
+      // on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(12874);
+        expect(forkSeconds).toBe(14787);
       }
     },
   );
@@ -1396,7 +1488,7 @@ describe('Hosted real-process gates', () => {
       `setup steps with unexpected if: ${conditioned.join(', ')}`,
     ).toEqual([]);
     const bundle = steps.findIndex(
-      (step) => step.name === 'Install, build and bundle CLI',
+      (step) => step.name === 'Unpack the built tree',
     );
     expect(bundle).toBeGreaterThan(-1);
     expect(bundle).toBeLessThan(steps.indexOf(install));
@@ -1765,13 +1857,70 @@ describe('Hosted real-process gates', () => {
   // 146.5s on Linux CI (run 47820205631, runtime-relay shard); moving its
   // booking from 60s to 300s (~2x measured) adds 240s, bringing the healthy
   // sum to 11168s. HostedBootLeaseFaultGatesIT adds 592s (2x its measured
-  // 295.6s on one macOS host), bringing it to 11760s. The largest ceiling
-  // (900s) plus that healthy sum still fits the fork. A larger ceiling lets
-  // failsafe kill the fork mid-run, and the classes left unrun never report,
-  // failing the gate undiagnosably (#13780).
-  // Keep the existing margin until CI measures the two remaining Hosted
-  // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 11760;
+  // 295.6s on one macOS host), bringing it to 11760s.
+  // HostedReasoningEffortProcessIT adds 60s (~2x its measured ~25s runtime on
+  // one macOS host), bringing it to 11820s. HostedExternalWorkerRestartIT
+  // reserves 120s for its first three cases, bringing it to 11940s: CI measured
+  // 69s. The FG13f drain handover case adds 17s (2x its measured 8.4s),
+  // bringing it to 11957s. The FG11f slice 2 publisher-death cases add 240s
+  // (2x their measured 119.7s on Linux JDK 21 + MySQL 8.0.46), bringing it to
+  // 12197s. The fourth HostedExternalWorkerRestartIT case, a command on a killed
+  // worker, adds 17s to the 51s that the first three leave unused, bringing it
+  // to 12214s: CI measured 134s for all four. HostedWorkspaceFileEditingIT
+  // adds a 60 s budget (measured well under its 90 s per-method ceiling; the
+  // fork contingency covers the remainder), bringing the healthy sum to 12274s.
+  // The FG12c/d idle/pre-drained Spring-restart and post-drained Harness-kill
+  // cases add 109s (2x their measured 54.0s on Linux JDK 21 + MySQL 8.0.46),
+  // bringing it to 12383s. The FG12f offline replay and uncommitted-catalog
+  // withholding cases add 89s (2x their measured 44.4s on Linux JDK 21 +
+  // MySQL 8.0.46), bringing it to 12472s. The FG12d inherited-stdout drain
+  // case adds 59s (2x its measured 29.2s on Linux JDK 21 + MySQL 8.0.46),
+  // bringing it to 12531s. The FG12e remaining replacement cases add 136s
+  // (2x their measured 67.9s on Linux JDK 21 + MySQL 8.0.46), bringing it
+  // to 12667s. The Stage F team_state/team_task storage-failure cases add
+  // 394s (2x their measured 196.9s on Linux JDK 21 + MySQL 8.0.46: 71.6s
+  // in HostedTeamLeadMySqlIT plus 125.3s in HostedTeamMemberCommandMySqlIT),
+  // bringing it to 13061s. The FG11b remaining cells (revision-race-timeout
+  // and store-transport-before-commit) add 62s (2x their measured 30.7s
+  // incremental cost on Linux JDK 21 + MySQL 8.0.46), bringing it to 13123s.
+  // The FG11c remaining cells (parked-tool-crash and stale-lease-takeover)
+  // add 153s (2x their measured 76.3s slower sample on Linux JDK 21 + MySQL
+  // 8.0.46: 41.3s plus 34.9s), bringing it to 13276s. The FG11d remaining
+  // cells (retire-committed-intent and queue_one queued-run cancel) add 49s
+  // (2x their measured 24.2s incremental cost on Linux JDK 21 + MySQL
+  // 8.0.46: 22.2s plus 2.0s), bringing it to 13325s. The FG11e remaining
+  // cells (task-stream cursor_expired, delivery/projection gaps + fallback,
+  // and lost activation after wake_covered_sequence claim) add 113s (2x
+  // their measured 56.5s slower samples on Linux JDK 21 + MySQL 8.0.46:
+  // 24.7s plus 9.2s plus 22.6s), bringing it to 13438s. The FG6e public
+  // Workspace Turn admission SSE-gap cell in HostedWorkspaceToolTurnIT adds
+  // 19s (2x its measured 9.3s slower warm Linux sample on JDK 21 + MySQL
+  // 8.0.46), bringing it to 13457s. The FG13c remaining prompt-Hook and
+  // lifecycle-DELETE Harness-kill cells in HostedHookFaultGatesIT add 75s
+  // (2x their measured 37.5s warm Linux samples on JDK 21 + MySQL 8.0.46:
+  // 17.1s plus 20.4s), bringing it to 13532s. The FG8c Broker-restart
+  // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60s
+  // (2x its ~30s Linux budget covering Spring restart and the 10s
+  // writer-lease lapse), bringing it to 13592s. HostedDynamicModelCatalogProcessIT
+  // adds 60s (~2x its measured ~28s runtime), bringing it to 13652s.
+  // HostedShellEnvironmentProcessIT adds 115s (2x its measured 57.5s on Linux
+  // JDK 21 + MySQL 8.4.4), bringing it to 13767s. HostedSessionDelegationIT
+  // adds 120s, all the job's 13-minute setup floor leaves; it measured 119.1s
+  // on Linux JDK 21 + MySQL 8.4, bringing it to 13887s. The totals so far count
+  // four provisional budgets that are now 2x what CI measured (the slower of
+  // runs 52919531881 and 52925600878): HostedAcpIT 40s instead of 180s (19.6s),
+  // HostedSideQueryProcessIT 12s instead of 120s (5.8s),
+  // HostedClientFilesRelayIT 102s instead of 204s (50.8s) and
+  // HostedWorkspaceFileEditingIT 8s instead of 60s (3.8s). The 402s they free
+  // go to HostedSessionDelegationIT, which has 522s for its five cases until CI
+  // measures them; the sum stays 13887s.
+  // The largest ceiling (900s) plus
+  // that sum fills the 14787 s fork exactly. A larger ceiling lets failsafe
+  // kill the fork mid-run, and the classes left unrun never report, failing
+  // the gate undiagnosably (#13780). Keep the existing margin until CI
+  // measures the two remaining Hosted cleanup cases and the move of the burst
+  // test to the ordinary MySQL job.
+  const hostedForkHealthySeconds = 13887;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1826,6 +1975,7 @@ describe('Hosted real-process gates', () => {
   ];
 
   it('budgets every Hosted*IT class the shared fork runs', () => {
+    expect(hostedForkHealthySeconds).toBe(13887);
     // A new class adds its runtime to hostedForkHealthySeconds in the same
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).
@@ -1839,7 +1989,9 @@ describe('Hosted real-process gates', () => {
       'HostedCleanupRetentionMySqlIT',
       'HostedClientFilesRelayIT',
       'HostedCommittedEventLineReplayIT',
+      'HostedDynamicModelCatalogProcessIT',
       'HostedExtensionsIT',
+      'HostedExternalWorkerRestartIT',
       'HostedHarnessMySqlIT',
       'HostedHookCancelFaultGatesIT',
       'HostedHookFaultGatesIT',
@@ -1855,7 +2007,10 @@ describe('Hosted real-process gates', () => {
       'HostedMySqlIsolationIT',
       'HostedProcessCrashIT',
       'HostedPublicWorkspaceIT',
+      'HostedReasoningEffortProcessIT',
+      'HostedSessionDelegationIT',
       'HostedSessionRelayFaultGatesIT',
+      'HostedShellEnvironmentProcessIT',
       'HostedShellLifecycleRecoveryIT',
       'HostedSideQueryProcessIT',
       'HostedTeamLeadMySqlIT',
@@ -1863,6 +2018,7 @@ describe('Hosted real-process gates', () => {
       'HostedWorkflowFaultGatesIT',
       'HostedWorkflowRelayFaultGatesIT',
       'HostedWorkspaceConcurrencyIT',
+      'HostedWorkspaceFileEditingIT',
       'HostedWorkspaceRecoveryWorkerIT',
       'HostedWorkspaceStorageGuardMySqlIT',
       'HostedWorkspaceToolTurnIT',

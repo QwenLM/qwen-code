@@ -178,6 +178,7 @@ import {
   projectItemToStreamEvent,
 } from './item-projection.js';
 import { ToolCallStatus, type HistoryItem } from '../types.js';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import { MAX_MOUNTED_ITEMS } from './transcript-window.js';
 import { wrappedRows } from './dialogs-core.js';
 import { EventEmitter } from 'node:events';
@@ -364,6 +365,23 @@ describe('OpenTuiTranscriptView', () => {
       view?.unmount();
       vi.useRealTimers();
     }
+  });
+
+  it('shows allowlisted apiErrorDetail on a compaction failure row', () => {
+    const item: LiveHistoryItem = {
+      kind: 'compaction',
+      id: 'cmp-detail',
+      compression: {
+        isPending: false,
+        originalTokenCount: 100,
+        newTokenCount: 100,
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      },
+    };
+    const view = render(<OpenTuiTranscriptView items={[item]} />);
+    expect(view.container.textContent).toContain('HTTP 429 (rate-limit)');
+    view.unmount();
   });
 
   it('filters restored suppression only at display time, including full-detail mode', () => {
@@ -832,7 +850,34 @@ describe('OpenTuiTranscriptView', () => {
         ]}
       />,
     );
-    expect(container.textContent).toContain('✕ Model not found (try /model)');
+    expect(container.textContent).toContain('× Model not found (try /model)');
+  });
+
+  it('renders transcript warnings in full and startup notices collapsed', () => {
+    const { container } = render(
+      <OpenTuiTranscriptView
+        items={[
+          { kind: 'warning', id: 'w1', text: '✕ blocked\nnot today' },
+          {
+            kind: 'warning',
+            id: 'w2',
+            text: 'startup notice\ndetail',
+            presentation: 'startup-warning',
+          },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain('not today');
+    expect(container.textContent).toContain('startup notice');
+    expect(container.textContent).toContain('▸');
+    expect(container.textContent).not.toContain('detail');
+    expect(container.textContent).not.toContain('△');
+    const generic = render(
+      <OpenTuiTranscriptView
+        items={[{ kind: 'warning', id: 'w3', text: 'generic' }]}
+      />,
+    );
+    expect(generic.container.textContent).toContain('△');
   });
 
   it.each([
@@ -1271,6 +1316,9 @@ describe('OpenTuiTranscriptView', () => {
       <OpenTuiTranscriptView items={items} />,
     );
     const bare = container.querySelector('[data-direction="row"]');
+    expect(bare?.querySelector('markdown')?.getAttribute('fg')).toBe(
+      C.markdownFg,
+    );
     expect(bare?.querySelector('markdown')?.getAttribute('content')).toContain(
       'ANSWER_BODY',
     );
@@ -1301,7 +1349,9 @@ describe('OpenTuiTranscriptView', () => {
       />,
     );
     const glyphBoxes = rows.container.querySelectorAll('[data-width="2"]');
-    expect(glyphBoxes).toHaveLength(2);
+    // User row keeps its fixed-width `>` glyph column; assistant row omits
+    // decorative prefixes and aligns cleanly with the left edge.
+    expect(glyphBoxes).toHaveLength(1);
     for (const box of glyphBoxes) {
       const glyph = box.firstElementChild;
       expect(glyph?.textContent).toMatch(/^\S{1,2}$/u);

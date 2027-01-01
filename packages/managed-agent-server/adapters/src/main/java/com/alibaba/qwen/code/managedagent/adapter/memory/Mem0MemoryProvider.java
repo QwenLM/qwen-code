@@ -26,7 +26,7 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-public final class Mem0MemoryProvider implements MemoryProvider {
+public final class Mem0MemoryProvider implements MemoryProvider, AutoCloseable {
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private final URI endpoint;
     private final String apiKey;
@@ -46,6 +46,11 @@ public final class Mem0MemoryProvider implements MemoryProvider {
         this.json = json;
         this.client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(5)).build();
+    }
+
+    @Override
+    public void close() {
+        client.close();
     }
 
     @Override

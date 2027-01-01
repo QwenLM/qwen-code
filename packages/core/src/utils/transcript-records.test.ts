@@ -102,6 +102,19 @@ describe('prepareTranscriptRecords', () => {
     },
   );
 
+  it('preserves valid native prompt IDs independently of daemon IDs', () => {
+    const prepared = prepareTranscriptRecords([
+      record('first', null, { promptId: 'native', daemonPromptId: 'daemon' }),
+      record('second', 'first', { promptId: '  ' }),
+      record('third', 'second', { promptId: 42 }),
+    ]);
+    expect(prepared.records.map((r) => r.promptId)).toEqual([
+      'native',
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('preserves distinct daemon identities for identical user prompts', () => {
     const message = { role: 'user', parts: [{ text: 'same prompt' }] };
     const prepared = prepareTranscriptRecords([
@@ -466,6 +479,7 @@ describe('validateTranscriptRecord', () => {
     microcompaction: true,
     memory_catalog_snapshot: true,
     permission_context_snapshot: true,
+    input_rejected: true,
     slash_command: true,
     session_clear: true,
     ui_telemetry: true,

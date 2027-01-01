@@ -279,6 +279,14 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @Test
+    void aSharedRegistrationCannotProvisionASeparateSessionWorker() {
+        var registered = new ExternalStorageRegistry.RegisteredExternalStorage(PROVIDER, PHYSICAL, 1, ALIAS, ALIAS_PATH, MOUNT, null, "workspace");
+        var refused = failure(provisioner(registered).ensureResource(request(), seed("wrong-isolation"), null));
+        assertEquals("external_storage_registration_mismatch", refused.getCode());
+        assertTrue(client.provisions.isEmpty());
+    }
+
+    @Test
     void aRegistrationForAnotherMountRootIsRefused() {
         RuntimeBrokerException refused = failure(provisioner(
                 registration(PROVIDER, 1, "/workspace/other")).ensureResource(request(), seed("mount"), null));
@@ -479,6 +487,53 @@ class ExternalWorkspaceProvisionerTest {
         client.observeState = "GONE";
         assertEquals(RuntimeObservation.Outcome.CONFLICT, join(subject.reconcile(placement.request(),
                 placement.seed(), placement.handle(), placement.lease())).getOutcome());
+    }
+
+    @Test
+    void aTerminationRecordIsEvidenceOnlyForASharedWorkerOnDurableStorage() throws Exception {
+        var durable = registration(PROVIDER, 1, MOUNT);
+        var subject = provisioner(durable);
+        var shared = place(subject, "terminated", residentRequest());
+        var saved = draining(shared.request(), shared.seed(), shared.handle(), shared.lease(), false)
+                .withState(RuntimeBindingRecord.State.READY, shared.lease(), Instant.now());
+        assertFalse(join(subject.isTerminated(saved)));
+        client.observeState = "GONE";
+        RuntimeBrokerException plainGone = failure(subject.isTerminated(saved));
+        assertEquals("runtime_broker_resource_conflict", plainGone.getCode());
+        assertFalse(plainGone.isRetryable());
+        client.termination = Map.of("provisionRequestId", "terminated", "runtimeIncarnation", "incarnation-a",
+                "terminationId", "t".repeat(128));
+        assertTrue(join(subject.isTerminated(saved)));
+        assertEquals("runtime_broker_runtime_lost", failure(subject.verifyAcquisition(saved)).getCode());
+        var observed = join(subject.reconcile(shared.request(), shared.seed(), shared.handle(), shared.lease()));
+        assertEquals(RuntimeObservation.Outcome.NOT_FOUND, observed.getOutcome());
+        assertEquals("external-provider-termination", observed.getLossEvidence().source());
+        assertEquals("t".repeat(128), observed.getStopEvidence().evidenceId());
+        assertEquals("runtime_broker_runtime_lost", failure(subject.confirm(shared.request(), shared.lease())).getCode());
+        assertFalse(subject.isUsable(shared.lease()));
+
+        client.storage = evidence("confirms", 1);
+        RuntimeBrokerException withStorage = failure(subject.isTerminated(saved));
+        assertEquals("external_storage_registration_mismatch", withStorage.getCode());
+        assertFalse(withStorage.isRetryable());
+        client.storage = null;
+        for (String state : List.of("STARTING", "UNKNOWN", "RUNNING")) {
+            client.observeState = state;
+            assertFalse(join(subject.isTerminated(saved)), state);
+        }
+        subject.close();
+
+        for (boolean ephemeral : new boolean[] {false, true}) {
+            client.termination = null;
+            var other = provisioner(ephemeral ? ephemeralRegistration(1) : durable);
+            var kept = place(other, "terminated", ephemeral ? residentRequest() : request());
+            client.observeState = "GONE";
+            client.termination = Map.of("provisionRequestId", "terminated", "runtimeIncarnation", "incarnation-a",
+                    "terminationId", "termination-a");
+            assertEquals(RuntimeObservation.Outcome.CONFLICT, join(other.reconcile(kept.request(), kept.seed(),
+                    kept.handle(), kept.lease())).getOutcome(), "ephemeral " + ephemeral);
+            other.close();
+        }
     }
 
     @Test
@@ -693,15 +748,23 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @ValueSource(strings = {"session files", "shared files", "ephemeral extension"})
     void savedOriginalDrainsAfterAdapterRestartWithoutObservingOrAllocating(
-            boolean ephemeralExtension, @TempDir Path extensionCache) throws Exception {
-        var registered = ephemeralExtension ? ephemeralRegistration(3) : registration(PROVIDER, 3, MOUNT);
+            String placement, @TempDir Path extensionCache) throws Exception {
+        boolean sharedFiles = "shared files".equals(placement);
+        boolean ephemeralExtension = "ephemeral extension".equals(placement);
+        var registered = switch (placement) {
+            case "shared files" -> new ExternalStorageRegistry.RegisteredExternalStorage(PROVIDER, PHYSICAL,
+                    3, ALIAS, ALIAS_PATH, MOUNT, null, "workspace");
+            case "ephemeral extension" -> ephemeralRegistration(3);
+            default -> registration(PROVIDER, 3, MOUNT);
+        };
         ExternalStorageRegistry registry = (tenant, alias) -> Optional.of(registered);
         String cache = ephemeralExtension ? extensionCache.toString() : null;
         provisioner = new ExternalWorkspaceProvisioner(client, registry, PROVIDER, Duration.ofSeconds(5), cache);
         var request = ephemeralExtension ? provisioner.createRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
-                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null) : request();
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null)
+                : sharedFiles ? residentRequest() : request();
         Map<String, Object> extensionConfiguration = ephemeralExtension ? Map.of("enabled", true, "mode",
                 "developer-process-group", "cacheDirectory", cache) : null;
         var seed = seed("stop");
@@ -1245,6 +1308,7 @@ class ExternalWorkspaceProvisionerTest {
         private String endpoint = ENDPOINT;
         private String reattachEndpoint = ENDPOINT;
         private Map<String, Object> storage;
+        private Map<String, Object> termination;
         private Map<String, Object> reattachStorage;
 
         @Override
@@ -1264,6 +1328,9 @@ class ExternalWorkspaceProvisionerTest {
             }
             if (storage != null) {
                 response.put("storage", storage);
+            }
+            if (termination != null) {
+                response.put("termination", termination);
             }
             return CompletableFuture.completedFuture(Map.copyOf(response));
         }

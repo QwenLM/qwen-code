@@ -157,6 +157,7 @@ vi.mock('./ChatPane', () => ({
         data-maximized={props.isMaximized ? 'true' : 'false'}
         data-pane-active={props.isActive ? '' : undefined}
         data-hidden={props.hidden ? 'true' : 'false'}
+        data-has-sender-opener={props.onOpenSession ? 'true' : 'false'}
       >
         <span data-testid="pane-title">{props.title}</span>
         <input aria-label={`Draft ${props.title}`} />
@@ -329,6 +330,19 @@ describe('SplitView slice 1 surfaces', () => {
     expect(onOpenSessionInChat).toHaveBeenLastCalledWith('s1', '/w');
     act(() => openButtons[1]!.click());
     expect(onOpenSessionInChat).toHaveBeenLastCalledWith('b1', '/wsB');
+  });
+
+  it('forwards the sender-session opener to every ChatPane', async () => {
+    const onOpenSession = vi.fn();
+    render({ sessionIds: ['s1', 's2'], onOpenSession });
+    await flushAsync();
+    const panes = container!.querySelectorAll('[data-testid="chat-pane"]');
+    expect(panes).toHaveLength(2);
+    expect(
+      [...panes].every(
+        (pane) => pane.getAttribute('data-has-sender-opener') === 'true',
+      ),
+    ).toBe(true);
   });
 
   it('shows the maximized pane tab strip and switches maximized panes directly while keeping drafts', () => {

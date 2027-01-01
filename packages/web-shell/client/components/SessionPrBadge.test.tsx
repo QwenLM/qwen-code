@@ -72,17 +72,29 @@ function renderBadge(
   autofixCtx?: AutofixPrContextValue,
   sessionId?: string,
   language: Language = 'en',
+  watchIconOnly?: boolean,
 ): HTMLElement {
   const { container, root } = mountRoot();
+  const iconOnlyProp = watchIconOnly === undefined ? {} : { watchIconOnly };
   act(() => {
     root.render(
       <I18nProvider language={language}>
         {autofixCtx ? (
           <AutofixPrContext.Provider value={autofixCtx}>
-            <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
+            <SessionPrBadge
+              prs={prs}
+              compact={compact}
+              {...iconOnlyProp}
+              sessionId={sessionId}
+            />
           </AutofixPrContext.Provider>
         ) : (
-          <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
+          <SessionPrBadge
+            prs={prs}
+            compact={compact}
+            {...iconOnlyProp}
+            sessionId={sessionId}
+          />
         )}
       </I18nProvider>,
     );
@@ -218,6 +230,32 @@ describe('SessionPrBadge', () => {
     );
   });
 
+  it('opts into icon-only watch text only when asked', () => {
+    const ctx = makeAutofixCtx([makeWatch()]);
+    const { container: defaultCompact, root: defaultRoot } = mountRoot();
+    act(() => {
+      defaultRoot.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={ctx}>
+            <SessionPrBadge prs={[pr(9500)]} compact />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      defaultCompact.querySelector('a')?.className.split(/\s+/),
+    ).not.toContain(badgeStyles.sessionPrBadgeWatchIconOnly);
+    expect(
+      defaultCompact.querySelector('[data-autofix-pr-badge-state="watching"]')
+        ?.textContent,
+    ).toBe('Watch');
+
+    const iconOnly = renderBadge([pr(9500)], true, ctx, undefined, 'en', true);
+    expect(iconOnly.querySelector('a')?.className.split(/\s+/)).toContain(
+      badgeStyles.sessionPrBadgeWatchIconOnly,
+    );
+  });
+
   it('keeps the state icon and link on a compact merged-PR badge', () => {
     const anchor = renderBadge([pr(9517, 'merged')], true).querySelector('a');
     expect(anchor?.className).toContain(badgeStyles.sessionPrBadgeCompact);
@@ -304,7 +342,7 @@ describe('SessionPrBadge', () => {
       makeAutofixCtx([pending]),
       errCtx,
     ];
-    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       for (const compact of [false, true]) {
         for (const ctx of contexts) {
           const dom = renderBadge([pr(9500)], compact, ctx, undefined, lang);
@@ -542,7 +580,7 @@ describe('SessionPrBadge', () => {
         expect(tooltipIcon?.classList.contains(iconClass)).toBe(true);
       }
       expect(activeTooltip.textContent).toContain('Merge conflict');
-      expect(activeTooltip.textContent).toContain('CI failing (2)');
+      expect(activeTooltip.textContent).toContain('Checks failing (2)');
       expect(activeTooltip.textContent).toContain('CI / unit, CI / lint');
       expect(activeTooltip.textContent).toContain('Changes requested');
       expect(activeTooltip.textContent).toContain(
@@ -552,7 +590,7 @@ describe('SessionPrBadge', () => {
       expect(activeTooltip.textContent).toContain('Synced 2 min ago');
       expect(activeTooltip.textContent).not.toContain('2026-12-01T10:05:00Z');
       expect(anchor.getAttribute('aria-label')).toContain('Merge conflict');
-      expect(anchor.getAttribute('aria-label')).toContain('CI failing (2)');
+      expect(anchor.getAttribute('aria-label')).toContain('Checks failing (2)');
       expect(anchor.getAttribute('aria-label')).toContain('Changes requested');
       expect(anchor.getAttribute('aria-label')).toContain(
         'New comment by @octocat · 5 min ago',
@@ -1058,9 +1096,15 @@ describe('SessionPrBadge', () => {
       isMergeBlocked: false,
       unresolvedReviewThreadsCount: 0,
       unresolvedReviewThreadsTruncated: false,
+      unresolvedReviewThreadAuthorsCount: 0,
+      unresolvedReviewThreadAuthors: [],
       approvedByCount: 0,
       approvedBy: [],
+      changesRequestedByCount: 0,
+      changesRequestedBy: [],
       hasNewComment: false,
+      verificationMatchesHead: false,
+      hasFailingVerification: false,
       hasRemoteUpdate: false,
       commentsStale: false,
     };
@@ -1105,7 +1149,7 @@ describe('SessionPrBadge', () => {
         ...described,
         items: [
           ...described.items,
-          { kind: 'ci', tone: 'danger', label: 'CI failing' } as const,
+          { kind: 'ci', tone: 'danger', label: 'Checks failing' } as const,
         ],
       })?.kind,
     ).toBe('ci');
@@ -1561,7 +1605,7 @@ describe('SessionPrBadge', () => {
     expect(anchor.getAttribute('aria-label')).toContain(
       'Pull Request #101 (2 total)',
     );
-    expect(anchor.getAttribute('aria-label')).toContain('CI failing (1)');
+    expect(anchor.getAttribute('aria-label')).toContain('Checks failing (1)');
     expect(anchor.getAttribute('aria-label')).not.toContain('Merged');
   });
 
@@ -1679,7 +1723,7 @@ describe('SessionPrBadge', () => {
         otherRows[0]?.querySelector(`.${badgeStyles.attentionInfo}`),
       ).not.toBeNull();
       expect(otherRows[1]?.textContent).toContain('#101');
-      expect(otherRows[1]?.textContent).toContain('CI failing (1)');
+      expect(otherRows[1]?.textContent).toContain('Checks failing (1)');
       expect(
         otherRows[1]?.querySelector(`.${badgeStyles.attentionDanger}`),
       ).not.toBeNull();

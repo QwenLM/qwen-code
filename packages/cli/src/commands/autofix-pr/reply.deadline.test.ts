@@ -37,10 +37,15 @@ vi.mock('./snapshot.js', async (importOriginal) => ({
   fetchPrData: mocks.fetchPrData,
 }));
 
-vi.mock('./state.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./state.js')>()),
-  resolveWatchRoot: () => mocks.root,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+    >()),
+    resolveWatchRoot: () => mocks.root,
+  }),
+);
 
 import { runReply } from './reply.js';
 import { autofixPrPaths, writeState, type AutofixPrState } from './state.js';

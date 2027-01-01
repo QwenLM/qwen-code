@@ -23,6 +23,7 @@ import {
   MANAGED_PACKAGE_MAX_ARCHIVE_BYTES,
   ManagedPackageCompatibilityError,
   prepareManagedExtensionPackage,
+  type CompiledManagedPackage,
   type ManagedPackageManifest,
   type ManagedPackageSkill,
   type ManagedPackageTarget,
@@ -136,6 +137,10 @@ async function inspectDirectory(root: string, target: ManagedPackageTarget) {
     resolveRecipes: false,
   });
   const files = await listManagedPackageFiles(root);
+  return buildInspection(compiled, files);
+}
+
+function buildInspection(compiled: CompiledManagedPackage, files: string[]) {
   const { contributions } = compiled;
   const inspection: ManagedPackageInspection = {
     manifest: compiled.manifest,
@@ -405,6 +410,9 @@ export async function prepareManagedPackageImport(
         source = wrapper;
       }
     }
+    let compiledSnapshot:
+      | { compiled: CompiledManagedPackage; files: string[] }
+      | undefined;
     const prepared = await prepareManagedExtensionPackage(
       {
         type: 'snapshot',
@@ -415,17 +423,22 @@ export async function prepareManagedPackageImport(
         target: metadata.target,
         destination: options.destination,
         signal: options.signal,
+        onCompiled(compiled, files) {
+          compiledSnapshot = { compiled, files: [...files] };
+        },
       },
     );
-    const { inspection, skills, subagentApprovalModes } = await inspectArchive(
-      prepared.archivePath,
-      {
-        ...metadata,
-        sourceKind: 'extension',
-        sourceDigest: prepared.packageDigest,
-      },
-      options.signal,
-    );
+    const { inspection, skills, subagentApprovalModes } = compiledSnapshot
+      ? buildInspection(compiledSnapshot.compiled, compiledSnapshot.files)
+      : await inspectArchive(
+          prepared.archivePath,
+          {
+            ...metadata,
+            sourceKind: 'extension',
+            sourceDigest: prepared.packageDigest,
+          },
+          options.signal,
+        );
     if (prepared.manifest.compilerVersion > metadata.compilerVersion)
       invalid('compiler version does not match package requirements');
     return {

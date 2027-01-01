@@ -8,6 +8,44 @@ export interface DaemonSessionPrCommentActivity {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export interface DaemonSessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
+}
+
+export type DaemonSessionPrVerificationStatus =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type DaemonSessionPrVerificationReason =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface DaemonSessionPrVerification {
+  status: DaemonSessionPrVerificationStatus;
+  reason?: DaemonSessionPrVerificationReason;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
 }
 
 export type DaemonSessionPrReviewDecision =
@@ -25,8 +63,24 @@ export type DaemonSessionPrMergeStateStatus =
   | 'unknown'
   | 'unstable';
 
+export type PrAttentionReason = {
+  kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+  key: string;
+  state: 'action' | 'waiting' | 'unknown' | 'cleared';
+  evidence: string;
+};
+
+export type PrAttention = {
+  headSha: string;
+  observedAt: string;
+  validUntil: string;
+  complete: boolean;
+  reasons: PrAttentionReason[];
+};
+
 export interface DaemonSessionPrActivity {
   observedAt: string;
+  inboxAttention?: PrAttention;
   commentsObservedAt?: string;
   headSha?: string;
   isDraft?: boolean;
@@ -37,18 +91,26 @@ export interface DaemonSessionPrActivity {
   failingChecksTotal?: number;
   pendingChecks?: string[];
   pendingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
+  reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
+  verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: DaemonSessionPrUnresolvedReviewThreadAuthor[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';
 
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
 export interface DaemonSessionPrInfo {
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /** Last explicit dependency set/clear write; orders stale snapshot merges. */
+  dependsOnPrsUpdatedAt?: string;
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
@@ -126,6 +188,109 @@ export interface DaemonSessionPrDismissReviewOptions {
 export interface DaemonSessionPrDismissReviewResult {
   dismissed: boolean;
   reviewId: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export type DaemonSessionPrMergeMethod = 'merge' | 'squash' | 'rebase';
+
+export interface DaemonSessionPrAutoMergeRequest {
+  enabledAt?: string;
+  mergeMethod?: DaemonSessionPrMergeMethod;
+  enabledBy?: string;
+}
+
+export interface DaemonSessionPrMergeCommitDefault {
+  title?: string;
+  message?: string;
+  /** True when the default message exceeded the preview transfer cap. */
+  messageTruncated?: boolean;
+}
+
+export interface DaemonSessionPrMergeDefaultCommitMessages {
+  squash?: DaemonSessionPrMergeCommitDefault;
+  merge?: DaemonSessionPrMergeCommitDefault;
+}
+
+export interface DaemonSessionPrMergeInfo {
+  state: 'open' | 'merged' | 'closed';
+  isDraft: boolean;
+  title?: string;
+  headSha?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  /** True when the pull request's base branch has a merge queue enabled. */
+  isMergeQueueEnabled?: boolean;
+  allowedMergeMethods: DaemonSessionPrMergeMethod[];
+  autoMergeAllowed: boolean;
+  autoMergeRequest: DaemonSessionPrAutoMergeRequest | null;
+  viewerCanMergeAsAdmin?: boolean;
+  viewerLogin?: string;
+  defaultCommitMessages?: DaemonSessionPrMergeDefaultCommitMessages;
+}
+
+export interface DaemonSessionPrMergeOptions {
+  method: DaemonSessionPrMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+}
+
+export interface DaemonSessionPrMergeResult {
+  merged: boolean;
+  method: DaemonSessionPrMergeMethod;
+  sha?: string;
+  message: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrEnableAutoMergeOptions {
+  method: DaemonSessionPrMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+}
+
+export interface DaemonSessionPrEnableAutoMergeResult {
+  autoMergeEnabled: boolean;
+  method: DaemonSessionPrMergeMethod;
+  enabledAt?: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrDisableAutoMergeResult {
+  autoMergeDisabled: boolean;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrRetargetInfo {
+  state: 'open' | 'merged' | 'closed';
+  isCrossRepository?: boolean;
+  title?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  defaultBranch?: string;
+  branches: string[];
+  branchesTruncated?: boolean;
+  viewerLogin?: string;
+  viewerCanUpdate?: boolean;
+}
+
+export interface DaemonSessionPrRetargetOptions {
+  baseBranch: string;
+  expectedBaseRefName: string;
+}
+
+export interface DaemonSessionPrRetargetResult {
+  retargeted: true;
+  previousBaseRefName: string;
+  baseRefName: string;
+  headRefName?: string;
   /** Refreshed binding snapshot when post-action refresh succeeded. */
   pr?: DaemonSessionPrInfo;
 }

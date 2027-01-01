@@ -1,6 +1,16 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { writeUiPreference } from '../config/desktop-ui-preferences';
+
 export const CARE_MODE_STORAGE_KEY = 'qwen-code-web-shell-care-mode';
 export const CARE_MODE_ATTRIBUTE = 'data-web-shell-care-mode';
 export const CARE_MODE_CHANGE_EVENT = 'qwen-web-shell-care-mode-change';
+/** Minimum effective font scale enforced while Care Mode is active (matches xlarge). */
+export const CARE_MODE_MIN_FONT_SCALE = 1.3;
 
 export interface CareModeStorageLike {
   getItem(key: string): string | null;
@@ -60,7 +70,9 @@ export function writeCareMode(
   let persisted = false;
   if (target) {
     try {
-      if (enabled) {
+      if (storage === undefined) {
+        writeUiPreference(CARE_MODE_STORAGE_KEY, enabled ? 'true' : null);
+      } else if (enabled) {
         target.setItem(CARE_MODE_STORAGE_KEY, 'true');
       } else {
         target.removeItem(CARE_MODE_STORAGE_KEY);

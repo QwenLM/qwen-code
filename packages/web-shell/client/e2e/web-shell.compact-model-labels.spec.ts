@@ -53,7 +53,7 @@ async function expectWrapped(label: Locator) {
   expect(metrics.height).toBeGreaterThan(metrics.lineHeight);
 }
 
-test('a selected long model name wraps alongside the reasoning controls', async ({
+test('a selected long model name wraps alongside the reasoning hover card', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 900, height: 720 });
@@ -71,11 +71,18 @@ test('a selected long model name wraps alongside the reasoning controls', async 
   await expect(popover).toBeVisible();
   await expect(page.locator('[data-web-shell-model-sheet]')).toHaveCount(0);
 
+  await popover.locator(`[data-model-id="${firstModel}(openai)"]`).click();
+  await expect(popover).toHaveCount(0);
+
+  await composer.locator('[data-web-shell-model-button]').click();
+  await expect(popover).toBeVisible();
   const row = popover.locator(`[data-model-id="${firstModel}(openai)"]`);
-  await row.click();
   await expect(row).toHaveAttribute('aria-pressed', 'true');
+  await row.hover();
   await expect(
-    popover.locator('[data-web-shell-model-reasoning]'),
+    page.locator(
+      '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+    ),
   ).toBeVisible();
 
   const selectedLabel = row.locator('[class*="dropdownItemLabel"]');

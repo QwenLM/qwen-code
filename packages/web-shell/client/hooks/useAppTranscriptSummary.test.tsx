@@ -540,6 +540,40 @@ describe('useAppTranscriptSummary', () => {
     ).toBe(false);
   });
 
+  it('refreshes the turn start when history prepends a prompt to unchanged tools', () => {
+    const page: DaemonTranscriptBlock[] = [
+      {
+        id: 'thought-1',
+        kind: 'thought',
+        text: 'Checking results',
+        clientReceivedAt: 1050,
+        createdAt: 1050,
+        updatedAt: 1050,
+      },
+      {
+        id: 'tool-1',
+        kind: 'tool',
+        toolCallId: 'call-1',
+        title: 'Read file',
+        toolName: 'read_file',
+        status: 'completed',
+        clientReceivedAt: 1100,
+        createdAt: 1100,
+        updatedAt: 1100,
+      },
+      assistantBlock('a1', 'Done'),
+    ];
+    testStore.setBlocks(page);
+    const h = mountHarness();
+    const firstMessage = () => h.getLatest().summary.toolActivityMessages[0];
+    expect(firstMessage()?.id).toBe('thought-1');
+
+    act(() => {
+      testStore.setBlocks([userBlock('u1', 'Prepare a report'), ...page]);
+    });
+    expect(firstMessage()).toMatchObject({ role: 'user', id: 'u1' });
+  });
+
   it('re-projects toolActivityMessages on a same-millisecond tool payload update without re-rendering on later text chunks', () => {
     const u1 = userBlock('u1', 'track tasks');
     const toolV1: DaemonTranscriptBlock = {

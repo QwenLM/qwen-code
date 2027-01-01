@@ -18,7 +18,10 @@ import {
 import { createPermissionManager } from '../../test-utils/config.js';
 import type { ToolPermissionReason } from '../../tools/tool-checkers/checker-reasons.js';
 import type { SettingsWriter } from '../settings/permissionsLoader.js';
-import { ASK_USER_TOOL_NAME, READ_FILE_TOOL_NAME } from '../../tools/tool-names.js';
+import {
+  ASK_USER_TOOL_NAME,
+  READ_FILE_TOOL_NAME,
+} from '../../tools/tool-names.js';
 
 function reason(
   overrides: Partial<ToolPermissionReason> = {},
@@ -57,7 +60,11 @@ function context(overrides: Record<string, unknown> = {}) {
 
 function presenter(
   overrides: Partial<AskPresenter> = {},
-): AskPresenter & { shown: AskPrompt[]; refreshed: AskPrompt[]; tornDown: number } {
+): AskPresenter & {
+  shown: AskPrompt[];
+  refreshed: AskPrompt[];
+  tornDown: number;
+} {
   const shown: AskPrompt[] = [];
   const refreshed: AskPrompt[] = [];
   let tornDown = 0;
@@ -126,12 +133,28 @@ describe('promptForCheck', () => {
       {
         kind: 'ask',
         reason: reason({
-          attribution: { type: 'interaction', reason: 'the prompt is the point' },
+          attribution: {
+            type: 'interaction',
+            reason: 'the prompt is the point',
+          },
         }),
       },
       { toolUseId: 'c', toolName: ASK_USER_TOOL_NAME, input: {} },
     );
 
+    expect(prompt.skippable).toBe(false);
+  });
+
+  it('keeps a PreToolUse approval prompt non-skippable', () => {
+    const prompt = promptForCheck(
+      {
+        kind: 'ask',
+        reason: reason({
+          attribution: { type: 'hook', hookName: 'PreToolUse' },
+        }),
+      },
+      { toolUseId: 'c', toolName: READ_FILE_TOOL_NAME, input: {} },
+    );
     expect(prompt.skippable).toBe(false);
   });
 
@@ -269,6 +292,36 @@ describe('createAskHandler', () => {
       expect(await pending).toEqual({ kind: 'rejected' });
     }
   });
+
+  it.each([
+    PermissionModes.Auto,
+    PermissionModes.DontAsk,
+    PermissionModes.Default,
+  ])(
+    'cancels a classifier-aborted recheck without recording a rejection in %s',
+    async (mode) => {
+      const channel = presenter();
+      const { ctx, push, listenerCount } = context();
+      const metrics = { record: vi.fn() };
+      const pending = createAskHandler(channel, {
+        getCurrentMode: () => mode,
+        getAskMetrics: () => metrics as never,
+      })(ctx as never);
+      push({
+        kind: 'deny',
+        extra: {
+          autoClassifier: { outcome: 'aborted' },
+          denialReason: reason({ message: 'stale refusal' }),
+        },
+      });
+      // Clean up even if the regression leaves a prompting-mode ask hanging.
+      push({ kind: 'allow' });
+      expect(await pending).toEqual({ kind: 'aborted' });
+      expect(metrics.record).not.toHaveBeenCalled();
+      expect(channel.tornDown).toBe(1);
+      expect(listenerCount()).toBe(0);
+    },
+  );
 
   it('redraws instead of settling when a recheck still says ask', async () => {
     const channel = presenter();

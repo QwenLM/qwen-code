@@ -6,13 +6,15 @@
 
 import { useEffect, useRef } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import { useTheme } from '../../themeContext';
+import { usePresetId } from '../../themeContext';
+import { presets } from '../../themes/presets';
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
   CONTROL_FRAME_PREFIX,
+  xtermTheme,
   NON_RETRYABLE_CLOSE_CODES,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
@@ -28,6 +30,13 @@ interface TerminalPanelProps {
   cwd?: string;
   active?: boolean;
   enabled?: boolean;
+  unavailable?: boolean;
+  onUnavailable?: (
+    id: string,
+    unavailable: boolean,
+    replayedExit?: boolean,
+  ) => void;
+  onLive?: (id: string) => () => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -86,7 +95,7 @@ function releaseTerminal(
 
 // Browsers cannot set Authorization on a WebSocket. The daemon decodes this
 // bearer subprotocol during the upgrade; keep the prefix in sync with it
-// (see packages/cli/src/serve/acp-http/index.ts).
+// (see packages/serve/src/acp-http/index.ts).
 function bearerSubprotocol(token: string): string {
   const bytes = new TextEncoder().encode(token);
   let binary = '';
@@ -129,8 +138,11 @@ export function TerminalPanel({
   cwd,
   active = true,
   enabled = true,
+  unavailable = false,
+  onUnavailable,
+  onLive,
 }: TerminalPanelProps) {
-  const theme = useTheme();
+  const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
   const availability = useDaemonAvailabilityController();
@@ -138,6 +150,12 @@ export function TerminalPanel({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const unavailableRef = useRef(onUnavailable);
+  unavailableRef.current = onUnavailable;
+  const liveRef = useRef(onLive);
+  liveRef.current = onLive;
+  const unavailableSeenRef = useRef(unavailable);
+  if (unavailable) unavailableSeenRef.current = true;
   const activeRef = useRef(active);
   activeRef.current = active;
   // The mount effect does not re-run on a language switch, so hand the surface
@@ -152,7 +170,7 @@ export function TerminalPanel({
   }, [theme]);
 
   useEffect(() => {
-    if (!runtime || runtime === 'failed') {
+    if (!runtime || runtime === 'failed' || unavailableSeenRef.current) {
       const release = () =>
         releaseDetachedWebTerminal(baseUrl, terminalId, cwd);
       releaseCallbacks.set(terminalId, release);
@@ -171,6 +189,13 @@ export function TerminalPanel({
     let releaseRequested = false;
     let releaseFallbackStarted = false;
 
+    let exitedAtSnapshot = false;
+    let unregisterLive: (() => void) | undefined;
+    const markUnavailable = (replayedExit = false) => {
+      surface.markEnded();
+      if (replayedExit) unavailableRef.current?.(terminalId, true, true);
+      else unavailableRef.current?.(terminalId, true);
+    };
     const surface = new TerminalSurface({
       runtime,
       container,
@@ -184,7 +209,13 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
+      onSnapshot: (_replay, exited) => {
+        exitedAtSnapshot = exited;
+        if (!exited) unregisterLive = liveRef.current?.(terminalId);
+      },
+      onExit: () => markUnavailable(exitedAtSnapshot),
       onProtocolMismatch: () => {
+        markUnavailable();
         // The mismatch branch already released this PTY; keep release()
         // from opening a second, release-only socket.
         releaseRequested = true;
@@ -269,16 +300,44 @@ export function TerminalPanel({
             startReleaseFallback();
           return;
         }
-        if (disposed) return;
-        if (surface.ended || NON_RETRYABLE_CLOSE_CODES.has(event.code)) return;
+        if (disposed || wsRef.current !== ws) return;
+        unregisterLive?.();
+        unregisterLive = undefined;
+        if (surface.ended) return;
+        if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
+          markUnavailable();
+          return;
+        }
         surface.abortRestore();
         surface.writeReconnectNotice();
         if (availability) await availability.check();
         if (disposed || releaseRequested) return;
-        reconnectTimer = setTimeout(connect, reconnectDelay);
+        if (availability && availability.getSnapshot() !== 'available') {
+          reconnectDelay = RECONNECT_INITIAL_MS;
+          connect();
+          return;
+        }
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = undefined;
+          connect();
+        }, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
       };
     }
+
+    const handleOnline = () => {
+      if (disposed || releaseRequested) return;
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+        reconnectDelay = RECONNECT_INITIAL_MS;
+        connect();
+      }
+    };
+    const hasWindowOnline =
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function';
+    if (hasWindowOnline) window.addEventListener('online', handleOnline);
 
     const unsubscribeAvailability = availability?.subscribe(() => {
       if (availability.getSnapshot() !== 'available') wsRef.current?.close();
@@ -288,7 +347,10 @@ export function TerminalPanel({
     const release = () => {
       if (releaseRequested) return;
       releaseRequested = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
       const ws = wsRef.current;
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
@@ -303,12 +365,17 @@ export function TerminalPanel({
 
     return () => {
       disposed = true;
+      unregisterLive?.();
       resumeController.abort();
+      if (hasWindowOnline) window.removeEventListener('online', handleOnline);
       unsubscribeAvailability?.();
       if (releaseCallbacks.get(terminalId) === release) {
         releaseCallbacks.delete(terminalId);
       }
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
       cancelAnimationFrame(connectFrame);
       surface.dispose();
       if (
@@ -321,7 +388,7 @@ export function TerminalPanel({
       wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, runtime, availability]);
+  }, [enabled, runtime, availability, terminalId]);
 
   useEffect(() => {
     const surface = surfaceRef.current;
@@ -346,7 +413,7 @@ export function TerminalPanel({
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        background: theme !== 'light' ? '#0a0a0a' : '#ffffff',
+        background: xtermTheme(theme).background,
       }}
     >
       {runtime && runtime !== 'failed' && <style>{runtime.styles}</style>}
@@ -358,10 +425,19 @@ export function TerminalPanel({
           padding: '0.25rem 0.5rem',
         }}
       >
-        {enabled && (!runtime || runtime === 'failed') && (
-          <div role={runtime === 'failed' ? 'alert' : 'status'}>
-            {t(runtime === 'failed' ? 'common.failedToLoad' : 'common.loading')}
-          </div>
+        {unavailableSeenRef.current &&
+        !surfaceRef.current &&
+        runtime !== 'failed' ? (
+          <div role="status">{t('terminal.notice.lost')}</div>
+        ) : (
+          enabled &&
+          (!runtime || runtime === 'failed') && (
+            <div role={runtime === 'failed' ? 'alert' : 'status'}>
+              {t(
+                runtime === 'failed' ? 'common.failedToLoad' : 'common.loading',
+              )}
+            </div>
+          )
         )}
       </div>
     </div>

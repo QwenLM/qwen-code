@@ -125,11 +125,20 @@ export function getPillLabel(entries: readonly DialogEntry[]): string {
   }
   // All terminal — collapse into a single tally; per-kind detail isn't
   // useful at this point and would clutter the footer.
-  return entries.length === 1 ? '1 task done' : `${entries.length} tasks done`;
+  return entries.length === 1
+    ? t('1 task done')
+    : t('{{count}} tasks done', { count: String(entries.length) });
 }
 
 function groupAndFormat(entries: readonly DialogEntry[]): string {
-  const counts = { agent: 0, shell: 0, monitor: 0, workflow: 0, dream: 0 };
+  const counts = {
+    agent: 0,
+    shell: 0,
+    monitor: 0,
+    workflow: 0,
+    dream: 0,
+    video: 0,
+  };
   for (const e of entries) counts[e.kind]++;
   const parts: string[] = [];
   // Order: shell first (matches Claude Code's pill convention), then
@@ -142,11 +151,16 @@ function groupAndFormat(entries: readonly DialogEntry[]): string {
   if (counts.agent > 0) parts.push(formatCount('agent', counts.agent));
   if (counts.monitor > 0) parts.push(formatCount('monitor', counts.monitor));
   if (counts.workflow > 0) parts.push(formatCount('workflow', counts.workflow));
+  if (counts.video > 0) parts.push(formatCount('video', counts.video));
   if (counts.dream > 0) parts.push(formatCount('dream', counts.dream));
   return parts.join(', ');
 }
 
-function formatCount(kind: keyof typeof KIND_NAMES, n: number): string {
+function formatCount(
+  kind: keyof typeof KIND_NAMES | 'video',
+  n: number,
+): string {
+  if (kind === 'video') return `${n} ${n === 1 ? t('video') : t('videos')}`;
   const names = KIND_NAMES[kind];
   return `${n} ${n === 1 ? names.singular : names.plural}`;
 }

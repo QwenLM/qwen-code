@@ -94,13 +94,14 @@ Keeping these three paths duplicates routing, configuration, preflight, security
   - Remove `discovery`, `clients`, `tls`, `members`, `accepting`, `next`, `REAPER_BATCH_SIZE`, `REAPER_DEFER_CODES`, `CLAIM_FALLBACK_MILLIS`, `workPullEnabled`, `holderChannelClaims`, `firstPlacement`, `pullOnly`, `connect()`, `validateEndpoint()`, `refresh()` member loop, `reapDepartedPlacements()`, `placesNew()`, `memberSideQuery()`, `packagePreparationMember()`, `drainInstance()`.
   - `select()` checks live pull holder -> returns channel; otherwise if `mayAcquire`, records demand, notifies `demandListener`, awaits claim on virtual threads or synchronous HTTP callers marked with `HarnessClaimWait.awaiting(...)`, and throws `HarnessClaimWait` if unclaimed; if `!mayAcquire`, returns `null`.
   - `closeSession(OperationRecord)` contacts only a live holder (`select(..., false)`), returning `null` when none exists.
+  - `rename` contacts only a live holder and is skipped when none exists or its first attachment is not finished.
   - `prepareSideQuery` always uses `holderSideQuery`; `supportsSideQueries` checks `feature(SIDE_QUERY)`.
   - `supportsClientFiles(SessionRecord)` checks `feature(CLIENT_FILES) && sessionProfiles.clientFilesProfile(session)`; `clientFilesOperation` acquires only on `"register"`.
   - `supportsPackagePreparation()` checks `linkedPreparation != null && feature(PACKAGE_PREPARATION_LINK)`; `preparePackage`, `inspectPackage`, and `previewPackage` delegate to `LinkedPackagePreparation` (wired by `HarnessConfiguration` when `ToolPublicationObjectStore` is present, bounded by `qwen.managed-agent.harness.claim-deadline`) and otherwise fail closed with `503 package_preparation_unavailable`.
   - `attachedSessions()` collects attachments across `channels` whose placement matches the current placement and epoch.
   - `stream()` and `observeStream()` throw `UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode")`.
   - Background cleanup timer prunes expired `holderPollers` and idle `channels` without unreleased ownership.
-- Synchronous HTTP callers (`ManagedAutomationService`, `ManagedMcpManagementService`, `ManagedChannelService`, `ManagedPrWatchService`, `ManagedExtensionManagementService`, `ManagedAgentService.rename`, `SessionRecoveryService.recheckCleanup`):
+- Synchronous HTTP callers (`ManagedAutomationService`, `ManagedMcpManagementService`, `ManagedChannelService`, `ManagedPrWatchService`, `ManagedExtensionManagementService`, `SessionRecoveryService.recheckCleanup`):
   - Wrap claim-acquiring Harness calls in `HarnessClaimWait.awaiting(...)` and map unclaimed `HarnessClaimWait` exceptions to their existing transient/unavailable service contracts.
 - `QwenHostedHarnessConnector`:
   - Remove `baseUrl` validation, `sslContext`, `createClient()` direct HTTP builder, and `adoptGeneration()`.

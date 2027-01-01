@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -81,14 +82,23 @@ describe('assign-pr-owner: pure routing', () => {
       'core-agents': ['packages/core/src/agents/'],
       harness: ['packages/harness/', 'packages/qwen/'],
       ci: ['.github/', 'scripts/', 'integration-tests/'],
-      'acp-bridge': ['packages/acp-bridge/'],
+      'acp-bridge': ['packages/acp-bridge/', 'packages/acp-protocol/'],
       'browser-use': ['packages/browser-use/'],
       channels: ['packages/channels/'],
-      'cli-acp-integration': ['packages/cli/src/acp-integration/'],
-      'cli-serve': ['packages/cli/src/serve/'],
-      'cli-ui': ['packages/cli/src/ui/'],
+      'cli-acp-integration': [
+        'packages/cli/src/acp-integration/',
+        'packages/serve/src/support/acp-integration/',
+      ],
+      'cli-serve': ['packages/serve/src/', 'packages/serve/src/support/serve/'],
+      'cli-ui': ['packages/cli/src/ui/', 'packages/serve/src/support/ui/'],
+      'cli-opentui': ['packages/cli/src/ui/opentui/'],
       'core-auth': ['packages/core/src/auth/', 'packages/cli/src/auth/'],
-      'core-config': ['packages/core/src/config/', 'packages/cli/src/config/'],
+      'core-config': [
+        'packages/core/src/config/',
+        'packages/cli/src/config/',
+        'packages/serve/src/support/config/',
+        'packages/settings/src/config/',
+      ],
       'core-core': ['packages/core/src/core/'],
       'core-extensions': ['packages/core/src/extension/'],
       'core-hooks': ['packages/core/src/hooks/'],
@@ -141,6 +151,31 @@ describe('assign-pr-owner: pure routing', () => {
       new Set(Object.keys(probes)),
       new Set(mapped.map((area) => area.name)),
     );
+  });
+
+  it('keeps the owners of CLI directories moved to the serve and settings packages', () => {
+    // #19476 moves CLI modules to packages/serve/src/support/<dir> and
+    // packages/settings/src/<dir>; a moved directory must stay with the area
+    // of the CLI directory it came from.
+    for (const area of policy.areas) {
+      for (const prefix of area.paths ?? []) {
+        const dir = /^packages\/cli\/src\/(.+\/)$/.exec(prefix)?.[1];
+        if (!dir) continue;
+        for (const moved of [
+          `packages/serve/src/support/${dir}`,
+          `packages/settings/src/${dir}`,
+        ]) {
+          if (!existsSync(join(repoRoot, moved))) continue;
+          assert.equal(
+            matchedAreasByPath(policy, [
+              { path: `${moved}routing-probe.ts` },
+            ])[0]?.name,
+            area.name,
+            `${moved} does not route to ${area.name}`,
+          );
+        }
+      }
+    }
   });
 
   it('never matches outside the mapped prefixes', () => {
@@ -457,7 +492,7 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.match(stdout, /assigned @DennisYu07/);
     assert.match(stdout, /Selection: draw 0\.5; loads /);
     assert.match(stdout, /DennisYu07:0/);
-    assert.match(stdout, /ZijianZhang989:5/);
+    assert.match(stdout, /zjunothing:5/);
     assert.match(stdout, /; unavailable: none/);
     // `gh pr edit` requests repository.pullRequest.projectCards, which
     // GitHub rejects on the gh builds the ECS runners carry.
@@ -468,8 +503,8 @@ describe('assign-pr-owner: apply boundary', () => {
     const { log, stdout } = runAssign(false, {
       randomValue: 0.9900000000000001,
     });
-    assert.match(log, assignCall('ZijianZhang989'));
-    assert.match(stdout, /assigned @ZijianZhang989 \(5 open\)/);
+    assert.match(log, assignCall('zjunothing'));
+    assert.match(stdout, /assigned @zjunothing \(5 open\)/);
     assert.match(stdout, /Selection: draw 0\.9900000000000001; loads /);
   });
 
@@ -492,7 +527,7 @@ describe('assign-pr-owner: apply boundary', () => {
     );
     assert.match(stdout, /Selection: draw 0\.5; loads /);
     assert.match(stdout, /DennisYu07:0/);
-    assert.match(stdout, /ZijianZhang989:5/);
+    assert.match(stdout, /zjunothing:5/);
     assert.match(stdout, /; unavailable: none/);
     assert.match(stderr, /::warning::GitHub did not add @DennisYu07/);
   });
@@ -581,7 +616,7 @@ describe('assign-pr-owner: apply boundary', () => {
 
   it('routes #20705 to managed runtime before serve and generic core', () => {
     const fileList = [
-      'packages/cli/src/serve/managed-extension-cache.ts',
+      'packages/serve/src/managed-extension-cache.ts',
       'packages/core/src/managed-runtime/http-managed-session-store.ts',
       'packages/managed-agent-server/contracts/ExtensionPackages.java',
     ];
@@ -589,6 +624,21 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.match(log, assignCall('doudouOUC'));
     assert.doesNotMatch(log, /issue list/);
     assert.match(stdout, /Area: core-managed-runtime/);
+  });
+
+  it('uses different backup orders for CLI UI and OpenTUI', () => {
+    for (const [files, first, second] of [
+      ['packages/cli/src/ui/App.tsx', 'yiliang114', 'chiga0'],
+      ['packages/cli/src/ui/opentui/App.tsx', 'chiga0', 'yiliang114'],
+    ]) {
+      assert.match(runAssign(false, { files }).log, assignCall('qqqys'));
+      const prJson = JSON.stringify({ ...corePr, author: { login: 'qqqys' } });
+      assert.match(runAssign(false, { files, prJson }).log, assignCall(first));
+      assert.match(
+        runAssign(false, { files, prJson, denyLogin: first }).log,
+        assignCall(second),
+      );
+    }
   });
 
   it('tries backups in order when the primary authored the PR', () => {
@@ -700,8 +750,8 @@ describe('assign-pr-owner: apply boundary', () => {
     // the equal-weight draw must still land an owner.
     const { log, stdout, stderr } = runAssign(false, { loadFail: 'always' });
     assert.match(stderr, /Cannot read open-issue load/);
-    assert.match(log, assignCall('chiga0'));
-    assert.match(stdout, /assigned @chiga0/);
+    assert.match(log, assignCall('jifeng'));
+    assert.match(stdout, /assigned @jifeng/);
     const owners = policy.areas.find((area) => area.name === 'core').owners;
     assert.ok(stdout.includes(`; unavailable: ${owners.join(', ')}`));
     for (const owner of owners) assert.ok(stdout.includes(`${owner}:0`));

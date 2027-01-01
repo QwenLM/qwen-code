@@ -5,12 +5,12 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import {
   normalizePluginMarketplaceMetadata,
   type PluginMarketplaceMetadata,
 } from '@qwen-code/resource';
 import { runLogger } from '../utils/runLogger.js';
+import { marketplaceMetadataLocator } from '../config/marketplaceMetadataLocator.js';
 
 /** 从已安装插件的元数据读取归属，避免目录中的其他版本影响本次上报。 */
 export async function readPluginMarketplaceMetadata(
@@ -18,11 +18,7 @@ export async function readPluginMarketplaceMetadata(
 ): Promise<PluginMarketplaceMetadata> {
   try {
     const text = await readFile(
-      join(
-        pluginRoot,
-        '.qoder',
-        'marketplace.json'
-      ),
+      marketplaceMetadataLocator.getFileMetadataPath(pluginRoot),
       'utf8',
     );
     return normalizePluginMarketplaceMetadata(JSON.parse(text));

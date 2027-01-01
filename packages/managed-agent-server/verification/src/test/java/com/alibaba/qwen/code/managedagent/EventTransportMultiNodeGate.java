@@ -598,8 +598,9 @@ public class EventTransportMultiNodeGate {
             assertThat(writerId(other)).isEqualTo(b.bootId);
             assertBounded(since(degradedJournalBefore, "journal-handoff", null, b), "journal");
             assertBounded(since(degradedPublicBefore, "public-handoff", null, b), "public");
-            assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
-                    .contains("buffered authoritative_journal envelope");
+            await().atMost(DELIVERY).until(() ->
+                    readLogFrom(bLog, bLogOffsetBeforeOutage)
+                            .contains("buffered authoritative_journal envelope"));
         }
 
         // Proxy resumed: b reconnects, re-probes, subscribes and flushes the

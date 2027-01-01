@@ -23,6 +23,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.e
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isV3Family;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.noStartReceipt;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.sshNoStartReceipt;
 
 /**
@@ -55,7 +56,7 @@ final class RuntimeToolAcknowledgements {
         // result, and the no-start answer a v2 Shell call settles with. A
         // deferred file Tool on the same placement publishes nothing, so it
         // drains through the file arm like any other external file result.
-        boolean externalShell = WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())
+        boolean externalShell = WorkspaceExecutionProfile.usesExternalBrokerPull(binding.getRequest())
                 && (isPublicationV3(execution.getReference())
                         || externalShellNoStartAnswer(execution.getResult()));
         if (external && !terminalHold && !externalShell
@@ -72,14 +73,16 @@ final class RuntimeToolAcknowledgements {
                     "External Shell drain requires a settled Tool v3 result"));
         }
         if (!terminalHold && ((!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
+                        && !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
                         && !RuntimeToolMeasurements.selected(execution.getReference()) && !external)
                 || !execution.isSettled() || execution.getResult() == null
                 || ProviderRuntimeProtocol.isReference(execution.getReference()))) {
             return CompletableFuture.completedFuture(null);
         }
+        boolean measured = RuntimeToolMeasurements.selected(execution.getReference());
         Map<String, Object> noStart = terminalHold ? null : sshNoStartReceipt(binding, execution);
-        if (!terminalHold && noStart == null && (execution.getResult().containsKey("capture")
-                || isV3Family(execution.getReference()))) {
+        if (!terminalHold && !measured && noStart == null
+                && (execution.getResult().containsKey("capture") || isV3Family(execution.getReference()))) {
             return CompletableFuture.completedFuture(null);
         }
         RuntimeSessionRecord session = sessionRepository.findById(binding.getRequest().getScope(),
@@ -96,12 +99,15 @@ final class RuntimeToolAcknowledgements {
                         && !execution.getHarnessSessionId().equals(binding.getRequest().getIsolationKey())) {
             return failed(conflict("workspace_close_identity_unverified", "Persisted Tool ownership conflicts"));
         }
+        if (external && execution.refusedBeforeDispatch()) {
+            return CompletableFuture.completedFuture(null);
+        }
         if (terminalHold) {
             // Terminal ledger rows were never dispatched as Tools. Their
             // terminal outcome is proved by the original worker's hold control.
             return CompletableFuture.completedFuture(null);
         }
-        if (noStart != null) {
+        if (!measured && noStart != null) {
             CompletionStage<Map<String, Object>> acknowledgement = isPublicationV3(execution.getReference())
                     ? transport.acknowledgeV3(binding.getLease(), session.getSession(), execution.getReference(), noStart)
                     : transport.acknowledge(binding.getLease(), session.getSession(), execution.getReference(), noStart);
@@ -117,14 +123,28 @@ final class RuntimeToolAcknowledgements {
             original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
                     original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
         }
-        return RuntimeToolMeasurements.selected(
-                        execution.getReference())
-                ? transport.acknowledgeV4(
-                        binding.getLease(),
-                        original,
-                        execution.getReference(),
-                        execution.getResult(),
-                        null)
-                : transport.acknowledgeV2(binding.getLease(), original, execution.getReference());
+        if (measured) {
+            if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                    execution.getReference(), execution.getResult())) {
+                return CompletableFuture.completedFuture(null);
+            }
+            Map<String, Object> receipt = null;
+            if (RuntimeToolMeasurements.executionProtocol(execution.getReference()) == 3) {
+                receipt = noStart != null ? noStart : noStartReceipt(execution);
+                if (receipt == null) {
+                    return CompletableFuture.completedFuture(null);
+                }
+            }
+            CompletionStage<Void> measuredAck = transport.acknowledgeV4(
+                    binding.getLease(),
+                    original,
+                    execution.getReference(),
+                    execution.getResult(),
+                    receipt);
+            return measuredAck == null ? CompletableFuture.completedFuture(null) : measuredAck;
+        }
+        CompletionStage<Void> acknowledgement = transport.acknowledgeV2(
+                binding.getLease(), original, execution.getReference());
+        return acknowledgement == null ? CompletableFuture.completedFuture(null) : acknowledgement;
     }
 }

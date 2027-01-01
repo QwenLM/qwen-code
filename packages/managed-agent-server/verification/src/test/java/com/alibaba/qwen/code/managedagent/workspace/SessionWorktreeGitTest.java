@@ -460,6 +460,20 @@ class SessionWorktreeGitTest {
         assertThatThrownBy(() -> git.source(root, "project/src", "empty")).isInstanceOf(RuntimeException.class);
     }
 
+    @Test
+    void keepsLegacyLocalMarkersReadableWithoutSshNodeId() throws Exception {
+        Plan plan = plan("project", null);
+        String identity = git.prepare(plan);
+        Path marker = root.resolve(SessionWorktreeGit.CONTAINER).resolve(plan.worktreeId() + ".json");
+        String stored = Files.readString(marker);
+        assertThat(stored).doesNotContain("sshNodeId");
+        var mapper = new ObjectMapper();
+        Plan legacy = mapper.readValue(stored, Plan.class);
+        assertThat(legacy.sshNodeId()).isNull();
+        assertThat(mapper.writeValueAsString(legacy)).isEqualTo(stored);
+        assertThat(SessionWorktreeGit.verify(legacy, identity)).isEqualTo(identity);
+    }
+
     private Plan storageRootPlan() throws Exception {
         String id = UUID.randomUUID().toString().replace("-", "");
         String directory = SessionWorktreeGit.CONTAINER + "/" + id;

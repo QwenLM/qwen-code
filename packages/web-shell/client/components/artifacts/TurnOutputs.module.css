@@ -232,6 +232,14 @@
   white-space: nowrap;
 }
 
+.sourceNotice {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  overflow-wrap: anywhere;
+}
+
 @container (max-width: 420px) {
   .artifactSummary {
     grid-template-columns: 36px minmax(0, 1fr);

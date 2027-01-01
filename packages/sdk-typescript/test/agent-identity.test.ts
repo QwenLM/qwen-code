@@ -82,9 +82,8 @@ describe('agent identity projection', () => {
     ['an empty name', { agentName: '', depth: 1, kind: 'subagent' }],
     ['a negative depth', { agentName: '/root/x', depth: -1, kind: 'subagent' }],
   ])('rejects a half-populated identity: %s', (_label, agent) => {
-    // A client keys rendering and auto-approval policy on agentName, so a
-    // partial identity must project to nothing rather than to a plausible
-    // looking name whose depth/kind disagree with it.
+    // Reject incomplete or out-of-range fields instead of projecting a
+    // half-populated identity object.
     const events = normalizeDaemonEvent(text('x', { agent }) as never);
     expect(events[0]).not.toHaveProperty('agent');
   });

@@ -713,7 +713,7 @@ class HostedShellLifecycleRecoveryIT {
 
         private void startHarness() throws Exception {
             model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            model.createContext("/", this::modelReply);
+            model.createContext("/v1/chat/completions", this::modelReply);
             model.start();
             Path home = Files.createDirectory(root.resolve("home"));
             Path config = Files.createDirectory(home.resolve(".qwen"));

@@ -28,7 +28,7 @@ class ManagedExtensionPackageContractTest {
         var json = new ObjectMapper();
         var service = new ManagedExtensionPackageService(null, null, null, null, json);
         var manifest = new Manifest(1, 1, "complete", "1.0.0",
-                new Target("linux", "any"), List.of("skills", "settings"));
+                new Target("linux", "any"), List.of("skills", "settings", "workflows"));
         String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(manifest));
         assertThat(service.decodeManifest(encoded)).isEqualTo(manifest);
         var mixedVersion = new Manifest(1, 2, "mixed", "1.0.0", new Target("linux", "any"), List.of("mcp"));

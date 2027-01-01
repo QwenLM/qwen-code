@@ -276,4 +276,53 @@ describe('useSessionPicker multi-select state', () => {
     expect(onConfirmMulti).toHaveBeenCalledWith(['s2']);
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it('hovering visible rows updates selection without shifting scrollOffset when centerSelection is enabled', () => {
+    const manySessions = Array.from({ length: 12 }, (_, i) => ({
+      ...sessions[0],
+      sessionId: `s${i + 1}`,
+      prompt: `Prompt ${i + 1}`,
+    }));
+    const { result } = renderHook(
+      () =>
+        useSessionPicker({
+          sessionService: null,
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+          maxVisibleItems: 5,
+          centerSelection: true,
+          initialSessions: manySessions,
+        }),
+      { wrapper },
+    );
+
+    expect(result.current.scrollOffset).toBe(0);
+    expect(result.current.selectedIndex).toBe(0);
+
+    // Hovering near the bottom visible row must NOT center-scroll the window.
+    act(() => {
+      result.current.hoverIndex(4);
+    });
+    expect(result.current.selectedIndex).toBe(4);
+    expect(result.current.scrollOffset).toBe(0);
+
+    // Hovering back to top keeps scrollOffset pinned as well.
+    act(() => {
+      result.current.hoverIndex(1);
+    });
+    expect(result.current.selectedIndex).toBe(1);
+    expect(result.current.scrollOffset).toBe(0);
+
+    // Wheel-down scrolls the window smoothly by 1 row and clamps at bounds.
+    act(() => {
+      result.current.scrollByWheel(1);
+    });
+    expect(result.current.scrollOffset).toBe(1);
+    expect(result.current.selectedIndex).toBe(2);
+
+    act(() => {
+      result.current.scrollByWheel(-1);
+    });
+    expect(result.current.scrollOffset).toBe(0);
+  });
 });

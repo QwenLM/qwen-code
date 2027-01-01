@@ -9,23 +9,39 @@ import { promises as fs } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import {
-  listSavedWorkflows as listRealSavedWorkflows,
-  resolveSavedWorkflowScript,
-} from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type { Config, SavedWorkflowEntry } from '@qwen-code/qwen-code-core';
 
-vi.mock('@qwen-code/qwen-code-core', async () => ({
-  ...(await import('@qwen-code/qwen-code-core/tools/tool-names.js')),
-  ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
-  listSavedWorkflows: vi.fn(),
-}));
+const { listSavedWorkflowsMock, listRealSavedWorkflowsHolder } = vi.hoisted(
+  () => ({
+    listSavedWorkflowsMock: vi.fn(),
+    listRealSavedWorkflowsHolder: {
+      fn: undefined as unknown as typeof import('@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js').listSavedWorkflows,
+    },
+  }),
+);
+const listRealSavedWorkflows: typeof import('@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js').listSavedWorkflows =
+  (...args) => listRealSavedWorkflowsHolder.fn(...args);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js')
+      >();
+    listRealSavedWorkflowsHolder.fn = actual.listSavedWorkflows;
+    return {
+      ...actual,
+      listSavedWorkflows: listSavedWorkflowsMock,
+    };
+  },
+);
 
 import {
   listSavedWorkflows,
-  type Config,
-  type SavedWorkflowEntry,
-} from '@qwen-code/qwen-code-core';
+  resolveSavedWorkflowScript,
+} from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
 import { SavedWorkflowLoader } from './saved-workflow-loader.js';
 import {
   extensionOwnerLabel,

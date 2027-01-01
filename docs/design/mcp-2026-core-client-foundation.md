@@ -28,9 +28,14 @@ fallback, so auto-negotiation would drop working remote servers that ignore
 unknown pre-initialize methods. Connecting to a 2026-07-28-only remote server
 is deferred until that SDK gap closes.
 
+Update: [Negotiating the 2026-07-28 MCP Protocol with Remote Servers](2026-12-19-mcp-remote-negotiation.md)
+adds the missing fallback in Qwen Code and lets Streamable HTTP (`httpUrl`)
+servers opt into negotiation. SSE and TCP servers stay on `legacy`.
+
 The following remain separate follow-ups:
 
-- modern-only remote (HTTP / SSE / TCP) protocol negotiation;
+- modern-only remote (HTTP / SSE / TCP) protocol negotiation (Streamable HTTP
+  done in [remote negotiation](2026-12-19-mcp-remote-negotiation.md));
 - interactive MRTR elicitation and approval across TUI, WebShell, headless, and
   ACP;
 - links, downloads, messages, model-context
@@ -56,7 +61,8 @@ single-process initialize flow for servers with non-idempotent startup side
 effects or single-owner resources such as lockfiles.
 
 Remote HTTP / SSE / TCP clients use `versionNegotiation.mode = 'legacy'` and
-never send `server/discover`.
+never send `server/discover`. (Superseded for Streamable HTTP by
+[remote negotiation](2026-12-19-mcp-remote-negotiation.md).)
 
 Modern sessions use the typed v2 list/read methods so the SDK can aggregate
 pagination and honor `ttlMs` and `cacheScope`. Legacy sessions keep Qwen Code's
@@ -213,7 +219,8 @@ for the origin lifecycle, capability boundary and validation limits.
   and call a tool without `initialize`, and carry the modern request metadata.
 - A real Streamable HTTP transport uses the legacy `initialize` handshake and
   must still send the protocol and method headers, plus the tool name header
-  on `tools/call`. Modern-only remote negotiation is out of scope.
+  on `tools/call`. Modern-only remote negotiation is out of scope here; see
+  [remote negotiation](2026-12-19-mcp-remote-negotiation.md).
 - A legacy control transport must fall back to `initialize` and retain existing
   discovery and call behavior.
 - A cache-hinted modern list result must be reused without a second wire

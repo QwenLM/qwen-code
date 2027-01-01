@@ -12,6 +12,7 @@ import type {
   AttachmentData,
   AttachmentToolUseContext,
 } from '../types.js';
+import { MCP_INSTRUCTIONS_DELTA_HEADER } from '../../mcp/mcp-instructions-budget.js';
 import { systemReminder } from '../message-helpers.js';
 import { userMessage } from '../message-helpers.js';
 import type { ReadResourceResult } from '@modelcontextprotocol/client';
@@ -41,9 +42,7 @@ export class McpInstructionsDeltaAttachment extends BaseAttachment {
     const parts: string[] = [];
     if (this.addedBlocks.length > 0) {
       parts.push(
-        `# MCP Server Instructions\n\n` +
-          `The following MCP servers have provided instructions for how to use their tools and resources:\n\n` +
-          this.addedBlocks.join('\n\n'),
+        `${MCP_INSTRUCTIONS_DELTA_HEADER}${this.addedBlocks.join('\n\n')}`,
       );
     }
     if (this.removedNames.length > 0) {
