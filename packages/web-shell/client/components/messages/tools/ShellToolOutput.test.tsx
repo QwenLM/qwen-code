@@ -906,7 +906,10 @@ describe('shell result presentation', () => {
       tool('', {
         status: 'in_progress',
         startTime: Date.now() - 5_000,
-        args: { command: 'sleep 20' },
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
       }),
       true,
     );
