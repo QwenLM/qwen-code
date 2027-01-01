@@ -28,6 +28,8 @@ import { useThemePresets } from '../../themeContext';
 import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
 import { isItemVisible } from '../../settings';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
+import { workspaceLabel } from '../../utils/workspace';
+import { matchesWorkspaceQuery } from '../../utils/workspace/workspaceFilter';
 import { SearchDialogShell } from '../../sidebar-core/SearchDialogShell';
 import {
   matchesManagedSearchQuery,
@@ -93,7 +95,7 @@ interface LocalSectionRender {
 }
 
 export interface SessionSearchDialogProps
-  extends Omit<SearchOptions, 'query' | 'scope'> {
+  extends Omit<SearchOptions, 'query' | 'scope' | 'exemptCwds'> {
   onClose: () => void;
   onSelect: (entry: SearchEntry) => void;
   restoreFocus: HTMLElement | null;
@@ -264,6 +266,22 @@ export function SessionSearchDialog({
   const id = useId();
   const suppressDaemon = Boolean(managedActive && scope === 'current');
   const includeManaged = scope === 'all' || Boolean(managedActive);
+  const trimmed = query.trim();
+  // Only a proper subset narrows the search. A shared label (including a
+  // single workspace) must leave the session text filter in effect.
+  const searchable = options.workspaces.filter(
+    (workspace) =>
+      workspace.trusted !== false &&
+      ((options.qualified && scope === 'all') ||
+        workspace.cwd === options.primaryWorkspaceCwd),
+  );
+  const matches = trimmed
+    ? searchable.filter((workspace) =>
+        matchesWorkspaceQuery([workspaceLabel(workspace)], trimmed),
+      )
+    : [];
+  const exemptCwds =
+    matches.length < searchable.length ? matches.map(({ cwd }) => cwd) : [];
   const { entries, loading, failed, retry, progress, stopped, stop } =
     useSessionSearch({
       ...options,
@@ -272,16 +290,30 @@ export function SessionSearchDialog({
           ? options.client
           : undefined,
       initialSessions: suppressDaemon ? [] : options.initialSessions,
+      // Streaming emits only text hits. Name matches need the catalog.
       streamingSupported:
-        options.streamingSupported ??
-        capabilityFeatures?.includes('session_search_stream') === true,
+        !exemptCwds.length &&
+        (options.streamingSupported ??
+          capabilityFeatures?.includes('session_search_stream') === true),
       scope,
       query,
+      exemptCwds,
     });
-  const daemonEntries = useMemo(
-    () => (suppressDaemon ? [] : entries),
-    [entries, suppressDaemon],
-  );
+  const daemonEntries = useMemo(() => {
+    const narrowed = exemptCwds.length
+      ? entries.filter(
+          ({ workspaceCwd }) =>
+            workspaceCwd !== undefined &&
+            exemptCwds.includes(workspaceCwd),
+        )
+      : entries;
+    // Only fall back to text hits once all workspace results have arrived.
+    return suppressDaemon
+      ? []
+      : !loading && !narrowed.length
+        ? entries
+        : narrowed;
+  }, [entries, suppressDaemon, exemptCwds, loading]);
   const daemonLoading = suppressDaemon ? false : loading;
   const daemonFailed = suppressDaemon ? false : failed;
   const daemonProgress = suppressDaemon ? undefined : progress;
@@ -290,7 +322,6 @@ export function SessionSearchDialog({
     daemonLoading || (includeManaged && Boolean(managedLoading));
   const effectiveFailed =
     daemonFailed || (includeManaged && Boolean(managedFailed));
-  const trimmed = query.trim();
   const normalizedQuery = trimmed.toLowerCase();
 
   const managedEntries = useMemo(() => {
