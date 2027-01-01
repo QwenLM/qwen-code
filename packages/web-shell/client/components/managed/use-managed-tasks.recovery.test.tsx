@@ -272,6 +272,21 @@ it.each(['get', 'listEvents'] as const)(
   },
 );
 
+it('treats a 403 as denial even if its error code says cursor_expired', async () => {
+  const { api, result } = await selectedTask();
+  const denied = new JavaManagedAgentHttpError(
+    403,
+    'cursor_expired',
+    undefined,
+  );
+  api.listEvents.mockRejectedValueOnce(denied);
+  await tick();
+  expect(result.current.error).toBe(denied);
+  expect(result.current.selectedId).toBeUndefined();
+  expect(result.current.events).toEqual([]);
+  expect(result.current.historyGap).toBe(false);
+});
+
 it('does not mix another task’s events into cached history during recovery', async () => {
   const { api, result } = await selectedTask();
   api.list.mockRejectedValue(outage);

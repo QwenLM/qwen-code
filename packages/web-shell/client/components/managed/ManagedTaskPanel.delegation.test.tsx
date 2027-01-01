@@ -105,12 +105,21 @@ it('distinguishes parallel destinations in the buttons and selects by full task 
   }
 });
 
-it('rejects a matching session ID in another Workspace', async () => {
-  panel(targets[1], vi.fn(), [
-    { ...summary, workspace: { workspaceId: 'other', cwdRelative: 'private' } },
-  ]);
+it.each([
+  {
+    reason: 'a matching session ID in another Workspace',
+    sessions: [
+      {
+        ...summary,
+        workspace: { workspaceId: 'other', cwdRelative: 'private' },
+      },
+    ],
+  },
+  { reason: 'an ambiguous destination', sessions: [summary, summary] },
+])('rejects $reason', async ({ sessions }) => {
+  panel(targets[1], vi.fn(), sessions);
   await screen.findByText('Destination Session summary unavailable');
-  expect(screen.queryByText(/private/)).toBeNull();
+  expect(screen.queryByText(/private|test-dir/)).toBeNull();
   expect(
     screen.queryByRole('button', { name: 'View delegated Session' }),
   ).toBeNull();

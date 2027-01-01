@@ -443,9 +443,40 @@ async function openManagedTasks(page: Page, width: number, delegation = false) {
   };
 }
 
+async function expectReviewDetail(page: Page) {
+  const panel = page.locator('[data-managed-task-panel]');
+  await expect(
+    panel.getByRole('button', { name: 'Back to tasks' }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole('group', { name: 'Destination Turn' }),
+  ).toContainText('review-1');
+  await expect(panel).toContainText('task_review-1');
+}
+
 for (const width of [1280, 390]) {
   test.describe(`Managed delegation tree ${width}px`, () => {
     test.use({ hasTouch: width === 390, isMobile: width === 390 });
+    test('@smoke restores the selected delegation only while open', async ({
+      page,
+    }) => {
+      const { reads } = await openManagedTasks(page, width, true);
+      const panel = page.locator('[data-managed-task-panel]');
+      await panel.getByRole('button', { name: /review-1/ }).click();
+      await expectReviewDetail(page);
+      await page.reload();
+      await expectReviewDetail(page);
+      await expect(panel).toContainText('feature/review');
+      expect(reads).not.toContain('review-session');
+      await shot(page, `a6-restored-${width}`);
+      await panel.getByRole('button', { name: 'Close tasks' }).click();
+      await expect(panel).toHaveCount(0);
+      await page.reload();
+      await expect(
+        page.locator('[data-web-shell-environment-toggle]'),
+      ).toBeVisible();
+      await expect(panel).toHaveCount(0);
+    });
     test('opens the authorized group and restores its Session on reload', async ({
       page,
     }) => {
@@ -482,7 +513,7 @@ for (const width of [1280, 390]) {
       await expect(panel.locator('[data-status="running"]')).toHaveCount(1);
       await shot(page, `a6-tree-${width}`);
       await panel.getByRole('button', { name: /review-1/ }).click();
-      await expect(panel).toContainText('task_review-1');
+      await expectReviewDetail(page);
       await shot(page, `a6-detail-${width}`);
       revoke();
       await panel.getByRole('button', { name: 'Refresh' }).click();
@@ -495,6 +526,7 @@ for (const width of [1280, 390]) {
       expect(reads.includes('review-session')).toBe(false);
       await expect(panel).not.toContainText('feature/review');
       await expect(panel).not.toContainText('src/review');
+      await expectReviewDetail(page);
       await shot(page, `a6-revoked-${width}`);
     });
   });

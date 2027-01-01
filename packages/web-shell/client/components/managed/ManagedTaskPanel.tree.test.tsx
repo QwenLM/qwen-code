@@ -115,6 +115,17 @@ function show(
 
 afterEach(cleanup);
 
+it.each([{ sessionId: 'other' }, { workspaceId: 'other' }])(
+  'ignores a ready worktree with a mismatched owner (%j)',
+  async (mismatch) => {
+    const session = summary();
+    session.worktree = { ...session.worktree!, ...mismatch };
+    render(show(async () => ({ sessions: [session] })));
+    expect(await screen.findByText(/pkg\/a/)).toBeTruthy();
+    expect(screen.queryByText(/feat\/a|wt\/a/)).toBeNull();
+  },
+);
+
 it('groups turns under one session, hides non-ready branch and never fabricates delivery', async () => {
   render(show(async () => ({ sessions: [summary('feat/hidden', 'failed')] })));
   expect(screen.getAllByRole('heading', { name: /dest/ })).toHaveLength(1);

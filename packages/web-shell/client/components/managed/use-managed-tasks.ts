@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isTerminalTaskStatus } from '../../tasks-core/task-status';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
@@ -60,9 +60,10 @@ export function useManagedTasks(
   );
   const [state, setState] = useState<{
     owner: typeof owner;
-    cursors: Array<string | undefined>;
+    cursors: string[];
     page: ManagedTaskPage;
     selectedId?: string;
+    restoring?: boolean;
     task?: ManagedTask;
     events: ManagedTaskEvent[];
     eventCursor?: string;
@@ -72,7 +73,7 @@ export function useManagedTasks(
     error?: unknown;
   }>({
     owner,
-    cursors: [undefined],
+    cursors: [],
     page: { data: [], hasMore: false },
     ...emptyDetail,
     loading: false,
@@ -93,7 +94,7 @@ export function useManagedTasks(
   useEffect(() => {
     setState({
       owner,
-      cursors: [undefined],
+      cursors: [],
       page: { data: [], hasMore: false },
       ...emptyDetail,
       loading: false,
@@ -116,11 +117,11 @@ export function useManagedTasks(
     // The next poll can run before React commits a revocation or event checkpoint.
     const initial = stateRef.current;
     let selection = initial.owner === owner ? initial.selectedId : undefined;
+    let restoring = initial.owner === owner && initial.restoring;
     let after = initial.eventCursor;
     let moreEvents = initial.moreEvents;
     async function poll(showLoading = false) {
       if (showLoading) update({ loading: true });
-      const selectedId = selection;
       const request = { clientId, signal: abort.signal };
       try {
         let page: ManagedTaskPage | undefined;
@@ -132,19 +133,28 @@ export function useManagedTasks(
           )
             throw new Error('Task page identity mismatch');
         } catch (error) {
-          if (!selectedId || !isTransientReadError(error)) throw error;
+          if (!selection || restoring || !isTransientReadError(error))
+            throw error;
           const cached = stateRef.current;
           const known =
             cached.task ??
-            cached.page.data.find((row) => row.taskId === selectedId);
+            cached.page.data.find((row) => row.taskId === selection);
           if (
             cached.owner !== owner ||
-            known?.taskId !== selectedId ||
+            known?.taskId !== selection ||
             known.sessionId !== sessionId
           )
             throw error;
           update({ error });
         }
+        if (page && restoring && current()) {
+          // A saved ID is only a hint until the source page confirms it.
+          if (!page.data.some((row) => row.taskId === selection))
+            selection = undefined;
+          restoring = false;
+          update({ selectedId: selection, restoring: false });
+        }
+        const selectedId = selection;
         if (page && current()) {
           const settled = page.data.find(
             (row) => row.taskId === selectedId && isManagedTaskTerminal(row),
@@ -256,10 +266,12 @@ export function useManagedTasks(
         if (isTransientReadError(error)) update({ error });
         else {
           selection = undefined;
+          restoring = false;
           update({
             error,
             page: { data: [], hasMore: false },
             selectedId: undefined,
+            restoring: false,
             ...emptyDetail,
           });
         }
@@ -275,7 +287,22 @@ export function useManagedTasks(
     };
   }, [owner, provider, clientId, sessionId, open, visible, cursor, revision]);
 
+  const select = useCallback((taskId?: string, restoreCursors?: string[]) => {
+    ++generation.current;
+    setRevision((value) => value + 1);
+    setState((value) => ({
+      ...value,
+      cursors: restoreCursors ?? value.cursors,
+      restoring: !!restoreCursors,
+      selectedId: taskId,
+      loading: true,
+      ...emptyDetail,
+      error: undefined,
+    }));
+  }, []);
+
   return {
+    ...(ownsState && { cursors: state.cursors }),
     page: ownsState ? state.page : { data: [], hasMore: false },
     task: ownsState ? state.task : undefined,
     selectedId: ownsState ? state.selectedId : undefined,
@@ -284,7 +311,7 @@ export function useManagedTasks(
     historyGap: ownsState && state.historyGap,
     loading: ownsState && state.loading,
     error: ownsState ? state.error : undefined,
-    hasPrevious: ownsState && state.cursors.length > 1,
+    hasPrevious: ownsState && state.cursors.length > 0,
     refresh: () => {
       ++generation.current;
       setRevision((value) => value + 1);
@@ -310,17 +337,7 @@ export function useManagedTasks(
             },
       );
     },
-    select: (taskId?: string) => {
-      ++generation.current;
-      setRevision((value) => value + 1);
-      setState((value) => ({
-        ...value,
-        selectedId: taskId,
-        loading: true,
-        ...emptyDetail,
-        error: undefined,
-      }));
-    },
+    select,
     next: () => {
       ++generation.current;
       setRevision((value) => value + 1);
@@ -340,7 +357,7 @@ export function useManagedTasks(
       ++generation.current;
       setRevision((value) => value + 1);
       setState((value) =>
-        value.cursors.length > 1
+        value.cursors.length > 0
           ? {
               ...value,
               cursors: value.cursors.slice(0, -1),
