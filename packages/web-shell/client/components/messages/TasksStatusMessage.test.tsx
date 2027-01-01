@@ -1108,6 +1108,92 @@ describe('TasksStatusMessage workflow details', () => {
     expect(runningLabels).not.toContain('Stop');
   });
 
+  it('ignores the x shortcut on a stale session without reporting already stopped', async () => {
+    vi.useFakeTimers();
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
+    const container = renderPanel([agentTask('bg-stale')]);
+    expect(container.textContent).not.toContain('x stop');
+    const event = new KeyboardEvent('keydown', { key: 'x', cancelable: true });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(cancelTaskMock).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Task already stopped');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    });
+    expect(container.textContent).not.toContain('x stop');
+  });
+
+  it.each(['list', 'detail'])(
+    'disarms a foreground stop when the mounted %s loses its session',
+    async (view) => {
+      vi.useFakeTimers();
+      const tasks = [agentTask('fg', { isBackgrounded: false })];
+      const snapshot = {
+        v: 1,
+        sessionId: 'session-1',
+        now: 10_000,
+        tasks,
+      } as const;
+      const container = renderPanel(tasks);
+      const { root } = mounted.at(-1)!;
+      const connect = (sessionId: string) => {
+        Object.assign(connectionState, {
+          sessionId,
+          commandsSessionId: sessionId,
+        });
+        act(() =>
+          root.render(
+            <I18nProvider language="en">
+              <TranscriptRenderModeProvider value="interactive">
+                <TasksStatusMessage
+                  message={{ snapshot }}
+                  manageActiveEvent={false}
+                />
+              </TranscriptRenderModeProvider>
+            </I18nProvider>,
+          ),
+        );
+      };
+      const press = async (key: string) => {
+        act(() => vi.advanceTimersByTime(100));
+        await act(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+        });
+      };
+      if (view === 'detail') await press('Enter');
+      expect(container.textContent).toContain('x stop');
+      await press('x');
+      expect(container.textContent).toContain('x again to confirm stop');
+      connect('session-2');
+      expect(container.textContent).not.toContain('x again to confirm stop');
+      expect(container.textContent).not.toContain('x stop');
+      await press('x');
+      expect(cancelTaskMock).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Task already stopped');
+      connect('session-1');
+      expect(container.textContent).toContain('x stop');
+      await press('x');
+      expect(cancelTaskMock).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('x again to confirm stop');
+      cancelTaskMock.mockResolvedValue({ cancelled: true });
+      getTasksMock.mockResolvedValue({ ...snapshot, tasks: [] });
+      await press('x');
+      expect(cancelTaskMock).toHaveBeenCalledExactlyOnceWith(
+        'fg',
+        'agent',
+        undefined,
+        'session-1',
+      );
+    },
+  );
+
   it('closes an open recovery dialog when the same task updates to another session in place', async () => {
     const task = workflowTask({ status: 'failed', isHistorical: true });
     const container = renderPanel([task], {

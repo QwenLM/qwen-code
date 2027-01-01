@@ -29,6 +29,8 @@ const en = {
     'Leave fields blank to keep host limits. Only stricter limits apply. Reaching the reported output limit stops new agents. Active agents can exceed it.',
   defaultModel: 'Default agent model',
   keepModel: 'Keep existing settings',
+  modelUnavailable:
+    'This model is no longer available. Choose “Keep existing settings” to clear it.',
   modelNotice:
     'Only for calls without a model or agent type. Savings are not guaranteed.',
   budgetUnsupported:
@@ -58,6 +60,7 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
       '留空沿用宿主限制，只能收紧。已报告输出达限后停止新派发，在途代理仍可超支。',
     defaultModel: '默认代理模型',
     keepModel: '沿用原设置',
+    modelUnavailable: '此模型已不可用。选择“沿用原设置”可清除该选项。',
     modelNotice: '仅用于未指定模型或代理类型的调用，不保证降低费用。',
     budgetUnsupported:
       '当前会话不支持已保存工作流的运行预算，请清空下方限制后不带预算运行。',
@@ -85,6 +88,7 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
       '留空沿用主機限制，只能收緊。已回報輸出達上限後停止派發新代理，執行中的代理仍可能超額。',
     defaultModel: '預設代理模型',
     keepModel: '沿用原設定',
+    modelUnavailable: '此模型已無法使用。選擇「沿用原設定」可清除此選項。',
     modelNotice: '僅用於未指定模型或代理類型的呼叫，不保證降低費用。',
     budgetUnsupported:
       '目前工作階段不支援已儲存工作流程的執行預算，請清除下方限制後不帶預算執行。',
@@ -113,6 +117,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
       '空欄ではホストの上限が適用されます。上限は引き下げのみ可能です。報告済みの出力が上限に達すると新規起動を停止します。実行中のエージェントは上限を超える場合があります。',
     defaultModel: '既定のエージェントモデル',
     keepModel: '現在の設定を維持',
+    modelUnavailable:
+      'このモデルは利用できなくなりました。「現在の設定を維持」を選ぶと指定を解除できます。',
     modelNotice:
       'モデルもエージェント種別も指定しない呼び出しに適用します。費用削減は保証されません。',
     budgetUnsupported:
@@ -143,6 +149,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
       'Пустые поля сохраняют лимиты хоста. Их можно только снизить. Когда учтённый вывод достигнет лимита, новые агенты не запустятся. Уже работающие могут превысить лимит.',
     defaultModel: 'Модель агента по умолчанию',
     keepModel: 'Сохранить настройки',
+    modelUnavailable:
+      'Эта модель больше недоступна. Выберите «Сохранить настройки», чтобы сбросить выбор.',
     modelNotice:
       'Для вызовов без указания модели и типа агента. Экономия не гарантируется.',
     budgetUnsupported:
@@ -173,6 +181,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
       'اترك الحقول فارغة للإبقاء على حدود المضيف. يمكن خفضها فقط. يتوقف تشغيل وكلاء جدد عند بلوغ الإخراج المسجّل الحدّ، وقد يتجاوزه الوكلاء النشطون.',
     defaultModel: 'نموذج الوكيل الافتراضي',
     keepModel: 'الاحتفاظ بالإعدادات الحالية',
+    modelUnavailable:
+      'لم يعد هذا النموذج متاحًا. اختر «الاحتفاظ بالإعدادات الحالية» لإلغاء الاختيار.',
     modelNotice:
       'للاستدعاءات التي لا تحدّد نموذجًا ولا نوع وكيل. لا ضمان لخفض التكلفة.',
     budgetUnsupported:

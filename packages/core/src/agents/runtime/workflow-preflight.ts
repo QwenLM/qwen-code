@@ -144,18 +144,40 @@ export function workflowPreflightError(
       : entry?.type === 'ExpressionStatement'
         ? entry.expression
         : undefined;
-  const call =
+  const anchored =
     expression?.type === 'AwaitExpression' ? expression.argument : expression;
-  if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier')
+  if (anchored?.type === 'TaggedTemplateExpression') {
+    const tag = anchored.tag;
+    if (tag.type !== 'Identifier') return;
+    const name = tag.name;
+    if (name !== 'agent' && name !== 'parallel' && name !== 'pipeline') return;
+    if (
+      fn.body.body.some((statement) =>
+        statementShadowsTopLevel(statement, name, true),
+      )
+    )
+      return;
+    if (name === 'agent' || name === 'parallel') return name;
+    return anchored.quasi.expressions.some(nonFunction)
+      ? 'pipeline'
+      : undefined;
+  }
+  if (
+    anchored?.type !== 'CallExpression' ||
+    anchored.callee.type !== 'Identifier'
+  )
     return;
-  const name = call.callee.name;
+  const name = anchored.callee.name;
   if (name !== 'agent' && name !== 'parallel' && name !== 'pipeline') return;
   const shadowed = fn.body.body.some((statement) =>
     statementShadowsTopLevel(statement, name, true),
   );
-  if (shadowed || call.arguments.some((arg) => arg.type === 'SpreadElement'))
+  if (
+    shadowed ||
+    anchored.arguments.some((arg) => arg.type === 'SpreadElement')
+  )
     return;
-  const [first, ...rest] = call.arguments;
+  const [first, ...rest] = anchored.arguments;
   if (!first) return name;
   if (name === 'agent') {
     if (

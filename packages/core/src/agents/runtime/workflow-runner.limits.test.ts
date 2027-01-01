@@ -3,16 +3,20 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Config } from '../../config/config.js';
 import { TurnBudget } from '../../core/turn-budget.js';
 import { WorkflowRunner } from './workflow-runner.js';
+import { MAX_TOKENS_PER_WORKFLOW_ENV } from './workflow-budget.js';
 import {
   MAX_WORKFLOW_AGENTS_ENV,
   MAX_WORKFLOW_CONCURRENCY_ENV,
 } from './workflow-orchestrator.js';
 
 const config = {} as Config;
+beforeEach(() => {
+  vi.stubEnv(MAX_TOKENS_PER_WORKFLOW_ENV, '');
+});
 afterEach(() => {
   vi.unstubAllEnvs();
 });

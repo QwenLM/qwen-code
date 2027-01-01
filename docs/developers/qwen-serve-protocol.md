@@ -3661,9 +3661,9 @@ reject `budget`. The optional `maxAgents`, `concurrency` and `maxOutputTokens`
 fields take positive safe integers and can only tighten host limits. Reaching
 the reported output limit stops new dispatches. In-flight agents can overshoot.
 Choose the optional `defaultModel` from the saved definition's
-`preview.defaultModels` (note that scripts whose body exceeds the 8 KB
-synchronous preview limit omit `preview`, including preflight codes and
-`defaultModels`, while runtime validation on launch remains authoritative).
+`preview.defaultModels` (note that scripts exceeding the 8 KB synchronous
+preview limit omit `preview`, including preflight codes and `defaultModels`,
+while runtime validation on launch remains authoritative).
 It applies to calls that specify neither a model nor an agent type. The limits
 and model selection expire after this run.
 

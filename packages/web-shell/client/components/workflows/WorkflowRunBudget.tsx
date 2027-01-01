@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useState } from 'react';
 import type { DaemonWorkflowActionInput } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Input } from '../ui/input';
@@ -11,38 +10,45 @@ import { workflowPreviewMessages } from './workflow-preview-messages';
 
 export type RunBudget = NonNullable<DaemonWorkflowActionInput['budget']>;
 const keys = ['maxAgents', 'concurrency', 'maxOutputTokens'] as const;
+export const emptyRunBudget = {
+  maxAgents: '',
+  concurrency: '',
+  maxOutputTokens: '',
+  defaultModel: '',
+};
 
-export function WorkflowRunBudget({
-  models,
-  onChange,
-}: {
-  models: string[];
-  onChange: (budget: RunBudget | undefined | null) => void;
-}) {
-  const { language } = useI18n();
-  const copy = workflowPreviewMessages(language);
-  const [draft, setDraft] = useState({
-    maxAgents: '',
-    concurrency: '',
-    maxOutputTokens: '',
-    defaultModel: '',
-  });
-  const invalid = (value: string) =>
+function invalid(value: string) {
+  return (
     value !== '' &&
     (!/^\d+$/.test(value) ||
       !Number.isSafeInteger(Number(value)) ||
-      Number(value) < 1);
-  function update(key: keyof RunBudget, value: string) {
-    const next = { ...draft, [key]: value };
-    setDraft(next);
-    const budget: RunBudget = {};
-    for (const k of keys) {
-      if (invalid(next[k])) return onChange(null);
-      if (next[k]) budget[k] = Number(next[k]);
-    }
-    if (next.defaultModel) budget.defaultModel = next.defaultModel;
-    onChange(Object.keys(budget).length ? budget : undefined);
+      Number(value) < 1)
+  );
+}
+
+export function parseRunBudget(draft: typeof emptyRunBudget) {
+  const budget: RunBudget = {};
+  for (const key of keys) {
+    if (invalid(draft[key])) return null;
+    if (draft[key]) budget[key] = Number(draft[key]);
   }
+  if (draft.defaultModel) budget.defaultModel = draft.defaultModel;
+  return Object.keys(budget).length ? budget : undefined;
+}
+
+export function WorkflowRunBudget({
+  draft,
+  models,
+  modelUnavailable,
+  onChange,
+}: {
+  draft: typeof emptyRunBudget;
+  models: string[];
+  modelUnavailable: boolean;
+  onChange: (draft: typeof emptyRunBudget) => void;
+}) {
+  const { language } = useI18n();
+  const copy = workflowPreviewMessages(language);
   return (
     <fieldset className="min-w-0 space-y-2">
       <legend className="font-medium">{copy.limits}</legend>
@@ -54,7 +60,7 @@ export function WorkflowRunBudget({
               inputMode="numeric"
               value={draft[key]}
               aria-invalid={invalid(draft[key])}
-              onChange={(e) => update(key, e.target.value)}
+              onChange={(e) => onChange({ ...draft, [key]: e.target.value })}
             />
           </label>
         ))}
@@ -65,16 +71,24 @@ export function WorkflowRunBudget({
         </p>
       )}
       <p className="text-xs text-muted-foreground">{copy.limitNotice}</p>
-      {models.length > 0 && (
+      {(models.length > 0 || modelUnavailable) && (
         <>
           <label className="grid min-w-0 gap-1">
             {copy.defaultModel}
             <select
               className="h-9 w-full min-w-0 rounded-md border bg-background px-2"
               value={draft.defaultModel}
-              onChange={(e) => update('defaultModel', e.target.value)}
+              aria-invalid={modelUnavailable}
+              onChange={(e) =>
+                onChange({ ...draft, defaultModel: e.target.value })
+              }
             >
               <option value="">{copy.keepModel}</option>
+              {modelUnavailable && (
+                <option disabled value={draft.defaultModel}>
+                  {draft.defaultModel}
+                </option>
+              )}
               {models.map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -82,7 +96,13 @@ export function WorkflowRunBudget({
               ))}
             </select>
           </label>
-          <p className="text-xs text-muted-foreground">{copy.modelNotice}</p>
+          {modelUnavailable ? (
+            <p role="alert" className="text-destructive">
+              {copy.modelUnavailable}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">{copy.modelNotice}</p>
+          )}
         </>
       )}
     </fieldset>

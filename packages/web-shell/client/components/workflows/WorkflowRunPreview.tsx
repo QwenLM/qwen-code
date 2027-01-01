@@ -26,7 +26,12 @@ import { Textarea } from '../ui/textarea';
 import { WorkflowPreflight } from './WorkflowPreflight';
 import { readFields, workflowArgs } from './workflow-inputs';
 import { workflowPreviewMessages } from './workflow-preview-messages';
-import { WorkflowRunBudget, type RunBudget } from './WorkflowRunBudget';
+import {
+  emptyRunBudget,
+  parseRunBudget,
+  WorkflowRunBudget,
+  type RunBudget,
+} from './WorkflowRunBudget';
 
 interface Props {
   workflow: Pick<Detail, 'name' | 'source'>;
@@ -205,7 +210,11 @@ function Inputs({
   const { supportedCommands } = useConnection();
   const supported =
     supportedCommands?.workflowToolFeatures?.runSavedBudget === true;
-  const [budget, setBudget] = useState<RunBudget | null>();
+  const [draft, setDraft] = useState(emptyRunBudget);
+  const models = detail.preview?.defaultModels ?? [];
+  const modelUnavailable =
+    draft.defaultModel !== '' && !models.includes(draft.defaultModel);
+  const budget = modelUnavailable ? null : parseRunBudget(draft);
   const fields = readFields(detail.inputs);
   const [values, setValues] = useState(
     () => fields?.map((field) => String(field.default ?? '')) ?? [],
@@ -285,8 +294,10 @@ function Inputs({
       )}
       {(supported || budget !== undefined) && (
         <WorkflowRunBudget
-          models={detail.preview?.defaultModels ?? []}
-          onChange={setBudget}
+          draft={draft}
+          models={models}
+          modelUnavailable={modelUnavailable}
+          onChange={setDraft}
         />
       )}
       <DialogFooter>

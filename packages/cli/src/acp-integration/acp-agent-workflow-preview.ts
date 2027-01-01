@@ -22,10 +22,11 @@ import {
   resolveWorkflowSizeGuidelineSetting,
 } from '@qwen-code/qwen-code-core/agents/runtime/workflow-size.js';
 
-// Cap synchronous detail-read work (both shape scanning and script
-// compilation). Scripts above 8 KB omit `preview` — including preflight error
-// codes and preview-bundled `defaultModels` — while keeping `meta`/`inputs`
-// intact; launch-time compilation and validation remain authoritative.
+// Cap synchronous detail-read work on the full script (both shape scanning of
+// the stripped body and compilation of the full source including metadata).
+// Scripts above 8 KB omit `preview` — including preflight error codes and
+// preview-bundled `defaultModels` — while keeping `meta`/`inputs` intact;
+// launch-time compilation and validation remain authoritative.
 const MAX_WORKFLOW_PREVIEW_BYTES = 8 * 1024;
 
 export function buildSavedWorkflowDetail(
@@ -63,7 +64,7 @@ export function buildSavedWorkflowPreview(
   config: Config,
   script: string,
 ): ServeSessionSavedWorkflowDetail['preview'] {
-  if (Buffer.byteLength(body) > MAX_WORKFLOW_PREVIEW_BYTES) return undefined;
+  if (Buffer.byteLength(script) > MAX_WORKFLOW_PREVIEW_BYTES) return undefined;
   try {
     const caps = resolveWorkflowSizeCaps(
       config.getWorkflowSizeGuideline?.() ??
