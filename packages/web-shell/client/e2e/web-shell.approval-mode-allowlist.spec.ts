@@ -87,6 +87,11 @@ async function openShell(
 async function expectChoices(page: Page, modes: string[]) {
   await page.locator(modeButton).click();
   await expect(page.locator(menuOptions)).toHaveCount(modes.length);
+  const diagnostics = page.locator('[data-web-shell-auto-diagnostics]');
+  const count = modes.includes('auto') ? 1 : 0;
+  await expect(
+    page.locator('[data-web-shell-mode-popover]').locator(diagnostics),
+  ).toHaveCount(count);
   for (const [index, mode] of modes.entries()) {
     await expect(page.locator(menuOptions).nth(index)).toContainText(
       `(${mode})`,
@@ -95,6 +100,8 @@ async function expectChoices(page: Page, modes: string[]) {
   await page.keyboard.press('Escape');
   await submitLocalCommand(page, '/approval-mode');
   await expect(page.locator(dialogOptions)).toHaveCount(modes.length);
+  await expect(diagnostics).toHaveCount(count);
+  await expect(page.getByRole('listbox').locator(diagnostics)).toHaveCount(0);
   expect(
     await page
       .locator(dialogOptions)

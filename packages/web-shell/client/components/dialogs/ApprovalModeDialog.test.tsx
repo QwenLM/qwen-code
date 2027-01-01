@@ -114,6 +114,9 @@ describe('ApprovalModeDialog', () => {
     expect(container!.textContent).toContain('second (fastModel)');
     expect(container!.textContent).toContain('Next attempt possible');
     expect(container!.textContent).toContain('Correct the model ID');
+    rerender(panel('b', { currentMode: 'plan' }));
+    expect(container!.textContent).not.toContain('second (fastModel)');
+    expect(read).toHaveBeenCalledTimes(2);
     for (let i = 0; i < 2; i++) {
       await click();
       expect(container!.textContent).toContain('Diagnostics unavailable');

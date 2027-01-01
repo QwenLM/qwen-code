@@ -11,6 +11,7 @@ import {
   readSettingsSnapshot,
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
+import { getAllowedKeys } from './workspace-settings.js';
 import {
   makeApp,
   makeQualifiedApp,
@@ -24,8 +25,6 @@ vi.mock('@qwen-code/settings/config/settings.js', async (original) => ({
   readSettingsSnapshot: vi.fn(),
 }));
 
-import { getAllowedKeys } from './workspace-settings.js';
-
 const primary = '/workspace/settings';
 const secondary = '/workspaces/secondary/settings';
 const model = 'permissions.autoMode.classifier.stage1Model';
@@ -37,12 +36,26 @@ it('requires snapshot support and a policy environment', async () => {
     expect(getAllowedKeys(false, false).has(key)).toBe(false);
     expect(getAllowedKeys().has(key)).toBe(true);
   }
-  const { app, persistSettings } = makeApp({ policyEnvAvailable: () => false });
-  await request(app)
-    .post(primary)
-    .send({ scope: 'user', key: model, value: 'fast' })
-    .expect(400);
-  expect(persistSettings).not.toHaveBeenCalled();
+  for (const path of [primary, secondary]) {
+    const { app, persistSettings } =
+      path === primary
+        ? makeApp({ policyEnvAvailable: () => false })
+        : makeQualifiedApp({ sibling: 'ssh' });
+    const target = {
+      scope: path === primary ? 'user' : 'workspace',
+      key: model,
+    };
+    for (const response of [
+      await request(app)
+        .post(path)
+        .send({ ...target, value: 'fast' }),
+      await request(app).delete(path).send(target),
+    ]) {
+      expect(response.status).toBe(400);
+      expect(response.body.code).toBe('invalid_value');
+    }
+    expect(persistSettings).not.toHaveBeenCalled();
+  }
 });
 
 it.each([primary, secondary])(
