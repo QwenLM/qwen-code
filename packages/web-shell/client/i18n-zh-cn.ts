@@ -31,6 +31,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARTIFACT_LIST_MESSAGES_ZH } from './components/artifacts/artifact-list-messages.js';
+import { WORKSPACE_TOOL_SCOPE_MESSAGES_ZH } from './components/workspace-tool-scope-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
@@ -6269,6 +6270,7 @@ export const ZH: Messages = {
   ...ARTIFACT_LIBRARY_MESSAGES_ZH,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH,
   ...ARTIFACT_LIST_MESSAGES_ZH,
+  ...WORKSPACE_TOOL_SCOPE_MESSAGES_ZH,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH,
   ...MANAGED_DELIVERABLES_MESSAGES_ZH,
   ...MANAGED_MCP_MESSAGES_ZH,

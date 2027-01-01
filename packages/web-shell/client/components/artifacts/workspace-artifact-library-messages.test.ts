@@ -44,13 +44,23 @@ describe('workspace artifact library messages', () => {
     expect(en.every((key) => key.startsWith('workspaceArtifactLibrary.'))).toBe(
       true,
     );
+    const english = getTranslator('en');
+    const vars = {
+      workspace: 'current-project',
+      managedWorkspace: 'managed-project',
+      daemonWorkspace: 'local-project',
+    };
     for (const language of WEB_SHELL_LANGUAGES) {
-      if (language === 'en') continue;
       const t = getTranslator(language);
       for (const key of en) {
-        expect(t(key), `${language} ${key}`).not.toBe(
-          WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN[key],
-        );
+        const expected = english(key, vars);
+        const translated = t(key, vars);
+        if (language !== 'en') {
+          expect(translated, `${language} ${key}`).not.toBe(expected);
+        }
+        for (const value of Object.values(vars)) {
+          if (expected.includes(value)) expect(translated).toContain(value);
+        }
       }
     }
     for (const catalog of [

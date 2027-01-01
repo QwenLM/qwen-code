@@ -2352,6 +2352,34 @@ ${v.url}`
     'このデーモンでは現在の会話のスケジュールは利用できません。',
   'scheduledTasks.session.currentUnavailable':
     '現在の会話を選択する前に、既存の会話を開いてください。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Managed 会話では利用できません。スケジュールタスクはローカルデーモンの会話でのみ実行されます。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `スケジュールタスクは Managed ワークスペース ${v?.workspace ?? ''} ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'スケジュールタスクは現在の Managed 会話ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。',
+  'scheduledTasks.workspace.chooseLocal':
+    'ローカルデーモンのワークスペースを選択…',
+  'scheduledTasks.workspace.notSelected':
+    '未選択（ローカルデーモンのワークスペースを選択）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。',
+  'scheduledTasks.error.workspaceRequired':
+    'スケジュールタスクを作成する前に、ローカルデーモンのワークスペースを選択してください。',
+  'workspaceTools.service.localDaemon': 'ローカルデーモン',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'ローカルデーモン専用',
+  'workspaceTools.scope.service': 'サービス',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 監視は Managed ワークスペース ${v?.workspace ?? ''} ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 監視は現在の Managed 会話ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPr.dialog.chooseLocalWorkspace':
+    'ローカルデーモンのワークスペースを選択…',
+  'autofixPr.dialog.workspaceRequired':
+    'PR 監視を開始する前に、ローカルデーモンのワークスペースを選択してください。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 監視は現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。対象のローカルワークスペースを選択してください。',
   'scheduledTasks.session.currentBusy':
     '現在のターンまたは保留中の操作が完了するまで待ってください。',
   'scheduledTasks.session.currentIneligible':

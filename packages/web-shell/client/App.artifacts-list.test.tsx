@@ -211,7 +211,7 @@ describe('App session artifact list wiring', () => {
     const artifactsForSession1 = [
       makeArtifact({
         id: 'deliverable-1',
-        title: 'Summary',
+        title: 'Spec summary',
         workspacePath: 'summary.md',
         role: 'deliverable',
       }),
@@ -219,6 +219,12 @@ describe('App session artifact list wiring', () => {
         id: 'reference-1',
         title: 'Quarterly Spec',
         workspacePath: 'docs/spec.md',
+        role: 'reference',
+      }),
+      makeArtifact({
+        id: 'reference-2',
+        title: 'Notes',
+        workspacePath: 'docs/notes.md',
         role: 'reference',
       }),
     ];
@@ -244,6 +250,9 @@ describe('App session artifact list wiring', () => {
     );
     expect(referencesButton).toBeTruthy();
     act(() => referencesButton!.click());
+    expect(
+      container.querySelectorAll('[data-testid="artifacts-list"] li'),
+    ).toHaveLength(2);
     setSearch(container, 'spec');
     expect(
       container.querySelectorAll('[data-testid="artifacts-list"] li'),
@@ -287,6 +296,9 @@ describe('App session artifact list wiring', () => {
     expect(
       container.querySelectorAll('[data-testid="artifacts-list"] li'),
     ).toHaveLength(1);
+    expect(
+      container.querySelector('[data-testid="artifacts-list"] li')?.textContent,
+    ).toContain('spec.md');
 
     // Switch session and reopen Artifacts: filter state resets for the new session.
     mockConnection.sessionId = 'session-2';

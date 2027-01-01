@@ -211,6 +211,9 @@ describe('ArtifactsListPanel', () => {
     ).toContain('old.md');
     renderPanel({ artifacts, currentTurnId: 'next' });
     expect(view.querySelector('h3')).toBeNull();
+    renderPanel({ artifacts: [current], currentTurnId: 'new' });
+    expect(view.querySelector('h3')).toBeNull();
+    expect(view.textContent).toContain('new.md');
     renderPanel({
       artifacts: [...artifacts, artifact({ id: 'unknown', turnId: '  ' })],
       currentTurnId: 'new',
