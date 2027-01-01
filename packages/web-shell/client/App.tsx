@@ -20869,6 +20869,7 @@ export function App({
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
+      onRestoreAccepted?: () => void,
       guardCancelError?: unknown,
     ) => {
       const load = async () => {
@@ -20944,7 +20945,7 @@ export function App({
         // Explicit navigation cancels any pending shrink-fold split restore.
         splitFoldedByShrinkRef.current = false;
         try {
-          await sessionActions.loadSession(sessionId, {
+          const loading = sessionActions.loadSession(sessionId, {
             workspaceCwd:
               targetContext?.kind === 'workspace'
                 ? targetContext.cwd
@@ -20955,6 +20956,9 @@ export function App({
             artifactCountHint,
             ...(restoredSession ? { restoredSession } : {}),
           });
+          // loadSession owns cleanup even when its promise later rejects.
+          onRestoreAccepted?.();
+          await loading;
           if (
             sessionOpenInvocationRef.current === invocation &&
             pendingSessionContextRef.current === targetContext
@@ -21149,11 +21153,12 @@ export function App({
     sessionOpenInvocationRef,
     navigation?.historyRevision,
     navigationRef,
-    (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
+    { t, setOverloadRefusal, pushToast },
     currentSessionSummary,
     restoredSubmitRef,
     sessionWriteBlocked,
   );
+  const finishOverview = RetainedUi.useOverviewOpen(t, pushToast, reportError);
 
   const retrySessionPreview = () => {
     const { sessionId, workspaceCwd, sessionContext } = connection;
@@ -21464,15 +21469,18 @@ export function App({
       workspaceCwd?: string,
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
-      options?: { historyMode?: 'replace' },
+      options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
     ) => {
       const detachRestoredSession = restoredSession
         ? () => {
             void restoredSession.detach().catch(() => {});
           }
         : undefined;
+      let ran = false;
+      let opening: Promise<void> | undefined;
       guardLeave(
         () => {
+          ran = true;
           setManagedHome(false);
           splitClassificationGenerationRef.current += 1;
           // Explicit navigation cancels any pending shrink-fold split restore.
@@ -21510,30 +21518,33 @@ export function App({
             workspaceCwd === undefined && currentContext?.kind !== 'workspace'
               ? currentContext
               : undefined;
-          void loadSidebarSession(
-            sessionId,
-            workspaceCwd,
-            explicitContext ?? inheritedContext,
-            undefined,
-            restoredSession,
-            options?.historyMode,
-          ).catch((error: unknown) => {
-            reportError(error, 'Failed to open session');
-          });
+          opening = finishOverview(
+            loadSidebarSession(
+              sessionId,
+              workspaceCwd,
+              explicitContext ?? inheritedContext,
+              undefined,
+              restoredSession,
+              options?.historyMode,
+              options?.onRestoreAccepted,
+            ).then(() => undefined),
+            options?.onRestoreAccepted,
+          );
         },
         detachRestoredSession,
         detachRestoredSession,
       );
+      return ran ? opening : undefined;
     },
     [
       closeMobileDrawer,
       closePanel,
+      finishOverview,
       guardLeave,
       loadSidebarSession,
       mainView,
       notifyControlledSplitClose,
       resumeChatBottomFollow,
-      reportError,
       showChat,
     ],
   );
@@ -22181,6 +22192,7 @@ export function App({
         loadSidebarSession(
           sessionId,
           workspaceCwd,
+          undefined,
           undefined,
           undefined,
           undefined,
