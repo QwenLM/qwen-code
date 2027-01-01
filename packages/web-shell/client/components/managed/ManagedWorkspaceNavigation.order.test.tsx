@@ -478,6 +478,44 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
     expect(labels).not.toContain('Move down');
   });
 
+  it('omits host drag handles when a group is outside the host reorderable set', async () => {
+    const slotAlpha = document.createElement('div');
+    const slotUnlisted = document.createElement('div');
+    document.body.append(slotAlpha, slotUnlisted);
+    try {
+      const { provider } = makeProvider({
+        workspaces: [
+          workspace('ws-alpha', 'Alpha'),
+          workspace('ws-beta', 'Beta'),
+        ],
+      });
+      await renderNav(provider, {
+        workspaceTargets: new Map([
+          ['ws-alpha', slotAlpha],
+          ['ws-beta', slotUnlisted],
+        ]),
+        hostReorder: {
+          canReorder: true,
+          dragging: false,
+          orderKeys: ['local:/a', 'managed:ws-alpha'],
+          onDragStart: vi.fn(),
+          onDragEnd: vi.fn(),
+          getDropTargetProps: () => ({}),
+          // Only ws-alpha is in the host reorderable set; ws-beta (e.g. from an unloaded page) returns {}.
+          getMoveActions: (id) =>
+            id === 'ws-alpha' ? { moveUp: vi.fn() } : {},
+        },
+      });
+      expect(slotAlpha.querySelectorAll('[draggable="true"]')).toHaveLength(1);
+      expect(slotUnlisted.querySelectorAll('[draggable="true"]')).toHaveLength(
+        0,
+      );
+    } finally {
+      slotAlpha.remove();
+      slotUnlisted.remove();
+    }
+  });
+
   it('re-reads saved order when a removed workspace is restored via external import refresh', async () => {
     const { provider, getOrder } = makeProvider({
       initialOrder: ['ws-beta', 'ws-gamma'],

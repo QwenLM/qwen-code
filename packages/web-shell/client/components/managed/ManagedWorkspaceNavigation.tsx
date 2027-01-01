@@ -606,9 +606,12 @@ export function ManagedWorkspaceNavigation({
               standaloneIndex < standaloneOrderedIds.length - 1
             ? () => moveStandaloneWorkspace(id, 1)
             : undefined;
+        const hostCanReorderRow = Boolean(
+          hostMoveActions?.moveUp || hostMoveActions?.moveDown,
+        );
         const dragHandleProps =
           id && hostReorder
-            ? target && hostReorder.canReorder
+            ? hostCanReorderRow
               ? {
                   draggable: true as const,
                   onDragStart: (event: DragEvent<HTMLElement>) =>
