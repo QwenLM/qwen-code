@@ -1037,6 +1037,35 @@ describe('detailed row branch badge truncation', () => {
   });
 });
 
+describe('compact desktop PR row contract', () => {
+  it('pins the title minimum width and wrapped marker cluster', () => {
+    expect(
+      declsOf('.sessionRow:has(> .compactPrMarkers) > .sessionText').get(
+        'min-width',
+      ),
+    ).toBe('48px');
+    expect(
+      declsOf('.sessionRow:has(> .compactPrMarkers)').get('container'),
+    ).toBe('compact-pr-row / inline-size');
+    expect(
+      declsOf('.sessionRow:has(> .compactPrMarkers)').get('flex-wrap'),
+    ).toBe('wrap');
+    const cluster = declsOf('.compactPrMarkers');
+    expect(cluster.get('display')).toBe('flex');
+    expect(cluster.get('flex-wrap')).toBe('wrap');
+    expect(cluster.get('min-width')).toBe('0');
+    const inlineRule = declsOf(
+      ".sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline']) > .compactPrMarkers",
+    );
+    expect(inlineRule.get('max-inline-size')).toBe(
+      'var(--compact-pr-marker-limit, none)',
+    );
+    expect(inlineRule.get('margin-inline-start')).toBe(
+      'var(--compact-pr-inline-margin, 0px)',
+    );
+  });
+});
+
 describe('background status tag stylesheet contract', () => {
   it('pins the trailing grid column rules for :has(.sessionBackgroundTag)', () => {
     expect(

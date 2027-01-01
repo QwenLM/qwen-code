@@ -1,9 +1,171 @@
-import type { CSSProperties, ReactNode } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { GitBranchIcon } from 'lucide-react';
 import styles from './WebShellSidebar.module.css';
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ');
+}
+
+function px(value: string): number {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function useCompactPrRowLayout(active: boolean) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!active || !wrapper?.parentElement) return;
+    const row = wrapper.parentElement;
+    let resizeObserver: ResizeObserver | undefined;
+    let disposed = false;
+
+    const measure = () => {
+      if (disposed) return;
+      const title = row.querySelector<HTMLElement>(
+        ':scope > [data-web-shell-session-title]',
+      );
+      const meta = wrapper.nextElementSibling;
+      if (!title || !(meta instanceof HTMLElement)) return;
+      const rowStyle = getComputedStyle(row);
+      const contentWidth =
+        row.getBoundingClientRect().width -
+        px(rowStyle.paddingLeft) -
+        px(rowStyle.paddingRight) -
+        px(rowStyle.borderLeftWidth) -
+        px(rowStyle.borderRightWidth);
+      if (contentWidth <= 0) return;
+      const titleStyle = getComputedStyle(title);
+      const titleReserve =
+        48 + px(titleStyle.marginLeft) + px(titleStyle.marginRight);
+      let otherWidth = 0;
+      let otherCount = 0;
+      for (const child of Array.from(row.children)) {
+        if (child === title || child === wrapper || child === meta) continue;
+        const style = getComputedStyle(child);
+        if (style.display === 'none' || style.position === 'absolute') continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.width <= 0) continue;
+        otherWidth += rect.width + px(style.marginLeft) + px(style.marginRight);
+        otherCount++;
+      }
+      const markerGap = px(getComputedStyle(wrapper).columnGap);
+      let markerWidth = 0;
+      let markerCount = 0;
+      for (const child of Array.from(wrapper.children)) {
+        const style = getComputedStyle(child);
+        if (style.display === 'none') continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.width <= 0) continue;
+        markerWidth +=
+          rect.width + px(style.marginLeft) + px(style.marginRight);
+        markerCount++;
+      }
+      if (markerCount > 1) markerWidth += markerGap * (markerCount - 1);
+      const rowGap = px(rowStyle.columnGap);
+      const inlineBorrow = otherCount === 0 ? 4 : 0;
+      const available =
+        contentWidth -
+        titleReserve -
+        otherWidth -
+        meta.getBoundingClientRect().width -
+        rowGap * (otherCount + 2) +
+        inlineBorrow;
+      const wrapped = markerWidth > available;
+      wrapper.dataset.compactPrMode = wrapped ? 'wrapped' : 'inline';
+      wrapper.style.setProperty(
+        '--compact-pr-marker-limit',
+        `${Math.max(0, available)}px`,
+      );
+      wrapper.style.setProperty(
+        '--compact-pr-inline-margin',
+        inlineBorrow ? '-4px' : '0px',
+      );
+    };
+
+    const observed = new Set<Element>();
+    const syncTargets = () => {
+      if (!resizeObserver) return;
+      const title = row.querySelector<HTMLElement>(
+        ':scope > [data-web-shell-session-title]',
+      );
+      const meta = wrapper.nextElementSibling;
+      const targets = new Set<Element>([row]);
+      if (meta instanceof HTMLElement) targets.add(meta);
+      for (const child of Array.from(row.children)) {
+        if (child !== title && child !== wrapper && child !== meta) {
+          targets.add(child);
+        }
+      }
+      for (const child of Array.from(wrapper.children)) targets.add(child);
+      for (const element of observed) {
+        if (targets.has(element)) continue;
+        resizeObserver.unobserve(element);
+        observed.delete(element);
+      }
+      for (const target of targets) {
+        if (observed.has(target)) continue;
+        resizeObserver.observe(target);
+        observed.add(target);
+      }
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        measure();
+        syncTargets();
+      });
+      syncTargets();
+    }
+    measure();
+
+    const mutationObserver =
+      typeof MutationObserver === 'undefined'
+        ? undefined
+        : new MutationObserver(() => {
+            syncTargets();
+            measure();
+          });
+    mutationObserver?.observe(row, {
+      childList: true,
+      attributes: true,
+      attributeFilter: ['dir'],
+    });
+    mutationObserver?.observe(wrapper, { childList: true });
+    for (
+      let ancestor = row.parentElement;
+      ancestor;
+      ancestor = ancestor.parentElement
+    ) {
+      mutationObserver?.observe(ancestor, {
+        attributes: true,
+        attributeFilter: ['dir'],
+      });
+    }
+    if (document.fonts?.ready) {
+      void document.fonts.ready
+        .then(() => {
+          if (!disposed) measure();
+        })
+        .catch(() => {});
+    }
+    return () => {
+      disposed = true;
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      delete wrapper.dataset.compactPrMode;
+      wrapper.style.removeProperty('--compact-pr-marker-limit');
+      wrapper.style.removeProperty('--compact-pr-inline-margin');
+    };
+  }, [active]);
+
+  return wrapperRef;
 }
 
 export interface SessionRowMetaProps {
@@ -34,8 +196,9 @@ export interface SessionRowMetaProps {
   gitTitle?: string;
   worktreeLabel?: string;
   /**
-   * Compact stack-position pill for a stacked row. Desktop keeps it in
-   * the title line beside the tree toggle; touch puts it on the secondary meta
+   * Compact stack-position pill for a stacked row. Desktop keeps it beside
+   * the tree toggle; compact desktop rows with a PR badge move it to the
+   * wrapped marker line when crowded. Touch puts it on the secondary meta
    * line, and only when that line already exists — a stack marker alone must
    * not turn a single-line phone row into two.
    */
@@ -146,6 +309,9 @@ export function SessionRowMeta({
   const metaStyle = {
     '--session-actions-width': `${actionsWidthPx}px`,
   } as CSSProperties;
+  const compactPrMarkersRef = useCompactPrRowLayout(
+    !useActionSheet && !details && hasPrBadge,
+  );
 
   // Shared by both layouts: the branch glyph stays on otherwise-quiet rows,
   // touch or desktop, and only yields to the running spinner.
@@ -173,7 +339,7 @@ export function SessionRowMeta({
     return (
       <>
         {hasPrBadge ? (
-          <div className={styles.compactPrMarkers} style={metaStyle}>
+          <div ref={compactPrMarkersRef} className={styles.compactPrMarkers}>
             {markers}
           </div>
         ) : (

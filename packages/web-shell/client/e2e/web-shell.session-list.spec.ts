@@ -270,7 +270,7 @@ test('compact background row separates the PR and its signals only when space pe
   }
 });
 
-test('compact PR rows keep the title and menu inside the sidebar', async ({
+test('compact PR rows keep the title and menu inside the sidebar @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createCompactBackgroundPrScenario();

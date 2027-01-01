@@ -4727,6 +4727,8 @@ button.livePendingSession:hover {
   );
 }
 
+/* Status markers stay before the actions in DOM and Tab order even when the
+   cluster wraps below the title; keep that keyboard sequence stable. */
 .sessionRow:has(> .compactPrMarkers) {
   container: compact-pr-row / inline-size;
   flex-wrap: wrap;
@@ -4737,108 +4739,33 @@ button.livePendingSession:hover {
   min-width: 48px;
 }
 
-/* Reserve the title floor (48px), spacing, action width, and any in-flow
-   siblings beside the markers. Measure the row content box after the rail and
-   tree gutter, not the viewport. */
 .compactPrMarkers {
-  --compact-pr-tree-extra: 0px;
-  --compact-pr-status-extra: 0px;
-  --compact-pr-meta-icon-width: 0px;
-  --compact-pr-meta-loading-width: 0px;
-  --compact-pr-meta-badge-width: 0px;
-  --compact-pr-meta-content-width: calc(
-    var(--compact-pr-meta-icon-width) + var(--compact-pr-meta-loading-width) +
-      var(--compact-pr-meta-badge-width)
-  );
-  --compact-pr-meta-extra: max(
-    0px,
-    calc(
-      var(--compact-pr-meta-content-width) - var(--session-actions-width, 78px)
-    )
-  );
-  --compact-pr-reserved: calc(
-    48px + 8px + var(--compact-pr-tree-extra) + var(--compact-pr-status-extra) +
-      var(--compact-pr-meta-extra) + var(--session-actions-width, 78px)
-  );
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
   gap: 2px;
-  max-inline-size: calc(100% - var(--compact-pr-reserved));
-  min-inline-size: min-content;
+  min-width: 0;
 }
 
-/* Compact tree toggle in flow: 24px control + 2px margin + 2px gap. */
-.compactTreeRow:has(> .sessionTreeToggle) > .compactPrMarkers {
-  --compact-pr-tree-extra: 28px;
-}
-
-/* Collapsed child status widens the toggle with a dot/ring, ratio, or label. */
-.compactTreeRow:has(> .sessionTreeToggle[data-child-status])
-  > .compactPrMarkers {
-  --compact-pr-tree-extra: calc(28px + 3 * var(--web-shell-text-2xs, 11px));
-}
-
-.compactTreeRow:has(> .sessionTreeToggle[data-child-status='continuation'])
-  > .compactPrMarkers {
-  --compact-pr-tree-extra: calc(19px + 7.5 * var(--web-shell-text-2xs, 11px));
-}
-
-/* A non-empty status slot adds its width, trailing margin and gap while the
-   title's trailing margin is dropped: 16px + 4px + 2px - 4px. */
-.compactTreeRow:has(> .sessionStatusSlot:not(:empty)) > .compactPrMarkers {
-  --compact-pr-status-extra: 18px;
-}
-
-/* In-flow meta icons and status pills widen the reserved action slot. */
-.sessionRow:has(> .sessionMetaSlot > :is(.sessionGitIcon, .sessionSourceIcon))
-  > .compactPrMarkers {
-  --compact-pr-meta-icon-width: 28px;
-}
-
-.sessionRow:has(> .sessionMetaSlot > .sessionGitIcon):has(
-    > .sessionMetaSlot > .sessionSourceIcon
-  )
-  > .compactPrMarkers {
-  --compact-pr-meta-icon-width: 56px;
-}
-
-.sessionRow:has(> .sessionMetaSlot > .sessionLoading) > .compactPrMarkers {
-  --compact-pr-meta-loading-width: 32px;
-}
-
-.sessionRow:has(
-    > .sessionMetaSlot
-      > :is(.sessionAttention, .sessionContinuation, .sessionRetryingBadge)
-  )
-  > .compactPrMarkers {
-  --compact-pr-meta-badge-width: calc(
-    16px + 4.5 * var(--web-shell-text-2xs, 11px)
-  );
-}
-
-.sessionRow:lang(ru):has(
-    > .sessionMetaSlot
-      > :is(.sessionAttention, .sessionContinuation, .sessionRetryingBadge)
-  )
-  > .compactPrMarkers {
-  --compact-pr-meta-badge-width: calc(
-    16px + 9.3 * var(--web-shell-text-2xs, 11px)
-  );
-}
-
-@container compact-pr-row (max-width: 229px) {
+/* Fallback before row measurement is applied; narrow rows wrap the cluster. */
+@container compact-pr-row (max-width: 244px) {
   .compactPrMarkers {
-    max-inline-size: none;
     order: 1;
     flex: 1 0 100%;
-    flex-wrap: wrap;
     padding-block-end: 4px;
   }
 
   /* Borrow the unused leading gutter, but keep tree controls clear. */
-  :where(.sessionRow:not(.compactTreeRow)) > .compactPrMarkers {
+  .sessionRow:not(.compactTreeRow) > .compactPrMarkers {
     margin-inline-start: -20px;
+  }
+
+  /* Tree rows keep a 6px title gutter; borrowing 4px keeps the RTL PR margin
+     from forcing an extra marker line at the same density. */
+  .sessionRow.compactTreeRow > .compactPrMarkers {
+    margin-inline-start: -4px;
   }
 
   .sessionStatusSlot {
@@ -4846,102 +4773,46 @@ button.livePendingSession:hover {
   }
 }
 
-/* A PR alone fits inline about one background tag earlier. */
-@container compact-pr-row (min-width: 205px) and (max-width: 229px) {
-  .compactPrMarkers:has(> [data-web-shell-pr-badge]:only-child) {
-    max-inline-size: calc(100% - var(--compact-pr-reserved));
-    order: 0;
-    flex: 0 1 auto;
-    margin-inline-start: 0;
-    padding-block-end: 0;
-  }
-
-  /* In-flow controls leave too little room for the inline lone-PR exception;
-     keep those rows on the full-width marker line instead. */
-  :is(
-      .compactTreeRow:has(> .sessionTreeToggle),
-      .compactTreeRow:has(> .sessionStatusSlot:not(:empty)),
-      .sessionRow:has(
-        > .sessionMetaSlot
-          > :is(
-            .sessionGitIcon,
-            .sessionSourceIcon,
-            .sessionLoading,
-            .sessionAttention,
-            .sessionContinuation,
-            .sessionRetryingBadge
-          )
-      )
-    )
-    > .compactPrMarkers:has(> [data-web-shell-pr-badge]:only-child) {
-    max-inline-size: none;
-    order: 1;
-    flex: 1 0 100%;
-    padding-block-end: 4px;
-  }
-
-  .sessionRow:not(.compactTreeRow):has(
-      > .sessionMetaSlot
-        > :is(
-          .sessionGitIcon,
-          .sessionSourceIcon,
-          .sessionLoading,
-          .sessionAttention,
-          .sessionContinuation,
-          .sessionRetryingBadge
-        )
-    )
-    > .compactPrMarkers:has(> [data-web-shell-pr-badge]:only-child) {
-    margin-inline-start: -20px;
-  }
+/* Measure against the actual title, action slot, tree and marker widths. */
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
+  > .compactPrMarkers {
+  order: 0;
+  flex: 0 1 auto;
+  max-inline-size: var(--compact-pr-marker-limit, none);
+  margin-inline-start: var(--compact-pr-inline-margin, 0px);
+  padding-block-end: 0;
 }
 
-/* Localized pills and continuation toggles that cannot fit beside the title
-   line yield the marker line only below their calculated fit threshold. */
-@container compact-pr-row (max-width: 276px) {
-  .compactTreeRow:lang(ru):has(
-      > .sessionMetaSlot
-        > :is(.sessionAttention, .sessionContinuation, .sessionRetryingBadge)
-    )
-    > .compactPrMarkers {
-    max-inline-size: none;
-    order: 1;
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-    padding-block-end: 4px;
-  }
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
+  .sessionStatusSlot {
+  top: 50%;
 }
 
-@container compact-pr-row (max-width: 256px) {
-  .sessionRow:lang(ru):has(
-      > .sessionMetaSlot > :is(.sessionGitIcon, .sessionSourceIcon)
-    ):has(
-      > .sessionMetaSlot
-        > :is(.sessionAttention, .sessionContinuation, .sessionRetryingBadge)
-    )
-    > .compactPrMarkers {
-    max-inline-size: none;
-    order: 1;
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-    padding-block-end: 4px;
-  }
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='wrapped'])
+  > .compactPrMarkers {
+  order: 1;
+  flex: 1 0 100%;
+  max-inline-size: none;
+  padding-block-end: 4px;
 }
 
-@container compact-pr-row (max-width: 244px) {
-  .compactTreeRow:has(
-      > .sessionTreeToggle[data-child-status='continuation']
-    ):has(
-      > .sessionMetaSlot
-        > :is(.sessionAttention, .sessionContinuation, .sessionRetryingBadge)
-    )
-    > .compactPrMarkers {
-    max-inline-size: none;
-    order: 1;
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-    padding-block-end: 4px;
-  }
+.sessionRow:not(.compactTreeRow):has(
+    > .compactPrMarkers[data-compact-pr-mode='wrapped']
+  )
+  > .compactPrMarkers {
+  margin-inline-start: -20px;
+}
+
+.sessionRow.compactTreeRow:has(
+    > .compactPrMarkers[data-compact-pr-mode='wrapped']
+  )
+  > .compactPrMarkers {
+  margin-inline-start: -4px;
+}
+
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='wrapped'])
+  .sessionStatusSlot {
+  top: 17px;
 }
 
 .compactPrMarkers > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {

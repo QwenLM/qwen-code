@@ -66,6 +66,36 @@ describe('SessionRowMeta stack marker placement', () => {
     ).toBe(false);
   });
 
+  it('keeps the desktop stack pill in the compact PR wrap cluster', () => {
+    const bgTag = (
+      <span data-web-shell-session-background-tag="background-only">BG</span>
+    );
+    const prBadge = <span data-web-shell-pr-badge="">PR</span>;
+    const goalMarker = <button data-testid="session-goal-marker">Goal</button>;
+    render({
+      hasPrBadge: true,
+      backgroundTag: bgTag,
+      prBadge,
+      stackMarker,
+      goalMarker,
+    });
+
+    const cluster = container.querySelector<HTMLElement>(
+      '[class*="compactPrMarkers"]',
+    );
+    expect(
+      cluster?.querySelector('[data-web-shell-session-background-tag]'),
+    ).not.toBeNull();
+    expect(cluster?.querySelector('[data-web-shell-pr-badge]')).not.toBeNull();
+    expect(cluster?.contains(pill()!)).toBe(true);
+    expect(
+      cluster?.querySelector('[data-testid="session-goal-marker"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[class*="sessionMetaSlot"]')?.contains(pill()!),
+    ).toBe(false);
+  });
+
   it('puts the touch pill on the secondary line that already exists', () => {
     render({
       useActionSheet: true,
