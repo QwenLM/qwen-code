@@ -23,7 +23,11 @@ describe('TerminalSurface font-scale synchronization', () => {
   let container: HTMLDivElement;
   let fitCalls: number;
   let createdTerminals: Array<{
-    options: { fontSize: number; theme?: unknown };
+    options: {
+      fontSize: number;
+      theme?: unknown;
+      linkHandler?: { activate: (...args: never[]) => void } | null;
+    };
     cols: number;
     rows: number;
     dispose: ReturnType<typeof vi.fn>;
@@ -84,12 +88,20 @@ describe('TerminalSurface font-scale synchronization', () => {
     }
 
     class FakeTerminal {
-      options: { fontSize: number; theme?: unknown };
+      options: {
+        fontSize: number;
+        theme?: unknown;
+        linkHandler?: { activate: (...args: never[]) => void } | null;
+      };
       cols = 80;
       rows = 24;
       parser = { registerCsiHandler: vi.fn() };
       dispose = vi.fn();
-      constructor(opts: { fontSize: number; theme?: unknown }) {
+      constructor(opts: {
+        fontSize: number;
+        theme?: unknown;
+        linkHandler?: { activate: (...args: never[]) => void } | null;
+      }) {
         this.options = { ...opts };
         createdTerminals.push(this);
       }
@@ -192,6 +204,34 @@ describe('TerminalSurface font-scale synchronization', () => {
     expect(createdTerminals[0]!.options.fontSize).toBe(13);
     expect(fitCalls).toBe(0);
     expect(sentFrames).toHaveLength(0);
+  });
+
+  it('disables OSC 8 navigation on initial and snapshot-restored terminals', () => {
+    applyFontScaleToElement(rootEl, 'standard', 1);
+    surface = createSurface({ deferWrites: true });
+    expect(createdTerminals[0]!.options.linkHandler?.activate).toEqual(
+      expect.any(Function),
+    );
+    const socket = currentSocket;
+    surface.handleMessage(
+      {
+        data: `${'\x00'}${JSON.stringify({
+          type: 'snapshot',
+          replay: true,
+          handlesPrimaryDa: false,
+        })}`,
+      } as MessageEvent,
+      socket,
+    );
+    surface.handleMessage(
+      { data: new TextEncoder().encode('screen').buffer } as MessageEvent,
+      socket,
+    );
+    expect(createdTerminals).toHaveLength(2);
+    expect(createdTerminals[1]!.options.linkHandler?.activate).toEqual(
+      expect.any(Function),
+    );
+    for (const resume of pendingWriteCallbacks) resume();
   });
 
   it('resizes a snapshot-restored successor terminal while it is still restoring', () => {

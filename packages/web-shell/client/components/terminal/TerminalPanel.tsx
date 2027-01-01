@@ -178,11 +178,6 @@ export function TerminalPanel({
   const [runtimeAttempt, setRuntimeAttempt] = useState(0);
   const capacityOnRetryRef = useRef<'busy' | 'limit' | undefined>(undefined);
   const [term, setTerm] = useState<Terminal | null>(null);
-  useLayoutEffect(() => {
-    // OSC 8 can hide a different destination behind the selected text. Never
-    // let xterm's default handler navigate outside the preview policy.
-    if (term) term.options.linkHandler = { activate() {} };
-  }, [term]);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t, language } = useI18n();
@@ -257,7 +252,7 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
-      autoFocus: !touch,
+      focusOnRestore: !touch,
       onReady: (next) => {
         reconnectDelay = RECONNECT_INITIAL_MS;
         setTerm(next);
@@ -507,6 +502,7 @@ export function TerminalPanel({
     <div
       ref={panelRef}
       data-web-terminal
+      data-vaul-no-drag
       style={{
         paddingBottom: touch
           ? 'var(--web-shell-visual-viewport-inset-bottom, 0px)'
@@ -534,7 +530,11 @@ export function TerminalPanel({
               : t(`terminal.surface.${status}`)}
           </span>
           {unavailableSeenRef.current && onRestart && (
-            <Button size="xs" onClick={() => onRestart(terminalId)}>
+            <Button
+              size="xs"
+              className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+              onClick={() => onRestart(terminalId)}
+            >
               {t('terminal.surface.restart')}
             </Button>
           )}
@@ -543,6 +543,7 @@ export function TerminalPanel({
               <Button
                 size="xs"
                 variant="outline"
+                className={touch ? 'h-[44px] min-w-[44px]' : undefined}
                 onClick={() => {
                   if (
                     availability &&
@@ -586,13 +587,16 @@ export function TerminalPanel({
           </div>
         )}
       {runtime === 'failed' && (
-        <Button size="xs" onClick={() => setRuntimeAttempt((n) => n + 1)}>
+        <Button
+          size="xs"
+          className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+          onClick={() => setRuntimeAttempt((n) => n + 1)}
+        >
           {t('common.retry')}
         </Button>
       )}
       <div
         ref={containerRef}
-        data-vaul-no-drag
         style={{
           flex: 1,
           overflow: 'hidden',

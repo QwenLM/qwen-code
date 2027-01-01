@@ -35,7 +35,8 @@ export interface TerminalSurfaceOptions {
   sendInput(data: string): void;
   /** Gates input and post-restore focus; omitted means always active. */
   isActive?(): boolean;
-  autoFocus?: boolean;
+  /** Focus the replacement terminal after snapshot replay. */
+  focusOnRestore?: boolean;
   /**
    * The Managed worker's normal post-replay close (snapshot → replay → exit →
    * 4000) nulls the socket before the deferred write callback swaps the
@@ -178,6 +179,8 @@ export class TerminalSurface {
       fontSize: this.fontSize,
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme: this.term?.options.theme ?? xtermTheme(this.theme),
+      // OSC 8 can hide a different destination behind the selected text.
+      linkHandler: { activate() {} },
     });
     const fit = new FitAddon();
     const host = document.createElement('div');
@@ -387,7 +390,10 @@ export class TerminalSurface {
       this.sendResize();
       if (this.opts.onReady) this.noticeWritten = false;
       this.opts.onReady?.(next.term);
-      if (this.opts.autoFocus !== false && (this.opts.isActive?.() ?? true))
+      if (
+        this.opts.focusOnRestore !== false &&
+        (this.opts.isActive?.() ?? true)
+      )
         next.term.focus();
     });
   }

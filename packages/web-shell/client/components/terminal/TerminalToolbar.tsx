@@ -59,8 +59,11 @@ export function TerminalToolbar({
   const input = useRef<HTMLInputElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
+  const focusSearch = useRef(false);
   const [composing, setComposing] = useState(false);
-  const writable = active && status === 'connected' && !composing;
+  const writable = active && status === 'connected';
+  const acceptsAuxInput = writable && !composing;
+  const acceptsPaste = acceptsAuxInput && !(touch && searching);
 
   useLayoutEffect(() => {
     const element = term.element;
@@ -115,7 +118,7 @@ export function TerminalToolbar({
   }
 
   function paste(text: string) {
-    if (!writable || !text || preview) return;
+    if (!acceptsPaste || !text || preview) return;
     if (/[\r\n]/.test(text)) {
       setPreview(text);
       return;
@@ -125,7 +128,7 @@ export function TerminalToolbar({
   }
 
   async function readClipboard() {
-    if (!writable) return;
+    if (!acceptsPaste) return;
     const request = ++generation.current;
     try {
       const text = await navigator.clipboard.readText();
@@ -138,8 +141,14 @@ export function TerminalToolbar({
 
   function openSearch() {
     setSearching(true);
+    if (touch) invalidatePaste();
+    if (preview) {
+      cancel.current?.focus();
+      return;
+    }
     if (touch) input.current?.focus();
     input.current?.select();
+    focusSearch.current = input.current === null;
   }
 
   useLayoutEffect(() => {
@@ -183,23 +192,35 @@ export function TerminalToolbar({
   });
 
   useLayoutEffect(() => {
-    if (preview) cancel.current?.focus();
-    else if (!touch && searching && active) input.current?.focus();
+    if (preview) {
+      cancel.current?.focus();
+      return;
+    }
+    if (searching && active && (!touch || focusSearch.current)) {
+      input.current?.focus();
+    }
+    focusSearch.current = false;
   }, [preview, searching, active, term, touch]);
 
-  useLayoutEffect(() => {
-    if (touch && searching) input.current?.focus();
-  }, [touch, searching]);
-
   function close() {
-    if (preview) setPreview('');
-    else setSearching(false);
+    if (preview) {
+      setPreview('');
+      if (searching) focusSearch.current = true;
+    } else {
+      setSearching(false);
+    }
     term.focus();
+  }
+
+  function closeSearch() {
+    setSearching(false);
+    if (!preview) term.focus();
   }
 
   return (
     <div
       className="max-h-[60%] overflow-auto border-b border-border bg-background px-2 py-1 text-xs text-foreground"
+      style={{ touchAction: 'pan-y' }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
@@ -214,7 +235,7 @@ export function TerminalToolbar({
           <Button
             variant="ghost"
             size="xs"
-            className="min-w-0 flex-1 basis-28 justify-start text-muted-foreground"
+            className={`${touch ? 'h-[44px]' : ''} min-w-0 flex-1 basis-28 justify-start text-muted-foreground`}
             title={cwd}
             aria-label={`${t('terminal.surface.copyPath')}: ${cwd}`}
             onClick={() => void copy(cwd)}
@@ -230,6 +251,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.search')}
             aria-label={t('terminal.surface.search')}
             aria-expanded={searching}
@@ -240,6 +262,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.copy')}
             aria-label={t('terminal.surface.copy')}
             disabled={!selected}
@@ -250,10 +273,10 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
-            className={touch ? 'size-11' : undefined}
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.paste')}
             aria-label={t('terminal.surface.paste')}
-            disabled={!writable || !!preview}
+            disabled={!acceptsPaste || !!preview}
             onClick={() => void readClipboard()}
           >
             <ClipboardPaste />
@@ -261,6 +284,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.clear')}
             aria-label={t('terminal.surface.clear')}
             onClick={() => {
@@ -274,10 +298,7 @@ export function TerminalToolbar({
         </div>
       </div>
       {touch && (
-        <TerminalMobileKeys
-          term={term}
-          disabled={!writable || searching || !!preview}
-        />
+        <TerminalMobileKeys term={term} disabled={!acceptsPaste || !!preview} />
       )}
       {feedback && <div role="status">{t(feedback)}</div>}
       {searching && (
@@ -285,7 +306,8 @@ export function TerminalToolbar({
           term={term}
           SearchAddon={SearchAddon}
           input={input}
-          close={close}
+          close={closeSearch}
+          touch={touch}
         />
       )}
       {preview && (
@@ -297,14 +319,21 @@ export function TerminalToolbar({
           >
             {preview}
           </pre>
-          <Button ref={cancel} size="sm" variant="outline" onClick={close}>
+          <Button
+            ref={cancel}
+            size="sm"
+            variant="outline"
+            className={touch ? 'h-[44px]' : undefined}
+            onClick={close}
+          >
             {t('common.cancel')}
           </Button>
           <Button
             size="sm"
-            disabled={!writable}
+            className={touch ? 'h-[44px]' : undefined}
+            disabled={!acceptsAuxInput}
             onClick={() => {
-              if (writable) term.paste(preview);
+              if (acceptsAuxInput) term.paste(preview);
               close();
             }}
           >
@@ -321,9 +350,11 @@ function TerminalSearch({
   SearchAddon,
   input,
   close,
+  touch,
 }: Pick<Props, 'term' | 'SearchAddon'> & {
   input: React.Ref<HTMLInputElement>;
   close(): void;
+  touch: boolean;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -387,7 +418,7 @@ function TerminalSearch({
     <div className="flex flex-wrap items-center gap-1">
       <Input
         ref={input}
-        className="h-7 flex-1 basis-24"
+        className={`${touch ? 'h-[44px]' : 'h-7'} flex-1 basis-24`}
         aria-label={t('terminal.surface.search')}
         placeholder={t('terminal.surface.search')}
         value={query}
@@ -410,6 +441,7 @@ function TerminalSearch({
         <Button
           variant={caseSensitive ? 'secondary' : 'ghost'}
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           aria-pressed={caseSensitive}
           aria-label={t('terminal.surface.case')}
           title={t('terminal.surface.case')}
@@ -420,6 +452,7 @@ function TerminalSearch({
         <Button
           variant={regex ? 'secondary' : 'ghost'}
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           aria-pressed={regex}
           aria-label={t('terminal.surface.regex')}
           title={t('terminal.surface.regex')}
@@ -430,6 +463,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           disabled={!query || invalid}
           aria-label={t('terminal.surface.previous')}
           title={t('terminal.surface.previous')}
@@ -440,6 +474,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           disabled={!query || invalid}
           aria-label={t('terminal.surface.next')}
           title={t('terminal.surface.next')}
@@ -450,6 +485,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           aria-label={t('common.close')}
           title={t('common.close')}
           onClick={close}

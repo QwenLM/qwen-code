@@ -382,6 +382,7 @@ function ManagedTerminalSurface({
       <div
         ref={containerRef}
         data-managed-terminal
+        data-vaul-no-drag
         className="min-h-0 flex-1 overflow-hidden rounded-md"
         style={{
           padding: '0.25rem 0.5rem',

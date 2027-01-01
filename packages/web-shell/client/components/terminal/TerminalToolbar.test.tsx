@@ -44,11 +44,11 @@ class Search {
   }
 }
 let mobile = false;
-function render(status = 'connected', active = true) {
+function render(status = 'connected', active = true, renderedTerm = term) {
   act(() =>
     root.render(
       <TerminalToolbar
-        term={term as unknown as Terminal}
+        term={renderedTerm as unknown as Terminal}
         cwd="/start"
         SearchAddon={Search as unknown as typeof SearchAddon}
         touch={mobile}
@@ -69,13 +69,19 @@ function click(label: string) {
       .click(),
   );
 }
-function key(key: string, ctrlKey = false, shiftKey = false) {
+function key(
+  key: string,
+  ctrlKey = false,
+  shiftKey = false,
+  init: KeyboardEventInit = {},
+) {
   const event = new KeyboardEvent('keydown', {
     key,
     ctrlKey,
     shiftKey,
     cancelable: true,
     bubbles: true,
+    ...init,
   });
   act(() => {
     (host.querySelector('input') ?? term.element).dispatchEvent(event);
@@ -124,11 +130,12 @@ it('uses live cursor mode and explicit one-shot Ctrl without stealing selection'
   term.modes.applicationCursorKeysMode = true;
   tap('→');
   term.modes.applicationCursorKeysMode = false;
-  expect(term.input.mock.calls).toEqual(
-    ['\x1b', '\t', '\x03', '\x04', '\x1b[D', '\x1b[A', '\x1b[B', '\x1bOC'].map(
-      (data) => [data, false],
+  expect(term.input.mock.calls).toEqual([
+    ['\x1b', false],
+    ...['\t', '\x03', '\x04', '\x1b[D', '\x1b[A', '\x1b[B', '\x1bOC'].map(
+      (data) => [data, true],
     ),
-  );
+  ]);
 });
 
 it('drops pending Ctrl across recovery and does not intercept composition or search', () => {
@@ -144,17 +151,26 @@ it('drops pending Ctrl across recovery and does not intercept composition or sea
   expect(
     host.querySelector('[aria-label="Ctrl"]')?.getAttribute('aria-pressed'),
   ).toBe('false');
+  const readText = vi.fn(async () => 'clip');
+  vi.stubGlobal('navigator', {
+    clipboard: { readText, writeText: vi.fn() },
+  });
   act(() => {
     term.element.dispatchEvent(new CompositionEvent('compositionstart'));
   });
   tap('Ctrl+C');
-  expect(key('a')).toBe(false);
-  act(() => {
-    term.element.dispatchEvent(new CompositionEvent('compositionend'));
-  });
+  expect(key('v', false, false, { metaKey: true, isComposing: true })).toBe(
+    false,
+  );
+  expect(readText).not.toHaveBeenCalled();
   click('search');
   const search = host.querySelector('input')!;
   expect(document.activeElement).toBe(search);
+  expect(key('Escape', false, false, { isComposing: true })).toBe(false);
+  expect(host.querySelector('input')).toBe(search);
+  act(() => {
+    term.element.dispatchEvent(new CompositionEvent('compositionend'));
+  });
   search.blur();
   render('connected', false);
   render();
@@ -165,7 +181,337 @@ it('drops pending Ctrl across recovery and does not intercept composition or sea
   expect(term.input).not.toHaveBeenCalled();
   key('Escape');
   tap('Esc');
-  expect(term.input).toHaveBeenCalledExactlyOnceWith('\x1b', false);
+  expect(term.input).toHaveBeenCalledExactlyOnceWith('\x1b', true);
+});
+
+it('blocks native paste and clipboard reads during composition', () => {
+  touch();
+  const readText = vi.fn(async () => 'x');
+  vi.stubGlobal('navigator', {
+    clipboard: { readText, writeText: vi.fn() },
+  });
+  act(() => {
+    term.element.dispatchEvent(new CompositionEvent('compositionstart'));
+  });
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'line1\nline2' },
+  });
+  act(() => {
+    term.element.dispatchEvent(paste);
+  });
+  expect(host.querySelector('pre')).toBeNull();
+  expect(term.paste).not.toHaveBeenCalled();
+  const pasteButton = host.querySelector<HTMLButtonElement>(
+    '[aria-label="terminal.surface.paste"]',
+  )!;
+  expect(pasteButton.disabled).toBe(true);
+  act(() => pasteButton.click());
+  const pasteShortcut = new KeyboardEvent('keydown', {
+    key: 'v',
+    metaKey: true,
+    cancelable: true,
+    bubbles: true,
+  });
+  act(() => term.element.dispatchEvent(pasteShortcut));
+  expect(pasteShortcut.defaultPrevented).toBe(true);
+  expect(readText).not.toHaveBeenCalled();
+  act(() => {
+    term.element.dispatchEvent(new CompositionEvent('compositionend'));
+  });
+});
+
+it('blocks clipboard paste while search is open and invalidates pending reads', async () => {
+  touch();
+  const first = Promise.withResolvers<string>();
+  const second = Promise.withResolvers<string>();
+  const readText = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  vi.stubGlobal('navigator', {
+    clipboard: { readText, writeText: vi.fn() },
+  });
+  click('paste');
+  click('search');
+  const search = host.querySelector('input')!;
+  expect(document.activeElement).toBe(search);
+  expect(
+    host.querySelector<HTMLButtonElement>(
+      '[aria-label="terminal.surface.paste"]',
+    )!.disabled,
+  ).toBe(true);
+  await act(async () => first.resolve('a\nb'));
+  expect(host.querySelector('pre')).toBeNull();
+  expect(term.paste).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(search);
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'x\ny' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  expect(host.querySelector('pre')).toBeNull();
+  expect(term.paste).not.toHaveBeenCalled();
+  key('Escape');
+  click('paste');
+  click('search');
+  key('Escape');
+  await act(async () => second.resolve('z'));
+  expect(term.paste).not.toHaveBeenCalled();
+  expect(readText).toHaveBeenCalledTimes(2);
+});
+
+it('keeps preview confirmation usable while search is open', () => {
+  touch();
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  click('search');
+  const search = host.querySelector('input')!;
+  const confirm = host.querySelector<HTMLButtonElement>(
+    '[role="group"] button:last-child',
+  )!;
+  expect(confirm.disabled).toBe(false);
+  act(() => confirm.click());
+  expect(term.paste).toHaveBeenCalledWith('a\nb');
+  expect(host.querySelector('pre')).toBeNull();
+  expect(host.querySelector('input')).toBe(search);
+  expect(document.activeElement).toBe(search);
+});
+
+it('closes search from its X without discarding a visible preview', () => {
+  touch();
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  click('search');
+  expect(host.querySelector('input')).not.toBeNull();
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="common.close"]')!
+      .click(),
+  );
+  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+  expect(document.activeElement).toBe(
+    host.querySelector('[role="group"] button'),
+  );
+  act(() =>
+    host.querySelector<HTMLButtonElement>('[role="group"] button')!.click(),
+  );
+  click('search');
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="common.close"]')!
+      .click(),
+  );
+  expect(host.querySelector('input')).toBeNull();
+});
+
+it('keeps desktop paste available while search is open', async () => {
+  const readText = vi.fn(async () => 'x');
+  vi.stubGlobal('navigator', {
+    clipboard: { readText, writeText: vi.fn() },
+  });
+  await act(async () => click('paste'));
+  expect(term.paste).toHaveBeenCalledWith('x');
+  click('search');
+  expect(
+    host.querySelector<HTMLButtonElement>(
+      '[aria-label="terminal.surface.paste"]',
+    )!.disabled,
+  ).toBe(false);
+  await act(async () => click('paste'));
+  expect(term.paste).toHaveBeenCalledTimes(2);
+  expect(readText).toHaveBeenCalledTimes(2);
+});
+
+it('wraps main touch keys into a 4-column grid with 44px minimums', () => {
+  touch();
+  const ctrl = host.querySelector<HTMLButtonElement>('[aria-label="Ctrl"]')!;
+  const grid = ctrl.parentElement!;
+  expect(grid.className).toContain('grid-cols-4');
+  expect(grid.className).not.toContain('sm:grid-cols-8');
+  expect(grid.querySelectorAll('button')).toHaveLength(8);
+  for (const button of grid.querySelectorAll('button')) {
+    expect(button.classList.contains('h-[44px]')).toBe(true);
+    expect(button.classList.contains('min-w-[44px]')).toBe(true);
+  }
+  tap('Ctrl');
+  const letters = host.querySelector('[aria-label="Ctrl+A"]')!.parentElement!;
+  expect(letters.className).toContain('gap-px');
+});
+
+it('keeps a visible multiline paste preview when IME composition starts', async () => {
+  touch();
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      readText: vi.fn(async () => 'a\nb'),
+      writeText: vi.fn(),
+    },
+  });
+  await act(async () => click('paste'));
+  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+  const confirm = () =>
+    host.querySelector<HTMLButtonElement>('[role="group"] button:last-child')!;
+  expect(confirm().disabled).toBe(false);
+  act(() => {
+    term.element.dispatchEvent(new CompositionEvent('compositionstart'));
+  });
+  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+  expect(confirm().disabled).toBe(true);
+  expect(
+    host.querySelector<HTMLButtonElement>('[aria-label="Ctrl+C"]')!.disabled,
+  ).toBe(true);
+  act(() => {
+    term.element.dispatchEvent(new Event('blur'));
+  });
+  expect(confirm().disabled).toBe(false);
+});
+
+it('keeps preview focus over search and returns to search when the preview closes', () => {
+  touch();
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => {
+    term.element.dispatchEvent(paste);
+  });
+  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+  const cancel = host.querySelector<HTMLButtonElement>(
+    '[role="group"] button',
+  )!;
+  expect(document.activeElement).toBe(cancel);
+  click('search');
+  const search = host.querySelector('input')!;
+  expect(document.activeElement).toBe(cancel);
+  // Tapping search again while the preview is visible must keep Cancel.
+  click('search');
+  expect(document.activeElement).toBe(cancel);
+  act(() => cancel.click());
+  expect(host.querySelector('input')).toBe(search);
+  expect(document.activeElement).toBe(search);
+});
+
+it('does not refocus search when the terminal is replaced after reopening search', () => {
+  touch();
+  click('search');
+  const search = host.querySelector('input')!;
+  click('search');
+  search.blur();
+  const nextTerm = { ...term, element: document.createElement('div') };
+  render('connected', true, nextTerm);
+  expect(document.activeElement).not.toBe(search);
+});
+
+it('sizes touch toolbar actions, search and preview controls to the 44px target', () => {
+  touch();
+  expect(
+    host
+      .querySelector('[aria-label^="terminal.surface.copyPath"]')!
+      .classList.contains('h-[44px]'),
+  ).toBe(true);
+  for (const label of ['search', 'copy', 'paste', 'clear']) {
+    const button = host.querySelector<HTMLButtonElement>(
+      `[aria-label="terminal.surface.${label}"]`,
+    )!;
+    expect(button.classList.contains('size-[44px]')).toBe(true);
+  }
+  click('search');
+  expect(
+    host
+      .querySelector<HTMLInputElement>(
+        'input[aria-label="terminal.surface.search"]',
+      )!
+      .classList.contains('h-[44px]'),
+  ).toBe(true);
+  for (const label of [
+    'terminal.surface.case',
+    'terminal.surface.regex',
+    'terminal.surface.previous',
+    'terminal.surface.next',
+    'common.close',
+  ]) {
+    expect(
+      host
+        .querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!
+        .classList.contains('size-[44px]'),
+    ).toBe(true);
+  }
+  key('Escape');
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => {
+    term.element.dispatchEvent(paste);
+  });
+  for (const button of host.querySelectorAll<HTMLButtonElement>(
+    '[role="group"] button',
+  )) {
+    expect(button.classList.contains('h-[44px]')).toBe(true);
+  }
+});
+
+it('keeps toolbar controls compact on desktop', () => {
+  for (const label of ['search', 'copy', 'paste', 'clear']) {
+    const button = host.querySelector<HTMLButtonElement>(
+      `[aria-label="terminal.surface.${label}"]`,
+    )!;
+    expect(button.classList.contains('size-[44px]')).toBe(false);
+  }
+  expect(
+    host
+      .querySelector('[aria-label^="terminal.surface.copyPath"]')!
+      .classList.contains('h-[44px]'),
+  ).toBe(false);
+  click('search');
+  const input = host.querySelector<HTMLInputElement>(
+    'input[aria-label="terminal.surface.search"]',
+  )!;
+  expect(input.classList.contains('h-7')).toBe(true);
+  expect(input.classList.contains('h-[44px]')).toBe(false);
+  for (const label of [
+    'terminal.surface.case',
+    'terminal.surface.regex',
+    'terminal.surface.previous',
+    'terminal.surface.next',
+    'common.close',
+  ]) {
+    expect(
+      host
+        .querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!
+        .classList.contains('size-[44px]'),
+    ).toBe(false);
+  }
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  for (const button of host.querySelectorAll<HTMLButtonElement>(
+    '[role="group"] button',
+  )) {
+    expect(button.classList.contains('h-[44px]')).toBe(false);
+  }
+});
+
+it('wraps all 26 Ctrl letters in a grid and sends one-shot Ctrl+Z', () => {
+  touch();
+  tap('Ctrl');
+  expect(host.querySelectorAll('[aria-label^="Ctrl+"]')).toHaveLength(26);
+  const strip = host.querySelector('[aria-label="Ctrl+A"]')!.parentElement!;
+  expect(strip.className).toContain('grid');
+  expect(strip.className).toContain('minmax(2.75rem,1fr)');
+  expect(strip.className).not.toContain('overflow-x-auto');
+  tap('Ctrl+Z');
+  expect(term.input).toHaveBeenLastCalledWith('\x1a', true);
+  expect(host.querySelector('[aria-label="Ctrl+Z"]')).toBeNull();
 });
 
 it('shares the multiline paste preview and invalidates reads when IME starts', async () => {

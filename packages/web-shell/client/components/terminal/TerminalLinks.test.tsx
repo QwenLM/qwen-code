@@ -86,8 +86,16 @@ it('shows the workspace interpretation and opens the current selection only', ()
 it.each([
   ['/work/src/a.ts:9', '/work', 'src/a.ts', { line: 9 }],
   ['C:\\work\\a.ts', 'C:\\work', 'a.ts', undefined],
+  ['c:\\repo\\src\\a.ts', 'C:\\Repo', 'src/a.ts', undefined],
   ['README.md', '/work', 'README.md', undefined],
   ['src/Makefile', '/work', 'src/Makefile', undefined],
+  [
+    'app/routes/users.$id.tsx:120',
+    '/work',
+    'app/routes/users.$id.tsx',
+    { line: 120 },
+  ],
+  ['pages/[id]/page.tsx:4', '/work', 'pages/[id]/page.tsx', { line: 4 }],
 ] as const)(
   'resolves %s without passing positions in paths',
   (text, cwd, path, location) => {
@@ -138,7 +146,9 @@ it('requires the same trusted owner and file root and forwards scoped preview id
     'files:w',
     { line: 7 },
   );
-  capabilities.workspaces = [{ ...owner, ssh: true }];
+  capabilities.workspaces = [
+    { ...owner, ssh: { host: 'remote.example', directory: '/work' } },
+  ];
   expect(
     terminalLinks(workspace, '/work', null, openFile, openWeb)?.remote,
   ).toBe(true);
@@ -172,8 +182,19 @@ it.each([
   '//example.org/a.ts',
   'http://bad:99999',
   'src/\u202efile.ts',
+  'localhost:5173',
+  'localhost.:5173',
+  '127.0.0.1:3000',
+  '127.0.0.1.:3000',
+  'app.localhost:5173',
+  '[1/4]',
+  '[1/4]:12',
 ])('ignores %s', (text) => {
   expect(render(text)).toBeNull();
+});
+
+it('keeps POSIX containment case-sensitive', () => {
+  expect(render('/work/Repo/a.ts', { cwd: '/work/repo' })).toBeNull();
 });
 
 it('keeps public HTTPS query and fragment for a remote workspace', () => {

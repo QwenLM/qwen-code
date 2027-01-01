@@ -220,6 +220,7 @@ import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
+import { filePreviewLocationAnchor } from './file-preview-location';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
@@ -5518,9 +5519,8 @@ function FileArtifactPreview({
       setRenderError(err instanceof Error ? err.message : String(err));
       return undefined;
     }
-    if (location && location.line <= view.state.doc.lines) {
-      const line = view.state.doc.line(location.line);
-      const anchor = Math.min(line.to, line.from + (location.column ?? 1) - 1);
+    const anchor = filePreviewLocationAnchor(view.state.doc, location);
+    if (anchor !== undefined) {
       view.dispatch({
         selection: { anchor },
         effects: EditorView.scrollIntoView(anchor, { y: 'center' }),
