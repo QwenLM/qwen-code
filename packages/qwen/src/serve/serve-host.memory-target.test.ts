@@ -64,31 +64,23 @@ describe('qwenServeHost.resolveMemoryImportTarget', () => {
     const repoDir = path.join(root, 'repo-main');
     const worktreeDir = path.join(root, 'repo-worktree');
     await fs.mkdir(repoDir, { recursive: true });
-    execFileSync('git', ['init', '-b', 'main'], {
+    const gitOpts = {
       cwd: repoDir,
-      stdio: 'ignore',
-    });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-      cwd: repoDir,
-      stdio: 'ignore',
-    });
-    execFileSync('git', ['config', 'user.name', 'Test'], {
-      cwd: repoDir,
-      stdio: 'ignore',
-    });
+      stdio: 'ignore' as const,
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: os.devNull,
+      },
+    };
+    execFileSync('git', ['init', '-b', 'main'], gitOpts);
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], gitOpts);
+    execFileSync('git', ['config', 'user.name', 'Test'], gitOpts);
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], gitOpts);
     await fs.writeFile(path.join(repoDir, 'README.md'), 'hi\n', 'utf8');
-    execFileSync('git', ['add', 'README.md'], {
-      cwd: repoDir,
-      stdio: 'ignore',
-    });
-    execFileSync('git', ['commit', '-m', 'init'], {
-      cwd: repoDir,
-      stdio: 'ignore',
-    });
-    execFileSync('git', ['worktree', 'add', '-b', 'wt', worktreeDir], {
-      cwd: repoDir,
-      stdio: 'ignore',
-    });
+    execFileSync('git', ['add', 'README.md'], gitOpts);
+    execFileSync('git', ['commit', '-m', 'init'], gitOpts);
+    execFileSync('git', ['worktree', 'add', '-b', 'wt', worktreeDir], gitOpts);
     const repoStorage = new Storage(repoDir);
     await repoStorage.initialize();
     const expectedRepoRel = path.relative(

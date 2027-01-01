@@ -1660,4 +1660,18 @@ describe('bounded project batches', () => {
         rmSpy.mockRestore();
       }
     }));
+
+  it('preserves legacy project-scope acceptance of type: user documents when no harness target is configured', () =>
+    context(async () => {
+      const svc = service(
+        vi.fn(async () => ({
+          decision: 'new' as const,
+          reason: 'user preference',
+          documents: [doc.replace('type: project', 'type: user')],
+        })),
+      );
+      const task = await svc.submit(source, selection(), 'legacy-project-user');
+      const done = await svc.idle(task.id);
+      expect(done.items[0]?.status).toBe('added');
+    }));
 });

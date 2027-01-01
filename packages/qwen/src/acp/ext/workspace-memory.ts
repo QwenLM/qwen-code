@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isMap, parseDocument } from 'yaml';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type {
   BridgeAutoMemoryTopic,
@@ -256,21 +257,53 @@ function parseHarnessMemoryFile(
   }
   const frontmatterBlock = match[1] ?? '';
   const body = match[2] ?? '';
-  const fm: Record<string, string> = {};
-  for (const line of frontmatterBlock.split('\n')) {
-    const colonIdx = line.indexOf(':');
-    if (colonIdx > 0) {
-      const key = line.slice(0, colonIdx).trim();
-      const value = line.slice(colonIdx + 1).trim();
-      if (value) fm[key] = stripSimpleQuotes(value);
+  let parsedName = '';
+  let parsedDescription = '';
+  let parsedType: string | undefined;
+
+  const yamlDoc = parseDocument(frontmatterBlock, { schema: 'core' });
+  if (yamlDoc.errors.length === 0 && isMap(yamlDoc.contents)) {
+    try {
+      const obj = yamlDoc.toJS({ schema: 'core' }) as Record<string, unknown>;
+      if (typeof obj['name'] === 'string') parsedName = obj['name'];
+      if (typeof obj['description'] === 'string') {
+        parsedDescription = obj['description'];
+      }
+      const meta = obj['metadata'];
+      if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        const metaType = (meta as Record<string, unknown>)['type'];
+        if (typeof metaType === 'string') parsedType = metaType.trim();
+      }
+      if (!parsedType && typeof obj['type'] === 'string') {
+        parsedType = obj['type'].trim();
+      }
+    } catch {
+      // Fall back to line-wise frontmatter scan below.
     }
   }
-  const rawType = fm['type'] as BridgeAutoMemoryTopic | undefined;
+  if (!parsedName && !parsedDescription && !parsedType) {
+    const fm: Record<string, string> = {};
+    for (const line of frontmatterBlock.split('\n')) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx > 0) {
+        const key = line.slice(0, colonIdx).trim();
+        const value = line.slice(colonIdx + 1).trim();
+        if (value) fm[key] = stripSimpleQuotes(value);
+      }
+    }
+    parsedName = fm['name'] || '';
+    parsedDescription = fm['description'] || '';
+    parsedType = fm['type'];
+  }
+  const rawType = parsedType as BridgeAutoMemoryTopic | undefined;
   const type: BridgeAutoMemoryTopic =
     rawType && MEMORY_TYPES.includes(rawType) ? rawType : 'project';
   return {
-    name: (fm['name'] || fallbackName).slice(0, MAX_INDEX_TEXT_CHARS),
-    description: (fm['description'] || '').slice(
+    name: (sanitizeSingleLine(parsedName) || fallbackName).slice(
+      0,
+      MAX_INDEX_TEXT_CHARS,
+    ),
+    description: sanitizeSingleLine(parsedDescription).slice(
       0,
       MAX_PARSED_DESCRIPTION_CHARS,
     ),
@@ -700,6 +733,8 @@ export async function withMemoryIndexLock<T>(
   },
 ): Promise<T> {
   const lockDir = path.join(dirReal, MEMORY_INDEX_LOCK_NAME);
+  const ownerToken = randomUUID();
+  const ownerFile = path.join(lockDir, `owner-${ownerToken}`);
   const staleMs = options?.staleMs ?? MEMORY_INDEX_LOCK_STALE_MS;
   const timeoutMs = options?.timeoutMs ?? MEMORY_INDEX_LOCK_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
@@ -707,16 +742,35 @@ export async function withMemoryIndexLock<T>(
     options?.signal?.throwIfAborted();
     try {
       await fs.mkdir(lockDir, { mode: 0o700 });
+      try {
+        await fs.writeFile(ownerFile, ownerToken, {
+          encoding: 'utf8',
+          mode: 0o600,
+          flag: 'wx',
+        });
+      } catch (writeError) {
+        await fs.rmdir(lockDir).catch(() => {});
+        throw writeError;
+      }
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const stat = await fs.stat(lockDir).catch(() => undefined);
-      if (stat && Date.now() - stat.mtimeMs > staleMs) {
-        const removed = await fs.rmdir(lockDir).then(
+      const stat = await fs.lstat(lockDir).catch(() => undefined);
+      if (stat?.isDirectory() && Date.now() - stat.mtimeMs > staleMs) {
+        const staleDir = path.join(
+          dirReal,
+          `${MEMORY_INDEX_LOCK_NAME}.stale.${randomUUID()}`,
+        );
+        const reclaimed = await fs.rename(lockDir, staleDir).then(
           () => true,
           () => false,
         );
-        if (removed) continue;
+        if (reclaimed) {
+          await fs
+            .rm(staleDir, { recursive: true, force: true })
+            .catch(() => {});
+          continue;
+        }
       }
       if (Date.now() >= deadline) {
         throw new Error('Timed out waiting for MEMORY.md index lock');
@@ -730,7 +784,13 @@ export async function withMemoryIndexLock<T>(
   try {
     return await work();
   } finally {
-    await fs.rmdir(lockDir).catch(() => {});
+    const owned = await fs.unlink(ownerFile).then(
+      () => true,
+      () => false,
+    );
+    if (owned) {
+      await fs.rmdir(lockDir).catch(() => {});
+    }
   }
 }
 

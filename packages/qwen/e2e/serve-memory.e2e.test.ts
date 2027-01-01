@@ -6,6 +6,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
@@ -265,6 +266,15 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     });
     expect(projRemDone.result?.touchedScopes).toEqual(['project']);
     expect(projRemDone.result?.filesTouched).toHaveLength(1);
+    const userMemDir = path.join(sandbox.home, '.qwen', 'memory');
+    const projectMemFile = projRemDone.result!.filesTouched[0]!;
+    expect(projectMemFile.startsWith(userMemDir + path.sep)).toBe(false);
+    expect(projectMemFile).toContain(
+      path.join(sandbox.home, '.qwen', 'projects') + path.sep,
+    );
+    expect(path.dirname(projectMemFile).endsWith(path.sep + 'memory')).toBe(
+      true,
+    );
 
     // 2. Remember user memory via HTTP with ZERO active sessions.
     const remStart = await request(`${url}/workspace/memory/remember`, 'POST', {
@@ -287,7 +297,6 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       }
       return body.status === 'completed' ? body : undefined;
     });
-    const userMemDir = path.join(sandbox.home, '.qwen', 'memory');
     const rememberedFile = path.join(userMemDir, 'editor-choice.md');
     expect(remDone.result?.filesTouched).toEqual([rememberedFile]);
     expect(remDone.result?.touchedScopes).toEqual(['user']);
@@ -418,6 +427,8 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       'added',
       'added',
     ]);
+    expect(imported.items[0]?.refs?.[0]?.startsWith('user:')).toBe(true);
+    expect(imported.items[1]?.refs?.[0]?.startsWith('project:')).toBe(true);
 
     // Confirm zero session transcripts were created before opening a real session.
     expect(await listTranscriptJsonlFiles(sandbox.home)).toEqual([]);
@@ -479,25 +490,27 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
 
     await fs.mkdir(subdir, { recursive: true });
     await fs.mkdir(path.join(untrustedDir, '.qwen'), { recursive: true });
-    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+    const gitOpts = {
       cwd: repo,
-      stdio: 'ignore',
-    });
-    execFileSync('git', ['config', 'user.name', 'Test'], {
-      cwd: repo,
-      stdio: 'ignore',
-    });
+      stdio: 'ignore' as const,
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: os.devNull,
+      },
+    };
+    execFileSync('git', ['init', '-b', 'main'], gitOpts);
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], gitOpts);
+    execFileSync('git', ['config', 'user.name', 'Test'], gitOpts);
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], gitOpts);
     await fs.writeFile(path.join(repo, 'README.md'), 'hello\n');
-    execFileSync('git', ['add', 'README.md'], { cwd: repo, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'init'], {
-      cwd: repo,
-      stdio: 'ignore',
-    });
-    execFileSync('git', ['worktree', 'add', '-b', 'wt-branch', worktree], {
-      cwd: repo,
-      stdio: 'ignore',
-    });
+    execFileSync('git', ['add', 'README.md'], gitOpts);
+    execFileSync('git', ['commit', '-m', 'init'], gitOpts);
+    execFileSync(
+      'git',
+      ['worktree', 'add', '-b', 'wt-branch', worktree],
+      gitOpts,
+    );
     await fs.symlink(repo, repoLink);
 
     const script = [

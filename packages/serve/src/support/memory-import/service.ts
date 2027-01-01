@@ -236,6 +236,8 @@ export async function withHarnessMemoryIndexLock<T>(
   options?: { staleMs?: number; timeoutMs?: number },
 ): Promise<T> {
   const lockDir = path.join(dirReal, HARNESS_INDEX_LOCK_NAME);
+  const ownerToken = randomUUID();
+  const ownerFile = path.join(lockDir, `owner-${ownerToken}`);
   const staleMs = options?.staleMs ?? HARNESS_INDEX_LOCK_STALE_MS;
   const timeoutMs = options?.timeoutMs ?? HARNESS_INDEX_LOCK_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
@@ -243,16 +245,35 @@ export async function withHarnessMemoryIndexLock<T>(
     heldLocks.getStore()?.throwIfAborted();
     try {
       await fs.mkdir(lockDir, { mode: 0o700 });
+      try {
+        await fs.writeFile(ownerFile, ownerToken, {
+          encoding: 'utf8',
+          mode: 0o600,
+          flag: 'wx',
+        });
+      } catch (writeError) {
+        await fs.rmdir(lockDir).catch(() => {});
+        throw writeError;
+      }
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const stat = await fs.stat(lockDir).catch(() => undefined);
-      if (stat && Date.now() - stat.mtimeMs > staleMs) {
-        const removed = await fs.rmdir(lockDir).then(
+      const stat = await fs.lstat(lockDir).catch(() => undefined);
+      if (stat?.isDirectory() && Date.now() - stat.mtimeMs > staleMs) {
+        const staleDir = path.join(
+          dirReal,
+          `${HARNESS_INDEX_LOCK_NAME}.stale.${randomUUID()}`,
+        );
+        const reclaimed = await fs.rename(lockDir, staleDir).then(
           () => true,
           () => false,
         );
-        if (removed) continue;
+        if (reclaimed) {
+          await fs
+            .rm(staleDir, { recursive: true, force: true })
+            .catch(() => {});
+          continue;
+        }
       }
       if (Date.now() >= deadline) {
         throw new Error('Timed out waiting for MEMORY.md index lock.');
@@ -265,7 +286,13 @@ export async function withHarnessMemoryIndexLock<T>(
   try {
     return await work();
   } finally {
-    await fs.rmdir(lockDir).catch(() => {});
+    const owned = await fs.unlink(ownerFile).then(
+      () => true,
+      () => false,
+    );
+    if (owned) {
+      await fs.rmdir(lockDir).catch(() => {});
+    }
   }
 }
 
@@ -434,7 +461,9 @@ function selectImportContext(
 function respectsImportScope(
   proposal: MemoryImportProposal,
   scope: Scope,
+  harnessMode = false,
 ): boolean {
+  if (scope !== 'user' && !harnessMode) return true;
   return proposal.documents.every((content) => {
     const type = parseAutoMemoryTopicDocument('import.md', content)?.type;
     if (!type) return false;
@@ -894,6 +923,7 @@ export class MemoryImportService {
       !respectsImportScope(
         journal.proposal.items.find((item) => item.id === section.id)!,
         section.scope,
+        this.isHarnessTarget(),
       )
     ) {
       // Older tasks could retain a response before enforcing its scope. Keep
@@ -960,7 +990,8 @@ export class MemoryImportService {
         );
         if (
           proposal.items.some(
-            (item) => !respectsImportScope(item, section.scope),
+            (item) =>
+              !respectsImportScope(item, section.scope, this.isHarnessTarget()),
           )
         )
           throw new ImportContextError(
@@ -1255,20 +1286,24 @@ export class MemoryImportService {
         while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
           lines.pop();
         }
+        const newEntries: string[] = [];
         for (const { entry, matcher } of resolvedEntries) {
           const idx = lines.findIndex((line) => matcher.test(line));
           if (idx >= 0) {
             lines[idx] = entry;
           } else {
-            const candidate = [...lines, entry];
-            const fitsInLoadedWindow =
-              candidate.length <= 200 &&
-              Buffer.byteLength(candidate.join('\n'), 'utf8') <= 25_000;
-            if (fitsInLoadedWindow) {
-              lines.push(entry);
-            } else {
-              lines.unshift(entry);
-            }
+            newEntries.push(entry);
+          }
+        }
+        if (newEntries.length > 0) {
+          const candidate = [...lines, ...newEntries];
+          const fitsInLoadedWindow =
+            candidate.length <= 200 &&
+            Buffer.byteLength(candidate.join('\n'), 'utf8') <= 25_000;
+          if (fitsInLoadedWindow) {
+            lines.push(...newEntries);
+          } else {
+            lines.unshift(...newEntries);
           }
         }
         const next = lines.length > 0 ? `${lines.join('\n')}\n` : '';
@@ -1456,6 +1491,10 @@ export class MemoryImportService {
               heldLocks.getStore()?.throwIfAborted();
               let destinationConflict = false;
               for (const output of previous.outputs) {
+                const stagedFile = path.join(
+                  stage,
+                  path.basename(output.relativePath),
+                );
                 const destination = path.join(rootReal, output.relativePath);
                 if (await exists(destination)) {
                   const resolved = await this.resolveOutputFile(
@@ -1471,6 +1510,9 @@ export class MemoryImportService {
                     destinationConflict = true;
                     break;
                   }
+                } else if (!(await exists(stagedFile))) {
+                  destinationConflict = true;
+                  break;
                 }
               }
               if (!destinationConflict) {
@@ -1589,7 +1631,11 @@ export class MemoryImportService {
             throw new Error(
               'Project knowledge cannot be imported into user memory.',
             );
-          if (section.scope === 'project' && parsed.type === 'user')
+          if (
+            harnessMode &&
+            section.scope === 'project' &&
+            parsed.type === 'user'
+          )
             throw new Error(
               'User-only knowledge cannot be imported into project memory.',
             );

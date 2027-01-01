@@ -136,6 +136,25 @@ describe('MemoryImportService with harness layout target', () => {
     };
   }
 
+  function makeHarnessService(
+    getDocs: () => string[],
+    reason = 'New fact',
+  ): MemoryImportService {
+    return new MemoryImportService({
+      projectRoot: projectDir,
+      target: harnessTarget(),
+      assertActive: () => {},
+      propose: vi.fn(async (input: MemoryImportModelInput) => ({
+        items: input.sources.map((s) => ({
+          id: s.id,
+          decision: 'new' as const,
+          reason,
+          documents: getDocs(),
+        })),
+      })),
+    });
+  }
+
   it('writes flat files to harness roots, preserves native metadata.type files and MEMORY.md entries, and works when runtimeDir != configHome', () =>
     inRuntime(async () => {
       await fs.mkdir(userMemoryDir, { recursive: true });
@@ -278,7 +297,7 @@ describe('MemoryImportService with harness layout target', () => {
         '',
         '# Section 2',
       ];
-      for (let i = 2; i <= 250; i++) {
+      for (let i = 2; i <= 192; i++) {
         seededLines.push(`- [keep-${i}](keep-${i}.md) — ${padding} #${i}`);
       }
       await fs.writeFile(
@@ -294,20 +313,15 @@ describe('MemoryImportService with harness layout target', () => {
       };
       const preview = previewSource(source);
       const userSection = preview.sections.find((s) => s.selectable)!;
+      // R5-1: 8 docs crossing the 200-line cap must all land inside the loaded prefix.
+      const batchDocs = Array.from({ length: 8 }, (_, idx) =>
+        USER_DOC.replace('Prefers pnpm', `Batch fact ${idx}`).replace(
+          'Always use pnpm.',
+          `Always follow rule ${idx}.`,
+        ),
+      );
 
-      const svc = new MemoryImportService({
-        projectRoot: projectDir,
-        target: harnessTarget(),
-        assertActive: () => {},
-        propose: vi.fn(async (input: MemoryImportModelInput) => ({
-          items: input.sources.map((s) => ({
-            id: s.id,
-            decision: 'new' as const,
-            reason: 'New fact',
-            documents: [USER_DOC],
-          })),
-        })),
-      });
+      const svc = makeHarnessService(() => batchDocs, 'New facts');
 
       const task = await svc.submit(
         source,
@@ -325,11 +339,12 @@ describe('MemoryImportService with harness layout target', () => {
       expect(index).toContain(
         '# Section 1\n- [keep-1](keep-1.md) — Keep first\n\n# Section 2\n',
       );
-      expect(index).toContain('- [keep-250](keep-250.md)');
-      expect(index).toContain('Prefers pnpm');
-      // New entry lands inside the first 200 lines / 25 KB loaded window.
+      expect(index).toContain('- [keep-192](keep-192.md)');
+      // Every imported doc in the batch lands inside the first 200 lines.
       const loadedPrefix = index.split('\n').slice(0, 200).join('\n');
-      expect(loadedPrefix).toContain('Prefers pnpm');
+      for (let idx = 0; idx < 8; idx++) {
+        expect(loadedPrefix).toContain(`Batch fact ${idx}`);
+      }
     }));
 
   it('supports dotfiles symlinked config-home anchor and user memory root while rejecting symlinked project root and MEMORY.md', () =>
@@ -759,19 +774,7 @@ describe('MemoryImportService with harness layout target', () => {
       };
 
       try {
-        const svc = new MemoryImportService({
-          projectRoot: projectDir,
-          target: harnessTarget(),
-          assertActive: () => {},
-          propose: vi.fn(async (input: MemoryImportModelInput) => ({
-            items: input.sources.map((s) => ({
-              id: s.id,
-              decision: 'new' as const,
-              reason: 'New fact',
-              documents: [USER_DOC],
-            })),
-          })),
-        });
+        const svc = makeHarnessService(() => [USER_DOC]);
 
         const task = await svc.submit(
           source,
@@ -819,19 +822,7 @@ describe('MemoryImportService with harness layout target', () => {
       };
 
       try {
-        const svc = new MemoryImportService({
-          projectRoot: projectDir,
-          target: harnessTarget(),
-          assertActive: () => {},
-          propose: vi.fn(async (input: MemoryImportModelInput) => ({
-            items: input.sources.map((s) => ({
-              id: s.id,
-              decision: 'new' as const,
-              reason: 'New fact',
-              documents: [USER_DOC],
-            })),
-          })),
-        });
+        const svc = makeHarnessService(() => [USER_DOC]);
 
         const task = await svc.submit(
           source,
@@ -880,19 +871,7 @@ describe('MemoryImportService with harness layout target', () => {
       };
 
       let proposeDocs = [doc1, doc2];
-      const svc = new MemoryImportService({
-        projectRoot: projectDir,
-        target: harnessTarget(),
-        assertActive: () => {},
-        propose: vi.fn(async (input: MemoryImportModelInput) => ({
-          items: input.sources.map((s) => ({
-            id: s.id,
-            decision: 'new' as const,
-            reason: 'Facts',
-            documents: proposeDocs,
-          })),
-        })),
-      });
+      const svc = makeHarnessService(() => proposeDocs, 'Facts');
 
       try {
         const first = await svc.submit(
@@ -955,7 +934,8 @@ describe('MemoryImportService with harness layout target', () => {
           'Previously imported memory was edited or forgotten',
         );
 
-        // User deletes landed output: unrelated import must still conflict (no resurrection).
+        // User deletes landed output: neither unrelated import nor re-submitting
+        // original source may resurrect or publish the remaining staged sibling (R4-1, R5-4).
         await fs.unlink(landedPath);
         const delConflict = await svc.idle(
           (
@@ -967,6 +947,16 @@ describe('MemoryImportService with harness layout target', () => {
           ).id,
         );
         expect(delConflict.items[0]?.status).toBe('conflict');
+        const delRetry = await svc.idle(
+          (
+            await svc.submit(
+              source,
+              [{ id: section.id, scope: 'user' }],
+              'r5-4-del-retry',
+            )
+          ).id,
+        );
+        expect(delRetry.items[0]?.status).toBe('conflict');
         expect(await fs.readdir(userMemoryDir)).toEqual([]);
 
         // R3-2: daemon respectsImportScope rejects type: user in project scope.

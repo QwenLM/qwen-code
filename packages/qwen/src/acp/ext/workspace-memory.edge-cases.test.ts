@@ -568,4 +568,108 @@ describe('workspace memory edge cases', () => {
       }),
     ).resolves.toBe('reclaimed');
   });
+
+  it('parses block and folded YAML frontmatter scalars and verifies lock ownership on stale-steal release (R5-2, R5-3)', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    await fs.writeFile(
+      path.join(projectMem, 'literal-note.md'),
+      [
+        '---',
+        'name: literal-note',
+        'description: |',
+        '  Always deploy via staging first',
+        'metadata:',
+        '  type: project',
+        '---',
+        '',
+        'Deploy staging first.',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(projectMem, 'folded-note.md'),
+      [
+        '---',
+        'name: folded-note',
+        'description: >-',
+        '  Prefer vitest over jest',
+        '  for unit tests',
+        'type: feedback',
+        '---',
+        '',
+        'Use vitest.',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    let capturedPrompt = '';
+    const api = setup(async (req) => {
+      capturedPrompt = req.prompt;
+      return JSON.stringify({ ids: [] });
+    });
+    await api.forget({ cwd: workspace, query: 'staging', scope: 'project' });
+    expect(capturedPrompt).toContain('Always deploy via staging first');
+    expect(capturedPrompt).toContain('Prefer vitest over jest for unit tests');
+    expect(capturedPrompt).not.toContain('"description":"|"');
+    expect(capturedPrompt).not.toContain('"description":">-"');
+
+    // R5-3: when B steals a stale lock from live holder A, A's exit must not
+    // delete B's lock and let C enter before B finishes.
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    let aEntered!: () => void;
+    let bEntered!: () => void;
+    const aEnteredP = new Promise<void>((r) => {
+      aEntered = r;
+    });
+    const bEnteredP = new Promise<void>((r) => {
+      bEntered = r;
+    });
+    let bDone = false;
+    let cEnteredBeforeBDone = false;
+
+    const pA = withMemoryIndexLock(
+      projectMem,
+      async () => {
+        aEntered();
+        await new Promise<void>((r) => {
+          releaseA = r;
+        });
+      },
+      { staleMs: 30, timeoutMs: 2_000 },
+    );
+    await aEnteredP;
+    await new Promise((r) => setTimeout(r, 50));
+
+    const pB = withMemoryIndexLock(
+      projectMem,
+      async () => {
+        bEntered();
+        await new Promise<void>((r) => {
+          releaseB = r;
+        });
+        bDone = true;
+      },
+      { staleMs: 30, timeoutMs: 2_000 },
+    );
+    await bEnteredP;
+
+    // A releases after B stole the lock; A must not remove B's lock.
+    releaseA();
+    await pA;
+
+    const pC = withMemoryIndexLock(
+      projectMem,
+      async () => {
+        cEnteredBeforeBDone = !bDone;
+      },
+      { staleMs: 500, timeoutMs: 2_000 },
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    releaseB();
+    await Promise.all([pB, pC]);
+    expect(cEnteredBeforeBDone).toBe(false);
+  });
 });
