@@ -13,7 +13,7 @@ type TauriInvoke = (
 
 const EXTERNAL_OPEN_SCHEMES = /^(https?:|mailto:)/i;
 
-function tauriInvoke(): TauriInvoke | undefined {
+export function tauriInvoke(): TauriInvoke | undefined {
   if (typeof window === 'undefined') return undefined;
   const core = (window as { __TAURI__?: { core?: { invoke?: unknown } } })
     .__TAURI__?.core;

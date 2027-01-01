@@ -900,10 +900,7 @@ export async function linkPrivateEntry(
   await copyFile(target, link, constants.COPYFILE_EXCL);
 }
 
-async function buildReadOverlay(
-  realGitDir: string,
-  indexTemp: string,
-): Promise<{ gitDir: string; commonDir: string }> {
+async function buildReadOverlay(realGitDir: string, indexTemp: string) {
   const gitDir = join(indexTemp, 'git');
   const commondirText = await readPrivateSmallFile(
     join(realGitDir, 'commondir'),
@@ -983,7 +980,50 @@ async function buildReadOverlay(
     await writeFile(join(gitDir, 'config.worktree'), worktreeConfig, {
       mode: 0o600,
     });
-  return { gitDir, commonDir: overlayCommonDir };
+  return { gitDir, commonDir: overlayCommonDir, realCommonDir: commonDir };
+}
+
+async function readStashCount(commonDir: string, git: Git) {
+  // The overlay has refs but deliberately does not expose repository logs to Git.
+  try {
+    if (await stat(join(commonDir, 'reftable'))) return undefined;
+    const tip = (await git('rev-parse', '--revs-only', 'refs/stash')).trim();
+    if (!tip && (await stat(join(commonDir, 'refs', 'stash'))))
+      return undefined;
+    const logs = join(commonDir, 'logs');
+    const info = await stat(logs);
+    if (info && !info.isDirectory()) return undefined;
+    const log = await readPrivateSmallFile(
+      join(logs, 'refs', 'stash'),
+      1024 * 1024,
+    );
+    if (!log) return tip ? undefined : 0;
+    if (!tip || log.at(-1) !== 10) return undefined;
+    let count = 0;
+    let last;
+    for (let start = 0; start < log.length; ) {
+      const end = log.indexOf(10, start);
+      const line = log.toString('latin1', start, end);
+      const entry =
+        /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]+) [^\0\t]*> \d+ [+-]\d{4}(?:\t|$)/.exec(
+          line,
+        );
+      if (
+        !entry ||
+        entry[1].length !== tip.length ||
+        entry[2].length !== tip.length
+      )
+        return undefined;
+      last = entry[2];
+      count++;
+      start = end + 1;
+    }
+    return last === tip ? count : undefined;
+  } catch (error) {
+    if (error instanceof ReadError && error.cause && error.cause !== 'git_exit')
+      throw error;
+    return undefined;
+  }
 }
 
 export async function checkedGitDirectory(
@@ -1030,6 +1070,9 @@ export const readWorkspaceGit: GitReader = async (
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const realGitDir = await realpath(dir);
     const overlay = await buildReadOverlay(realGitDir, indexTemp);
+    // `commonDir` is the private overlay (GIT_COMMON_DIR); stash reflogs stay on
+    // the real common dir because the overlay deliberately hides `logs`.
+    const { realCommonDir } = overlay;
     const indexFile = join(indexTemp, 'index');
     const git = reader(root, deadline, {
       indexFile,
@@ -1050,6 +1093,12 @@ export const readWorkspaceGit: GitReader = async (
       if (entry && isUnsafeIndexPath(entry)) throw new ReadError();
     }
     const result = await readGitData(root, dir, git, query, deadline);
+    if (result.operation === 'status') {
+      const count = await readStashCount(realCommonDir, git);
+      if (Date.now() >= deadline)
+        throw new ReadError('workspace_git_unavailable', 'timeout');
+      if (count !== undefined) result.data.stashCount = count;
+    }
     if (
       before !== undefined &&
       before !== (await headAndIndexSnapshot(dir, git))

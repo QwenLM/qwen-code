@@ -88,7 +88,8 @@ public class RuntimeBrokerHttpControllerTest {
             var response = fixture.post("/runtimes:capabilities", body);
             assertEquals(200, response.statusCode(), response.body());
             var actual = JSON.parseObject(response.body());
-            assertEquals(Set.of("protocolVersion", "harnessSessionId", "scope"), actual.keySet());
+            assertEquals(Set.of("protocolVersion", "harnessSessionId", "scope", "grepSupported"), actual.keySet());
+            assertFalse(actual.getBooleanValue("grepSupported"));
             assertEquals(WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST,
                     actual.getJSONObject("scope").getString("capabilityDigest"));
             assertEquals("workspace", actual.getJSONObject("scope").getString("isolationClass"));
@@ -116,15 +117,19 @@ public class RuntimeBrokerHttpControllerTest {
 
             @Override public CompletionStage<Capabilities> resolveCapabilities(String id, RuntimeLifecycleAuthority authority) {
                 return CompletableFuture.completedFuture(new Capabilities(scope,
-                        new WorkspaceContext(".qwen-managed-worktrees/id/queries", "3", "queries")));
+                        new WorkspaceContext(".qwen-managed-worktrees/id/queries", "3", "queries"), true));
             }
         };
         try (Fixture fixture = new Fixture(false, resolver, scope)) {
             var response = fixture.post("/runtimes:capabilities", Map.of(
                     "protocolVersion", 1, "requestId", "capabilities", "harnessSessionId", "harness"));
             assertEquals(200, response.statusCode(), response.body());
+            var actual = JSON.parseObject(response.body());
             assertEquals(Map.of("cwdRelative", ".qwen-managed-worktrees/id/queries", "contextRevision", "3",
-                    "projectRelative", "queries"), JSON.parseObject(response.body()).getJSONObject("workspaceContext"));
+                    "projectRelative", "queries"), actual.getJSONObject("workspaceContext"));
+            assertTrue(actual.getBooleanValue("grepSupported"));
+            assertEquals(0, fixture.transport.acquisitions.get());
+            assertEquals(0, fixture.transport.executions.get());
         }
     }
 

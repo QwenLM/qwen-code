@@ -37,6 +37,50 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test.describe('narrow Managed workspace details', () => {
+  test.use({ viewport: { width: 390, height: 720 }, hasTouch: true });
+
+  test('@smoke dismissing the menu does not open details, but header focus does', async ({
+    page,
+  }) => {
+    await page.goto('/e2e/fixtures/sidebar-parity-managed.html?git');
+    const menu = page.locator('[data-managed-workspace-menu]');
+    const path = page.locator('[data-web-shell-workspace-path]');
+    const reads: string[] = [];
+    page.on('request', (request) => {
+      if (
+        /\/(workspaces\/git\/read|workspace-extensions\/query|status\/summary)$/.test(
+          request.url(),
+        )
+      )
+        reads.push(request.url());
+    });
+    await menu.tap();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.touchscreen.tap(50, 500);
+    await expect(menu).toBeFocused();
+    // Wait past the 300 ms focus-open delay.
+    await page.waitForTimeout(500);
+    await expect(path).toHaveCount(0);
+    expect(reads).toEqual([]);
+
+    await page.locator('[data-managed-workspace="one"] button').first().focus();
+    await expect(path).toBeVisible();
+    const sessions = page.locator('[data-web-shell-workspace-sessions]');
+    await expect(sessions).toContainText('Sessions');
+    expect(
+      await sessions
+        .locator('span')
+        .evaluateAll((spans) =>
+          spans.every(
+            (span) =>
+              span.clientWidth > 0 && span.scrollWidth <= span.clientWidth,
+          ),
+        ),
+    ).toBe(true);
+  });
+});
+
 test('@smoke closing Git during menu exit restores the original button', async ({
   page,
 }) => {
