@@ -12,6 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  recordWorkspaceSourcedEnvKeys,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import {
   readDaemonToken,
   removeDaemonToken,
   writeDaemonToken,
@@ -24,6 +28,7 @@ import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
+import { DELEGATION_ENV } from './managed-local-delegation-env.js';
 import {
   managedLocalStandaloneArtifactName,
   runManagedLocalServe,
@@ -257,6 +262,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       Reflect.deleteProperty(process, 'execve');
     }
     resetServeHost();
+    resetEnvironmentTrackingForTesting();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -264,6 +270,11 @@ describe('runManagedLocalServe update restart wiring', () => {
   });
 
   it('wires restartForUpdate for dual-track --managed, tears down without resolving finished before execve, and restores scrubbed DB env', async () => {
+    const delegationEnv =
+      'QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED';
+    vi.stubEnv(delegationEnv, 'true');
+    vi.stubEnv(delegationEnv.toLowerCase(), 'true');
+    recordWorkspaceSourcedEnvKeys([delegationEnv]);
     vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'mysql-secret-from-env');
     const handle = await runManagedLocalServe(
       {
@@ -327,6 +338,8 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
       'mysql-secret-from-env',
     );
+    expect(execEnv[delegationEnv]).toBe('false');
+    expect(execEnv[delegationEnv.toLowerCase()]).toBeUndefined();
     expect(execEnv[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toMatch(
       new RegExp(`^${process.pid}:\\d{4}-\\d{2}-\\d{2}T`),
     );
@@ -397,9 +410,13 @@ describe('runManagedLocalServe update restart wiring', () => {
     await expect(restartAttempt).rejects.toThrow('already shutting down');
   });
 
-  it.each([false, true] as const)(
-    'consumes inherited >10m processStartedAt, forwards it to the front door without leaking to children, and preserves it across another execve (managedOnly=%s)',
-    async (managedOnly) => {
+  it.each([
+    { managedOnly: false, delegation: undefined },
+    { managedOnly: true, delegation: 'true' },
+  ])(
+    'preserves the original process start time and delegation decision across another execve (managedOnly=$managedOnly)',
+    async ({ managedOnly, delegation }) => {
+      vi.stubEnv(DELEGATION_ENV, delegation);
       const originalStartIso = new Date(Date.now() - 30 * 60_000).toISOString();
       vi.stubEnv(
         DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
@@ -452,6 +469,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       expect(nextEnv[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBe(
         `${process.pid}:${originalStartIso}`,
       );
+      expect(nextEnv[DELEGATION_ENV]).toBe(delegation ?? 'false');
     },
   );
 

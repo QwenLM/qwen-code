@@ -87,7 +87,10 @@ function windowsPresenceRoot(): string {
   return path.join(base, 'qwen-personal-worker', 'presence');
 }
 
-function isSafePresenceBaseDirectory(dirPath: string, uid: number): boolean {
+export function isSafePresenceBaseDirectory(
+  dirPath: string,
+  uid: number,
+): boolean {
   if (!dirPath || !path.isAbsolute(dirPath)) {
     return false;
   }

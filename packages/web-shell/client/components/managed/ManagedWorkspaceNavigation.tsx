@@ -103,6 +103,7 @@ export function ManagedWorkspaceNavigation({
   clientId,
   sessionsTruncated = false,
   sessions,
+  overviewSessions = sessions,
   sessionId,
   workspaceId,
   workspaceFilterId,
@@ -136,6 +137,7 @@ export function ManagedWorkspaceNavigation({
   clientId: string;
   sessionsTruncated?: boolean;
   sessions: ManagedAgentSessionSummary[];
+  overviewSessions?: ManagedAgentSessionSummary[];
   sessionId?: string;
   workspaceId?: string;
   /** Optional filter: `'__none__'` hides all managed groups; a workspace id shows only that group. */
@@ -676,8 +678,17 @@ export function ManagedWorkspaceNavigation({
           (!remote || workerMeta)
             ? provider
             : undefined;
+        // Extension reads depend on the data source and an active workspace,
+        // not on whether the workspace can be removed right now.
+        const extensionProvider =
+          currentDataScope &&
+          supported &&
+          group.workspace?.state === 'active' &&
+          (!remote || workerMeta)
+            ? provider
+            : undefined;
         const openExtensions =
-          detailsProvider?.extensions &&
+          extensionProvider?.extensions &&
           !remote &&
           active &&
           id &&
@@ -741,8 +752,9 @@ export function ManagedWorkspaceNavigation({
                       workspaceId={id}
                       label={label}
                       cwdRelative={cwdRelative}
-                      sessionId={openExtensions ? sessionId : undefined}
                       onOpenExtensions={openExtensions}
+                      sessionId={openExtensions ? sessionId : undefined}
+                      extensionProvider={extensionProvider}
                       onOpenGit={
                         detailsProvider &&
                         !remote &&
@@ -770,7 +782,7 @@ export function ManagedWorkspaceNavigation({
                           ? personalWorkerCatalog.readWorkspaceGit
                           : undefined
                       }
-                      sessions={group.sessions}
+                      sessions={overviewSessions}
                       truncated={sessionsTruncated}
                     >
                       {row}
@@ -877,7 +889,7 @@ export function ManagedWorkspaceNavigation({
                 : undefined
             }
             gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
-            extensionProvider={openExtensions ? detailsProvider : undefined}
+            extensionProvider={openExtensions ? extensionProvider : undefined}
             clientId={clientId}
             onOpenExtensions={openExtensions}
             onOpenGit={group.workspace && !remote ? onOpenGit : undefined}
@@ -984,8 +996,6 @@ export function ManagedWorkspaceNavigation({
 }
 
 function ManagedWorkspaceGroup({
-  extensionProvider,
-  clientId,
   wrapHeader,
   mixed,
   sharedStorage,
@@ -1001,6 +1011,8 @@ function ManagedWorkspaceGroup({
   showExecutionBadge,
   gitScope,
   gitDiscoveryEnabled,
+  extensionProvider,
+  clientId,
   cwdRelative,
   sessions,
   sessionId,
@@ -1020,8 +1032,6 @@ function ManagedWorkspaceGroup({
   onOpenGit,
   renderSessionActions,
 }: {
-  extensionProvider?: ManagedAgentProvider;
-  clientId: string;
   wrapHeader?: (row: ReactElement) => ReactNode;
   mixed: boolean;
   sharedStorage: boolean;
@@ -1037,6 +1047,8 @@ function ManagedWorkspaceGroup({
   showExecutionBadge: boolean;
   gitScope?: { workspaceId: string; cwdRelative: string };
   gitDiscoveryEnabled: boolean;
+  extensionProvider?: ManagedAgentProvider;
+  clientId: string;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;

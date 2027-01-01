@@ -848,6 +848,7 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
+  const [unfilteredTruncated, setUnfilteredTruncated] = useState(false);
   const { gitCatalog, recordGitPage, clearGitCatalog } =
     useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
@@ -2110,6 +2111,7 @@ function ManagedSessionsContent({
       setSessions([]);
       if (catalogChanged) {
         setUnfilteredSessions([]);
+        setUnfilteredTruncated(false);
         clearGitCatalog();
       }
       setSettledListQuery('');
@@ -2140,7 +2142,10 @@ function ManagedSessionsContent({
               : mergeManagedSessionCatalog(current, page.sessions),
           );
           recordGitPage(page.sessions);
-          if (!listTitleQuery) setUnfilteredSessions(page.sessions);
+          if (!listTitleQuery) {
+            setUnfilteredSessions(page.sessions);
+            setUnfilteredTruncated(Boolean(page.nextCursor));
+          }
           setSearchState({
             matches: page.searchMatches,
             truncated: page.truncated,
@@ -2345,6 +2350,7 @@ function ManagedSessionsContent({
         ).values(),
       ]);
       if (!listTitleQuery) {
+        setUnfilteredTruncated(Boolean(page.nextCursor));
         setUnfilteredSessions((current) => [
           ...new Map(
             [
@@ -3225,6 +3231,12 @@ function ManagedSessionsContent({
     showManagedSessionHeader,
   });
 
+  const inArchiveState = (session: ManagedAgentSessionSummary) =>
+    !provider.lifecycle ||
+    (session.lifecycleStatus === 'archived') === (archiveState === 'archived');
+  const catalogSessions = grouped
+    ? unfilteredSessions.filter(inArchiveState)
+    : [];
   const navigation = (
     <nav
       ref={sessionsNavRef}
@@ -3368,19 +3380,15 @@ function ManagedSessionsContent({
       )}
       {grouped ? (
         <ManagedWorkspaceNavigation
-          sessionsTruncated={Boolean(nextCursor)}
+          sessionsTruncated={unfilteredTruncated}
+          overviewSessions={catalogSessions}
           provider={provider}
           clientId={clientId}
-          sessions={(gateway || onSidebarSnapshotChange
-            ? unfilteredSessions
-            : navigationSessions
-          ).filter(
-            (session) =>
-              !provider.lifecycle ||
-              (archiveState === 'archived'
-                ? session.lifecycleStatus === 'archived'
-                : session.lifecycleStatus !== 'archived'),
-          )}
+          sessions={
+            gateway || onSidebarSnapshotChange
+              ? catalogSessions
+              : navigationSessions.filter(inArchiveState)
+          }
           renderSessionActions={(session) => sessionActions(session, true)}
           sessionId={sessionId}
           workspaceId={workspaceId}
@@ -3984,6 +3992,11 @@ function ManagedSessionsContent({
                 })}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={environmentAvailable}
+                environmentLabel={
+                  tasksAvailable && !workerEnvironment
+                    ? t('managed.tasks.title')
+                    : undefined
+                }
                 onToggleEnvironment={() => {
                   if (!taskPanelOpen) {
                     setDeliverablePanelState(undefined);

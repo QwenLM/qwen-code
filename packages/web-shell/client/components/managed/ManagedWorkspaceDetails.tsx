@@ -30,6 +30,7 @@ export function ManagedWorkspaceDetails({
   onOpenGit,
   onOpenExtensions,
   sessionId,
+  extensionProvider,
   sessions,
   truncated,
   children,
@@ -45,6 +46,7 @@ export function ManagedWorkspaceDetails({
   onOpenGit?: (trigger: HTMLButtonElement | null) => void;
   onOpenExtensions?: () => void;
   sessionId?: string;
+  extensionProvider?: ManagedAgentProvider;
   sessions: ManagedAgentSessionSummary[];
   truncated: boolean;
   children: ReactElement;
@@ -54,7 +56,7 @@ export function ManagedWorkspaceDetails({
   const [overview, setOverview] = useState<WorkspaceOverviewSnapshot>();
   const remote = Boolean(worker);
   const extensions = useManagedExtensionCount(
-    open && !remote ? provider : undefined,
+    open && !remote ? extensionProvider : undefined,
     clientId,
     workspaceId,
     sessionId,
@@ -122,6 +124,9 @@ export function ManagedWorkspaceDetails({
     readWorkerGit,
   ]);
 
+  const workspaceSessions = open
+    ? sessions.filter((s) => s.workspace?.workspaceId === workspaceId)
+    : [];
   return (
     <WorkspaceDetailsTooltip
       label={label}
@@ -129,10 +134,11 @@ export function ManagedWorkspaceDetails({
       branch={status?.branch}
       gitStatus={status}
       sessions={{
-        total: sessions.length,
-        running: sessions.filter((s) => isManagedSessionRunning(s.phase))
-          .length,
-        attention: sessions.filter(
+        total: workspaceSessions.length,
+        running: workspaceSessions.filter((s) =>
+          isManagedSessionRunning(s.phase),
+        ).length,
+        attention: workspaceSessions.filter(
           (s) => s.pendingApproval || s.pendingQuestion,
         ).length,
         truncated,
