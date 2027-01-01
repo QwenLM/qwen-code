@@ -5726,6 +5726,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tool.status.failed': 'Failed',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': actionCount('tool', 'Ran '),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'toolGroup.summary.nonShellFailed': (v) =>
+          `Non-shell: ${v?.count} failed`,
+        'toolGroup.summary.successfulFiles': (v) =>
+          `${v?.text} (success on ${v?.prefix ?? ''}${v?.count} file${v?.count === 1 ? '' : 's'})`,
+      } satisfies Messages)),
   'toolGroup.summary.ranAgents': actionCount('agent', 'Ran '),
   'toolGroup.summary.editedFiles': actionCount(
     'file edit',
