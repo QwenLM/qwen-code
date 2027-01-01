@@ -2013,6 +2013,18 @@ class ManagedAgentApiContractTest {
                 post("/v1/agents/workspaces/ws-default/instructions")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"expectedRevision\":null,\"text\":\"Use the project conventions.\"}");
+        exchange(drift, "getWorkspaceRules", 200,
+                get("/v1/agents/workspaces/ws-a/rules").header(TENANT, workspaceTenant).principal(actor), null);
+        jdbc.update("UPDATE ma_workspace SET rules_revision = 1, rules_files = ? WHERE tenant_id = ?"
+                        + " AND workspace_id = ?",
+                "{\"files\":[{\"name\":\".qwen/rules/a.md\",\"text\":\"a\"}],"
+                        + "\"skipped\":[{\"name\":\".qwen/rules/b.md\",\"reason\":\"file_too_large\"}],"
+                        + "\"truncated\":true}", workspaceTenant, "ws-a");
+        exchange(drift, "getWorkspaceRules", 200,
+                get("/v1/agents/workspaces/ws-a/rules").header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "importWorkspaceRules", 409,
+                post("/v1/agents/workspaces/ws-a/rules").header(TENANT, workspaceTenant).principal(actor),
+                "{\"expectedRevision\":1,\"importFromWorkspace\":true}");
         exchange(drift, "getUserInstructions", 200,
                 get("/v1/agents/me/instructions").header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "setUserInstructions", 200,

@@ -558,29 +558,40 @@ and [hierarchical design](../../docs/design/2026-12-23-hosted-hierarchical-instr
 
 ### Workspace rules
 
-A host can also supply the `.qwen/rules/**/*.md` files of a Workspace. A rule
-without `paths` frontmatter is in every model request of a new Session. A rule
-with `paths` joins the model requests of a Session after a tool read or edited a
+New Sessions also follow the `.qwen/rules/**/*.md` files of their Workspace. A rule
+without `paths` frontmatter is in every model request of a Session. A rule with
+`paths` joins the model requests of a Session after a tool read or edited a
 matching file. The Harness must advertise `workspace-rules/1`; on an older one, a
 new Session starts without rules.
 
-- Pass `ruleFiles` to `workspace:materialize-external`, or replace the whole set
-  with `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/rules` and
+- **`LOCAL` and `SSH_LOCAL` Workspaces.** The first Session imports the files once,
+  also if there are none. Replace them with the current files through
+  `POST /v1/agents/workspaces/{workspaceId}/rules` (operator grant) and
+  `{ "expectedRevision": n, "importFromWorkspace": true }`. Symlinks are not
+  followed. If the import fails, or the Qwen Code of an SSH node is too old to read
+  rules, nothing is stored and the next Session tries again. As for instructions,
+  reading a `LOCAL` Workspace needs `verified-workspace-recovery-enabled`.
+- **`EXTERNAL` Workspaces.** The operator passes `ruleFiles` to
+  `workspace:materialize-external`, or replaces the whole set with
+  `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/rules` and
   `{ "expectedRevision": n, "ruleFiles": [{ "name": ".qwen/rules/base.md", "text": "..." }] }`.
-  Omit `expectedRevision` for the first write. An empty list removes the rules.
-  `GET` on the same route returns the stored files and their revision.
-- Each `name` is relative to the Workspace root, starts with `.qwen/rules/` and
-  ends with `.md`. A write is refused as a whole above 64 KiB per file, 128 files
-  or 512 KiB in total.
-- A Session pins the rules when the Harness first creates it, so a sync affects
-  only Sessions created afterwards. Everyone who can read the Workspace's Sessions
-  can see the effect of its rules.
+  Omit `expectedRevision` only if the rules were never set: a Workspace registered
+  with `ruleFiles` already has revision 1. An empty list removes the rules.
+- **Reading.** `GET` on both routes returns the stored files and their revision, the
+  files that the last import left out with a reason (`skipped`), and whether it
+  stopped before it saw every file (`truncated`).
+- **Limits.** 64 KiB per file, 128 files, 512 KiB in total, and 255 bytes per name. A
+  host write above a limit is refused as a whole. An import leaves out the file, or
+  the remaining files in name order. An imported file must also fit in one answer of
+  the file worker, which holds 56 KiB of JSON.
+- A Session pins the rules when the Harness first creates it, so a later write
+  affects only Sessions created afterwards. A child Session gets the rules of its
+  parent. Everyone who can read the Workspace can read its rules.
 - One model request holds up to 64 KiB of rules without `paths` and 64 KiB of
   active ones. A rule that does not fit is left out whole and named in the prompt,
   and so is a rule whose text or `paths` take too long to check.
 
-Rules are not imported from `LOCAL` and `SSH_LOCAL` storage yet. See the
-[design](../../docs/design/2026-12-31-managed-workspace-rules.md).
+See the [design](../../docs/design/2026-12-31-managed-workspace-rules.md).
 
 ## Public Session lifecycle
 

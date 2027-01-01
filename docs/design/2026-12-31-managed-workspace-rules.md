@@ -2,9 +2,8 @@
 
 [English](2026-12-31-managed-workspace-rules.md) | [简体中文](2026-12-31-managed-workspace-rules.zh-CN.md)
 
-Status: the server and Harness part (PR 1 in
-[Implementation steps](#implementation-steps)) ships with this document; the
-import (PR 2) is planned. Issue:
+Status: implemented in two PRs, see
+[Implementation steps](#implementation-steps). Issue:
 [#23466](https://github.com/QwenLM/qwen-code/issues/23466). Related:
 [Rules in Qwen Code](../users/features/rules.md),
 [Hosted instructions](2026-12-10-hosted-managed-instructions.md),
@@ -123,9 +122,9 @@ A host sync replaces the whole set:
 - When `ruleFiles` is present, `workspace:materialize-external` adds it to the
   request digest in sorted order. Without the field, the digest stays as it is.
 
-Every read returns `revision` and `files`, and the write routes return the same.
-With the import, the record and these answers also get `skipped` and
-`truncated`.
+Every read returns `revision`, `files`, `skipped` and `truncated`, and the write
+routes return the same. The record leaves out an empty `skipped` and a false
+`truncated`, as after every host sync.
 
 ### 4. Import
 
@@ -135,16 +134,36 @@ imported before this feature existed.
 
 The import uses the existing `instructions` operation of the file worker with a
 new flag, `rules: true`. The worker then walks only `.qwen/rules`, with the
-existing paging, depth, entry and time limits. It takes regular files and does
-not follow symlinks, as locally. The server ignores every returned name that is
-not a valid rule name, so an older worker on an SSH node, which returns `QWEN.md`
-instead, gives an empty import.
+existing paging, depth, entry and time limits, and takes up to 256 files. It
+takes regular files and does not follow symlinks, as locally. Unlike locally, this
+includes `.qwen` and `.qwen/rules` themselves: if one of them is a link, there are
+no rules. The worker answers each file whole or with the reason why it is left out:
+
+```json
+{
+  "protocolVersion": 1,
+  "rules": [
+    { "name": ".qwen/rules/data/sql.md", "text": "---\npaths: …" },
+    { "name": ".qwen/rules/huge.md", "skipped": "file_too_large" }
+  ],
+  "next": ".qwen/rules/huge.md",
+  "truncated": false
+}
+```
+
+A page holds at most 56 KiB of JSON, so a file must also fit in one page. The
+server asks for at most 40 pages in 30 seconds, which is enough for a full set.
+
+An older worker on an SSH node does not know the flag and answers the instruction
+files of the root, without `rules`. The server takes this as storage that it
+cannot read.
 
 A failed read stores nothing and the next Session tries again. For storage that
 the server cannot read, such as `EXTERNAL`, nothing is stored either, so the
-first host sync needs no revision. The rules of an `EXTERNAL` Workspace come only
-from its host, through `ruleFiles` or a host sync. A request to import them is
-refused with `workspace_files_unsupported`, as for instructions.
+first host sync needs no revision. An import on request is refused with
+`workspace_files_unsupported`, so that an old worker does not remove stored
+rules. The rules of an `EXTERNAL` Workspace come only from its host, through
+`ruleFiles` or a host sync.
 
 ### 5. Session: pinned rules and active rules
 
@@ -284,8 +303,14 @@ for one Turn does not change the rules, and the other way round.
 
 - A refused sync answers `rules_too_large` and changes nothing. A file with NUL
   or malformed Unicode is refused with `invalid_request`, or skipped by an import.
-- An import lists what it left out in `skipped`, each with a reason. `truncated`
-  is true if the scan stopped before it saw every file.
+- An import lists what it left out in `skipped`, each with a reason:
+  `file_too_large`, `name_too_long`, `invalid_text`, `unreadable`, or
+  `limit_reached` for the files after a limit of the whole set. `truncated` is
+  true if the scan stopped before it saw every file, or could not read a
+  directory.
+- An imported file must also fit in one answer of the file worker, which holds
+  56 KiB of JSON. A file just below 64 KiB is therefore skipped.
+- The limit of the encoded record counts the files, not `skipped`.
 - The body limit is 1,280 KiB for the rules route, so that a record at its limit
   fits. For `workspace:materialize-external` it grows from 640 KiB to the same
   value.
@@ -317,7 +342,7 @@ A Harness that supports rules advertises `workspace-rules/1`.
 | ---------------- | -------------------------------------------------------------------------------------------------------------- |
 | Harness          | A new Session is created without rules, and the server logs it. A Session with rules is not handed over to it. |
 | Server           | It sends no `workspaceRulesRef`, so a new Harness behaves as today.                                            |
-| SSH file worker  | The import is empty. Import again after the update.                                                            |
+| SSH file worker  | Nothing is stored, and each new Session asks the node again until it is updated.                               |
 | External Worker  | Not affected. No Worker request changes.                                                                       |
 | Existing Session | It has no pinned rules and stays without them.                                                                 |
 
@@ -357,10 +382,12 @@ A Harness that supports rules advertises `workspace-rules/1`.
 - **Prompts change after the update.** New Sessions of a `LOCAL` Workspace that
   has a `.qwen/rules/` directory get its rules without any action. The release
   note must say so.
-- **Differences from the CLI.** A rule that names the target of a symlink does not
-  match a call that uses the link, because the Harness cannot resolve links in the
-  Workspace. Paths that appear only in a tool result do not count. If a Hook
-  rewrites the path of a call, the path that the model sent is matched.
+- **Differences from the CLI.** An import finds no rules if `.qwen` or
+  `.qwen/rules` is itself a symlink. A rule that names the target of a symlink
+  does not match a call that uses the link, because the Harness cannot resolve
+  links in the Workspace. Paths that appear only in a tool result do not count.
+  If a Hook rewrites the path of a call, the path that the model sent is
+  matched.
 - **A new file.** A `write_file` call that creates a file activates the rule only
   for the next request, as locally.
 - **Broken frontmatter.** The parser is the local one, and it is lenient. A rule
@@ -427,7 +454,8 @@ instructions.
   registry and in the Harness.
 - Recovery: a stop before and after `rules_state` is saved, a takeover by another
   Harness, a wait for approval, and a compaction inside and between Turns.
-- Worker: paging, limits, symlinks that are skipped, and an older worker.
+- Worker: paging, limits, symlinks that are skipped, and files and directories
+  that cannot be read. On the server: an older worker, which must store nothing.
 - End to end through the server and two Harnesses, with the model requests
   captured, for every row of the table below.
 

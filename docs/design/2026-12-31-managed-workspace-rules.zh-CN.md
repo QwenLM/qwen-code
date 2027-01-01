@@ -2,8 +2,7 @@
 
 [English](2026-12-31-managed-workspace-rules.md) | [简体中文](2026-12-31-managed-workspace-rules.zh-CN.md)
 
-状态：服务端和 Harness 部分（[实施步骤](#实施步骤)中的 PR 1）随本文一起交付；导入
-（PR 2）在计划中。Issue：
+状态：已通过两个 PR 实现，见[实施步骤](#实施步骤)。Issue：
 [#23466](https://github.com/QwenLM/qwen-code/issues/23466)。相关：
 [Qwen Code 的规则](../users/features/rules.md)、
 [Hosted 指令](2026-12-10-hosted-managed-instructions.zh-CN.md)、
@@ -111,8 +110,8 @@ Harness 从不在自己的磁盘上查找规则。它以安全模式加载配置
 - 有 `ruleFiles` 时，`workspace:materialize-external` 会把它按排序后的顺序加入请求
   摘要。没有该字段时，摘要保持不变。
 
-每次读取都返回 `revision` 和 `files`，写入路由返回相同内容。加入导入之后，记录和这些
-响应还会包含 `skipped` 和 `truncated`。
+每次读取都返回 `revision`、`files`、`skipped` 和 `truncated`，写入路由返回相同内容。
+`skipped` 为空或 `truncated` 为 false 时，记录中不保存它们，每次宿主同步之后都是如此。
 
 ### 4. 导入
 
@@ -120,14 +119,33 @@ Harness 从不在自己的磁盘上查找规则。它以安全模式加载配置
 一次规则。这也包括在本功能出现之前就已导入过指令的 Workspace。
 
 导入使用文件 worker 现有的 `instructions` 操作，并增加新标志 `rules: true`。此时
-worker 只遍历 `.qwen/rules`，沿用现有的分页、深度、条目和时间限制。与本地一样，它只取
-普通文件，不跟随符号链接。服务端会忽略返回的所有无效规则名，因此 SSH 节点上的旧 worker
-虽然返回 `QWEN.md`，结果也只是一次空导入。
+worker 只遍历 `.qwen/rules`，沿用现有的分页、深度、条目和时间限制，最多取 256 个文件。
+与本地一样，它只取普通文件，不跟随符号链接。与本地不同的是，这也包括 `.qwen` 和
+`.qwen/rules` 本身：只要其中一个是链接，就没有规则。对每个文件，worker 要么返回完整内容，
+要么返回未纳入的原因：
+
+```json
+{
+  "protocolVersion": 1,
+  "rules": [
+    { "name": ".qwen/rules/data/sql.md", "text": "---\npaths: …" },
+    { "name": ".qwen/rules/huge.md", "skipped": "file_too_large" }
+  ],
+  "next": ".qwen/rules/huge.md",
+  "truncated": false
+}
+```
+
+一页最多 56 KiB JSON，因此单个文件也必须能放进一页。服务端在 30 秒内最多请求 40 页，足够
+读取一整套规则。
+
+SSH 节点上的旧 worker 不认识该标志，会返回根目录的指令文件，而没有 `rules`。服务端把这种
+情况当作无法读取的存储。
 
 读取失败时不存储任何内容，由下一个 Session 重试。对于服务端无法读取的存储，例如
-`EXTERNAL`，同样不存储任何内容，因此宿主的首次同步不需要 revision。
-`EXTERNAL` Workspace 的规则只来自宿主，通过 `ruleFiles` 或宿主同步提供。对它请求导入会以
-`workspace_files_unsupported` 拒绝，与指令一致。
+`EXTERNAL`，同样不存储任何内容，因此宿主的首次同步不需要 revision。主动请求的导入会以
+`workspace_files_unsupported` 拒绝，因此旧 worker 不会删除已存储的规则。`EXTERNAL`
+Workspace 的规则只来自宿主，通过 `ruleFiles` 或宿主同步提供。
 
 ### 5. Session：固定的规则与已激活的规则
 
@@ -252,8 +270,12 @@ SQL_MARKER
 
 - 被拒绝的同步返回 `rules_too_large`，不改变任何内容。含 NUL 或无效 Unicode 的文件会以
   `invalid_request` 拒绝，导入时则跳过。
-- 导入会在 `skipped` 中列出未纳入的文件及各自的原因。如果扫描在看完所有文件之前停止，
-  `truncated` 为 true。
+- 导入会在 `skipped` 中列出未纳入的文件及各自的原因：`file_too_large`、
+  `name_too_long`、`invalid_text`、`unreadable`，或者 `limit_reached`，用于达到整体上限
+  之后的文件。如果扫描在看完所有文件之前停止，或者有目录无法读取，`truncated` 为 true。
+- 导入的文件还必须能放进文件 worker 的一次响应，即 56 KiB JSON。因此略小于 64 KiB 的文件
+  也会被跳过。
+- 编码后记录的上限只计算文件，不计算 `skipped`。
 - 规则路由的请求体上限为 1,280 KiB，因此达到上限的记录也能放下；
   `workspace:materialize-external` 的请求体上限从 640 KiB 增加到同样的值。
 
@@ -281,7 +303,7 @@ Rules not shown because of the context limit: .qwen/rules/large.md
 | --------------- | -------------------------------------------------------------------------------- |
 | Harness         | 新 Session 创建时没有规则，服务端记录日志。带规则的 Session 不会交给该 Harness。 |
 | 服务端          | 不发送 `workspaceRulesRef`，因此新 Harness 的行为与现在一致。                    |
-| SSH 文件 worker | 导入结果为空。升级后重新导入。                                                   |
+| SSH 文件 worker | 不存储任何内容。节点升级之前，每个新 Session 都会再询问一次。                    |
 | 外部 Worker     | 不受影响。Worker 请求没有变化。                                                  |
 | 已有 Session    | 没有固定的规则，之后也不会有。                                                   |
 
@@ -312,7 +334,8 @@ Rules not shown because of the context limit: .qwen/rules/large.md
 - **提示词大小。** 基线规则和已激活的规则合计最多给每次请求增加 128 KiB。
 - **升级后提示词会变化。** 带有 `.qwen/rules/` 目录的 `LOCAL` Workspace，其新 Session
   无需任何操作就会得到规则。发布说明必须写明这一点。
-- **与 CLI 的差异。** 如果规则写的是符号链接的目标，而调用使用的是链接，则不会匹配，因为
+- **与 CLI 的差异。** 如果 `.qwen` 或 `.qwen/rules` 本身是符号链接，导入不会找到规则。
+  如果规则写的是符号链接的目标，而调用使用的是链接，则不会匹配，因为
   Harness 无法解析 Workspace 中的链接。只出现在工具结果中的路径不算。如果 Hook 改写了
   调用的路径，用于匹配的仍是模型发送的路径。
 - **新文件。** 创建文件的 `write_file` 调用只会为下一次请求激活规则，与本地一致。
@@ -361,7 +384,8 @@ schema 及其 Java 副本。从其他系统导入的 Session 与 Workspace 指�
 - 一致性：同样的规则文件和路径，在本地注册表和 Harness 中得到同样的匹配。
 - 恢复：在保存 `rules_state` 之前和之后停止、由另一个 Harness 接管、等待审批，以及 Turn
   内和 Turn 之间的压缩。
-- Worker：分页、上限、被跳过的符号链接，以及旧 worker。
+- Worker：分页、上限、被跳过的符号链接，以及无法读取的文件和目录。服务端：遇到旧 worker
+  时不得存储任何内容。
 - 经过服务端和两个 Harness 的端到端测试，捕获模型请求，覆盖下表的每一行。
 
 ## 验收标准

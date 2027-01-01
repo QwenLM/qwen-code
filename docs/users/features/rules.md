@@ -67,6 +67,16 @@ They are not gated on workspace trust, unlike project rules: installing an exten
 
 A skill is the right home for a procedure the model chooses to follow; a conditional rule is the right home for a constraint that applies to a region of the codebase whether or not the model thought to look for it. Skills can also be [gated on `paths:`](skills.md#optional-gate-a-skill-on-file-paths-paths), which keeps even their listing entry out of the prompt until it is relevant.
 
+## Managed Sessions
+
+Sessions of the Managed Agent, including the ones of `qwen serve --managed`, also follow the `.qwen/rules/` directory of their Workspace. Personal rules and rules from extensions do not apply there, and some details differ:
+
+- The first Session of a local or SSH Workspace imports the rules, and every Session keeps the rules it started with. After you add, change or remove a rule, also if the Workspace had none before, import again with `POST /v1/agents/workspaces/{workspaceId}/rules` and `{ "expectedRevision": n, "importFromWorkspace": true }`. `GET` on the same route returns the stored rules, their revision, and the files that the import left out.
+- There is no trust prompt: adding the Workspace is the act of trust.
+- A conditional rule is added to the system prompt from the next request on. It stays there after a compaction or a restart.
+- An import finds no rules if `.qwen` or `.qwen/rules` is itself a symlink. A rule whose glob names the target of a symlink does not match a tool call that uses the link.
+- An import keeps up to 128 files and 512 KiB in total. A file above about 56 KiB is left out.
+
 ## See also
 
 - [Resident Context Cost](context-cost.md) — how to measure what your prefix costs, and the other levers.
