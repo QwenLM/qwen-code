@@ -121,10 +121,12 @@ final class RuntimeSessionRelease {
         });
     }
 
-    CompletionStage<Boolean> drainBackgroundProcesses(SessionContext context, String claim) {
+    CompletionStage<Boolean> drainBackgroundProcesses(SessionContext context, String claim,
+            RuntimeLifecycleAuthority authority) {
+        RuntimeSession request = context.session().withLifecycleAuthority(authority);
         return mounts.run(context, Mode.CLAIMED, claim, op -> {
             bindingRegistry.requireReadySessionRecord(context);
-            return executionRecovery.settleUnprovenBackgroundRows(context, true, () -> mounts.verify(op))
+            return executionRecovery.settleUnprovenBackgroundRows(context, true, () -> mounts.verify(op), request)
                     .thenApply(ignored -> {
                         mounts.verify(op);
                         context.lock();
@@ -143,9 +145,11 @@ final class RuntimeSessionRelease {
         });
     }
 
-    CompletionStage<Boolean> releaseMount(SessionContext context, String claim) {
-        return mounts.run(context, Mode.CLAIMED, claim, op -> executionRecovery.settleUnprovenBackgroundRows(context, false)
-                .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id())));
+    CompletionStage<Boolean> releaseMount(SessionContext context, String claim, RuntimeLifecycleAuthority authority) {
+        RuntimeSession request = context.session().withLifecycleAuthority(authority);
+        return mounts.run(context, Mode.CLAIMED, claim, op ->
+                executionRecovery.settleUnprovenBackgroundRows(context, false, () -> {}, request)
+                        .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id(), request)));
     }
 
     CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed,
@@ -170,6 +174,7 @@ final class RuntimeSessionRelease {
             bindingRepository.requireHarnessCleanup(parent.getRequest(), context.session().getScope(),
                     context.session().getHarnessSessionId(), authority);
         }
+        RuntimeSession request = context.session().withLifecycleAuthority(authority);
         CompletableFuture<Boolean> attempt = new CompletableFuture<>();
         context.lock();
         try {
@@ -190,8 +195,8 @@ final class RuntimeSessionRelease {
             if (drainClosed != null && drainClosed.isDone()) {
                 return failed(unavailable("runtime_close_claim_pending", "Parent drain has ended"));
             }
-            var release = executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op))
-                    .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op, authority));
+            var release = executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op), request)
+                    .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op, request));
             if (drainClosed == null) {
                 return release;
             }
@@ -221,7 +226,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> releaseSessionAfterSweep(
-            SessionContext context, boolean drain, RuntimeMountOperation operation, RuntimeLifecycleAuthority authority) {
+            SessionContext context, boolean drain, RuntimeMountOperation operation, RuntimeSession request) {
         boolean backgroundBusy;
         mounts.verify(operation);
         context.lock();
@@ -244,7 +249,7 @@ final class RuntimeSessionRelease {
             context.unlock();
         }
         if (!backgroundBusy) {
-            return completeSessionRelease(context, operation, authority);
+            return completeSessionRelease(context, operation, request);
         }
         if (!drain) {
             // Routine release: the sweep stopped nothing, so a live hold is
@@ -262,7 +267,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> completeSessionRelease(
-            SessionContext context, RuntimeMountOperation operation, RuntimeLifecycleAuthority authority) {
+            SessionContext context, RuntimeMountOperation operation, RuntimeSession request) {
         CompletableFuture<Boolean> result;
         RuntimeSessionRecord releasing;
         context.lock();
@@ -288,9 +293,6 @@ final class RuntimeSessionRelease {
         } finally {
             context.unlock();
         }
-        var session = context.session();
-        var request = new RuntimeSession(session.getHarnessSessionId(), session.getRuntimeSessionId(),
-                session.getTurnKind(), session.getScope().withLifecycleAuthority(authority));
         mapFailure(safeStage(() -> transport.release(context.lease(),
                 request.withMountOperation(operation.id()))), "runtime_session_release_failed",
                 "Runtime Session release failed")

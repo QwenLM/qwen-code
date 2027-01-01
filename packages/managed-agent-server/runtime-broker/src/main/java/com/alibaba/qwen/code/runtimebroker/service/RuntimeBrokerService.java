@@ -1519,7 +1519,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<Boolean> drain(String harnessSessionId, String runtimeSessionId,
             String mountClaimId, RuntimeLifecycleAuthority authority) {
         return termination.orReleased(claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
-                .thenCompose(context -> sessionRelease.drainBackgroundProcesses(context, mountClaimId)),
+                .thenCompose(context -> sessionRelease.drainBackgroundProcesses(context, mountClaimId, authority)),
                 harnessSessionId, runtimeSessionId);
     }
 
@@ -1529,7 +1529,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String runtimeSessionId, String mountClaimId,
             RuntimeLifecycleAuthority authority) {
         return termination.orReleased(claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
-                .thenCompose(context -> sessionRelease.releaseMount(context, mountClaimId)),
+                .thenCompose(context -> sessionRelease.releaseMount(context, mountClaimId, authority)),
                 harnessSessionId, runtimeSessionId);
     }
 

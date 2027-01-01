@@ -569,8 +569,7 @@ final class RuntimeDrainCoordinator {
                 }
                 var session = record.getSession();
                 if (authority != null) {
-                    session = new RuntimeSession(session.getHarnessSessionId(), session.getRuntimeSessionId(),
-                            session.getTurnKind(), session.getScope().withLifecycleAuthority(authority));
+                    session = session.withLifecycleAuthority(authority);
                 }
                 return transport.releaseRetired(current.getLease(), session);
             }), inDrain)
@@ -721,17 +720,17 @@ final class RuntimeDrainCoordinator {
                                 return failed(conflict("workspace_close_identity_unverified", "Original shared worker is unavailable"));
                             }
                             if (renewal == null) {
-                                return drainBinding(binding, null, null, null);
+                                return drainBinding(binding, null, authority, null);
                             }
                             if (executionRepository.hasActiveByBinding(binding.getBindingId(), binding.getGeneration())) {
                                 throw conflict("workspace_close_execution_unsettled", "Original resources are unsettled");
                             }
                             // Absence cannot confirm a Session release. Persist the
                             // original worker's stop receipt before releasing its rows.
-                            return stopAcknowledgedRuntime(renewal.requireDrainClaim(), renewal, null)
+                            return stopAcknowledgedRuntime(renewal.requireDrainClaim(), renewal, authority)
                                     .thenAccept(receipt -> {
-                                        renewal.persistDrainReceipt(receipt);
-                                        renewal.releaseStoppedSession(record);
+                                        renewal.persistDrainReceipt(receipt, authority);
+                                        renewal.releaseStoppedSession(record, authority);
                                     });
                         }
                         if (observation == null || observation.getOutcome() != RuntimeObservation.Outcome.READY
@@ -770,7 +769,8 @@ final class RuntimeDrainCoordinator {
                 throw conflict("workspace_close_identity_unverified", "Release generation differs");
             }
             if (!release) {
-                return executionRecovery.settleUnprovenBackgroundRows(original, true).thenRun(() -> {
+                var request = original.session().withLifecycleAuthority(authority);
+                return executionRecovery.settleUnprovenBackgroundRows(original, true, () -> {}, request).thenRun(() -> {
                     original.lock();
                     try {
                         if (original.hasActiveControl() || executionRepository.hasActiveByRuntimeSession(

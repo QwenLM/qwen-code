@@ -117,8 +117,7 @@ final class RuntimeToolAcknowledgements {
         var original = session.getSession();
         var authority = binding.getRequest().getScope().getLifecycleAuthority();
         if (external && authority != null) {
-            original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
-                    original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
+            original = original.withLifecycleAuthority(authority);
         }
         if (measured) {
             if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(

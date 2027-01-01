@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -277,8 +278,14 @@ final class RuntimeExecutionRecovery {
     private CompletionStage<ToolExecutionRecord> observeProcessRow(
             SessionContext context, ToolExecutionRecord invocation,
             ToolExecutionRecord process) {
+        return observeProcessRow(context, invocation, process, context.session());
+    }
+
+    private CompletionStage<ToolExecutionRecord> observeProcessRow(
+            SessionContext context, ToolExecutionRecord invocation,
+            ToolExecutionRecord process, RuntimeSession request) {
         return controlProcessRow(context, invocation, process,
-                statusKind(process), true);
+                statusKind(process), true, request);
     }
 
     /**
@@ -291,7 +298,7 @@ final class RuntimeExecutionRecovery {
             SessionContext context, ToolExecutionRecord invocation,
             ToolExecutionRecord process) {
         return controlProcessRow(context, invocation, process,
-                statusKind(process), false);
+                statusKind(process), false, context.session());
     }
 
     /**
@@ -327,22 +334,23 @@ final class RuntimeExecutionRecovery {
      */
     private CompletionStage<ToolExecutionRecord> controlProcessRow(
             SessionContext context, ToolExecutionRecord invocation,
-            ToolExecutionRecord process, String kind) {
-        return controlProcessRow(context, invocation, process, kind, true);
+            ToolExecutionRecord process, String kind, boolean fenced) {
+        return controlProcessRow(context, invocation, process, kind, fenced, context.session());
     }
 
     private CompletionStage<ToolExecutionRecord> controlProcessRow(
             SessionContext context, ToolExecutionRecord invocation,
-            ToolExecutionRecord process, String kind, boolean fenced) {
+            ToolExecutionRecord process, String kind, boolean fenced,
+            RuntimeSession request) {
         if (process.isTerminal()) {
             return CompletableFuture.completedFuture(process);
         }
         Map<String, Object> operation = new LinkedHashMap<>();
         operation.put("kind", kind);
         operation.put("sessionKey", Map.of(
-                "tenantId", context.session().getScope().getTenantId(),
-                "workspaceId", context.session().getScope().getWorkspaceId(),
-                "sessionId", context.session().getHarnessSessionId()));
+                "tenantId", request.getScope().getTenantId(),
+                "workspaceId", request.getScope().getWorkspaceId(),
+                "sessionId", request.getHarnessSessionId()));
         operation.put("operationId", process.getExecutionCallId());
         operation.put("targetOperationId",
                 referenceString(invocation.getReference(), "callId"));
@@ -352,7 +360,7 @@ final class RuntimeExecutionRecovery {
         return mapFailure(safeStage(() -> {
             bindingRegistry.requireUsableLease(context);
             return bindingRegistry.dispatchControl(context.binding(),
-                    () -> transport.control(context.lease(), context.session(), operation));
+                    () -> transport.control(context.lease(), request, operation));
         }), "runtime_shell_status_failed", "Shell status lookup failed")
             .thenApply(view -> {
                 if (!(view instanceof Map<?, ?> answer)
@@ -382,10 +390,11 @@ final class RuntimeExecutionRecovery {
      */
     CompletionStage<Void> settleUnprovenBackgroundRows(
             SessionContext context, boolean drain) {
-        return settleUnprovenBackgroundRows(context, drain, () -> {});
+        return settleUnprovenBackgroundRows(context, drain, () -> {}, context.session());
     }
 
-    CompletionStage<Void> settleUnprovenBackgroundRows(SessionContext context, boolean drain, Runnable verify) {
+    CompletionStage<Void> settleUnprovenBackgroundRows(
+            SessionContext context, boolean drain, Runnable verify, RuntimeSession request) {
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         List<String> processIds;
         List<ToolExecutionRecord> durable = durableBackgroundProcessRows(
@@ -450,17 +459,17 @@ final class RuntimeExecutionRecovery {
             // release stops nothing: the run holds its Runtime for as long
             // as it needs it, and the release answers held instead.
             chain = chain.thenCompose(ignored -> observeProcessRow(
-                    context, parent, row)
+                    context, parent, row, request)
                     .thenCompose(current -> {
                         if (!drain || current.isTerminal()) {
                             return CompletableFuture.completedFuture(current);
                         }
                         verify.run();
-                        return controlProcessRow(context, parent, current, stopKind(current));
+                        return controlProcessRow(context, parent, current, stopKind(current), true, request);
                     })
                     .thenCompose(current -> !drain || current.isTerminal()
                             ? CompletableFuture.completedFuture(current)
-                            : observeProcessRow(context, parent, current))
+                            : observeProcessRow(context, parent, current, request))
                     .thenApply(current -> {
                         if (current.isTerminal()) {
                             context.lock();
@@ -490,6 +499,11 @@ final class RuntimeExecutionRecovery {
      */
     CompletionStage<Boolean> releaseMountAfterSweep(SessionContext context,
             String operation) {
+        return releaseMountAfterSweep(context, operation, context.session());
+    }
+
+    CompletionStage<Boolean> releaseMountAfterSweep(SessionContext context,
+            String operation, RuntimeSession request) {
         String runtimeId = context.session().getRuntimeSessionId();
         context.lock();
         try {
@@ -518,7 +532,7 @@ final class RuntimeExecutionRecovery {
                         "A settled execution never proved its writer stopped");
             }
             return safeStage(() -> transport.releaseMount(context.lease(),
-                    context.session().withMountOperation(operation))).toCompletableFuture();
+                    request.withMountOperation(operation))).toCompletableFuture();
         } finally {
             context.unlock();
         }

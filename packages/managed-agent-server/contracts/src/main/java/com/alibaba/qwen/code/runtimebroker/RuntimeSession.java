@@ -17,6 +17,11 @@ public final class RuntimeSession {
         return new RuntimeSession(harnessSessionId, runtimeSessionId, turnKind, scope, operationId);
     }
 
+    public RuntimeSession withLifecycleAuthority(RuntimeLifecycleAuthority authority) {
+        return new RuntimeSession(harnessSessionId, runtimeSessionId, turnKind,
+                scope.withLifecycleAuthority(authority), mountOperationId);
+    }
+
     public String getMountOperationId() {
         return mountOperationId;
     }
