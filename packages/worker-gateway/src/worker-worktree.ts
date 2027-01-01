@@ -150,9 +150,14 @@ export async function executeWorkspaceWorktree(
   const { tenantId, actorId, workspaceId: wid, body: raw, rev = null } = r0;
   const op = typeof raw['operation'] === 'string' ? raw['operation'] : '';
   const spec = Object.hasOwn(OP_SPEC, op) ? OP_SPEC[op] : undefined;
-  const badK = Object.keys(raw).some(
-    (k) => k !== 'operation' && !spec?.[k]?.(raw[k]),
-  );
+  // Keyed through hasOwn for the same reason as the operation lookup above:
+  // `__proto__`/`constructor` arrive as ordinary JSON keys and must be rejected
+  // as unknown rather than read off the prototype.
+  const badK = Object.keys(raw).some((k) => {
+    if (k === 'operation') return false;
+    if (!spec || !Object.hasOwn(spec, k)) return true;
+    return !spec[k]!(raw[k]);
+  });
   if (!spec || (op === 'create' && !('branchName' in raw)) || badK)
     fail(400, 'invalid_operation');
 

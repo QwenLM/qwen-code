@@ -306,19 +306,24 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
 // force-overridable, so a silently truncated scan would delete a real repository.
 type NestedScan = 'none' | 'found' | 'incomplete';
 
+// Source trees are walked before dependency trees so that a real repository in
+// hand-written code is found even when `node_modules` alone would eat the budget.
 async function scanNestedRepo(root: string, dl: number): Promise<NestedScan> {
   let seen = 0;
-  const q: Array<[string, number]> = [[root, 0]];
-  while (q.length) {
+  const src: Array<[string, number]> = [[root, 0]];
+  const dep: Array<[string, number]> = [];
+  while (src.length || dep.length) {
     if (Date.now() > dl) return 'incomplete';
-    const [dir, d] = q.pop()!;
+    const intoDep = src.length === 0;
+    const [dir, d] = (intoDep ? dep : src).pop()!;
     const es = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const e of es) {
       if (e.isSymbolicLink()) continue;
       if (e.name === '.git' && d > 0) return 'found';
       if (e.name === '.git' || !e.isDirectory()) continue;
       if (++seen > 20_000) return 'incomplete';
-      q.push([path.join(dir, e.name), d + 1]);
+      const next = [path.join(dir, e.name), d + 1] as [string, number];
+      (intoDep || e.name === 'node_modules' ? dep : src).push(next);
     }
   }
   return 'none';
@@ -392,7 +397,11 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
       }
     }
   }
-  const nestedScan = nested ? 'found' : await scanNestedRepo(t, dl);
+  // Give the walk its own bounded slice: it shares the deadline with every git
+  // call that follows, and a tree slow enough to exhaust it would otherwise
+  // surface as an unforceable worktree_scope_invalid on the next read.
+  const scanDl = Math.min(dl, Date.now() + 10_000);
+  const nestedScan = nested ? 'found' : await scanNestedRepo(t, scanDl);
   if (nestedScan === 'found') bs.push(blk('worktree_nested_repository'));
   const ig = await g
     .w(
@@ -404,11 +413,14 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
       '-z',
     )
     .catch(() => null);
-  if (ig === null) bs.push(blk('worktree_scope_invalid'));
   const ignored = ig ? ig.split('\0').filter(Boolean).length : 0;
-  const partial = nestedScan === 'incomplete';
+  const gaps = [
+    nestedScan === 'incomplete' ? 'nested-repository scan incomplete' : '',
+    ig === null ? 'ignored-file scan incomplete' : '',
+  ].filter(Boolean);
+  const partial = gaps.length > 0;
   const dMsg = `${dirty} modified, ${untracked} untracked, ${ignored} ignored${
-    partial ? ', nested-repository scan incomplete' : ''
+    partial ? `, ${gaps.join(', ')}` : ''
   }`;
   if (dirty || untracked || ignored || partial)
     bs.push(blk('worktree_dirty', true, dMsg));
@@ -491,26 +503,27 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
       const remote = await trim(
         g.m(
           true,
-          'symbolic-ref',
-          '--quiet',
-          '--short',
-          'refs/remotes/origin/HEAD',
+          'for-each-ref',
+          '--format=%(refname:short)',
+          'refs/remotes/*/HEAD',
         ),
       );
       const locals = await trim(
         g.m(true, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'),
       );
       const names = locals.split('\n').filter(Boolean);
-      const initDefault = await trim(
-        g.m(true, 'config', '--get', 'init.defaultBranch'),
-      );
+      // Any remote's HEAD, not just `origin`'s: a repository cloned from a
+      // non-origin remote (or renamed afterwards) still names its trunk this way.
+      const trunks = remote
+        .split('\n')
+        .filter(Boolean)
+        .map((r) => r.replace(/^[^/]+\//, ''));
       const isDefault =
         head === pre.branch ||
-        remote.replace(/^origin\//, '') === pre.branch ||
-        initDefault === pre.branch ||
+        trunks.includes(pre.branch) ||
         (names.length === 1 && names[0] === pre.branch);
       if (isDefault) reason = 'branch_is_default';
-      else if (!head && !remote) reason = 'branch_retention_unknown';
+      else if (!head && !trunks.length) reason = 'branch_retention_unknown';
       else {
         branchDeleted = await okGit(
           g.m(false, 'branch', flg, '--', pre.branch),

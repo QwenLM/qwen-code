@@ -294,6 +294,25 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
       );
     }
     expect(worktreeCalls).toHaveLength(0);
+
+    // Same hazard on the per-key lookup: JSON.parse makes `__proto__` an own
+    // key, and `constructor` used to be accepted as a known field.
+    for (const raw of [
+      '{"operation":"remove","__proto__":{}}',
+      '{"operation":"remove","constructor":1}',
+      '{"operation":"remove","toString":1}',
+    ]) {
+      const resp = await postJson(
+        url,
+        JSON.parse(raw) as Record<string, unknown>,
+        ownerHeaders(),
+      );
+      expect(resp.status).toBe(400);
+      expect((resp.json['error'] as Record<string, unknown>)['code']).toBe(
+        'invalid_operation',
+      );
+    }
+    expect(worktreeCalls).toHaveLength(0);
   });
 
   it('forwards optional boolean isWorktree on legacy git status', async () => {
