@@ -638,6 +638,74 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     }
   });
 
+  it.each([
+    [primary, secondary],
+    [secondary, primary],
+  ])(
+    'allows retrying %s when a toolbar refresh hits live-state backoff in %s',
+    async (target, failing) => {
+      targetCwd = target;
+      await renderPanel();
+      failingLiveCwds = new Set([failing]);
+      const live = workspaceClient.getWorkspaceSessionLiveState;
+      live.mockClear();
+      await act(async () => refreshButton().click());
+      expect(live).toHaveBeenCalledWith(failing);
+
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(
+        restoredClient(target),
+      );
+      failForCwd = target;
+      await act(async () => restoreButton().click());
+      expect(container!.textContent).toContain('Snapshot restored');
+      expect(refreshButton().disabled).toBe(false);
+
+      const beforeRetry = targetListRequests();
+      live.mockClear();
+      await act(async () => refreshButton().click());
+      expect(targetListRequests()).toBe(beforeRetry + 1);
+      expect(live).not.toHaveBeenCalledWith(failing);
+      expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+      expect(container!.textContent).not.toContain('Snapshot restored');
+    },
+  );
+
+  it('keeps a pending restore retry protected when rename clears the alert', async () => {
+    targetCwd = primary;
+    connectionState.capabilities!.features!.push('workspace_session_metadata');
+    await renderPanel();
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(
+      restoredClient(primary),
+    );
+    failForCwd = primary;
+    await act(async () => restoreButton().click());
+    expect(container!.textContent).toContain('Snapshot restored');
+
+    let finish!: () => void;
+    listForCwd.mockImplementationOnce(
+      () =>
+        new Promise<{ sessions: DaemonSessionSummary[] }>((resolve) => {
+          finish = () => resolve({ sessions: [removedSession(primary)] });
+        }),
+    );
+    await act(async () => refreshButton().click());
+    expect(refreshButton().disabled).toBe(true);
+    const beforeClick = targetListRequests();
+    const rename = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Rename"]',
+    )!;
+    await act(async () => rename.click());
+    expect(container!.textContent).not.toContain('Snapshot restored');
+    expect(refreshButton().disabled).toBe(true);
+    expect(container!.textContent).not.toContain('private catalog detail');
+    await act(async () => refreshButton().click());
+    expect(targetListRequests()).toBe(beforeClick);
+
+    await act(async () => finish());
+    expect(refreshButton().disabled).toBe(false);
+    expect(targetListRequests()).toBe(beforeClick);
+  });
+
   it('keeps refreshing disabled when a restore refresh fails during an in-flight toolbar refresh', async () => {
     targetCwd = primary;
     connectionState.capabilities!.features = [

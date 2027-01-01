@@ -548,12 +548,14 @@ function SessionOverviewPanelInner({
       ? { view: 'organized' as const, group: 'all' }
       : {}),
   });
+  type RestoreRetry = { restoreCwd: string; previousError?: Error };
   const [actionFailure, setActionFailure] = useState<
-    | string
-    | { restoreCwd: string; previousError?: Error; retrying: boolean }
-    | null
+    string | RestoreRetry | null
   >(null);
-  const restoreRetry = typeof actionFailure === 'string' ? null : actionFailure;
+  // Another action can clear the alert while its catalog retry is still running.
+  const [pendingRetry, setPendingRetry] = useState<RestoreRetry | null>(null);
+  const restoreRetry =
+    (typeof actionFailure === 'string' ? null : actionFailure) ?? pendingRetry;
   const actionError =
     typeof actionFailure === 'string'
       ? actionFailure
@@ -706,7 +708,7 @@ function SessionOverviewPanelInner({
   } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
-  const refreshing = (restoreRetry?.retrying ?? false) || refreshingAll;
+  const refreshing = pendingRetry !== null || refreshingAll;
   const [searchQuery, setSearchQuery] = useState('');
   const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
@@ -1315,12 +1317,18 @@ function SessionOverviewPanelInner({
       if (refreshing) return false;
       setOverviewRefreshVersion((version) => version + 1);
       if (restoreRetry && interactive) {
-        const pending = { ...restoreRetry, retrying: true };
-        setActionFailure(pending);
+        setPendingRetry(restoreRetry);
         // A later action may own the alert by the time this request settles.
-        const finish = (next: typeof restoreRetry | null) =>
-          setActionFailure((current) => (current === pending ? next : current));
-        void reloadData({ interactive, restoreCwd: pending.restoreCwd }).then(
+        const finish = (next: RestoreRetry | null) => {
+          setPendingRetry(null);
+          setActionFailure((current) =>
+            current === restoreRetry || current === null ? next : current,
+          );
+        };
+        void reloadData({
+          interactive,
+          restoreCwd: restoreRetry.restoreCwd,
+        }).then(
           () => finish(null),
           () => finish(restoreRetry),
         );
@@ -1573,7 +1581,6 @@ function SessionOverviewPanelInner({
             setActionFailure({
               restoreCwd: card.workspaceCwd,
               previousError: error,
-              retrying: false,
             });
             return;
           }
