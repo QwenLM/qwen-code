@@ -60,13 +60,13 @@ Introduce pure CLI UI helpers that map a snapshot to a safe display model:
 - `reviewing` is eligible for display only after the snapshot has remained in review for about 500 ms; its label includes `Auto · reviewing` and the current stage.
 - A terminal result uses the exact explicit result: `approved`, `blocked`, `fallback`, or `cancelled`.
 - The source is rendered as a compact safe label such as `classifier`, `fast path`, `destructive guard`, `policy`, or `allow rule`; unknown future source values use a neutral `source` label rather than leaking raw internals.
-- Stage rows show `fast`, `thinking`, and `main` only. A stage with no model or token field omits that field. Unknown or missing token values are omitted; a real zero remains visible as `0`.
+- Stage rows show `fast`, `thinking`, and `main` only. A stage with no model or token field omits that field. Unknown or missing token values are omitted; a real zero remains visible as `0`. Model identifiers are flattened to one line with terminal control sequences stripped before display.
 - Duration is shown only when present and is formatted using the existing CLI duration conventions.
 - The mapping never reads `tool-end.success`, `tool-end.summary`, confirmation resolution, tool output, args, or error text to create an Auto status.
 
 ### OpenTUI and Ink layout
 
-OpenTUI `transcript-view` and Ink `ToolMessage` use the same per-call rule: measure 500 ms from the first stage's `startedAt`, not group creation. Recheck at the deadline even without a props update. Terminal results appear immediately. Use green for `approved`, yellow for `reviewing` and `fallback`, and red for `blocked` and `cancelled`.
+OpenTUI `transcript-view` and Ink `ToolMessage` use the same per-call rule: measure 500 ms from the first stage's `startedAt`, not group creation. Recheck at the deadline even without a props update. Clamp a future `startedAt` (for example from a remote daemon clock) to the first local observation so the reveal waits at most 500 ms. OpenTUI compact groups compute their summary from member snapshots under the same timer instead of freezing it at projection. Terminal results appear immediately. Use green for `approved`, yellow for `reviewing` and `fallback`, and red for `blocked` and `cancelled`.
 
 Ink `CompactToolGroupDisplay` preserves the individual row for one call. For multiple calls, apply the gate independently before counting visible results in a single summary row. Preserve error tone for blocked or cancelled calls. Ink reserves height before the timer fires because the child can reveal its row without a parent render. Reserve one line per compact group with any snapshot. For expanded calls, `ToolGroupMessage` normally reserves one line per terminal snapshot or review with stages.
 

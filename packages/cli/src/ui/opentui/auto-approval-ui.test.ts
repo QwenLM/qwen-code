@@ -128,6 +128,24 @@ describe('autoApprovalDisplay', () => {
     expect(display?.detail).toBe('classifier · 1.3s · main · input 0');
   });
 
+  it('sanitizes terminal control bytes from model identifiers', () => {
+    const display = autoApprovalDisplay(
+      snapshot({
+        stages: [
+          {
+            ...snapshot().stages[0],
+            model: 'fast\x1b]52;c;cHdu\x07\nmodel',
+          },
+        ],
+      }),
+    );
+    const detail = display?.detail ?? '';
+    expect(detail.includes('\x1b')).toBe(false);
+    expect(detail.includes('\x07')).toBe(false);
+    expect(detail.includes('\n')).toBe(false);
+    expect(detail).toContain('model');
+  });
+
   it.each(['unavailable', 'cancelled'] as const)(
     'labels a %s stage without completion metrics',
     (status) => {

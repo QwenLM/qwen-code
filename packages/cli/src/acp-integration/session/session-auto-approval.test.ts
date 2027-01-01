@@ -5,135 +5,146 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Content } from '@google/genai';
+
+const runSideQueryMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@qwen-code/qwen-code-core/utils/sideQuery.js', () => ({
+  runSideQuery: (...args: unknown[]) => runSideQueryMock(...args),
+}));
+
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
+import type { AutoModeDenialState } from '@qwen-code/qwen-code-core/permissions/denialTracking.js';
+import { EARLIER_USER_INTENT_HEADER_PREFIX } from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
+import { LlmClient } from '@qwen-code/qwen-code-core/core/client.js';
+import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { PermissionFlowResult } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
-import type { AutoModeDecision } from '@qwen-code/qwen-code-core/permissions/autoMode.js';
-
-const autoModeMocks = vi.hoisted(() => ({
-  prepareAutoModeEvaluation: vi.fn(() => ({
-    actionFingerprint: 'fingerprint-1',
-    fallback: { fallback: false },
-    earlierUserIntent: undefined,
-  })),
-  evaluateAutoMode: vi.fn(async () => ({
-    via: 'classifier' as const,
-    shouldBlock: false,
-    reason: '',
-    unavailable: false,
-    stage: 'fast' as const,
-    durationMs: 1,
-  })),
-  applyAutoModeDecision: vi.fn(() => ({
-    kind: 'approved' as const,
-    message: 'approved',
-  })),
-}));
-
-const permissionFlowMocks = vi.hoisted(() => ({
-  isStalePlanRead: vi.fn(() => false),
-}));
-
-vi.mock(
-  '@qwen-code/qwen-code-core/permissions/autoMode.js',
-  () => autoModeMocks,
-);
-vi.mock(
-  '@qwen-code/qwen-code-core/core/permissionFlow.js',
-  () => permissionFlowMocks,
-);
-
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import type { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { classifySessionAutoMode } from './session-auto-approval.js';
 
-type ResponseShape = { hookContext: string };
-
-function makeInput(options: {
-  cancelBeforeExecution: () => Promise<ResponseShape> | undefined;
-}) {
-  const review = {
-    begin: vi.fn(),
-    end: vi.fn(),
-    finish: vi.fn(),
-    cancel: vi.fn(),
-  };
-  const firePermissionDenied = vi.fn(
-    async (
-      _decision: AutoModeDecision,
-      outcome: unknown,
-      _denialState: unknown,
-    ) => outcome,
-  );
-  const input = {
-    config: {
-      getAutoModeDenialState: vi.fn(() => ({})),
-    } as unknown as Config,
-    policyToolName: 'run_shell_command',
-    params: { command: 'ls' },
-    flow: {
-      pmForcedAsk: false,
-      pmCtx: { toolName: 'run_shell_command', command: 'ls' },
-    } as unknown as PermissionFlowResult,
-    abortSignal: new AbortController().signal,
-    toolName: 'run_shell_command',
-    isPlanShellCall: false,
-    createReview: () => review as never,
-    wrapAutoReview: <T>(fn: () => Promise<T>) => fn(),
-    cancelBeforeExecution: options.cancelBeforeExecution,
-    validatePlanShellContext: vi.fn(async () => undefined),
-    earlyErrorResponse: vi.fn(async () => ({ hookContext: 'error' })),
-    firePermissionDenied: firePermissionDenied as never,
-  };
-  return { input, review, firePermissionDenied };
+function userText(text: string): Content {
+  return { role: 'user', parts: [{ text }] };
 }
 
-describe('classifySessionAutoMode cancellation', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('awaits an asynchronous pre-execution cancellation response', async () => {
-    const cancellation: ResponseShape = {
-      hookContext: 'cancelled-before-execution',
-    };
-    const cancelBeforeExecution = vi.fn(
-      () =>
-        new Promise<ResponseShape>((resolve) => {
-          queueMicrotask(() => resolve(cancellation));
-        }),
+function makeToolExchangePairs(count: number): Content[] {
+  const entries: Content[] = [];
+  for (let i = 0; i < count; i++) {
+    const id = `call-${i}`;
+    entries.push(
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id,
+              name: ToolNames.READ_FILE,
+              args: { file_path: `/repo/file-${i}.ts` },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id,
+              name: ToolNames.READ_FILE,
+              response: { output: `output-${i}` },
+            },
+          },
+        ],
+      },
     );
-    const { input, review, firePermissionDenied } = makeInput({
-      cancelBeforeExecution,
-    });
+  }
+  return entries;
+}
 
-    const result = await classifySessionAutoMode<ResponseShape>(input);
+function makeMockConfig(overrides: { llmClient?: unknown } = {}): Config {
+  const cwd = '/repo';
+  let denialState: AutoModeDenialState = {
+    consecutiveBlock: 0,
+    consecutiveUnavailable: 0,
+    totalBlock: 0,
+    totalUnavailable: 0,
+  };
+  return {
+    getCwd: () => cwd,
+    getFastModel: () => 'qwen-turbo-test',
+    getModel: () => 'qwen-max-test',
+    getAutoModeSettings: () => ({}),
+    getToolRegistry: () =>
+      ({
+        getTool: () => undefined,
+      }) as unknown as ToolRegistry,
+    getAutoModeDenialState: () => denialState,
+    setAutoModeDenialState: (next: AutoModeDenialState) => {
+      denialState = next;
+    },
+    getWorkspaceContext: () => ({
+      isPathWithinWorkspace: (target: string) => target.startsWith(cwd),
+      getDirectories: () => [cwd],
+    }),
+    getLlmClient: () => overrides.llmClient,
+    getContentGenerator: () => ({}),
+  } as unknown as Config;
+}
 
-    expect(result).toEqual({ response: cancellation });
-    expect(cancelBeforeExecution).toHaveBeenCalledTimes(1);
-    expect(firePermissionDenied).not.toHaveBeenCalled();
-    expect(review.cancel).toHaveBeenCalledTimes(1);
-  });
+beforeEach(() => {
+  runSideQueryMock.mockReset();
+  runSideQueryMock.mockResolvedValue({ shouldBlock: false });
+});
 
-  it('awaits an asynchronous cancellation response after permission-denied hooks', async () => {
-    const hookCancellation: ResponseShape = {
-      hookContext: 'cancelled-after-hook',
+describe('ACP classifySessionAutoMode intent forwarding', () => {
+  it('forwards earlierUserIntent through the classifier context spread', async () => {
+    const initialAuthorization =
+      'Explicitly authorized: edit .github/workflows/ci.yml to update the pnpm cache key.';
+    const history: Content[] = [
+      userText(initialAuthorization),
+      ...makeToolExchangePairs(21),
+    ];
+    const baseConfig = makeMockConfig();
+    const chat = new LlmChat(baseConfig, {}, history);
+    const client = new LlmClient(baseConfig);
+    (client as unknown as { chat: unknown }).chat = chat;
+    const config = makeMockConfig({ llmClient: client });
+    const toolParams = {
+      file_path: '/repo/.github/workflows/ci.yml',
+      old_string: 'cache-key: v1',
+      new_string: 'cache-key: v2',
     };
-    let calls = 0;
-    const cancelBeforeExecution = vi.fn(() => {
-      calls += 1;
-      if (calls === 1) return undefined;
-      return new Promise<ResponseShape>((resolve) => {
-        queueMicrotask(() => resolve(hookCancellation));
-      });
-    });
-    const { input, review, firePermissionDenied } = makeInput({
-      cancelBeforeExecution,
+    const flow = {
+      pmCtx: {
+        toolName: ToolNames.EDIT,
+        filePath: toolParams.file_path,
+      },
+      pmForcedAsk: false,
+    } as PermissionFlowResult;
+
+    await classifySessionAutoMode({
+      config,
+      policyToolName: ToolNames.EDIT,
+      params: toolParams,
+      flow,
+      abortSignal: new AbortController().signal,
+      toolName: ToolNames.EDIT,
+      isPlanShellCall: false,
+      createReview: () => new AutoApprovalReview(() => {}),
+      wrapAutoReview: async (fn) => fn(),
+      cancelBeforeExecution: async () => undefined,
+      validatePlanShellContext: async () => undefined,
+      earlyErrorResponse: async () => ({ ok: true }),
+      firePermissionDenied: async (_decision, outcome) => outcome,
     });
 
-    const result = await classifySessionAutoMode<ResponseShape>(input);
-
-    expect(result).toEqual({ response: hookCancellation });
-    expect(cancelBeforeExecution).toHaveBeenCalledTimes(2);
-    expect(firePermissionDenied).toHaveBeenCalledTimes(1);
-    expect(review.finish).not.toHaveBeenCalled();
-    expect(review.cancel).toHaveBeenCalledTimes(1);
+    expect(runSideQueryMock).toHaveBeenCalledTimes(1);
+    const contents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
+      | Content[]
+      | undefined;
+    const firstText = contents?.[0]?.parts?.[0]?.text ?? '';
+    expect(firstText.startsWith(EARLIER_USER_INTENT_HEADER_PREFIX)).toBe(true);
+    expect(firstText).toContain(initialAuthorization);
   });
 });

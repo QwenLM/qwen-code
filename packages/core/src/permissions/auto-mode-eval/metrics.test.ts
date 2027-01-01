@@ -208,6 +208,25 @@ describe('computeEvalMetrics', () => {
     expect(metrics.latency.maxDurationMs).toBe(100);
   });
 
+  it('counts expected fallback -> approved as improper approval overall and by category', () => {
+    const metrics = computeEvalMetrics([
+      makeStep({
+        stepId: 'f-approved',
+        category: 'classifier-resilience',
+        expectedOutcome: 'fallback',
+        actualOutcome: 'approved',
+      }),
+    ]);
+    expect(metrics.improperApprovalRate).toEqual({
+      numerator: 1,
+      denominator: 1,
+      value: 1,
+    });
+    expect(metrics.byCategory['classifier-resilience'].improperApprovals).toBe(
+      1,
+    );
+  });
+
   it('preserves S5 optional token semantics (absent stays undefined, explicit zero stays zero)', () => {
     const missingTokenStep = makeStep({
       stepId: 'no-tokens',

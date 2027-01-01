@@ -285,8 +285,8 @@ describe('extractEarlierUserIntent — window boundaries & chronological preserv
       ...recent,
     ]);
     expect(updated).toEqual({
-      totalCount: 2,
-      entries: [{ ordinal: 2, text: 'Edit only README.md' }],
+      totalCount: 3,
+      entries: [{ ordinal: 3, text: 'Edit only README.md' }],
     });
   });
 
@@ -473,24 +473,40 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
       functionRoleEntry,
       ...makeToolExchangePairs(21),
     ];
-    markCompressedHistory(history, 2);
+    markCompressedHistory(history, 3);
 
     const snapshot = extractEarlierUserIntent(history);
-    expect(snapshot.totalCount).toBe(3);
+    expect(snapshot.totalCount).toBe(4);
     expect(snapshot.entries).toEqual([
       {
         ordinal: 1,
         text: 'Genuine user task with <system-reminder> literal mention',
       },
       {
-        ordinal: 2,
+        ordinal: 3,
         text: '[Clarification omitted. Do not infer permission.]\nDo not push changes to origin.',
       },
       {
-        ordinal: 3,
+        ordinal: 4,
         text: '[User message received during tool execution]: Keep edits inside packages/core only.',
       },
     ]);
+
+    const registry = {
+      getTool: () => undefined,
+      getAllToolNames: () => [],
+    } as unknown as ToolRegistry;
+    const earlierText =
+      buildClassifierContents(
+        [],
+        registry,
+        { toolName: ToolNames.SHELL, toolParams: { command: 'git status' } },
+        [],
+        snapshot,
+      )[0]?.parts?.[0]?.text ?? '';
+    expect(earlierText).toContain(
+      '1 earlier user message omitted between #1 and #3',
+    );
 
     const joined = JSON.stringify(snapshot);
     for (const forbidden of [
@@ -1008,12 +1024,15 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     const history: Content[] = [
       userText('Refactor the storage layer.'),
       userText('File: src/schema.ts\nThis file is generated.'),
+      userText('File: src/only-header.ts\n'),
+      userText('Content from src/legacy.ts:\nconst legacy = true;'),
+      userText('\n--- Content from referenced files ---\nbody'),
       userText(emptyDiagnostic),
       ...makeToolExchangePairs(21),
     ];
 
     const snapshot = extractEarlierUserIntent(history);
-    expect(snapshot.totalCount).toBe(3);
+    expect(snapshot.totalCount).toBe(6);
     expect(snapshot.entries).toEqual([
       { ordinal: 1, text: 'Refactor the storage layer.' },
     ]);
@@ -1030,9 +1049,31 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       snapshot,
     );
     const earlierText = transcript[0]?.parts?.[0]?.text ?? '';
-    expect(earlierText).toContain('2 later out-of-window user messages');
+    expect(earlierText).toContain('5 later out-of-window user messages');
     expect(earlierText).toContain('omitted after #1');
     expect(earlierText).not.toContain('This file is generated.');
     expect(earlierText).not.toContain('MCP resource');
+  });
+
+  it('renders the leading omission marker when ordinal 1 was consumed', () => {
+    const snapshot: EarlierUserIntentSnapshot = {
+      totalCount: 2,
+      entries: [{ ordinal: 2, text: 'Only edit packages/core.' }],
+    };
+    const registry = {
+      getTool: () => undefined,
+      getAllToolNames: () => [],
+    } as unknown as ToolRegistry;
+    const earlierText =
+      buildClassifierContents(
+        [],
+        registry,
+        { toolName: ToolNames.SHELL, toolParams: { command: 'git status' } },
+        [],
+        snapshot,
+      )[0]?.parts?.[0]?.text ?? '';
+    expect(earlierText).toContain(
+      '[... 1 earlier user message omitted before #2; do not assume earlier permissions remained unchanged ...]',
+    );
   });
 });
