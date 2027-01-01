@@ -53,6 +53,46 @@ describe('PersonalWorkerCatalogProvider initial transient /nodes recovery', () =
       document.dispatchEvent(new Event('visibilitychange'));
     });
 
+  it.each(['visibility', 'refresh'])(
+    'renews an exhausted workspace budget even if the first %s node probe fails',
+    async (trigger) => {
+      let nodes = 0;
+      let lists = 0;
+      const request: WorkerGatewayRequester = async (path) => {
+        if (path.includes('/nodes')) {
+          return ++nodes === 4
+            ? jsonResponse({}, 503)
+            : jsonResponse({ nodes: [makeWorkerNode()] });
+        }
+        return ++lists <= 3
+          ? jsonResponse({}, 503)
+          : jsonResponse({ workspaces: [workspace] });
+      };
+      render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+      await tick(0);
+      await tick(40_000);
+      expect([nodes, lists]).toEqual([3, 3]);
+      if (trigger === 'visibility') await dispatchVisibility();
+      else await act(async () => catalog.refresh());
+      expect([nodes, lists]).toEqual([4, 3]);
+      hidden = true;
+      await tick(20_000);
+      expect(nodes).toBe(4);
+      hidden = false;
+      await tick(10_000);
+      expect([nodes, lists]).toEqual([5, 4]);
+      expect(catalog.getWorkspaceMeta(workspace.workspaceId)?.nodeState).toBe(
+        'ONLINE',
+      );
+      await tick(20_000);
+      expect([nodes, lists]).toEqual([7, 4]);
+    },
+  );
+
   it.each([
     'nodes-first',
     'workspaces-first',

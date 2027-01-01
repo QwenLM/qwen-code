@@ -549,7 +549,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
       className="min-w-0 space-y-3"
       data-testid="personal-worker-directory-browser"
     >
-      {!nodeReady && (
+      {!nodeReady && node.onlineState !== 'UNKNOWN' && (
         <p
           role="alert"
           className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"

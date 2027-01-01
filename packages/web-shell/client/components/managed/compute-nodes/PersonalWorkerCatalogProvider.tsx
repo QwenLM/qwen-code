@@ -66,6 +66,7 @@ export interface PersonalWorkerCatalogValue {
   readonly readWorkspaceGit?: WorkerGatewayClient['readWorkspaceGit'];
   readonly manageWorkspace?: WorkerGatewayClient['manageWorkspace'];
   readonly scopeKey?: string;
+  readonly managedProviderStorageKey?: string;
   readonly refresh: () => void;
   readonly notifyWorkspaceBound: (workspace: PersonalWorkspaceRecord) => void;
 }
@@ -213,6 +214,10 @@ export function usePersonalWorkerCatalogController({
       abortRef.current = controller;
       inFlightRef.current = poll ? 'poll' : 'load';
       if (!poll) setLoading(true);
+      if (!poll || resetFailureBudget) {
+        workspaceFailuresRef.current = 0;
+        setWorkspaceFailures(0);
+      }
 
       // Keep the retry controls mounted until the next node result arrives.
       try {
@@ -237,8 +242,7 @@ export function usePersonalWorkerCatalogController({
         if (
           poll &&
           (!needsWorkspacesRef.current ||
-            (!resetFailureBudget &&
-              workspaceFailuresRef.current >= MAX_CONSECUTIVE_FAILURES))
+            workspaceFailuresRef.current >= MAX_CONSECUTIVE_FAILURES)
         ) {
           return;
         }
@@ -279,12 +283,10 @@ export function usePersonalWorkerCatalogController({
             const permanentFailure = isPermanentFailure(failure);
             const nextWorkspaceFailures = permanentFailure
               ? 0
-              : !poll || resetFailureBudget
-                ? 1
-                : Math.min(
-                    workspaceFailuresRef.current + 1,
-                    MAX_CONSECUTIVE_FAILURES,
-                  );
+              : Math.min(
+                  workspaceFailuresRef.current + 1,
+                  MAX_CONSECUTIVE_FAILURES,
+                );
             workspaceFailuresRef.current = nextWorkspaceFailures;
             needsWorkspacesRef.current = !permanentFailure;
             setWorkspaceFailures(nextWorkspaceFailures);
@@ -512,6 +514,7 @@ export function usePersonalWorkerCatalogController({
       manageWorkspace,
       client,
       scopeKey,
+      managedProviderStorageKey,
       refresh,
       notifyWorkspaceBound,
     };
@@ -527,6 +530,7 @@ export function usePersonalWorkerCatalogController({
     manageWorkspace,
     client,
     scopeKey,
+    managedProviderStorageKey,
     refresh,
     notifyWorkspaceBound,
   ]);

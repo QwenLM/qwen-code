@@ -12,6 +12,11 @@ import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import { PersonalWorkerCatalogProvider } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  jsonResponse,
+  makePersonalWorkspace,
+} from './compute-nodes/personal-worker-test-fixtures';
 import {
   notifyManagedWorkspaceRefresh,
   notifyManagedWorkspaceRemoval,
@@ -179,6 +184,125 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     container.remove();
     sessionStorage.clear();
   });
+
+  it.each([true, false])(
+    'tracks reachability in the open picker only for matching scope (%s)',
+    async (sameScope) => {
+      const node = makeNode();
+      const probe = deferred<DirectoryListResult>();
+      const other = {
+        ...node,
+        nodeId: 'other',
+        displayName: 'spare',
+        allowedRoots: ['/spare'],
+      };
+      const listNodes = vi
+        .fn()
+        .mockResolvedValue({ supported: true, nodes: [node, other] });
+      provider.workspaceBinding = {
+        ...provider.workspaceBinding!,
+        personalWorker: {
+          listNodes,
+          listDirectory: vi.fn().mockResolvedValue({
+            directories: [],
+            allowed: true,
+            isDirectory: true,
+            exists: true,
+            canonicalPath: node.allowedRoots[0],
+          }),
+          probeDirectory: vi.fn().mockReturnValue(probe.promise),
+          createWorkspace: vi.fn(),
+        },
+      };
+      let down = false;
+      const request = vi.fn(async (path: string) => {
+        if (path.includes('/nodes'))
+          return down ? jsonResponse({}, 503) : jsonResponse({ nodes: [node] });
+        return jsonResponse({
+          workspaces: [makePersonalWorkspace({ nodeId: node.nodeId })],
+        });
+      });
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider value={{}}>
+              <PersonalWorkerCatalogProvider
+                enabled
+                request={request}
+                scopeKey="gateway"
+                managedProviderStorageKey={
+                  sameScope ? provider.storageKey : 'other'
+                }
+              >
+                <WorkspaceBindingCreator
+                  provider={provider}
+                  clientId="client-a"
+                  workspaceCreationOpen
+                  onCreated={vi.fn()}
+                  onSelectWorkspace={onSelectWorkspace}
+                  onWorkspaceCreated={onWorkspaceCreated}
+                />
+              </PersonalWorkerCatalogProvider>
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+      await selectMacLocation();
+      const option = document.querySelector<HTMLButtonElement>(
+        '[data-node-id="pwn_mac_1"]',
+      )!;
+      const submit = () =>
+        [...document.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'Create workspace',
+        );
+      expect(submit()?.disabled).toBe(false);
+      listNodes.mockClear();
+      for (const unavailable of [true, false]) {
+        down = unavailable;
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(option.isConnected).toBe(true);
+        const blocked = sameScope && down;
+        expect(option.textContent).toContain(blocked ? 'Unknown' : 'Online');
+        expect(option.disabled).toBe(blocked);
+        expect(document.body.textContent).not.toContain(
+          'This device is offline',
+        );
+        expect(submit()?.disabled).toBe(blocked);
+        expect(
+          document.querySelector<HTMLInputElement>(
+            '#managed-personal-worker-path',
+          )?.disabled,
+        ).toBe(blocked);
+      }
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(listNodes).not.toHaveBeenCalled();
+      if (!sameScope) return;
+      await clickButton('Create workspace');
+      expect(
+        provider.workspaceBinding!.personalWorker!.probeDirectory,
+      ).toHaveBeenCalledOnce();
+      down = true;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () =>
+        probe.resolve({
+          allowed: true,
+          exists: true,
+          isDirectory: true,
+          canonicalPath: node.allowedRoots[0],
+          directories: [],
+          truncated: false,
+        }),
+      );
+      expect(
+        provider.workspaceBinding!.personalWorker!.createWorkspace,
+      ).not.toHaveBeenCalled();
+      expect(submit()?.disabled).toBe(true);
+    },
+  );
 
   async function renderSelectedWorker() {
     const key = `qwen-managed-workspace-selection:${provider.storageKey}`;

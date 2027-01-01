@@ -98,12 +98,10 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
     () => sortedNodes.filter((node) => isPersonalWorkerNodeOnline(node)),
     [sortedNodes],
   );
-  const selectedOnlineNode = useMemo(
-    () =>
-      onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
-      onlineNodes[0],
-    [onlineNodes, selectedNodeId],
-  );
+  // Never move an open directory form to another worker on a status update.
+  const selectedOnlineNode =
+    onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
+    (remoteContent && selectedNodeId ? undefined : onlineNodes[0]);
 
   useEffect(() => {
     if (
@@ -354,7 +352,12 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
-                  tabIndex={isSelected ? 0 : -1}
+                  tabIndex={
+                    isSelected ||
+                    (!selectedOnlineNode && node === onlineNodes[0])
+                      ? 0
+                      : -1
+                  }
                   disabled={disabled || !online}
                   data-testid="workspace-remote-node-option"
                   data-node-id={node.nodeId}
