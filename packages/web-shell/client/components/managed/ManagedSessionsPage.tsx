@@ -556,7 +556,10 @@ function ManagedSessionsContent({
     sessionId,
   );
   const interactive = hostInteractive && !workersNav.page;
-  const [canOpenLibrary, setCanOpenLibrary] = useState(false);
+  const [canOpenLibrary, setCanOpenLibrary] = useState<boolean | undefined>(
+    undefined,
+  );
+  useEffect(() => setCanOpenLibrary(undefined), [provider]);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
@@ -3137,6 +3140,14 @@ function ManagedSessionsContent({
     setListRevision((current) => current + 1);
   }, []);
   const grouped = (home || gateway) && provider.workspaceBinding;
+  const sidebarSessionTitles = useMemo(
+    () =>
+      lifecycleSummaries.map((item) => ({
+        sessionId: item.sessionId,
+        title: item.title,
+      })),
+    [lifecycleSummaries],
+  );
   const {
     navigationSessions,
     workspaceLabelMap,
@@ -3160,6 +3171,10 @@ function ManagedSessionsContent({
     onRetrySearch: retrySearch,
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
+    activeWorkspaceCwdRelative: summary?.workspace?.cwdRelative,
+    activeSessionTitle: summary?.title,
+    artifactLibraryAvailable: grouped ? canOpenLibrary : false,
+    sessionTitles: sidebarSessionTitles,
   });
   const recordWorkspaces = useCallback(
     (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
@@ -3378,7 +3393,9 @@ function ManagedSessionsContent({
           onClearWorkspace={handleClearWorkspace}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
-          onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
+          onArtifactLibraryChange={
+            gateway || onSidebarSnapshotChange ? setCanOpenLibrary : undefined
+          }
           onOpenArtifactLibrary={
             hostInteractive
               ? (workspaceId, label) => {

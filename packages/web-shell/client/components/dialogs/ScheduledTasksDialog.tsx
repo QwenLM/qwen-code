@@ -56,6 +56,11 @@ import { getModelDisplayName } from '../../utils/modelDisplay';
 import { workspaceLabel, workspaceLabelForCwd } from '../../utils/workspace';
 import { WorkspacePill } from '../WorkspacePill';
 import {
+  WorkspaceToolScopeBanner,
+  formatDaemonWorkspaceSummary,
+  type ActiveManagedToolContext,
+} from '../WorkspaceToolScopeBanner';
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -177,7 +182,7 @@ interface ScheduledTasksDialogProps {
   ) => void | Promise<void>;
   /** Switch to the chat view with the composer primed to describe a task, so
    * the agent can create it conversationally via its cron_create tool. */
-  onCreateViaChat: () => void;
+  onCreateViaChat?: () => void;
   /** Open a task's bound session — its transcript IS the task's run history.
    * When absent, tasks fall back to the inline fire-timestamp list. */
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
@@ -190,6 +195,8 @@ interface ScheduledTasksDialogProps {
   primaryWorkspaceCwd?: string;
   /** Forces all task operations through this workspace's route. */
   lockedWorkspace?: DaemonWorkspaceCapability;
+  /** Present when opened from a Managed session/workspace in combined mode. */
+  activeManagedContext?: ActiveManagedToolContext;
   currentSession?: DaemonSessionSummary;
   currentSessionSchedulingAvailable?: boolean;
   /** The daemon advertises `scheduled_task_gate`: the form offers a gate
@@ -279,6 +286,7 @@ const PAST_DUE_FAST_RELOADS = 3;
 const OVERDUE_RELOAD_INTERVAL_MS = 30_000;
 const MAX_PROMPT_LENGTH = 100_000;
 const CREATE_GROUP_VALUE = '__create_group__';
+const UNSELECTED_WORKSPACE_VALUE = '__select_workspace__';
 const AT_REFERENCE_UNSAFE_CHARS = /[^\p{L}\p{N}_.-]/gu;
 const PROMPT_REFERENCE_TOKEN =
   /(^|[\s])(@(?:ext|mcp):(?:\\.[^\s\\]*|[^\s\\])+|\/(?:\\.[^\s\\/]*|[^\s\\/])+)(?=$|\s)/gu;
@@ -706,6 +714,7 @@ export function ScheduledTasksDialog({
   workspaces,
   primaryWorkspaceCwd,
   lockedWorkspace,
+  activeManagedContext,
   currentSession,
   currentSessionSchedulingAvailable,
   gateAvailable,
@@ -771,6 +780,32 @@ export function ScheduledTasksDialog({
   const lockedWorkspaceId = lockedWorkspace
     ? workspaceActionId(lockedWorkspace)
     : undefined;
+  const requireExplicitWorkspaceChoice = Boolean(
+    activeManagedContext && !lockedWorkspace,
+  );
+  const selectableWorkspaces = useMemo<DaemonWorkspaceCapability[]>(() => {
+    if (operableWorkspaces.length > 0) return operableWorkspaces;
+    if (primaryWorkspaceCwd) {
+      return [
+        {
+          id: '',
+          cwd: primaryWorkspaceCwd,
+          primary: true,
+          trusted: true,
+        },
+      ];
+    }
+    return [];
+  }, [operableWorkspaces, primaryWorkspaceCwd]);
+  const [workspaceConfirmed, setWorkspaceConfirmed] = useState(true);
+  const daemonScopeSummary = useMemo(
+    () =>
+      formatDaemonWorkspaceSummary(
+        lockedWorkspace ? [lockedWorkspace] : selectableWorkspaces,
+        primaryWorkspaceCwd,
+      ),
+    [lockedWorkspace, primaryWorkspaceCwd, selectableWorkspaces],
+  );
 
   const [tasks, setTasks] = useState<DaemonScheduledTask[] | null>(null);
   const { controls, visible, searchRef } = useScheduledTaskList(
@@ -870,17 +905,22 @@ export function ScheduledTasksDialog({
   const [routingOptionsError, setRoutingOptionsError] = useState<string | null>(
     null,
   );
-  const formWorkspace =
-    lockedWorkspace ??
-    operableWorkspaces.find(
-      (workspace) => workspaceActionId(workspace) === formWorkspaceId,
-    );
+  const formWorkspaceUnselected =
+    !editingId && requireExplicitWorkspaceChoice && !workspaceConfirmed;
+  const formWorkspace = formWorkspaceUnselected
+    ? undefined
+    : (lockedWorkspace ??
+      operableWorkspaces.find(
+        (workspace) => workspaceActionId(workspace) === formWorkspaceId,
+      ));
   const formWorkspaceMissing =
+    !formWorkspaceUnselected &&
     formWorkspaceId !== undefined &&
     (!formWorkspace || (!formWorkspace.primary && !formWorkspace.trusted));
-  const formWorkspaceCwd =
-    formWorkspace?.cwd ??
-    (formWorkspaceId === undefined ? primaryWorkspaceCwd : undefined);
+  const formWorkspaceCwd = formWorkspaceUnselected
+    ? undefined
+    : (formWorkspace?.cwd ??
+      (formWorkspaceId === undefined ? primaryWorkspaceCwd : undefined));
   const [builder, setBuilder] = useState<BuilderState>(DEFAULT_BUILDER);
   useEffect(() => {
     if (!currentSessionSchedulingAvailable) {
@@ -956,7 +996,7 @@ export function ScheduledTasksDialog({
     setSessionGroups([]);
     setGroupColors([]);
     setModelOptions([]);
-    if (formWorkspaceMissing) {
+    if (formWorkspaceMissing || formWorkspaceUnselected) {
       setRoutingOptionsLoading(false);
       return;
     }
@@ -1016,6 +1056,7 @@ export function ScheduledTasksDialog({
     actions,
     formWorkspaceCwd,
     formWorkspaceMissing,
+    formWorkspaceUnselected,
     runDestination,
     showForm,
   ]);
@@ -1143,6 +1184,9 @@ export function ScheduledTasksDialog({
       ? t('scheduledTasks.oneShotSchedule', { schedule })
       : schedule;
   const currentSessionDisabledReason = (() => {
+    if (activeManagedContext) {
+      return t('scheduledTasks.session.currentManagedUnsupported');
+    }
     if (!currentSessionSchedulingAvailable) {
       return t('scheduledTasks.session.currentUnsupported');
     }
@@ -1380,6 +1424,7 @@ export function ScheduledTasksDialog({
     setEditingSessionId(undefined);
     setSelectedTemplateId(null);
     setFormWorkspaceId(lockedWorkspaceId);
+    setWorkspaceConfirmed(true);
     resetReferenceState();
   }, [lockedWorkspaceId, resetReferenceState]);
 
@@ -1402,7 +1447,10 @@ export function ScheduledTasksDialog({
     setEditingSessionId(undefined);
     // Default to the locked workspace, or primary when the page is unlocked.
     // In the latter case the picker can move it to a trusted secondary.
+    // When opened from a Managed session/workspace, require an explicit local
+    // daemon workspace choice before any write.
     setFormWorkspaceId(lockedWorkspaceId);
+    setWorkspaceConfirmed(!requireExplicitWorkspaceChoice);
     setName('');
     setPrompt('');
     setGate('');
@@ -1418,7 +1466,7 @@ export function ScheduledTasksDialog({
     setFormError(null);
     resetReferenceState();
     setShowForm(true);
-  }, [lockedWorkspaceId, resetReferenceState]);
+  }, [lockedWorkspaceId, requireExplicitWorkspaceChoice, resetReferenceState]);
 
   const openEdit = useCallback(
     (task: DaemonScheduledTask) => {
@@ -1430,6 +1478,7 @@ export function ScheduledTasksDialog({
       // Pin the edit to the task's own workspace — a PATCH can't move a task
       // between per-workspace files, so the picker is read-only while editing.
       setFormWorkspaceId(task.workspaceId);
+      setWorkspaceConfirmed(true);
       setName(task.name ?? '');
       setPrompt(task.prompt);
       setGate(task.gate ?? '');
@@ -1465,6 +1514,12 @@ export function ScheduledTasksDialog({
       }
       field?.focus();
     };
+    if (formWorkspaceUnselected) {
+      return invalid(
+        t('scheduledTasks.error.workspaceRequired'),
+        '[data-workspace-select]',
+      );
+    }
     if (
       formWorkspaceMissing ||
       previousWorkspaceIdentity.current !== workspaceIdentity
@@ -1653,6 +1708,7 @@ export function ScheduledTasksDialog({
     formWorkspaceCwd,
     formWorkspaceId,
     formWorkspaceMissing,
+    formWorkspaceUnselected,
     workspaceIdentity,
     editedGate,
     editedRecurring,
@@ -1874,6 +1930,20 @@ export function ScheduledTasksDialog({
 
   return (
     <div className={styles.root}>
+      {activeManagedContext && (
+        <WorkspaceToolScopeBanner
+          tone="caution"
+          serviceLabel={t('workspaceTools.scope.localDaemonOnly')}
+          targetLabel={daemonScopeSummary}
+          notice={
+            activeManagedContext.workspaceLabel
+              ? t('scheduledTasks.scope.managedNotice', {
+                  workspace: activeManagedContext.workspaceLabel,
+                })
+              : t('scheduledTasks.scope.managedSessionNotice')
+          }
+        />
+      )}
       <div className={styles.intro}>{t('scheduledTasks.subtitle')}</div>
 
       <div className={styles.toolbar}>
@@ -1890,13 +1960,15 @@ export function ScheduledTasksDialog({
           >
             {t('scheduledTasks.refresh')}
           </button>
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            onClick={onCreateViaChat}
-          >
-            {t('scheduledTasks.createViaChat')}
-          </button>
+          {onCreateViaChat && (
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={onCreateViaChat}
+            >
+              {t('scheduledTasks.createViaChat')}
+            </button>
+          )}
           <button
             ref={newTaskRef}
             type="button"
@@ -1965,23 +2037,41 @@ export function ScheduledTasksDialog({
                 </div>
               </div>
             )}
-            {isMultiWorkspace ? (
+            {isMultiWorkspace ||
+            (requireExplicitWorkspaceChoice &&
+              !editingId &&
+              selectableWorkspaces.length > 0) ? (
               <label className={styles.field}>
                 <span className={styles.fieldLabel}>
                   {t('scheduledTasks.workspace')}
+                  {requireExplicitWorkspaceChoice && !editingId && (
+                    <span className={styles.required}>*</span>
+                  )}
                 </span>
                 <select
                   className={styles.select}
-                  value={formWorkspaceId ?? ''}
+                  data-workspace-select
+                  data-testid="scheduled-task-workspace-select"
+                  value={
+                    formWorkspaceUnselected
+                      ? UNSELECTED_WORKSPACE_VALUE
+                      : (formWorkspaceId ?? '')
+                  }
                   // A task lives in one workspace's file; editing can't move it,
                   // so the picker is fixed while editing and when only one
-                  // workspace is operable (nothing to choose).
+                  // workspace is operable (unless explicit local confirmation is
+                  // required from a Managed session).
                   disabled={
-                    submitting || !!editingId || operableWorkspaces.length <= 1
+                    submitting ||
+                    !!editingId ||
+                    (!requireExplicitWorkspaceChoice &&
+                      selectableWorkspaces.length <= 1)
                   }
                   onChange={(e) => {
+                    if (e.target.value === UNSELECTED_WORKSPACE_VALUE) return;
                     resetReferenceState();
                     setFormError(null);
+                    setWorkspaceConfirmed(true);
                     setFormWorkspaceId(e.target.value || undefined);
                     setDeliveries([]);
                     setEditedDeliveries([]);
@@ -1990,12 +2080,34 @@ export function ScheduledTasksDialog({
                     setNewGroupName('');
                   }}
                 >
-                  {operableWorkspaces.map((ws) => (
-                    <option key={ws.id} value={workspaceActionId(ws) ?? ''}>
-                      {workspaceLabel(ws)}
+                  {requireExplicitWorkspaceChoice && !editingId && (
+                    <option value={UNSELECTED_WORKSPACE_VALUE} disabled>
+                      {t('scheduledTasks.workspace.chooseLocal')}
                     </option>
-                  ))}
+                  )}
+                  {selectableWorkspaces.map((ws) => {
+                    const label = workspaceLabel(ws);
+                    const optionText =
+                      requireExplicitWorkspaceChoice &&
+                      label &&
+                      label !== ws.cwd
+                        ? `${label} (${ws.cwd})`
+                        : label;
+                    return (
+                      <option
+                        key={ws.id || ws.cwd}
+                        value={workspaceActionId(ws) ?? ''}
+                      >
+                        {optionText}
+                      </option>
+                    );
+                  })}
                 </select>
+                {requireExplicitWorkspaceChoice && !editingId && (
+                  <span className={styles.fieldHint}>
+                    {t('scheduledTasks.workspace.localDaemonHint')}
+                  </span>
+                )}
               </label>
             ) : formWorkspaceCwd ? (
               <div
@@ -2059,7 +2171,7 @@ export function ScheduledTasksDialog({
                           ? styles.referenceButtonActive
                           : ''
                       }`}
-                      disabled={formWorkspaceMissing}
+                      disabled={formWorkspaceMissing || formWorkspaceUnselected}
                       aria-expanded={referenceKind === kind}
                       onClick={() => void loadReferences(kind)}
                     >
@@ -2273,7 +2385,7 @@ export function ScheduledTasksDialog({
                       )}
               </span>
               {!editingId &&
-                currentSessionSchedulingAvailable &&
+                (currentSessionSchedulingAvailable || activeManagedContext) &&
                 runDestination !== 'current' &&
                 currentSessionDisabledReason && (
                   <span className={styles.fieldHint}>
@@ -2493,11 +2605,19 @@ export function ScheduledTasksDialog({
             >
               <strong>{t('scheduledTasks.summary')}</strong>
               <dl>
+                {activeManagedContext && (
+                  <>
+                    <dt>{t('workspaceTools.scope.service')}</dt>
+                    <dd>{t('workspaceTools.service.localDaemon')}</dd>
+                  </>
+                )}
                 <dt>{t('scheduledTasks.workspace')}</dt>
                 <dd>
-                  {formWorkspaceMissing
-                    ? t('scheduledTasks.error.workspaceUnavailable')
-                    : (formWorkspaceCwd ?? t('channels.workspace.primary'))}
+                  {formWorkspaceUnselected
+                    ? t('scheduledTasks.workspace.notSelected')
+                    : formWorkspaceMissing
+                      ? t('scheduledTasks.error.workspaceUnavailable')
+                      : (formWorkspaceCwd ?? t('channels.workspace.primary'))}
                 </dd>
                 <dt>{t('scheduledTasks.schedule')}</dt>
                 <dd>
