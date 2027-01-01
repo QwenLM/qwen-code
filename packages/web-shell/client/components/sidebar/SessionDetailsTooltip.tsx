@@ -15,6 +15,7 @@ import {
 } from 'react';
 import type {
   DaemonSessionPrInfo,
+  DaemonSessionPrRetargetInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -90,7 +91,21 @@ import { parseInspectableGitHubPr } from '../pr/pr-discussion-utils';
 import { Button } from '../ui/button';
 import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
-import type { SessionPrActionHandlers } from './session-pr-actions';
+import { SessionPrStackHint } from './SessionPrStackHint';
+import {
+  STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL,
+  deriveSessionPrStackRetargetContext,
+  hasStackRelationship,
+  isFallbackFeatureBranchName,
+  useStackCatalogSessions,
+  useStackSyncFollowUpHandler,
+  type SessionPrStackRetargetContext,
+  type StackSyncFollowUpHandler,
+} from './session-pr-stack-context';
+import {
+  SESSION_PR_RETARGET_FEATURE,
+  type SessionPrActionHandlers,
+} from './session-pr-actions';
 import {
   SessionStatusIcon,
   resolveSidebarSessionStatus,
@@ -125,6 +140,10 @@ export interface SessionDetailsContentProps {
   childSessionCount?: number;
   /** Full stacked-session chain, bottom → top; hidden when omitted. */
   stack?: SessionStackDetails;
+  /** Optional catalog sessions for stack retarget derivation (defaults to passive catalog cache). */
+  stackSessions?: readonly DaemonSessionSummary[];
+  /** Optional follow-up sender for safe session-side rebase + retarget. */
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -222,6 +241,8 @@ function SessionPrDetailGroup({
   onOpenPrConsole,
   onRefreshPr,
   prActions,
+  stackContext,
+  onSendSyncFollowUp,
   refreshing,
   refreshError,
   actionTabIndex,
@@ -239,6 +260,8 @@ function SessionPrDetailGroup({
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
+  stackContext?: SessionPrStackRetargetContext;
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   refreshing: boolean;
   refreshError?: { url: string; message: string };
   actionTabIndex?: number;
@@ -321,10 +344,13 @@ function SessionPrDetailGroup({
   };
   const rowActions = useSessionPrRowActions({
     sessionId: session.sessionId,
+    workspaceCwd: session.workspaceCwd,
     catalogPr,
     pr,
     attention,
     prActions,
+    stackContext,
+    onSendSyncFollowUp,
     readOnly,
     actionTabIndex,
     resetSignal,
@@ -612,6 +638,7 @@ function SessionPrDetailGroup({
           <PrAttentionSignalRow item={primaryItem} />
         </div>
       )}
+      <SessionPrStackHint stackContext={stackContext} prNumber={pr.number} />
       <PrAttentionDetailList
         described={detailDescribed}
         className={styles.sessionDetailsPrAttention}
@@ -641,6 +668,8 @@ export function SessionDetailsContent({
   parentSession,
   childSessionCount,
   stack,
+  stackSessions,
+  onSendSyncFollowUp,
   details,
   readOnly = false,
   onRefreshPr,
@@ -657,6 +686,26 @@ export function SessionDetailsContent({
   const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
   const prConsoleContextOpener = usePrConsoleOpener();
+  const contextSendSyncFollowUp = useStackSyncFollowUpHandler();
+  const resolvedSendSyncFollowUp = session.isArchived
+    ? undefined
+    : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
+  const cachedCatalogSessions = useStackCatalogSessions(
+    session.workspaceCwd,
+    !readOnly && stackSessions === undefined && (session.prs?.length ?? 0) > 0,
+  );
+  const effectiveStackSessions = stackSessions ?? cachedCatalogSessions;
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const workspaceRetargetAvailable =
+    workspaceRuntime?.capabilities?.features?.includes(
+      SESSION_PR_RETARGET_FEATURE,
+    ) === true;
+  const waitsForResolvedDefaultBranch =
+    Boolean(prActions?.retarget?.getRetargetInfo) || workspaceRetargetAvailable;
+  const [stackDefaultBranchByPrUrl, setStackDefaultBranchByPrUrl] = useState<
+    Record<string, string>
+  >({});
+  const requestedDefaultBranches = useRef(new Set<string>());
   const openPrConsole = useMemo(() => {
     if (onOpenPrConsole) return onOpenPrConsole;
     if (!prConsoleContextOpener) return undefined;
@@ -689,7 +738,78 @@ export function SessionDetailsContent({
     setRefreshingPrUrls(new Set());
     setRefreshError(undefined);
     setRefreshedPrOverrides({});
+    setStackDefaultBranchByPrUrl({});
+    requestedDefaultBranches.current = new Set();
   }, [session.sessionId]);
+  useEffect(() => {
+    const retargetGetter = prActions?.retarget?.getRetargetInfo;
+    const workspaceClient = workspaceRuntime?.client;
+    const requested = requestedDefaultBranches.current;
+    const candidates = new Map<string, DaemonSessionPrInfo>();
+    for (const candidate of session.prs ?? []) {
+      candidates.set(candidate.url, candidate);
+    }
+    for (const override of Object.values(refreshedPrOverrides)) {
+      candidates.set(override.pr.url, override.pr);
+    }
+    for (const candidate of candidates.values()) {
+      if (
+        candidate.state === 'merged' ||
+        candidate.state === 'closed' ||
+        requested.has(candidate.url)
+      ) {
+        continue;
+      }
+      const context = deriveSessionPrStackRetargetContext(
+        effectiveStackSessions,
+        session,
+        candidate,
+        { defaultBranch: STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL },
+      );
+      if (
+        !hasStackRelationship(context) &&
+        !isFallbackFeatureBranchName(candidate.baseRefName)
+      ) {
+        continue;
+      }
+      let promise: Promise<DaemonSessionPrRetargetInfo> | undefined;
+      if (retargetGetter) {
+        promise = Promise.resolve(retargetGetter(candidate));
+      } else if (workspaceClient && workspaceRetargetAvailable) {
+        const scoped = workspaceClient.workspaceByCwd(session.workspaceCwd);
+        if (typeof scoped.getSessionPrRetargetInfo === 'function') {
+          promise = Promise.resolve(
+            scoped.getSessionPrRetargetInfo(
+              session.sessionId,
+              candidate.number,
+            ),
+          );
+        }
+      }
+      if (!promise) continue;
+      requested.add(candidate.url);
+      void promise
+        .then((info) => {
+          if (requested !== requestedDefaultBranches.current) return;
+          const defaultBranch = info?.defaultBranch?.trim();
+          if (!defaultBranch) return;
+          setStackDefaultBranchByPrUrl((current) =>
+            current[candidate.url] === defaultBranch
+              ? current
+              : { ...current, [candidate.url]: defaultBranch },
+          );
+        })
+        .catch(() => requested.delete(candidate.url));
+    }
+  }, [
+    effectiveStackSessions,
+    prActions,
+    refreshedPrOverrides,
+    session,
+    workspaceRetargetAvailable,
+    workspaceRuntime,
+  ]);
+
   const applyUpdatedPr = useCallback(
     (
       catalogPr: DaemonSessionPrInfo,
@@ -969,6 +1089,19 @@ export function SessionDetailsContent({
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
       prActions={prActions}
+      stackContext={(() => {
+        const defaultBranch =
+          stackDefaultBranchByPrUrl[pr.url] ??
+          stackDefaultBranchByPrUrl[catalogPr.url];
+        if (!defaultBranch && waitsForResolvedDefaultBranch) return undefined;
+        return deriveSessionPrStackRetargetContext(
+          effectiveStackSessions,
+          session,
+          pr,
+          defaultBranch ? { defaultBranch } : undefined,
+        );
+      })()}
+      onSendSyncFollowUp={resolvedSendSyncFollowUp}
       refreshing={refreshingPrUrls.has(pr.url)}
       refreshError={refreshError}
       actionTabIndex={actionTabIndex}
@@ -1430,6 +1563,8 @@ interface SessionDetailsTooltipProps {
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
   stack?: SessionStackDetails;
+  stackSessions?: readonly DaemonSessionSummary[];
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -1455,6 +1590,8 @@ export function SessionDetailsTooltip({
   parentSession,
   childSessionCount,
   stack,
+  stackSessions,
+  onSendSyncFollowUp,
   details,
   readOnly = false,
   onRefreshPr,
@@ -1965,6 +2102,8 @@ export function SessionDetailsTooltip({
           parentSession={parentSession}
           childSessionCount={childSessionCount}
           stack={stack}
+          stackSessions={stackSessions}
+          onSendSyncFollowUp={onSendSyncFollowUp}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
