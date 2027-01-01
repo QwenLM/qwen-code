@@ -258,6 +258,7 @@ describe('report publication preflight', () => {
     ['tokens', 'Token count', 0],
     ['input_token', 'Input Token', '128'],
     ['input_token', 'Input Token', 'N/A'],
+    ['B', 'Token usage', 'N/A'],
     ['B', 'B · Cost per token', '$0.0001'],
     ['B', 'B · Cost per token', '1.2e-4'],
   ] as const)('warns on token counts in %s / %s', (key, label, count) => {
@@ -562,6 +563,12 @@ describe('report publication preflight', () => {
     ['api_key_rotation', 'Value'],
     ['B', 'B · Secret Key'],
     ['B', 'Token Value'],
+    ['B', 'Password Value'],
+    ['B', 'Secret Value'],
+    ['B', 'Client Secret Value'],
+    ['B', 'DB Password New'],
+    ['B', 'Password Value Policy'],
+    ['B', 'Token Value Usage'],
     ['auth_key', 'Value'],
     ['password1', 'Value'],
     ['c', 'C · 用户密码'],
@@ -601,28 +608,34 @@ describe('report publication preflight', () => {
     ).toThrow(/^report-credential$/);
   });
 
-  it('keeps policy and token metric prose columns publishable', () => {
-    for (const [label, value] of [
-      ['Password Policy', '90 days'],
-      ['Cost per token', '1.2e-4'],
-      ['Token usage', '12.5%'],
-      ['Token usage', 'N/A'],
-    ] as const) {
-      const { checks } = new ReportPublicationPreflight().prepare(local, {
-        ...report,
-        blocks: [
-          {
-            ...table,
-            columns: [
-              { key: 'A', label: 'Item' },
-              { key: 'B', label },
-            ],
-            rows: [['x', value]],
-          },
-        ],
-      });
-      expect(checks.blocks[0].sensitiveColumns).toEqual([1]);
-    }
+  it.each([
+    ['Password Policy', '90 days'],
+    ['Password Strength', 'strong'],
+    ['Password Requirements', '12 characters'],
+    ['Secret Manager', 'enabled'],
+    ['Cost per token', '1.2e-4'],
+    ['Token usage', '12.5%'],
+    ['Token budget', '500'],
+    ['API key status', 'ok'],
+    ['API key rotation', 'monthly'],
+    ['Token refresh interval', '60s'],
+    ['Secret scanning results', '3 findings'],
+  ])('warns on %s in both prose and a column', (label, value) => {
+    const doc = {
+      ...report,
+      description: label + ': ' + value,
+      blocks: [
+        {
+          ...table,
+          columns: [{ key: 'A', label }, table.columns[1]],
+          rows: [[value, 0]],
+        },
+      ],
+    };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
+    expect(preview.checks.blocks[0].sensitiveColumns).toEqual([0]);
+    expect(preview.html).toBe(renderReportHtml(doc));
   });
 
   it('keeps long literal backslash runs intact when preparing a table', () => {

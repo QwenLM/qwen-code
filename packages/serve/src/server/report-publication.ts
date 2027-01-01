@@ -56,6 +56,9 @@ const confirmationSchema = z.strictObject({
 });
 
 const credentialName = new RegExp(REPORT_CREDENTIAL_NAME_SOURCE, 'iu');
+// Match the whole label so "Password Value Policy" still identifies a value.
+const metadataLabel =
+  /^(?:password (?:policy|strength|requirements?)|token (?:usage|budget|refresh interval)|api key (?:rotation|status)|secret (?:manager|scanning results))$/i;
 const tokenColumn =
   /^(?:(?:input|output|total|总|prompt|completion|(?:cost|price) per(?: \d+[kmb]?)?|输入|输出)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
 const amount =
@@ -161,6 +164,7 @@ function isPolicyLine(line: string, name: string) {
 }
 
 function isReportCredential(name: string): boolean {
+  if (metadataLabel.test(name)) return false;
   return (
     isReportCredentialName(name.replace(/\s+/g, '')) || isCredentialName(name)
   );
@@ -332,18 +336,16 @@ function inspectBlock(block: ReportBlock) {
               .replace(/^[A-Z]+ · /, ''),
           )
           .filter(isReportCredential);
-        const metric =
-          credentials.length > 0 &&
-          credentials.every((name) => tokenColumn.test(name));
-        // Exempt descriptive labels, never identifiers such as api_key_rotation.
-        const hardCredential = credentials.some(
-          (name) => !/\s(?:policy|rotation|usage|budget|status)$/i.test(name),
-        );
+        const metric = credentials.every((name) => tokenColumn.test(name));
         const headers = [key, label].map(inspectText);
         let flagged = credentials.length > 0 || headers.includes(true);
         for (const row of block.rows) {
           const cell = String(row[index] ?? '').trim();
-          if (hardCredential && cell && !(metric && numericCell.test(cell))) {
+          if (
+            credentials.length &&
+            cell &&
+            !(metric && numericCell.test(cell))
+          ) {
             throw new Error('report-credential');
           }
           if (inspectText(cell)) flagged = true;
