@@ -10,7 +10,7 @@ The active menu stops at one page. A long list is difficult to scan and its bulk
 
 - In use-active-side-task-catalog.ts request 50-row active pages, one opaque nextCursor at a time, with the same workspace, parent source and active state. A 50-row page keeps the active menu scannable without changing the shared session catalog size. Append by session ID, stop cursor cycles, keep rows on failure and retry the failed page. A fresh first page replaces old pages except optimistic children. Invalidate late requests on scope changes. Interactive loads bypass live-state retry backoff.
 - Do not gate archive tab/details cleanup or restore archive-list refresh on whether the current scope accepted a catalog refresh: cleanup runs by archived ID and hooks ignore stale-scope reloads.
-- In ArtifactPanel.tsx use a menu-local SideTaskHistory component. Combine trimmed case-insensitive title matching with the existing live status kind. Never infer completion from missing status or archive eligibility. Show matched vs loaded active counts; archives are separate. Reset on parent change or dismissal.
+- In ArtifactPanel.tsx use a menu-local SideTaskHistory component. Combine trimmed case-insensitive title matching with the existing live status kind, disabling the status selector when live status is unavailable. Never infer completion from missing status or archive eligibility. Show matched vs loaded active counts; archives are separate. Reset on parent change or dismissal.
 - Keep the original empty-catalog decision outside filtering. Zero matches must still allow loading more, not create a draft. Pass only matching rows to the existing eligibility gate for bulk archive.
 
 ## Acceptance and risks

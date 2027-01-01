@@ -115,4 +115,46 @@ describe('useSideTaskArchiveCatalog', () => {
       { fresh: true },
     );
   });
+
+  it('refreshes after returning to the mutation origin scope', async () => {
+    const client = {
+      workspaceByCwd: vi.fn(),
+    } as unknown as DaemonClient;
+    let refresh: ((restoredIds?: ReadonlySet<string>) => void) | undefined;
+    function Harness({ scopeKey }: { scopeKey: string }) {
+      refresh = useSideTaskArchiveCatalog({
+        client,
+        scopeKey,
+        parentSessionId: scopeKey,
+        workspaceCwd: '/repo',
+        enabled: true,
+        panelOpen: true,
+        hasSavedTabs,
+      }).refreshAfterMutation;
+      return null;
+    }
+    const renderScope = async (scopeKey: string) => {
+      act(() => root.render(<Harness scopeKey={scopeKey} />));
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+    await renderScope('parent-1');
+    const refreshParent1 = refresh!;
+    await renderScope('parent-2');
+    act(() => refreshParent1(new Set(['stale'])));
+    expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(2);
+    await renderScope('parent-1');
+    expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(3);
+    act(() => refreshParent1(new Set(['restored'])));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(4);
+    expect(loadSessionCatalogOnce.mock.calls[3]?.[1]).toEqual(
+      expect.objectContaining({
+        options: expect.objectContaining({ sourceId: 'parent-1' }),
+      }),
+    );
+  });
 });

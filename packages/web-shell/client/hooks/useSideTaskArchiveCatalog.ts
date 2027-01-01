@@ -193,8 +193,11 @@ export function useSideTaskArchiveCatalog({
 
   const retry = useCallback(() => load('retry'), [load]);
   const refreshAfterMutation = useCallback(
-    (restoredIds?: ReadonlySet<string>) => load('mutation', restoredIds),
-    [load],
+    (restoredIds?: ReadonlySet<string>) => {
+      if (activeScope.current !== scopeKey || !activeLoad.current) return;
+      activeLoad.current('mutation', restoredIds);
+    },
+    [scopeKey],
   );
   const localizedItems = useMemo(
     () =>

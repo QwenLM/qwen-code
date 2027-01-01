@@ -14,6 +14,7 @@ import {
 } from '../../test/reactHarness';
 import {
   live,
+  openSideTaskMenu,
   panel,
   publish,
   store,
@@ -632,6 +633,16 @@ it('does not show snapshot status without parent or workspace', () => {
   expect(status()).toBeUndefined();
   expect(subscribeSpy).not.toHaveBeenCalled();
   subscribeSpy.mockRestore();
+});
+it('disables status filtering when live state is unavailable', () => {
+  const root = mountReact(
+    panel(false, 'parent', false, { sideTaskLiveStateEnabled: false }),
+  );
+  openSideTaskMenu(root);
+  const select = document.querySelector<HTMLSelectElement>(
+    'select[aria-label="Status"]',
+  );
+  expect(select?.disabled).toBe(true);
 });
 it('keeps the tab status icon decorative', () => {
   mountReact(panel());

@@ -718,6 +718,27 @@ it('routes trigger hover suppression through the reopen guard', () => {
   expect(document.querySelector('[role="menu"]')).not.toBeNull();
 });
 
+it('clears the close timestamp on an explicit reopen', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  act(() => search.focus());
+  pressKey(search, 'Escape');
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  act(() => trigger.dispatchEvent(pointerEvent('pointerdown', { button: 0 })));
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  suppressReopenSpy.mockClear();
+  act(() =>
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+  );
+  expect(suppressReopenSpy).toHaveBeenCalledWith(false, 0);
+});
+
 it('does not close the menu if focus enters the filter before the close timer', async () => {
   const root = mountReact(panel(false, 'parent', true));
   openSideTaskMenu(root);

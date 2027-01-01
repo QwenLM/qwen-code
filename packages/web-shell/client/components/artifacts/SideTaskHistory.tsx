@@ -56,6 +56,7 @@ export function SideTaskHistory({
   status,
   more,
   paused,
+  liveStateEnabled = true,
   onArchive,
   children,
 }: {
@@ -64,6 +65,7 @@ export function SideTaskHistory({
   status: ReturnType<typeof useSideTaskStatus>['status'];
   more?: { loading: boolean; failed: boolean; load: () => void };
   paused: boolean;
+  liveStateEnabled?: boolean;
   onArchive?: (tasks: readonly SideTaskListItem[]) => void;
   children: (task: SideTaskListItem) => ReactNode;
 }) {
@@ -332,6 +334,7 @@ export function SideTaskHistory({
           <select
             aria-label={t('artifact.field.status')}
             className="max-w-[46%] shrink-0 rounded-lg border border-input bg-popover px-1 text-sm"
+            disabled={!liveStateEnabled}
             value={kind}
             onChange={(event) => setKind(event.target.value)}
           >

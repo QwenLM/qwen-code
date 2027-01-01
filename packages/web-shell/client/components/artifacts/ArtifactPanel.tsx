@@ -985,6 +985,7 @@ export function ArtifactPanel({
   const menuClosedAtRef = useRef(0);
   const openSideTaskMenu = useCallback((event?: { isTrusted: boolean }) => {
     if (suppressReopen(event?.isTrusted, menuClosedAtRef.current)) return;
+    menuClosedAtRef.current = 0;
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
       sideTaskMenuCloseTimerRef.current = null;
@@ -1379,7 +1380,7 @@ export function ArtifactPanel({
                         clearTimeout(sideTaskMenuCloseTimerRef.current);
                         sideTaskMenuCloseTimerRef.current = null;
                       }
-                      if (!open) menuClosedAtRef.current = Date.now();
+                      menuClosedAtRef.current = open ? 0 : Date.now();
                       setSideTaskMenuOpen(open);
                     }}
                     modal={false}
@@ -1424,6 +1425,7 @@ export function ArtifactPanel({
                         status={sideTaskStatus}
                         more={sideTaskMore}
                         paused={overloadPaused}
+                        liveStateEnabled={sideTaskLiveStateEnabled}
                         onArchive={onArchiveSideTasks}
                       >
                         {(sideTask) => {
