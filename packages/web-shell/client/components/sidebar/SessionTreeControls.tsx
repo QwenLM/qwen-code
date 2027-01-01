@@ -16,6 +16,7 @@ import {
 import {
   DaemonHttpError,
   type DaemonClient,
+  type DaemonSessionPrInfo,
   type DaemonSessionSummary,
   type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
@@ -23,7 +24,7 @@ import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { findScrollContainer } from './use-sidebar-order-freeze';
-import { RunningRingIcon } from './SessionStatusIcon';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './WebShellSidebar.module.css';
 import {
   getSessionCatalogStore,
@@ -39,7 +40,10 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import { isDelivery, type SessionStackInfo } from './session-stack';
+import {
+  selectStackMemberDeliveryPr,
+  type SessionStackInfo,
+} from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
 import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
 import {
@@ -649,6 +653,7 @@ export interface SessionStackDetailsEntry {
   sessionId: string;
   label: string;
   current: boolean;
+  pr?: DaemonSessionPrInfo;
   onOpen?: () => void;
 }
 
@@ -668,12 +673,8 @@ export function sessionStackEntryLabel(
   session: DaemonSessionSummary,
   untitledLabel: string,
 ): string {
-  const prs = session.prs;
-  for (let i = (prs?.length ?? 0) - 1; i >= 0; i -= 1) {
-    const pr = prs![i]!;
-    if (!isDelivery(pr)) continue;
-    return `#${pr.number}`;
-  }
+  const pr = selectStackMemberDeliveryPr(session.prs);
+  if (pr) return `#${pr.number}`;
   return (
     session.displayName?.trim() ||
     untitledLabel ||
@@ -704,7 +705,12 @@ export function buildSessionStackDetails(options: {
   const entries = stack.stackMembers.map((member) => {
     const { sessionId } = member;
     const current = sessionId === session.sessionId;
-    const label = sessionStackEntryLabel(member, options.untitledLabel);
+    const pr = selectStackMemberDeliveryPr(member.prs);
+    const label = pr
+      ? `#${pr.number}`
+      : member.displayName?.trim() ||
+        options.untitledLabel ||
+        member.sessionId.slice(0, 8);
     const targetCwd = member.workspaceCwd || options.workspaceCwd;
     const openable =
       !options.readOnly &&
@@ -715,6 +721,7 @@ export function buildSessionStackDetails(options: {
       sessionId,
       label,
       current,
+      ...(pr ? { pr } : {}),
       ...(openable
         ? {
             onOpen: () =>

@@ -43,10 +43,7 @@ import {
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
 import { parseHostedInput } from '../hosted-input.js';
-import {
-  readHostedTurnModelSelection,
-  type HostedModelSelection,
-} from '../hosted-model-selection.js';
+import type { HostedModelSelection } from '../hosted-model-selection.js';
 import {
   answerResumedTurnCalls,
   fillParkedRoundAgentGaps,
@@ -112,6 +109,7 @@ import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
 import {
   ensureMemberPlanMode,
   hostedApprovalForTurn,
+  hostedTurnModelSelection,
   hostedTurnSettings,
   waitAtStepBoundary,
 } from './turn.js';
@@ -360,10 +358,7 @@ export function registerHostedTakeoverRoutes({
       let modelSelectionError: unknown;
       let hasModelSelectionError = false;
       try {
-        modelSelection = await readHostedTurnModelSelection(
-          session.managed,
-          promptId,
-        );
+        modelSelection = await hostedTurnModelSelection(session, promptId);
       } catch (cause) {
         modelSelectionError = cause;
         hasModelSelectionError = true;
@@ -923,6 +918,7 @@ export function registerHostedTakeoverRoutes({
                   session.managed.resources,
                 ),
                 userInstructions: session.userInstructions,
+                rules: session.rules,
                 hostInstructions: await readHostedHostInstructions(
                   session,
                   turnSettings.hostInstructionsRef,

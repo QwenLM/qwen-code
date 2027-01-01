@@ -1205,6 +1205,7 @@ export class SessionCatalogStore {
     return this.requestFresh(
       this.getOrCreateEntry(query),
       options.interactive === true,
+      options.interactive === false,
     );
   }
 
@@ -2227,14 +2228,25 @@ export class SessionCatalogStore {
   private requestFresh(
     entry: CatalogEntry,
     bypassRetry = false,
+    respectRetry = false,
   ): Promise<DaemonSessionListPage> {
     if (this.paused) return Promise.reject(new DaemonUnavailableError());
-    entry.desiredRevision += 1;
-    const revision = entry.desiredRevision;
-    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     const liveStateCoordinated = this.isWorkspaceLiveStateEnabled(
       entry.query.workspaceCwd,
     );
+    if (!liveStateCoordinated && respectRetry && entry.retryAt !== undefined) {
+      const delay = entry.retryAt - Date.now();
+      if (delay > 0) {
+        if (entry.runningRevision !== undefined || entry.queuedJob) {
+          return this.createWaiter(entry, entry.desiredRevision, false);
+        }
+        if (!this.isHidden()) this.scheduleEntryTimer(entry, delay);
+        return this.createWaiter(entry, entry.desiredRevision + 1, false);
+      }
+    }
+    entry.desiredRevision += 1;
+    const revision = entry.desiredRevision;
+    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     const promise = this.createWaiter(entry, revision, liveStateCoordinated);
     if (liveStateCoordinated) {
       this.requestLiveStateRefresh(

@@ -192,6 +192,7 @@ import {
   isHostedWorkspacePublicShellProfile,
   isHostedWorkspaceReadProfile,
 } from '../hosted-workspace-profiles.js';
+import { HostedWorkspaceRules } from '../hosted-workspace-rules.js';
 import {
   HOSTED_WORKSPACE_FILE_PROFILE,
   HostedToolRecoveryRequiredError,
@@ -248,6 +249,7 @@ import {
 } from './tool-recovery.js';
 import {
   hostedOriginalPromptText,
+  hostedTurnModelSelection,
   hostedTurnSkills,
   startHostedRecoveredTurn,
 } from './turn.js';
@@ -639,6 +641,7 @@ export function registerHostedSessionOpenRoutes({
     let sessionSkillsRef: ManagedSessionDurableRef | undefined;
     let workspaceInstructionsRef: ManagedSessionDurableRef | undefined;
     let userInstructionsRef: ManagedSessionDurableRef | undefined;
+    let workspaceRulesRef: ManagedSessionDurableRef | undefined;
     try {
       modelConfigDigest = parseHostedModelConfigDigest(
         body?.['modelConfigDigest'],
@@ -649,7 +652,8 @@ export function registerHostedSessionOpenRoutes({
       if (
         !create &&
         (body?.['workspaceInstructionsRef'] !== undefined ||
-          body?.['userInstructionsRef'] !== undefined)
+          body?.['userInstructionsRef'] !== undefined ||
+          body?.['workspaceRulesRef'] !== undefined)
       )
         throw new Error('Instruction references are creation-only.');
       workspaceInstructionsRef = parseHostedInstructionsRef(
@@ -659,6 +663,10 @@ export function registerHostedSessionOpenRoutes({
       userInstructionsRef = parseHostedInstructionsRef(
         body?.['userInstructionsRef'],
         'user',
+      );
+      workspaceRulesRef = parseHostedInstructionsRef(
+        body?.['workspaceRulesRef'],
+        'rules',
       );
       agentDefinition = parseHostedAgentDefinition(
         body?.['agentDefinition'],
@@ -2124,6 +2132,7 @@ export function registerHostedSessionOpenRoutes({
                     ? { workspaceInstructionsRef }
                     : {}),
                   ...(userInstructionsRef ? { userInstructionsRef } : {}),
+                  ...(workspaceRulesRef ? { workspaceRulesRef } : {}),
                   ...(toolProfile ? { toolProfile } : {}),
                   ...(foregroundOnly ? { foregroundOnly: true } : {}),
                   ...(askUserQuestionEnabled
@@ -2264,6 +2273,7 @@ export function registerHostedSessionOpenRoutes({
       let skills: HostedSkillCatalog | undefined;
       let workspaceInstructions: string | undefined;
       let userInstructions: string | undefined;
+      let rules: HostedWorkspaceRules | undefined;
       try {
         if (
           parseHostedModelConfigDigest(definition?.['modelConfigDigest']) !==
@@ -2304,6 +2314,12 @@ export function registerHostedSessionOpenRoutes({
           ),
           managed.resources,
         );
+        const rulesRef = parseHostedInstructionsRef(
+          definition?.['workspaceRulesRef'],
+          'rules',
+        );
+        if (rulesRef)
+          rules = await HostedWorkspaceRules.open(rulesRef, managed);
         const effectiveSkillsRef =
           savedSessionSkillsRef ?? savedAgentDefinition?.skillsRef;
         if (effectiveSkillsRef)
@@ -2492,6 +2508,7 @@ export function registerHostedSessionOpenRoutes({
         // The Session's pinned layers are known before any Turn starts.
         workspaceContext: workspaceInstructions ?? '',
         ...(userInstructions ? { userInstructions } : {}),
+        ...(rules ? { rules } : {}),
         clientId: randomUUID(),
         cwd,
         streams: new Set(),
@@ -3006,6 +3023,12 @@ export function registerHostedSessionOpenRoutes({
             sessionId,
             modelConfig: session.modelConfig,
             model: session.agentDefinition?.model,
+            // A child's route names the endpoint of its model, which the
+            // review cannot take: it stays on the definition's model.
+            modelSelection: async (turnId) =>
+              session.publicChildModelRoute
+                ? undefined
+                : await hostedTurnModelSelection(session, turnId),
           }),
         },
       );
