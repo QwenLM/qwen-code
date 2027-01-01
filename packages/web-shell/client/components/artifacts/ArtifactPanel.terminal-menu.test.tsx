@@ -496,6 +496,9 @@ it('closes the manager when the scope workspace or catalog client changes', asyn
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
   expect(pane.inert).toBe(false);
+  act(() => trigger.click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(pane.inert).toBe(true);
   act(() => root.render(panel(undefined, client)));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(pane.inert).toBe(false);

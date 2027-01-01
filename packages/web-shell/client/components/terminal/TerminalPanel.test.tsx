@@ -1618,11 +1618,47 @@ describe('TerminalPanel', () => {
     await act(async () => vi.dynamicImportSettled());
     const preview = container.querySelector<HTMLTextAreaElement>('textarea')!;
     expect(preview).not.toBeNull();
-    preview.focus();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
     terminal.focus.mockClear();
     act(() => focus.current?.());
     expect(terminal.focus).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(preview);
+    outside.remove();
+  });
+
+  it('focuses the selection overlay when the imperative focus handle runs', async () => {
+    terminal.getSelection.mockReturnValue('src/a.ts:4:2');
+    const focus = { current: null as (() => void) | null };
+    act(() =>
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          focusRef={focus}
+          links={{
+            baseUrl: 'http://localhost',
+            cwd: '/workspace',
+            remote: false,
+            openFile: vi.fn(),
+          }}
+        />,
+      ),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    const section = container.querySelector<HTMLElement>(
+      '[data-terminal-ai] section',
+    )!;
+    expect(section).not.toBeNull();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    terminal.focus.mockClear();
+    act(() => focus.current?.());
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(section);
+    outside.remove();
   });
 
   it('restores focus when its terminal tab becomes active', async () => {

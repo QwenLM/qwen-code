@@ -1009,6 +1009,38 @@ it('suppresses already-dispatched and daemon-turn remote open failures', async (
   }
 });
 
+it('applies two tab closes queued in the same tick without resurrecting tabs', async () => {
+  seedRemoteFixture();
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [sourceKey]: {
+        open: true,
+        activeTabId: 'terminal:Source',
+        tabs: [terminal('Source'), terminal('Other')],
+      },
+      [targetKey]: {
+        open: false,
+        activeTabId: 'terminal:Build',
+        tabs: [terminal('Build'), terminal('Tests')],
+      },
+    }),
+  );
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  const onCloseTab = testState.latestArtifactPanelProps!.onCloseTab;
+  act(() => {
+    onCloseTab('terminal:Source', false);
+    onCloseTab('terminal:Other', false);
+  });
+  await flush();
+  expect(document.querySelector('[data-terminal-id]')).toBeNull();
+  expect(savedPanels()[sourceKey]).toMatchObject({ open: false, tabs: [] });
+  confirm.mockRestore();
+});
+
 it('does not offer terminal management while a sidebar session switch is pending', async () => {
   seedRemoteFixture();
   let finishLoad!: () => void;

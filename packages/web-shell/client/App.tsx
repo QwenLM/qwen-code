@@ -9731,6 +9731,7 @@ export function App({
         } else {
           resetEmptyArtifactPanel();
         }
+        artifactPanelTabsRef.current = nextTabs;
         setArtifactPanelTabs(nextTabs);
         return;
       }
@@ -9757,9 +9758,11 @@ export function App({
         void hydrateReviewTurnHistoryTab(
           nextActive.kind === 'review' ? nextActive : undefined,
         );
+        artifactPanelTabsRef.current = activatedTabs;
         setArtifactPanelTabs(activatedTabs);
         return;
       }
+      artifactPanelTabsRef.current = nextTabs;
       setArtifactPanelTabs(nextTabs);
     },
     [

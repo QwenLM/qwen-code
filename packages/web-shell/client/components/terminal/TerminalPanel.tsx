@@ -196,7 +196,10 @@ export function TerminalPanel({
       if (touch || !active) return;
       const overlay = overlayRef.current;
       if (overlay?.firstElementChild) {
-        overlay.querySelector<HTMLElement>('textarea')?.focus();
+        const target =
+          overlay.querySelector<HTMLElement>('textarea') ??
+          (overlay.firstElementChild as HTMLElement | null);
+        target?.focus();
         return;
       }
       surfaceRef.current?.focus();
