@@ -238,6 +238,12 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.WebShellToolDetailsBatchRequest.class, List.of("WebShellToolDetailsBatchRequest")),
                     entry(SshWorkspaceController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryRequest")),
                     entry(WorkspaceDiscoveryController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryQueryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.QueryRequest.class,
+                            List.of("WebShellWorkspaceOrderQueryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.SetRequest.class,
+                            List.of("WebShellWorkspaceOrderSetRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.WorkspaceOrderResponse.class,
+                            List.of("WebShellWorkspaceOrder")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.QueryRequest.class,
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,
@@ -893,8 +899,15 @@ class ManagedAgentApiContractTest {
             for (String schema : schemas) {
                 Map<String, Boolean> planned =
                         CONTRACT.plannedByProperty(schema);
-                assertThat(planned).as("properties of %s", schema)
-                        .isNotEmpty();
+                // Only a property-less record (an empty request that rejects
+                // unknown fields) may map to an empty schema; there the schema's
+                // existence is all this loop can establish. Records with fields
+                // are still pinned strictly: every field must be planned and no
+                // planned property may be missing.
+                if (fields.isEmpty()) {
+                    assertThat(CONTRACT.hasSchema(schema)).as("schema %s", schema)
+                            .isTrue();
+                }
                 String prefix = "record " + type.getSimpleName() + " -> "
                         + schema + ": ";
                 planned.forEach((name, isPlanned) -> {
@@ -1965,6 +1978,18 @@ class ManagedAgentApiContractTest {
                     workspaceId, actor.actorId().getBytes(StandardCharsets.UTF_8));
         }
         jdbc.update("UPDATE ma_workspace SET is_default=TRUE WHERE tenant_id=? AND workspace_id=?", workspaceTenant, "ws-default");
+        // Exists but is granted to another actor, so the order endpoints must
+        // omit it as unreadable rather than as an unknown ID.
+        jdbc.update("INSERT INTO ma_workspace (tenant_id,"
+                        + " workspace_id, workspace_generation, storage_id,"
+                        + " display_name, config_ref, policy_ref, state)"
+                        + " VALUES (?, ?, 1, 'storage', ?, 'config', 'policy',"
+                        + " 'ACTIVE')", workspaceTenant, "ws-unreadable",
+                "ws-unreadable");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id,"
+                        + " workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, ?, 'OPERATOR')", workspaceTenant,
+                "ws-unreadable", "other-actor".getBytes(StandardCharsets.UTF_8));
         exchange(drift, "listWorkspaces", 200,
                 get("/v1/agents/workspaces").header(TENANT, workspaceTenant)
                         .principal(actor).param("limit", "1"), null);
@@ -1993,10 +2018,36 @@ class ManagedAgentApiContractTest {
         exchange(drift, "setUserInstructions", 200,
                 post("/v1/agents/me/instructions").header(TENANT, workspaceTenant).principal(actor),
                 "{\"expectedRevision\":null,\"text\":\"Answer briefly.\"}");
-        exchange(drift, "webShellQueryWorkspaces", 200,
+        String webShellWorkspacesBody = exchange(drift, "webShellQueryWorkspaces", 200,
                 post(WEB_SHELL + "/workspaces/query")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"limit\":1}");
+        assertThat(json(webShellWorkspacesBody).at("/capabilities/workspaceOrder").asBoolean()).isTrue();
+        String emptyOrderBody = exchange(drift, "webShellQueryWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{}");
+        assertThat(json(emptyOrderBody).path("workspaceIds")).isEmpty();
+        String savedOrderBody = exchange(drift, "webShellSetWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/set")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceIds\":[\"ws-default\",\"ws-unreadable\",\"ws-default\"]}");
+        assertThat(json(savedOrderBody).path("workspaceIds"))
+                .isEqualTo(objectMapper.valueToTree(List.of("ws-default")));
+        String reloadedOrderBody = exchange(drift, "webShellQueryWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{}");
+        assertThat(json(reloadedOrderBody).path("workspaceIds"))
+                .isEqualTo(objectMapper.valueToTree(List.of("ws-default")));
+        exchange(drift, "webShellSetWorkspaceOrder", 400,
+                post(WEB_SHELL + "/workspaces/order/set")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceIds\":[\"ws-default\"],\"unknown\":true}");
+        exchange(drift, "webShellQueryWorkspaceOrder", 401,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant),
+                "{}");
         exchange(drift, "webShellGetWorkspace", 200,
                 post(WEB_SHELL + "/workspaces/get")
                         .header(TENANT, workspaceTenant).principal(actor),

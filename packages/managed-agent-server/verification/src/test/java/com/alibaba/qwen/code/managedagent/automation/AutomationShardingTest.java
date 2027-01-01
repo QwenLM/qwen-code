@@ -69,7 +69,7 @@ class AutomationShardingTest {
         }
         schema.freshManagedSchema(source).migrate(Flyway.configure().dataSource(source)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load());
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
         assertThat(jdbc.queryForList("SELECT s.shard_id FROM ma_schedule s JOIN ma_schedule_occurrence o"
                 + " ON s.tenant_id = o.tenant_id AND s.schedule_id = o.schedule_id AND s.shard_id = o.shard_id"
                 + " WHERE s.watermark_slot = ? AND s.next_fire_at = ? AND s.fence = 7 AND o.fence = 7"

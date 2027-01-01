@@ -1259,6 +1259,7 @@ export interface ManagedAgentProvider {
       githubPrPreviewCache?: boolean;
       githubPrListCache?: boolean;
       artifactLibrary?: boolean;
+      workspaceOrder?: boolean;
     }>;
     get(
       workspaceId: string,
@@ -1274,6 +1275,11 @@ export interface ManagedAgentProvider {
       request: { workspaceId: string; localPath?: string },
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedAgentWorkspace>;
+    getOrder?(options: ManagedAgentRequestOptions): Promise<string[]>;
+    setOrder?(
+      workspaceIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<string[]>;
     createWorkspace?(
       request: {
         displayName: string;
