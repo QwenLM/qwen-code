@@ -6,7 +6,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import postcss, { type AtRule, type Rule } from 'postcss';
+import postcss, { type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
 
 const root = postcss.parse(
@@ -51,17 +51,12 @@ describe('UserShellMessage stylesheet contracts', () => {
     }
   });
 
-  it('disables the running spinner animation under reduced motion', () => {
-    const reducedMotionRules: Rule[] = [];
-    root.walkAtRules('media', (atRule: AtRule) => {
-      if (!atRule.params.includes('prefers-reduced-motion: reduce')) return;
-      atRule.walkRules((rule) => {
-        if (rule.selectors.includes('.spinner')) reducedMotionRules.push(rule);
-      });
-    });
-    expect(reducedMotionRules.length).toBeGreaterThan(0);
-    for (const rule of reducedMotionRules) {
-      expect(declarations(rule).animation).toBe('none');
-    }
+  it('sizes the ring without overriding its reduced-motion behavior', () => {
+    const rules = rulesBySelector('.spinner');
+    expect(rules).toHaveLength(1);
+    const spinner = declarations(rules[0]!);
+    expect(spinner.width).toBe('10px');
+    expect(spinner.height).toBe('10px');
+    expect(spinner.animation).toBeUndefined();
   });
 });

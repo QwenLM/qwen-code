@@ -35,6 +35,7 @@ import {
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
+import { RunningRingIcon } from '../ui/running-ring';
 import { PrQuickSignalBadge } from './PrQuickSignalBadge';
 import type { LiveMonitorCard, LiveMonitorStatus } from './live-monitor-model';
 
@@ -106,10 +107,7 @@ function StatusBadge({ status }: { status: LiveMonitorStatus }) {
           className="inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-medium text-primary"
           data-monitor-status="running"
         >
-          <LoaderCircleIcon
-            className="size-3 shrink-0 animate-spin"
-            aria-hidden="true"
-          />
+          <RunningRingIcon className="size-3 shrink-0" />
           <span>{t('monitor.status.running')}</span>
         </span>
       );

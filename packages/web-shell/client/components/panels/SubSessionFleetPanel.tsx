@@ -29,6 +29,7 @@ import {
   type SubSessionFleetFilter,
 } from './sub-session-fleet-model';
 import { SubSessionProgress } from './SubSessionProgress';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './EnvironmentPanel.module.css';
 
 export interface SubSessionFleetPanelProps {
@@ -69,9 +70,7 @@ function SubSessionBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
     case 'waiting':
       return <CircleHelpIcon aria-hidden="true" />;
     case 'running':
-      return (
-        <LoaderCircleIcon className={styles.statusRunning} aria-hidden="true" />
-      );
+      return <RunningRingIcon />;
     case 'completed':
       return <CheckCircle2Icon aria-hidden="true" />;
     case 'failed':

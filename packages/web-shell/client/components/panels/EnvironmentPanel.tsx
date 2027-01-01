@@ -19,7 +19,6 @@ import {
   FileDiffIcon,
   FolderClosedIcon,
   GitBranchIcon,
-  LoaderCircleIcon,
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -55,6 +54,7 @@ import {
 import { BranchPickerPopover } from '../BranchPickerPopover';
 import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { RunningRingIcon } from '../ui/running-ring';
 import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
 import taskStyles from './EnvironmentPanel.tasks.module.css';
@@ -187,7 +187,7 @@ export function isTaskInProgress(
 function taskStatusIcon(status: DaemonSessionTaskWithWorkflowStatus['status']) {
   if (status === 'completed') return <CircleCheckIcon />;
   if (isTaskInProgress(status)) {
-    return <LoaderCircleIcon className={styles.statusRunning} />;
+    return <RunningRingIcon />;
   }
   if (status === 'failed') return <CircleXIcon />;
   if (status === 'cancelled') return <CircleStopIcon />;

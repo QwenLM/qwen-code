@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { formatRetryStatusLabel } from '../sidebar/retry-status-label';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from '../SessionOverviewPanel.module.css';
 import {
   isRetryingCard,
@@ -117,7 +118,7 @@ export function OverviewRowStatusCue({
       {retrying ? (
         <span className={styles.retryingDot} aria-hidden="true" />
       ) : card.status === 'running' ? (
-        <span className={styles.loading} aria-hidden="true" />
+        <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
       ) : card.status === 'needsApproval' ? (
         <ShieldQuestionIcon className="size-3.5" aria-hidden="true" />
       ) : card.status === 'error' ? (
@@ -181,10 +182,12 @@ export function OverviewStatusCell({
         />
       ) : status === 'running' ? (
         <span
-          className={styles.loading}
+          className="inline-flex shrink-0"
           data-web-shell-session-loading
           aria-hidden="true"
-        />
+        >
+          <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
+        </span>
       ) : (
         <StatusIcon className="size-3.5" aria-hidden="true" />
       )}

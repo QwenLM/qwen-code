@@ -47,17 +47,7 @@
   width: 10px;
   height: 10px;
   flex: 0 0 auto;
-  border: 1.5px solid currentColor;
-  border-top-color: transparent;
-  border-radius: 50%;
   color: var(--warning-color);
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .name {
@@ -262,11 +252,5 @@
   .actionButton {
     min-width: 44px;
     min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
   }
 }

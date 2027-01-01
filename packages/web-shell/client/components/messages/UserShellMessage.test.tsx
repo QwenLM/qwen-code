@@ -272,6 +272,10 @@ describe('UserShellMessage', () => {
     );
     const spinner = container.querySelector('[role="status"]');
     expect(spinner?.getAttribute('aria-label')).toBe('Running');
+    expect(spinner?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    expect(spinner?.classList.contains('motion-reduce:animate-none')).toBe(
+      true,
+    );
     expect(container.textContent).toContain('Running');
     const lines =
       container.querySelector('pre')?.textContent?.split('\n') ?? [];

@@ -428,7 +428,7 @@ describe('EnvironmentPanel', () => {
     ).not.toBeNull();
     expect(
       monitorItem?.querySelector(
-        '[data-status="running"] svg.lucide-loader-circle',
+        '[data-status="running"] svg[aria-hidden="true"] circle[stroke-opacity]',
       ),
     ).not.toBeNull();
     const settledToggle = view.querySelector<HTMLButtonElement>(
