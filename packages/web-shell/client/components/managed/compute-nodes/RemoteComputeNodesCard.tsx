@@ -719,6 +719,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       setPairingOpen(false);
       setBindNode(node);
       setFromWizard(true);
+      setNodes((previous) => [
+        ...previous.filter((item) => item.nodeId !== node.nodeId),
+        node,
+      ]);
       void loadData();
       notifyPersonalWorkerCatalogRefresh();
     },
@@ -1506,6 +1510,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         fromWizard={fromWizard}
         externalShellEnabled={externalShellEnabled}
         node={bindNode}
+        catalogNodes={loadError ? [] : nodes}
         client={client}
         onWorkspaceCreated={(workspace) => {
           setWorkspaces((prev) => [

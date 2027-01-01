@@ -766,22 +766,36 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   const archiveSession = useCallback(
     async (sessionId: string) => {
       try {
-        return await workspace.actions.archiveSession(sessionId);
+        const archived = await workspace.actions.archiveSession(sessionId);
+        if (archived && workspaceCwd) {
+          getSessionCatalogStore(workspace.client).markSessionsArchived(
+            [sessionId],
+            workspaceCwd,
+          );
+        }
+        return archived;
       } finally {
         invalidate();
       }
     },
-    [invalidate, workspace.actions],
+    [invalidate, workspace.actions, workspace.client, workspaceCwd],
   );
   const unarchiveSession = useCallback(
     async (sessionId: string) => {
       try {
-        return await workspace.actions.unarchiveSession(sessionId);
+        const unarchived = await workspace.actions.unarchiveSession(sessionId);
+        if (unarchived && workspaceCwd) {
+          getSessionCatalogStore(workspace.client).unmarkSessionsArchived(
+            [sessionId],
+            workspaceCwd,
+          );
+        }
+        return unarchived;
       } finally {
         invalidate();
       }
     },
-    [invalidate, workspace.actions],
+    [invalidate, workspace.actions, workspace.client, workspaceCwd],
   );
   const releaseSession = useCallback(
     async (sessionId: string) => {

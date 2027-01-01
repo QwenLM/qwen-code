@@ -493,6 +493,74 @@ class SessionImportCoordinatorAndGcTest {
                 .hasMessageContaining("qwen.managed-agent.session-resources.enabled");
     }
 
+    @Test
+    void claimForPollBoundsMaxLengthInstanceAndBootIdToColumnWidth() throws Exception {
+        String importId = "imp_longowner_1";
+        String sessionId = "sess-longowner-1";
+        String stagingKey = "session-imports/tenant/imp_longowner_1/source.jsonl";
+        objects.putIfAbsent(stagingKey, "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8));
+        seedQueuedImport(importId, sessionId, "ws-1", stagingKey, 16L, null);
+
+        String maxInstanceId = "i".repeat(128);
+        String uuidBootId = "b".repeat(36);
+        List<HarnessWorkPoll.RequestItem> claimed = coordinator.claimForPoll(maxInstanceId, uuidBootId, 1);
+        assertThat(claimed).hasSize(1);
+        var record = store.findById(TENANT, importId).orElseThrow();
+        assertThat(record.state()).isEqualTo("RUNNING");
+        assertThat(record.claimOwner()).isNotBlank();
+        assertThat(record.claimOwner().length()).isLessThanOrEqualTo(128);
+    }
+
+    @Test
+    void rejectsCompiledDefinitionPayloadExceeding64KiBBeforeDispatch() throws Exception {
+        String agentId = "agent_" + "c".repeat(32);
+        String oversizedDigest = "d".repeat(SessionImportCoordinator.MAX_SESSION_CONFIG_DEFINITION_BYTES + 128);
+        String defJson = JSON.writeValueAsString(Map.of(
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-files/1"))));
+        ManagedAgentDefinitionStore defs = mock(ManagedAgentDefinitionStore.class);
+        when(defs.find(TENANT, agentId, 1L)).thenReturn(Optional.of(
+                new DefinitionRevision(agentId, 1L, oversizedDigest, defJson, 100L)));
+        var defCoordinator = new SessionImportCoordinator(
+                store, providerOf(objects), providerOf(defs), providerOf(mock(ManagedSessionStore.class)),
+                credentials, properties, JSON, providerOf(stagingGc), Clock.systemUTC());
+
+        String importId = "imp_def_oversize_001";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/file.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("agentId", agentId);
+        req.put("pinnedAgentRevision", "1");
+        req.put("pinnedToolProfile", "hosted-workspace-files/1");
+        req.put("pinnedApprovalMode", "default");
+        req.put("stagingKey", stagingKey);
+        req.put("uploadMode", "single_put");
+        req.put("expectedBytes", content.length);
+        req.put("workspaceId", "ws-1");
+        req.put("cwdRelative", ".");
+        store.initiate(new InitiateCommand(
+                importId, TENANT, ACTOR, "ws-1", "idem-" + importId,
+                "sha256:" + importId, JSON.writeValueAsString(req),
+                System.currentTimeMillis() + 3_600_000L, 10));
+        ContextBinding binding = new ContextBinding(TENANT, "ws-1", 1L, "storage-0", ".", "cfg", 1L);
+        store.startImport(TENANT, ACTOR, importId, new StartSessionSpec(
+                sessionId, agentId, "1", "e".repeat(64), "Oversize Def", "default",
+                "hosted-workspace-files/1", ACTOR, ACTOR, false, binding,
+                "cfg", "pol", null, null, null, null, null, false, "sha256:start-" + importId, content.length, null));
+
+        List<HarnessWorkPoll.RequestItem> claimed = defCoordinator.claimForPoll("pod-1", "boot-1", 1);
+        assertThat(claimed).isEmpty();
+        ImportRecord failed = store.findById(TENANT, importId).orElseThrow();
+        assertThat(failed.state()).isEqualTo("FAILED");
+        assertThat(failed.phase()).isEqualTo(Phase.FAILED);
+        assertThat(failed.failureCode()).isEqualTo("import_definition_too_large");
+        assertThat(jdbc.queryForObject(
+                "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                Long.class, TENANT, sessionId)).isNotNull();
+    }
+
     private void seedQueuedImport(String importId, String sessionId, String workspaceId,
             String stagingKey, long bytes, String uploadId) throws Exception {
         Map<String, Object> req = new LinkedHashMap<>();
