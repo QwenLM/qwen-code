@@ -588,7 +588,7 @@ describe('WebShellSidebar workspace order', () => {
       )!;
     dispatchDrag(source, 'dragstart');
     expect(transfer.setData).toHaveBeenCalledWith(
-      'application/x-qwen-workspace-cwd',
+      'application/x-qwen-workspace-key',
       '/tmp/third',
     );
     await act(async () => {

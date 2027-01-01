@@ -26,10 +26,12 @@ import {
   getInlinePanelMountKey,
   type BuiltinActivePanel,
 } from './page-panel-registry';
+import { InlinePanelSuspendedContext } from './inline-panel-suspended-context';
 
 export interface InlinePanelFocusRefs {
   readonly headingRef: RefObject<HTMLHeadingElement | null>;
   readonly pluginTabRef: RefObject<HTMLButtonElement | null>;
+  readonly suspended: boolean;
 }
 
 export interface InlinePanelHostProps {
@@ -42,6 +44,7 @@ export interface InlinePanelHostProps {
   selectedTheme: WebShellTheme;
   compactShell: boolean;
   approvalOverlayActive: boolean;
+  suspended?: boolean;
   onReturnToChat: () => void;
   onBack: () => void;
   onFocusChatAfterNavigation: () => void;
@@ -90,6 +93,7 @@ export function InlinePanelHost({
   selectedTheme,
   compactShell,
   approvalOverlayActive,
+  suspended = false,
   onReturnToChat,
   onBack,
   onFocusChatAfterNavigation,
@@ -99,6 +103,7 @@ export function InlinePanelHost({
   const activeInlinePanelMeta = getInlinePagePanel(activePanel);
   const panelBackRef = useRef<HTMLButtonElement | null>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const panelHostRef = useRef<HTMLElement | null>(null);
   const pluginTabRef = useRef<HTMLButtonElement | null>(null);
   const customPanelRef = useRef<HTMLDivElement | null>(null);
 
@@ -114,14 +119,26 @@ export function InlinePanelHost({
 
   const prevActivePanelRef = useRef(activePanel);
   const prevApprovalOverlayRef = useRef(approvalOverlayActive);
+  const prevSuspendedRef = useRef(suspended);
   useEffect(() => {
     const prev = prevActivePanelRef.current;
     const wasApprovalActive = prevApprovalOverlayRef.current;
+    const wasSuspended = prevSuspendedRef.current;
     prevActivePanelRef.current = activePanel;
     prevApprovalOverlayRef.current = approvalOverlayActive;
+    prevSuspendedRef.current = suspended;
+    if (suspended) return;
     if (activePanel) {
       if (isCustomSidebarPageKey(activePanel)) {
         customPanelRef.current?.focus();
+        return;
+      }
+      if (wasSuspended) {
+        (
+          panelInitialFocusRef?.current ??
+          panelBackRef.current ??
+          panelHostRef.current
+        )?.focus();
         return;
       }
       // Panels with their own header take focus when their content mounts.
@@ -150,6 +167,7 @@ export function InlinePanelHost({
   }, [
     activePanel,
     approvalOverlayActive,
+    suspended,
     onFocusChatAfterNavigation,
     panelInitialFocusRef,
   ]);
@@ -179,7 +197,7 @@ export function InlinePanelHost({
       ? getInlinePanelMountKey(activeInlinePanelMeta.id)
       : activePanel);
 
-  const content = activeCustomPanel?.renderContent ? (
+  const panelContent = activeCustomPanel?.renderContent ? (
     <ErrorBoundary
       label={`custom-sidebar-panel:${activeCustomPanel.panelKey ?? activeCustomPanel.id}`}
       resetKeys={
@@ -205,13 +223,27 @@ export function InlinePanelHost({
     renderBuiltin(activeInlinePanelMeta.id, {
       headingRef: panelHeadingRef,
       pluginTabRef,
+      suspended,
     })
   ) : null;
+  const content = (
+    <InlinePanelSuspendedContext.Provider value={suspended}>
+      {panelContent}
+    </InlinePanelSuspendedContext.Provider>
+  );
 
   return (
     <section
-      className={styles.panelHost}
+      ref={panelHostRef}
+      tabIndex={-1}
+      className={[
+        styles.panelHost,
+        suspended ? styles.chatViewHidden : undefined,
+      ]
+        .filter(Boolean)
+        .join(' ')}
       role="region"
+      aria-hidden={suspended || undefined}
       data-testid="inline-panel"
       aria-label={
         activeCustomPanel
