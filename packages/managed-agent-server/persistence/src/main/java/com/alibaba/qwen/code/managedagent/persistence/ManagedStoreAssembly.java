@@ -106,7 +106,8 @@ final class ManagedStoreAssembly {
                 properties.getRuntimeBroker().privateRootfs() != null, properties.defaultWorkspaceSessionsToPrivate());
         TransactionTemplate defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
-                properties.getDispatch().getLeaseDuration(), defaultTx);
+                properties.getDispatch().getLeaseDuration(), defaultTx,
+                new JdbcLocalDelivery(jdbc, sessionWorktrees, worktreeFiles, properties));
         this.turnHandOff = new AgentTurnHandOff(turnExecution, eventJournal, storeRows, jdbc, clock);
         this.turnSettings = new JdbcTurnSettingsStore(
                 new JdbcShellEnvironmentStore(jdbc, objectMapper, clock, workspaces, properties),
