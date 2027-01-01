@@ -481,4 +481,31 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
       expect(lastBatch(harness.onToolCallsUpdate)[0]?.status).toBe('scheduled');
     },
   );
+  it('records Auto reviews under the session captured at scheduling', async () => {
+    const { uiTelemetryService } = await import('../telemetry/uiTelemetry.js');
+    const owner = 'auto-schedule-owner';
+    let sessionId = owner;
+    const harness = createHarness(askingTool(), {
+      getSessionId: () => sessionId,
+    });
+    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
+    try {
+      const done = scheduleAndSettle(
+        harness,
+        shellRequest('owned', 'npm test'),
+      );
+      sessionId = 'auto-after-switch';
+      await done;
+      expect(
+        uiTelemetryService.getAutoApprovalStatsForSession(owner),
+      ).toMatchObject({ reviewCount: 1, approvedCount: 1 });
+      expect(
+        uiTelemetryService.getAutoApprovalStatsForSession('auto-after-switch')
+          .reviewCount,
+      ).toBe(0);
+    } finally {
+      uiTelemetryService.removeSession(owner);
+      uiTelemetryService.removeSession('auto-after-switch');
+    }
+  });
 });
