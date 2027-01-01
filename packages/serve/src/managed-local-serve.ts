@@ -26,6 +26,7 @@ import { translateWindowsWorkspaceForPosixSandbox } from '@qwen-code/acp-bridge/
 import {
   DELEGATION_ENV,
   isDelegationFileSourced,
+  scrubFileSourcedDelegation,
 } from './managed-local-delegation-env.js';
 import {
   writeStderrLine,
@@ -676,9 +677,10 @@ export async function runManagedLocalServe(
     );
     const recoveryEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      [DELEGATION_ENV]: String(crossWorkspaceDelegationEnabled),
       QWEN_SERVE_PROCESS_STARTED_AT: `${process.pid}:${inheritedProcessStartedAt}`,
     };
+    scrubFileSourcedDelegation(recoveryEnv);
+    recoveryEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
     for (const key of [
       'QWEN_CODE_MANAGED_NPM_PIN',
       'QWEN_CODE_STARTUP_VERSION',
@@ -1797,8 +1799,9 @@ export async function runManagedLocalServe(
       const restartEnv: NodeJS.ProcessEnv = {
         ...launcherBaseEnv,
         ...Object.fromEntries(scrubbedDatabaseEnv),
-        [DELEGATION_ENV]: String(crossWorkspaceDelegationEnabled),
       };
+      scrubFileSourcedDelegation(restartEnv);
+      restartEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
       let updateTeardownStarted = false;
       const baseRestarter = createDaemonUpdateRestarter({
         argv: deps.updateRestartArgv,
