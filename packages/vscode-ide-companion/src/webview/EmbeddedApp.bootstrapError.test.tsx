@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   composerSetText: vi.fn(),
   composerFocus: vi.fn(),
   rewindSession: vi.fn(async () => ({})),
+  respondToPendingPermission: vi.fn(async () => true),
   createNewSession: vi.fn<() => Promise<boolean>>(() => new Promise(() => {})),
   listWorkspaceSessionsPage: vi.fn(async () => ({
     sessions: [
@@ -74,10 +75,21 @@ vi.mock('@qwen-code/web-shell', () => ({
   WebShellWithProviders: (props: Record<string, unknown>) => {
     mocks.embeddedProps.current = props;
     const shellRef = props.shellRef as
-      | { current: { createNewSession?: () => Promise<boolean> } | null }
+      | {
+          current: {
+            createNewSession?: () => Promise<boolean>;
+            respondToPendingPermission?: (
+              requestId: string,
+              decision: string,
+            ) => Promise<boolean>;
+          } | null;
+        }
       | undefined;
     if (shellRef) {
-      shellRef.current = { createNewSession: mocks.createNewSession };
+      shellRef.current = {
+        createNewSession: mocks.createNewSession,
+        respondToPendingPermission: mocks.respondToPendingPermission,
+      };
     }
     const composerRef = props.composerRef as
       | {
@@ -179,8 +191,10 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       'Settings name 0.28 tools:',
       'hooks.PreToolUse[0].matcher: `run_shell_command` is a 0.28 tool name; use `Bash` instead.',
     ].join('\n');
-    // Real VS Code host preload messages share window.location.origin while
-    // `event.source` does not match the reassigned `window.parent`.
+    // Real VS Code host preload messages share window.location.origin and carry
+    // the preload frame as `event.source` (which does not equal the reassigned
+    // `window.parent` in real VS Code webviews).
+    const preloadHostFrame = {} as unknown as Window;
     await dispatchHostMessage(
       {
         type: 'webShellBootstrapError',
@@ -189,7 +203,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
           stderr: stderrText,
         },
       },
-      { source: null, origin: window.location.origin },
+      { source: preloadHostFrame, origin: window.location.origin },
     );
 
     const alert = container.querySelector(
@@ -296,6 +310,131 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       );
     }
     expect(mocks.embeddedProps.current?.baseUrl).toBe('http://127.0.0.1:4101');
+  });
+
+  it('accepts host permission decisions when event.source differs from reassigned window.parent while blocking child frames, null source, and foreign origins', async () => {
+    await renderEmbedded();
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4101',
+        token: 'legit-token',
+        workspaceCwd: '/workspace',
+        hostKind: 'view',
+      },
+    });
+    const onTranscriptChange = mocks.embeddedProps.current
+      ?.onTranscriptChange as ((blocks: unknown[]) => void) | undefined;
+    await act(async () => {
+      onTranscriptChange?.([
+        {
+          id: 'perm-1',
+          kind: 'permission',
+          requestId: 'req-1',
+          resolved: false,
+          title: 'Write a.txt',
+          options: [],
+          preview: { kind: 'key_value', rows: [] },
+          toolCall: {
+            content: [
+              {
+                type: 'diff',
+                path: '/workspace/a.txt',
+                oldText: 'old',
+                newText: 'new',
+              },
+            ],
+          },
+        },
+      ]);
+    });
+
+    // Foreign origin, null source, and nested child iframe must all be blocked.
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    try {
+      await dispatchHostMessage(
+        {
+          type: 'webShellPermissionDecision',
+          data: { decision: 'allow', requestId: 'req-1' },
+        },
+        { origin: 'http://127.0.0.1:4101', source: {} as unknown as Window },
+      );
+      await dispatchHostMessage(
+        {
+          type: 'webShellPermissionDecision',
+          data: { decision: 'allow', requestId: 'req-1' },
+        },
+        { origin: window.location.origin, source: null },
+      );
+      await dispatchHostMessage(
+        {
+          type: 'webShellPermissionDecision',
+          data: { decision: 'allow', requestId: 'req-1' },
+        },
+        { origin: window.location.origin, source: iframe.contentWindow },
+      );
+      expect(mocks.respondToPendingPermission).not.toHaveBeenCalled();
+    } finally {
+      iframe.remove();
+    }
+
+    // Real VS Code preload frame: same origin, non-null source distinct from
+    // `window.parent` (which VS Code preload reassigns to `window` or deletes).
+    const preloadParent = {} as unknown as Window;
+    expect(preloadParent).not.toBe(window.parent);
+    await dispatchHostMessage(
+      {
+        type: 'webShellPermissionDecision',
+        data: { decision: 'allow', requestId: 'req-1' },
+      },
+      { origin: window.location.origin, source: preloadParent },
+    );
+    expect(mocks.respondToPendingPermission).toHaveBeenCalledWith(
+      'req-1',
+      'allow',
+    );
+  });
+
+  it('ignores copyCommand from foreign or opaque origins and honors same-origin copyCommand', async () => {
+    await renderEmbedded();
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4101',
+        token: 'legit-token',
+        workspaceCwd: '/workspace',
+        hostKind: 'view',
+      },
+    });
+    const onTranscriptChange = mocks.embeddedProps.current
+      ?.onTranscriptChange as ((blocks: unknown[]) => void) | undefined;
+    await act(async () => {
+      onTranscriptChange?.([
+        { id: 'u1', kind: 'user', text: 'hello' },
+        { id: 'a1', kind: 'assistant', text: 'secret reply' },
+      ]);
+    });
+    mocks.vscode.postMessage.mockClear();
+
+    for (const origin of ['http://127.0.0.1:4101', 'null']) {
+      await dispatchHostMessage(
+        { type: 'copyCommand', data: { action: 'copyLastReply' } },
+        { origin },
+      );
+    }
+    expect(mocks.vscode.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'copyToClipboard' }),
+    );
+
+    await dispatchHostMessage(
+      { type: 'copyCommand', data: { action: 'copyLastReply' } },
+      { origin: window.location.origin },
+    );
+    expect(mocks.vscode.postMessage).toHaveBeenCalledWith({
+      type: 'copyToClipboard',
+      data: { text: 'secret reply' },
+    });
   });
 
   it('renders non-dismissible runtime crash banner preserved across subsequent notices', async () => {
@@ -435,6 +574,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
         }) => void)
       | undefined;
     expect(onUserMessageEditRequest).toBeTypeOf('function');
+    expect(onSessionChange).toBeTypeOf('function');
     await act(async () => {
       onSessionChange?.({
         type: 'submit',
@@ -448,6 +588,11 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
           kind: 'user',
           text: 'original prompt',
           promptId: 'daemon-p1',
+        },
+        {
+          id: 'a-1',
+          kind: 'assistant',
+          text: 'PRE_RELOAD_REPLY',
         },
         {
           id: 'perm-1',
@@ -471,6 +616,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       ]);
       onUserMessageEditRequest?.(0, 'original prompt');
     });
+    expect(mocks.composerSetText).toHaveBeenLastCalledWith('STALE_QUEUED');
     expect(container.textContent).toContain('Editing message');
     expect(mocks.vscode.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'openDiff' }),
@@ -487,7 +633,8 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     });
     expect(container.textContent).toContain('STALE_AUTH_FAILURE');
 
-    // Crash, click Reload, and re-bootstrap with unauthenticated replay.
+    // Crash, click Reload, and verify stale transcript/diff state is cleared
+    // before the new shell mounts.
     await dispatchHostMessage({
       type: 'webShellBootstrapError',
       data: {
@@ -509,6 +656,17 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       type: 'webShellPermissionState',
       data: { pending: false },
     });
+
+    // Pin `transcriptBlocksRef.current = []`: a same-origin copyCommand on the
+    // pre-bootstrap screen must not copy the pre-Reload reply.
+    mocks.vscode.postMessage.mockClear();
+    await dispatchHostMessage({
+      type: 'copyCommand',
+      data: { action: 'copyLastReply' },
+    });
+    expect(mocks.vscode.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'copyToClipboard' }),
+    );
 
     await dispatchHostMessage({
       type: 'webShellBootstrap',
@@ -661,6 +819,55 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     expect(recoveredHistoryBtn?.disabled).toBe(false);
     expect(
       container.querySelector('[aria-label="Loading conversation…"]'),
+    ).toBeNull();
+  });
+
+  it('clears insightProgress on Reload for an authenticated session', async () => {
+    await renderEmbedded();
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4101',
+        token: 'token-1',
+        workspaceCwd: '/workspace',
+        sessionId: 'session-1',
+        hostKind: 'view',
+      },
+    });
+    await dispatchHostMessage({
+      type: 'authState',
+      data: { authenticated: true },
+    });
+    await dispatchHostMessage({
+      type: 'insightProgress',
+      data: { stage: 'Analyzing', progress: 42 },
+    });
+    expect(
+      container.querySelector('[data-testid="insight-status"]'),
+    ).not.toBeNull();
+
+    await dispatchHostMessage({
+      type: 'webShellBootstrapError',
+      data: {
+        message: 'Qwen Code stopped unexpectedly (exit code 1).',
+        stderr: 'crash',
+      },
+    });
+    await act(async () => {
+      findButton('Reload').click();
+    });
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4102',
+        token: 'token-2',
+        workspaceCwd: '/workspace',
+        sessionId: 'session-1',
+        hostKind: 'view',
+      },
+    });
+    expect(
+      container.querySelector('[data-testid="insight-status"]'),
     ).toBeNull();
   });
 

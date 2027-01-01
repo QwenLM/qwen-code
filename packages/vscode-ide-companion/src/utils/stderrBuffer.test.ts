@@ -121,6 +121,30 @@ describe('StderrBuffer', () => {
     const overCapCred = new StderrBuffer();
     overCapCred.append(`Authorization: Bearer ${'A'.repeat(5000)}\n`);
     expect(overCapCred.toString()).toBe('');
+
+    const crlfCred = new StderrBuffer(12);
+    crlfCred.append('Authorization: Bearer secret123456\r\n');
+    expect(crlfCred.toString()).toBe('');
+  });
+
+  it('preserves a complete bare-CR overwrite frame after an evicted progress prefix', () => {
+    const single = new StderrBuffer(64);
+    single.append(`${'p'.repeat(70)}\rError: boom\n`);
+    expect(single.toString()).toBe('Error: boom');
+
+    const crlf = new StderrBuffer(64);
+    crlf.append(`${'p'.repeat(70)}\rError: boom\r\n`);
+    expect(crlf.toString()).toBe('Error: boom');
+
+    const withNext = new StderrBuffer(64);
+    withNext.append(`${'p'.repeat(70)}\rError: boom\nNext\n`);
+    expect(withNext.toString()).toBe('Error: boom\nNext');
+
+    const credAfterCr = new StderrBuffer(64);
+    credAfterCr.append(
+      `${'p'.repeat(70)}\rAuthorization: Bearer live-secret-123456\n`,
+    );
+    expect(credAfterCr.toString()).toBe('Authorization: <redacted>');
   });
 
   it('preserves a complete first retained line when eviction lands on a newline boundary', () => {

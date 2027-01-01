@@ -56,6 +56,10 @@ function sanitizeStderrText(raw: string): string {
     .replace(BIDI_OVERRIDE_RE, '');
 }
 
+function isLineBoundaryByte(byte: number): boolean {
+  return byte === 0x0a || byte === 0x0d;
+}
+
 /**
  * Bounded UTF-8 byte buffer that retains only the trailing `maxBytes` of
  * stderr output, strips ANSI/control/bidi sequences, and redacts credentials
@@ -92,10 +96,12 @@ export class StderrBuffer {
     if (buf.length >= this.maxBytes) {
       const sliceStart = buf.length - this.maxBytes;
       if (sliceStart > 0) {
-        this.headMidLine = buf[sliceStart - 1] !== 0x0a;
+        this.headMidLine = !isLineBoundaryByte(buf[sliceStart - 1]!);
       } else if (this.totalBytes > 0) {
         const lastChunk = this.chunks[this.chunks.length - 1]!;
-        this.headMidLine = lastChunk[lastChunk.length - 1] !== 0x0a;
+        this.headMidLine = !isLineBoundaryByte(
+          lastChunk[lastChunk.length - 1]!,
+        );
       } else {
         this.headMidLine = false;
       }
@@ -128,7 +134,7 @@ export class StderrBuffer {
           excess = 0;
         }
       }
-      this.headMidLine = lastEvictedByte !== 0x0a;
+      this.headMidLine = !isLineBoundaryByte(lastEvictedByte);
     }
 
     if (this.chunks.length > MAX_CHUNK_FRAGMENTS) {
@@ -176,14 +182,23 @@ export class StderrBuffer {
     }
 
     // If eviction cut into the middle of the leading line, drop that partial
-    // line unconditionally so a credential whose prefix was evicted or a
+    // prefix unconditionally (or snap to the final bare-CR overwrite frame
+    // within that line) so a credential whose prefix was evicted or a
     // truncated escape introducer can never leak through.
     if (this.headMidLine && start < end) {
       const nl = raw.indexOf(0x0a, start);
-      if (nl === -1) {
-        return '';
+      let crSearchEnd = nl === -1 ? end - 1 : nl - 1;
+      while (crSearchEnd >= start && raw[crSearchEnd] === 0x0d) {
+        crSearchEnd -= 1;
       }
-      start = nl + 1;
+      const cr = crSearchEnd >= start ? raw.lastIndexOf(0x0d, crSearchEnd) : -1;
+      if (cr >= start) {
+        start = cr + 1;
+      } else if (nl === -1) {
+        return '';
+      } else {
+        start = nl + 1;
+      }
     }
 
     if (start >= end) {

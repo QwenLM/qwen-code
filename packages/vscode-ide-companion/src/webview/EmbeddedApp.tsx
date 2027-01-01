@@ -451,6 +451,24 @@ function isVisibleSession(session: DaemonSessionSummary): boolean {
   );
 }
 
+function isDescendantFrame(root: Window, source: MessageEventSource): boolean {
+  for (let i = 0; i < root.frames.length; i += 1) {
+    const child = root.frames[i];
+    if (child === source) return true;
+    try {
+      if (child && isDescendantFrame(child, source)) return true;
+    } catch {
+      // Cross-origin child frames cannot be traversed and are already
+      // rejected by the top-level `event.origin !== window.location.origin` gate.
+    }
+  }
+  return false;
+}
+
+function isNonChildHostSource(source: MessageEventSource | null): boolean {
+  return source !== null && !isDescendantFrame(window, source);
+}
+
 export function EmbeddedApp() {
   const vscode = useVSCode();
   const language = useMemo(readLanguage, []);
@@ -1219,11 +1237,15 @@ export function EmbeddedApp() {
       } else if (message.type === 'permissionDiffClosed') {
         const requestId = (message.data as { requestId?: unknown } | null)
           ?.requestId;
-        // Same source gate as the decision handler below: MCP apps and artifact
-        // previews run in scriptable sandboxed iframes inside this webview and
-        // can postMessage here. This is not a vote, but it does flip who owns
-        // the edit preview, so only the preload parent frame may send it.
-        if (typeof requestId === 'string' && event.source === window.parent) {
+        // Origin was already verified at the top of `receiveBootstrap`; also
+        // require a non-null, non-child source so sourceless synthetic events
+        // and same-origin nested frames cannot flip preview ownership, without
+        // comparing against `window.parent` (which VS Code preload deletes or
+        // reassigns to `window`).
+        if (
+          typeof requestId === 'string' &&
+          isNonChildHostSource(event.source)
+        ) {
           openPermissionDiffsRef.current.delete(requestId);
           if (webShellPermissionRequestIdRef.current === requestId) {
             dismissedPermissionDiffIdRef.current = requestId;
@@ -1238,7 +1260,7 @@ export function EmbeddedApp() {
         const decision = decisionData?.decision;
         const requestId = decisionData?.requestId;
         const isHostDecision =
-          event.source === window.parent &&
+          isNonChildHostSource(event.source) &&
           requestId === webShellPermissionRequestIdRef.current;
         if (
           (decision === 'allow' || decision === 'reject') &&
@@ -1531,16 +1553,20 @@ export function EmbeddedApp() {
     transcriptBlocksRef.current = [];
     focusedPermissionRequestIdRef.current = undefined;
     contextMenuRowKeyRef.current = null;
+    previousTranscriptQueryRef.current = '';
+    clearInsight();
     closeOpenPermissionDiffs();
     setRuntime(null);
     setRuntimeError(undefined);
     setHostNotice(undefined);
     setAuthError(undefined);
+    setSessionSearchQuery('');
+    setSessionSearchError(undefined);
     setEditingMessage(undefined);
     setSwitchingSessionId(undefined);
     setCreatingSession(false);
     vscode.postMessage({ type: 'webShellReady', data: {} });
-  }, [closeOpenPermissionDiffs, vscode]);
+  }, [clearInsight, closeOpenPermissionDiffs, vscode]);
 
   const showOutputLogs = useCallback(() => {
     vscode.postMessage({ type: 'webShellShowOutput', data: {} });
