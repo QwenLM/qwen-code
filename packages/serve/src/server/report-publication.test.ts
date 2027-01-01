@@ -519,7 +519,12 @@ describe('report publication preflight', () => {
     ['Password History', 'AKIAIOSFODNN7EXA'],
     ['Secret Name', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0'],
     ['Secret Name', 'P@ssw0rd'],
+    ['Secret Name', 'Winter2024!'],
+    ['Secret Name', 'Correct-Horse-1'],
+    ['Secret Name', 'My-Passw0rd'],
+    ['Secret Name', 'Q7.Zebra-Lane'],
     ['Secret Name', '9f8e7d6c5b4a3f2e1d0c9b8a7f6e'],
+    ['Secret Name', 'abcdefabcdefabcdefabcdefabcdef'],
     ['Secret Name', 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi'],
   ])(
     'blocks recognisable credentials under descriptive column %s / %s',
@@ -544,6 +549,7 @@ describe('report publication preflight', () => {
     'Password History: Tr0ub4dor&3',
     'Secret Name: 9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c',
     'Password History: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0',
+    'Secret Name: all good\nTr0ub4dor&3',
   ])('blocks unformatted secrets in descriptive prose: %s', (value) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, {
@@ -791,9 +797,16 @@ describe('report publication preflight', () => {
     ['Secret Name', 'webhook signing key'],
     ['Secret Name', 'configured at deploy time'],
     ['Secret Name', 'OAuth2.0'],
+    ['Secret Name', 'TLS1.3'],
+    ['Secret Name', 'v2.1.0'],
     ['Token Notes', 'issued by the server'],
     ['Password Notes', 'at least twelve characters'],
     ['Password Notes', 'never reuse across accounts'],
+    ['Password History', 'none, Token usage: 128'],
+    ['Token Lifetime', '30 days, Token usage: 128'],
+    ['Secret Name', 'prod token, Token usage: 128'],
+    ['Password Notes', 'none, Rotation: 90 days'],
+    ['Token Notes', 'issued by the server, Rotation: daily'],
     ['Token Average', '128'],
     ['Password Fingerprint', 'enabled'],
     ['Secret Classification', 'internal'],
@@ -903,6 +916,13 @@ describe('report publication preflight', () => {
       'health',
       'grade',
       'level',
+      'retention',
+      'entropy',
+      'custodian',
+      'posture',
+      'velocity',
+      'tier',
+      'drift',
     ]) {
       const doc = {
         ...report,
