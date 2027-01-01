@@ -360,6 +360,69 @@ describe.skipIf(process.platform === 'win32')('external pool worker', () => {
     await expect(fs.access(installed)).resolves.toBeUndefined();
   });
 
+  it.each(['a', 'z'])(
+    'never serves a drained binding from another directory (%s)',
+    async (copy) => {
+      const stderr = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      const boot = await prepare('m');
+      await fs.cp(
+        path.join(root, 'contexts/m'),
+        path.join(root, 'contexts', copy),
+        { recursive: true },
+      );
+      await register('m');
+      expect((await register(copy)).status).toBe(200);
+      const proof = await drain(boot);
+      expect(proof.body['state']).toBe('drained');
+      const refused = {
+        status: 409,
+        body: { code: 'managed_runtime_pool_drained' },
+      };
+      expect(await register(copy)).toMatchObject(refused);
+
+      vi.mocked(buildManagedExternalPoolSlot).mockClear();
+      await restart();
+      const messages = stderr.mock.calls.map(([line]) => String(line));
+      stderr.mockRestore();
+      expect(buildManagedExternalPoolSlot).not.toHaveBeenCalled();
+      expect(messages).toEqual([
+        expect.stringContaining(
+          `binding ${copy} was not restored: managed_runtime_pool_drained`,
+        ),
+      ]);
+      expect((await attest(boot)).status).toBe(401);
+      expect(await drain(boot)).toEqual(proof);
+      expect(await register(copy)).toMatchObject(refused);
+    },
+  );
+
+  it('does not serve a binding whose saved drain it cannot read', async () => {
+    const a = await prepare('a');
+    await register('a');
+    await drain(a);
+    const marker = path.join(root, 'contexts/a/drained.json');
+    const saved = JSON.parse(await fs.readFile(marker, 'utf8'));
+    for (const broken of [
+      null,
+      false,
+      {},
+      { ...saved, state: 'undrained' },
+      { ...saved, proof: {} },
+      { ...saved, receipts: undefined },
+    ]) {
+      await fs.writeFile(marker, JSON.stringify(broken));
+      await restart();
+      expect((await attest(a)).status).toBe(503);
+      expect((await drain(a)).status).toBe(409);
+      expect((await register('a')).status).toBe(400);
+    }
+    await fs.writeFile(marker, JSON.stringify(saved));
+    await restart();
+    expect((await drain(a)).body).toMatchObject(saved);
+  });
+
   it('does not report a drain that it could not save', async () => {
     const a = await prepare('a');
     await register('a');
@@ -415,8 +478,8 @@ describe.skipIf(process.platform === 'win32')('external pool worker', () => {
     const messages = stderr.mock.calls.map(([line]) => String(line));
     stderr.mockRestore();
     expect(messages.filter((line) => line.includes('not restored'))).toEqual([
-      expect.stringContaining('binding a was'),
       expect.stringContaining('binding broken was'),
+      expect.stringContaining('binding a was'),
     ]);
     expect((await attest(b)).status).toBe(200);
     // A 401 or 409 here would count as another identity and block the binding.

@@ -168,6 +168,11 @@ const IDENTITY_CLOSING = refusal(
   'managed_runtime_pool_identity_closing',
   'Managed Runtime pool slot identity is closing and cannot be replayed.',
 );
+const BINDING_DRAINED = refusal(
+  409,
+  'managed_runtime_pool_drained',
+  'This binding was drained and cannot be served again.',
+);
 
 const UNAVAILABLE_SLOT: SlotRuntime = {
   unavailable: true,
@@ -585,6 +590,9 @@ export async function startManagedRuntimePoolWorker(
     }
     const findConflict = (): PoolAnswer | undefined => {
       if (isClosing) return POOL_CLOSING;
+      if (slotsByIdentity.get(identityKey)?.publication?.isDrained) {
+        return BINDING_DRAINED;
+      }
       const known = [
         slotsByIdentity.get(identityKey),
         slotsByTokenHash.get(tokenHash),
@@ -727,11 +735,7 @@ export async function startManagedRuntimePoolWorker(
         './managed-external-pool-slot.js'
       );
       return (await readManagedExternalDrained(directory))
-        ? refusal(
-            409,
-            'managed_runtime_pool_drained',
-            'This binding was drained and cannot be served again.',
-          )
+        ? BINDING_DRAINED
         : await registerExternal(pool, boot);
     } catch {
       return INVALID_REQUEST;
@@ -745,24 +749,11 @@ export async function startManagedRuntimePoolWorker(
     await mkdir(pool.contextsDirectory, { recursive: true, mode: 0o700 });
     const { drainedManagedExternalPoolSlot, readManagedExternalDrained } =
       await import('./managed-external-pool-slot.js');
-    for (const name of (await readdir(pool.contextsDirectory)).sort()) {
-      if (!EXTERNAL_CONTEXT_NAME.test(name)) continue;
-      const directory = path.join(pool.contextsDirectory, name);
-      let boot: ManagedExternalContextBoot | undefined;
-      let answer: PoolAnswer;
-      try {
-        boot = await pool.readBoot(path.join(directory, 'boot.json'));
-        const drained = await readManagedExternalDrained(directory);
-        answer = drained
-          ? commitSlot(
-              boot,
-              drainedManagedExternalPoolSlot(directory, boot, drained),
-            )
-          : await registerExternal(pool, boot);
-      } catch {
-        answer = INVALID_REQUEST;
-      }
-      if (answer.status === 200) continue;
+    const notRestored = (
+      name: string,
+      boot: ManagedExternalContextBoot | undefined,
+      answer: PoolAnswer,
+    ): void => {
       process.stderr.write(
         `qwen managed-runtime-worker: binding ${name} was not restored: ${answer.body['code']}\n`,
       );
@@ -781,6 +772,32 @@ export async function startManagedRuntimePoolWorker(
       ) {
         commitSlot(boot, UNAVAILABLE_SLOT);
       }
+    };
+    // All drained bindings come first, so that no other directory with the
+    // identity of one starts it again.
+    const undrained: Array<[string, ManagedExternalContextBoot]> = [];
+    for (const name of (await readdir(pool.contextsDirectory)).sort()) {
+      if (!EXTERNAL_CONTEXT_NAME.test(name)) continue;
+      const directory = path.join(pool.contextsDirectory, name);
+      let boot: ManagedExternalContextBoot | undefined;
+      try {
+        boot = await pool.readBoot(path.join(directory, 'boot.json'));
+        const drained = await readManagedExternalDrained(directory);
+        if (drained) {
+          commitSlot(
+            boot,
+            drainedManagedExternalPoolSlot(directory, boot, drained),
+          );
+        } else {
+          undrained.push([name, boot]);
+        }
+      } catch {
+        notRestored(name, boot, INVALID_REQUEST);
+      }
+    }
+    for (const [name, boot] of undrained) {
+      const answer = await registerExternal(pool, boot);
+      if (answer.status !== 200) notRestored(name, boot, answer);
     }
   };
 
