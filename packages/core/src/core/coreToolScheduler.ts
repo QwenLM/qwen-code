@@ -250,6 +250,11 @@ import {
 import type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 export type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 import {
+  createErrorResponse,
+  getModelFacingToolName,
+  type CoreToolCallResponseInfo,
+} from './core-tool-scheduler-responses.js';
+import {
   formatDenialStateLog,
   isApproveOutcome,
   isDenialFallbackReason,
@@ -702,10 +707,6 @@ export type ScheduledToolCall = {
   invocation: AnyToolInvocation;
   startTime?: number;
   outcome?: ToolConfirmationOutcome;
-};
-
-type CoreToolCallResponseInfo = ToolCallResponseInfo & {
-  executionStatus: ToolExecutionStatus;
 };
 
 export type ErroredToolCall = {
@@ -1263,46 +1264,6 @@ type SchedulerToolCallRequestInfo = ToolCallRequestInfo & {
   bridgeResolutionError?: {
     error: Error;
     type: ToolErrorType;
-  };
-};
-
-function getModelFacingToolName(request: ToolCallRequestInfo): string {
-  return (
-    (request as SchedulerToolCallRequestInfo).modelFacingName ?? request.name
-  );
-}
-
-const createErrorResponse = (
-  request: ToolCallRequestInfo,
-  error: Error,
-  errorType: ToolErrorType,
-  executionStatus: ToolExecutionStatus,
-  artifacts?: ToolArtifact[],
-  resultDisplay?: ToolResultDisplay,
-): CoreToolCallResponseInfo => {
-  const errorMessage =
-    getModelFacingToolName(request) === ToolNames.TOOL_CALL &&
-    executionStatus === 'not_started' &&
-    !error.message.startsWith(DEFERRED_TOOL_CALL_REFUSAL_PREFIX)
-      ? `${DEFERRED_TOOL_CALL_REFUSAL_PREFIX}${error.message}`
-      : error.message;
-  return {
-    callId: request.callId,
-    error,
-    responseParts: [
-      {
-        functionResponse: {
-          id: request.callId,
-          name: getModelFacingToolName(request),
-          response: { error: errorMessage },
-        },
-      },
-    ],
-    resultDisplay: resultDisplay ?? error.message,
-    errorType,
-    executionStatus,
-    contentLength: errorMessage.length,
-    ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
   };
 };
 
