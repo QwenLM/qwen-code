@@ -44,11 +44,6 @@ export interface SubSessionSpawnRequest {
     | 'max';
   /** Optional display name for the sub-session in the session list. */
   name?: string;
-  /**
-   * Optional approval mode applied at spawn. Canonical `session/set_mode`
-   * ids only.
-   */
-  approvalMode?: 'plan' | 'default' | 'auto-edit' | 'auto' | 'yolo';
   /** Registered workspace (absolute path or id) to run the sub-session in;
    * absent means the caller's workspace. */
   workspace?: string;

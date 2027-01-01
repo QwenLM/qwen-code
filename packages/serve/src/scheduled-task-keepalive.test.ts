@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   readCronTasks,
@@ -331,6 +332,7 @@ describe('scheduled-task keepalive', () => {
         workspaceCwd: workspace,
         sourceType: 'scheduled_task',
         sourceId: 'a',
+        approvalMode: ApprovalMode.AUTO,
       },
     ]);
     readMetadata.mockRestore();
@@ -516,6 +518,7 @@ describe('scheduled-task keepalive', () => {
       expect(restoreSession).toHaveBeenCalledWith({
         sessionId: 'sess-1',
         workspaceCwd: workspace,
+        approvalMode: ApprovalMode.AUTO,
       });
       expect(resumeSession).not.toHaveBeenCalled();
     } finally {
@@ -634,6 +637,7 @@ describe('scheduled-task keepalive', () => {
     expect(restoreSession).toHaveBeenCalledWith({
       sessionId: 'sess-1',
       workspaceCwd: workspace,
+      approvalMode: ApprovalMode.AUTO,
     });
     expect(resumeSession).not.toHaveBeenCalled();
   });

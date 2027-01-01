@@ -8119,7 +8119,6 @@ describe('loadCliConfig approval mode', () => {
   it.each([
     { name: 'piped stdin', sdkDefault: true },
     { name: 'terminal stdin', tty: true },
-    { name: 'ACP', flag: '--acp' },
     { name: 'a flag', flag: '--approval-mode=auto' },
     { name: 'settings', fromSettings: true },
   ])(

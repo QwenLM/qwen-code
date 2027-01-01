@@ -38,10 +38,12 @@ export function resolveUnattendedAcpChildApprovalModeForWorkspace(
     const loaded = readSettingsSnapshot(workspaceCwd, {
       environment: process.env,
       workspaceTrusted: true,
+      tolerateUnsupportedVersion: true,
     });
     const value = loaded.merged.tools?.approvalMode;
     if (value !== undefined && value !== null) {
-      settingsApprovalMode = typeof value === 'string' ? value : String(value);
+      if (typeof value !== 'string') return ApprovalMode.DEFAULT;
+      settingsApprovalMode = value;
     }
   } catch (error) {
     // Settings-read failure: fail closed (no elevation). Treat as a present

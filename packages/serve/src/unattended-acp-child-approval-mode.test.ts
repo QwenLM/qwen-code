@@ -99,6 +99,32 @@ describe('resolveUnattendedAcpChildApprovalModeForWorkspace', () => {
     );
   });
 
+  it('fails closed for a one-element array pin instead of coercing it to yolo', async () => {
+    const qwenDir = path.join(workspace, '.qwen');
+    await fs.mkdir(qwenDir, { recursive: true });
+    await fs.writeFile(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({ tools: { approvalMode: ['yolo'] } }),
+      'utf8',
+    );
+    expect(resolveUnattendedAcpChildApprovalModeForWorkspace(workspace)).toBe(
+      ApprovalMode.DEFAULT,
+    );
+  });
+
+  it('honors a plan pin when $version is an unsupported string', async () => {
+    const qwenDir = path.join(workspace, '.qwen');
+    await fs.mkdir(qwenDir, { recursive: true });
+    await fs.writeFile(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({ $version: '4', tools: { approvalMode: 'plan' } }),
+      'utf8',
+    );
+    expect(resolveUnattendedAcpChildApprovalModeForWorkspace(workspace)).toBe(
+      ApprovalMode.PLAN,
+    );
+  });
+
   it('keeps safe-mode workspaces on default even when a pin is present', async () => {
     process.env['QWEN_CODE_SAFE_MODE'] = '1';
     await writeWorkspaceApprovalMode('auto');

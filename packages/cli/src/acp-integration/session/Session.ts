@@ -3645,8 +3645,11 @@ export class Session implements SessionContext {
           // an implicit DEFAULT to AUTO makes a later follow-up from that
           // caller fail `approval_mode_incompatible`, and the attached host
           // never sees the child's writes (R2-1). Cron fires stay on the
-          // unattended resolver below.
-          approvalMode: this.config.getApprovalMode(),
+          // unattended resolver below. Follow-ups name `sessionId`; the
+          // bridge rejects that combined with `approvalMode`.
+          ...(req.sessionId === undefined
+            ? { approvalMode: this.config.getApprovalMode() }
+            : {}),
         });
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(

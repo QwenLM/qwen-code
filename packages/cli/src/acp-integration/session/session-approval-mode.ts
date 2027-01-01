@@ -33,15 +33,14 @@ export function readWorkspaceApprovalModePin(targetDir: string): {
     const loaded = readSettingsSnapshot(targetDir, {
       environment: process.env,
       workspaceTrusted: true,
+      tolerateUnsupportedVersion: true,
     });
     const value = loaded.merged.tools?.approvalMode;
     if (value === undefined || value === null) return { unreadable: false };
-    // Any present value is a pin. A non-string or blank value is passed
-    // through so the shared resolver fails closed instead of elevating.
-    return {
-      pin: typeof value === 'string' ? value : String(value),
-      unreadable: false,
-    };
+    // A non-string pin (e.g. `["yolo"]`) must fail closed: String() would
+    // coerce a one-element array into a valid mode and elevate.
+    if (typeof value !== 'string') return { unreadable: true };
+    return { pin: value, unreadable: false };
   } catch {
     return { unreadable: true };
   }

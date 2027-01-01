@@ -31,6 +31,7 @@
 import * as fsSync from 'node:fs';
 import * as path from 'node:path';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
+import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   readCronTasks,
   updateCronTasks,
@@ -91,6 +92,7 @@ export interface KeepaliveBridge {
     workspaceCwd: string;
     sourceType?: string;
     sourceId?: string;
+    approvalMode?: ApprovalMode;
   }): Promise<unknown>;
   spawnOrAttach(req: {
     workspaceCwd: string;
@@ -119,6 +121,21 @@ export interface KeepaliveSessionResumeRequest {
   workspaceCwd: string;
   sourceType?: string;
   sourceId?: string;
+  approvalMode?: ApprovalMode;
+}
+
+function keepaliveResumeRequest(
+  sessionId: string,
+  boundWorkspace: string,
+  metadata: { sourceType?: string; sourceId?: string } = {},
+): KeepaliveSessionResumeRequest {
+  return {
+    sessionId,
+    workspaceCwd: boundWorkspace,
+    ...metadata,
+    approvalMode:
+      resolveUnattendedAcpChildApprovalModeForWorkspace(boundWorkspace),
+  };
 }
 
 export function beginKeepaliveSessionResume(
@@ -394,11 +411,7 @@ export function startScheduledTaskKeepalive(
         }).readCreationMetadata(sessionId);
         const { completion: resume, deadline } = beginKeepaliveSessionResume(
           { resumeSession: restoreSession },
-          {
-            sessionId,
-            workspaceCwd: boundWorkspace,
-            ...metadata,
-          },
+          keepaliveResumeRequest(sessionId, boundWorkspace, metadata),
           reviveTimeoutMs,
         );
         // Clear the in-flight guard on the resume's TRUE settlement (not the
@@ -565,12 +578,7 @@ export function startScheduledTaskKeepalive(
 
 /** The slice of the bridge rehydration needs — narrowed for testability. */
 export interface RehydrateBridge {
-  resumeSession(req: {
-    sessionId: string;
-    workspaceCwd: string;
-    sourceType?: string;
-    sourceId?: string;
-  }): Promise<unknown>;
+  resumeSession(req: KeepaliveSessionResumeRequest): Promise<unknown>;
 }
 
 export interface RehydrateResult {
@@ -633,11 +641,9 @@ export async function rehydrateScheduledTaskSessions(deps: {
     const metadata = await new SessionService(boundWorkspace, {
       ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     }).readCreationMetadata(sessionId);
-    const resume = restoreSession({
-      sessionId,
-      workspaceCwd: boundWorkspace,
-      ...metadata,
-    });
+    const resume = restoreSession(
+      keepaliveResumeRequest(sessionId, boundWorkspace, metadata),
+    );
     // resumeSession isn't abortable, so a timed-out resume keeps running
     // in the background. Swallow its eventual settlement up front so it can't
     // raise an unhandled rejection once we've stopped awaiting it below.

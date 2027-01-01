@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   mockClient,
   mockConfig,
@@ -63,5 +64,44 @@ describe('Session sub-session spawner approval mode', () => {
     } finally {
       fs.rmSync(workspace, { recursive: true, force: true });
     }
+  });
+
+  it('forwards the caller live YOLO mode on a same-workspace spawn', async () => {
+    mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
+    const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock.calls[0]?.[0];
+    expect(spawn).toBeTypeOf('function');
+    vi.mocked(mockClient.extMethod).mockResolvedValue({
+      sessionId: 'child-yolo',
+    });
+    await spawn?.({
+      prompt: 'delegate under yolo',
+      completion: 'first-turn',
+    });
+    expect(mockClient.extMethod).toHaveBeenLastCalledWith(
+      SERVE_CONTROL_EXT_METHODS.createSubSession,
+      expect.objectContaining({ approvalMode: ApprovalMode.YOLO }),
+    );
+  });
+
+  it('omits approvalMode when continuing an existing child session', async () => {
+    mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
+    const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock.calls[0]?.[0];
+    expect(spawn).toBeTypeOf('function');
+    vi.mocked(mockClient.extMethod).mockResolvedValue({
+      sessionId: 'kid',
+    });
+    await spawn?.({
+      prompt: 'continue the child',
+      completion: 'sent',
+      sessionId: 'kid',
+    });
+    const params = vi.mocked(mockClient.extMethod).mock.calls.at(-1)?.[1] as
+      | Record<string, unknown>
+      | undefined;
+    expect(params).toMatchObject({
+      sessionId: 'kid',
+      prompt: 'continue the child',
+    });
+    expect(params).not.toHaveProperty('approvalMode');
   });
 });

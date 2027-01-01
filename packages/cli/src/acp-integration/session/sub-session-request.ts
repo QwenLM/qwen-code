@@ -68,7 +68,6 @@ export function subSessionCreateParams(
     ...(req.model ? { model: req.model } : {}),
     ...(req.reasoningEffort ? { reasoningEffort: req.reasoningEffort } : {}),
     ...(req.name ? { name: req.name } : {}),
-    ...(req.approvalMode ? { approvalMode: req.approvalMode } : {}),
     ...(req.workspace !== undefined
       ? {
           workspace: req.workspace,

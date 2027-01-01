@@ -64,15 +64,37 @@ describe('readWorkspaceApprovalModePin', () => {
     ).toBe(ApprovalMode.DEFAULT);
   });
 
-  it('treats a present non-string pin as a pin and fails closed', () => {
+  it('fails closed on a present non-string pin without coercing it', () => {
     writeRaw(JSON.stringify({ tools: { approvalMode: 123 } }));
     expect(readWorkspaceApprovalModePin(workspace)).toEqual({
-      pin: '123',
-      unreadable: false,
+      unreadable: true,
     });
     expect(
       resolveSessionUnattendedChildApprovalMode(fakeConfig(workspace)),
     ).toBe(ApprovalMode.DEFAULT);
+  });
+
+  it('fails closed on a one-element array pin instead of coercing it to a mode', () => {
+    writeRaw(JSON.stringify({ tools: { approvalMode: ['yolo'] } }));
+    expect(readWorkspaceApprovalModePin(workspace)).toEqual({
+      unreadable: true,
+    });
+    expect(
+      resolveSessionUnattendedChildApprovalMode(fakeConfig(workspace)),
+    ).toBe(ApprovalMode.DEFAULT);
+  });
+
+  it('honors a pin when $version is an unsupported string', () => {
+    writeRaw(
+      JSON.stringify({ $version: '4', tools: { approvalMode: 'plan' } }),
+    );
+    expect(readWorkspaceApprovalModePin(workspace)).toEqual({
+      pin: 'plan',
+      unreadable: false,
+    });
+    expect(
+      resolveSessionUnattendedChildApprovalMode(fakeConfig(workspace)),
+    ).toBe(ApprovalMode.PLAN);
   });
 
   it('does not rewrite a version-less workspace settings file', () => {

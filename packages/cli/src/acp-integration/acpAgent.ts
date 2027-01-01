@@ -17342,12 +17342,23 @@ class QwenAgent implements Agent {
             // session would silently strip its approval restriction.
             // Session-agent sessions are pinned to DEFAULT too: every write
             // they make asks in the chat session (Config refuses other modes).
+            const previousMode = config.getApprovalMode();
+            // A missing file key is "no opinion". An argv-chosen process
+            // mode still restores after a temporary pin is deleted; a
+            // session that recorded its own mode (spawn/attach or
+            // session/set_mode) keeps that mode instead of folding to
+            // DEFAULT, which would park an unattended auto child.
+            const keepRecordedChoice =
+              !rawReloadApprovalMode &&
+              config.isApprovalModeExplicitlyChosen?.() === true &&
+              !hasExplicitProcessApprovalMode(this.argv);
             const reloadedSessionMode =
               isRestrictedApprovalModeConfig(config) ||
               config.isSessionAgentSession?.() === true
                 ? ApprovalMode.DEFAULT
-                : reloadedApprovalMode;
-            const previousMode = config.getApprovalMode();
+                : keepRecordedChoice
+                  ? previousMode
+                  : reloadedApprovalMode;
             const convergedMode = this.sessionApprovalModeConverged.get(id);
             if (
               reloadedSessionMode !== undefined &&

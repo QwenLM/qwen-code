@@ -37,7 +37,10 @@ export function foldReloadApprovalMode(
   if (!raw) {
     // A deleted key means the file has no opinion. When argv chose the
     // process mode, restore that mode so a temporary file pin cannot
-    // outlive the key (R1-3).
+    // outlive the key (R1-3). Callers must still keep a per-session
+    // recorded choice (spawn/attach, session/set_mode) when argv did
+    // not choose the process mode; folding those sessions to DEFAULT
+    // parks unattended auto children on the next unrelated reload.
     return explicitProcessChoice ? processMode : ApprovalMode.DEFAULT;
   }
   if (typeof raw === 'string') {
