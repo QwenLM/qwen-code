@@ -37,6 +37,7 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import type { ManagedSessionImportsProvider } from './managed-session-import-types';
 import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 import type { ManagedStatusProvider } from './status/managed-status-types';
 export type { ManagedStatusProvider } from './status/managed-status-types';
@@ -349,6 +350,7 @@ export interface ManagedSessionOptions {
   modelSelectionSupported?: boolean;
   reasoningEffortSupported?: boolean;
   models?: ManagedModelOption[];
+  sessionImportSupported?: boolean;
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -1357,6 +1359,7 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly sessionImports?: ManagedSessionImportsProvider;
   readonly workspaceGit?: WorkspaceGitReadClient;
   readonly gitDiscovery?: Pick<
     WorkspaceGitReadClient,

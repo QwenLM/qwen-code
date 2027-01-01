@@ -921,6 +921,41 @@ export class JavaManagedAgentClient {
     );
   }
 
+  createSessionImport(
+    request: Schemas['WebShellSessionImportCreateRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/create', request, signal);
+  }
+
+  refreshSessionImportUploadUrls(
+    request: Schemas['WebShellSessionImportUploadUrlsRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImportUploadPlan']> {
+    return this.post('/session-imports/upload-urls', request, signal);
+  }
+
+  startSessionImport(
+    request: Schemas['WebShellSessionImportStartRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/start', request, signal);
+  }
+
+  getSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/get', request, signal);
+  }
+
+  cancelSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/cancel', request, signal);
+  }
+
   getTranscript(
     request: Schemas['WebShellTranscriptRequest'],
     signal?: AbortSignal,

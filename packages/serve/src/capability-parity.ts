@@ -1002,8 +1002,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * `SESSION_RECOVERY_QUERY` reads a Session's recovery state and
  * `SESSION_RECOVERY_RECHECK` re-runs its recovery checks.
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
- * Workspace and user instructions are stored records pinned per Session, not
- * the daemon's QWEN.md files.
+ * Workspace and user instructions and Workspace rules are stored records pinned
+ * per Session, not the daemon's QWEN.md and rule files.
  * The `STATUS_*` labels expose the tenant-scoped Managed Service Status
  * surface (summary, sessions, incidents, channel-delivery retry, usage, and
  * performance) rather than the single-host daemon status document.
@@ -1075,6 +1075,8 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'WORKSPACE_INSTRUCTIONS_SET',
   'WORKSPACE_REMOVED_QUERY',
   'WORKSPACE_RESTORE',
+  'WORKSPACE_RULES_GET',
+  'WORKSPACE_RULES_IMPORT',
 ];
 
 /**

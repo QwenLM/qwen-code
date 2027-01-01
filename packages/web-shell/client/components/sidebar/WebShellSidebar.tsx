@@ -24,6 +24,7 @@ import {
   getSidebarBackgroundTagVariant,
 } from '../../utils/session-background-status';
 import { SessionBackgroundTag } from './SessionBackgroundTag';
+import { SessionRetargetShortcut } from './SessionRetargetShortcut';
 import {
   Fragment,
   useCallback,
@@ -7107,6 +7108,7 @@ export function WebShellSidebar({
         searchSnippet?: string | undefined;
         standalone?: StandaloneSessionRowAdapter;
         stack?: SessionStackInfo;
+        stackPageSessions?: readonly DaemonSessionSummary[];
         tree?: SessionTreeRenderOptions;
         recent?: boolean;
         ambiguousId?: boolean;
@@ -7596,20 +7598,35 @@ export function WebShellSidebar({
           <SessionGoalMarker goal={session.goal} onOpen={openRow} />
         ) : null;
       const activePrBadge = (
-        <SessionPrBadge
-          prs={session.prs ?? []}
-          sessionId={session.sessionId}
-          compact
-          watchIconOnly
-          onOpenPrConsole={prConsoleOpener(session)}
-          onActivate={
-            useActionSheet &&
-            touchActionSheetAvailable &&
-            sessionActionItems.has('details')
-              ? openRowActionSheet
-              : undefined
-          }
-        />
+        <>
+          {hasPrBadge && !detailsReadOnly && !options.ambiguousId && (
+            <SessionRetargetShortcut
+              sessions={
+                options.stackPageSessions ??
+                (isPrimaryStackSession(session)
+                  ? sourceScopedSessions
+                  : secondaryActiveSessions)
+              }
+              pinnedSessions={pinnedSessions}
+              session={session}
+              onOpen={openRow}
+            />
+          )}
+          <SessionPrBadge
+            prs={session.prs ?? []}
+            sessionId={session.sessionId}
+            compact
+            watchIconOnly
+            onOpenPrConsole={prConsoleOpener(session)}
+            onActivate={
+              useActionSheet &&
+              touchActionSheetAvailable &&
+              sessionActionItems.has('details')
+                ? openRowActionSheet
+                : undefined
+            }
+          />
+        </>
       );
       const details =
         detailed && !searchSnippet && !isEditing
@@ -8041,6 +8058,10 @@ export function WebShellSidebar({
       recencySort,
       getParentSessionDetails,
       getSessionStackDetails,
+      isPrimaryStackSession,
+      sourceScopedSessions,
+      secondaryActiveSessions,
+      pinnedSessions,
       stacksByIdentity,
       language,
       t,

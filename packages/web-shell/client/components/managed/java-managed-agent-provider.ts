@@ -1741,6 +1741,37 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
+    sessionImports: {
+      create: (request, command) =>
+        client.createSessionImport(
+          {
+            ...request,
+            idempotencyKey: command.idempotencyKey,
+            requestId: managedRequestId(),
+          },
+          command.signal,
+        ),
+      refreshUploadUrls: (request, options) =>
+        client.refreshSessionImportUploadUrls(
+          { ...request, requestId: managedRequestId() },
+          options.signal,
+        ),
+      start: (request, options) =>
+        client.startSessionImport(
+          { ...request, requestId: managedRequestId() },
+          options.signal,
+        ),
+      get: (importId, options) =>
+        client.getSessionImport(
+          { importId, requestId: managedRequestId() },
+          options.signal,
+        ),
+      cancel: (importId, options) =>
+        client.cancelSessionImport(
+          { importId, requestId: managedRequestId() },
+          options.signal,
+        ),
+    },
     ...(options.discoverWorkspaceGit === true
       ? {
           gitDiscovery: {
