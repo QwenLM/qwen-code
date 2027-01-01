@@ -1272,6 +1272,24 @@ describe('acpRouteTable – query param coercion', () => {
     });
   });
 
+  it('forwards context inspection keys and a numeric byte budget', () => {
+    expect(
+      extract(
+        '/session/s1/context-usage/item?category=skills&itemKey=a%26b&part=body&maxBytes=2048',
+        'GET',
+      ),
+    ).toEqual({
+      method: '_qwen/session/context_usage_item',
+      params: {
+        sessionId: 's1',
+        category: 'skills',
+        itemKey: 'a&b',
+        part: 'body',
+        maxBytes: 2048,
+      },
+    });
+  });
+
   it('GET context-usage coerces detail to the boolean true', () => {
     const { method, params } = extract(
       '/session/s1/context-usage?detail=true',

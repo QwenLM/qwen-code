@@ -793,6 +793,7 @@ import {
   collectContextData,
   formatContextUsageText,
 } from '../ui/commands/contextCommand.js';
+import { getSessionContextUsageItem } from './context-usage-item.js';
 import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
 import * as initialCwd from './initial-cwd.js';
@@ -10522,6 +10523,12 @@ class QwenAgent implements Agent {
         instructionFiles: usage.instructionFiles,
         memoryFiles: usage.memoryFiles,
         skills: usage.skills,
+        ...('startupContextItems' in usage && {
+          startupContextItems: usage.startupContextItems,
+        }),
+        ...('skillToolDefinitionTokens' in usage && {
+          skillToolDefinitionTokens: usage.skillToolDefinitionTokens,
+        }),
         isEstimated: usage.isEstimated,
         showDetails: usage.showDetails,
       },
@@ -11576,6 +11583,10 @@ class QwenAgent implements Agent {
           ),
         );
       }
+      case SERVE_STATUS_EXT_METHODS.sessionContextUsageItem:
+        return getSessionContextUsageItem(params, (id) =>
+          this.sessionOrThrow(id).getConfig(),
+        );
       case SERVE_STATUS_EXT_METHODS.sessionSupportedCommands: {
         const sessionId = sessionIdOf(params);
         return childResult(

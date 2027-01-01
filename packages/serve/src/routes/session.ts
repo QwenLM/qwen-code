@@ -109,6 +109,7 @@ import {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
+import { handleContextUsageItem } from './context-usage-item.js';
 import {
   resolveSessionModRow,
   sessionStatus,
@@ -5542,6 +5543,14 @@ export function registerSessionRoutes(
           }),
         );
       },
+    ),
+  );
+
+  app.get(
+    '/session/:id/context-usage/item',
+    withOwnerReadSession(
+      'GET /session/:id/context-usage/item',
+      handleContextUsageItem,
     ),
   );
 

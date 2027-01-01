@@ -642,6 +642,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_preflight',
   'session_context',
   'session_context_usage',
+  'session_context_usage_content',
   'session_supported_commands',
   'session_tasks',
   'session_agents',
@@ -2873,6 +2874,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     async getSessionContextStatus(sessionId) {
       sessionContextCalls.push(sessionId);
       return sessionContextImpl(sessionId);
+    },
+    async getSessionContextUsageItem() {
+      throw new Error('Unexpected context item read');
     },
     async getSessionContextUsageStatus(sessionId, opts) {
       sessionContextUsageCalls.push(sessionId);

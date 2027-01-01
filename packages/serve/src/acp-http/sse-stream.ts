@@ -47,7 +47,7 @@ export class SseStream implements TransportStream {
   open(): void {
     this.res.status(200);
     this.res.setHeader('Content-Type', 'text/event-stream');
-    this.res.setHeader('Cache-Control', 'no-cache, no-transform');
+    this.res.setHeader('Cache-Control', 'no-store, no-cache, no-transform');
     this.res.setHeader('Connection', 'keep-alive');
     this.res.setHeader('X-Accel-Buffering', 'no');
     this.res.flushHeaders();

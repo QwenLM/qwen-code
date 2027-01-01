@@ -15,7 +15,42 @@ export interface ContextUsageToolDetail {
   tokens: number;
 }
 
+export interface ContextInspectRequest {
+  category:
+    | 'systemPrompt'
+    | 'builtinTools'
+    | 'mcpTools'
+    | 'instructionFiles'
+    | 'memoryFiles'
+    | 'skills'
+    | 'startupContext';
+  itemKey: string;
+  part?: 'all' | 'body' | 'listing';
+  label: string;
+}
+
+export type InspectContextItem = (request: ContextInspectRequest) => void;
+
+export interface TranscriptContextInspector {
+  sessionId: string;
+  inspect: InspectContextItem;
+}
+
+export interface ContextStartupDetail {
+  key: string;
+  kind:
+    | 'mcp_instructions'
+    | 'agent_roster'
+    | 'environment'
+    | 'git_snapshot'
+    | 'deferred_tools'
+    | 'other';
+  label: string;
+  tokens: number;
+}
+
 export interface ContextUsageMemoryDetail {
+  key?: string;
   path: string;
   tokens: number;
   /** Present only when the backend maps the row to an openable local file. */
@@ -61,6 +96,8 @@ export interface ContextUsageView {
   instructionFiles?: ContextUsageMemoryDetail[];
   memoryFiles: ContextUsageMemoryDetail[];
   skills: ContextUsageSkillDetail[];
+  skillToolDefinitionTokens?: number;
+  startupContextItems?: ContextStartupDetail[];
   isEstimated?: boolean;
   showDetails?: boolean;
 }

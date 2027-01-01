@@ -1217,6 +1217,10 @@ export function sendBridgeError(
         });
         return;
       }
+      if (kind === 'context_usage_item_not_found') {
+        res.status(404).json({ error: 'Context item not found', code: kind });
+        return;
+      }
       if (kind === 'session_history_context_unavailable') {
         res.status(503).json({ error: errorMessage(err), code: kind });
         return;

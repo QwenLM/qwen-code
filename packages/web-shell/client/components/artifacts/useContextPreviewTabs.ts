@@ -1,0 +1,99 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useCallback,
+  useMemo,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
+import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { ArtifactPanelTab } from './ArtifactPanel';
+import {
+  createContextPreview,
+  type OpenContextPreview,
+} from './ContextItemPreview';
+import type { TranscriptContextInspector } from './contextUsageView';
+
+export function useContextPreviewTabs({
+  sessionId,
+  readContextItem,
+  artifactPanelTabsRef,
+  setArtifactPanelTabs,
+  setActiveArtifactPanelTabId,
+  setArtifactPanelOpen,
+  closeArtifactPanelTabs,
+}: {
+  sessionId: string | null | undefined;
+  readContextItem: DaemonSessionActions['getContextUsageItem'];
+  artifactPanelTabsRef: RefObject<ArtifactPanelTab[]>;
+  setArtifactPanelTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>;
+  setActiveArtifactPanelTabId: (id: string) => void;
+  setArtifactPanelOpen: (open: boolean) => void;
+  closeArtifactPanelTabs: (ids: ReadonlySet<string>) => void;
+}) {
+  const openContextPreview = useCallback<OpenContextPreview>(
+    (request, ownerId, read, closeWithPane) => {
+      const { category, itemKey, part, label } = request;
+      const id = `context-item:${ownerId}:${category}:${itemKey}:${part ?? 'all'}`;
+      const tab: ArtifactPanelTab = {
+        id,
+        kind: 'file',
+        title: label,
+        workspacePath: 'context.txt',
+        previewOnly: true,
+        sourceSessionId: ownerId,
+        contextPreview: createContextPreview(
+          request,
+          ownerId,
+          read,
+          closeWithPane,
+        ),
+      };
+      setArtifactPanelTabs((tabs) =>
+        tabs.some((item) => item.id === id) ? tabs : [...tabs, tab],
+      );
+      setActiveArtifactPanelTabId(id);
+      setArtifactPanelOpen(true);
+    },
+    [setArtifactPanelTabs, setActiveArtifactPanelTabId, setArtifactPanelOpen],
+  );
+  const contextInspector = useMemo<
+    TranscriptContextInspector | undefined
+  >(() => {
+    if (!sessionId || !readContextItem) return undefined;
+    return {
+      sessionId,
+      inspect: (request) =>
+        openContextPreview(request, sessionId, readContextItem),
+    };
+  }, [sessionId, readContextItem, openContextPreview]);
+  const closeUsageTabs = useCallback(
+    (sessionIds?: readonly string[], paneOnly = false) => {
+      const sessions = sessionIds ? new Set(sessionIds) : undefined;
+      const ids = new Set<string>();
+      for (const tab of artifactPanelTabsRef.current) {
+        const usage =
+          tab.kind === 'file'
+            ? tab.contextPreview
+            : tab.kind === 'token_usage' || tab.kind === 'context_usage'
+              ? tab
+              : undefined;
+        if (!usage || (paneOnly && !usage.closeWithPane)) continue;
+        if (
+          sessions &&
+          (usage.sessionId === undefined || !sessions.has(usage.sessionId))
+        )
+          continue;
+        ids.add(tab.id);
+      }
+      closeArtifactPanelTabs(ids);
+    },
+    [artifactPanelTabsRef, closeArtifactPanelTabs],
+  );
+  return { openContextPreview, contextInspector, closeUsageTabs };
+}

@@ -219,6 +219,11 @@ import type { WebPreviewState } from '../preview/web-preview';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
+import {
+  ContextItemPreview,
+  type createContextPreview,
+  type OpenContextPreview,
+} from './ContextItemPreview';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
@@ -337,6 +342,7 @@ export type ArtifactPanelTab =
       previewData?: Blob;
       previewMimeType?: string;
       previewOnly?: boolean;
+      contextPreview?: ReturnType<typeof createContextPreview>;
       sourcePreview?: boolean;
       sourceSessionId?: string;
       /**
@@ -594,6 +600,7 @@ interface ArtifactPanelProps {
     workspaceId?: string,
     filesTabId?: string,
   ) => void;
+  onInspectContextItem?: OpenContextPreview;
   /** Open a context-panel memory file in a read-only preview. */
   onOpenMemoryFile?: (
     file: DaemonContextMemoryDetail,
@@ -893,6 +900,7 @@ export function ArtifactPanel({
   onCloseTab,
   onOpenFilePreview,
   onOpenMemoryFile,
+  onInspectContextItem,
   latestReviewAvailable = false,
   onOpenLatestReview,
   changeOverviewAvailable = false,
@@ -1864,6 +1872,11 @@ export function ArtifactPanel({
                 ) : null
               }
             />
+          ) : activeTab.kind === 'file' && activeTab.contextPreview ? (
+            <ContextItemPreview
+              key={activeTab.id}
+              preview={activeTab.contextPreview}
+            />
           ) : activeTab.kind === 'file' ? (
             activeTab.attachmentId &&
             !activeTab.previewData &&
@@ -2044,6 +2057,7 @@ export function ArtifactPanel({
                   : undefined
               }
               onOpenMemoryFile={onOpenMemoryFile}
+              onInspectContextItem={onInspectContextItem}
               navigation={trajectoryNavigation}
               currentModel={
                 activeTab.sessionId && activeTab.sessionId === currentSessionId

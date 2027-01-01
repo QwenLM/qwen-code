@@ -487,6 +487,11 @@ describe('ACP idle session memory hibernation', () => {
       ),
     ).toBe(true);
     expect(
+      HYDRATING_ACP_EXT_METHODS.has(
+        SERVE_STATUS_EXT_METHODS.sessionContextUsageItem,
+      ),
+    ).toBe(true);
+    expect(
       HYDRATING_ACP_EXT_METHODS.has(SERVE_CONTROL_EXT_METHODS.sessionRewind),
     ).toBe(true);
     expect(

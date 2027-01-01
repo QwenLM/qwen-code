@@ -860,6 +860,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                           onEditUserMessage: undefined,
                           onSubmitUserMessageEdit: undefined,
                           onShowContextDetail: undefined,
+                          contextInspector: undefined,
                           onOpenMemoryFile: undefined,
                           onBranchSession: undefined,
                           onRetryClick: undefined,

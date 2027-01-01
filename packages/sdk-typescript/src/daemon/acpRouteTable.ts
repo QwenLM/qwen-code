@@ -489,6 +489,20 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       }),
     },
   },
+  {
+    httpMethod: 'GET',
+    pattern: /^\/session\/([^/]+)\/context-usage\/item$/,
+    mapping: {
+      method: '_qwen/session/context_usage_item',
+      extractParams: (segs, _b, _m, q) => ({
+        sessionId: segs[0],
+        ...strParam(q, 'category'),
+        ...strParam(q, 'itemKey'),
+        ...strParam(q, 'part'),
+        ...numParam(q, 'maxBytes'),
+      }),
+    },
+  },
   // GET /session/:id/supported-commands → _qwen/session/supported_commands
   {
     httpMethod: 'GET',

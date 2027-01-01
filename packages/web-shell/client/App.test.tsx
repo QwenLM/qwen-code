@@ -5825,7 +5825,20 @@ describe('task activity key', () => {
     );
   });
 
-  it('restores secondary context usage lazily with the saved owner binding', async () => {
+  it('restores secondary context usage lazily with the saved owner binding', async ({
+    onTestFinished,
+  }) => {
+    const opts = { category: 'systemPrompt', itemKey: 'base' };
+    const secondary = vi.fn().mockResolvedValue({
+      sessionId: 'pane-session',
+      item: { ...opts, title: 'Prompt', content: 'private-pane-value' },
+    });
+    Object.assign(mockSessionActions, { getContextUsageItem: vi.fn() });
+    Object.assign(mockWorkspace.client, { sessionContextUsageItem: secondary });
+    onTestFinished(() => {
+      Reflect.deleteProperty(mockSessionActions, 'getContextUsageItem');
+      Reflect.deleteProperty(mockWorkspace.client, 'sessionContextUsageItem');
+    });
     mockWorkspace.client.sessionContextUsage.mockClear();
     mockWorkspace.client.sessionContextUsage.mockResolvedValue({
       ...paneContextFixture,
@@ -5872,6 +5885,21 @@ describe('task activity key', () => {
     expect(mockSessionActions.getContextUsage).not.toHaveBeenCalled();
     // The payload must reach the panel, not just the call site.
     expect(document.body.textContent).toContain('pane-only-model');
+    expect(secondary).not.toHaveBeenCalled();
+    const click = async (label: string) =>
+      act(async () =>
+        Array.from(document.querySelectorAll('button'))
+          .find((b) => b.textContent === label || b.title === label)!
+          .click(),
+      );
+    await click('Inspect');
+    expect(document.body.textContent).toContain('private-pane-value');
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-right-panel-state'),
+    ).not.toMatch(/private-pane-value|context-item:/);
+    await click('Pane context usage');
+    await click('Inspect');
+    expect(secondary).toHaveBeenCalledExactlyOnceWith('pane-session', opts);
   });
 
   it('restores a primary-session context tab through the live session actions', async () => {

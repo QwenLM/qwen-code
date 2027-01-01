@@ -756,7 +756,11 @@ describe('collectContextData (contextCommand)', () => {
         expect(data.breakdown.messages).toBe(expectedMessages);
         expect(data.breakdown.memoryFiles).toBe(expectedMemory);
         expect(data.memoryFiles).toEqual([
-          { path: t('auto memory'), tokens: expectedMemory },
+          {
+            key: 'auto-memory',
+            path: t('auto memory'),
+            tokens: expectedMemory,
+          },
         ]);
         expect(data.breakdown.startupContext).toBe(
           estimateContextTextTokens(environmentReminder),

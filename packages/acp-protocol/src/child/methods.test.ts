@@ -105,6 +105,7 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/status/session/agents',
   'qwen/status/session/context',
   'qwen/status/session/context_usage',
+  'qwen/status/session/context_usage_item',
   'qwen/status/session/hooks',
   'qwen/status/session/lsp',
   'qwen/status/session/message_groups',
