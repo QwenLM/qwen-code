@@ -216,6 +216,11 @@ function isMetadataLabel(name: string): boolean {
 function isReportCredential(name: string): boolean {
   if (isMetadataLabel(name)) return false;
   if (/^(?:密码|密钥|令牌|口令|私钥|凭证)/u.test(name)) return true;
+  const colon = name.indexOf(':');
+  if (colon >= 0) {
+    const label = name.slice(0, colon).trim();
+    if (label && label !== name && isReportCredential(label)) return true;
+  }
   const normalized = name.replace(/[—–]/g, '-');
   return (
     isReportCredentialName(normalized.replace(/\s+/g, '')) ||
@@ -435,6 +440,49 @@ function tagAttributes(tag: string): Array<{ name: string; value: string }> {
   return attributes;
 }
 
+function tokenContinuation(value: string, start: number): string {
+  let result = '';
+  let offset = start;
+  while (offset < value.length && result.length < 192) {
+    if (value.startsWith('<!--', offset)) {
+      const close = value.indexOf('-->', offset + 4);
+      if (close >= 0) {
+        result += value.slice(offset + 4, close).replace(/\s+/g, '');
+        offset = close + 3;
+        continue;
+      }
+    }
+    if (value[offset] === '<') {
+      const nested = value
+        .slice(offset)
+        .match(/^<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/i);
+      if (nested) {
+        result += nested[1];
+        for (const { name: attrName, value: attrValue } of tagAttributes(
+          nested[0],
+        )) {
+          result += attrName.replace(/\s+/g, '');
+          result += attrValue.replace(/\s+/g, '');
+        }
+        offset += nested[0].length;
+        continue;
+      }
+    }
+    const character = value[offset];
+    if (
+      character === undefined ||
+      /\s/.test(character) ||
+      character === '<' ||
+      character === '>'
+    ) {
+      break;
+    }
+    result += character;
+    offset++;
+  }
+  return result;
+}
+
 function neutralizeMarkup(value: string): {
   text: string;
   commentSpans: CommentSpan[];
@@ -493,7 +541,12 @@ function neutralizeMarkup(value: string): {
         const after = offset + tag[0].length;
         const suffix = value.slice(after, after + 64).split(/[\s<]/, 1)[0];
         // A visible token can start inside the tag name and end in adjacent text.
-        const token = suffix && issuedToken.exec(tag[1] + suffix);
+        const ownAttributes = attributes
+          .map(({ value: attrValue }) => attrValue.replace(/\s+/g, ''))
+          .join('');
+        const continuation =
+          tag[1] + ownAttributes + tokenContinuation(value, after);
+        const token = issuedToken.exec(continuation);
         if (
           token &&
           token.index < tag[1].length &&
@@ -593,6 +646,63 @@ function inspectText(input: string): boolean {
   return inspectPrepared(textVariants(input));
 }
 
+const HEADER_URL_ATTRIBUTE = /^(?:href|src|action|formaction|poster|cite)$/i;
+
+function headerCandidates(prepared: TextVariants): string[] {
+  const values: string[] = [prepared.value, prepared.neutralized];
+  const hasVisibleText = prepared.value.trim().length > 0;
+  for (const match of prepared.decoded.matchAll(/<!--([\s\S]*?)-->/g)) {
+    const body = match[1]?.trim();
+    if (body) values.push(body);
+  }
+  const markup = stripComments(prepared.decoded);
+  for (const match of markup.matchAll(
+    /<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/gi,
+  )) {
+    values.push(match[1]!);
+    const attributes = tagAttributes(match[0]);
+    const hasAlt = attributes.some(
+      ({ name, value }) =>
+        /^(?:alt|aria-label)$/i.test(name) && value.trim().length > 0,
+    );
+    for (const { name, value } of attributes) {
+      values.push(name);
+      if (hasVisibleText || !value) continue;
+      if (HEADER_URL_ATTRIBUTE.test(name)) {
+        if (hasAlt) continue;
+        const queryIndex = value.indexOf('?');
+        const hashIndex = value.indexOf('#');
+        const pathEnd =
+          queryIndex >= 0
+            ? queryIndex
+            : hashIndex >= 0
+              ? hashIndex
+              : value.length;
+        const path = value.slice(0, pathEnd).split('/').filter(Boolean).pop();
+        if (path) values.push(path);
+        if (queryIndex >= 0) {
+          const queryEnd = hashIndex > queryIndex ? hashIndex : value.length;
+          for (const part of value.slice(queryIndex + 1, queryEnd).split('&')) {
+            for (const piece of part.split('=')) {
+              const trimmed = piece.trim();
+              if (trimmed) values.push(trimmed);
+            }
+          }
+        }
+      } else {
+        const normalized = value.trim().replace(/\s+/g, ' ');
+        if (
+          normalized &&
+          !(isTokenColumn(normalized) && !/^tokens?$/i.test(normalized))
+        ) {
+          values.push(value);
+        }
+      }
+    }
+  }
+  return values;
+}
+
 function rejectChartMetadata(dataUri: string) {
   // The renderer has already validated PNG chunk boundaries and CRCs.
   const png = Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64');
@@ -690,11 +800,7 @@ function inspectBlock(block: ReportBlock) {
         const preparedHeaders = [key, label].map(textVariants);
         const candidates = [
           ...new Set(
-            preparedHeaders.flatMap(({ value, neutralized, fragments }) => [
-              value,
-              neutralized,
-              ...fragments.flatMap((fragment) => fragment.split(/[=/]/)),
-            ]),
+            preparedHeaders.flatMap((prepared) => headerCandidates(prepared)),
           ),
         ]
           .map((header) =>

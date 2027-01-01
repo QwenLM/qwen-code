@@ -194,6 +194,7 @@ describe('report publication preflight', () => {
     '生成 Token：64',
     '**Total input tokens: 12345**',
     'The <!-- password: --> field is empty',
+    'Contact <notsk-> abcdefghijklmnopqrstuvwxyz now',
     'Cost per 1K tokens: $0.10',
     'input_tokens: 1920',
     '输出 Token：128，输入 Token：256。',
@@ -563,6 +564,34 @@ describe('report publication preflight', () => {
     { description: 'Contact <!-- password: hunter two --> for help' },
     { description: 'Contact <notsk->abcdefghijklmnopqrstuvwxyz now' },
     { description: 'Contact <xghp_>abcdefghijklmnopqrstuvwxyz01 now' },
+    {
+      description: 'Contact <notsk-><b></b>abcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <notsk-><!-- -->abcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <notsk-><b>abcdefghijklmnopqrstuvwxyz</b> now',
+    },
+    {
+      description: 'Contact <notsk-><x y>abcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <notsk-><b>a</b>bcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <xghp_><i></i>abcdefghijklmnopqrstuvwxyz01 now',
+    },
+    {
+      description: 'Contact <notsk-><a title="abcdefghijklmnopqrstuvwxyz"> now',
+    },
+    {
+      description: 'Contact <notsk- title="abcdefghijklmnopqrstuvwxyz"> now',
+    },
+    {
+      description: 'Contact <notsk-><a abcdefghijklmnopqrstuvwxyz> now',
+    },
+    { description: 'passcode1: hunter two' },
     { description: 'Rotate <!-- password: --> hunter two quarterly' },
     { description: '<!-- password -->: hunter two' },
     { description: 'Contact <x<!-- --> password="Pr0d!Secret9"> for help' },
@@ -884,6 +913,25 @@ describe('report publication preflight', () => {
     ['B', '<x data-password>'],
     ['B', '<a href="/password">'],
     ['B', '<a title="api key">'],
+    ['B', '<a title="pass<!-- -->word">'],
+    ['B', '<a <!-- -->title="password">'],
+    ['B', '<a title="password"<!-- -->>'],
+    ['B', '<a href="<!-- -->/password">'],
+    ['B', '<a href="/x?pass<!-- -->word">'],
+    ['B', '<a href="/x?api_key=pk">'],
+    ['B', '<a title="api<!-- --> key">'],
+    ['B', '<pa<!-- -->ssword>'],
+    ['B', '<x data-<!-- -->password>'],
+    ['B', '<x password<!-- -->>'],
+    ['B', 'password: rotate monthly'],
+    ['B', 'password: 128'],
+    ['B', 'api key: rotate it quarterly'],
+    ['B', 'session cookie: see the settings page'],
+    ['B', 'token: rotate monthly'],
+    ['B', '<a title="password: rotate monthly">'],
+    ['B', '<a title="api key: see the settings page">'],
+    ['passcode1', 'Value'],
+    ['B', '<a title="passcode1">'],
   ])('blocks nonempty credential columns %s / %s', (key, label) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, {
@@ -897,6 +945,34 @@ describe('report publication preflight', () => {
         ],
       }),
     ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    ['<a href="https://example.com/reset-password">Reset</a>', 'quarterly'],
+    ['<a title="Reset your password">Help</a>', 'quarterly'],
+    [
+      '<img src="/charts/cost-per-token.png" alt="Cost per token">',
+      'quarterly',
+    ],
+    ['<a href="/docs/token-usage">Usage</a>', 'quarterly'],
+    ['<a href="/auth/settings">Auth settings</a>', 'quarterly'],
+    ['<a href="/settings/credential-rotation">Policy</a>', 'quarterly'],
+    ['<a href="/help/secret-sauce">Recipe</a>', 'quarterly'],
+    ['<img src="/icons/key.svg" alt="Key">', 'quarterly'],
+    ['<img src="/icons/session-timeout.svg" alt="Session timeout">', '7'],
+  ])('confirms benign wrapped headers %s', (label, cell) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [
+          {
+            ...table,
+            columns: [{ key: 'B', label }, table.columns[1]],
+            rows: [[cell, 0]],
+          },
+        ],
+      }),
+    ).not.toThrow();
   });
 
   it.each([
