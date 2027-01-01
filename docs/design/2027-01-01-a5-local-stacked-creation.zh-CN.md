@@ -10,7 +10,7 @@
 
 ## 封闭输入投影
 
-仅 LOCAL 独立工作树创建允许传入 `baseSessionId` 与 `dependsOnSessionIds`。同工作区与跨工作区续接的 `followUp` 都必须且只能包含 `targetSessionId` 与 `prompt`。
+仅 LOCAL 独立工作树创建允许传入 `baseSessionId` 与 `dependsOnSessionIds`。同工作区与跨工作区续接的信封顶层都必须且只能包含四个字段（值为 1 的 `schemaVersion`、`sourcePromptId`、`targetWorkspaceId` 和 `followUp`）。其中 `followUp` 必须且只能包含 `targetSessionId` 与 `prompt`。
 
 - 每个 ID 须为 1–256 字符字符串，禁止空白、首尾空白、ISO 控制字符，且不得等于调用方父会话或新建目标会话。
 - 传入 `dependsOnSessionIds` 时须为 1–16 个合法 ID 的非空数组。

@@ -102,23 +102,24 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
     }
 
     @Test
-    void crossWorkspaceFollowUpRejectsNestedStackFields() {
+    void crossWorkspaceFollowUpRejectsInvalidEnvelopesBeforeStartingATurn() {
         String parent = delegating();
         Row original = dispatches.settle(tenant, parent, RUN);
         String target = original.targetSessionId();
         idle(target);
-        for (String field : List.of("baseSessionId", "dependsOnSessionIds")) {
+        for (String field : List.of("baseSessionId", "dependsOnSessionIds", "name", "schemaVersion")) {
             ObjectNode launch = json.createObjectNode().put("schemaVersion", 1)
                     .put("sourcePromptId", promptOf(parent)).put("targetWorkspaceId", "ws-b");
             var follow = launch.putObject("followUp").put("targetSessionId", target).put("prompt", "Continue");
-            if (field.equals("baseSessionId")) {
-                follow.put(field, "another");
-            } else {
-                follow.putArray(field).add("another");
+            switch (field) {
+                case "baseSessionId" -> follow.put(field, "another");
+                case "dependsOnSessionIds" -> follow.putArray(field).add("another");
+                case "name" -> launch.put(field, "Only for creation");
+                case "schemaVersion" -> launch.put(field, 2);
             }
             delegate(parent, field, "ws-b", "sent", launch);
             Row refused = dispatches.settle(tenant, parent, field);
-            assertThat(refused.failureCode()).isEqualTo("delegation_unavailable");
+            assertThat(refused.failureCode()).as(field).isEqualTo("delegation_unavailable");
             assertThat(refused.hasTarget()).isFalse();
             assertThat(turnsOf(target)).containsExactly(original.targetTurnId());
         }

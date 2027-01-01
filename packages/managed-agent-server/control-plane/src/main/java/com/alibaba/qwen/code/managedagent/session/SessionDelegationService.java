@@ -167,20 +167,20 @@ public class SessionDelegationService {
         JsonNode tree = launch.path("worktree");
         JsonNode followUp = launch.get("followUp");
         String completion = record.path("completion").asText("");
-        if (followUp != null && (!Set.of("sent", "tool").contains(completion)
+        boolean validEnvelope = launch.size() == 4 && launch.path("schemaVersion").isIntegralNumber()
+                && "1".equals(launch.path("schemaVersion").asText());
+        if (followUp != null && (!validEnvelope || !Set.of("sent", "tool").contains(completion)
                 || !followUp.isObject() || followUp.size() != 2
                 || StringUtils.isBlank(followUp.path("prompt").textValue())
                 || StringUtils.isBlank(followUp.path("targetSessionId").textValue()))) {
-            throw refused("delegation_unavailable", "A continuation requires only a target Session and a prompt.");
+            throw refused("delegation_unavailable", "The delegation continuation envelope is invalid.");
         }
-        boolean isolated = "sent".equals(completion) && tree.isObject()
+        boolean isolated = validEnvelope && "sent".equals(completion) && tree.isObject()
                 && "worktree".equals(tree.path("isolation").textValue())
                 && StringUtils.isNotBlank(tree.path("prompt").textValue());
         if (!local && (launch.has("worktree") || launch.has("baseSessionId") || launch.has("dependsOnSessionIds"))
-                || local && (followUp == null && !isolated || launch.size() != 4
-                || !sessionId.equals(record.path("ownerScopeId").textValue())
-                || !launch.path("schemaVersion").isIntegralNumber()
-                || !"1".equals(launch.path("schemaVersion").asText()))) {
+                || local && (!sessionId.equals(record.path("ownerScopeId").textValue())
+                || followUp == null && !isolated)) {
             throw refused("delegation_same_workspace", "An explicit isolated worktree launch is required.");
         }
         StackInput stackInput = local && followUp == null ? parseStackInput(tree, sessionId) : null;

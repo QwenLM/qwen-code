@@ -10,7 +10,7 @@ No new feature flags, permissions, database migrations, or public REST/WebShell/
 
 ## Closed input projection
 
-Only LOCAL isolated worktree creation admits `baseSessionId` and `dependsOnSessionIds`. Both same-workspace and cross-workspace continuations accept exactly `targetSessionId` and `prompt` inside `followUp`.
+Only LOCAL isolated worktree creation admits `baseSessionId` and `dependsOnSessionIds`. Both same-workspace and cross-workspace continuations require exactly four envelope fields (`schemaVersion` set to 1, `sourcePromptId`, `targetWorkspaceId`, and `followUp`). The `followUp` object accepts exactly `targetSessionId` and `prompt`.
 
 - Every ID must be a 1–256 character string with no leading/trailing whitespace, no ISO control characters, and not equal to the calling parent session or the newly created target session.
 - `dependsOnSessionIds`, when present, must be a non-empty array of 1–16 valid IDs.
