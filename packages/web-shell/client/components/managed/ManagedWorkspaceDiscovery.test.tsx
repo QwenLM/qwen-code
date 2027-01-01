@@ -110,7 +110,10 @@ describe('Managed workspace discovery', () => {
       { discoveredSkills: '1', contextFiles: 1, rules: 0.5 },
       ['Context files: 1'],
     ],
-    [{ discoveredSkills: null, contextFiles: 2 ** 53, rules: 3 }, ['Rule files: 3']],
+    [
+      { discoveredSkills: null, contextFiles: 2 ** 53, rules: 3 },
+      ['Rule files: 3'],
+    ],
     [{}, []],
   ] as const)('keeps only valid fields from %j', async (value, expected) => {
     request.mockResolvedValue(Response.json(value));
