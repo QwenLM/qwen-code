@@ -93,4 +93,4 @@ Required local checks for this increment are the new focused test when MySQL is 
 
 - Whether `next_fire_at` can replace the current broad armed scan without weakening watermark, catch-up, gate, or revision semantics.
 - Whether scanner ticks should stop joining the entire row batch and instead use a continuously replenished bounded dispatcher.
-- Whether logical partitions and shard leases are needed after representative multi-node results, rather than before them.
+- Whether logical partitions and shard leases are needed after representative multi-node results, rather than before them. See the [T4 design](managed-automation-sharded-scheduling.md) for V30 partitions with node heartbeats.
