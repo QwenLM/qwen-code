@@ -145,6 +145,22 @@ public final class WorkspaceGitJournal {
         return find(tenant, actor, operationId, false).entry();
     }
 
+    List<Entry> lockCloneJobs(int limit) {
+        var jobs = rows("operation_kind IN ('cloneStart','cloneRetry') ORDER BY id LIMIT ? FOR UPDATE", limit);
+        for (var row : jobs) {
+            var job = row.entry();
+            var intent = object(job.data().get("intent"));
+            validateIntent(job.operation(), intent);
+            require(HEX32.matcher(job.operationId()).matches());
+            if ("cloneRetry".equals(job.operation())) {
+                require(HEX32.matcher(row.target()).matches() && row.target().equals(intent.get("sourceJobId")));
+            } else {
+                require("cloneStart".equals(job.operation()) && !intent.containsKey("sourceJobId"));
+            }
+        }
+        return jobs.stream().map(Row::entry).toList();
+    }
+
     public synchronized List<Entry> pending(int limit) {
         valid(limit > 0 && limit <= 256);
         // A fixed high-water mark lets every replica wrap even under continuous admission.
@@ -277,6 +293,11 @@ public final class WorkspaceGitJournal {
 
     private void checkProof(Entry current, Map<String, Object> proof) {
         require(Set.of("running", "cancelling").contains(current.state()));
+        checkProofShape(current, proof);
+        require(stopVerifier.test(current, proof));
+    }
+
+    static void checkProofShape(Entry current, Map<?, ?> proof) {
         var facts = object(current.data().get("evidence"));
         require(current.operationId().equals(proof.get("operationId"))
                 && proof.get("generation") instanceof Integer generation && generation == current.generation()
@@ -290,7 +311,6 @@ public final class WorkspaceGitJournal {
         } else {
             require(proof.size() == 6 && !facts.containsKey("isolationId"));
         }
-        require(stopVerifier.test(current, proof));
     }
 
     private static boolean isJob(String operation) {

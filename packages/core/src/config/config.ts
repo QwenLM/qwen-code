@@ -251,6 +251,7 @@ import {
   createDenialState,
   resetDenialState,
 } from '../permissions/denialTracking.js';
+import { ClassifierHealth } from '../permissions/classifier-health.js';
 import { parseRule } from '../permissions/rule-parser.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
@@ -1527,11 +1528,13 @@ export interface ConfigParameters {
   /**
    * The current project hooks block carries a stored approval. Unlike
    * `projectHooksPendingApproval === false`, this never doubles as "nothing
-   * to approve": callers set it only for a genuine `approved` decision, so
-   * execution authority survives the YOLO exemption (where the pending flag
-   * is undefined) without mistaking an empty workspace for an approval.
+   * to approve": callers set it only for a genuine `approved` decision, or
+   * when nobody can decide (unattended runs), so execution authority survives
+   * the YOLO exemption without mistaking an empty workspace for an approval.
    */
   projectHooksApproved?: boolean;
+  /** Unattended CLI sessions require folder trust even for approved project hooks. */
+  requireTrustedFolderForProjectHooks?: boolean;
   /**
    * The raw workspace hooks block for display only, supplied when the
    * settings layer withheld the workspace scope (feature on, folder
@@ -2393,6 +2396,10 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
+  /** Only the local daemon host can resolve its own session attachments. */
+  restoreSessionImages?: (
+    history: SessionRuntimeResumeState['apiHistory'],
+  ) => Promise<void>;
   private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
@@ -2617,6 +2624,7 @@ export class Config {
   private projectHooksPendingApproval?: boolean;
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
+  private readonly requireTrustedFolderForProjectHooks: boolean;
   private readonly projectHooksDisplayOnly?: Record<string, unknown>;
   private projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
   private readonly projectHooksYoloExempt: boolean;
@@ -2654,6 +2662,7 @@ export class Config {
    */
   private promptToolSnapshot: ReadonlySet<string> | undefined;
   private promptAgentReachable = false;
+  private promptLocalSubSessionReachable = false;
 
   /** Stable managed-memory policy, separate from the changing catalog. */
   private autoMemoryPrompt = '';
@@ -2682,6 +2691,7 @@ export class Config {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();
+  private classifierHealth?: { scope: string; health: ClassifierHealth };
   private readonly accessibility: AccessibilitySettings;
   private readonly showResponseTokensPerSecond: boolean;
   private readonly telemetrySettings: ResolvedTelemetrySettings;
@@ -3174,6 +3184,8 @@ export class Config {
     this.projectHooksPendingApproval = params.projectHooksPendingApproval;
     this.projectHooksRejected = params.projectHooksRejected ?? false;
     this.projectHooksApproved = params.projectHooksApproved ?? false;
+    this.requireTrustedFolderForProjectHooks =
+      params.requireTrustedFolderForProjectHooks ?? false;
     this.projectHooksDisplayOnly = params.projectHooksDisplayOnly;
     this.projectHooksApprovalSubject = params.projectHooksApprovalSubject;
     this.projectHooksYoloExempt = params.projectHooksYoloExempt ?? false;
@@ -6133,6 +6145,7 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
+    if (isSessionTransition) this.classifierHealth = undefined;
     if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
@@ -7068,6 +7081,8 @@ export class Config {
    * Pass undefined or an empty string to clear the fast model override.
    */
   setFastModel(model: string | undefined): void {
+    if (this.fastModel !== (model || undefined))
+      this.classifierHealth = undefined;
     this.fastModel = model || undefined;
   }
 
@@ -9702,6 +9717,14 @@ export class Config {
     this.promptAgentReachable = reachable;
   }
 
+  getPromptLocalSubSessionReachable(): boolean {
+    return this.promptLocalSubSessionReachable;
+  }
+
+  setPromptLocalSubSessionReachable(reachable: boolean): void {
+    this.promptLocalSubSessionReachable = reachable;
+  }
+
   /** Managed-memory policy for the system prompt, without legacy indexes. */
   getAutoMemoryPrompt(): string {
     if (this.automaticMemoryPolicy === 'off') return '';
@@ -10012,6 +10035,23 @@ export class Config {
    */
   getAutoModeSettings(): AutoModeSettings {
     return this.permissionsAutoMode;
+  }
+
+  getClassifierHealth(): ClassifierHealth {
+    const generation = this.getContentGeneratorConfig();
+    const scope = JSON.stringify([
+      this.getSessionId(),
+      this.getApprovalModeRevision(),
+      generation?.authType,
+      generation?.baseUrl,
+      this.getModel(),
+      this.getFastModel(),
+      this.getAutoModeSettings().classifier,
+    ]);
+    if (this.classifierHealth?.scope !== scope) {
+      this.classifierHealth = { scope, health: new ClassifierHealth() };
+    }
+    return this.classifierHealth.health;
   }
 
   /**
@@ -12315,17 +12355,21 @@ export class Config {
   private readProjectHooks():
     | { [K in HookEventName]?: HookDefinition[] }
     | undefined {
-    if (this.getBareMode() || this.isSafeMode()) {
+    if (
+      this.getBareMode() ||
+      this.isSafeMode() ||
+      (this.requireTrustedFolderForProjectHooks && !this.isTrustedFolder())
+    ) {
       return undefined;
     }
     // Repo-supplied hooks run with either authority: a cleared approval gate
     // (an approved block, or no approvable object — then the block is empty),
     // or explicit folder trust. Approval is the finer grant — it authorizes
     // these hooks, not the folder's other executable settings — so the trust
-    // gate must not swallow it. Without an approval, explicit trust is
+    // gate must not swallow it. Without a cleared gate, explicit trust is
     // required in EVERY mode: a disabled folder-trust feature never
-    // authorizes repo hooks, headless included. Embedders enable the feature
-    // and record their managed directories in the trust store, or approve.
+    // authorizes repo hooks by itself. When the CLI allows automatic startup,
+    // undecided hooks still pass the folder trust check above.
     if (
       !this.isProjectHooksApprovalCleared() &&
       !this.isExplicitlyTrustedFolder()

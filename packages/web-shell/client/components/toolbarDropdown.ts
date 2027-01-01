@@ -93,8 +93,11 @@ export function getToolbarExpansionBudget({
   currentExpansionWidth: number;
   gap: number;
 }): number {
-  const fixedLeadingWidth = Math.max(0, leadingWidth - currentExpansionWidth);
-  return Math.max(0, toolbarWidth - rightWidth - fixedLeadingWidth - gap);
+  const fixedWidth = Math.max(
+    0,
+    leadingWidth + rightWidth - currentExpansionWidth,
+  );
+  return Math.max(0, toolbarWidth - fixedWidth - gap);
 }
 
 export type MobileComposerLayoutTier = 'narrow' | 'medium' | 'wide';

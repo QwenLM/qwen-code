@@ -958,12 +958,12 @@ describe('Managed shared GitHub PR UI', () => {
         prs: [
           {
             number: 88,
-            url: 'https://github.com/org/repo/pull/88/',
+            url: 'https://github.com/org/repo/pull/88/files',
             state: 'open',
           },
           {
             number: 88,
-            url: 'https://GitHub.com/org/repo/pull/88#issuecomment-1',
+            url: 'https://GitHub.com/org/repo/pull/88/files/#issuecomment-1',
             state: 'open',
           },
         ],

@@ -47,6 +47,8 @@ import { MessageType } from '../types.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   CommandKind,
+  skillInvocation,
+  slashInvocationSentToModel,
   type CommandContext,
   type SlashCommand,
 } from '../commands/types.js';
@@ -996,6 +998,7 @@ export const useSlashCommandProcessor = (
       const userMessageTimestamp = Date.now();
       let invocationItemId = existingInvocationItemId;
       let invocationSentToModel = false;
+      let invocation: ReturnType<typeof skillInvocation>;
       let hideInvocation =
         isBtwCommand(trimmed) ||
         shouldHideSlashCommandInvocation(
@@ -1084,6 +1087,10 @@ export const useSlashCommandProcessor = (
 
             const skillResult = await skill.action(skillContext, '');
             if (skillResult?.type === 'submit_prompt') {
+              invocation = {
+                displayText: trimmed,
+                skillActivation: { trigger: 'manual' },
+              };
               combinedContent.push(skillResult.content);
               firstModelOverride ??= skillResult.modelOverride;
               refreshContextFilesOnWrite ||= Boolean(
@@ -1133,6 +1140,9 @@ export const useSlashCommandProcessor = (
           if (invocationItemId !== undefined) {
             updateItem(invocationItemId, {
               sentToModel: true,
+              ...(invocation && {
+                skillActivation: invocation.skillActivation,
+              }),
               ...(invocationPromptId ? { promptId: invocationPromptId } : {}),
             });
           }
@@ -1141,6 +1151,7 @@ export const useSlashCommandProcessor = (
           const mergedContent: PartListUnion = combinedContent.flat();
           return {
             type: 'submit_prompt',
+            ...(invocation && { skillInvocation: invocation }),
             content: mergedContent,
             ...(firstModelOverride
               ? { modelOverride: firstModelOverride }
@@ -1523,14 +1534,14 @@ export const useSlashCommandProcessor = (
                   return { type: 'handled' };
 
                 case 'submit_prompt': {
-                  const invocation = fullCommandContext.invocation;
+                  const commandInput = fullCommandContext.invocation;
                   let content = result.content;
                   const output = hasUserPromptExpansionHooks(config)
                     ? await config
                         .getHookSystem()
                         ?.fireUserPromptExpansionEvent(
-                          invocation?.name ?? '',
-                          invocation?.args ?? '',
+                          commandInput?.name ?? '',
+                          commandInput?.args ?? '',
                           serializeUserPromptExpansionPrompt(content),
                           abortController.signal,
                         )
@@ -1558,6 +1569,7 @@ export const useSlashCommandProcessor = (
                       output.getAdditionalContext(),
                     );
                   }
+                  invocation = skillInvocation(commandToExecute, trimmed);
                   invocationSentToModel = true;
                   if (invocationItemId !== undefined) {
                     debugLogger.debug(
@@ -1570,6 +1582,9 @@ export const useSlashCommandProcessor = (
                     // consumers observe it after state has rendered.
                     updateItem(invocationItemId, {
                       sentToModel: true,
+                      ...(invocation && {
+                        skillActivation: invocation.skillActivation,
+                      }),
                       ...(invocationPromptId
                         ? { promptId: invocationPromptId }
                         : {}),
@@ -1579,6 +1594,7 @@ export const useSlashCommandProcessor = (
                   void recordAutoSkillCommandUsage(config, commandToExecute);
                   return {
                     type: 'submit_prompt',
+                    ...(invocation && { skillInvocation: invocation }),
                     content,
                     onComplete: result.onComplete,
                     modelOverride: result.modelOverride,
@@ -1748,12 +1764,22 @@ export const useSlashCommandProcessor = (
             !SLASH_COMMANDS_SKIP_RECORDING.has(primaryCommand);
           try {
             if (shouldRecord) {
-              chatRecorder?.recordSlashCommand({
-                phase: 'invocation',
-                rawCommand: trimmed,
-                sentToModel: invocationSentToModel,
-                hiddenInvocation: hideInvocation,
-              });
+              // A skill can still be interrupted before the user turn is recorded.
+              chatRecorder?.recordSlashCommand(
+                {
+                  phase: 'invocation',
+                  rawCommand: trimmed,
+                  sentToModel: slashInvocationSentToModel(
+                    invocationSentToModel,
+                    invocation,
+                    invocationPromptId,
+                  ),
+                  hiddenInvocation: hideInvocation,
+                },
+                ...(invocation && invocationPromptId
+                  ? [invocationPromptId]
+                  : []),
+              );
               const outputItems = recordedItems
                 .filter((item) => item.type !== 'user')
                 .map(serializeHistoryItemForRecording);

@@ -98,8 +98,8 @@ import {
 import {
   HookCommandIsolationUnavailableError,
   type HookCommandIsolationUnavailableReason,
+  type ChildRunStarter,
   type ManagedChildRunProcess,
-  type ManagedChildRunSupervisor,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedMonitorRegistry } from './managed-monitor-registry.js';
@@ -1184,7 +1184,7 @@ export class ManagedToolExecutor {
       realPath: string | readonly string[],
       ownDirectory: string,
     ) => Promise<boolean>,
-    private readonly backgroundSupervisor?: ManagedChildRunSupervisor,
+    private readonly backgroundSupervisor?: ChildRunStarter,
     backgroundRegistry?: ManagedBackgroundShellRegistry,
     monitorRegistry?: ManagedMonitorRegistry,
     private readonly options: {
@@ -3274,7 +3274,11 @@ export class ManagedToolExecutor {
       hasAny(this.entries.values(), (entry) =>
         entry.version === 3
           ? entry.state !== 'settled' ||
-            (!entry.capturePublisher?.retiresOnDrainProof &&
+            (!(
+              isDetachedStart(entry.v3Result)
+                ? this.capturePublisher
+                : entry.capturePublisher
+            )?.retiresOnDrainProof &&
               entry.acknowledgement?.deliveryStatus !==
                 expectedV3AckDeliveryStatus(entry.v3Result))
           : entry.state !== 'acknowledged',
@@ -4703,14 +4707,20 @@ function sanitizeManagedToolArtifacts(
 function expectedV3AckDeliveryStatus(
   result: ToolResultEnvelope | undefined,
 ): ToolResultAcknowledgement['deliveryStatus'] {
-  // Detached launch handles (background Shell and Monitor watch) own no
-  // capture publication of their own and are acknowledged with `blocked`
-  // (#23170). Every other v3 call still requires `committed`.
-  return result?.executionStatus === 'success' &&
+  return isDetachedStart(result) ? 'blocked' : 'committed';
+}
+
+/**
+ * Detached launch handles (background Shell and Monitor watch) own no
+ * capture publication of their own and are acknowledged with `blocked`
+ * (#23170). Every other v3 call still requires `committed`.
+ */
+function isDetachedStart(result: ToolResultEnvelope | undefined): boolean {
+  return (
+    result?.executionStatus === 'success' &&
     result.capture?.captureStatus === 'detached' &&
     result.capture.manifest === null
-    ? 'blocked'
-    : 'committed';
+  );
 }
 
 function toPayload(

@@ -19,12 +19,14 @@ import { Button } from '../../ui/button';
 import { Field, FieldLabel } from '../../ui/field';
 import {
   formatPersonalWorkerNodeStateLabel,
+  formatWorkerPlatform,
   isPersonalWorkerNodeOnline,
   resolvePersonalWorkerNodeState,
   sortPersonalWorkerNodes,
   type PersonalWorkerNodeState,
 } from './personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './worker-gateway-client';
+import { WorkerResourceSummary } from './PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export type WorkspaceExecutionTarget = 'local' | 'remote-worker';
@@ -388,13 +390,21 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {node.platform && (
-                        <Badge variant="outline">{node.platform}</Badge>
+                        <Badge variant="outline" className="max-w-24 truncate">
+                          {formatWorkerPlatform(node.platform)}
+                        </Badge>
                       )}
                       <Badge variant={stateBadgeVariant(state)}>
                         {formatPersonalWorkerNodeStateLabel(state, copy)}
                       </Badge>
                     </div>
                   </div>
+                  {node.resources && (
+                    <WorkerResourceSummary
+                      node={node}
+                      showRoot={!isSelected || !remoteContent}
+                    />
+                  )}
                   {firstRoot && (
                     <span className="block w-full truncate font-mono text-xs text-muted-foreground">
                       {firstRoot}

@@ -5,7 +5,13 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { ActiveWorkHoldV1 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import {
+  ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
+  type ActiveWorkHoldV1,
+  type SessionCloseParams,
+  type SessionCloseResult,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export interface SessionCloseHost {
@@ -20,16 +26,17 @@ export interface SessionCloseHost {
 }
 
 export async function handleSessionClose(
-  params: Record<string, unknown>,
+  params: SessionCloseParams,
   host: SessionCloseHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<SessionCloseResult> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
   const sessionId = normalizeSessionId(rawSessionId);
   // Validated for the contract only: the kernel bounds its own close.
-  const drainTimeoutMs = params['drainTimeoutMs'];
+  const drainTimeoutMs = raw['drainTimeoutMs'];
   if (
     drainTimeoutMs !== undefined &&
     (typeof drainTimeoutMs !== 'number' ||
@@ -42,20 +49,20 @@ export async function handleSessionClose(
       'Invalid session close drain timeout',
     );
   }
-  const cancelReason = params['cancelReason'];
+  const cancelReason = raw['cancelReason'];
   if (cancelReason !== undefined && cancelReason !== 'user') {
     throw RequestError.invalidParams(
       undefined,
       'Invalid session close cancellation reason',
     );
   }
-  const operationId = params['retirementOperationId'];
+  const operationId = raw['retirementOperationId'];
   if (
     operationId !== undefined &&
     (typeof operationId !== 'string' ||
       operationId.length !== 36 ||
-      params['requireFlush'] !== true ||
-      params['onlyIfUnheld'] !== true ||
+      raw['requireFlush'] !== true ||
+      raw[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] !== true ||
       cancelReason !== undefined)
   ) {
     throw RequestError.invalidParams(
@@ -77,7 +84,7 @@ export async function handleSessionClose(
       retirementOperationId: operationId,
     };
   }
-  const onlyIfUnheld = params['onlyIfUnheld'] === true;
+  const onlyIfUnheld = raw[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true;
   if (live && onlyIfUnheld) {
     if (!host.collectHolds) {
       return { sessionId, closed: false, holds: [] };
@@ -87,7 +94,7 @@ export async function handleSessionClose(
       return { sessionId, closed: false, holds };
     }
   }
-  if (live && params['requireFlush'] === true) {
+  if (live && raw['requireFlush'] === true) {
     await host.persist(sessionId);
     if (onlyIfUnheld) {
       if (!host.isLive(sessionId)) {

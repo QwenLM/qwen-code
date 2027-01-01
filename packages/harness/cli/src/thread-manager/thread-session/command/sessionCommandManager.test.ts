@@ -456,6 +456,81 @@ describe('SessionCommandManager', () => {
     expect(h.manager.isTurnRunning()).toBe(false);
   });
 
+  it('starts only one goal kickoff when two wait for the same reload', async () => {
+    const h = makeHarness();
+    h.manager.attach();
+    try {
+      const reload = h.manager.runWhenIdle(async () => true);
+      const first = h.manager.runExclusive(userMessage('kickoff'));
+      const second = h.manager.runExclusive(userMessage('kickoff'));
+      expect(h.turnCalls).toHaveLength(0);
+      await Promise.all([reload, first, second]);
+      expect(h.turnCalls).toHaveLength(1);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  it('does not apply settings if the session closes while interrupting', async () => {
+    let terminated = false;
+    const h = makeHarness(
+      { isTerminated: () => terminated },
+      { blockTurn: true },
+    );
+    h.manager.attach();
+    try {
+      await h.manager.submit(userMessage('first', { uuid: 'first' }));
+      await flush();
+      const apply = vi.fn(async () => true);
+      const result = h.manager.runWhenIdle(apply, true);
+      await flush();
+      expect(h.aborts).toBe(1);
+      terminated = true;
+      h.gate!.resolve('cancelled');
+      expect(await result).toBeUndefined();
+      expect(apply).not.toHaveBeenCalled();
+    } finally {
+      h.gate?.resolve('cancelled');
+      h.manager.dispose();
+    }
+  });
+
+  it('holds queued input while draining an interrupted turn and reloading', async () => {
+    const h = makeHarness({}, { blockTurn: true });
+    h.manager.attach();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = false;
+    try {
+      await h.manager.submit(userMessage('first', { uuid: 'first' }));
+      await flush();
+      const result = h.manager.runWhenIdle(async () => {
+        expect(h.manager.isTurnRunning()).toBe(false);
+        started = true;
+        await gate;
+        return true;
+      }, true);
+      await flush();
+      expect(h.aborts).toBe(1);
+      expect(started).toBe(false);
+      await h.manager.submit(userMessage('second', { uuid: 'second' }));
+      h.gate!.resolve('cancelled');
+      await flush(20);
+      expect(started).toBe(true);
+      expect(h.turnCalls).toHaveLength(1);
+      release();
+      expect(await result).toBe(true);
+      await flush(20);
+      expect(h.turnCalls).toHaveLength(2);
+    } finally {
+      release();
+      h.gate?.resolve('cancelled');
+      h.manager.dispose();
+    }
+  });
+
   it('keeps queued inputs waiting until an idle file rewind completes', async () => {
     const h = makeHarness();
     h.manager.attach();

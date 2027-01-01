@@ -21,9 +21,12 @@ const STUB_PATH = normalizePath(
 );
 
 describe('live-command i18n catalog parity & transcript stub', () => {
-  it('defines the exact same keys across all five locale packs directly', () => {
+  it('defines the exact same keys across all six locale packs directly', () => {
     const enKeys = Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en).sort();
     expect(enKeys).toEqual([
+      'runningCommands.live.background',
+      'runningCommands.live.outputAge',
+      'runningCommands.live.packages',
       'runningCommands.live.remaining',
       'runningCommands.live.running',
       'runningCommands.live.waiting',
@@ -33,6 +36,7 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       ['zh-TW', liveCommandReal.LIVE_COMMAND_MESSAGES['zh-TW']],
       ['ru', liveCommandReal.LIVE_COMMAND_MESSAGES.ru],
       ['ar', liveCommandReal.LIVE_COMMAND_MESSAGES.ar],
+      ['ja', liveCommandReal.LIVE_COMMAND_MESSAGES.ja],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -56,6 +60,15 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       expect(value).toEqual({});
     }
     expect(TRANSCRIPT_STUBS.get(MODULE_PATH)).toBe(STUB_PATH);
+    expect(
+      TRANSCRIPT_STUBS.get(
+        normalizePath(resolve(import.meta.dirname, './LiveCommandSummary.tsx')),
+      ),
+    ).toBe(
+      normalizePath(
+        resolve(import.meta.dirname, './LiveCommandSummary.transcript-stub.ts'),
+      ),
+    );
   });
 
   it('translates every key away from English', () => {

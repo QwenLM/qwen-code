@@ -6,7 +6,60 @@
 
 import type { ContentBlock } from '@agentclientprotocol/sdk';
 
+import { ToolNames } from '../tools/tool-names.js';
+import { hasManualSkillActivation } from '../utils/transcript-records.js';
+
+export interface SkillActivation {
+  trigger: 'manual' | 'auto';
+  source?: 'bundled' | 'project' | 'user' | 'extension';
+}
+
+export interface SkillInvocation {
+  displayText: string;
+  skillActivation: SkillActivation;
+}
+
+export function manualSkillActivation(source: unknown): SkillActivation {
+  return source === 'bundled' ||
+    source === 'project' ||
+    source === 'user' ||
+    source === 'extension'
+    ? { trigger: 'manual', source }
+    : { trigger: 'manual' };
+}
+
+export function recordedSkillActivation(payload: unknown) {
+  return hasManualSkillActivation(payload)
+    ? { skillActivation: manualSkillActivation(payload.skillActivation.source) }
+    : {};
+}
+
+export function toolSkillActivation(toolName: string, args: unknown) {
+  if (
+    toolName.toLowerCase() === ToolNames.TOOL_CALL &&
+    args &&
+    typeof args === 'object' &&
+    'name' in args &&
+    typeof args.name === 'string' &&
+    args.name.toLowerCase() === ToolNames.SKILL &&
+    'arguments' in args
+  ) {
+    toolName = args.name;
+    args = args.arguments;
+  }
+  return toolName.toLowerCase() === ToolNames.SKILL &&
+    args &&
+    typeof args === 'object' &&
+    'skill' in args &&
+    typeof args.skill === 'string' &&
+    args.skill.trim() &&
+    !('query' in args)
+    ? { skillActivation: { trigger: 'auto' as const } }
+    : {};
+}
+
 export interface UserPromptRecordPayload {
+  skillActivation?: SkillActivation;
   /**
    * Core/headless: submitted projection, otherwise expanded pre-hook text.
    * ACP: display projection or raw request text before expansion. ACP omits

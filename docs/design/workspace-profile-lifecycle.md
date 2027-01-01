@@ -66,7 +66,9 @@ The Broker gives a call up as `ABANDONED` when its outcome can never be observed
 
 The check runs for every call at each step that required a settled call before, and again inside the final transaction. An accepted call owes no output receipt and no result source. It stays `ABANDONED`, its outcome stays unknown, and nothing is written in place of its output.
 
-These still block the close: an `UNKNOWN` call, a call that was given up on loss evidence alone, and a call whose binding is missing. A settled call of the same Session is verified as before, and a background Shell or Monitor run still needs the exit evidence of its process.
+These still block the close: an `UNKNOWN` call, a call that was given up on loss evidence alone, and a call whose binding is missing. A settled call of the same Session is verified as before.
+
+The same rule covers a background Shell or Monitor run. Its process has a row of its own, and when that row was given up with one of the two proofs, the run owes neither exit evidence nor a final output manifest. Its record must still say that the run has ended; only a record without a start receipt is accepted as it is, because it cannot name an end. Any other run still needs the exit evidence of its process. See [background work on external Workers](2026-12-30-managed-external-background-work.md).
 
 The rule reads only the saved evidence and does not depend on the provider. It therefore also covers a local Runtime with loss and stop evidence, for example after a verified host reboot.
 
