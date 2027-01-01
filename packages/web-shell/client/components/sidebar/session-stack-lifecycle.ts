@@ -785,6 +785,38 @@ function branchRefToken(value: string | undefined): string {
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
+export function pendingRetarget(
+  sessions: readonly StackSession[],
+  target: StackSession,
+) {
+  if (
+    !target.prs?.some(
+      (pr) => isDelivery(pr) && isActivePr(pr) && pr.baseRefName,
+    )
+  )
+    return;
+  const lifecycle = deriveStackLifecycle(sessions, target);
+  if (lifecycle?.state !== 'upstream-merged-retarget') return;
+  const { upstreamPr, targetPr } = lifecycle;
+  if (!upstreamPr || !targetPr?.state) return;
+  const repo = prRepoKey(targetPr);
+  const from = branchRefToken(targetPr.baseRefName);
+  const to = branchRefToken(upstreamPr.baseRefName);
+  if (
+    !repo ||
+    repo !== prRepoKey(upstreamPr) ||
+    !from ||
+    !to ||
+    from === to ||
+    from !== targetPr.baseRefName ||
+    to !== upstreamPr.baseRefName ||
+    from !== upstreamPr.headRefName ||
+    targetPr.number === upstreamPr.number
+  )
+    return;
+  return { lifecycle, from, to, repo, upstreamPr, targetPr };
+}
+
 function shortId(sessionId: unknown): string {
   return typeof sessionId === 'string' ? sessionId.slice(0, 8) : '';
 }

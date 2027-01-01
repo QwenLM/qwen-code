@@ -321,7 +321,11 @@ import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
-import { useStackSyncFollowUp } from './components/sidebar/SessionStackSyncCard';
+import {
+  dispatchRetarget,
+  SessionRetargetBar,
+  useStackSyncFollowUp,
+} from './components/sidebar/SessionStackSyncCard';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -30845,6 +30849,31 @@ export function App({
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
                   <>
                     <DaemonConnectionBanner />
+                    {activeHeaderPrSession && !sessionWriteBlocked &&
+                      !sidebarSwitchingSessionId && !showMissingSessionState &&
+                      connection.sessionContext?.kind !== 'standalone' &&
+                      connection.status === 'connected' && !connection.runtimeStopped && (
+                      <SessionRetargetBar
+                        client={workspace.client}
+                        session={activeHeaderPrSession}
+                        queuedPrompts={queuedPrompts}
+                        onSendSyncFollowUp={async (id, prompt, onAdmitted) => {
+                          const current = connectionRef.current;
+                          if (current.sessionId !== id || current.workspaceCwd !== connection.workspaceCwd ||
+                            current.status !== 'connected' || current.runtimeStopped ||
+                            sessionWriteBlockedRef.current || isGoalGateBlocked()) {
+                            throw new Error(t('sidebar.stackSync.refused'));
+                          }
+                          const busy = streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current;
+                          if (busy && (prepareSubmitRef.current || onSubmitBeforeRef.current)) throw new Error(t('queue.commandBlocked'));
+                          return dispatchRetarget(t('sidebar.stackSync.refused'),
+                            busy ? () => enqueuePrompt(prompt, undefined, undefined, undefined, () => {}, undefined, prompt, onAdmitted) : undefined,
+                            (admit) => sendPrompt(prompt, undefined, undefined, {
+                              ownerRef: { current: sessionOwnerGuard.capture() }, suppressInputHistory: true, onAdmitted: admit,
+                            }));
+                        }}
+                      />
+                    )}
                     <ClientVersionBanner
                       managedMode={managedMode}
                       fallbackDaemonVersion={
