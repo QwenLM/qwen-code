@@ -6,12 +6,13 @@
 
 [D12b](managed-git-d12b-refs.zh-CN.md) 在 `packages/serve/src/managed-git/refs/refs.ts` 中实现了 `switchBranch` 的直接执行，但未将其纳入 `plan(ctx, { phase: 'prepare' | 'actual', input })` 预演契约。受监督的 LOCAL Git 写操作编排（D28/D29b）要求在写入准入前完成严格只读的 `prepare` 预测，并在执行后通过独立 `actual` 观测比对全部六个快照字段（`head`、`symbolicRef`、`index`、`files`、`refs`、`config`）。
 
-D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并声明独立的握手能力信号，但不提前放开生产探针派发或服务端执行：
+D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并使探针派发边界与所宣告能力保持一致，但不开放服务端 Java 调度或前端写控件：
 
 - 在 `packages/serve/src/managed-git/refs/refs.ts` 中为 `switchBranch` 补齐只读 `prepare` 与独立 `actual` 六字段快照支持。
 - 在 `packages/serve/src/managed-runtime-bootstrap.ts` 中新增独立能力信号 `workspaceGitSwitchPlan: 1`，同时原样保留 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1` 以保持向后兼容。
-- 在 `packages/serve/src/managed-git/refs/refs.test.ts`、`refs.switch-plan.test.ts`、`managed-runtime-bootstrap.capability.test.ts` 和 `managed-workspace-upload.process.test.ts` 中覆盖树投影、忽略文件冲突预检、`actual.files` 失败封闭观测及能力握手测试。
-- D73 明确不涉及（留待 D74+）：在 `packages/serve/src/managed-workspace-git.ts` 放开 `switchBranch`（`runGitProbe` 仍对 `switchBranch` 返回 `workspace_git_unsupported`）、`packages/managed-agent-server` 中的 Java 运行器/服务/投影改动，以及 `packages/web-shell` 前端改动。
+- 同步对齐 `packages/serve/src/managed-workspace-git.ts`（`runGitProbe`）：允许工作区级（`!scope`，无 `sessionFileScope`）的 `switchBranch` 经由 `gitPlan`（`prepare`/`actual`）和 `gitRefs`（`run`）路由到 `refs.ts`，同时严格保留带 `sessionFileScope`（`scope != null`）的会话链接工作区拒绝（返回 `workspace_git_unsupported`）。
+- 在 `packages/serve/src/managed-git/refs/refs.test.ts`、`refs.switch-plan.test.ts`、`managed-runtime-bootstrap.capability.test.ts`、`managed-workspace-upload.process.test.ts` 和 `managed-runtime-bootstrap.git-worker.test.ts` 中覆盖树投影、忽略文件冲突预检、`actual.files` 失败封闭观测、能力握手以及工作区放行/会话工作区拒绝的探针路由测试。
+- D73 明确不涉及（留待 D74+）：`packages/managed-agent-server` 中的 Java 运行器/服务/投影改动，以及 `packages/web-shell` 前端改动。
 
 ## 六字段快照契约
 
@@ -87,7 +88,7 @@ D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并声明独
 
 - **引用工作器（`packages/serve/src/managed-git/refs/refs.ts`）**：`plan(ctx, { phase: 'prepare' | 'actual', input })` 与 `run(ctx, input)` 均已支持 `{ operation: 'switchBranch', name, expectedHead, refsVersion }` 及上述六字段 `Evidence` 契约，与 Java 侧 `WorkspaceGitMutationsWire.checkPlan`（要求 `!before.symbolicRef.equals(intended.symbolicRef)`）和 `checkActual` 完全对齐。
 - **Bootstrap 能力信号（`packages/serve/src/managed-runtime-bootstrap.ts`）**：在保留原有 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1` 的基础上独立宣告 `workspaceGitSwitchPlan: 1`。
-- **留给 D74 的探针封闭边界（`packages/serve/src/managed-workspace-git.ts`）**：D73 刻意保持 `runGitProbe` 对 `mutation.operation === 'switchBranch'` 返回 `workspace_git_unsupported`（既有 `managed-runtime-bootstrap.git-worker.test.ts` 断言不变）。D74 接线时须在 `runGitProbe` 中仅对非会话主检出放开 `switchBranch`（对带 `scope` 的会话关联工作树继续返回 `workspace_git_unsupported`）、核对写后检出不变量，并在 Java `WorkspaceGitLocalRunner` / `WorkspaceGitService` / `WorkspaceGitCapabilities` 中将 `workspaceGitSwitchPlan === 1` 与 `workspaceGitRefs === 1`、`workspaceGitRefsPlan === 1` 一并纳入能力门禁。
+- **探针路由边界（`packages/serve/src/managed-workspace-git.ts`）**：`runGitProbe` 已对工作区级（`!scope`，无 `sessionFileScope`）放开 `switchBranch` 路由到 `gitPlan`（`prepare`/`actual`，保持 `workspaceFileDirectories(..., readOnly = true)` 并强制校验 `after.identity === before.identity` 与 `after.binding === before.binding`）和 `gitRefs`（`run`，对 `workspaceFileDirectories` 传入 `readOnly = false` 以允许 `git switch` 合法刷新工作区根目录 `mtime`，同时仍强绑定 `dev:ino:birthtimeNs` + `realpath` 及 `after.binding === before.binding`），并对任何携带 `sessionFileScope`（`scope != null`）的会话链接工作区 `switchBranch` 请求严格返回 `workspace_git_unsupported`。D74 仅需在 Java `WorkspaceGitLocalRunner` / `WorkspaceGitService` / `WorkspaceGitCapabilities` 中将 `workspaceGitSwitchPlan === 1` 与 `workspaceGitRefs === 1`、`workspaceGitRefsPlan === 1` 一并纳入能力门禁并接入编排。
 
 ## 风险与约束
 
@@ -100,5 +101,5 @@ D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并声明独
 - 真实临时 Git 仓库用例验证 `prepare` 严格只读（`.git/HEAD`、`.git/index` 与工作区零改动），并验证 `prepare.intended` 与真实 `run` 后 `actual` 在 `100644` 普通文件、`100755` 可执行文件、`120000` 符号链接、中文与特殊字符路径、树/索引排序边界、空孤儿树、同 commit 不同分支切换以及关联工作树下逐字节一致。
 - 前置守卫与冲突矩阵用例验证 detached `HEAD`、目标缺失/为当前分支/被其他工作树占用、`160000` 子模块、`--assume-unchanged`/`--skip-worktree`、脏工作区、进行中状态与锁文件、过期 CAS 令牌、并发脏写以及各类 `--no-overwrite-ignore` 冲突均在 `prepare` 阶段返回 `409`，同时放行无害忽略文件及干净的已跟踪目录/文件互换。
 - 异常观测用例验证切换残缺或工作区漂移（含残留 `.git/index.lock`）时 `actual.files !== intended.files` 能 fail-closed 捕获，同时 `createBranch` 与远端写入在干净和脏工作区下均保持自洽。
-- 能力测试验证打包与进程握手均宣告 `workspaceGitSwitchPlan: 1` 且保留 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1`。
+- 能力与探针测试验证打包及进程握手均宣告 `workspaceGitSwitchPlan: 1` 且保留 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1`，验证经由 `runGitProbe` 的工作区级 `gitPlan(prepare)` → `gitRefs(switchBranch)` → `gitPlan(actual)` 闭环，并验证会话链接工作区持续以 `workspace_git_unsupported` 拒绝。
 - 完整本地及 CI vitest 验收清单见 `.qwen/e2e-tests/managed-git-d73-switch-plan.md`。

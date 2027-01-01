@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -137,7 +138,8 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
       worktreeRootIdentity: identity(dir),
     };
     probe = { ...probe, cwdRelative, sessionFileScope: scope };
-    expect(await send({ gitRefs: refs })).toMatchObject({
+    const sessionRefs = await send({ gitRefs: refs });
+    expect(sessionRefs).toMatchObject({
       gitRefs: {
         data: {
           branches: expect.arrayContaining([
@@ -146,6 +148,34 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
         },
       },
     });
+    const { head, refsVersion } = (
+      sessionRefs['gitRefs'] as { data: { head: string; refsVersion: string } }
+    ).data;
+    const sessionSwitch = {
+      operation: 'switchBranch',
+      name: 'main',
+      expectedHead: head,
+      refsVersion,
+    };
+    for (const [key, payload] of Object.entries({
+      gitRefs: sessionSwitch,
+      gitPlan: { phase: 'prepare', input: sessionSwitch },
+    })) {
+      expect(
+        await send({ [key]: { protocolVersion: 1, ...payload } }),
+      ).toMatchObject({
+        [key]: { error: { code: 'workspace_git_unsupported' } },
+      });
+    }
+    expect(
+      await send({
+        gitPlan: { protocolVersion: 1, phase: 'actual', input: sessionSwitch },
+      }),
+    ).toMatchObject({
+      gitPlan: { error: { code: 'workspace_git_unsupported' } },
+    });
+    expect(git('-C', dir, 'branch', '--show-current')).toBe('session');
+    expect(git('branch', '--show-current')).toBe('main');
     expect(await send({ gitIndex: preview })).toMatchObject({
       gitIndex: { error: { code: 'workspace_git_unsupported' } },
     });
@@ -188,7 +218,7 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
     expect(git('show', ':item')).toBe('here');
   });
 
-  it('plans a conditional branch without switching HEAD', async () => {
+  it('plans a conditional branch without switching HEAD, then plans and switches workspace branches', async () => {
     const { gitRefs } = await send({ gitRefs: refs });
     expect(gitRefs).toMatchObject({
       ...refs,
@@ -205,18 +235,34 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
     };
     await settle('gitRefs', input);
     expect(git('rev-parse', `refs/heads/${input.name}`)).toBe(head);
-    const switching = { ...input, operation: 'switchBranch' };
-    for (const [key, payload] of Object.entries({
-      gitRefs: switching,
-      gitPlan: { phase: 'prepare', input: switching },
-    })) {
-      expect(
-        await send({ [key]: { protocolVersion: 1, ...payload } }),
-      ).toMatchObject({
-        [key]: { error: { code: 'workspace_git_unsupported' } },
-      });
-    }
     expect(git('branch', '--show-current')).toBe('main');
+
+    git('switch', '-qc', 'feature');
+    writeFileSync(join(root, 'feature.txt'), 'from-feature');
+    git('add', 'feature.txt');
+    git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.test',
+      'commit',
+      '-qm',
+      'feature',
+    );
+    git('switch', '-q', 'main');
+    const latest = (await send({ gitRefs: refs }))['gitRefs'] as {
+      data: { head: string; refsVersion: string };
+    };
+    await settle('gitRefs', {
+      operation: 'switchBranch',
+      name: 'feature',
+      expectedHead: latest.data.head,
+      refsVersion: latest.data.refsVersion,
+    });
+    expect(git('branch', '--show-current')).toBe('feature');
+    expect(readFileSync(join(root, 'feature.txt'), 'utf8')).toBe(
+      'from-feature',
+    );
   });
 
   it('checks the projected reflog depth before planning or creating a branch', async () => {

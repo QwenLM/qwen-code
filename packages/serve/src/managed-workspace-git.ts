@@ -409,8 +409,6 @@ export async function runGitProbe(
   const mutation = key === 'gitPlan' ? input['input'] : input;
   if (!mutation || typeof mutation !== 'object' || !('operation' in mutation))
     return failure('invalid_request');
-  if (mutation.operation === 'switchBranch')
-    return failure('workspace_git_unsupported');
   const refs =
     key === 'gitRefs' || (key === 'gitPlan' && 'refsVersion' in mutation);
   let scope: SessionWorkspaceFileScope | undefined;
@@ -427,14 +425,15 @@ export async function runGitProbe(
       cwd,
       { device: expected.device, inode: expected.inode },
       scope,
-      true,
+      !(key === 'gitRefs' && mutation.operation === 'switchBranch' && !scope),
     );
     const resolve = (entries?: Set<string>) =>
       checkout(root, dirs.base, scope, deadline, 'exact', entries);
     const before = await resolve();
     if (!before) return failure('workspace_git_not_repository');
-    // The index engine requires a real .git directory, not a linked worktree.
-    if (scope && !refs) return failure('workspace_git_unsupported');
+    // Session linked worktrees support non-switch refs only; the index engine requires a real .git directory.
+    if (scope && (!refs || mutation.operation === 'switchBranch'))
+      return failure('workspace_git_unsupported');
     const { checkedGitDirectory } = await import('./workspace-git-read.js');
     requireScope(
       (await checkedGitDirectory(dirs.base, deadline, signal)) === before.git,
