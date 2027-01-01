@@ -45,7 +45,7 @@ for (const width of [1280, 375]) {
   });
 }
 
-test('a removed retarget can be retried until it is delivered', async ({
+test('@smoke a removed retarget can be retried until it is delivered', async ({
   page,
   baseURL,
 }) => {

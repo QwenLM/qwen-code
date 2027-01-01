@@ -707,9 +707,10 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     r: UseQueuedPromptsResult,
     cb: () => void,
     onRemoved?: () => void,
+    text = 'fix PR CI',
   ) =>
     r.enqueuePrompt(
-      'fix PR CI',
+      text,
       undefined,
       undefined,
       undefined,
@@ -721,7 +722,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       onRemoved,
     );
 
-  it('only reports a confirmed mid-turn removal, even if the event precedes the response', async () => {
+  it.each(['event', 'reply'])('mid-turn removal: %s first', async (first) => {
     const removed = vi.fn();
     const reply = deferredPromise<{ removed: boolean }>();
     sdkMock.actions.removeMidTurnMessage
@@ -745,15 +746,48 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       expect(harness.result().queuedPrompts).toHaveLength(1);
       await actPump(() => harness.result().removeQueuedPrompt(id));
       expect(sdkMock.actions.removeMidTurnMessage).toHaveBeenCalledTimes(2);
-      await actPump(() =>
-        sdkMock.publishPendingEvents([removedEvent(firstMidId())]),
-      );
+      expect(removed).not.toHaveBeenCalled();
+      const event = () =>
+        sdkMock.publishPendingEvents([removedEvent(firstMidId())]);
+      const respond = () => reply.resolve({ removed: true });
+      await actPump(first === 'event' ? event : respond);
       expect(removed).toHaveBeenCalledOnce();
-      await actPump(() => reply.resolve({ removed: true }));
+      await actPump(first === 'event' ? respond : event);
       expect(removed).toHaveBeenCalledOnce();
       expect(harness.result().queuedPrompts).toHaveLength(0);
     });
   });
+
+  it.each([
+    ['delete', true],
+    ['delete', false],
+    ['clear', true],
+    ['clear', false],
+  ] as const)(
+    'server queue %s reports onRemoved only for removed=%s',
+    async (action, removed) => {
+      sdkMock.actions.removePendingPrompt.mockResolvedValueOnce({ removed });
+      await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+        const onRemoved = vi.fn();
+        const text = '/review';
+        const prompt = { promptId: 'prompt-1', text, state: 'queued' };
+        sdkMock.actions.getPendingPrompts.mockResolvedValue({
+          pendingPrompts: [{ ...prompt, clientId: 'client-self' }],
+        });
+        await actPump(() =>
+          send(harness.result(), onAdmitted, onRemoved, text),
+        );
+        expect(onAdmitted).toHaveBeenCalledOnce();
+        const queue = harness.result();
+        await actPump(() => {
+          if (action === 'clear') queue.clearQueuedPrompts();
+          else queue.removeQueuedPrompt(queue.queuedPrompts[0]!.id);
+        });
+        expect(sdkMock.actions.removePendingPrompt).toHaveBeenCalledOnce();
+        expect(onRemoved).toHaveBeenCalledTimes(removed ? 1 : 0);
+      });
+    },
+  );
 
   it.each([
     ['modern mid-turn', true],

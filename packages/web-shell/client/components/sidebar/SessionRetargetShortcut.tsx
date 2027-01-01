@@ -38,7 +38,9 @@ export function SessionRetargetShortcut({
   );
   if (!pending) return null;
   const { upstreamPr, targetPr, from, to } = pending;
-  const label = `${t('sidebar.stackSync.retarget')} #${upstreamPr.number} · #${targetPr.number} ${from} → ${t('sidebar.stackSync.retargetTo', { branch: to })}`;
+  const heading = t('sidebar.stackSync.retarget');
+  const transition = `#${upstreamPr.number} · #${targetPr.number} ${from} → ${to}`;
+  const label = `${heading} \u2066${transition}\u2069`;
   return (
     <TooltipProvider>
       <Tooltip>
@@ -47,7 +49,7 @@ export function SessionRetargetShortcut({
             type="button"
             data-testid="session-retarget-shortcut"
             aria-label={label}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--warning-color,#b45309)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--warning-color,#b45309)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-9 max-sm:size-9"
             onKeyDown={(event) => {
               if (event.key === 'Enter') event.stopPropagation();
             }}
@@ -60,7 +62,7 @@ export function SessionRetargetShortcut({
           </button>
         </TooltipTrigger>
         <TooltipContent className="[overflow-wrap:anywhere]">
-          {label}
+          {heading} <bdi dir="ltr">{transition}</bdi>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
