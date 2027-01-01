@@ -173,7 +173,10 @@ import {
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import type { InboxAgentAdapters } from './inbox/daemon-agent.js';
-import { mountDaemonInboxAgent } from './server/daemon-inbox-agent.js';
+import {
+  createInboxExecutorModelPoolBindings,
+  mountDaemonInboxAgent,
+} from './server/daemon-inbox-agent.js';
 import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
@@ -247,6 +250,7 @@ import { PromptLinkStore } from './prompt-link-store.js';
 import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
+import { registerSessionSwarmRoutes } from './routes/session-swarm.js';
 import {
   canRunLocalCodex,
   registerSessionAgentRoutes,
@@ -680,7 +684,11 @@ export interface ServeAppDeps
   disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
@@ -894,6 +902,7 @@ export interface ServeAppDeps
    * capability wiring is assertable on headless hosts too.
    */
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   /**
    * Test/embed override for the local path open probe. Production evaluates
    * `isLocalPathOpenAvailable()`; tests pin this so the capability wiring is
@@ -1098,6 +1107,13 @@ export function createServeApp(
     loopbackBind: isLoopbackBind(opts.hostname),
     tokenConfigured: authConfigured,
     requireAuth: opts.requireAuth === true,
+  });
+  // Mutation-route gate factory. Trusted primary loopback requests have
+  // operator authority; strict routes otherwise require verified credentials.
+  const mutate = createMutationGate({
+    tokenConfigured: authConfigured,
+    requireAuth: opts.requireAuth === true,
+    trustedLoopbackMode,
   });
   // Unified admission caps for every long-lived stream surface
   // (issue #17554): one aggregate budget plus per-listener clamps, resolved
@@ -1524,6 +1540,7 @@ export function createServeApp(
       nativeDirectoryPickerAvailable:
         deps.nativeDirectoryPickerAvailable ??
         isNativeDirectoryPickerAvailable(),
+      worktreeArtifactReleaseAvailable: deps.worktreeArtifactReleaseAvailable,
       workspaceRuntimeStopAvailable: () =>
         runtimeStopReady && !runtimeStopsClosing,
       workspaceRuntimeAvailable: () => {
@@ -3065,6 +3082,19 @@ export function createServeApp(
     mountManagedLocalTelemetry(app, deps.managedLocalWeb);
   }
 
+  const reportStrictGate = mutate({ strict: true });
+  app.use((req, res, next) => {
+    if (
+      (req.method === 'PUT' ||
+        req.method === 'DELETE' ||
+        req.method === 'POST') &&
+      /^\/session\/[^/]+\/report(?:\/preview)?\/?$/i.test(req.path)
+    ) {
+      reportStrictGate(req, res, next);
+      return;
+    }
+    next();
+  });
   installJsonBodyParser(app);
 
   // Gzip JSON API responses for clients that negotiate it (#6181). Mounted
@@ -3193,13 +3223,6 @@ export function createServeApp(
     });
   }
 
-  // Mutation-route gate factory. Trusted primary loopback requests have
-  // operator authority; strict routes otherwise require verified credentials.
-  const mutate = createMutationGate({
-    tokenConfigured: authConfigured,
-    requireAuth: opts.requireAuth === true,
-    trustedLoopbackMode,
-  });
   registerRemoteOAuthSessionRoutes(app, deps.remoteOAuth, {
     strictMutationGate: mutate({ strict: true }),
     daemonLog,
@@ -3273,6 +3296,7 @@ export function createServeApp(
     hostedHarness: Boolean(hostedHarness),
     isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
+    managedUpdate: deps.managedUpdate,
     daemonUpdateManualOnlyInstructions: deps.daemonUpdateManualOnlyInstructions,
     mutate,
     serveAppLifecycle,
@@ -3321,8 +3345,10 @@ export function createServeApp(
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
   });
+  const modelRouteHealthTracker =
+    deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker();
   registerDaemonModelHealthRoutes(app, {
-    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    tracker: modelRouteHealthTracker,
     mutate,
     trustedLoopbackMode,
     resolveConfiguredProviderHealthTargets:
@@ -3363,6 +3389,11 @@ export function createServeApp(
         };
       },
     };
+    const inboxModelPoolBindings = createInboxExecutorModelPoolBindings({
+      modelRouteHealthTracker,
+      getRoutesConfig: shared.config,
+      loadDaemonSettings,
+    });
     const inboxAgentHandle = registerInboxAgentRoutes(app, {
       ...shared,
       events: inbox.current,
@@ -3375,6 +3406,7 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath,
+        ...inboxModelPoolBindings.executorDeps,
         ...(deps.repairModelRouter
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
@@ -3409,6 +3441,7 @@ export function createServeApp(
         auditFilePath,
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
+        ...inboxModelPoolBindings.mountDeps,
         isClosing: () => runtimeStopsClosing,
         requestedSessionIdAdmission,
         userSettings: readRestrictedModelSettings,
@@ -4941,6 +4974,13 @@ export function createServeApp(
       sseAdmissionCaps,
       daemonLog,
     });
+
+  registerSessionSwarmRoutes(app, {
+    workspaceRegistry,
+    sseAdmissionCaps,
+    mutate,
+    daemonLog,
+  });
 
   // The same CRUD surface, workspace-qualified, so a multi-workspace Web Shell
   // manages every registered project's schedule against that project's own cron

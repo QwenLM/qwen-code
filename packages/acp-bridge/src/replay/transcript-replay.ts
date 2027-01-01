@@ -5,6 +5,10 @@
  */
 
 import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
+import {
   parseHookLifecycle,
   type HookLifecycleEvent,
 } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -31,6 +35,10 @@ import {
 } from '@qwen-code/qwen-code-core/transcriptRecords';
 // Pure enum module so the browser replay bundle stays Node-free.
 import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import {
+  resolveBuiltinToolName,
+  ToolNames,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
 // Telemetry event names, matched against the `ui_telemetry` records this
 // module projects. Its own Node-free subpath: `constants.ts` imports nothing,
 // and core's `utils/` layer may not re-export a value from outside itself.
@@ -109,8 +117,21 @@ export interface PendingTranscriptToolCall {
   readonly toolLifecycleExecutionId?: string;
 }
 
+function pendingBuiltinName(pending: PendingTranscriptToolCall) {
+  const target = pending.resolvedToolName;
+  return target
+    ? (resolveBuiltinToolName(target) ??
+        resolveBuiltinToolName(target.toLowerCase()))
+    : resolveBuiltinToolName(pending.toolName);
+}
+
+const MAX_AMBIGUOUS_IDS = 32;
+const MAX_AMBIGUOUS_ID_LENGTH = 128;
+
 export interface TranscriptReplayStateV1 {
   readonly v: 1;
+  /** Forward cursor only. On overflow, do not bind any unmatched timing by ID. */
+  readonly ambiguousTimingIds?: readonly string[] | true;
   readonly pendingToolCalls: readonly PendingTranscriptToolCall[];
   readonly cumulativeUsage: TranscriptReplayUsageState;
   readonly goalState?: GoalSnapshotV2;
@@ -1186,6 +1207,7 @@ export function createTranscriptToolCallStartUpdate(
       ...options,
       extra: {
         toolName: options.toolName,
+        ...toolSkillActivation(options.toolName, options.args),
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
@@ -1336,6 +1358,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     PendingTranscriptToolCall
   >();
   private readonly usedToolCallIds = new Set<string>();
+  private ambiguousTimingIds: Set<string> | true = new Set();
   private readonly gapByChild = new Map<string, TranscriptReplayGapInput>();
   private readonly usage: {
     promptTokens: number;
@@ -1357,6 +1380,10 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       options.initialState,
       options.onDiagnostic,
     );
+    const ambiguous = initialState.ambiguousTimingIds;
+    if (ambiguous) {
+      this.ambiguousTimingIds = ambiguous === true ? true : new Set(ambiguous);
+    }
     this.usage = { ...initialState.cumulativeUsage };
     this.goalState = initialState.goalState;
     this.goalCause = initialState.goalCause;
@@ -1537,6 +1564,11 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   snapshot(): TranscriptReplayStateV1 {
     return {
       v: 1,
+      ...(this.ambiguousTimingIds === true
+        ? { ambiguousTimingIds: true as const }
+        : this.ambiguousTimingIds.size
+          ? { ambiguousTimingIds: [...this.ambiguousTimingIds] }
+          : {}),
       pendingToolCalls: [...this.pendingToolCalls.values()].map((pending) => ({
         ...pending,
       })),
@@ -1587,10 +1619,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             : [];
         })
       : [];
+    const activation = record.subtype ? {} : recordedSkillActivation(payload);
     const userMeta: UpdateMetaOptions = {
       ...meta,
       extra: {
         ...meta.extra,
+        ...activation,
+        ...('skillActivation' in activation && record.promptId
+          ? { promptId: record.promptId }
+          : {}),
         ...(sessionArtifacts.length ? { sessionArtifacts } : {}),
         ...(typeof record.daemonPromptId === 'string' &&
         record.daemonPromptId.trim().length > 0
@@ -1911,9 +1948,39 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       );
     }
     const explicitCallId = extractToolResultCallId(record, result);
+    const pending = explicitCallId
+      ? this.findPendingCall(explicitCallId, toolName)
+      : undefined;
+    // A page can start at a result, and todo_write starts are intentionally omitted.
+    if (explicitCallId && !pending && toolName && toolName !== 'todo_write') {
+      const unresolved = [...this.pendingToolCalls.values()].some(
+        (call) => call.rawCallId === explicitCallId,
+      );
+      this.report(
+        'ambiguous_tool_call_correlation',
+        'No unique pending tool call for this recorded result.',
+        record.uuid,
+        undefined,
+        unresolved,
+      );
+    }
     const callId = explicitCallId
-      ? this.resolveResultCallId(explicitCallId, toolName, record.uuid)
+      ? (pending?.callId ?? this.allocateToolCallId(explicitCallId))
       : this.correlateResultCallId(toolName, record.uuid);
+    const closed = this.pendingToolCalls.get(callId);
+    if (
+      this.options.includeTiming &&
+      closed?.rawCallId &&
+      this.ambiguousTimingIds !== true
+    ) {
+      this.ambiguousTimingIds.add(closed.rawCallId);
+      if (
+        closed.rawCallId.length > MAX_AMBIGUOUS_ID_LENGTH ||
+        this.ambiguousTimingIds.size > MAX_AMBIGUOUS_IDS
+      ) {
+        this.ambiguousTimingIds = true;
+      }
+    }
     this.pendingToolCalls.delete(callId);
 
     const resultDisplay = result?.['resultDisplay'];
@@ -2136,8 +2203,22 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         );
         return;
       }
-      const callId = payload['callId'];
-      if (!this.pendingToolCalls.has(callId)) {
+      const agents = [...this.pendingToolCalls.values()].filter(
+        (pending) =>
+          (pending.rawCallId ?? pending.callId) === payload['callId'] &&
+          pendingBuiltinName(pending) === ToolNames.AGENT,
+      );
+      if (agents.length > 1) {
+        this.report(
+          'ambiguous_tool_call_correlation',
+          'Skipped subagent readiness matching multiple pending Agent calls.',
+          record.uuid,
+          'systemPayload.callId',
+        );
+        return;
+      }
+      const [pending] = agents;
+      if (!pending) {
         this.report(
           'orphan_agent_session_ready',
           'Skipped subagent readiness without a matching pending tool call.',
@@ -2148,7 +2229,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       }
       yield emit({
         sessionUpdate: 'tool_call_update',
-        toolCallId: callId,
+        toolCallId: pending.callId,
         _meta: buildUpdateMeta({
           ...meta,
           extra: {
@@ -2451,36 +2532,38 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     return this.allocateToolCallId(`qwen-replay-tool:${recordId}:result`);
   }
 
-  private resolveResultCallId(
+  private findPendingCall(
     recordedId: string,
-    toolName: string,
-    recordId: string,
-  ): string {
-    // A result names the recorded ID. Keep the original allocation first,
-    // then match a rewritten call only if there is a single pending owner.
-    const direct = this.pendingToolCalls.get(recordedId);
-    if (direct && direct.rawCallId === undefined) return direct.callId;
-    const matches = [...this.pendingToolCalls.values()].filter(
-      (pending) => pending.rawCallId === recordedId,
-    );
-    const match = matches.length === 1 ? matches[0] : undefined;
-    if (
-      match &&
-      (!toolName ||
-        match.toolName === toolName ||
-        match.resolvedToolName === toolName)
-    )
-      return match.callId;
-    // A later valid result can drain the pending calls, so finalize() may
-    // never report this orphan. Missing tool names were already diagnosed.
-    if (matches.length > 0 && toolName) {
-      this.report(
-        'ambiguous_tool_call_correlation',
-        'A tool result could not be matched to exactly one pending tool call.',
-        recordId,
-      );
+    toolName: string | undefined,
+    forTiming = false,
+  ): PendingTranscriptToolCall | undefined {
+    // Prefer exact spellings over legacy aliases when calls share a recorded ID.
+    let exact: PendingTranscriptToolCall | undefined;
+    let alias: PendingTranscriptToolCall | undefined;
+    let ambiguousAlias = false;
+    for (const pending of this.pendingToolCalls.values()) {
+      if ((pending.rawCallId ?? pending.callId) !== recordedId) continue;
+      if (forTiming && pending.timingMatched) continue;
+      if (
+        !toolName ||
+        pending.toolName === toolName ||
+        pending.resolvedToolName === toolName
+      ) {
+        // Timing frames consume allocations in order. For results, a rewritten
+        // ID alone cannot distinguish two pending calls with the same name.
+        if (forTiming || pending.rawCallId === undefined) return pending;
+        if (exact) return undefined;
+        exact = pending;
+        continue;
+      }
+      const builtin = resolveBuiltinToolName(toolName);
+      if (builtin && pendingBuiltinName(pending) === builtin) {
+        if (alias && !forTiming && alias.rawCallId !== undefined)
+          ambiguousAlias = true;
+        alias ??= pending;
+      }
     }
-    return this.allocateToolCallId(recordedId);
+    return exact ?? (ambiguousAlias ? undefined : alias);
   }
 
   private allocateToolCallId(candidate: string): string {
@@ -2524,23 +2607,23 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     timing: TranscriptTimingMeta,
   ): TranscriptTimingMeta {
     if (timing.kind !== 'tool' || timing.callId === undefined) return timing;
-    if (isSubagentPromptId(timing.promptId)) return timing;
-    for (const pending of this.pendingToolCalls.values()) {
-      const recordedId = pending.rawCallId ?? pending.callId;
-      if (recordedId !== timing.callId || pending.timingMatched) continue;
+    if (timing.subagentId || isSubagentPromptId(timing.promptId)) return timing;
+    const pending = this.findPendingCall(timing.callId, timing.toolName, true);
+    if (!pending) {
+      // After a reused id closes, a late sample cannot safely name the first call.
       if (
-        timing.toolName !== undefined &&
-        pending.toolName !== timing.toolName &&
-        pending.resolvedToolName !== timing.toolName
+        this.ambiguousTimingIds !== true &&
+        !this.ambiguousTimingIds.has(timing.callId)
       )
-        continue;
-      this.pendingToolCalls.set(pending.callId, {
-        ...pending,
-        timingMatched: true,
-      });
-      return { ...timing, callId: pending.callId };
+        return timing;
+      const { callId: _callId, ...unpaired } = timing;
+      return unpaired;
     }
-    return timing;
+    this.pendingToolCalls.set(pending.callId, {
+      ...pending,
+      timingMatched: true,
+    });
+    return { ...timing, callId: pending.callId };
   }
 
   private resolveToolMetadata(
@@ -2905,8 +2988,22 @@ function parseInitialState(
       affectsCompleteness: true,
     });
   }
+  const ids = value['ambiguousTimingIds'];
   return {
     v: 1,
+    ...(ids !== undefined
+      ? {
+          ambiguousTimingIds:
+            Array.isArray(ids) &&
+            ids.length <= MAX_AMBIGUOUS_IDS &&
+            ids.every(
+              (id) =>
+                typeof id === 'string' && id.length <= MAX_AMBIGUOUS_ID_LENGTH,
+            )
+              ? ids
+              : (true as const),
+        }
+      : {}),
     pendingToolCalls,
     cumulativeUsage: validUsage
       ? {

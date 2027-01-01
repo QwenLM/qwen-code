@@ -73,10 +73,18 @@ describe('transcript replay result correlation', () => {
     ).toEqual(['same:2', 'same:3']);
   });
 
-  it('does not flag standalone results or double-report a missing tool name', () => {
+  it('reports a standalone result as non-fatal and a missing tool name once', () => {
     const onDiagnostic = vi.fn();
     const machine = createTranscriptReplayMachine({ onDiagnostic });
     updates(machine, recordedResult('standalone', 'other'));
+    expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        code: 'ambiguous_tool_call_correlation',
+        recordId: 'standalone',
+        affectsCompleteness: false,
+      }),
+    );
+    onDiagnostic.mockClear();
     for (const uuid of ['a', 'b', 'c']) {
       updates(machine, assistantWithToolCall(uuid, 'same'));
     }

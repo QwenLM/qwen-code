@@ -677,7 +677,7 @@ class ManagedSqlPerformanceMySqlIT {
     private static ScheduleRow discoverySchedule(int session, int slot) {
         return new ScheduleRow(TENANT, fixtureId("discovery-schedule-", session * 4 + slot), discoverySession(session),
                 fixtureId("discovery-ws-", session), "sqlperf-creator", 1, 1, "d".repeat(64), "synthetic", "* * * * *", "UTC",
-                "reuse", "skip", "skip", null, true, "live", null, NOW, null, null, null, 0, NOW + session, NOW + session,
+                "reuse", "skip", "skip", null, true, "live", null, NOW, null, null, null, null, 0, NOW + session, NOW + session,
                 null, null, null, 0, 0, null);
     }
 

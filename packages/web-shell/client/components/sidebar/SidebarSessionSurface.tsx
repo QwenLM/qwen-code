@@ -171,6 +171,8 @@ export function SidebarSessionSurface({
 
   const surfaceContent = home ? (
     <div
+      // Reusing the popover anchor would transition from display: contents.
+      key="home-column"
       className={styles.homeColumn}
       hidden={home.hidden && !open}
       data-web-shell-home-column

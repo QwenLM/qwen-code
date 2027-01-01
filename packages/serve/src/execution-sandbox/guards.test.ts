@@ -636,6 +636,7 @@ describe('serve execution-sandbox guards', () => {
           localPathOpenAvailable: true,
           localTerminalOpenAvailable: true,
           nativeDirectoryPickerAvailable: true,
+          worktreeArtifactReleaseAvailable: true,
         },
         true,
         { executionSandboxEnabled: true },
@@ -650,6 +651,7 @@ describe('serve execution-sandbox guards', () => {
         'workspace_local_open',
         'workspace_local_file_open',
         'workspace_local_terminal',
+        'workspace_git_worktree_artifact_release',
         'voice_transcribe',
         'web_terminal',
         'session_pr_refresh',
@@ -659,6 +661,7 @@ describe('serve execution-sandbox guards', () => {
         'workspace_skills_config_runtime',
         'skill_archive_install',
         'skill_zip_file_source',
+        'workspace_skill_files',
       ]) {
         expect(features).not.toContain(forbidden);
       }
@@ -908,6 +911,7 @@ describe('serve execution-sandbox guards', () => {
       ['workspace_skills_config_runtime', { workspaceRuntimeAvailable: true }],
       ['skill_archive_install', { workspaceRuntimeAvailable: true }],
       ['skill_zip_file_source', { workspaceRuntimeAvailable: true }],
+      ['workspace_skill_files', { workspaceRuntimeAvailable: true }],
     ];
 
     it.each(suppressed)(

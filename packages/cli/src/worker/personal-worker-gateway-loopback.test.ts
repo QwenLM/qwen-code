@@ -5,16 +5,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import {
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
+  WORKSPACE_CAPABILITY_DIGEST,
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CONTEXT_CONFIG_REF,
   WORKSPACE_EXECUTION_PROFILE,
@@ -27,6 +29,7 @@ import {
   type RelayedWorkerReply,
   type RelayedWorkerRequest,
 } from './personal-worker-agent.js';
+import { workspaceIdentity } from './personal-worker-git-legacy.js';
 import type { PersonalWorkerConfig } from './personal-worker-policy.js';
 
 type MockGatewayHarness = Awaited<ReturnType<typeof startMockWorkerGateway>>;
@@ -37,6 +40,7 @@ const tempDirs: string[] = [];
 const originalTmpdir = process.env['TMPDIR'];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const agent of agents.splice(0)) {
     await agent.stop().catch(() => {});
   }
@@ -565,6 +569,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       isDirectory: true,
       allowed: true,
       canonicalPath: root,
+      diskFreeBytes: expect.any(Number),
       directories: [{ name: 'inside', canonicalPath: inside }],
       truncated: false,
     });
@@ -617,7 +622,71 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     expect(body.truncated).toBe(true);
   });
 
+  it('reports only session files leases over managed IPC even with shell enabled', async () => {
+    const gateway = await startMockWorkerGateway();
+    const workspace = await makeTempDir('qwen-pw-ipc-');
+    const agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: gateway.baseUrl,
+        nodeId: 'pw_node_1',
+        deviceToken: gateway.expectedToken,
+        displayName: 'IPC',
+        allowedRoots: [workspace],
+        allowShell: true,
+      },
+      clientVersion: '0.31.0',
+    });
+    const send = vi.fn();
+    const ipc = new EventEmitter();
+    vi.stubEnv('QWEN_MANAGED_WORKER_IPC', '1');
+    vi.stubGlobal(
+      'process',
+      Object.create(process, {
+        connected: { value: true },
+        send: { value: send },
+        on: { value: ipc.on.bind(ipc) },
+        off: { value: ipc.off.bind(ipc) },
+      }),
+    );
+    const running = agent.start();
+    const files = makeBootDocument(workspace, {
+      capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+    });
+    try {
+      await gateway.waitForWelcome(1);
+      for (const boot of [files, makeBootDocument(workspace)]) {
+        expect(
+          (
+            await wsPost(gateway, 'PROVISION', '/provision', {
+              canonicalRoot: workspace,
+              boot,
+            })
+          ).status,
+        ).toBe(200);
+      }
+      ipc.emit('message', 'worker.listFiles');
+      expect(send.mock.lastCall?.[0]).toEqual({
+        type: 'worker.files',
+        leases: [
+          {
+            storageId: files.storageId,
+            leaseId: files.leaseId,
+            runtimeInstanceId: files.runtimeInstanceId,
+          },
+        ],
+      });
+    } finally {
+      await agent.stop();
+      await running;
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    expect(ipc.listenerCount('message')).toBe(0);
+  });
+
   it('runs full WSS lifecycle: externalStorage provision, file R/W, live PTY terminal, reconnect, cross-agent 4409 takeover + publication:stop-drained auto-retirement', async () => {
+    vi.stubEnv('SHELL', undefined);
     const gateway = await startMockWorkerGateway();
     const workspace = await makeTempDir('qwen-pw-e2e-ws-');
     const outside = await makeTempDir('qwen-pw-e2e-out-');
@@ -655,6 +724,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       isDirectory: true,
       allowed: true,
       canonicalPath: workspace,
+      diskFreeBytes: expect.any(Number),
     });
 
     const register = await wsPost(
@@ -664,10 +734,20 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       { path: workspace, displayName: 'Repo' },
     );
     expect(register.status).toBe(200);
+    const { markerId } = await workspaceIdentity(workspace);
     expect(JSON.parse(register.body!)).toMatchObject({
       allowed: true,
       canonicalRoot: workspace,
+      markerId,
     });
+    const again = await wsPost(
+      gateway,
+      'REGISTER_STORAGE',
+      '/register-storage',
+      { path: workspace },
+    );
+    expect(again.status).toBe(200);
+    expect(JSON.parse(again.body!).markerId).toBe(markerId);
 
     // 2. PROVISION with externalStorage (scoped per-test TMPDIR for hermetic spool assertion)
     const spoolRoot = await makeTempDir('qwen-pw-spool-');
@@ -705,6 +785,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       '/internal/managed-runtime/v2/publication:read',
       '/internal/managed-runtime/v2/publication:renew',
       '/internal/managed-runtime/v2/publication:ack',
+      '/internal/managed-runtime/v2/publication:discard',
       '/internal/managed-runtime/v2/publication:stop-drained',
     ];
     expect(ready.publication?.paths).toEqual(expectedPublicationPaths);
@@ -786,7 +867,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
         cwd: workspace,
       });
       await term.waitForOpened();
-      term.sendText('echo personal-pty-ok\r');
+      term.sendText("printf 'personal-pty-%s\\n' ok\r");
       expect(await term.waitForOutput('personal-pty-ok')).toContain(
         'personal-pty-ok',
       );
@@ -826,6 +907,42 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       ),
       'x-qwen-managed-runtime-incarnation': boot.runtimeIncarnation,
     };
+    if (process.platform !== 'win32') {
+      // Closing the WS relay channel in step 4 keeps the PTY alive for
+      // reconnect; stop-drained must fail closed until the terminal terminates.
+      const busy = await wsPost(
+        gateway,
+        'RUNTIME_HTTP',
+        '/internal/managed-runtime/v2/publication:stop-drained',
+        { protocolVersion: 2, channel: 'all' },
+        drainHeaders,
+      );
+      expect(busy.status).toBe(409);
+      expect(JSON.parse(busy.body!)).toMatchObject({
+        code: 'managed_runtime_busy',
+      });
+
+      const terminated = await wsPost(
+        gateway,
+        'RUNTIME_HTTP',
+        '/internal/managed-runtime/v3/terminals',
+        {
+          protocolVersion: 1,
+          runtimeSessionId: sessionId,
+          operation: {
+            kind: 'terminal-terminate',
+            operationId: 'op-term-stop-1',
+            targetOperationId: 'term-live-1',
+            sessionKey: { tenantId: boot.tenantId, sessionId },
+          },
+        },
+        rtHeaders,
+      );
+      expect(terminated.status).toBe(200);
+      expect(JSON.parse(terminated.body!)).toMatchObject({
+        operation: { operationId: 'term-live-1', state: 'exited' },
+      });
+    }
     const drained = await wsPost(
       gateway,
       'RUNTIME_HTTP',

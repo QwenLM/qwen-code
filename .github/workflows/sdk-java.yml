@@ -1723,12 +1723,17 @@ jobs:
     # 10 s writer-lease lapse), moving the fork to 14492 s and Verify to
     # 252 minutes; HostedDynamicModelCatalogProcessIT adds 60 s (~2x its
     # measured ~28 s runtime), moving the fork to 14552 s and Verify to
-    # 253 minutes;
+    # 253 minutes; HostedShellEnvironmentProcessIT adds 115 s (2x its
+    # measured 57.5 s on Linux JDK 21 + MySQL 8.4.4), moving the fork to
+    # 14667 s and Verify to 255 minutes; HostedSessionDelegationIT adds
+    # 120 s (measured 119.1 s on Linux JDK 21 + MySQL 8.4; the setup
+    # allowance below leaves no room for 2x), moving the fork to 14787 s
+    # and Verify to 257 minutes;
     # the Broker fault gates use 20,
-    # and admission plus O4 keep per-fork ceilings) plus a 17-minute
+    # and admission plus O4 keep per-fork ceilings) plus a 13-minute
     # allowance for the uncapped setup steps (Checkout.. cgroup delegation,
     # the report checks), which took under 10 minutes on every nightly from
-    # 10-14 to 10-30: 343 + 17. A Verify that timed out used to skip
+    # 10-14 to 10-30: 347 + 13. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
     # allowance leaves time for slow setup and CLI install retries.
@@ -1964,10 +1969,10 @@ jobs:
         # fork leaves no per-test failure lines, so the main-CI failure
         # analyzer can only file an undiagnosable per-commit issue (#13503).
         # hosted-process-ci.test.js pins this ordering; the fork budget is
-        # 14552 s, so the step wraps to fork + 600 s plus margin (253 min,
-        # 28 s left before the step must move), including provisional
+        # 14787 s, so the step wraps to fork + 600 s plus margin (257 min,
+        # 33 s left before the step must move), including provisional
         # reservations for the pool fixture and Action parking slice cases.
-        timeout-minutes: 253
+        timeout-minutes: 257
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
           HOSTED_SELECTOR: '${{ steps.hosted_selector.outputs.selector }}'
@@ -2039,8 +2044,9 @@ jobs:
         # reports and the fg7-cases evidence the hosts upload above, so it
         # runs after the fixture. The hosted-harness-gates profile carries a
         # 2400 s failsafe fork budget for both admission witness classes
-        # (@Timeout(1800) each); the same killed-after-timeout pattern as the
-        # hosted-harness-mysql verify applies.
+        # (@Timeout(1800) each) and HostedExternalBackgroundWorkGate, which
+        # took 410 s on one macOS host; the same killed-after-timeout pattern
+        # as the hosted-harness-mysql verify applies.
         # Like the fault gates it rebuilds the module and needs only what the
         # bundle step installs and builds, the installed SDK and the MySQL
         # service, so a red Hosted verify must not skip it: without this it

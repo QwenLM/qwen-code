@@ -608,27 +608,21 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-running]'),
     ).toBeNull();
-    const icon = container.querySelector(
+    const tag = container.querySelector(
       '[data-web-shell-session-background-running]',
     );
-    expect(icon?.getAttribute('aria-label')).toBe('Background tasks running');
-    expect(icon?.getAttribute('data-web-shell-session-status-icon')).toBe(
-      'background',
+    const label = 'Main chat idle · Background tasks running';
+    expect(tag?.getAttribute('aria-label')).toBe(label);
+    expect(tag?.getAttribute('title')).toBe(label);
+    expect(tag?.getAttribute('data-web-shell-session-background-tag')).toBe(
+      'background-only',
     );
-    expect(icon?.querySelector('svg')).not.toBeNull();
+    expect(tag?.querySelector('svg')).not.toBeNull();
     expect(container.querySelector('[aria-label="Active work"]')).toBeNull();
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
     ).toBeNull();
-    expect(busyMarker()).toBe(icon);
-    expect(icon?.getAttribute('title')).toBe('Background tasks running');
-    expect(
-      container.querySelectorAll('[aria-label="Background tasks running"]')
-        .length,
-    ).toBe(1);
-    expect(
-      icon?.classList.contains(sidebarStyles.sessionBackgroundRunning),
-    ).toBe(true);
+    expect(busyMarker()).toBeNull();
     await update(false, false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
@@ -675,7 +669,9 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     const marker = container.querySelector(
       `.${sidebarStyles.sessionBackgroundRunning}`,
     );
-    expect(marker?.getAttribute('aria-label')).toBe('Background tasks running');
+    expect(marker?.getAttribute('aria-label')).toBe(
+      'Main chat idle · Background tasks running',
+    );
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
     ).toBeNull();

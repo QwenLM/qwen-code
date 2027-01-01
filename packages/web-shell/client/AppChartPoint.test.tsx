@@ -11,6 +11,7 @@ import {
   testState,
 } from './test/app-fixture';
 import type { EditorHandle } from './hooks/useComposerCore';
+import type { WebShellChatHeaderItem } from './customization';
 
 const csv = 'Team,Units\nEast,5\nEast,0\n';
 type PointEditor = Pick<
@@ -24,7 +25,9 @@ function editorRefOf() {
   return composer!.editor as RefObject<PointEditor | null>;
 }
 
-async function openCsvInFloatingDrawer() {
+async function openCsvInFloatingDrawer(
+  props: Parameters<typeof renderApp>[0] = {},
+) {
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
@@ -58,7 +61,7 @@ async function openCsvInFloatingDrawer() {
     truncated: false,
     sizeBytes: csv.length,
   });
-  const view = renderApp();
+  const view = renderApp(props);
   await flush();
   await act(async () => {
     testState.latestMessageListProps?.onAttachmentPreview?.({
@@ -112,6 +115,56 @@ async function openCsvInFloatingDrawer() {
   });
   return { view, chart };
 }
+
+describe('App session report entry gate', () => {
+  async function openAnalysisReport(
+    headerItems: readonly WebShellChatHeaderItem[],
+  ) {
+    const { view, chart } = await openCsvInFloatingDrawer({
+      header: { items: headerItems },
+    });
+    await act(async () => {
+      chart
+        .querySelector<HTMLButtonElement>('[data-web-shell-analysis-open]')!
+        .click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        document.querySelector('[data-web-shell-analysis-panel]'),
+      ).not.toBeNull();
+    });
+    const analysis = document.querySelector<HTMLElement>(
+      '[data-web-shell-analysis-panel]',
+    )!;
+    await act(async () => {
+      [...analysis.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Analysis report')!
+        .click();
+    });
+    await flush();
+    return { view, analysis };
+  }
+
+  it('offers no report capture when the sessionReport header item is absent', async () => {
+    const { view, analysis } = await openAnalysisReport([
+      'title',
+      'rightPanel',
+    ]);
+    expect(analysis.textContent).not.toContain('Add to session report');
+    view.unmount();
+  });
+
+  it('offers report capture when the sessionReport header item is enabled', async () => {
+    const { view, analysis } = await openAnalysisReport([
+      'title',
+      'rightPanel',
+      'sessionReport',
+    ]);
+    expect(analysis.textContent).toContain('Add to session report');
+    view.unmount();
+  });
+});
 
 describe('App chart point draft handoff', () => {
   it('adds the selected point through the floating drawer and restores the original editor', async () => {

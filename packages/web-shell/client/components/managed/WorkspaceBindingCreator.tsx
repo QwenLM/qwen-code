@@ -5,13 +5,22 @@ import {
 import { useManagedFileReferences } from './use-managed-file-references';
 import { useManagedSkills } from './use-managed-skills';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
+import { getComposerDraftStorageKey } from '../../hooks/composer-draft-storage';
+import {
+  hasWorktreeDraft,
+  readWorktreeDraft,
+  saveWorktreeDraft,
+} from './managed-worktree-draft';
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from 'react';
 import shellStyles from '../../App.module.css';
 import { useI18n } from '../../i18n';
@@ -38,7 +47,7 @@ import {
   useWebShellCustomization,
   type ComposerFooterRenderer,
 } from '../../customization';
-import { AddWorkspaceDialog } from '../dialogs/AddWorkspaceDialog';
+import { ManagedDirectoryImport } from './ManagedWorkspaceRestore';
 import { WorkspaceExecutionSelect } from '../workspaces/WorkspaceExecutionSelect';
 import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
 import { readPersonalWorkspace } from './compute-nodes/personal-worker-binding';
@@ -81,12 +90,20 @@ import type {
   ManagedAgentWorkspace,
   ManagedApprovalMode,
   ManagedModelOption,
+  ManagedReasoningSelection,
   ManagedSessionOptions,
   ManagedModelPreset,
   ManagedInputBlock,
   ManagedSessionSkill,
   ManagedSessionWorktreeOptions,
 } from './managed-agent-provider';
+import {
+  carryManagedReasoningEffort,
+  isManagedReasoningSelection,
+  resolveManagedReasoningSelection,
+  toManagedAvailableModel,
+  toManagedReasoningControls,
+} from './managed-reasoning-controls';
 import type { PromptImage, PromptFile } from '../../adapters/promptTypes';
 import {
   encodeManagedInput,
@@ -125,6 +142,7 @@ import {
 interface PendingCreation {
   agentId: string;
   modelId?: string;
+  reasoningEffort?: ManagedReasoningSelection;
   workspaceId: string;
   cwdRelative: string;
   input: ManagedInputBlock[];
@@ -245,6 +263,9 @@ function readPending(
       typeof item['agentId'] !== 'string' ||
       (item['modelId'] !== undefined &&
         (typeof item['modelId'] !== 'string' || !item['modelId'].trim())) ||
+      (item['reasoningEffort'] !== undefined &&
+        (!isManagedReasoningSelection(item['reasoningEffort']) ||
+          item['modelId'] === undefined)) ||
       typeof item['workspaceId'] !== 'string' ||
       typeof item['cwdRelative'] !== 'string' ||
       typeof item['clientId'] !== 'string' ||
@@ -298,9 +319,12 @@ export function WorkspaceBindingCreator({
   onCreated,
   onAbandoned,
   workspaceId: explicitWorkspaceId,
+  guardedWorkspaceRef,
+  workspaceRevision,
   onGitSelection,
   onSelectWorkspace,
   onWorkspaceCreated,
+  onWorkspaceRestored,
   interactive = true,
   creationSkills,
   handoff,
@@ -316,6 +340,7 @@ export function WorkspaceBindingCreator({
   onRefreshModelHealth,
 }: {
   provider: ManagedAgentProvider;
+  workspaceRevision?: number;
   workspaceCreationOpen?: boolean;
   onWorkspaceCreationOpenChange?: (open: boolean) => void;
   onOpenLocalWorkspace?: () => void;
@@ -326,12 +351,14 @@ export function WorkspaceBindingCreator({
   onCreated: (sessionId: string, workspaceId: string) => void;
   onAbandoned?: () => void;
   workspaceId?: string;
+  guardedWorkspaceRef?: Ref<string | null>;
   onGitSelection?: (target?: {
     workspaceId: string;
     cwdRelative: string;
   }) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onWorkspaceCreated?: (workspaceId: string) => void;
+  onWorkspaceRestored?: () => void;
   interactive?: boolean;
   creationSkills?: ManagedCreationSkillsSource;
   handoff?: import('./managed-recovery-handoff').ManagedRecoveryHandoff;
@@ -416,6 +443,7 @@ export function WorkspaceBindingCreator({
   const [canCreateWorkspace, setCanCreateWorkspace] = useState(false);
   const [canSelectDirectory, setCanSelectDirectory] = useState(false);
   const [canImportLocalDirectory, setCanImportLocalDirectory] = useState(false);
+  const [canRestore, setCanRestore] = useState(false);
   const [directorySource, setDirectorySource] = useState('');
   const [directoryPicker, setDirectoryPicker] = useState<{
     workspaceId?: string;
@@ -468,16 +496,18 @@ export function WorkspaceBindingCreator({
     );
   const [supportsApprovalModeSelection, setSupportsApprovalModeSelection] =
     useState(false);
-  const [sessionOptions, setSessionOptions] = useState<
-    ManagedSessionOptions & { agentId: string }
-  >();
+  const [modeChoice, setModeChoice] = useState<{
+    scope: string;
+    approvalMode: ManagedApprovalMode;
+    plan: boolean;
+  }>();
+  const [hasAttachments, setHasAttachments] = useState(false);
   const [catalogModels, setCatalogModels] = useState<
     readonly ManagedModelOption[] | null
   >(null);
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
   const [optionsRevision, setOptionsRevision] = useState(0);
-  const [planMode, setPlanMode] = useState(false);
   const skillsSourceRef = useRef(creationSkills);
   skillsSourceRef.current = creationSkills;
   const encoding = useRef(false);
@@ -519,6 +549,7 @@ export function WorkspaceBindingCreator({
   }, [selected, provider.extensions, clientId]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const selectionRemoved = useRef(false);
   const requestedWorkspaceRef = useRef(workspaceId);
   requestedWorkspaceRef.current = workspaceId;
   const handledWorkspaceRequest = useRef(workspaceId);
@@ -527,7 +558,17 @@ export function WorkspaceBindingCreator({
     selectingWorkspace ||
     Boolean(workspaceId && handledWorkspaceRequest.current !== workspaceId);
   const [cwdRelative, setCwdRelative] = useState(handoff?.cwdRelative ?? '.');
-  const [worktreeMode, setWorktreeMode] = useState(Boolean(pending?.worktree));
+  const composerScopeKey = handoff
+    ? `managed:${provider.storageKey}:new:handoff:${handoff.sourceSessionId}`
+    : `managed:${provider.storageKey}:new`;
+  const draftKey =
+    !creationOnly && binding.createSession
+      ? getComposerDraftStorageKey(undefined, composerScopeKey)
+      : undefined;
+  const [worktreeTarget, setWorktreeTarget] = useState<{
+    scope: string;
+    blocked?: boolean;
+  }>();
   const [worktreesOpen, setWorktreesOpen] = useState(false);
   const [worktreePopoverOpen, setWorktreePopoverOpen] = useState(false);
   const [worktreeOptions, setWorktreeOptions] = useState<{
@@ -536,21 +577,7 @@ export function WorkspaceBindingCreator({
     error?: string;
   }>();
   const [worktreeOptionsRevision, setWorktreeOptionsRevision] = useState(0);
-  const branchScope = JSON.stringify([selected, cwdRelative]);
-  const [branchObservation, setBranchObservation] = useState<{
-    scope: string;
-    branch: string | null;
-  }>();
-  const currentBranch =
-    branchObservation?.scope === branchScope ? branchObservation.branch : null;
-  const worktreeSource = JSON.stringify([selected, cwdRelative, worktreeMode]);
-  const worktreeRequested = pending ? Boolean(pending.worktree) : worktreeMode;
-  const worktreeReady =
-    !worktreeRequested ||
-    Boolean(
-      worktreeOptions?.source === worktreeSource &&
-        worktreeOptions.value?.supported,
-    );
+  const branchScope = JSON.stringify([composerScopeKey, selected, cwdRelative]);
   const [cwdDraft, setCwdDraft] = useState<string>();
   const cwdEdited = useRef(Boolean(handoff?.cwdRelative));
   const modelPresets = binding.modelPresets ?? [];
@@ -634,6 +661,9 @@ export function WorkspaceBindingCreator({
   ]);
   const agentId = selectedPreset?.agentId ?? binding.agentId;
   const modelId = selectedPreset?.modelId;
+  const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<
+    ManagedReasoningSelection | undefined
+  >(undefined);
 
   const [nextCursor, setNextCursor] = useState<string>();
   const [supported, setSupported] = useState(false);
@@ -942,9 +972,6 @@ export function WorkspaceBindingCreator({
         pendingRef.current = saved;
         setPending(saved);
         setPendingRestoreState({ key: pendingKey, status: 'ready' });
-        if (saved?.worktree) {
-          setWorktreeMode(true);
-        }
         setBusy(false);
       },
       () => {
@@ -956,13 +983,117 @@ export function WorkspaceBindingCreator({
     return () => abort.abort();
   }, [pendingKey]);
 
+  const workspace = items.find((item) => item.workspaceId === selected);
+  const defaultCwd = workspace?.defaultCwdRelative ?? '.';
+  const draftSource = JSON.stringify([composerScopeKey, selected, defaultCwd]);
+  function rememberWorktree(text?: string) {
+    saveWorktreeDraft(draftKey, draftSource, cwdRelative, text);
+  }
+
+  function setWorktreeMode(enabled: boolean, text?: string) {
+    setWorktreeTarget(enabled ? { scope: branchScope } : undefined);
+    rememberWorktree(enabled ? (text ?? editor.current?.getText()) : undefined);
+  }
+
+  // Wait for the real directory, not the provisional `.` of a retained workspace.
+  const workspaceReady =
+    pendingRestoreReady &&
+    !loading &&
+    supported &&
+    !unconfirmedRetention &&
+    !workspaceSelectionBlocked &&
+    workspace?.canCreateSession &&
+    workspace.state === 'active';
+  const restoredKey = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!workspaceReady) {
+      // A workspace refresh can select a fallback without user interaction.
+      if (loading && hasWorktreeDraft(draftKey))
+        restoredKey.current = undefined;
+      return;
+    }
+    if (restoredKey.current !== draftKey) {
+      restoredKey.current = draftKey;
+      const cwd = pending
+        ? pending.worktree && pending.workspaceId === selected
+          ? pending.cwdRelative
+          : undefined
+        : readWorktreeDraft(draftKey, draftSource);
+      const directory = cwd ?? (worktreeTarget ? defaultCwd : cwdRelative);
+      if (cwd || worktreeTarget) {
+        cwdEdited.current = directory !== defaultCwd;
+        setCwdRelative(directory);
+      }
+      setWorktreeTarget(
+        cwd === undefined
+          ? undefined
+          : {
+              scope: JSON.stringify([composerScopeKey, selected, directory]),
+              blocked: cwd === null,
+            },
+      );
+    } else if (worktreeTarget && worktreeTarget.scope !== branchScope) {
+      setWorktreeTarget(undefined);
+      saveWorktreeDraft(draftKey, draftSource, cwdRelative);
+    }
+  }, [
+    draftKey,
+    draftSource,
+    defaultCwd,
+    workspaceReady,
+    loading,
+    branchScope,
+    composerScopeKey,
+    selected,
+    cwdRelative,
+    worktreeTarget,
+    pending,
+  ]);
+
+  const targetReady = workspaceReady && !worktreeTarget?.blocked;
+  const unverifiedDraft =
+    worktreeTarget?.blocked ||
+    (!workspaceReady && !pending && hasWorktreeDraft(draftKey));
+  const worktreeRequested = pending
+    ? Boolean(pending.worktree)
+    : !worktreeTarget?.blocked && worktreeTarget?.scope === branchScope;
+  const worktreeSource = JSON.stringify([branchScope, worktreeRequested]);
+  const worktreeReady = worktreeRequested
+    ? Boolean(
+        targetReady &&
+          provider.sessionWorktrees &&
+          worktreeOptions?.source === worktreeSource &&
+          worktreeOptions.value?.supported,
+      )
+    : !unverifiedDraft;
+
+  // Opening the picker invalidates send readiness, not the last observation
+  // for this directory. Never re-enable a known denial during the debounce.
+  const worktreeApi =
+    interactive && targetReady && !pending
+      ? provider.sessionWorktrees
+      : undefined;
+  const selection = useMemo(
+    () => ({ scope: branchScope, api: worktreeApi, clientId }),
+    [branchScope, worktreeApi, clientId],
+  );
+  const [worktreeObservation, setWorktreeObservation] = useState<{
+    selection: typeof selection;
+    value: ManagedSessionWorktreeOptions;
+  }>();
+  const observed =
+    worktreeObservation?.selection === selection
+      ? worktreeObservation.value
+      : undefined;
+  const worktreeUnavailable = observed?.supported === false;
   useEffect(() => {
-    if (!selected || pending || !provider.sessionWorktrees) return;
-    const abort = new AbortController();
     setWorktreeOptions(undefined);
+    const { api, clientId } = selection;
+    if (!api) return;
+    const abort = new AbortController();
     const timer = setTimeout(() => {
-      void provider
-        .sessionWorktrees!.options(
+      void api
+        .options(
           {
             workspaceId: selected,
             cwdRelative,
@@ -973,10 +1104,7 @@ export function WorkspaceBindingCreator({
           (value) => {
             if (!abort.signal.aborted) {
               setWorktreeOptions({ source: worktreeSource, value });
-              setBranchObservation({
-                scope: branchScope,
-                branch: value.currentBranch ?? null,
-              });
+              setWorktreeObservation({ selection, value });
             }
           },
           (failure: unknown) => {
@@ -985,7 +1113,7 @@ export function WorkspaceBindingCreator({
                 source: worktreeSource,
                 error: message(failure),
               });
-              setBranchObservation({ scope: branchScope, branch: null });
+              setWorktreeObservation(undefined);
             }
           },
         );
@@ -995,18 +1123,39 @@ export function WorkspaceBindingCreator({
       clearTimeout(timer);
     };
   }, [
-    provider.sessionWorktrees,
-    clientId,
+    selection,
     selected,
     cwdRelative,
-    branchScope,
     worktreeSource,
-    worktreeMode,
-    pending,
     worktreeOptionsRevision,
   ]);
 
+  // Creation is directory-scoped. Retained worktrees belong to the workspace,
+  // and a failed list must leave the manager available for retry.
+  const [manageSource, setManageSource] = useState<typeof selection>();
   useEffect(() => {
+    const { api, clientId } = selection;
+    setManageSource(undefined);
+    if (!worktreePopoverOpen || !worktreeUnavailable || !api?.list) return;
+    const abort = new AbortController();
+    void api.list(selected, { clientId, signal: abort.signal }).then(
+      ({ data }) => {
+        if (
+          !abort.signal.aborted &&
+          data.some((tree) => tree.workspaceId === selected)
+        ) {
+          setManageSource(selection);
+        }
+      },
+      () => {
+        if (!abort.signal.aborted) setManageSource(selection);
+      },
+    );
+    return () => abort.abort();
+  }, [selection, selected, worktreePopoverOpen, worktreeUnavailable]);
+
+  useEffect(() => {
+    if (selected) selectionRemoved.current = false;
     try {
       sessionStorage.setItem(selectionKey, selected);
     } catch {
@@ -1051,7 +1200,17 @@ export function WorkspaceBindingCreator({
     hasPendingWorkspace: Boolean(pendingWorkspace),
     busy: busy || workspaceCreating,
     managedModeLabel: t('managed.managedMode'),
-    onRefreshRevision: () => setRevision((current) => current + 1),
+    onRefreshRevision: (removedId) => {
+      if (removedId && removedId === selectedRef.current) {
+        // A draft for the removed Worker must not move to the local default.
+        selectionRemoved.current = true;
+        setSelected('');
+        setCwdRelative('.');
+        cwdEdited.current = false;
+        setUnconfirmedRetention(undefined);
+      }
+      setRevision((current) => current + 1);
+    },
     onCloseDirectoryPicker: () => setDirectoryPicker(undefined),
     onCloseWorkspaceDialog: () => setWorkspaceDialogOpen(false),
     onWorkspaceCreationOpenChange,
@@ -1095,22 +1254,24 @@ export function WorkspaceBindingCreator({
             ) : undefined,
         }
       : undefined,
-    onBoundWorkspace: (workspace) => {
-      setUnconfirmedRetention(undefined);
-      setItems((current) => [
-        ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
-        workspace,
-      ]);
-      setSelected(workspace.workspaceId);
-      setCwdRelative(workspace.defaultCwdRelative ?? '.');
-      cwdEdited.current = false;
-      setError(undefined);
-      setPathError(undefined);
-      onSelectWorkspace?.(workspace.workspaceId);
-      onWorkspaceCreated?.(workspace.workspaceId);
-      onWorkspaceCreationOpenChange?.(false);
-    },
+    onBoundWorkspace: finishBinding,
   });
+
+  function finishBinding(workspace: ManagedAgentWorkspace) {
+    setUnconfirmedRetention(undefined);
+    setItems((current) => [
+      ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
+      workspace,
+    ]);
+    setSelected(workspace.workspaceId);
+    setCwdRelative(workspace.defaultCwdRelative ?? '.');
+    cwdEdited.current = false;
+    setError(undefined);
+    setPathError(undefined);
+    onSelectWorkspace?.(workspace.workspaceId);
+    onWorkspaceCreated?.(workspace.workspaceId);
+    onWorkspaceCreationOpenChange?.(false);
+  }
   const activeExecutionTarget = binding.personalWorker
     ? effectiveTarget
     : workerSupport.executionTarget;
@@ -1157,6 +1318,7 @@ export function WorkspaceBindingCreator({
         setCanCreateWorkspace(page.canCreateWorkspace === true);
         setCanSelectDirectory(page.canSelectDirectory === true);
         setCanImportLocalDirectory(page.canImportLocalDirectory === true);
+        setCanRestore(page.supported && page.canRestoreWorkspace === true);
         setSupportsApprovalModeSelection(
           page.supportsApprovalModeSelection === true,
         );
@@ -1172,6 +1334,7 @@ export function WorkspaceBindingCreator({
         const previous = selectedRef.current;
         const explicit =
           previous === requestedWorkspaceRef.current ||
+          (guardedWorkspaceRef && cwdEdited.current) ||
           isPersonalWorkerWorkspaceId(previous);
         if (previous) {
           try {
@@ -1235,6 +1398,17 @@ export function WorkspaceBindingCreator({
                   : '',
               );
               setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
+              if (previous !== page.defaultWorkspace?.workspaceId) {
+                setError(
+                  page.defaultWorkspace?.workspaceId
+                    ? t('managed.workspaceSelectionFallbackNotice', {
+                        name: previous,
+                      })
+                    : t('managed.workspaceSelectionLostNotice', {
+                        name: previous,
+                      }),
+                );
+              }
             } else {
               setUnconfirmedRetention(previous);
               setError(
@@ -1242,7 +1416,7 @@ export function WorkspaceBindingCreator({
               );
             }
           }
-        } else {
+        } else if (!selectionRemoved.current) {
           setUnconfirmedRetention(undefined);
           setSelected(page.defaultWorkspace?.workspaceId ?? '');
           setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
@@ -1253,6 +1427,7 @@ export function WorkspaceBindingCreator({
         setCanCreateWorkspace(false);
         setCanSelectDirectory(false);
         setCanImportLocalDirectory(false);
+        setCanRestore(false);
         setSupportsApprovalModeSelection(false);
         setError(
           failure instanceof JavaManagedAgentHttpError && failure.status === 404
@@ -1267,8 +1442,37 @@ export function WorkspaceBindingCreator({
       }
     })();
     return () => abort.abort();
-  }, [binding, clientId, computeCopy, revision, t]);
+  }, [
+    binding,
+    clientId,
+    computeCopy,
+    guardedWorkspaceRef,
+    revision,
+    t,
+    workspaceRevision,
+  ]);
 
+  const modeScope = JSON.stringify([
+    provider.storageKey,
+    clientId,
+    agentId,
+    selected,
+  ]);
+  const optionsScope = useMemo(
+    () => ({
+      modeScope,
+      binding,
+      revision,
+      workspaceRevision,
+      optionsRevision,
+    }),
+    [modeScope, binding, revision, workspaceRevision, optionsRevision],
+  );
+  const [sessionOptions, setSessionOptions] = useState<
+    ManagedSessionOptions & { scope: typeof optionsScope }
+  >();
+  const activeScope = useRef(optionsScope);
+  activeScope.current = optionsScope;
   useEffect(() => {
     const abort = new AbortController();
     if (!supportsApprovalModeSelection) {
@@ -1285,6 +1489,7 @@ export function WorkspaceBindingCreator({
           throw new Error(t('managed.approvalOptionsInvalid'));
         const options = await binding.getSessionOptions(agentId, {
           clientId,
+          workspaceId: selected || undefined,
           signal: abort.signal,
         });
         if (abort.signal.aborted) return;
@@ -1319,15 +1524,7 @@ export function WorkspaceBindingCreator({
             setCatalogModels(null);
           }
         }
-        setSessionOptions((current) => ({
-          ...options,
-          agentId,
-          approvalMode:
-            current?.agentId === agentId &&
-            options.availableApprovalModes.includes(current.approvalMode)
-              ? current.approvalMode
-              : options.approvalMode,
-        }));
+        setSessionOptions({ ...options, scope: optionsScope });
       } catch (failure) {
         if (abort.signal.aborted) return;
         setSessionOptions(undefined);
@@ -1343,8 +1540,9 @@ export function WorkspaceBindingCreator({
     binding,
     clientId,
     agentId,
+    selected,
     supportsApprovalModeSelection,
-    optionsRevision,
+    optionsScope,
     t,
   ]);
 
@@ -1401,7 +1599,88 @@ export function WorkspaceBindingCreator({
   ]);
 
   const currentOptions =
-    sessionOptions?.agentId === agentId ? sessionOptions : undefined;
+    sessionOptions?.scope === optionsScope ? sessionOptions : undefined;
+  const choiceHere = modeChoice?.scope === modeScope ? modeChoice : undefined;
+  const approvalMode =
+    choiceHere &&
+    currentOptions?.availableApprovalModes.includes(choiceHere.approvalMode)
+      ? choiceHere.approvalMode
+      : currentOptions?.approvalMode;
+  const planMode =
+    choiceHere?.plan === true && currentOptions?.planModeSupported === true;
+  const confirmMode =
+    modeChoice &&
+    (!supportsApprovalModeSelection ||
+      (currentOptions &&
+        (modeChoice.plan !== planMode ||
+          modeChoice.approvalMode !== approvalMode)));
+  const modeLocked =
+    busy ||
+    workspaceCreating ||
+    Boolean(pending) ||
+    optionsLoading ||
+    !currentOptions;
+  function selectMode(value: string) {
+    if (
+      modeLocked ||
+      encoding.current ||
+      pendingRef.current ||
+      activeScope.current !== optionsScope ||
+      !isManagedInitialApprovalMode(value) ||
+      !currentOptions.availableApprovalModes.includes(value)
+    )
+      return;
+    setModeChoice((previous) => ({
+      scope: modeScope,
+      approvalMode: value,
+      plan:
+        previous?.scope === modeScope &&
+        previous.plan &&
+        currentOptions.planModeSupported === true,
+    }));
+  }
+  const reasoningEffortSupported =
+    currentOptions?.reasoningEffortSupported === true;
+  const selectedCatalogModel =
+    modelId && currentOptions?.modelSelectionSupported === true
+      ? catalogModels?.find((item) => item.modelId === modelId)
+      : undefined;
+  const displayedCatalogModel =
+    pending !== undefined
+      ? pending.modelId
+        ? catalogModels?.find((item) => item.modelId === pending.modelId)
+        : undefined
+      : selectedCatalogModel;
+  const effectiveReasoningEffort = carryManagedReasoningEffort(
+    selectedCatalogModel,
+    selectedReasoningEffort,
+    reasoningEffortSupported,
+  );
+  const currentReasoning = toManagedReasoningControls(
+    displayedCatalogModel,
+    pending ? pending.reasoningEffort : effectiveReasoningEffort,
+    reasoningEffortSupported,
+  );
+  function selectModelValue(id: string): boolean {
+    if (busy || encoding.current || workspaceCreating || pendingRef.current)
+      return false;
+    const nextPreset = availableModels.find(
+      (item) => (item.modelId ?? item.agentId) === id,
+    );
+    const nextCatalogModel =
+      nextPreset?.modelId && currentOptions?.modelSelectionSupported === true
+        ? catalogModels?.find((entry) => entry.modelId === nextPreset.modelId)
+        : undefined;
+    setSelectedModel(id);
+    setSelectedReasoningEffort(
+      carryManagedReasoningEffort(
+        nextCatalogModel,
+        effectiveReasoningEffort,
+        reasoningEffortSupported,
+      ),
+    );
+    return true;
+  }
   const supportedSkillsSource = currentOptions?.skillsSupported
     ? creationSkills
     : undefined;
@@ -1427,12 +1706,19 @@ export function WorkspaceBindingCreator({
   const approvalReady =
     (!supportsApprovalModeSelection ||
       (!optionsLoading && Boolean(currentOptions))) &&
-    (modelId === undefined || currentOptions?.modelSelectionSupported === true);
+    (modelId === undefined ||
+      currentOptions?.modelSelectionSupported === true) &&
+    (effectiveReasoningEffort === undefined || reasoningEffortSupported);
   const displayedApprovalMode = pending
     ? pending.approvalMode
     : supportsApprovalModeSelection
-      ? currentOptions?.approvalMode
+      ? approvalMode
       : undefined;
+  const textOnly =
+    !supportsApprovalModeSelection ||
+    (currentOptions !== undefined && currentOptions.inputAttachments !== true);
+  const incompatibleAttachments = textOnly && hasAttachments;
+  const draftBlocked = Boolean(confirmMode || incompatibleAttachments);
   const composerFooterModel =
     pending?.modelId ?? pending?.agentId ?? selectedModel;
   // Background list/options/@-file fetches stay soft: hard-disabling the
@@ -1521,6 +1807,12 @@ export function WorkspaceBindingCreator({
       currentOptions?.modelSelectionSupported !== true
     )
       return;
+    if (
+      attempt?.reasoningEffort !== undefined &&
+      !attempt.sessionId &&
+      currentOptions?.reasoningEffortSupported !== true
+    )
+      return;
     if (attempt?.worktree && !attempt.sessionId && !provider.sessionWorktrees)
       return;
     const firstSubmission = !attempt;
@@ -1540,7 +1832,13 @@ export function WorkspaceBindingCreator({
         !files?.length
       )
         return;
-      if (!approvalReady || !worktreeReady) return;
+      if (
+        !approvalReady ||
+        !worktreeReady ||
+        draftBlocked ||
+        activeScope.current !== optionsScope
+      )
+        return;
       if (!supported || !selectedPreset || !selectedWorkspaceReady) {
         if (text !== undefined) setError(t('managed.workspaceChoose'));
         return;
@@ -1564,6 +1862,8 @@ export function WorkspaceBindingCreator({
             files,
             metadata,
           );
+          if (textOnly && (images?.length || prepared.files.length))
+            throw new Error(t('managed.creationTextOnly'));
           input = await encodeManagedInput(
             prepared.text,
             images,
@@ -1578,7 +1878,12 @@ export function WorkspaceBindingCreator({
         encoding.current = false;
         setBusy(false);
       }
-      if (abort.signal.aborted) return;
+      if (
+        abort.signal.aborted ||
+        activeScope.current !== optionsScope ||
+        requestedWorkspaceRef.current !== workspaceId
+      )
+        return;
       if (source && source !== skillsSourceRef.current) {
         setError(t('managed.creationSkillsSourceChanged'));
         return;
@@ -1586,6 +1891,9 @@ export function WorkspaceBindingCreator({
       attempt = {
         agentId,
         ...(modelId === undefined ? {} : { modelId }),
+        ...(modelId !== undefined && effectiveReasoningEffort !== undefined
+          ? { reasoningEffort: effectiveReasoningEffort }
+          : {}),
         workspaceId: selected,
         cwdRelative,
         ...(worktreeRequested ? { worktree: {} } : {}),
@@ -1596,12 +1904,10 @@ export function WorkspaceBindingCreator({
         ...(extensionPins.length
           ? { extensionPins: structuredClone(extensionPins) }
           : {}),
-        ...(supportsApprovalModeSelection && currentOptions
-          ? { approvalMode: currentOptions.approvalMode }
+        ...(supportsApprovalModeSelection && approvalMode
+          ? { approvalMode }
           : {}),
-        ...(planMode && currentOptions?.planModeSupported
-          ? { planMode: true }
-          : {}),
+        ...(planMode ? { planMode: true } : {}),
       };
       encoding.current = true;
       setBusy(true);
@@ -1633,6 +1939,9 @@ export function WorkspaceBindingCreator({
           ...(attempt.modelId === undefined
             ? {}
             : { modelId: attempt.modelId }),
+          ...(attempt.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: attempt.reasoningEffort }),
           workspaceId: attempt.workspaceId,
           cwdRelative: attempt.cwdRelative,
           ...(attempt.worktree ? { worktree: attempt.worktree } : {}),
@@ -1689,6 +1998,9 @@ export function WorkspaceBindingCreator({
         session.sessionId !== createdSessionId ||
         (attempt.modelId !== undefined &&
           session.modelSelection?.modelId !== attempt.modelId) ||
+        (attempt.reasoningEffort !== undefined &&
+          session.modelSelection?.reasoningEffort !==
+            attempt.reasoningEffort) ||
         (attempt.approvalMode !== undefined &&
           session.initialApprovalMode !== attempt.approvalMode) ||
         ((effectivePresets.length > 0 || session.agentId !== undefined) &&
@@ -1714,6 +2026,9 @@ export function WorkspaceBindingCreator({
         else editor.current?.clear();
       }
       acceptedCommit.current = undefined;
+      // The host leaves this composer on success. Switching to the checkout
+      // here would probe its files before that navigation commits.
+      rememberWorktree();
       await updatePending(undefined);
       if (abort.signal.aborted) return;
       onCreated(createdSessionId, session.workspace.workspaceId);
@@ -1732,6 +2047,7 @@ export function WorkspaceBindingCreator({
         if (abort.signal.aborted) return;
         if (
           failure.code === 'unsupported_approval_mode' ||
+          failure.code === 'workspace_unavailable' ||
           failure.code === 'unsupported_model'
         )
           setOptionsRevision((value) => value + 1);
@@ -1763,20 +2079,29 @@ export function WorkspaceBindingCreator({
     [items, onSelectWorkspace],
   );
 
+  // The initial dot is provisional. An edited directory survives a refresh.
+  const needsDirectoryConfirmation =
+    loading || unconfirmedRetention || !workspace
+      ? cwdEdited.current
+      : cwdRelative !== defaultCwd;
+  useImperativeHandle<string | null, string | null>(
+    guardedWorkspaceRef,
+    () => (needsDirectoryConfirmation ? selected : null),
+    [needsDirectoryConfirmation, selected],
+  );
+  useEffect(() => {
+    // History can supersede the open dialog without remounting the draft.
+    if (guardedWorkspaceRef) setSwitchTo(undefined);
+  }, [guardedWorkspaceRef, workspaceId]);
   const choose = useCallback(
     (workspaceId: string, target?: ManagedAgentWorkspace) => {
       if (!workspaceId) return;
       if (workspaceId === selected) return;
       setError(undefined);
-      if (
-        cwdRelative !==
-        (items.find((item) => item.workspaceId === selected)
-          ?.defaultCwdRelative ?? '.')
-      )
-        setSwitchTo(workspaceId);
+      if (needsDirectoryConfirmation) setSwitchTo(workspaceId);
       else selectWorkspace(workspaceId, target);
     },
-    [selected, cwdRelative, items, selectWorkspace],
+    [selected, needsDirectoryConfirmation, selectWorkspace],
   );
 
   useEffect(() => {
@@ -1804,15 +2129,23 @@ export function WorkspaceBindingCreator({
       })
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
+        setError(`${t('managed.workspaceLoadFailed')} ${message(failure)}`);
+        const keepDirectory = guardedWorkspaceRef && needsDirectoryConfirmation;
+        if (keepDirectory && workspaceId !== selected) {
+          handledWorkspaceRequest.current = selected;
+          onSelectWorkspace?.(selected);
+          return;
+        }
+        if (!keepDirectory) {
+          cwdEdited.current = false;
+          setCwdRelative('.');
+          setSelected(workspaceId);
+        }
         handledWorkspaceRequest.current = workspaceId;
         setUnconfirmedRetention(undefined);
-        cwdEdited.current = false;
-        setCwdRelative('.');
-        setSelected(workspaceId);
         setItems((current) =>
           current.filter((item) => item.workspaceId !== workspaceId),
         );
-        setError(`${t('managed.workspaceLoadFailed')} ${message(failure)}`);
       })
       .finally(() => {
         if (!abort.signal.aborted) setSelectingWorkspace(false);
@@ -1828,6 +2161,10 @@ export function WorkspaceBindingCreator({
     binding,
     clientId,
     choose,
+    guardedWorkspaceRef,
+    needsDirectoryConfirmation,
+    onSelectWorkspace,
+    selected,
     t,
   ]);
 
@@ -2120,6 +2457,7 @@ export function WorkspaceBindingCreator({
           'invalid_request',
           'invalid_idempotency_key',
           'workspace_creation_unavailable',
+          'workspace_storage_removed',
         ].includes(failure.code)
       ) {
         try {
@@ -2130,6 +2468,12 @@ export function WorkspaceBindingCreator({
           // Preserve the frozen operation if local persistence cannot change.
         }
       }
+      if (
+        directory &&
+        failure instanceof JavaManagedAgentHttpError &&
+        failure.code === 'workspace_storage_removed'
+      )
+        throw failure;
       setWorkspaceError(message(failure));
       if (directory) setWorkspaceDialogOpen(true);
     } finally {
@@ -2225,21 +2569,44 @@ export function WorkspaceBindingCreator({
     interactive && (
       <ManagedWorktreePopover
         worktree={worktreeRequested}
-        currentBranch={currentBranch}
+        currentBranch={observed?.currentBranch}
+        unavailable={worktreeUnavailable}
         open={worktreePopoverOpen}
         onOpenChange={(open) => {
           setWorktreePopoverOpen(open);
           if (open) setWorktreeOptionsRevision((value) => value + 1);
         }}
-        disabled={busy || workspaceCreating || Boolean(pending) || loading}
+        disabled={busy || workspaceCreating || Boolean(pending) || !targetReady}
         onWorktreeChange={setWorktreeMode}
-        onManage={() => setWorktreesOpen(true)}
+        onManage={
+          !worktreeUnavailable || manageSource === selection
+            ? () => setWorktreesOpen(true)
+            : undefined
+        }
       />
     );
   const worktreeStatus =
-    worktreeRequested &&
+    (worktreeRequested || unverifiedDraft) &&
     !pending &&
-    (worktreeOptions?.source !== worktreeSource ? (
+    pendingRestoreReady &&
+    !loading &&
+    !workspaceSelectionBlocked &&
+    (unverifiedDraft || !provider.sessionWorktrees ? (
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <p role="alert">
+          {!provider.sessionWorktrees && worktreeText('unsupported')}{' '}
+          {worktreeText('reselect')}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!interactive || busy || workspaceCreating || loading}
+          onClick={() => setWorktreeMode(false)}
+        >
+          {t('gitMode.resetToCurrent')}
+        </Button>
+      </div>
+    ) : worktreeOptions?.source !== worktreeSource ? (
       <p role="status" className="text-sm text-muted-foreground">
         {worktreeText('checking')}
       </p>
@@ -2248,6 +2615,9 @@ export function WorkspaceBindingCreator({
         <p role="alert">
           {worktreeOptions.error ??
             worktreeReason(worktreeOptions.value?.reason)}
+          {worktreeOptions.value?.reason !== 'worktree_unsupported' && (
+            <span className="block">{worktreeText('reselect')}</span>
+          )}
         </p>
         <Button
           type="button"
@@ -2283,6 +2653,7 @@ export function WorkspaceBindingCreator({
                   // This surface owns the only editor that can take the draft
                   // back; the page's composer is not mounted here.
                   editor.current?.setText(unconfirmed.text);
+                  setWorktreeMode(false);
                   restoreManagedAttachments(editor.current, unconfirmed.input);
                 }}
               >
@@ -2364,6 +2735,37 @@ export function WorkspaceBindingCreator({
             {t('managed.refresh')}
           </Button>
         </div>
+      )}
+      {!pending && !loading && !optionsLoading && confirmMode && (
+        <div className="flex flex-wrap items-center gap-2 pe-12 text-sm">
+          <p role="alert">
+            {t('managed.creationModeChanged', {
+              mode: modeChoice.plan
+                ? `${t('mode.label.plan')} · ${t(`mode.label.${modeChoice.approvalMode}`)}`
+                : t(`mode.label.${modeChoice.approvalMode}`),
+            })}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!interactive || busy || workspaceSelectionBlocked}
+            onClick={() => {
+              if (approvalMode) selectMode(approvalMode);
+              else setModeChoice(undefined);
+            }}
+          >
+            {t('managed.creationUseMode', {
+              mode: approvalMode
+                ? t(`mode.label.${approvalMode}`)
+                : t('agent.approval.inherit'),
+            })}
+          </Button>
+        </div>
+      )}
+      {!pending && incompatibleAttachments && (
+        <p role="alert" className="pe-12 text-sm">
+          {t('managed.creationTextOnly')}
+        </p>
       )}
       {!loading && !supported && !error && (
         <p role="status">{t('managed.workspaceUnsupported')}</p>
@@ -2496,13 +2898,20 @@ export function WorkspaceBindingCreator({
             </Button>
             <Button
               variant="outline"
-              disabled={busy}
+              disabled={busy || (Boolean(pending.worktree) && loading)}
               onClick={() => {
                 const initial = pending.input;
+                const text = managedInputText(initial);
                 void updatePending(undefined);
                 acceptedCommit.current = undefined;
+                setWorktreeMode(
+                  Boolean(pending.worktree && initial.length) &&
+                    pending.workspaceId === selected &&
+                    pending.cwdRelative === cwdRelative,
+                  text,
+                );
                 if (initial.length) {
-                  editor.current?.setText(managedInputText(initial));
+                  editor.current?.setText(text);
                   restoreManagedAttachments(editor.current, initial);
                 }
                 onAbandoned?.();
@@ -2541,16 +2950,7 @@ export function WorkspaceBindingCreator({
                   !currentOptions ||
                   currentOptions.availableApprovalModes.length <= 1
                 }
-                onValueChange={(value) => {
-                  if (
-                    isManagedInitialApprovalMode(value) &&
-                    currentOptions?.availableApprovalModes.includes(value)
-                  )
-                    setSessionOptions({
-                      ...currentOptions,
-                      approvalMode: value,
-                    });
-                }}
+                onValueChange={selectMode}
               >
                 <SelectTrigger id="managed-approval-select" className="w-full">
                   <SelectValue />
@@ -2572,7 +2972,9 @@ export function WorkspaceBindingCreator({
               </label>
               <Select
                 value={selectedModel}
-                onValueChange={setSelectedModel}
+                onValueChange={(id) => {
+                  selectModelValue(id);
+                }}
                 disabled={busy}
               >
                 <SelectTrigger id="managed-model-select" className="w-full">
@@ -2696,6 +3098,7 @@ export function WorkspaceBindingCreator({
               workspaceSelectionBlocked ||
               Boolean(switchTo) ||
               !approvalReady ||
+              draftBlocked ||
               !worktreeReady ||
               busy ||
               !selectedPreset ||
@@ -2733,10 +3136,9 @@ export function WorkspaceBindingCreator({
             <ChatEditor
               ref={editor}
               commands={skills.commands}
-              composerScopeKey={
-                handoff
-                  ? `managed:${provider.storageKey}:new:handoff:${handoff.sourceSessionId}`
-                  : `managed:${provider.storageKey}:new`
+              composerScopeKey={composerScopeKey}
+              onInputTextChange={
+                worktreeRequested && !pending ? rememberWorktree : undefined
               }
               disableLegacyHistoryFallback
               shellModeEnabled={false}
@@ -2750,6 +3152,7 @@ export function WorkspaceBindingCreator({
               skillsLoaded={skills.loaded}
               fileReferenceActions={fileReferences.actions}
               fileUploadTarget={fileReferences.uploadTarget}
+              managedFileMenu
               persistFileReferences
               existingFolderWorkspaceSupported={
                 registrationAvailable && Boolean(binding.registration)
@@ -2758,7 +3161,11 @@ export function WorkspaceBindingCreator({
                 if (!busy && !encoding.current && !pendingRef.current)
                   setRegistrationOpen(true);
               }}
-              attachmentsEnabled={currentOptions?.inputAttachments === true}
+              // Turning attachments off clears the shared editor's draft files.
+              onAttachmentsChange={setHasAttachments}
+              attachmentsEnabled={
+                currentOptions?.inputAttachments === true || hasAttachments
+              }
               visibleToolbarActions={
                 interactive
                   ? [
@@ -2788,21 +3195,21 @@ export function WorkspaceBindingCreator({
                 busy || workspaceCreating || Boolean(pending)
               }
               currentMode={displayedApprovalMode ?? ''}
-              planMode={
-                pending?.planMode ??
-                (currentOptions?.planModeSupported === true && planMode)
-              }
+              planMode={pending ? pending.planMode === true : planMode}
               onTogglePlan={
-                currentOptions?.planModeSupported
+                currentOptions?.planModeSupported === true && approvalMode
                   ? () => {
                       if (
-                        !busy &&
+                        !modeLocked &&
                         !encoding.current &&
                         !pendingRef.current &&
-                        !workspaceCreating &&
-                        !optionsLoading
+                        activeScope.current === optionsScope
                       )
-                        setPlanMode((value) => !value);
+                        setModeChoice({
+                          scope: modeScope,
+                          approvalMode,
+                          plan: !planMode,
+                        });
                     }
                   : undefined
               }
@@ -2812,40 +3219,49 @@ export function WorkspaceBindingCreator({
                   : currentOptions?.availableApprovalModes
               }
               modeControlsDisabled={
-                busy ||
-                workspaceCreating ||
-                Boolean(pending) ||
-                optionsLoading ||
-                !currentOptions ||
+                modeLocked ||
                 (currentOptions.availableApprovalModes.length <= 1 &&
                   !currentOptions.planModeSupported)
               }
-              onSelectMode={(value) => {
-                if (
-                  !busy &&
-                  !encoding.current &&
-                  !workspaceCreating &&
-                  !pendingRef.current &&
-                  !optionsLoading &&
-                  isManagedInitialApprovalMode(value) &&
-                  currentOptions?.availableApprovalModes.includes(value)
-                ) {
-                  setSessionOptions({
-                    ...currentOptions,
-                    approvalMode: value,
-                  });
-                }
-              }}
-              availableModels={availableModels.map((item) => ({
-                id: item.modelId ?? item.agentId,
-                label: item.label,
-              }))}
+              onSelectMode={selectMode}
+              availableModels={availableModels.map((item) =>
+                toManagedAvailableModel(
+                  item.modelId ?? item.agentId,
+                  item.label,
+                  item.modelId &&
+                    currentOptions?.modelSelectionSupported === true
+                    ? catalogModels?.find(
+                        (entry) => entry.modelId === item.modelId,
+                      )
+                    : undefined,
+                  reasoningEffortSupported,
+                ),
+              )}
               modelHealthById={modelHealthById}
               onRefreshModelHealth={onRefreshModelHealth}
-              onSelectModel={(id) => {
-                if (!busy && !encoding.current && !pendingRef.current)
-                  setSelectedModel(id);
-              }}
+              reasoning={currentReasoning}
+              onSelectReasoningEffort={
+                reasoningEffortSupported
+                  ? (value) => {
+                      if (
+                        busy ||
+                        encoding.current ||
+                        workspaceCreating ||
+                        pendingRef.current
+                      )
+                        return false;
+                      const resolved = resolveManagedReasoningSelection(
+                        selectedCatalogModel,
+                        value,
+                        reasoningEffortSupported,
+                      );
+                      if (!resolved.valid) return false;
+                      setSelectedReasoningEffort(resolved.reasoningEffort);
+                      return true;
+                    }
+                  : undefined
+              }
+              onSelectModel={selectModelValue}
               workspaces={workerSupport.mapManagedWorkspaceOptions(supported)}
               selectedWorkspaceCwd={pending?.workspaceId ?? selected}
               workspaceSelectorAlwaysVisible
@@ -2869,8 +3285,10 @@ export function WorkspaceBindingCreator({
                             !pendingWorkspaceRef.current &&
                             !encoding.current &&
                             item.trusted
-                          )
+                          ) {
+                            setWorktreeMode(false);
                             onSelectDaemonWorkspace(item);
+                          }
                         },
                         label: workerSupport.formatDaemonMenuLabel(
                           item,
@@ -2954,8 +3372,10 @@ export function WorkspaceBindingCreator({
               composerInputVersion={0}
               disabled={composerBlocked}
               submitDisabled={
-                remoteSelected &&
-                (!supported || loading || !selectedWorkspaceReady)
+                !approvalReady ||
+                draftBlocked ||
+                (remoteSelected &&
+                  (!supported || loading || !selectedWorkspaceReady))
               }
               dialogOpen={
                 !interactive ||
@@ -3074,7 +3494,23 @@ export function WorkspaceBindingCreator({
         </Dialog>
       )}
       {creationInteractive && directoryPicker && binding.directories && (
-        <AddWorkspaceDialog
+        <ManagedDirectoryImport
+          key={JSON.stringify([provider.storageKey, clientId])}
+          binding={binding}
+          clientId={clientId}
+          fallbackFocusRef={newWorkspaceTriggerRef}
+          canRestore={Boolean(
+            canRestore &&
+              !directoryPicker.workspaceId &&
+              binding.listRemovedWorkspaces &&
+              binding.restoreWorkspace,
+          )}
+          onRestored={(workspace) => {
+            setDirectoryPicker(undefined);
+            setWorkspaceName('');
+            onWorkspaceRestored?.();
+            finishBinding(workspace);
+          }}
           executionMode={onOpenLocalWorkspace ? 'managed' : undefined}
           onExecutionModeChange={(mode) => {
             if (mode === 'daemon') openLocalWorkspace();

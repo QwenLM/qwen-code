@@ -16,6 +16,10 @@ import {
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import {
+  inboxModelRoutingAuditSchema,
+  type InboxModelRoutingAudit,
+} from './model-pool-runtime.js';
+import {
   RESTRICTED_READONLY_PLAYBOOK_ID,
   sanitizeReadOnlyDiagnosisSummary,
 } from './readonly-diagnosis.js';
@@ -73,6 +77,7 @@ const item = z.strictObject({
   createdAt: revision,
   updatedAt: revision,
   decision: decision.optional(),
+  modelRouting: inboxModelRoutingAuditSchema.optional(),
 });
 const receipt = z.strictObject({ id, sessionId: id, turnId: id.optional() });
 const failure = z.strictObject({
@@ -140,6 +145,7 @@ const entry = z.strictObject({
       title: z.string().max(512).optional(),
       worktree: z.boolean().optional(),
       threads: z.array(id).optional(),
+      modelRouting: inboxModelRoutingAuditSchema.optional(),
       receipt: receipt.optional(),
       failure: failure.optional(),
     }),
@@ -281,6 +287,17 @@ export function createInboxCaseStore(deps: Dependencies) {
     check(row && deps.visible(row.case.workspaceId), 404);
     return row;
   }
+  function createVisibilityCache() {
+    const seen = new Map<string, boolean>();
+    return (workspaceId: string) => {
+      let allowed = seen.get(workspaceId);
+      if (allowed === undefined) {
+        allowed = deps.visible(workspaceId);
+        seen.set(workspaceId, allowed);
+      }
+      return allowed;
+    };
+  }
   function edit(caseId: string, expected: number, states: State[]) {
     const row = lookup(caseId);
     check(row.case.revision === expected && states.includes(row.case.state));
@@ -357,16 +374,28 @@ export function createInboxCaseStore(deps: Dependencies) {
     writeRows(recovered);
     for (const [id, row] of recovered) rows.set(id, row);
   }
-  function settleUndelivered(row: Entry, key: string) {
+  function settleUndelivered(
+    row: Entry,
+    key: string,
+    reason = 'not_delivered',
+    modelRouting?: InboxModelRoutingAudit,
+  ) {
     const intent = row.intents.at(-1);
     check(intent && intent.key === key && !intent.receipt && !intent.failure);
     // Only a proven negative can release the slot. Never fabricate a receipt.
     row.intents.pop();
-    record(row, 'result', 'not_delivered');
+    if (modelRouting !== undefined) {
+      row.case.modelRouting = inboxModelRoutingAuditSchema.parse(
+        structuredClone(modelRouting),
+      );
+    } else {
+      delete row.case.modelRouting;
+    }
+    record(row, 'result', reason);
     return save(
       row,
       row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
-      'not_delivered',
+      reason,
     );
   }
   return {
@@ -576,6 +605,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       };
     },
     *reconciling() {
+      const isVisible = createVisibilityCache();
       for (const { case: c, intents, feedback } of rows.values()) {
         const last = intents.at(-1);
         if (
@@ -590,12 +620,13 @@ export function createInboxCaseStore(deps: Dependencies) {
                 (f) =>
                   f.feedback === 'undo' && f.decisionId === last.decisionId,
               ))) &&
-          deps.visible(c.workspaceId)
+          isVisible(c.workspaceId)
         )
           yield structuredClone(c);
       }
     },
     *scheduling() {
+      const isVisible = createVisibilityCache();
       for (const row of rows.values()) {
         const c = row.case;
         const uncertain = unresolved(row);
@@ -609,7 +640,7 @@ export function createInboxCaseStore(deps: Dependencies) {
               'dispatching',
               'running',
             ].includes(c.state)) &&
-          deps.visible(c.workspaceId)
+          isVisible(c.workspaceId)
         )
           yield structuredClone(c);
       }
@@ -631,13 +662,14 @@ export function createInboxCaseStore(deps: Dependencies) {
       limit?: number;
       order?: 'insertion' | 'recent';
     } = {}) {
+      const isVisible = createVisibilityCache();
       const visible = [...rows.values()].filter(
         (r) =>
           (!state || r.case.state === state) &&
           (workspaceId === undefined || r.case.workspaceId === workspaceId) &&
           (!correlationKey || r.case.correlationKey === correlationKey) &&
           (decisionId === undefined || r.case.decision?.id === decisionId) &&
-          deps.visible(r.case.workspaceId),
+          isVisible(r.case.workspaceId),
       );
       if (order === 'recent') {
         visible.sort(
@@ -901,7 +933,13 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (choice === 'redirect') clearPlan(row);
       return save(row, state, choice, decisionId);
     },
-    hold(caseId: string, expected: number, reason: string, manual = false) {
+    hold(
+      caseId: string,
+      expected: number,
+      reason: string,
+      manual = false,
+      modelRouting?: InboxModelRoutingAudit,
+    ) {
       const row = edit(caseId, expected, [
         'ready',
         'analyzing',
@@ -913,6 +951,13 @@ export function createInboxCaseStore(deps: Dependencies) {
       record(row, 'result', reason);
       delete row.failureReviewHead;
       row.review = false;
+      if (modelRouting !== undefined) {
+        row.case.modelRouting = inboxModelRoutingAuditSchema.parse(
+          structuredClone(modelRouting),
+        );
+      } else {
+        delete row.case.modelRouting;
+      }
       if (manual) {
         row.manual = true;
         clearPlan(row);
@@ -933,6 +978,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       decisionId: string,
       target?: string,
       worktree?: boolean,
+      modelRouting?: InboxModelRoutingAudit,
     ) {
       const current = lookup(caseId);
       const previous = current.intents.find((i) => i.decisionId === decisionId);
@@ -956,8 +1002,17 @@ export function createInboxCaseStore(deps: Dependencies) {
       );
       const key = randomUUID();
       check(!target || !d.targetSessionId || target === d.targetSessionId);
+      const parsedRouting =
+        modelRouting !== undefined
+          ? inboxModelRoutingAuditSchema.parse(structuredClone(modelRouting))
+          : undefined;
       row.review = false;
       if (d.action !== 'archive_session') delete row.verified;
+      if (parsedRouting !== undefined) {
+        row.case.modelRouting = parsedRouting;
+      } else {
+        delete row.case.modelRouting;
+      }
       row.intents.push({
         key,
         decisionId,
@@ -971,18 +1026,43 @@ export function createInboxCaseStore(deps: Dependencies) {
         title: row.case.title,
         worktree,
         threads: row.evidence?.threads,
+        ...(parsedRouting !== undefined ? { modelRouting: parsedRouting } : {}),
       });
       row.case.attempts++;
       save(row, 'dispatching', 'intent');
       return { fresh: true, key };
     },
+    recordModelRouting(
+      caseId: string,
+      key: string,
+      modelRouting: InboxModelRoutingAudit,
+    ) {
+      const row = structuredClone(lookup(caseId));
+      const intent = row.intents.find((i) => i.key === key);
+      check(intent);
+      const parsedRouting = inboxModelRoutingAuditSchema.parse(
+        structuredClone(modelRouting),
+      );
+      intent.modelRouting = parsedRouting;
+      row.case.modelRouting = parsedRouting;
+      row.case.updatedAt = Date.now();
+      const next = new Map(rows).set(caseId, row);
+      writeRows(next);
+      rows.set(caseId, row);
+      return structuredClone(row.case);
+    },
     notDelivered(caseId: string, key: string) {
       return settleUndelivered(structuredClone(lookup(caseId)), key);
     },
-    notDeliveredInternal(caseId: string, key: string) {
+    notDeliveredInternal(
+      caseId: string,
+      key: string,
+      reason?: string,
+      modelRouting?: InboxModelRoutingAudit,
+    ) {
       const row = rows.get(caseId);
       check(row);
-      return settleUndelivered(structuredClone(row), key);
+      return settleUndelivered(structuredClone(row), key, reason, modelRouting);
     },
     recordFailure(caseId: string, key: string, value: z.input<typeof failure>) {
       const row = structuredClone(lookup(caseId));
@@ -1218,6 +1298,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       livePrKeys?: ReadonlySet<string>,
     ) {
       if (resolved.size === 0) return [] as InboxCase[];
+      const isVisible = createVisibilityCache();
       let next: Map<string, Entry> | undefined;
       const settled: InboxCase[] = [];
       for (const original of rows.values()) {
@@ -1227,7 +1308,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         if (
           c.eventRefs.length === 0 ||
           !c.eventRefs.every((ref) => resolved.has(ref.id)) ||
-          !deps.visible(c.workspaceId)
+          !isVisible(c.workspaceId)
         )
           continue;
         const validated = transition(

@@ -410,6 +410,42 @@ export const legacySessionTelemetryRoutes = [
     route: 'GET /session/:id/team',
   },
   {
+    method: 'GET',
+    path: '/session/:id/swarm',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/swarm',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/activate',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/activate',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/stop',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/stop',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/post',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/post',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/direct',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/direct',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/swarm/events',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/swarm/events',
+  },
+  {
     method: 'POST',
     path: '/session/:id/goal-stages/ack',
     attribution: 'handler_resolved',
@@ -570,6 +606,30 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/config-option',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/config-option',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/report',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/report',
+  },
+  {
+    method: 'PUT',
+    path: '/session/:id/report',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/report',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/report',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/report',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/report/preview',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/report/preview',
   },
   {
     method: 'POST',
@@ -1767,6 +1827,7 @@ export function daemonTelemetryMiddleware(
             // request chart and slow-route hotspots).
             const successfulLongLivedSse =
               (route.route === 'GET /session/:id/events' ||
+                route.route === 'GET /session/:id/swarm/events' ||
                 route.route === 'GET /events/multiplex') &&
               res.statusCode === 200 &&
               res.headersSent;

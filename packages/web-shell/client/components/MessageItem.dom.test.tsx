@@ -153,6 +153,7 @@ vi.mock('./messages/ToolGroup', async () => {
     }) =>
       React.createElement('div', {
         'data-testid': 'tool-group',
+        'data-duration': tools[0]?.durationMs,
         'data-compact-summary': String(compactSummary === true),
         'data-agent-ready': String(
           (tools[0]?.subTools?.[0] ?? tools[0])?.subagentSessionReady,
@@ -219,6 +220,29 @@ const toolMsg = (id: string): Message => ({
 function item(message: Message) {
   return <MessageItem message={message} />;
 }
+
+it('propagates a late duration without timestamp or status changes', () => {
+  const tool: ACPToolCall = {
+    callId: 'sh',
+    toolName: 'Shell',
+    status: 'failed',
+  };
+  const message: Message = {
+    id: 'group',
+    role: 'tool_group',
+    tools: [tool],
+    timestamp: 0,
+  };
+  const { root, container } = renderWithRoot(item(message));
+  act(() =>
+    root.render(item({ ...message, tools: [{ ...tool, durationMs: 5000 }] })),
+  );
+  expect(
+    container
+      .querySelector('[data-testid="tool-group"]')
+      ?.getAttribute('data-duration'),
+  ).toBe('5000');
+});
 
 it.each([false, true])(
   'propagates readiness-only changes with nested=%s',

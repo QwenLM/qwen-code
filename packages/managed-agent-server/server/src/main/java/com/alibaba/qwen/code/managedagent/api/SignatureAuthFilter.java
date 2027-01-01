@@ -82,7 +82,12 @@ public class SignatureAuthFilter extends OncePerRequestFilter
         }
         // Coverage follows the routed path (as the tenant filter does); the
         // canonical string still signs the raw request URI.
-        return !PublicSurface.covers(path);
+        return !PublicSurface.covers(path)
+                && !ManagedLocalWorkspaceMembersController.QUERY.equals(path)
+                && !ManagedLocalWorkspaceMembersController.SET.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.QUERY.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.READ.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.SHARE.equals(path);
     }
 
     @Override

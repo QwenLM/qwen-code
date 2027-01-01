@@ -73,6 +73,7 @@ export interface DaemonCommandHookConfig {
   async?: boolean;
   shell?: 'bash' | 'powershell';
   statusMessage?: string;
+  requiresCheckout?: boolean;
 }
 
 export interface DaemonHttpHookConfig {

@@ -97,6 +97,7 @@ export const MANAGED_SESSION_DOMAINS = [
   'monitor_run',
   'goal_state',
   'todo_state',
+  'rules_state',
   'plan_mode',
   'team_state',
   'team_task',
@@ -124,6 +125,7 @@ export const MANAGED_SESSION_ENABLED_DOMAINS: readonly ManagedSessionDomain[] =
     'skill_activation',
     'goal_state',
     'todo_state',
+    'rules_state',
     'session_metadata',
     'file_history',
     'session_source',
@@ -183,11 +185,12 @@ export function assertManagedSessionScheduleSessionModeEnabled(
 
 /**
  * The `child_run` body kinds a caller may actually submit today.
- * `child_run` carries three capabilities with independent enablement gates
- * — H3's background Shell, H4's child agent and H4's workflow — so it never
- * joins the plain enabled list as a whole. H4b admitted `child_agent`; the
- * shell kind joined once H3's hold semantics and physical acceptance landed
- * (#13856); the workflow kind joined with its runtime slice (#13803). The
+ * `child_run` carries four capabilities with independent enablement gates
+ * — H3's background Shell, H4's child agent, H4's workflow and #22906's
+ * delegation — so it never joins the plain enabled list as a whole. H4b
+ * admitted `child_agent`; the shell kind joined once H3's hold semantics and
+ * physical acceptance landed (#13856); the workflow and delegation kinds
+ * joined with their runtime slices (#13803, #22906). The
  * kind gate fires on every `child_run` revision commitment, so a kind joins
  * this list only together with the runtime whose verbs commit its later
  * revisions (relay, cascade, funnel). The Java store validates every kind
@@ -197,21 +200,22 @@ export const MANAGED_SESSION_ENABLED_CHILD_RUN_KINDS = Object.freeze([
   'child_agent',
   'shell',
   'workflow',
+  'session_delegation',
 ] as const);
 
 /**
- * The input sources a child run's completion notification carries — the
- * child Session kinds of the gate above. A background `shell` run is not a
- * child Session and never posts an acceptance notification, so it stays
- * off this list. Consumers spread this constant instead of re-listing
- * `'child_agent', 'workflow'` by hand.
+ * The input sources a child run's completion notification carries: every
+ * kind of the gate above that returns a result. A background `shell` run
+ * never posts an acceptance notification, so it stays off this list.
+ * Consumers spread this constant instead of re-listing the kinds by hand.
  */
 export const CHILD_NOTIFICATION_SOURCES = Object.freeze([
   'child_agent',
   'workflow',
+  'session_delegation',
 ] as const);
 
-/** True when an input's source names one of the child Session kinds. */
+/** True when an input's source names a run that returns an accepted result. */
 export function isChildNotificationSource(source: unknown): boolean {
   return (
     typeof source === 'string' &&
@@ -306,6 +310,7 @@ export const MANAGED_SESSION_ENVELOPE_DOMAINS: readonly ManagedSessionDomain[] =
     'skill_activation',
     'goal_state',
     'todo_state',
+    'rules_state',
     'session_metadata',
     'file_history',
     'session_source',

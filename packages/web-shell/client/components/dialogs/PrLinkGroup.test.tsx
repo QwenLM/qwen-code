@@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { it, expect, vi } from 'vitest';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
+import { STACK_ACTIVITY_HISTORY_LIMIT } from '../autofixPr/watch-stack-conflict';
 import { PrLinkGroup, usePrGroups } from './PrLinkGroup';
 import type { Row } from './AutofixPrWatchesDialog';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -163,6 +164,145 @@ it('merges partial binding snapshots, preserves uncovered links, and withholds c
     act(() => root.unmount());
   }
 });
+it('drops removed binding links while retaining verify state on verify-only partial refreshes', async () => {
+  load.mockReset();
+  const at = '2026-12-21T10:00:00Z';
+  const later = '2026-12-21T10:05:00Z';
+  const link = (
+    sessionId: string,
+    kind: 'binding' | 'verify',
+    activity: object,
+  ) => ({
+    url: 'https://github.com/o/r/pull/1',
+    kind,
+    sessionId,
+    activity: { observedAt: at, ...activity },
+  });
+  load
+    .mockResolvedValueOnce({
+      partial: false,
+      links: [
+        link('verify', 'verify', {
+          verification: { status: 'failed', updatedAt: at },
+        }),
+        link('bind', 'binding', { reviewDecision: null }),
+      ],
+    })
+    .mockResolvedValueOnce({
+      partial: true,
+      linksPartial: true,
+      bindingsPartial: false,
+      links: [
+        link('verify', 'verify', {
+          observedAt: later,
+          verification: { status: 'passed', updatedAt: later },
+        }),
+      ],
+    });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    expect(viewState()).toEqual({
+      confirmed: 'true',
+      links: 'verify:failed,bind:cleared',
+    });
+    await act(async () => root.render(<Probe version={1} />));
+    expect(viewState()).toEqual({
+      confirmed: 'false',
+      links: 'verify:passed',
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('keeps raw observations separate from merged fields over partial refreshes', async () => {
+  const link = {
+    url: 'https://github.com/o/r/pull/1',
+    kind: 'binding',
+    sessionId: 'up',
+  };
+  const old = { observedAt: '2026-12-21T10:00:00Z', mergeable: 'conflicting' };
+  const fresh = { observedAt: '2026-12-21T10:11:00Z', checks: 'passing' };
+  load
+    .mockReset()
+    .mockResolvedValueOnce({ links: [{ ...link, activity: old }] })
+    .mockResolvedValueOnce({
+      links: [{ ...link, activity: fresh }],
+      bindingsPartial: true,
+    })
+    .mockResolvedValueOnce({ links: [], bindingsPartial: true });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    for (const version of [1, 2]) {
+      await act(async () => root.render(<Probe version={version} />));
+      const binding = captured!.groups[0]!.links[0]!;
+      expect(binding.activity).toEqual({ ...old, ...fresh });
+      expect(binding.observedActivity).toEqual(fresh);
+    }
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('keeps bounded observation history across partial and full refreshes', async () => {
+  const link = {
+    url: 'https://github.com/o/r/pull/1',
+    kind: 'binding' as const,
+    sessionId: 'up',
+  };
+  const oldConflict = {
+    observedAt: '2026-12-21T10:00:00Z',
+    mergeable: 'conflicting',
+    headSha: 'a'.repeat(40),
+  };
+  const freshChecks = {
+    observedAt: '2026-12-21T10:05:00Z',
+    checks: 'passing',
+    headSha: 'a'.repeat(40),
+  };
+  const laterChecks = {
+    ...freshChecks,
+    observedAt: '2026-12-21T10:06:00Z',
+  };
+  load
+    .mockReset()
+    .mockResolvedValueOnce({ links: [{ ...link, activity: oldConflict }] })
+    .mockResolvedValueOnce({
+      links: [{ ...link, activity: freshChecks }],
+      bindingsPartial: true,
+    })
+    .mockResolvedValueOnce({
+      links: [{ ...link, activity: laterChecks }],
+    });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    for (const version of [1, 2]) {
+      await act(async () => root.render(<Probe version={version} />));
+      const binding = captured!.groups[0]!.links[0]!;
+      expect(binding.activityHistory?.length).toBeLessThanOrEqual(
+        STACK_ACTIVITY_HISTORY_LIMIT,
+      );
+      expect(
+        binding.activityHistory?.find(
+          (entry) =>
+            entry.observedAt === oldConflict.observedAt &&
+            entry.mergeable === 'conflicting',
+        ),
+      ).toMatchObject(oldConflict);
+    }
+    expect(
+      captured!.groups[0]!.links[0]!.activityHistory?.find(
+        (entry) => entry.observedAt === laterChecks.observedAt,
+      ),
+    ).toMatchObject(laterChecks);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('refetches after a superseded refresh settles and never confirms the stale result as latest', async () => {
   load.mockReset();
   const at = '2026-12-21T10:00:00Z';

@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { resolveToolCallName } from '../adapters/toolClassification';
+import {
+  resolveToolCallName,
+  subagentIdFromPromptId,
+} from '../adapters/toolClassification';
 import { isWorkflowToolName } from '../components/messages/toolFormatting';
-import { subagentIdFromPromptId } from './buildTrajectory';
 import type {
   Trajectory,
   TrajectoryRow,

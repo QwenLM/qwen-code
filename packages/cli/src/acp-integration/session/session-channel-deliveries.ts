@@ -9,7 +9,10 @@ import {
   scheduledDeliveryId,
   type ScheduledDeliveryStage,
 } from '@qwen-code/acp-bridge/status';
-import type { CronTaskDelivery } from '@qwen-code/qwen-code-core';
+import type {
+  ChannelDelivery,
+  ChannelDeliveryTarget,
+} from '@qwen-code/acp-protocol/child/families/channel.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
@@ -21,7 +24,7 @@ const debugLogger = createDebugLogger('SESSION');
 export interface ScheduledRunDelivery {
   taskId: string;
   firedAt: number;
-  targets: ReadonlyArray<CronTaskDelivery['target']>;
+  targets: readonly ChannelDeliveryTarget[];
 }
 
 interface LaterReply {
@@ -76,16 +79,14 @@ export class SessionChannelDeliveries {
 
   constructor(
     private readonly host: {
-      submit(params: Record<string, unknown>): Promise<unknown>;
+      submit(params: ChannelDelivery): Promise<unknown>;
       hasPendingWork(workChainId: string): boolean;
       /** A turn off the cron queue is running; a wakeup's is part of its run. */
       isCronTurnActive(): boolean;
     },
   ) {}
 
-  async submit(
-    params: Record<string, unknown> & { text: string },
-  ): Promise<void> {
+  async submit(params: ChannelDelivery): Promise<void> {
     // Best-effort: the unref'd timer means delivery is silently dropped
     // if the process exits before the next tick — consistent with the
     // no-retry delivery contract.
@@ -184,7 +185,7 @@ export class SessionChannelDeliveries {
     return this.submit({
       deliveryId: scheduledDeliveryId(taskId, firedAt, stage),
       source: 'scheduled',
-      ...(targets.length === 1 ? { target: targets[0] } : { targets }),
+      ...(targets.length === 1 ? { target: targets[0]! } : { targets }),
       text,
       taskId,
       firedAt,
