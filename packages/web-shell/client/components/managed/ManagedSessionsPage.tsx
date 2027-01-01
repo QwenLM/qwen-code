@@ -4132,6 +4132,10 @@ function ManagedSessionsContent({
                     return;
                   onSelectSession(createdId, createdWorkspaceId);
                 }}
+                onSessionImported={() => {
+                  setListRevision((current) => current + 1);
+                  notifyManagedWorkspaceRefresh(provider.storageKey);
+                }}
                 onAbandoned={() => setListRevision((current) => current + 1)}
                 unconfirmed={
                   discardPendingHere
