@@ -548,9 +548,16 @@ function SessionOverviewPanelInner({
       ? { view: 'organized' as const, group: 'all' }
       : {}),
   });
-  const [restoreRefreshError, setRestoreRefreshError] = useState<Error | null>(
-    null,
-  );
+  const [actionFailure, setActionError] = useState<
+    | string
+    | { restoreCwd: string; previousError?: Error; retrying: boolean }
+    | null
+  >(null);
+  const restoreRetry = typeof actionFailure === 'string' ? null : actionFailure;
+  const actionError =
+    typeof actionFailure === 'string'
+      ? actionFailure
+      : actionFailure && t('worktreeRestore.openFailed');
   const shouldPollOtherWorkspace = useCallback(
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
@@ -570,7 +577,7 @@ function SessionOverviewPanelInner({
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
     undefined,
-    restoreRefreshError,
+    restoreRetry?.restoreCwd,
   );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -698,7 +705,8 @@ function SessionOverviewPanelInner({
     tryOpenInSidePane,
   } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const refreshing = restoreRetry?.retrying ?? refreshingAll;
   const [searchQuery, setSearchQuery] = useState('');
   const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
@@ -756,8 +764,12 @@ function SessionOverviewPanelInner({
   );
   // The catalog publishes its error before the restore promise rejects.
   const visibleError =
-    restoringIds.size > 0 || error === restoreRefreshError ? undefined : error;
-  const [actionError, setActionError] = useState<string | null>(null);
+    restoringIds.size > 0 ||
+    (restoreRetry &&
+      restoreRetry.restoreCwd === scopedWorkspaceCwd &&
+      error !== restoreRetry.previousError)
+      ? undefined
+      : error;
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
     null,
   );
@@ -1295,21 +1307,33 @@ function SessionOverviewPanelInner({
   const startRefresh = useCallback(
     (interactive: boolean) => {
       if (refreshing) return false;
+      setOverviewRefreshVersion((version) => version + 1);
+      const managedRefresh = managedEnabled ? reloadManaged() : undefined;
+      if (restoreRetry && interactive) {
+        const pending = { ...restoreRetry, retrying: true };
+        setActionError(pending);
+        // A later action may own the alert by the time this request settles.
+        const finish = (next: typeof restoreRetry | null) =>
+          setActionError((current) => (current === pending ? next : current));
+        void reloadData({ interactive, restoreCwd: pending.restoreCwd }).then(
+          () => finish(null),
+          () => finish(restoreRetry),
+        );
+        return true;
+      }
       // A background refresh can wait through backoff. Keep manual retry available.
       if (interactive) {
         setActionError(null);
-        setRefreshing(true);
+        setRefreshingAll(true);
       }
-      setOverviewRefreshVersion((version) => version + 1);
-      void Promise.all([
-        reloadData({ interactive }),
-        managedEnabled ? reloadManaged() : Promise.resolve(),
-      ]).finally(() => {
-        if (interactive) setRefreshing(false);
-      });
+      void Promise.all([reloadData({ interactive }), managedRefresh]).finally(
+        () => {
+          if (interactive) setRefreshingAll(false);
+        },
+      );
       return true;
     },
-    [managedEnabled, refreshing, reloadData, reloadManaged],
+    [managedEnabled, refreshing, reloadData, reloadManaged, restoreRetry],
   );
 
   const refresh = useCallback(() => startRefresh(true), [startRefresh]);
@@ -1525,7 +1549,6 @@ function SessionOverviewPanelInner({
       void runBusy(card, async () => {
         let restoredSession: DaemonSessionClient | undefined;
         let handedOff = false;
-        let refreshError: Error | null = null;
         try {
           const restored = await actions.restoreWorktreeSession(
             card.sessionId,
@@ -1540,12 +1563,15 @@ function SessionOverviewPanelInner({
               restoreCwd: card.workspaceCwd,
               interactive: true,
             });
-          } catch (error) {
-            refreshError = error instanceof Error ? error : null;
-            throw error;
+          } catch {
+            setActionError({
+              restoreCwd: card.workspaceCwd,
+              previousError: error,
+              retrying: false,
+            });
+            return;
           }
           if (!mountedRef.current) return;
-          setRestoreRefreshError(null);
           await onOpenSession(
             card.sessionId,
             card.workspaceCwd,
@@ -1560,7 +1586,6 @@ function SessionOverviewPanelInner({
         } catch (error) {
           if (restoredSession) {
             setActionError(t('worktreeRestore.openFailed'));
-            setRestoreRefreshError(refreshError);
           } else {
             setActionError(formatWorktreeRestoreFailure(t, error));
           }
@@ -1586,6 +1611,7 @@ function SessionOverviewPanelInner({
       actions,
       batchBusy,
       busyIds,
+      error,
       onOpenSession,
       reloadData,
       restoreWorktreeEnabled,
@@ -3249,7 +3275,7 @@ function SessionOverviewPanelInner({
     visibleError?.message ??
     (otherErroredCwds.length > 0 ? otherErroredCwds.join(', ') : undefined);
   const parentCatalogHasError = Boolean(
-    error || otherWorkspaceStale || otherErroredCwds.length > 0,
+    restoreRetry || error || otherWorkspaceStale || otherErroredCwds.length > 0,
   );
   const scopedCatalogIncomplete =
     loading ||
@@ -3312,6 +3338,7 @@ function SessionOverviewPanelInner({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={refreshing}
                 onClick={refresh}
               >
                 {t('common.retry')}
