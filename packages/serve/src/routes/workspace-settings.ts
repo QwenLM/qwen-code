@@ -12,7 +12,10 @@ import {
   validateBoundActionEntries,
 } from '@qwen-code/channel-base/bound-session-prompt';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
-import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import {
+  MAX_BARE_MODEL_ID_LENGTH,
+  resolveModelId,
+} from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
   getOperatorTrustSettings,
   loadSettings,
@@ -37,6 +40,7 @@ import {
   type SettingsValue,
 } from '@qwen-code/settings/config/settingsSchema.js';
 import {
+  MAX_SETTING_STRING_VALUE_LENGTH,
   getDialogSettingKeys,
   getNestedProperty,
   getSettingDefinition,
@@ -199,7 +203,36 @@ function normalizeSessionPrWatchActionsSetting(
   return normalized;
 }
 
+const AUTO_SETTINGS = new Set([
+  'permissions.autoMode.classifier.stage1Model',
+  'permissions.autoMode.classifier.timeouts.stage1Ms',
+  'permissions.autoMode.classifier.stage2Model',
+  'permissions.autoMode.classifier.timeouts.stage2Ms',
+  'permissions.autoMode.hints.allow',
+  'permissions.autoMode.hints.softDeny',
+  'permissions.autoMode.hints.hardDeny',
+]);
+
+function autoSettingLocked(settings: LoadedSettings, key: string) {
+  return getNestedProperty(settings.system?.settings ?? {}, key) !== undefined;
+}
+
+class AutoSettingLocked extends Error {}
+
+function webSettingDefinition(key: string) {
+  const def = getSettingDefinition(key);
+  return def && AUTO_SETTINGS.has(key) && def.type === 'number'
+    ? {
+        ...def,
+        type: 'integer' as const,
+        minimum: 1000,
+        maximum: 2_147_483_647,
+      }
+    : def;
+}
+
 const WEB_SHELL_SETTINGS = new Set([
+  ...AUTO_SETTINGS,
   ...BRAND_SETTINGS,
   'serve.newSessionModel',
   'serve.subSessionModel',
@@ -318,6 +351,31 @@ function validateWebShellSettingValue(
   def: SettingDefinition,
   value: unknown,
 ): string | undefined {
+  if (AUTO_SETTINGS.has(key)) {
+    if (def.type === 'array') {
+      return Array.isArray(value) &&
+        value.length > 0 &&
+        value.every(
+          (hint) =>
+            typeof hint === 'string' &&
+            hint.trim() &&
+            !/[\r\n\0]/.test(hint) &&
+            hint.length <= MAX_SETTING_STRING_VALUE_LENGTH,
+        )
+        ? undefined
+        : 'Expected a non-empty list of single-line hints';
+    }
+    if (
+      def.type === 'string' &&
+      typeof value === 'string' &&
+      (!/^[^\s\p{Cc}:]+(?::[^\s\p{Cc}]+)?$/u.test(value) ||
+        value.length > MAX_BARE_MODEL_ID_LENGTH ||
+        ['__proto__', 'constructor', 'prototype'].includes(value) ||
+        value.includes('://'))
+    ) {
+      return 'Expected a model ID or authType:modelId';
+    }
+  }
   if (
     key === 'general.voice.language' &&
     typeof value === 'string' &&
@@ -477,7 +535,7 @@ function decideWorkspaceTightenOnlyWrite(
 /** Keys the daemon may serve to Web Shell clients; exported for tests. */
 export function getAllowedKeys(
   includeLiveVoice = false,
-  includeDictation = true,
+  supportsSnapshotWrites = true,
 ): Set<string> {
   const keys = new Set(
     getDialogSettingKeys().filter(
@@ -487,8 +545,9 @@ export function getAllowedKeys(
   for (const key of WEB_SHELL_SETTINGS) {
     keys.add(key);
   }
-  if (!includeDictation) {
+  if (!supportsSnapshotWrites) {
     for (const key of DICTATION_SETTINGS) keys.delete(key);
+    for (const key of AUTO_SETTINGS) keys.delete(key);
   }
   if (includeLiveVoice) {
     for (const key of LIVE_WEB_SHELL_SETTINGS) keys.add(key);
@@ -531,9 +590,21 @@ function buildSettingsResponse(
   const dictationSettings: SettingDescriptor[] = [];
   for (const key of keys) {
     const dictation = DICTATION_SETTINGS.has(key);
-    if (dictation && qualified && loaded.workspaceSettingsActive === false)
+    const auto = AUTO_SETTINGS.has(key);
+    if (
+      auto &&
+      (!workspaceTrusted ||
+        !policyEnvAvailable ||
+        autoSettingLocked(loaded, key))
+    )
       continue;
-    const def = getSettingDefinition(key);
+    if (
+      (dictation || auto) &&
+      qualified &&
+      loaded.workspaceSettingsActive === false
+    )
+      continue;
+    const def = webSettingDefinition(key);
     if (!def) continue;
     if (isSessionPolicyKey(key) && !policyEnvAvailable) continue;
     if (dictation && (!workspaceTrusted || !policyEnvAvailable)) continue;
@@ -646,9 +717,11 @@ function buildSettingsResponse(
     const publicValue = (value: unknown) =>
       key === 'mcpServers'
         ? redactMcpServersSetting(value)
-        : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
-          ? publicAuxModelSelectorValue(value)
-          : value;
+        : auto && def.type === 'string' && typeof value === 'string'
+          ? value.split('\0', 1)[0]
+          : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
+            ? publicAuxModelSelectorValue(value)
+            : value;
     // The schema leaves this default undefined so nothing is persisted; hosts
     // still need the documented trigger (85%) to display and to reset to.
     const defaultValue =
@@ -684,12 +757,12 @@ function buildSettingsResponse(
           ? 'tighten-only'
           : undefined;
     const writableScopes: ReadonlyArray<'workspace' | 'user'> =
-      key === 'general.outputLanguage' || (qualified && dictation)
+      key === 'general.outputLanguage' || (qualified && (dictation || auto))
         ? ['workspace']
         : LIVE_MANAGED_SETTINGS.has(key) || SECURITY_SENSITIVE_SETTINGS.has(key)
           ? []
           : WORKSPACE_RESTRICTED_KEYS.has(key) ||
-              (dictation && loaded.workspaceSettingsActive === false)
+              ((dictation || auto) && loaded.workspaceSettingsActive === false)
             ? ['user']
             : ['workspace', 'user'];
 
@@ -697,7 +770,7 @@ function buildSettingsResponse(
       key,
       type: def.type,
       label: def.label,
-      category: dictation ? 'Model' : def.category,
+      category: dictation ? 'Model' : auto ? 'Auto approval' : def.category,
       ...(def.description ? { description: def.description } : {}),
       requiresRestart: key !== 'general.outputLanguage' && def.requiresRestart,
       ...(scopePolicy ? { scopePolicy } : {}),
@@ -930,21 +1003,28 @@ async function persistSettingWithCompanions(params: {
     persistSettings,
     assertGenerationOpen,
   } = params;
-  if (DICTATION_SETTINGS.has(key)) {
-    if (!persistSettings) throw new Error('Dictation settings unavailable');
+  if (DICTATION_SETTINGS.has(key) || AUTO_SETTINGS.has(key)) {
+    if (!persistSettings) throw new Error('Settings unavailable');
     const { environment } = params;
     await persistSettings(
       workspace,
       (fresh) => {
-        if (
+        const unavailable =
           scope === SettingScope.Workspace &&
-          (fresh.workspaceSettingsActive === false || fresh.isTrusted === false)
+          (fresh.workspaceSettingsActive === false ||
+            fresh.isTrusted === false);
+        if (
+          unavailable ||
+          (AUTO_SETTINGS.has(key) && fresh.isTrusted === false)
         ) {
           throw new WorkspaceVoiceError(
             403,
             'workspace_settings_unavailable',
             'Workspace settings cannot be edited',
           );
+        }
+        if (AUTO_SETTINGS.has(key) && autoSettingLocked(fresh, key)) {
+          throw new AutoSettingLocked('Auto approval setting is read-only');
         }
         if (key === 'general.voice.enabled' && value === true) {
           // A workspace-only provider must not authorize global dictation.
@@ -1310,7 +1390,8 @@ export function registerWorkspaceSettingsRoutes(
 
     if (
       (scope === 'workspace' ||
-        (typeof key === 'string' && DICTATION_SETTINGS.has(key))) &&
+        (typeof key === 'string' &&
+          (DICTATION_SETTINGS.has(key) || AUTO_SETTINGS.has(key)))) &&
       deps.isWorkspaceTrusted?.() === false
     ) {
       res.status(403).json({
@@ -1363,7 +1444,7 @@ export function registerWorkspaceSettingsRoutes(
       return;
     }
 
-    const def = getSettingDefinition(key);
+    const def = webSettingDefinition(key);
     if (!def) {
       res.status(400).json({
         error: `Unknown setting: ${key}`,
@@ -1394,7 +1475,9 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (
-      ((isSessionPolicyKey(key) || DICTATION_SETTINGS.has(key)) &&
+      ((isSessionPolicyKey(key) ||
+        DICTATION_SETTINGS.has(key) ||
+        AUTO_SETTINGS.has(key)) &&
         deps.policyEnvAvailable?.() === false) ||
       !validPolicyWrite(
         boundWorkspace,
@@ -1496,7 +1579,16 @@ export function registerWorkspaceSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
-          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
+          if (cause instanceof AutoSettingLocked) {
+            res
+              .status(403)
+              .json({ error: cause.message, code: 'setting_locked' });
+            return 'unchanged_failure';
+          }
+          if (
+            (DICTATION_SETTINGS.has(key) || AUTO_SETTINGS.has(key)) &&
+            sendVoiceError(res, cause)
+          ) {
             return 'unchanged_failure';
           }
           writeStderrLine(
@@ -1847,7 +1939,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       });
       return;
     }
-    const def = getSettingDefinition(key);
+    const def = webSettingDefinition(key);
     if (!def) {
       res.status(400).json({
         error: `Unknown setting: ${key}`,
@@ -1867,7 +1959,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     }
     const modelPolicyEnv = runtime.env?.effectiveEnv;
     if (
-      ((isSessionPolicyKey(key) || DICTATION_SETTINGS.has(key)) &&
+      ((isSessionPolicyKey(key) ||
+        DICTATION_SETTINGS.has(key) ||
+        AUTO_SETTINGS.has(key)) &&
         (runtime.routeFileSystemFactory?.sshWorkspace ||
           runtime.provenance === 'live-conversation' ||
           !modelPolicyEnv)) ||
@@ -1972,7 +2066,16 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
-          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
+          if (cause instanceof AutoSettingLocked) {
+            res
+              .status(403)
+              .json({ error: cause.message, code: 'setting_locked' });
+            return 'unchanged_failure';
+          }
+          if (
+            (DICTATION_SETTINGS.has(key) || AUTO_SETTINGS.has(key)) &&
+            sendVoiceError(res, cause)
+          ) {
             return 'unchanged_failure';
           }
           writeStderrLine(

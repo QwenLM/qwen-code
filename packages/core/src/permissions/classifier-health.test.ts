@@ -22,6 +22,7 @@ import {
   prepareAutoModeFallback,
   type EvaluateAutoModeInput,
 } from './autoMode.js';
+import { sessionAutoDiagnostics } from './classifier-diagnostics.js';
 import { recordFallbackApprove } from './denialTracking.js';
 
 const query = vi.hoisted(() => vi.fn());
@@ -99,6 +100,96 @@ async function open() {
     );
   }
 }
+
+it('reports one failure only for the original session and route', async () => {
+  await review();
+  const read = () => config.peekClassifierHealth()?.state;
+  expect(read()).toBe('failure');
+  for (const getter of ['getSessionId', 'getModel', 'getFastModel'] as const) {
+    const changed = vi.spyOn(config, getter).mockReturnValue('changed');
+    expect(read()).toBeUndefined();
+    changed.mockRestore();
+    expect(read()).toBe('failure');
+  }
+  for (const change of [
+    { authType: AuthType.USE_OPENAI },
+    { baseUrl: 'https://other.invalid' },
+  ]) {
+    const changed = vi
+      .spyOn(config, 'getContentGeneratorConfig')
+      .mockReturnValue({ ...config.getContentGeneratorConfig(), ...change });
+    expect(read()).toBeUndefined();
+    changed.mockRestore();
+    expect(read()).toBe('failure');
+  }
+});
+
+it('projects stage-specific warnings without exposing the configured key', () => {
+  vi.spyOn(config, 'getContentGeneratorConfig').mockReturnValue({
+    ...config.getContentGeneratorConfig(),
+    apiKey: 'main',
+  });
+  vi.spyOn(config, 'getAutoModeSettings').mockReturnValue({
+    classifier: {
+      thinking: { stage2Enabled: true },
+      timeouts: { stage2Ms: 5000 },
+    },
+  });
+  const result = sessionAutoDiagnostics(config);
+  expect(result.stage1.model).toBeNull();
+  expect(result.findings).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        code: 'stage1_same_as_main_no_fallback',
+        stage: 'stage1',
+      }),
+      expect.objectContaining({
+        code: 'stage2_thinking_enabled_tight_timeout',
+        stage: 'stage2',
+      }),
+    ]),
+  );
+});
+
+it('observes cooldown and a single real probe without changing scope or counters', async () => {
+  const read = () => sessionAutoDiagnostics(config);
+  expect(read().health.state).toBe('unavailable');
+  expect(config.peekClassifierHealth()).toBeUndefined();
+  await open();
+  const state = config.getAutoModeDenialState();
+  const retryAt = Date.now() + 30_000;
+  const settings = vi.spyOn(config, 'getAutoModeSettings').mockReturnValue({
+    classifier: {
+      stage1Model: 'different\0https://private.example/path?key=private',
+      stage2Model: 'sk-private',
+    },
+    hints: { deny: ['private-hint'] },
+  });
+  const changed = read();
+  expect(changed.stage1).toEqual({ source: 'stage1Model', model: 'different' });
+  expect(changed.health.state).toBe('unavailable');
+  expect(JSON.stringify(changed)).not.toContain('private');
+  settings.mockRestore();
+  expect(read().health).toEqual({ state: 'cooldown', retryAt });
+  expect(sessionAutoDiagnostics(session()).health.state).toBe('unavailable');
+  vi.setSystemTime(retryAt);
+  expect(read().health).toEqual({ state: 'eligible', retryAt });
+  expect(config.getAutoModeDenialState()).toEqual(state);
+  expect(query).toHaveBeenCalledTimes(2);
+  let finish!: (value: typeof allow) => void;
+  query.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const probe = review();
+  expect(read().health.state).toBe('probing');
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(3);
+  finish(allow);
+  await probe;
+  expect(read().health.state).toBe('closed');
+});
 
 it('does not mistake Allow once for recovery or authorize unattended execution', async () => {
   await open();

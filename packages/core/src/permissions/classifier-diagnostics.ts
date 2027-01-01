@@ -354,6 +354,44 @@ export function diagnoseAutoModeConfig(
   };
 }
 
+export function sessionAutoDiagnostics(config: Config) {
+  const { stages, findings } = diagnoseAutoModeConfig(config);
+  const apiKey = config.getContentGeneratorConfig?.()?.apiKey;
+  const stage = ({ modelId, source }: ClassifierModelRouteSummary) => ({
+    source,
+    model:
+      modelId &&
+      /^[a-z0-9][a-z0-9._-]{0,95}(?:\/[a-z0-9][a-z0-9._-]{0,95})?(?::[a-z0-9][a-z0-9._-]{0,95})?$/i.test(
+        modelId,
+      ) &&
+      !/(?:^|[/:])(?:sk-|ak-|AIza|AKIA|gh[pousr]_|github_pat_|https?\b)|secret|token|api[-_]?key|password/i.test(
+        modelId,
+      ) &&
+      !(apiKey && modelId.includes(apiKey))
+        ? modelId
+        : null,
+  });
+  return {
+    stage1: stage(stages.stage1),
+    stage2: stage(stages.stage2),
+    mainFallback: stages.mainFallback.enabled
+      ? stage(stages.mainFallback.route)
+      : null,
+    health: config.peekClassifierHealth() ?? { state: 'unavailable' },
+    findings: findings.map(({ code, severity, path }) => ({
+      code,
+      severity,
+      stage:
+        code === 'stage1_same_as_main_no_fallback' ||
+        /\.stage1(Model|Ms)$/.test(path)
+          ? 'stage1'
+          : /\.stage2(Model|Ms|Enabled)$/.test(path)
+            ? 'stage2'
+            : null,
+    })),
+  };
+}
+
 function resolveRouteSummary(
   selection: ResolvedClassifierStageModel,
   config: Config,

@@ -430,6 +430,7 @@ interface ChatEditorProps {
   onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
+  autoDiagnostics?: ReactNode;
   onSelectMode?: (mode: string) => void;
   onSelectModel?: (model: string) => SelectionResult;
   workflowMode?: DaemonWorkflowMode;
@@ -1453,6 +1454,7 @@ export const ChatEditor = memo(
       onConnectModel,
       unavailableModels,
       mountUnavailableModelTooltip,
+      autoDiagnostics,
       onSelectMode,
       onSelectModel,
       workflowMode,
@@ -3605,6 +3607,7 @@ export const ChatEditor = memo(
               compact={compactOverlays}
               modePopover
               open={modeDropdownOpen && !modeControlGone}
+              autoDiagnostics={autoDiagnostics}
               items={modeItems}
               activeId={currentMode}
               onOpenChange={(open) => {

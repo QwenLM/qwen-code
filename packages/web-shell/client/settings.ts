@@ -27,6 +27,15 @@ const SETTING_KEYS = {
   'setting:brand-logo-path': 'ui.brand.logoPath',
   'setting:hide-tips': 'ui.hideTips',
   'setting:allowed-approval-modes': 'ui.allowedApprovalModes',
+  'setting:auto-stage1-model': 'permissions.autoMode.classifier.stage1Model',
+  'setting:auto-stage2-model': 'permissions.autoMode.classifier.stage2Model',
+  'setting:auto-stage1-timeout':
+    'permissions.autoMode.classifier.timeouts.stage1Ms',
+  'setting:auto-stage2-timeout':
+    'permissions.autoMode.classifier.timeouts.stage2Ms',
+  'setting:auto-allow-hints': 'permissions.autoMode.hints.allow',
+  'setting:auto-soft-deny-hints': 'permissions.autoMode.hints.softDeny',
+  'setting:auto-hard-deny-hints': 'permissions.autoMode.hints.hardDeny',
   'setting:reasoning-effort': 'model.reasoningEffort',
   'setting:worktree-default-for-new-sessions': 'worktree.defaultForNewSessions',
   'setting:workflow-keyword-trigger': 'ui.disableWorkflowKeywordTrigger',

@@ -201,6 +201,7 @@ import type {
   PendingApproval,
   PendingQuestion,
 } from '../chat-core/contract';
+import { AutoDiagnostics } from './dialogs/AutoDiagnostics';
 import { ChatSurface } from '../chat-core/ChatSurface';
 import { TranscriptTooLargeNotice } from './TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from '../daemon/useDaemonChatController';
@@ -3379,6 +3380,14 @@ export function ChatPane({
                         modelRoutes,
                         unavailableModels,
                         mountUnavailableModelTooltip,
+                        autoDiagnostics: availableApprovalModes.includes(
+                          'auto',
+                        ) && (
+                          <AutoDiagnostics
+                            client={workspace.client}
+                            connection={connection}
+                          />
+                        ),
                         onSelectMode: handleSelectMode,
                         onSelectModel: handleSelectModel,
                         workflowMode: connection.workflowMode,

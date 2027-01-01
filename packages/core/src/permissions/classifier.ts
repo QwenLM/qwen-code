@@ -651,7 +651,7 @@ function normalizeClassifierSelectorForRouteCheck(
 ): string {
   const { model, baseUrl } = splitModelEndpointPin(selector);
   if (baseUrl === undefined) return selector;
-  const mainBaseUrl = config.getContentGeneratorConfig().baseUrl;
+  const mainBaseUrl = config.getContentGeneratorConfig()?.baseUrl;
   const normalizedPin = baseUrl.trim().replace(/\/+$/, '');
   const normalizedMain = mainBaseUrl?.trim().replace(/\/+$/, '');
   if (!normalizedPin || !normalizedMain || normalizedPin !== normalizedMain) {

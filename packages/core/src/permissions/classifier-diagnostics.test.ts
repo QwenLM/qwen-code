@@ -970,6 +970,26 @@ describe('diagnoseAutoModeConfig', () => {
     }
   });
 
+  it('reports session endpoint reuse for an unregistered same-auth model', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        autoMode: { classifier: { stage1Model: 'openai:missing-model' } },
+        configuredModels: [
+          { id: 'qwen-max', label: 'Qwen Max', authType: AuthType.USE_OPENAI },
+        ],
+      }),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'unregistered_model_override',
+        path: 'permissions.autoMode.classifier.stage1Model',
+        message: expect.stringContaining('reuse the active session endpoint'),
+      }),
+    );
+  });
+
   it('flags unregistered and selector-only incompatible model overrides', () => {
     const report = diagnoseAutoModeConfig(
       makeMockConfig({

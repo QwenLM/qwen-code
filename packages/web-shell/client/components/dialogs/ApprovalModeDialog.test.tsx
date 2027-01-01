@@ -51,6 +51,78 @@ afterEach(() => {
 });
 
 describe('ApprovalModeDialog', () => {
+  it('loads Auto on demand, discards a late owner and hides raw failures', async () => {
+    const { AutoDiagnostics } = await import('./AutoDiagnostics');
+    let done!: (data: unknown) => void;
+    const stage = { model: 'second', source: 'fastModel' };
+    const data = {
+      stage1: stage,
+      stage2: stage,
+      mainFallback: null,
+      health: { state: 'cooldown', retryAt: 123456 },
+      findings: [
+        {
+          severity: 'warning',
+          code: 'invalid_model_override',
+          stage: 'stage2',
+        },
+      ],
+    };
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          done = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(data)
+      .mockRejectedValueOnce(new Error('private-error'))
+      .mockResolvedValueOnce(undefined);
+    const client = { sessionAutoDiagnostics: read };
+    const panel = (sessionId: string, overrides = {}) => (
+      <AutoDiagnostics
+        client={client}
+        connection={{ sessionId, status: 'connected', ...overrides }}
+      />
+    );
+    const click = () =>
+      act(async () => {
+        container!.querySelector('button')!.click();
+      });
+    mount(panel(''));
+    expect(container!.querySelector('button')).toBeNull();
+    for (const state of [
+      { catchingUp: true },
+      { loadingTranscript: true },
+      { status: 'disconnected' },
+    ]) {
+      rerender(panel('a', state));
+      expect(container!.querySelector('button')).toBeNull();
+    }
+    rerender(panel('a'));
+    expect(read).not.toHaveBeenCalled();
+    await click();
+    await click();
+    expect(read).toHaveBeenCalledTimes(1);
+    rerender(panel('b'));
+    await click();
+    expect(read).toHaveBeenLastCalledWith('b');
+    await act(async () => {
+      done({ ...data, stage1: { ...stage, model: 'first' } });
+    });
+    expect(container!.textContent).not.toContain('first');
+    expect(container!.textContent).toContain('second (fastModel)');
+    expect(container!.textContent).toContain('Next attempt possible');
+    expect(container!.textContent).toContain('Correct the model ID');
+    rerender(panel('b', { currentMode: 'plan' }));
+    expect(container!.textContent).not.toContain('second (fastModel)');
+    expect(read).toHaveBeenCalledTimes(2);
+    for (let i = 0; i < 2; i++) {
+      await click();
+      expect(container!.textContent).toContain('Diagnostics unavailable');
+      expect(container!.textContent).not.toMatch(/private-error|second/);
+    }
+  });
   it('offers execution permissions without Plan, including Auto', () => {
     mount(<ApprovalModeDialog currentMode="default" onSelect={vi.fn()} />);
     expect(container!.querySelector('[data-mode-id="plan"]')).toBeNull();

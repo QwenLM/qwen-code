@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sessionAutoDiagnostics } from '@qwen-code/qwen-code-core/permissions/classifier-diagnostics.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
@@ -11565,6 +11566,20 @@ class QwenAgent implements Agent {
           SERVE_STATUS_EXT_METHODS.sessionContext,
           await this.buildSessionContextStatus(sessionId),
         );
+      }
+      case SERVE_STATUS_EXT_METHODS.sessionAutoDiagnostics: {
+        const sessionId = sessionIdOf(params);
+        const owner = this.sessions.get(sessionId);
+        try {
+          return childResult(method, {
+            sessionId,
+            autoDiagnostics: owner
+              ? sessionAutoDiagnostics(owner.getConfig())
+              : null,
+          });
+        } catch {
+          return childResult(method, { sessionId, autoDiagnostics: null });
+        }
       }
       case SERVE_STATUS_EXT_METHODS.sessionContextUsage: {
         const sessionId = sessionIdOf(params);

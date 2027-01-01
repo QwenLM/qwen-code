@@ -479,6 +479,7 @@ export function ChatSurface({
     return {
       planExecutionMode,
       availableModes: composerProps?.availableModes ?? [],
+      autoDiagnostics: composerProps?.autoDiagnostics,
       currentModel: composerProps?.currentModel ?? '',
       availableModels: composerProps?.availableModels ?? [],
       unavailableModels: composerProps?.unavailableModels,
@@ -491,6 +492,7 @@ export function ChatSurface({
   }, [
     activeApproval,
     planExecutionMode,
+    composerProps?.autoDiagnostics,
     composerProps?.availableModes,
     composerProps?.currentModel,
     composerProps?.availableModels,

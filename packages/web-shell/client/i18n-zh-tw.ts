@@ -7416,6 +7416,32 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.category.UI': '介面',
   'settings.category.Privacy': '隱私',
   'settings.category.Model': '模型',
+  'settings.category.Auto approval': 'Auto 自動審批',
+  'settings.label.permissions.autoMode.classifier.stage1Model':
+    '第一階段 · 快速初審',
+  'settings.description.permissions.autoMode.classifier.stage1Model':
+    '模型 ID 或 authType:modelId。重新啟動常駐程式並建立新工作階段後生效。現有工作階段不會更新。',
+  'settings.label.permissions.autoMode.classifier.stage2Model':
+    '第二階段 · 複審',
+  'settings.description.permissions.autoMode.classifier.stage2Model':
+    '模型 ID 或 authType:modelId。未指定時，兩階段均優先使用快速模型，其次使用工作階段模型。',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage1Ms':
+    '初審逾時（毫秒）',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage1Ms':
+    '至少 1000 毫秒。預設 10000 毫秒。',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage2Ms':
+    '複審逾時（毫秒）',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage2Ms':
+    '至少 1000 毫秒。預設 30000 毫秒。',
+  'settings.label.permissions.autoMode.hints.allow': '傾向允許',
+  'settings.description.permissions.autoMode.hints.allow':
+    '這是偏好而非權限規則。每行一條，跨範圍合併。',
+  'settings.label.permissions.autoMode.hints.softDeny': '需要明確授權',
+  'settings.description.permissions.autoMode.hints.softDeny':
+    '未明確授權時傾向封鎖。每行一條，舊版 deny 提示仍有效。',
+  'settings.label.permissions.autoMode.hints.hardDeny': '傾向一律封鎖',
+  'settings.description.permissions.autoMode.hints.hardDeny':
+    '每行一條，已授權的操作亦適用。強制封鎖請使用 permissions.deny。',
   'settings.category.Context': '上下文',
   'settings.category.Tools': '工具',
   'settings.category.Daemon': '守護程序',

@@ -446,6 +446,7 @@ import {
   registerSessionTranscriptRoutes,
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
+import { sendAutoDiagnostics } from './session/auto-diagnostics-route.js';
 
 import {
   sendHistoryAccessError,
@@ -5400,7 +5401,11 @@ export function registerSessionRoutes(
     '/session/:id/status',
     withOwnerReadSession(
       'GET /session/:id/status',
-      async (_req, res, sessionId, runtime) => {
+      async (req, res, sessionId, runtime) => {
+        if (req.query['autoDiagnostics'] === '1') {
+          await sendAutoDiagnostics(res, sessionId, runtime, workspaceRegistry);
+          return;
+        }
         const service = createWorkspaceRuntimeSessionService(runtime);
         // Bridge entries re-created on restart/reload carry no prs; reconcile
         // the persisted sidecar before reading so fresher snapshots and empty

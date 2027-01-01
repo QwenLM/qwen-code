@@ -15616,6 +15616,21 @@ export function createSessionControlPlane(
       );
     },
 
+    async getSessionAutoDiagnostics(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry || entry.closing || entry.workspaceChangeFence) return;
+      const result = await requestSessionStatus(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionAutoDiagnostics,
+        {},
+      );
+      return byId.get(sessionId) === entry &&
+        !entry.closing &&
+        !entry.workspaceChangeFence
+        ? result
+        : undefined;
+    },
+
     async getSessionContextStatus(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);

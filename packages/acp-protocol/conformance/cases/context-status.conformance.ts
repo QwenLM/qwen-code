@@ -21,6 +21,42 @@ const TEXT = expect.stringMatching(/./);
 const NUMBER = expect.any(Number);
 
 conformance.daemonToChildRequest(
+  SERVE_STATUS_EXT_METHODS.sessionAutoDiagnostics,
+  async ({ daemon }) => {
+    const sessionId = await daemon.newSession();
+    const read = (id: string) =>
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionAutoDiagnostics, {
+        sessionId: id,
+      });
+    const stage = { source: TEXT, model: TEXT };
+    expect(await read(sessionId)).toEqual({
+      sessionId,
+      autoDiagnostics: {
+        stage1: stage,
+        stage2: stage,
+        mainFallback: null,
+        health: { state: 'unavailable' },
+        findings: [
+          {
+            code: 'stage1_same_as_main_no_fallback',
+            severity: 'warning',
+            stage: 'stage1',
+          },
+        ],
+      },
+    });
+    const missing = randomUUID();
+    expect(await read(missing)).toEqual({
+      sessionId: missing,
+      autoDiagnostics: null,
+    });
+    await expect(
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionAutoDiagnostics, {}),
+    ).rejects.toMatchObject(INVALID_PARAMS);
+  },
+);
+
+conformance.daemonToChildRequest(
   SERVE_STATUS_EXT_METHODS.sessionContext,
   async ({ daemon, project }) => {
     const sessionId = await daemon.newSession();

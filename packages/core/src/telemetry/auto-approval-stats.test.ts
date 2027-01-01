@@ -134,6 +134,21 @@ describe('aggregateAutoApprovalStats', () => {
     });
   });
 
+  it('omits fields that no stage reported', () => {
+    const stage = snapshot().stages[0];
+    const aggregate = (usage: { outputTokens?: number }) =>
+      aggregateAutoApprovalStats([
+        {
+          toolCallId: 'partial',
+          snapshot: snapshot({ stages: [{ ...stage, ...usage }] }),
+        },
+      ]);
+    expect(aggregate({ outputTokens: 2 }).tokens).toStrictEqual({
+      outputTokens: 2,
+    });
+    expect(aggregate({})).not.toHaveProperty('tokens');
+  });
+
   it('keeps missing token totals unknown while preserving real zero', () => {
     const stats = aggregateAutoApprovalStats([
       {

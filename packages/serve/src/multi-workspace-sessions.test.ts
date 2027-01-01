@@ -1619,6 +1619,31 @@ describe('multi-workspace session dispatch', () => {
     expect(secondaryBridge.promptCalls).toEqual([]);
   });
 
+  it('reads sanitized Auto diagnostics from the live owner only', async () => {
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
+    const sessionId = '22222222-2222-4222-a222-222222222222';
+    const primary = vi.fn();
+    Object.assign(primaryBridge, { getSessionAutoDiagnostics: primary });
+    const safe = {
+      stage1: { model: 'secondary', source: 'mainModel' },
+      stage2: { model: 'secondary', source: 'mainModel' },
+      health: { state: 'closed' },
+      mainFallback: null,
+      findings: [],
+    };
+    const child = vi.fn().mockResolvedValue({
+      sessionId,
+      autoDiagnostics: { ...safe, prompt: 'private' },
+    });
+    Object.assign(secondaryBridge, { getSessionAutoDiagnostics: child });
+    const response = await request(app)
+      .get(`/session/${sessionId}/status?autoDiagnostics=1`)
+      .set('Host', host());
+    expect(response.body).toEqual({ sessionId, autoDiagnostics: safe });
+    expect(child).toHaveBeenCalledWith(sessionId);
+    expect(primary).not.toHaveBeenCalled();
+  });
+
   it('dispatches live session routes by owner runtime', async () => {
     const { app, primaryBridge, secondaryBridge } = await makeHarness();
 

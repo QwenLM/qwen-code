@@ -12,7 +12,10 @@ import {
 it('translates dictation in each settings catalog without adding transcript strings', () => {
   const keys = Object.keys(messages.SETTINGS_MESSAGES_EN).filter(
     (key) =>
-      key.includes('.general.voice.') || key.startsWith('settings.dictation.'),
+      key.includes('.permissions.autoMode.') ||
+      key === 'settings.category.Auto approval' ||
+      key.includes('.general.voice.') ||
+      key.startsWith('settings.dictation.'),
   );
   expect(keys).toContain('settings.label.general.voice.enabled');
   for (const catalog of [...Object.values(messages), ZH_TW]) {
@@ -281,6 +284,17 @@ describe('settings presentation aliases', () => {
       'setting:brand-logo-path': 'ui.brand.logoPath',
       'setting:hide-tips': 'ui.hideTips',
       'setting:allowed-approval-modes': 'ui.allowedApprovalModes',
+      'setting:auto-stage1-model':
+        'permissions.autoMode.classifier.stage1Model',
+      'setting:auto-stage2-model':
+        'permissions.autoMode.classifier.stage2Model',
+      'setting:auto-stage1-timeout':
+        'permissions.autoMode.classifier.timeouts.stage1Ms',
+      'setting:auto-stage2-timeout':
+        'permissions.autoMode.classifier.timeouts.stage2Ms',
+      'setting:auto-allow-hints': 'permissions.autoMode.hints.allow',
+      'setting:auto-soft-deny-hints': 'permissions.autoMode.hints.softDeny',
+      'setting:auto-hard-deny-hints': 'permissions.autoMode.hints.hardDeny',
       'setting:reasoning-effort': 'model.reasoningEffort',
       'setting:worktree-default-for-new-sessions':
         'worktree.defaultForNewSessions',

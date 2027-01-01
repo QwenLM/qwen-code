@@ -140,6 +140,10 @@ import {
   resetCapabilitiesCache,
   seedCapabilitiesCache,
 } from './capabilities-cache.js';
+import {
+  parseAutoDiagnostics,
+  type DaemonAutoDiagnostics,
+} from './auto-diagnostics.js';
 import { DaemonCapabilityMissingError } from './types.js';
 import type {
   DaemonAgentMutationResult,
@@ -5023,6 +5027,17 @@ export class DaemonClient {
         }
         return (await res.json()) as DaemonSessionSummary;
       },
+    );
+  }
+
+  async sessionAutoDiagnostics(
+    sessionId: string,
+  ): Promise<DaemonAutoDiagnostics | undefined> {
+    return this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/status?autoDiagnostics=1`,
+      { headers: this.headers({}), cache: 'no-store' },
+      async (res) =>
+        res.ok ? parseAutoDiagnostics(await res.json(), sessionId) : undefined,
     );
   }
 

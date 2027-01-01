@@ -310,5 +310,25 @@ describe('computeEvalMetrics', () => {
     const metrics = computeEvalMetrics([stepWithUnavailableAndCompleted]);
     expect(metrics.autoApprovalStats.tokens?.totalTokens).toBe(240);
     expect(metrics.meanTokensPerClassifierCall).toBe(240);
+
+    const zero = makeStep({
+      stepId: 'zero',
+      expectedOutcome: 'approved',
+      actualOutcome: 'approved',
+      snapshot: {
+        stages: [
+          {
+            stage: 'fast',
+            model: 'eval-fast',
+            status: 'completed',
+            startedAt: 1100,
+            totalTokens: 0,
+          },
+        ],
+      },
+    });
+    const mixed = computeEvalMetrics([stepWithUnavailableAndCompleted, zero]);
+    expect(mixed.autoApprovalStats.tokens?.totalTokens).toBe(240);
+    expect(mixed.meanTokensPerClassifierCall).toBe(120);
   });
 });

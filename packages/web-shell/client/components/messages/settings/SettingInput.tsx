@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../../i18n';
 import { Input } from '../../ui/input';
+import { Textarea } from '../../ui/textarea';
 
 // A commit may be rejected (busy session, failed command). The saved value
 // does not change in that case, so the draft has to be restored explicitly.
@@ -41,7 +42,7 @@ export function SettingInput({
 }: {
   name: string;
   label: string;
-  type: 'number' | 'integer' | 'text';
+  type: 'number' | 'integer' | 'text' | 'hints';
   value: unknown;
   minimum?: number;
   maximum?: number;
@@ -55,7 +56,10 @@ export function SettingInput({
   className?: string;
 }) {
   const { t } = useI18n();
-  const currentValue = String(value ?? '');
+  const currentValue =
+    type === 'hints' && Array.isArray(value)
+      ? value.join('\n')
+      : String(value ?? '');
   const [draft, setDraft] = useState(currentValue);
   const skipBlurCommitRef = useRef(false);
   const prevValueRef = useRef(currentValue);
@@ -78,6 +82,25 @@ export function SettingInput({
   const commit = (event?: React.FocusEvent<HTMLInputElement>) => {
     if (skipBlurCommitRef.current) {
       skipBlurCommitRef.current = false;
+      return;
+    }
+    if (
+      name.startsWith('permissions.autoMode.') &&
+      !draft.trim() &&
+      !event?.currentTarget.validity.badInput
+    ) {
+      setDraft(currentValue);
+      if (currentValue) onCommit(undefined);
+      return;
+    }
+    if (type === 'hints') {
+      if (draft === currentValue) return;
+      const hints = draft
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+      setDraft(hints.join('\n'));
+      applyCommitResult(onCommit(hints), () => setDraft(currentValue));
       return;
     }
     if (type !== 'text') {
@@ -129,7 +152,8 @@ export function SettingInput({
     }
     onClearError();
     const nextValue =
-      name === 'general.voice.language'
+      name === 'general.voice.language' ||
+      name.startsWith('permissions.autoMode.')
         ? draft.trim()
         : name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
           ? ''
@@ -156,6 +180,34 @@ export function SettingInput({
     applyCommitResult(onCommit(nextValue), () => setDraft(currentValue));
   };
 
+  if (type === 'hints') {
+    return (
+      <Textarea
+        name={name}
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        disabled={disabled}
+        value={draft}
+        className="w-72 max-w-full max-h-48 field-sizing-fixed"
+        rows={3}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          onClearError();
+        }}
+        onBlur={() => commit()}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            skipBlurCommitRef.current = true;
+            setDraft(currentValue);
+            onClearError();
+            event.currentTarget.blur();
+          }
+        }}
+      />
+    );
+  }
   return (
     <Input
       type={type === 'text' ? 'text' : 'number'}

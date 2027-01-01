@@ -73,6 +73,7 @@ export function ToolbarPopover({
   effortBusy = false,
   onSelectEffort,
   compact = false,
+  autoDiagnostics,
   modePopover = false,
   onSelectCloseAutoFocus,
   itemTooltipMount,
@@ -92,6 +93,7 @@ export function ToolbarPopover({
   modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
   onConnectModel?: () => void;
   recentChoices?: ReactNode;
+  autoDiagnostics?: ReactNode;
   reasoningControls?: ReactNode;
   currentReasoning?: DaemonReasoningControls;
   effortBusy?: boolean;
@@ -303,6 +305,7 @@ export function ToolbarPopover({
         pickerContext={Boolean(pickerContext)}
         renderItem={renderDropdownItem}
       />
+      {autoDiagnostics}
       {visibleItems.length === 0 &&
         pickerContext &&
         (onConnectModel && !searchQuery ? (

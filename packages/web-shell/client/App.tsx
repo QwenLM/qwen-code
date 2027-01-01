@@ -466,6 +466,7 @@ import {
   type WebShellApprovalMode,
 } from './utils/planMode';
 import { useApprovalModes } from './hooks/useApprovalModes';
+import { AutoDiagnostics } from './components/dialogs/AutoDiagnostics';
 import { ApprovalModeDialog } from './components/dialogs/ApprovalModeDialog';
 import { ResumeDialog } from './components/dialogs/ResumeDialog';
 import { DialogShell } from './components/dialogs/DialogShell';
@@ -1000,7 +1001,7 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
-import { shouldShowAutoApprovalNotice } from './utils/auto-approval-notice';
+import { createAutoApprovalNotice } from './utils/auto-approval-notice';
 import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 import {
   claimJoinedPromptPreparation,
@@ -17149,6 +17150,14 @@ export function App({
     activeWorkspaceCwd,
     allowedApprovalModes,
   );
+  const autoDiagnostics = !managedMode &&
+    availableApprovalModes.includes('auto') && (
+      <AutoDiagnostics
+        key={logicalSessionKey}
+        client={workspace.client}
+        connection={connection}
+      />
+    );
   const showResponseTokensPerSecond =
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
@@ -17997,15 +18006,13 @@ export function App({
             : currentModeRef.current;
         executionModeRef.current = modeId;
         setPlanExecutionMode(modeId);
-        if (shouldShowAutoApprovalNotice(previousMode, modeId, planMode)) {
-          store.dispatch([
-            {
-              type: 'status',
-              promptId: `local-command:${randomUUID()}`,
-              text: t('mode.auto.notice'),
-            },
-          ]);
-        }
+        const notice = createAutoApprovalNotice(
+          previousMode,
+          modeId,
+          planMode,
+          t('mode.auto.notice'),
+        );
+        if (notice) store.dispatch([{ type: 'status', ...notice }]);
         setPendingMode(planMode ? 'plan' : modeId);
         return true;
       }
@@ -18025,21 +18032,13 @@ export function App({
         setPendingMode(effectiveMode);
         executionModeRef.current = result.planExecutionMode || modeId;
         setPlanExecutionMode(executionModeRef.current);
-        if (
-          shouldShowAutoApprovalNotice(
-            wasAutoMode ? 'auto' : undefined,
-            effectiveMode,
-            effectiveMode === 'plan',
-          )
-        ) {
-          store.dispatch([
-            {
-              type: 'status',
-              promptId: `local-command:${randomUUID()}`,
-              text: t('mode.auto.notice'),
-            },
-          ]);
-        }
+        const notice = createAutoApprovalNotice(
+          wasAutoMode ? 'auto' : undefined,
+          effectiveMode,
+          effectiveMode === 'plan',
+          t('mode.auto.notice'),
+        );
+        if (notice) store.dispatch([{ type: 'status', ...notice }]);
         const approval = pendingApprovalRef.current;
         if (
           !managedModeRef.current &&
@@ -29402,6 +29401,7 @@ export function App({
                   setShowApprovalModeDialog(false);
                 }}
               />
+              {autoDiagnostics}
             </DialogShell>
           )}
           {showToolsDialog && (
@@ -32551,6 +32551,7 @@ export function App({
                           modelShortcutsKey, modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
+                          autoDiagnostics,
                           onSelectMode: handleSetMode,
                           onSelectModel: handleModelSelect,
                           workflowMode: connection.workflowMode,
