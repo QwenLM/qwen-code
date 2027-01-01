@@ -7,11 +7,13 @@
 import { describe, expect, it } from 'vitest';
 import { createTranscriptReplayMachine } from './transcript-replay.js';
 
-describe('MCP cancellation in record replay', () => {
+describe('tool cancellation in record replay', () => {
   it.each([
     ['mcp__browser__click', 'cancelled', 'failed', true],
     ['mcp__browser__click', 'error', 'failed', undefined],
     ['mcp__browser__click', 'success', 'completed', undefined],
+    ['skill', 'cancelled', 'failed', true],
+    ['skill', 'error', 'failed', undefined],
     ['run_shell_command', 'cancelled', 'failed', undefined],
   ] as const)('%s with status %s', (name, status, wireStatus, marker) => {
     const machine = createTranscriptReplayMachine();

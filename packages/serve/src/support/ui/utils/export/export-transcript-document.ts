@@ -214,6 +214,7 @@ type ExportToolTranscriptBlockV1 = Pick<
   status: 'completed' | 'failed' | 'cancelled' | 'canceled';
   preview: ExportToolPreviewV1;
   resultPreview?: ExportToolResultPreviewV1;
+  skillQuery?: true;
 };
 type ExportShellTranscriptBlockV1 = Pick<
   DaemonShellTranscriptBlock,
@@ -890,6 +891,39 @@ const VISIBLE_SYSTEM_RECORD_SUBTYPES = new Set([
   'agent_message',
 ]);
 
+function isSkillQueryToolBlock(
+  block: Extract<DaemonTranscriptBlock, { kind: 'tool' }>,
+): boolean {
+  const rawInput = isRecord(block.rawInput) ? block.rawInput : undefined;
+  if (!rawInput) return false;
+  const deferred = block.toolName === 'tool_call';
+  const input = deferred
+    ? isRecord(rawInput['arguments'])
+      ? rawInput['arguments']
+      : undefined
+    : rawInput;
+  if (!input) return false;
+  const toolName = deferred ? rawInput['name'] : block.toolName;
+  if (typeof toolName !== 'string' || toolName.toLowerCase() !== 'skill') {
+    return false;
+  }
+  const query = input['query'];
+  if (
+    typeof query !== 'string' ||
+    query.trim() === '' ||
+    input['skill'] !== undefined ||
+    (input['args'] !== undefined && input['args'] !== '')
+  ) {
+    return false;
+  }
+  return (
+    block.preview.kind === 'key_value' &&
+    block.preview.rows.length === 1 &&
+    block.preview.rows[0]?.label === 'Query' &&
+    block.preview.rows[0].value === query
+  );
+}
+
 function sanitizeBlock(
   block: DaemonTranscriptBlock,
   budget: ExportBudget,
@@ -971,6 +1005,7 @@ function sanitizeBlock(
       const toolName = budget.optionalLabel(block.toolName, 128);
       const toolKind = budget.optionalLabel(block.toolKind, 128);
       const subagentType = budget.optionalLabel(block.subagentType, 128);
+      const skillQuery = isSkillQueryToolBlock(block);
       let resultPreview = block.resultPreview
         ? sanitizeResultPreview(block.resultPreview, budget, diagnostics, ids)
         : undefined;
@@ -992,6 +1027,23 @@ function sanitizeBlock(
           text: budget.plainText('[tool result omitted from export]'),
         };
       }
+      const sanitizedPreview = sanitizeToolPreview(
+        block.preview,
+        budget,
+        diagnostics,
+        ids,
+      );
+      const preview =
+        skillQuery && sanitizedPreview.kind === 'key_value'
+          ? {
+              ...sanitizedPreview,
+              rows: sanitizedPreview.rows.map((row) =>
+                row.label === 'Query'
+                  ? { ...row, value: budget.plainText('[redacted]') }
+                  : row,
+              ),
+            }
+          : sanitizedPreview;
       return {
         ...common,
         kind: 'tool',
@@ -999,7 +1051,8 @@ function sanitizeBlock(
         title: budget.plainText(block.title),
         status,
         ...(block.background ? { background: true } : {}),
-        preview: sanitizeToolPreview(block.preview, budget, diagnostics, ids),
+        preview,
+        ...(skillQuery ? { skillQuery: true } : {}),
         ...(resultPreview ? { resultPreview } : {}),
         ...(toolName ? { toolName } : {}),
         ...(toolKind ? { toolKind } : {}),

@@ -5661,6 +5661,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.viewCurrentFile': '檢視當前檔案',
   'tool.collapseHint': '收起',
   'tool.status.failed': '執行失敗',
+  'tool.skill.query': '查詢技能',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
   'toolGroup.summary.ranAgents': (v) =>

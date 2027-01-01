@@ -14869,9 +14869,10 @@ export class Session implements SessionContext {
       const modelErrorParts = withHookContext(errorParts, opts.status);
       if (toolName !== ToolNames.TODO_WRITE) {
         try {
-          const cancelledMcp =
-            opts.status === 'cancelled' && toolName.startsWith('mcp__');
-          if (opts.settledMetadata || cancelledMcp) {
+          const cancelled =
+            opts.status === 'cancelled' &&
+            (toolName === ToolNames.SKILL || toolName.startsWith('mcp__'));
+          if (opts.settledMetadata || cancelled) {
             await this.toolCallEmitter.emitResult({
               callId,
               toolName,
@@ -14881,7 +14882,7 @@ export class Session implements SessionContext {
               message: errorParts,
               error,
               success: false,
-              ...(cancelledMcp ? { wasCancelled: true } : {}),
+              ...(cancelled ? { wasCancelled: true } : {}),
               artifacts: opts.settledMetadata?.artifacts,
               persistedOutputFiles: opts.settledMetadata?.persistedOutputFiles,
             });
@@ -17783,7 +17784,8 @@ export class Session implements SessionContext {
                 resultDisplay: toolResult.returnDisplay,
                 error: responseError,
                 success: succeeded,
-                ...(status === 'cancelled' && toolName.startsWith('mcp__')
+                ...(status === 'cancelled' &&
+                (toolName === ToolNames.SKILL || toolName.startsWith('mcp__'))
                   ? { wasCancelled: true }
                   : {}),
                 artifacts: settledArtifacts,

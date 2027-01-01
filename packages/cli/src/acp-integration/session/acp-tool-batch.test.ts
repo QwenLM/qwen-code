@@ -1378,6 +1378,86 @@ describe('runAcpToolBatch', () => {
     expect(request.toolCall._meta).not.toHaveProperty('titleIsMachine');
   });
 
+  it.each([
+    ['skill', true],
+    ['mcp__inventory__lookup', true],
+    ['run_shell_command', false],
+  ] as const)(
+    'stamps wasCancelled on a cancelled %s result only for cancellable tools',
+    async (name, expected) => {
+      const request: ToolCallRequestInfo = {
+        ...read,
+        callId: 'call_cancelled',
+        name,
+        args: {},
+      };
+      batch.run = async () => {
+        const cancelled = {
+          ...executed(request),
+          status: 'cancelled' as const,
+        };
+        batch.options.onToolCallsUpdate([cancelled]);
+        return { parts: [] };
+      };
+      await runAcpToolBatch(host, {
+        requests: [request],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+      const result = log.find(([kind]) => kind === 'result')?.[1] as
+        | { wasCancelled?: boolean }
+        | undefined;
+      expect(result).toBeDefined();
+      if (expected) expect(result?.wasCancelled).toBe(true);
+      else expect(result).not.toHaveProperty('wasCancelled');
+    },
+  );
+
+  it.each([
+    ['skill', true],
+    ['run_shell_command', false],
+  ] as const)(
+    'stamps wasCancelled on an early-cancelled %s error only for cancellable tools',
+    async (name, expected) => {
+      const request: ToolCallRequestInfo = {
+        ...read,
+        callId: 'call_early_cancelled',
+        name,
+        args: {},
+      };
+      batch.run = async () => {
+        const cancelled = {
+          ...executed(request),
+          status: 'cancelled' as const,
+          response: {
+            ...response(request),
+            executionStatus: 'not_started' as const,
+            responseParts: [],
+          },
+        };
+        batch.options.onToolCallsUpdate([cancelled]);
+        return { parts: [] };
+      };
+      await runAcpToolBatch(host, {
+        requests: [request],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+      const errorCall = log.find(([kind]) => kind === 'error');
+      expect(errorCall).toBeDefined();
+      const args = errorCall?.[1];
+      if (expected) {
+        expect(Array.isArray(args) ? args[5] : undefined).toEqual({
+          wasCancelled: true,
+        });
+      } else {
+        expect(Array.isArray(args) ? args.length : 0).toBe(3);
+      }
+    },
+  );
+
   it('stops the rest of the batch when the user cancels an approval', async () => {
     requestPermission.mockResolvedValue({ outcome: { outcome: 'cancelled' } });
     const onConfirm = vi.fn().mockResolvedValue(undefined);

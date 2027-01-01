@@ -13,15 +13,20 @@ import type { DaemonUiEvent } from '../src/daemon/ui/types.js';
 import { matchTurnEvent } from '../src/daemon/DaemonClient.js';
 import { normalizeDaemonEvent } from '../src/daemon/ui/normalizer.js';
 
-describe('MCP cancellation', () => {
+describe('tool cancellation', () => {
   it.each([
-    [true, true, 'cancelled'],
-    [true, false, 'failed'],
-    [false, true, 'cancelled'],
-    [false, false, 'failed'],
+    ['mcp__browser__click', true, true, 'cancelled'],
+    ['mcp__browser__click', true, false, 'failed'],
+    ['mcp__browser__click', false, true, 'cancelled'],
+    ['mcp__browser__click', false, false, 'failed'],
+    ['skill', true, true, 'cancelled'],
+    ['skill', false, true, 'cancelled'],
+    ['skill', true, false, 'failed'],
+    ['skill', false, false, 'failed'],
+    ['run_shell_command', false, true, 'failed'],
   ] as const)(
-    'prompt first %s, cancelled result %s yields %s',
-    (promptFirst, wasCancelled, expected) => {
+    '%s prompt first %s, cancelled result %s yields %s',
+    (toolName, promptFirst, wasCancelled, expected) => {
       const frame = (status: string) =>
         normalizeDaemonEvent({
           v: 1,
@@ -33,7 +38,7 @@ describe('MCP cancellation', () => {
               toolCallId: 'call',
               status,
               _meta: {
-                toolName: 'mcp__browser__click',
+                toolName,
                 ...(status === 'failed' && wasCancelled
                   ? { wasCancelled }
                   : {}),

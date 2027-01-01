@@ -16,6 +16,19 @@ export function isSkillToolName(name: string): boolean {
   return name.toLowerCase() === 'skill';
 }
 
+// Match by identity so user-supplied arguments cannot forge the projection.
+export const PROJECTED_SKILL_QUERY = Object.freeze({ skillQuery: true });
+
+export function isSkillQuery(input?: Record<string, unknown>): boolean {
+  const { query, skill, args } = input ?? {};
+  return (
+    typeof query === 'string' &&
+    query.trim() !== '' &&
+    skill === undefined &&
+    (args === undefined || args === '')
+  );
+}
+
 export function isAskUserQuestionToolName(toolName: string): boolean {
   const normalized = toolName.toLowerCase();
   return normalized === 'ask_user_question' || normalized === 'askuserquestion';
