@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createWorkerGateway } from './gateway-server.js';
+import { TERMINAL_LOST_CLOSE_CODE } from './stream-registry.js';
 import {
   actorHeaders,
   buildJavaProvisionBody,
@@ -33,12 +34,20 @@ const offline = {
 
 async function setup(offlineGraceMs?: number) {
   let now = 1_800_000_000_000;
+  let nextReadDriftMs = 0;
   const gateway = await createWorkerGateway({
     dbPath: ':memory:',
     providerToken: 'test-provider',
     offlineGraceMs,
     sweepIntervalMs: 0,
-    now: () => now,
+    now: () => {
+      const current = now;
+      if (nextReadDriftMs !== 0) {
+        now += nextReadDriftMs;
+        nextReadDriftMs = 0;
+      }
+      return current;
+    },
   });
   cleanups.push(() => gateway.close());
   const { publicUrl, workerService, streamRegistry, store } = gateway;
@@ -76,6 +85,12 @@ async function setup(offlineGraceMs?: number) {
     auth: { Authorization: `Bearer ${deviceToken}` },
     advance: (ms: number) => {
       now += ms;
+    },
+    setNow: (value: number) => {
+      now = value;
+    },
+    driftClockAfterNextRead: (ms: number) => {
+      nextReadDriftMs = ms;
     },
     live: () => streamRegistry.hasActiveStream(tenantId, nodeId),
   };
@@ -362,11 +377,31 @@ it('fences a replaced stream even when the new socket reuses its connectionId', 
 });
 
 it('evicts a half-open same-ID WSS stream when the worker falls back to HTTPS long-poll before offlineGraceMs expires', async () => {
-  const { gateway, connect, advance, probe, live, auth, node } =
+  const { gateway, nodeId, connect, advance, probe, live, auth, node } =
     await setup(45_000);
   const worker = await connect();
   advance(34_000);
   expect(live()).toBe(true);
+  let closedTerminal: [number, string] | null = null;
+  const channelId = gateway.streamRegistry.openTerminalChannel({
+    tenantId,
+    nodeId,
+    runtimeInstanceId: 'rt',
+    leaseToken: 'secret',
+    leaseId: 'lease',
+    leaseEpoch: 1,
+    sessionId: 'sess',
+    terminalId: 'term',
+    listener: {
+      onOpened: () => {},
+      onText: () => {},
+      onBinary: () => {},
+      onClosed: (code, reason) => {
+        closedTerminal = [code, reason];
+      },
+    },
+  });
+  expect(channelId).toBeTruthy();
   const url = `${gateway.publicUrl}/v1/worker/v1`;
   const poll = postJson(
     `${url}/poll`,
@@ -376,6 +411,10 @@ it('evicts a half-open same-ID WSS stream when the worker falls back to HTTPS lo
   await vi.waitFor(() => expect(node().capabilities).toEqual(['files/1']));
   expect((await worker.closedPromise).code).toBe(4409);
   expect(live()).toBe(false);
+  expect(closedTerminal).toEqual([TERMINAL_LOST_CLOSE_CODE, 'superseded']);
+  expect(gateway.streamRegistry.countTerminalChannels(tenantId, nodeId)).toBe(
+    0,
+  );
   const req = probe();
   const { json } = await poll;
   expect(json['requests']).toMatchObject([{ kind: 'PROBE_DIR' }]);
@@ -405,3 +444,265 @@ it('does not renew presence or capabilities on a mismatched heartbeat', async ()
   expect(node().lastHeartbeatAt).toBe(before.lastHeartbeatAt);
   expect(node().capabilities).toEqual(before.capabilities);
 });
+
+it('rejects tokenless HTTP replies to WSS-claimed requests while accepting the WSS reply', async () => {
+  const { gateway, connect, probe, auth } = await setup();
+  const worker = await connect();
+  const pending = probe();
+  await vi.waitFor(() => expect(worker.receivedRequests).toHaveLength(1));
+  const requestId = String(worker.receivedRequests[0]!['requestId']);
+  const url = `${gateway.publicUrl}/v1/worker/v1/requests/${requestId}:reply`;
+  const rejected = await postJson(
+    url,
+    { connectionId, status: 500, body: '{}' },
+    auth,
+  );
+  expect(rejected.json['accepted']).toBe(false);
+  worker.sendFrame({
+    type: 'reply',
+    requestId,
+    status: 200,
+    body: '{"allowed":true}',
+  });
+  expect(await pending).toMatchObject({
+    status: 200,
+    json: { allowed: true },
+  });
+});
+
+it('pauses work admission on a live different-ID WSS stream for poll fallback without closing it', async () => {
+  const { gateway, connect, advance, probe, auth, node, live } =
+    await setup(45_000);
+  const worker = await connect();
+  advance(10_000);
+  expect(live()).toBe(true);
+  const url = `${gateway.publicUrl}/v1/worker/v1`;
+  const poll = postJson(
+    `${url}/poll`,
+    {
+      connectionId: 'new-connection',
+      waitMillis: 1000,
+      capabilities: ['files/1'],
+    },
+    auth,
+  );
+  await vi.waitFor(() =>
+    expect(node().activeConnectionId).toBe('new-connection'),
+  );
+  expect(worker.ws.readyState).toBe(WebSocket.OPEN);
+  expect(live()).toBe(false);
+  const req = probe();
+  void req.catch(() => {});
+  const { json } = await poll;
+  expect(json['requests']).toMatchObject([{ kind: 'PROBE_DIR' }]);
+  const [{ requestId }] = json['requests'] as [{ requestId: string }];
+  expect(worker.receivedRequests).toHaveLength(0);
+  const reply = await postJson(
+    `${url}/requests/${requestId}:reply`,
+    {
+      connectionId: 'new-connection',
+      status: 200,
+      body: '{"allowed":true}',
+    },
+    auth,
+  );
+  expect(reply.json['accepted']).toBe(true);
+  expect(await req).toMatchObject({ status: 200, json: { allowed: true } });
+  const ack = once(worker.ws, 'message');
+  worker.sendFrame({ type: 'heartbeat', connectionId, capabilities });
+  await ack;
+  expect(live()).toBe(true);
+  const next = probe();
+  void next.catch(() => {});
+  await vi.waitFor(() => expect(worker.receivedRequests).toHaveLength(1));
+  worker.sendFrame({
+    type: 'reply',
+    requestId: worker.receivedRequests[0]!['requestId'],
+    status: 200,
+    body: '{"allowed":true}',
+  });
+  expect(await next).toMatchObject({
+    status: 200,
+    json: { allowed: true },
+  });
+});
+
+it('uses the persisted heartbeat timestamp for stream liveness, terminal admission, and poll takeover', async () => {
+  const {
+    gateway,
+    nodeId,
+    connect,
+    node,
+    probe,
+    auth,
+    setNow,
+    driftClockAfterNextRead,
+    live,
+  } = await setup(45_000);
+  const worker = await connect();
+  driftClockAfterNextRead(1);
+  const ack = once(worker.ws, 'message');
+  worker.sendFrame({ type: 'heartbeat', connectionId, capabilities });
+  await ack;
+  const persisted = node().lastHeartbeatAt;
+  expect(persisted).toBe(1_800_000_000_000);
+  setNow(persisted + 45_000);
+  expect(live()).toBe(true);
+  expect(
+    gateway.streamRegistry.openTerminalChannel({
+      tenantId,
+      nodeId,
+      runtimeInstanceId: 'rt',
+      leaseToken: 'secret',
+      leaseId: 'lease',
+      leaseEpoch: 1,
+      sessionId: 'sess',
+      terminalId: 'term',
+      listener: {
+        onOpened: () => {},
+        onText: () => {},
+        onBinary: () => {},
+        onClosed: () => {},
+      },
+    }),
+  ).toBeTruthy();
+  setNow(persisted + 45_001);
+  expect(live()).toBe(false);
+  expect(
+    gateway.streamRegistry.openTerminalChannel({
+      tenantId,
+      nodeId,
+      runtimeInstanceId: 'rt',
+      leaseToken: 'secret',
+      leaseId: 'lease',
+      leaseEpoch: 1,
+      sessionId: 'sess',
+      terminalId: 'term-2',
+      listener: {
+        onOpened: () => {},
+        onText: () => {},
+        onBinary: () => {},
+        onClosed: () => {},
+      },
+    }),
+  ).toBeNull();
+  const url = `${gateway.publicUrl}/v1/worker/v1`;
+  const poll = postJson(
+    `${url}/poll`,
+    {
+      connectionId: 'other-connection',
+      waitMillis: 1000,
+      capabilities: ['files/1'],
+    },
+    auth,
+  );
+  await vi.waitFor(() =>
+    expect(node().activeConnectionId).toBe('other-connection'),
+  );
+  expect((await worker.closedPromise).code).toBe(4409);
+  expect(gateway.streamRegistry.countTerminalChannels(tenantId, nodeId)).toBe(
+    0,
+  );
+  const req = probe();
+  const { json } = await poll;
+  expect(json['requests']).toMatchObject([{ kind: 'PROBE_DIR' }]);
+  const [{ requestId }] = json['requests'] as [{ requestId: string }];
+  const reply = await postJson(
+    `${url}/requests/${requestId}:reply`,
+    {
+      connectionId: 'other-connection',
+      status: 200,
+      body: '{"allowed":true}',
+    },
+    auth,
+  );
+  expect(reply.json['accepted']).toBe(true);
+  expect(await req).toMatchObject({ status: 200, json: { allowed: true } });
+  expect(worker.receivedRequests).toHaveLength(0);
+});
+
+it.each([
+  { operation: 'status' as const, sweep: false },
+  { operation: 'diff' as const, sweep: true },
+])(
+  'completes a claimed workspace Git $operation across heartbeat expiry (sweep: $sweep) while rejecting new work',
+  async ({ operation, sweep }) => {
+    const { gateway, nodeId, connect, node, probe, advance } = await setup();
+    const { workerService } = gateway;
+    let releaseGit!: (reply: Record<string, unknown>) => void;
+    const gitGate = new Promise<Record<string, unknown>>((resolve) => {
+      releaseGit = resolve;
+    });
+    const worker = await connect((req) => {
+      if (req['kind'] === 'REGISTER_STORAGE') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            allowed: true,
+            canonicalRoot: '/repo',
+            markerId: 'marker',
+          }),
+        };
+      }
+      if (req['kind'] === 'WORKSPACE_GIT') {
+        return gitGate;
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      };
+    });
+    const workspace = await workerService.registerWorkspace({
+      tenantId,
+      actorId,
+      nodeId,
+      path: '/repo',
+    });
+    expect(workspace.markerId).toBe('marker');
+    const gitRequest = workerService.workspaceGit(
+      tenantId,
+      actorId,
+      workspace.workspaceId,
+      operation,
+    );
+    await vi.waitFor(() =>
+      expect(
+        worker.receivedRequests.filter(
+          (req) => req['kind'] === 'WORKSPACE_GIT',
+        ),
+      ).toHaveLength(1),
+    );
+    advance(45_001);
+    if (sweep) {
+      expect(workerService.sweepStaleState()).toBe(1);
+      expect(node().activeConnectionId).toBeNull();
+    } else {
+      expect(node().activeConnectionId).toBe(connectionId);
+    }
+    releaseGit({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        branch: 'main',
+        changed: 2,
+        ...(operation === 'diff' ? { diff: 'patch' } : {}),
+      }),
+    });
+    expect(await gitRequest).toEqual(
+      operation === 'diff'
+        ? { branch: 'main', changed: 2, diff: 'patch' }
+        : { branch: 'main', changed: 2 },
+    );
+    expect(await probe()).toMatchObject(offline);
+    await expect(
+      workerService.workspaceGit(
+        tenantId,
+        actorId,
+        workspace.workspaceId,
+        operation,
+      ),
+    ).rejects.toMatchObject({ status: 503, code: 'personal_worker_offline' });
+  },
+);

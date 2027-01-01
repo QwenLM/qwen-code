@@ -973,7 +973,7 @@ export class WorkerService {
     };
   }
 
-  #requireOnlineNode(
+  #requireOwnedActiveNode(
     tenantId: string,
     actorId: string,
     nodeId: string,
@@ -986,6 +986,15 @@ export class WorkerService {
         'Personal worker device was not found.',
       );
     }
+    return node;
+  }
+
+  #requireOnlineNode(
+    tenantId: string,
+    actorId: string,
+    nodeId: string,
+  ): WorkerNodeRecord {
+    const node = this.#requireOwnedActiveNode(tenantId, actorId, nodeId);
     if (
       !this.isNodeOnline(
         node,
@@ -1202,13 +1211,19 @@ export class WorkerService {
       timeoutMs: this.#controlTimeoutMs,
     });
     const current = this.requireOwnedWorkspace(tenantId, actorId, workspaceId);
-    const active = this.#requireOnlineNode(tenantId, actorId, current.nodeId);
+    const active = this.#requireOwnedActiveNode(
+      tenantId,
+      actorId,
+      current.nodeId,
+    );
     if (
       current.registrationRevision !== ws.registrationRevision ||
       current.markerId !== ws.markerId ||
       active.nodeId !== node.nodeId ||
       active.tokenGeneration !== node.tokenGeneration ||
-      active.activeConnectionId !== node.activeConnectionId
+      // Offline sweeps clear activeConnectionId without replacing the stream.
+      (active.activeConnectionId !== null &&
+        active.activeConnectionId !== node.activeConnectionId)
     ) {
       throw new GatewayError(
         409,
