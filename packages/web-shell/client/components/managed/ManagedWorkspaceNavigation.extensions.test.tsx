@@ -44,20 +44,30 @@ afterEach(async () => {
   host.remove();
 });
 
-async function render(sessionId = 'a1') {
+async function render(
+  sessionId = 'a1',
+  options: {
+    workspaceId?: string;
+    active?: boolean;
+    sessions?: { id: string; workspaceId: string }[];
+  } = {},
+) {
   await act(async () =>
     root.render(
       <I18nProvider language="en">
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId="client"
-          active
+          active={options.active ?? true}
           revision={0}
           search=""
-          sessions={['a1', 'a2', 'b1'].map((id) => ({
+          sessions={(
+            options.sessions ??
+            ['a1', 'a2', 'b1'].map((id) => ({ id, workspaceId: id[0] }))
+          ).map(({ id, workspaceId }) => ({
             sessionId: id,
             title: id,
-            workspace: { workspaceId: id[0], cwdRelative: '.' },
+            workspace: { workspaceId, cwdRelative: '.' },
             createdAt: 1,
             admittedAt: 1,
             updatedAt: 1,
@@ -67,7 +77,7 @@ async function render(sessionId = 'a1') {
             capabilities: { canSend: true, canCancel: false },
           }))}
           sessionId={sessionId}
-          workspaceId={sessionId[0]}
+          workspaceId={options.workspaceId ?? sessionId[0]}
           onSelectWorkspace={vi.fn()}
           onSelectSession={vi.fn()}
           onOpenExtensions={manage}
@@ -137,6 +147,7 @@ it('retries after failure and manages a supported empty catalog without hover', 
   expect(action()).toBeUndefined();
   await toggle();
   await toggle();
+  expect(document.querySelectorAll('[role="separator"]')).toHaveLength(1);
   await act(async () => action()!.click());
   expect(manage).toHaveBeenCalledOnce();
 });
@@ -190,7 +201,8 @@ it('keeps extensions reachable on a workspace that cannot be removed', async () 
   await toggle();
   await vi.waitFor(() => expect(action()).toBeDefined());
   const menu = document.querySelector('[role="menu"]')!;
-  expect(menu.textContent).not.toContain('Remove');
+  expect(menu.textContent).toContain('Close open sessions');
+  expect(menu.textContent).not.toContain('Remove workspace');
   await act(async () => action()!.click());
   expect(manage).toHaveBeenCalledOnce();
 });
@@ -246,4 +258,41 @@ it('shows the details count on a workspace that only blocks removal', async () =
   await focusHeader();
   expect(cardRow()?.tagName).toBe('BUTTON');
   expect(cardRow()?.textContent).toContain('0');
+});
+
+it('does not probe when the selected session belongs to another workspace', async () => {
+  list.mockResolvedValue(empty);
+  await render('b1', { workspaceId: 'a' });
+  await toggle('a');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="menu"]')).not.toBeNull(),
+  );
+  expect(action()).toBeUndefined();
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('does not probe a Personal Worker workspace', async () => {
+  listed = [{ workspaceId: 'pw_0123456789abcdef', state: 'active' }];
+  list.mockResolvedValue(empty);
+  await render('w1', {
+    workspaceId: 'pw_0123456789abcdef',
+    sessions: [{ id: 'w1', workspaceId: 'pw_0123456789abcdef' }],
+  });
+  await toggle('pw_0123456789abcdef');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="menu"]')).not.toBeNull(),
+  );
+  expect(action()).toBeUndefined();
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('does not probe while the navigation is not active', async () => {
+  list.mockResolvedValue(empty);
+  await render('a1', { active: false });
+  await toggle('a');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="menu"]')).not.toBeNull(),
+  );
+  expect(action()).toBeUndefined();
+  expect(list).not.toHaveBeenCalled();
 });
