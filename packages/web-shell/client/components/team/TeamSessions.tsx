@@ -112,7 +112,7 @@ export function TeamSessions({
       action: 'query' | 'read' | 'share' | 'chat' | 'cancel',
       body: object,
       apply: (result: T) => void,
-      options?: { onError?: () => void },
+      options?: { onError?: (failure?: 'session_not_chattable') => void },
     ) => {
       const previous = request.current;
       const controller = new AbortController();
@@ -123,6 +123,7 @@ export function TeamSessions({
       } else previous?.abort();
       request.current = controller;
       const { signal } = controller;
+      let failure: 'session_not_chattable' | undefined;
       setBusy(true);
       setFailed(false);
       if (action !== 'read') setNotice(undefined);
@@ -149,13 +150,25 @@ export function TeamSessions({
         if (response.status === 401) return callbacks.current.onUnauthorized();
         if (response.status === 403 || response.status === 404)
           return callbacks.current.onRevoked();
-        if (!response.ok) throw new Error();
+        if (!response.ok) {
+          if (action === 'chat' && response.status === 409) {
+            const error: unknown = await response.json().catch(() => undefined);
+            if (
+              typeof error === 'object' &&
+              error !== null &&
+              'error' in error &&
+              error.error === 'session_not_chattable'
+            )
+              failure = 'session_not_chattable';
+          }
+          throw new Error();
+        }
         const result = await response.json();
         if (request.current === controller && !signal.aborted) apply(result);
       } catch {
         if (request.current === controller && !signal.aborted) {
           setFailed(true);
-          options?.onError?.();
+          options?.onError?.(failure);
         }
       } finally {
         if (action === 'cancel') previous?.abort();
@@ -311,12 +324,27 @@ export function TeamSessions({
         refresh(session);
       },
       {
-        onError: () =>
+        onError: (failure) => {
+          if (failure === 'session_not_chattable') {
+            setSelected((current) =>
+              current?.sessionId === session.sessionId
+                ? { ...current, canChat: false }
+                : current,
+            );
+            setSessions((previous) =>
+              previous.map((item) =>
+                item.sessionId === session.sessionId
+                  ? { ...item, canChat: false }
+                  : item,
+              ),
+            );
+          }
           refresh(session, {
             reconcileText: sentText,
             baselineId,
-            chatFailure: true,
-          }),
+            chatFailure: failure !== 'session_not_chattable',
+          });
+        },
       },
     );
   }

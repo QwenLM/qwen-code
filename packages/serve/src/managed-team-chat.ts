@@ -61,6 +61,9 @@ const context = z.object({
   ),
 });
 const saved = z.object({ saved: z.literal(true) });
+const errorEnvelope = z.object({
+  error: z.object({ code: z.string() }),
+});
 
 type AbortReason = 'cancel' | 'disconnect' | 'logout' | 'revoke' | 'close';
 type Stage = 'context' | 'model' | 'commit' | 'parse';
@@ -128,7 +131,8 @@ export function createTeamChat(
           return;
         }
         if (active.committing) {
-          res.status(409).json({ error: 'conflict' });
+          await active.finished;
+          if (!res.destroyed) res.status(409).json({ error: 'conflict' });
           return;
         }
         abort(active, 'cancel');
@@ -195,10 +199,22 @@ export function createTeamChat(
           signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         });
         if (!response.ok) {
-          await response.body?.cancel();
+          let error = 'workspace_request_failed';
+          if (response.status === 409) {
+            const parsed = errorEnvelope.safeParse(
+              await response.json().catch(() => undefined),
+            );
+            if (
+              parsed.success &&
+              parsed.data.error.code === 'session_not_chattable'
+            )
+              error = parsed.data.error.code;
+          } else {
+            await response.body?.cancel();
+          }
           res
             .status(response.status >= 400 ? response.status : 502)
-            .json({ error: 'workspace_request_failed' });
+            .json({ error });
           return;
         }
         return response;

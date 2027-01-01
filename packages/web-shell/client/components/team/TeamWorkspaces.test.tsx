@@ -493,6 +493,51 @@ it('preserves the transcript when conflict refresh fails and clears the committe
   await act(async () => chat.resolve(new Response(null, { status: 401 })));
 });
 
+it('blocks refresh until cancel returns, then reconciles a commit that completed first', async () => {
+  await openReader();
+  const chat = deferred<Response>();
+  request.mockReturnValueOnce(chat.promise);
+  sendMessage('Committed later');
+  const cancel = deferred<Response>();
+  request.mockReturnValueOnce(cancel.promise);
+  fireEvent.click(screen.getByText('Cancel'));
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(screen.queryByText(/Not cancelled/)).toBeNull();
+  await act(async () => chat.resolve(Response.json({ saved: true })));
+  expect(screen.queryByText(/Not cancelled/)).toBeNull();
+  await act(async () =>
+    cancel.resolve(Response.json({ error: 'conflict' }, { status: 409 })),
+  );
+  await screen.findByText(/Not cancelled/);
+  reply({
+    items: [
+      {
+        itemId: 'u2',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Committed later' }],
+      },
+      {
+        itemId: 'a2',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Stored reply' }],
+      },
+    ],
+  });
+  fireEvent.click(screen.getByText('Refresh session'));
+  await screen.findByText('Stored reply');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    '/team/workspaces/query',
+    '/team/workspaces/sessions/query',
+    '/team/workspaces/sessions/read',
+    '/team/workspaces/sessions/chat',
+    '/team/workspaces/sessions/cancel',
+    '/team/workspaces/sessions/read',
+  ]);
+});
+
 it('refreshes after send without moving focus to the heading or dropping paging controls', async () => {
   reply({ data: [first] });
   reply({ data: [privateSession] });
@@ -750,7 +795,7 @@ it('reconciles a timed-out commit failure by refreshing and clearing a landed dr
   ).toBe(true);
 });
 
-it('keeps the session open and refreshes the transcript after chat status 409', async () => {
+it('keeps ordinary chat status 409 retryable after refreshing the transcript', async () => {
   await openReader();
   request.mockResolvedValueOnce(
     Response.json({ error: 'workspace_request_failed' }, { status: 409 }),
@@ -769,6 +814,22 @@ it('keeps the session open and refreshes the transcript after chat status 409', 
   expect(
     screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled,
   ).toBe(false);
+});
+
+it('switches the session read-only when chat reports session_not_chattable', async () => {
+  await openReader();
+  request.mockResolvedValueOnce(
+    Response.json({ error: 'session_not_chattable' }, { status: 409 }),
+  );
+  reply({ items: [] });
+  sendMessage('Not chattable');
+  await screen.findByText(/Read only/);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(5));
+  expect(request.mock.calls[4]?.[0]).toBe('/team/workspaces/sessions/read');
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('No text messages')).toBeTruthy();
 });
 
 it('drops stale capabilities and pagination before reloading after a denied read', async () => {
