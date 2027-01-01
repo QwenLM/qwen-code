@@ -98,6 +98,7 @@ interface WorkspaceDetailsTooltipProps {
     /** A checkout creates no SSE event, so the row must re-read the branch. */
     onBranchChanged: () => void;
   };
+  onOpenGit?: (trigger: HTMLButtonElement | null) => void;
   onOpenChange?: (open: boolean) => void;
   /**
    * Optional handler invoked when the user clicks a manageable overview row
@@ -193,6 +194,7 @@ export function WorkspaceDetailsTooltip({
   onOpenPathLocally,
   onOpenTerminalLocally,
   gitActions,
+  onOpenGit,
   onOpenChange,
   onOpenOverviewItem,
   manageableItems,
@@ -561,6 +563,26 @@ export function WorkspaceDetailsTooltip({
                 />
               </button>
             </BranchPickerPopover>
+          ) : onOpenGit ? (
+            <button
+              type="button"
+              className={cx(
+                sidebarStyles.sessionDetailsRow,
+                sidebarStyles.sessionDetailsRowButton,
+              )}
+              aria-label={`${t('branchPicker.label')}: ${gitBranchAriaLabel(branch, gitStatus, t)}`}
+              data-web-shell-workspace-git
+              onClick={() => {
+                close(false);
+                onOpenGit(anchorRef.current?.querySelector('button') ?? null);
+              }}
+            >
+              {branchRowContent}
+              <ChevronRightIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+            </button>
           ) : (
             <div className={sidebarStyles.sessionDetailsRow}>
               {branchRowContent}

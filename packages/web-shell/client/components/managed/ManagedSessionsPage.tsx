@@ -259,6 +259,7 @@ export function ManagedSessionsPage({
   onWorkspacesChange,
   onSelectSession,
   onOpenSession,
+  onOpenExtensions,
   workspaceId,
   onSelectWorkspace,
   onSessionWorkspaceChange,
@@ -293,6 +294,7 @@ export function ManagedSessionsPage({
     workspaceId?: string,
   ) => void;
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
+  onOpenExtensions?: () => void;
   workspaceId?: string;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
@@ -333,6 +335,7 @@ export function ManagedSessionsPage({
         onWorkspacesChange={onWorkspacesChange}
         onSelectSession={onSelectSession}
         onOpenSession={onOpenSession}
+        onOpenExtensions={onOpenExtensions}
         workspaceId={workspaceId}
         onSelectWorkspace={onSelectWorkspace}
         onSessionWorkspaceChange={onSessionWorkspaceChange}
@@ -469,6 +472,7 @@ function ManagedSessionsContent({
   onWorkspacesChange,
   onSelectSession,
   onOpenSession,
+  onOpenExtensions,
   workspaceId,
   onSelectWorkspace,
   onSessionWorkspaceChange,
@@ -504,6 +508,7 @@ function ManagedSessionsContent({
     workspaceId?: string,
   ) => void;
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
+  onOpenExtensions?: () => void;
   workspaceId?: string;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
@@ -3346,6 +3351,7 @@ function ManagedSessionsContent({
       )}
       {grouped ? (
         <ManagedWorkspaceNavigation
+          sessionsTruncated={Boolean(nextCursor)}
           provider={provider}
           clientId={clientId}
           sessions={(gateway || onSidebarSnapshotChange
@@ -3402,6 +3408,14 @@ function ManagedSessionsContent({
                   workersNav.close();
                   setArtifactLibraryWorkspace({ workspaceId, label });
                 }
+              : undefined
+          }
+          onOpenExtensions={
+            hostInteractive &&
+            sessionId &&
+            summary?.sessionId === sessionId &&
+            summary.workspace?.workspaceId === workspaceId
+              ? workersNav.leave(onOpenExtensions)
               : undefined
           }
           onOpenGit={workersNav.leave(git.openGit)}

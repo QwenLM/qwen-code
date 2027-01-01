@@ -4,10 +4,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BlocksIcon,
   CopyIcon,
   EllipsisIcon,
   EyeIcon,
@@ -42,6 +44,7 @@ import {
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import { PersonalWorkerWorkspaceMenu } from './compute-nodes/PersonalWorkerWorkspaceMenu';
+import { ManagedWorkspaceDetails } from './ManagedWorkspaceDetails';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import {
   subscribeManagedWorkspaceRefresh,
@@ -67,6 +70,7 @@ import {
   ManagedWorkspaceActionDialog,
   type WorkspaceAction,
 } from './ManagedWorkspaceActionDialog';
+import { sameRelativeCwd } from './managed-git-session';
 import type { Locator } from './managed-workspace-git';
 import { useManagedGitMenu } from './use-managed-git-menu';
 
@@ -80,6 +84,7 @@ interface WorkspaceNavigationGroup {
 export function ManagedWorkspaceNavigation({
   provider,
   clientId,
+  sessionsTruncated = false,
   sessions,
   sessionId,
   workspaceId,
@@ -98,6 +103,7 @@ export function ManagedWorkspaceNavigation({
   onWorkspaceRenamed,
   onArtifactLibraryChange,
   onOpenArtifactLibrary,
+  onOpenExtensions,
   onOpenGitHubPrs,
   onInvalidatePrPreview,
   onOpenGit,
@@ -108,6 +114,7 @@ export function ManagedWorkspaceNavigation({
   provider: ManagedAgentProvider;
   onInvalidatePrPreview?: () => void;
   clientId: string;
+  sessionsTruncated?: boolean;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
   workspaceId?: string;
@@ -130,6 +137,7 @@ export function ManagedWorkspaceNavigation({
   onWorkspaceRenamed?: (workspaceId: string, displayName: string) => void;
   onArtifactLibraryChange?: (available: boolean | undefined) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenExtensions?: () => void;
   onOpenGit?: (
     target: ManagedGitTarget,
     trigger: HTMLButtonElement | null,
@@ -512,9 +520,80 @@ export function ManagedWorkspaceNavigation({
           personalWorkerCatalog.workspaces.find(
             (item) => item.workspaceId === id,
           );
+        const cwdRelative = group.workspace?.defaultCwdRelative ?? '.';
+        const remote = workerMeta || isPersonalWorkerWorkspaceId(id);
+        const detailsProvider =
+          currentDataScope &&
+          supported &&
+          group.workspace?.state === 'active' &&
+          !group.workspace.capabilities?.blocked &&
+          (!remote || workerMeta)
+            ? provider
+            : undefined;
+        const openExtensions =
+          detailsProvider?.extensions &&
+          !remote &&
+          active &&
+          id &&
+          id === workspaceId &&
+          sessionId &&
+          group.sessions.some((s) => s.sessionId === sessionId)
+            ? onOpenExtensions
+            : undefined;
         const row = (
           <ManagedWorkspaceGroup
             key={key}
+            wrapHeader={
+              id
+                ? (row) => (
+                    <ManagedWorkspaceDetails
+                      bindingKey={JSON.stringify([
+                        workerMeta?.nodeId,
+                        workerMeta?.canonicalRoot,
+                        bindingRecord?.markerId,
+                        bindingRecord?.registrationRevision,
+                      ])}
+                      provider={detailsProvider}
+                      clientId={clientId}
+                      workspaceId={id}
+                      label={label}
+                      cwdRelative={cwdRelative}
+                      onOpenExtensions={openExtensions}
+                      onOpenGit={
+                        detailsProvider &&
+                        !remote &&
+                        onOpenGit &&
+                        (!provider.gitDiscovery ||
+                          (gitWorkspace?.workspaceId === id &&
+                            sameRelativeCwd(
+                              gitWorkspace.cwdRelative,
+                              cwdRelative,
+                            )))
+                          ? (trigger) =>
+                              onOpenGit(
+                                { workspaceId: id, cwdRelative },
+                                trigger,
+                              )
+                          : undefined
+                      }
+                      worker={workerMeta}
+                      readWorkerGit={
+                        personalWorkerCatalog.active &&
+                        personalWorkerCatalog.supported &&
+                        bindingRecord?.markerId &&
+                        workerMeta?.nodeState === 'ONLINE' &&
+                        workerMeta.canonicalRoot
+                          ? personalWorkerCatalog.readWorkspaceGit
+                          : undefined
+                      }
+                      sessions={group.sessions}
+                      truncated={sessionsTruncated}
+                    >
+                      {row}
+                    </ManagedWorkspaceDetails>
+                  )
+                : undefined
+            }
             mixed={mixed}
             state={group.workspace?.state}
             sharedStorage={
@@ -610,7 +689,8 @@ export function ManagedWorkspaceNavigation({
                 : undefined
             }
             gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
-            onOpenGit={group.workspace && !workerMeta ? onOpenGit : undefined}
+            onOpenExtensions={openExtensions}
+            onOpenGit={group.workspace && !remote ? onOpenGit : undefined}
             onOpenGitHubPrs={
               !provider.githubPrs
                 ? undefined
@@ -690,6 +770,7 @@ export function ManagedWorkspaceNavigation({
 }
 
 function ManagedWorkspaceGroup({
+  wrapHeader,
   mixed,
   sharedStorage,
   blocked,
@@ -714,10 +795,12 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
+  onOpenExtensions,
   onOpenGitHubPrs,
   onOpenGit,
   renderSessionActions,
 }: {
+  wrapHeader?: (row: ReactElement) => ReactNode;
   mixed: boolean;
   sharedStorage: boolean;
   blocked?: boolean;
@@ -742,6 +825,7 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenExtensions?: () => void;
   onOpenGit?: (
     target: ManagedGitTarget,
     trigger: HTMLButtonElement | null,
@@ -832,6 +916,7 @@ function ManagedWorkspaceGroup({
       searchActive={searchActive}
       label={label}
       labelTitle={labelTitle}
+      wrapHeader={wrapHeader}
       renderHeader={
         showExecutionBadge || mixed
           ? (open) => {
@@ -910,6 +995,7 @@ function ManagedWorkspaceGroup({
         (onSelectWorkspace ||
           workerActions ||
           showGitMenu ||
+          onOpenExtensions ||
           onOpenGitHubPrs ||
           onOpenArtifactLibrary) ? (
           <div
@@ -978,6 +1064,17 @@ function ManagedWorkspaceGroup({
                 {...menu.menuProps}
               >
                 {gitItems(menu, trigger)}
+                {onOpenExtensions && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      menu.beginHandoff();
+                      onOpenExtensions();
+                    }}
+                  >
+                    <BlocksIcon />
+                    {t('sidebar.overview.extensions')}
+                  </DropdownMenuItem>
+                )}
                 {onOpenGitHubPrs && (
                   <DropdownMenuItem
                     onSelect={() => {
@@ -1016,9 +1113,10 @@ function ManagedWorkspaceGroup({
                     {t('managed.artifactLibrary.title')}
                   </DropdownMenuItem>
                 )}
-                {(showGitMenu || onOpenGitHubPrs || onOpenArtifactLibrary) && (
-                  <DropdownMenuSeparator />
-                )}
+                {(showGitMenu ||
+                  onOpenExtensions ||
+                  onOpenGitHubPrs ||
+                  onOpenArtifactLibrary) && <DropdownMenuSeparator />}
                 <DropdownMenuItem onSelect={() => showDialog('details')}>
                   <InfoIcon />
                   {t('managed.workspaceDetails')}
