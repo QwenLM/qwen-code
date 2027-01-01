@@ -637,4 +637,59 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps refreshing disabled when a restore refresh fails during an in-flight toolbar refresh', async () => {
+    targetCwd = primary;
+    connectionState.capabilities!.features = [
+      'session_worktree_restore_v1',
+      'workspace_qualified_rest_core',
+    ];
+    await renderPanel();
+
+    let resolveSecondaryRefresh:
+      | ((value: { sessions: never[] }) => void)
+      | undefined;
+    const baseList = listForCwd.getMockImplementation()!;
+    listForCwd.mockImplementation(async (cwd: string) => {
+      if (cwd === secondary && !resolveSecondaryRefresh) {
+        return new Promise<{ sessions: never[] }>((resolve) => {
+          resolveSecondaryRefresh = resolve;
+        });
+      }
+      return baseList(cwd);
+    });
+
+    try {
+      const refresh = refreshButton();
+      await act(async () => refresh.click());
+      expect(refresh.disabled).toBe(true);
+      expect(resolveSecondaryRefresh).toBeDefined();
+
+      const restored = restoredClient(primary);
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      failForCwd = primary;
+      await act(async () => restoreButton().click());
+
+      expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+        'Snapshot restored, but the session did not open.',
+      );
+      expect(refresh.disabled).toBe(true);
+
+      const beforeBlockedClick = targetListRequests();
+      await act(async () => refresh.click());
+      expect(targetListRequests()).toBe(beforeBlockedClick);
+
+      await act(async () => {
+        resolveSecondaryRefresh!({ sessions: [] });
+        await Promise.resolve();
+      });
+      await vi.waitFor(() => expect(refresh.disabled).toBe(false));
+
+      await act(async () => refresh.click());
+      expect(targetListRequests()).toBe(beforeBlockedClick + 1);
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      listForCwd.mockImplementation(baseList);
+    }
+  });
 });
