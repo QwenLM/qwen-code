@@ -532,10 +532,11 @@ export function useWorkspaceSessionLiveState(
         if (fallbackLoaded) {
           catalogStore.clearLiveStateError(state.workspaceCwd);
         } else {
-          catalogStore.recordLiveStateError(state.workspaceCwd, error);
-          if (!state.interactiveRefreshRequested) {
-            catalogStore.rejectLiveStateWaiters(state.workspaceCwd, error);
-          }
+          catalogStore.recordLiveStateError(
+            state.workspaceCwd,
+            error,
+            bypassRetry && !state.interactiveRefreshRequested,
+          );
         }
       }
       finishPoll(state);
@@ -636,7 +637,11 @@ export function useWorkspaceSessionLiveState(
           }
           state.reconcileRetryAt =
             Date.now() + SESSION_LIVE_STATE_ERROR_RETRY_MS;
-          catalogStore.recordLiveStateError(state.workspaceCwd, error);
+          catalogStore.recordLiveStateError(
+            state.workspaceCwd,
+            error,
+            bypassReconcileRetry && !state.interactiveRefreshRequested,
+          );
           console.warn('[session-live-state] reconciliation failed:', error);
         }
       } finally {
