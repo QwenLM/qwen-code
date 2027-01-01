@@ -62,7 +62,10 @@ export function mergeSideTaskCatalog(
     catalog.parentSessionId === parentSessionId ? catalog.items : [];
   const items = new Map<string, SideTaskListItem>();
   if (append) {
-    for (const item of previous) items.set(item.sessionId, item);
+    const listedIds = new Set(listedItems.map((item) => item.sessionId));
+    for (const item of previous) {
+      if (!listedIds.has(item.sessionId)) items.set(item.sessionId, item);
+    }
   }
   for (const item of listedItems) items.set(item.sessionId, item);
   if (!append) {
@@ -72,6 +75,13 @@ export function mergeSideTaskCatalog(
     }
   }
   return { parentSessionId, loaded: true, items: [...items.values()] };
+}
+
+function restoredScopeKey(
+  scopeKey: string | undefined,
+  parentSessionId: string | undefined,
+): string {
+  return `${scopeKey ?? ''}\0${parentSessionId ?? ''}`;
 }
 
 const empty: SideTaskCatalogState = { items: [], loaded: false };
@@ -98,6 +108,73 @@ export function useActiveSideTaskCatalog({
   const optimisticIds = useRef(new Set<string>());
   const generation = useRef(0);
   const seen = useRef(new Set<string>());
+  const restoredByScope = useRef(
+    new Map<string, Map<string, SideTaskListItem>>(),
+  );
+  const currentScope = useRef({ scopeKey, parentSessionId });
+  useLayoutEffect(() => {
+    currentScope.current = { scopeKey, parentSessionId };
+  }, [parentSessionId, scopeKey]);
+  const applyRestoredItems = useCallback(
+    (parentId: string, items: readonly SideTaskListItem[]) => {
+      if (!items.length) return;
+      for (const item of items) optimisticIds.current.add(item.sessionId);
+      setCatalog((previous) => {
+        if (
+          previous.parentSessionId !== undefined &&
+          previous.parentSessionId !== parentId
+        ) {
+          return previous;
+        }
+        const next = [...previous.items];
+        for (const sideTask of items) {
+          if (next.some((item) => item.sessionId === sideTask.sessionId))
+            continue;
+          const restoredItem = { ...sideTask, archivable: false };
+          const updatedAt = Date.parse(sideTask.updatedAt ?? '') || 0;
+          const index = next.findIndex(
+            (item) => (Date.parse(item.updatedAt ?? '') || 0) < updatedAt,
+          );
+          if (index === -1) next.push(restoredItem);
+          else next.splice(index, 0, restoredItem);
+        }
+        return { ...previous, parentSessionId: parentId, items: next };
+      });
+    },
+    [],
+  );
+  const rememberRestored = useCallback(
+    (
+      items: readonly SideTaskListItem[],
+      origin: { scopeKey?: string; parentSessionId?: string },
+    ) => {
+      if (items.length === 0 || !origin.parentSessionId) return false;
+      const key = restoredScopeKey(origin.scopeKey, origin.parentSessionId);
+      let pending = restoredByScope.current.get(key);
+      if (!pending) {
+        pending = new Map();
+        restoredByScope.current.set(key, pending);
+      }
+      for (const item of items) pending.set(item.sessionId, item);
+      if (
+        currentScope.current.scopeKey !== origin.scopeKey ||
+        currentScope.current.parentSessionId !== origin.parentSessionId
+      ) {
+        return false;
+      }
+      applyRestoredItems(origin.parentSessionId, items);
+      return true;
+    },
+    [applyRestoredItems],
+  );
+  const forgetOptimistic = useCallback((ids: Iterable<string>) => {
+    const removed = new Set(ids);
+    for (const id of removed) optimisticIds.current.delete(id);
+    for (const [key, pending] of restoredByScope.current) {
+      for (const id of removed) pending.delete(id);
+      if (pending.size === 0) restoredByScope.current.delete(key);
+    }
+  }, []);
   const routeKind = resolveSessionCatalogRouteKind(
     client,
     capabilities,
@@ -138,8 +215,17 @@ export function useActiveSideTaskCatalog({
             updatedAt: session.updatedAt || session.createdAt,
             archivable: canArchiveSideTaskSummary(session),
           }));
-          for (const item of listed)
+          const pending = restoredByScope.current.get(
+            restoredScopeKey(scopeKey, parentSessionId),
+          );
+          for (const item of listed) {
             optimisticIds.current.delete(item.sessionId);
+            pending?.delete(item.sessionId);
+          }
+          if (pending?.size === 0)
+            restoredByScope.current.delete(
+              restoredScopeKey(scopeKey, parentSessionId),
+            );
           if (cursor) seen.current.add(cursor);
           else seen.current.clear();
           const nextCursor =
@@ -178,7 +264,16 @@ export function useActiveSideTaskCatalog({
           );
         });
     },
-    [client, enabled, panelOpen, parentSessionId, routeKind, t, workspaceCwd],
+    [
+      client,
+      enabled,
+      panelOpen,
+      parentSessionId,
+      routeKind,
+      scopeKey,
+      t,
+      workspaceCwd,
+    ],
   );
 
   const owner = useRef({ client, scopeKey });
@@ -187,10 +282,15 @@ export function useActiveSideTaskCatalog({
   }, [client, scopeKey]);
   useLayoutEffect(() => {
     setCatalog(empty);
-    if (!enabled) return;
     optimisticIds.current.clear();
     seen.current.clear();
-  }, [enabled, parentSessionId, scopeKey, workspaceCwd]);
+    if (!enabled || !parentSessionId) return;
+    const pending = restoredByScope.current.get(
+      restoredScopeKey(scopeKey, parentSessionId),
+    );
+    if (pending?.size)
+      applyRestoredItems(parentSessionId, [...pending.values()]);
+  }, [applyRestoredItems, enabled, parentSessionId, scopeKey, workspaceCwd]);
   useLayoutEffect(
     () => () => {
       generation.current += 1;
@@ -215,6 +315,8 @@ export function useActiveSideTaskCatalog({
     loading: !current.items.length && !current.loaded,
     setCatalog,
     optimisticIds,
+    rememberRestored,
+    forgetOptimistic,
     refresh,
     more: current.nextCursor
       ? {

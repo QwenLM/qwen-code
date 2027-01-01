@@ -6313,6 +6313,8 @@ export function App({
     more: sideTaskMore,
     setCatalog: setSideTaskCatalog,
     optimisticIds: optimisticSideTaskIdsRef,
+    rememberRestored: rememberRestoredSideTasks,
+    forgetOptimistic: forgetOptimisticSideTasks,
     refresh: refreshSideTaskCatalog,
   } = useActiveSideTaskCatalog({
     client: workspace.client,
@@ -14628,9 +14630,7 @@ export function App({
           // The hook refuses stale-scope reloads; tab and binding cleanup
           // belongs to the archived ids regardless of the current session.
           refreshSideTaskCatalog();
-          for (const sessionId of archived) {
-            optimisticSideTaskIdsRef.current.delete(sessionId);
-          }
+          forgetOptimisticSideTasks(archived);
           setSideTaskCatalog((catalog) => ({
             ...catalog,
             items: catalog.items.filter(
@@ -14672,7 +14672,7 @@ export function App({
     },
     [
       forgetDetailsChildren,
-      optimisticSideTaskIdsRef,
+      forgetOptimisticSideTasks,
       setSideTaskCatalog,
       refreshSideTaskArchive,
       refreshSideTaskCatalog,
@@ -14688,6 +14688,7 @@ export function App({
       if (!sideTaskRestoreAvailable) return;
       if (sideTasks.length === 0) return;
       const originParentSessionId = connection.sessionId;
+      const originScopeKey = logicalSessionKey;
       const idsByWorkspace = new Map<string | undefined, string[]>();
       for (const sideTask of sideTasks) {
         const key = sideTask.workspaceCwd?.trim()
@@ -14717,39 +14718,11 @@ export function App({
           const restoredItems = sideTasks.filter((sideTask) =>
             restored.has(sideTask.sessionId),
           );
-          if (refreshSideTaskCatalog() && restoredItems.length > 0) {
-            for (const sideTask of restoredItems) {
-              optimisticSideTaskIdsRef.current.add(sideTask.sessionId);
-            }
-            setSideTaskCatalog((catalog) => {
-              if (
-                catalog.parentSessionId !== undefined &&
-                catalog.parentSessionId !== originParentSessionId
-              ) {
-                return catalog;
-              }
-              const items = [...catalog.items];
-              for (const sideTask of restoredItems) {
-                if (
-                  items.some((item) => item.sessionId === sideTask.sessionId)
-                ) {
-                  continue;
-                }
-                const restoredItem = { ...sideTask, archivable: false };
-                const updatedAt = Date.parse(sideTask.updatedAt ?? '') || 0;
-                const index = items.findIndex(
-                  (item) => (Date.parse(item.updatedAt ?? '') || 0) < updatedAt,
-                );
-                if (index === -1) items.push(restoredItem);
-                else items.splice(index, 0, restoredItem);
-              }
-              return {
-                ...catalog,
-                parentSessionId: originParentSessionId,
-                items,
-              };
-            });
-          }
+          rememberRestoredSideTasks(restoredItems, {
+            scopeKey: originScopeKey,
+            parentSessionId: originParentSessionId,
+          });
+          refreshSideTaskCatalog();
           refreshSideTaskArchive(restored);
         }
         const errorMessages = [
@@ -14779,11 +14752,11 @@ export function App({
     },
     [
       connection.sessionId,
-      optimisticSideTaskIdsRef,
+      logicalSessionKey,
+      rememberRestoredSideTasks,
       refreshSideTaskArchive,
       refreshSideTaskCatalog,
       reportError,
-      setSideTaskCatalog,
       sideTaskRestoreAvailable,
       t,
       workspace.client,

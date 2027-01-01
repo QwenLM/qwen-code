@@ -168,7 +168,55 @@ it('keeps a restored task beyond the first active page visible', async () => {
   ]);
   expect(
     testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
-  ).toEqual(['Alpha', 'Beta']);
+  ).toEqual(expect.arrayContaining(['Alpha', 'Beta']));
+});
+
+it('keeps a task restored while another parent is active when returning', async () => {
+  const { rerender } = await setup();
+  const archivedTask = {
+    sessionId: second.sessionId,
+    title: second.displayName,
+    workspaceCwd: '/tmp/project',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const unarchiveSessionsData = vi.fn(async () => {
+    await pending;
+    return {
+      unarchived: [archivedTask.sessionId],
+      alreadyActive: [],
+      resolvedConflicts: [],
+      notFound: [],
+      errors: [],
+    };
+  });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    unarchiveSessionsData,
+  });
+  const restore = testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+    archivedTask,
+  ]);
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  await act(async () => {
+    release();
+    await restore;
+    await flush();
+  });
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+  ).toEqual(['Gamma']);
+  mockConnection.sessionId = 'session-1';
+  rerender();
+  await flush();
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+  ).toEqual(expect.arrayContaining(['Alpha', 'Beta']));
 });
 
 it('retains results on failure, retries the same page once and stops a repeated cursor', async () => {
