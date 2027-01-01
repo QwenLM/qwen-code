@@ -1446,20 +1446,29 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (entry && params.update.sessionUpdate === 'config_option_update') {
-      rememberAdvertisedSessionState(entry, params.update);
+    if (params.update.sessionUpdate === 'config_option_update') {
+      if (entry) rememberAdvertisedSessionState(entry, params.update);
       const meta = params.update._meta;
-      if (
-        entry.hasAdmittedPrompt === false &&
-        meta?.['qwenReasoningEffortChange']
-      ) {
-        params = {
-          ...params,
-          update: {
-            ...params.update,
-            _meta: { ...meta, qwenInitialSelection: true },
-          },
-        };
+      if (isRecord(meta)) {
+        const initialSelection =
+          entry?.hasAdmittedPrompt === false &&
+          Boolean(meta['qwenReasoningEffortChange']);
+        if (
+          initialSelection
+            ? meta['qwenInitialSelection'] !== true
+            : 'qwenInitialSelection' in meta
+        ) {
+          const nextMeta = { ...meta };
+          if (initialSelection) {
+            nextMeta['qwenInitialSelection'] = true;
+          } else {
+            delete nextMeta['qwenInitialSelection'];
+          }
+          params = {
+            ...params,
+            update: { ...params.update, _meta: nextMeta },
+          };
+        }
       }
     }
     const update = params.update;

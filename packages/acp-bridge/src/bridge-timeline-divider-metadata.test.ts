@@ -98,7 +98,10 @@ describe('timeline divider metadata on a spawned session', () => {
       .mockResolvedValueOnce({
         configOptions: [modelOption('model-b'), effortOption('high')],
       })
-      .mockResolvedValueOnce({ configOptions: [effortOption('low')] })
+      .mockResolvedValueOnce({
+        configOptions: [effortOption('low')],
+        _meta: { qwenInitialSelection: true },
+      })
       .mockResolvedValueOnce({ configOptions: [modelOption('model-a')] });
     const bridge = makeBridge({ channelFactory: async () => handle.channel });
     try {
@@ -127,10 +130,14 @@ describe('timeline divider metadata on a spawned session', () => {
         update: {
           sessionUpdate: 'config_option_update',
           configOptions: [modelOption('model-b')],
+          _meta: { source: 'child' },
         },
       });
       await vi.waitFor(() => {
         expect(journal()).toHaveLength(3);
+      });
+      expect(journal().at(-1)?.data).toHaveProperty('update._meta', {
+        source: 'child',
       });
       expect(journal().at(-1)?.data).not.toHaveProperty(
         'update._meta.qwenInitialSelection',
@@ -387,6 +394,163 @@ describe('timeline divider metadata on a spawned session', () => {
       expect(effortChanges(events)).toEqual([
         { previous: 'low', next: 'high' },
       ]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+});
+
+describe('timeline divider metadata on a restored session', () => {
+  it('does not mark selections or keep a child-supplied initial flag', async () => {
+    const handle = makeChannel({
+      loadSessionImpl: () => ({
+        models,
+        configOptions: [effortOption('medium'), modelOption('model-a')],
+      }),
+    });
+    vi.spyOn(handle.agent, 'setSessionConfigOption').mockResolvedValueOnce({
+      configOptions: [effortOption('high')],
+    });
+    (
+      handle.agent as unknown as {
+        unstable_setSessionModel: () => Promise<Record<string, unknown>>;
+      }
+    ).unstable_setSessionModel = vi.fn(async () => ({}));
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const loaded = await bridge.loadSession({
+        sessionId: 'restored',
+        workspaceCwd: WS_A,
+      });
+      const journal = () =>
+        bridge.getSessionReplaySnapshot(loaded.sessionId)!.liveJournal;
+
+      await bridge.setSessionModel(loaded.sessionId, {
+        sessionId: loaded.sessionId,
+        modelId: 'model-b',
+      });
+      await bridge.setSessionConfigOption(loaded.sessionId, {
+        sessionId: loaded.sessionId,
+        configId: 'reasoning_effort',
+        value: 'high',
+      });
+      await handle.agentConnection.sessionUpdate({
+        sessionId: loaded.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [effortOption('low')],
+          _meta: {
+            qwenReasoningEffortChange: { previous: 'high', next: 'low' },
+          },
+        },
+      });
+      await handle.agentConnection.sessionUpdate({
+        sessionId: loaded.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [effortOption('medium')],
+          _meta: {
+            qwenInitialSelection: true,
+            qwenReasoningEffortChange: { previous: 'low', next: 'medium' },
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(journal()).toHaveLength(5);
+      });
+
+      const [
+        model,
+        settingsChanged,
+        responseEffort,
+        pushedEffort,
+        childFlaggedEffort,
+      ] = journal();
+      expect(settingsChanged?.type).toBe('settings_changed');
+      expect(model?.type).toBe('model_switched');
+      expect(model?.data).toMatchObject({
+        previousModelId: 'model-a',
+        modelId: 'model-b',
+      });
+      expect(model?.data).not.toHaveProperty('initialSelection');
+      expect(responseEffort?.data).toMatchObject({
+        update: {
+          _meta: {
+            qwenReasoningEffortChange: { previous: 'medium', next: 'high' },
+          },
+        },
+      });
+      expect(responseEffort?.data).not.toHaveProperty(
+        'update._meta.qwenInitialSelection',
+      );
+      expect(pushedEffort?.data).toMatchObject({
+        update: {
+          _meta: {
+            qwenReasoningEffortChange: { previous: 'high', next: 'low' },
+          },
+        },
+      });
+      expect(pushedEffort?.data).not.toHaveProperty(
+        'update._meta.qwenInitialSelection',
+      );
+      expect(childFlaggedEffort?.data).toHaveProperty('update._meta', {
+        qwenReasoningEffortChange: { previous: 'low', next: 'medium' },
+      });
+      expect(childFlaggedEffort?.data).not.toHaveProperty(
+        'update._meta.qwenInitialSelection',
+      );
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('strips a child-supplied initial flag while a restore is in flight', async () => {
+    let releaseLoad!: () => void;
+    const loadGate = new Promise<void>((resolve) => {
+      releaseLoad = resolve;
+    });
+    const handle = makeChannel({
+      loadSessionImpl: async () => {
+        await loadGate;
+        return {
+          models,
+          configOptions: [effortOption('medium'), modelOption('model-a')],
+        };
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const loadPromise = bridge.loadSession({
+        sessionId: 'restoring',
+        workspaceCwd: WS_A,
+      });
+      await vi.waitFor(() => {
+        expect(handle.agent.loadSessionCalls).toHaveLength(1);
+      });
+      await handle.agentConnection.sessionUpdate({
+        sessionId: 'restoring',
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [effortOption('high')],
+          _meta: {
+            qwenInitialSelection: true,
+            qwenReasoningEffortChange: { previous: 'medium', next: 'high' },
+          },
+        },
+      });
+      releaseLoad();
+      const loaded = await loadPromise;
+      const journal = () =>
+        bridge.getSessionReplaySnapshot(loaded.sessionId)!.liveJournal;
+      await vi.waitFor(() => {
+        expect(journal()).toHaveLength(1);
+      });
+      expect(journal()[0]?.data).toHaveProperty('update._meta', {
+        qwenReasoningEffortChange: { previous: 'medium', next: 'high' },
+      });
+      expect(journal()[0]?.data).not.toHaveProperty(
+        'update._meta.qwenInitialSelection',
+      );
     } finally {
       await bridge.shutdown();
     }

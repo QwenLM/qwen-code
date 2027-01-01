@@ -123,6 +123,14 @@ export function publishReasoningEffortUpdateFromResponse(
     response.configOptions,
   );
   if (!nextEffort || nextEffort === options.previousEffort) return;
+  const meta: Record<string, unknown> = {
+    ...((response._meta as Record<string, unknown> | undefined) ?? {}),
+  };
+  if (entry.hasAdmittedPrompt) {
+    delete meta['qwenInitialSelection'];
+  } else {
+    meta['qwenInitialSelection'] = true;
+  }
   entry.events.publish({
     type: 'session_update',
     ...(entry.activePromptId ? { promptId: entry.activePromptId } : {}),
@@ -132,8 +140,7 @@ export function publishReasoningEffortUpdateFromResponse(
         sessionUpdate: 'config_option_update',
         configOptions: response.configOptions,
         _meta: {
-          ...((response._meta as Record<string, unknown> | undefined) ?? {}),
-          ...(!entry.hasAdmittedPrompt ? { qwenInitialSelection: true } : {}),
+          ...meta,
           qwenReasoningEffortChange: {
             ...(options.previousEffort
               ? { previous: options.previousEffort }
