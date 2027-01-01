@@ -386,7 +386,6 @@ function RetargetBar({
     const key = decisionKeyRef.current;
     if (!key) return;
     if (sentKeysRef.current !== undefined) {
-      if (sentKeysRef.current.has(key) === sent) return;
       onSentChangeRef.current?.(key, sent);
       return;
     }
@@ -672,12 +671,14 @@ function RetargetBar({
           ? { ...current, accepted: true }
           : current,
       );
-    const onRemoved = () =>
+    const onRemoved = () => {
+      updateDecisionSent(false);
       setRequest((current) =>
         current?.attempt === attempt && current.phase !== 'confirmed'
           ? { ...current, phase: 'failed' }
           : current,
       );
+    };
     setVerification(undefined);
     setRequest({
       attempt,
@@ -1178,7 +1179,10 @@ function StackSyncPanel({
             size="sm"
             variant="outline"
             data-testid="session-stack-sync-cancel"
-            onClick={() => setOpen(false)}
+            onClick={() => {
+              if (retarget && receipt) onRetargetSentChange?.(false);
+              setOpen(false);
+            }}
           >
             {receipt || !prompt
               ? t('sidebar.stackSync.close')

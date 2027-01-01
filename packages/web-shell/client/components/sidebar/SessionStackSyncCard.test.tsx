@@ -105,6 +105,7 @@ function renderCard(
     retarget?: boolean;
     queuedPrompts?: { text: string }[];
     sentKeys?: ReadonlySet<string>;
+    onSentChange?: (key: string, sent: boolean) => void;
   } = {},
 ) {
   const container = document.createElement('div');
@@ -125,6 +126,7 @@ function renderCard(
               client={{} as never}
               queuedPrompts={overrides.queuedPrompts}
               sentKeys={overrides.sentKeys}
+              onSentChange={overrides.onSentChange}
               onSendSyncFollowUp={onSendSyncFollowUp}
             />
           ) : (
@@ -806,20 +808,21 @@ describe('SessionRetargetBar retarget state', () => {
       pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
     ];
     catalog.sessions = [upstream, downstream];
-    const sentKeys = new Set([
-      JSON.stringify([
-        '/repo',
-        'downstream-session',
-        'github.com/acme/widgets',
-        11,
-        12,
-        'feat/up',
-        'main',
-      ]),
+    const key = JSON.stringify([
+      '/repo',
+      'downstream-session',
+      'github.com/acme/widgets',
+      11,
+      12,
+      'feat/up',
+      'main',
     ]);
+    const sentKeys = new Set([key]);
+    const onSentChange = vi.fn();
     const { container, button } = renderCard(downstream, {
       retarget: true,
       sentKeys,
+      onSentChange,
     });
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-testid="session-retarget-trigger"]',
@@ -828,5 +831,43 @@ describe('SessionRetargetBar retarget state', () => {
     act(() => trigger.click());
     expect(button('session-stack-sync-confirm')).toBeNull();
     expect(container.textContent).not.toContain('Retarget to main');
+    act(() => button('session-stack-sync-cancel')!.click());
+    expect(onSentChange).toHaveBeenCalledWith(key, false);
+  });
+
+  it('clears the persisted decision from an old removal callback after unmount', async () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+    ];
+    catalog.sessions = [upstream, downstream];
+    const key = JSON.stringify([
+      '/repo',
+      'downstream-session',
+      'github.com/acme/widgets',
+      11,
+      12,
+      'feat/up',
+      'main',
+    ]);
+    const sentKeys = new Set<string>();
+    const onSentChange = vi.fn();
+    const send = vi.fn().mockResolvedValue('queued');
+    const { container, button } = renderCard(downstream, {
+      retarget: true,
+      sentKeys,
+      onSentChange,
+      onSendSyncFollowUp: send,
+    });
+    act(() => container.querySelector('button')!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(onSentChange).toHaveBeenCalledWith(key, true);
+    const onRemoved = send.mock.calls[0]![3]!;
+    act(() => {
+      while (mountedRoots.length > 0) mountedRoots.pop()?.unmount();
+    });
+    onSentChange.mockClear();
+    act(() => onRemoved());
+    expect(onSentChange).toHaveBeenCalledWith(key, false);
   });
 });
