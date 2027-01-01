@@ -22,7 +22,10 @@ import {
   type SubagentResolutionMetrics,
 } from './SubagentOverviewBar';
 import type { ACPToolCall, Message } from '../../adapters/types';
-import { AutoApprovalDisclosure } from '../messages/AutoApprovalDetails';
+import {
+  AutoApprovalDisclosure,
+  visibleAutoApproval,
+} from '../messages/AutoApprovalDetails';
 import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../../hooks/useAnimationFrameTranscriptBlocks';
 import { useBackgroundTasks } from '../../hooks/useBackgroundTasks';
@@ -213,6 +216,7 @@ function SubagentDetailContent({
     connection.workspaceCwd ? undefined : null,
   );
   const description = getAgentDescription(rootTool);
+  const rootApproval = visibleAutoApproval(rootTool);
   const metrics = useMemo(
     () => getSubagentMetrics(rootTool, resolution),
     [resolution, rootTool],
@@ -346,8 +350,8 @@ function SubagentDetailContent({
           </TaskStatusActions>
         </div>
         {stopError && <div className={styles.stopError}>{stopError}</div>}
-        {import.meta.env.MODE !== 'transcript' && rootTool.autoApproval && (
-          <AutoApprovalDisclosure snapshot={rootTool.autoApproval} />
+        {import.meta.env.MODE !== 'transcript' && rootApproval && (
+          <AutoApprovalDisclosure snapshot={rootApproval} />
         )}
       </div>
       <SubagentOverviewBar

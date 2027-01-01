@@ -4,6 +4,7 @@ import {
   AutoApprovalBadge,
   AutoApprovalDetails,
   AutoApprovalDisclosure,
+  visibleAutoApproval,
 } from './AutoApprovalDetails';
 import {
   memo,
@@ -1714,21 +1715,13 @@ function renderWithSessionLinks(
 
 function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
   const reason = getSubagentDetailsUnavailableReason(tool);
-  const snapshot = visibleToolApproval(tool);
+  const snapshot = visibleAutoApproval(tool);
   if (
     !snapshot ||
     (reason !== 'subagent.failed' && reason !== 'subagent.cancelled')
   )
     return null;
   return <AutoApprovalDisclosure snapshot={snapshot} />;
-}
-
-function visibleToolApproval(tool: ACPToolCall | undefined) {
-  const snapshot = tool?.autoApproval;
-  return snapshot &&
-    (snapshot.result !== 'reviewing' || isActiveToolStatus(tool.status))
-    ? snapshot
-    : undefined;
 }
 
 export const ToolLine = memo(function ToolLine({
@@ -1875,7 +1868,7 @@ export const ToolLine = memo(function ToolLine({
     setExpanded(true);
   }, [revealSeq]);
 
-  const badgeApproval = visibleToolApproval(tool);
+  const badgeApproval = visibleAutoApproval(tool);
   if (isAgent) {
     const info = getAgentDisplayInfo(tool, now);
     const displayName = info.explicitAgentType
@@ -2704,7 +2697,7 @@ export const ToolGroup = memo(function ToolGroup({
   // the force-expanded content dump is suppressed for thought groups.
   const singleTool = tools.length === 1 ? tools[0] : undefined;
   const summaryApproval =
-    visibleToolApproval(singleTool) ??
+    visibleAutoApproval(singleTool) ??
     (showGroupContent || foregroundActiveTools.length !== 1
       ? undefined
       : foregroundActiveTools[0].autoApproval);
@@ -2715,7 +2708,7 @@ export const ToolGroup = memo(function ToolGroup({
     singleTool && singleTool.toolName.toLowerCase() === 'monitor'
       ? singleTool
       : undefined;
-  const singleMonitorApproval = visibleToolApproval(singleMonitor);
+  const singleMonitorApproval = visibleAutoApproval(singleMonitor);
   const singleMcpApp = singleTool
     ? getMcpAppDisplay(singleTool.rawOutput)
     : undefined;

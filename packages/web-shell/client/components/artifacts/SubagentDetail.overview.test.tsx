@@ -198,6 +198,7 @@ function createAvailabilityController(initial: 'available' | 'unavailable') {
 
 async function renderDetail(options: {
   autoApproval?: ACPToolCall['autoApproval'];
+  rootStatus?: ACPToolCall['status'];
   hostSessionId?: string;
   agentTasks?: DaemonSessionAgentTaskStatus[];
   onLocateToolCall?: (toolCallId: string, parentSessionId: string) => void;
@@ -226,6 +227,7 @@ async function renderDetail(options: {
               rootToolCallId="agent-1"
               initialRootTool={makeRootTool({
                 autoApproval: options.autoApproval,
+                ...(options.rootStatus ? { status: options.rootStatus } : {}),
               })}
               workspaceCwd="/work/project"
             />
@@ -265,6 +267,34 @@ describe('SubagentDetail overview host integration', () => {
       details.querySelector('[data-testid="auto-approval-details"]')
         ?.textContent,
     ).toContain('Manual fallback');
+  });
+
+  it('omits a stale reviewing disclosure for a finished root agent', async () => {
+    workspaceClient.resolveSubagentSession.mockResolvedValue({
+      sessionId: 'subagent.cGFyZW50.task-1',
+      taskId: 'task-1',
+      status: 'running',
+      title: 'Explore',
+    });
+    const view = await renderDetail({
+      rootStatus: 'completed',
+      autoApproval: {
+        id: '00000000-0000-4000-8000-000000000002',
+        source: 'classifier',
+        result: 'reviewing',
+        stages: [
+          {
+            stage: 'fast',
+            model: 'fast-model',
+            status: 'running',
+            startedAt: 1,
+          },
+        ],
+      },
+    });
+    expect(view.textContent).toContain('investigate');
+    expect(view.querySelector('details')).toBeNull();
+    expect(view.textContent).not.toContain('Reviewing');
   });
 
   it('derives paused status and metrics from the host task using resolution.taskId, and hides Locate when the host session differs', async () => {

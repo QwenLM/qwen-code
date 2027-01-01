@@ -6,11 +6,23 @@
 
 import { useEffect, useState } from 'react';
 import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
+import type { ACPToolCall } from '../../adapters/types';
+import { isActiveToolStatus } from '../../adapters/toolClassification';
 import { useI18n } from '../../i18n';
 import { formatDurationMs } from './tools/toolDisplay';
 import styles from './tools/ToolChrome.module.css';
 
 export const AUTO_APPROVAL_REVIEWING_DELAY_MS = 500;
+
+export function visibleAutoApproval(
+  tool: ACPToolCall | undefined,
+): AutoApprovalSnapshot | undefined {
+  const snapshot = tool?.autoApproval;
+  return snapshot &&
+    (snapshot.result !== 'reviewing' || isActiveToolStatus(tool?.status ?? ''))
+    ? snapshot
+    : undefined;
+}
 
 export function formatAutoApprovalDuration(durationMs: number): string {
   if (durationMs === 0) return '0s';

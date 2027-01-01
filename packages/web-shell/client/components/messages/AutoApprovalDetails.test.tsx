@@ -406,6 +406,41 @@ describe('agent launch approval', () => {
     ).toBeNull();
   });
 
+  it('omits a stale reviewing disclosure for a completed agent when expanded', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const view = render(
+      <ParallelAgentsGroup
+        agents={[
+          {
+            ...tool,
+            callId: 'agent-review-done',
+            status: 'completed',
+            autoApproval: snapshot({
+              id: 'stale-review',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+          },
+          { ...tool, callId: 'agent-plain', autoApproval: undefined },
+        ]}
+      />,
+    );
+    act(() => view.querySelector<HTMLButtonElement>('button')!.click());
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    expect(
+      view.querySelector('[data-testid="auto-approval-details"]'),
+    ).toBeNull();
+    expect(view.textContent).not.toContain('Reviewing');
+  });
+
   it('keeps a terminal parallel badge for the only foreground active agent', () => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);
