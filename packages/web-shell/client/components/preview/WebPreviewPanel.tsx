@@ -402,6 +402,7 @@ export function WebPreviewPanel({
           }
           setDirectLoaded(false);
           setBridgeFailed(false);
+          setDiagnostics([]);
           setHistory(emptyHistory);
           setReplayHref(undefined);
           setBridgeSession(undefined);

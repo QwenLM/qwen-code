@@ -79,7 +79,7 @@ async function mountPanel() {
     root!.render(
       <I18nProvider language="en">
         <WebPreviewPanel
-          state={{ url: 'http://localhost:4000', viewport: 'desktop' }}
+          state={{ url: 'http://localhost:4000/', viewport: 'desktop' }}
           onChange={() => {}}
           onInsertContext={vi.fn()}
         />
@@ -357,6 +357,43 @@ describe('WebPreviewPanel route recovery', () => {
     expect(findButton('Console')!.textContent).not.toContain('1');
   });
 
+  it('clears route diagnostics when the original entry is submitted manually', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    const frame = fakeBridgeWindow();
+    const input = container!.querySelector('input')!;
+    const entry = input.value;
+    await finishReplay(frame, entry);
+    input.focus();
+    await dispatchBridgeMessage(frame, 'navigation-changed', {
+      href: 'http://localhost:55101/settings',
+    });
+    expect(input.value).toBe(`${entry}settings`);
+    expect(document.activeElement).toBe(input);
+    await dispatchBridgeMessage(frame, 'diagnostic-event', {
+      id: 'settings',
+      kind: 'console-error',
+      message: 'settings-only-error',
+    });
+    expect(findButton('Send to chat')).toBeDefined();
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, entry);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => findButton('Open')!.click());
+    expect(sessions).toBe(2);
+    expect(lastTargetUrl(fetchMock)).toBe(entry);
+    await finishReplay(fakeBridgeWindow(), entry);
+    expect(container!.textContent).toContain('Console (0)');
+    expect(container!.textContent).not.toContain('settings-only-error');
+    expect(findButton('Send to chat')).toBeUndefined();
+  });
+
   it('truncates forward routes after going back and reporting a new route', async () => {
     const fetchMock = mockBridgeFetch();
     await mountPanel();
@@ -380,6 +417,10 @@ describe('WebPreviewPanel route recovery', () => {
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/b');
     contentWindow = fakeBridgeWindow();
     await finishReplay(contentWindow, 'http://localhost:4000/b');
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload next preview address"]',
+    )!;
+    next.focus();
     const session = sessionFor(sessions);
     await dispatchBridgeMessage(
       contentWindow,
@@ -387,26 +428,18 @@ describe('WebPreviewPanel route recovery', () => {
       { href: `${session.origin}/d` },
       session,
     );
-    expect(
-      container!.querySelector<HTMLButtonElement>(
-        '[aria-label="Reload next preview address"]',
-      )!.disabled,
-    ).toBe(true);
-    await act(async () =>
-      container!
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Reload previous preview address"]',
-        )!
-        .click(),
-    );
+    expect(next.disabled).toBe(true);
+    expect(document.activeElement).toBe(previous);
+    await act(async () => previous.click());
     contentWindow = fakeBridgeWindow();
     await finishReplay(contentWindow, 'http://localhost:4000/b');
-    const next = container!.querySelector<HTMLButtonElement>(
-      '[aria-label="Reload next preview address"]',
-    )!;
     expect(next.disabled).toBe(false);
+    next.focus();
+    const input = container!.querySelector('input')!;
+    input.focus();
     await act(async () => next.click());
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/d');
+    expect(document.activeElement).toBe(input);
   });
 
   it('steps through routes and keeps arrow focus while a replay is loading', async () => {
@@ -438,8 +471,13 @@ describe('WebPreviewPanel route recovery', () => {
       '[aria-label="Reload next preview address"]',
     )!;
     expect(next.disabled).toBe(false);
+    expect(document.activeElement).toBe(next);
     await act(async () => next.click());
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/a');
+    expect(document.activeElement).toBe(next);
+    await act(async () => next.click());
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/b');
+    expect(document.activeElement).toBe(previous);
   });
 
   it('ignores route reports that arrive before bridge-ready', async () => {
