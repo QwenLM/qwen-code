@@ -44,6 +44,10 @@ import type {
   WorkspaceIsolationClass,
 } from './types.js';
 import { directorySpace, sanitizeResources } from './worker-resources.js';
+import {
+  executeWorkspaceWorktree,
+  type WorkspaceWorktreeResult,
+} from './worker-worktree.js';
 
 const MAX_DISPLAY_NAME_LENGTH = 128;
 const MAX_CONNECTION_ID_LENGTH = 64;
@@ -160,6 +164,7 @@ export class WorkerService {
   readonly #syncedNodeShellCapability = new Map<string, boolean>();
   readonly #activeNodeCapabilitySync = new Map<string, Promise<boolean>>();
   readonly #bindingsChanged = new Set<string>();
+  readonly #inFlightWorktreeRemovals = new Set<string>();
 
   constructor(options: WorkerServiceOptions) {
     this.#store = options.store;
@@ -1226,7 +1231,9 @@ export class WorkerService {
         'Personal worker could not inspect Git.',
       );
     }
-    const { branch, changed, diff } = parseWorkerJsonObject(reply.body);
+    const { branch, changed, diff, isWorktree } = parseWorkerJsonObject(
+      reply.body,
+    );
     if (
       (branch !== null &&
         (typeof branch !== 'string' ||
@@ -1236,6 +1243,9 @@ export class WorkerService {
       typeof changed !== 'number' ||
       !Number.isSafeInteger(changed) ||
       changed < 0 ||
+      (operation === 'status' &&
+        isWorktree !== undefined &&
+        typeof isWorktree !== 'boolean') ||
       (operation === 'diff' &&
         (typeof diff !== 'string' || Buffer.byteLength(diff) > 512 * 1024))
     ) {
@@ -1247,7 +1257,37 @@ export class WorkerService {
     }
     return operation === 'diff'
       ? { branch, changed, diff }
-      : { branch, changed };
+      : {
+          branch,
+          changed,
+          ...(typeof isWorktree === 'boolean' ? { isWorktree } : {}),
+        };
+  }
+
+  async workspaceWorktree(
+    tenantId: string,
+    actorId: string,
+    workspaceId: string,
+    body: Record<string, unknown>,
+    expectedRevision: string | null = null,
+  ): Promise<WorkspaceWorktreeResult> {
+    return executeWorkspaceWorktree(
+      {
+        store: this.#store,
+        relay: this.#relay,
+        javaClient: this.#javaClient,
+        controlTimeoutMs: this.#controlTimeoutMs,
+        inFlightRemovals: this.#inFlightWorktreeRemovals,
+        requireOwnedWorkspace: (t, a, w) => this.requireOwnedWorkspace(t, a, w),
+        requireOnlineNode: (t, a, n) => this.#requireOnlineNode(t, a, n),
+        registerWorkspace: (params) => this.registerWorkspace(params),
+      },
+      tenantId,
+      actorId,
+      workspaceId,
+      body,
+      expectedRevision,
+    );
   }
 
   manageWorkspace(
@@ -1313,6 +1353,7 @@ export class WorkerService {
     displayName?: string;
     isolationClass?: WorkspaceIsolationClass;
     idempotencyKey?: string;
+    sourceWorkspaceId?: string;
   }): Promise<PersonalWorkspaceRecord> {
     const node = this.#requireOnlineNode(
       params.tenantId,
@@ -1507,6 +1548,9 @@ export class WorkerService {
       displayName: resolvedDisplayName,
       isolationClass,
       markerId,
+      ...(params.sourceWorkspaceId
+        ? { sourceWorkspaceId: params.sourceWorkspaceId }
+        : {}),
       createdAt: now,
       updatedAt: now,
     };

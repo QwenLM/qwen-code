@@ -38,6 +38,7 @@ import {
   handleWorkspaceGit as handleLegacyWorkspaceGit,
   workspaceIdentity,
 } from './personal-worker-git-legacy.js';
+import { handleWorkspaceWorktree } from './personal-worker-worktree.js';
 import {
   diskFreeBytes,
   WorkerResourceSampler,
@@ -158,6 +159,7 @@ export interface RelayedWorkerRequest {
     | 'LIST_DIR'
     | 'REGISTER_STORAGE'
     | 'WORKSPACE_GIT'
+    | 'WORKSPACE_WORKTREE'
     | 'PROVISION'
     | 'OBSERVE'
     | 'STOP'
@@ -404,15 +406,15 @@ export class PersonalWorkerAgent {
   }
 
   capabilities(): string[] {
+    const base = [
+      'files/1',
+      'files/list-dir/1',
+      'workspace/git/1',
+      'workspace/worktree/1',
+    ];
     return this.#config.allowShell
-      ? [
-          'files/1',
-          'files/list-dir/1',
-          'workspace/git/1',
-          'fg-shell/1',
-          'terminal/1',
-        ]
-      : ['files/1', 'files/list-dir/1', 'workspace/git/1'];
+      ? [...base, 'fg-shell/1', 'terminal/1']
+      : base;
   }
 
   async start(externalSignal?: AbortSignal): Promise<void> {
@@ -586,6 +588,9 @@ export class PersonalWorkerAgent {
     }
     if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
       return this.#handleWorkspaceGit(req);
+    }
+    if (kind === 'WORKSPACE_WORKTREE' || pathname === '/workspace-worktree') {
+      return this.#handleWorkspaceWorktree(req);
     }
     if (kind === 'PROVISION' || pathname === '/provision') {
       return this.#handleProvision(req);
@@ -880,6 +885,13 @@ export class PersonalWorkerAgent {
       req,
       this.#config.allowedRoots,
     );
+    return this.#jsonReply(reply.status, reply.body, reply.errorCode);
+  }
+
+  async #handleWorkspaceWorktree(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const reply = await handleWorkspaceWorktree(req, this.#config.allowedRoots);
     return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 

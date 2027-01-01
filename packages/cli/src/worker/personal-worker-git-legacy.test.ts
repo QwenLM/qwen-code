@@ -114,7 +114,11 @@ describe('personal worker workspace Git', () => {
     const before = await lstat(index, { bigint: true });
     const status = await read();
     expect(status.status).toBe(200);
-    expect(JSON.parse(status.body!)).toEqual({ branch: 'main', changed: 2 });
+    expect(JSON.parse(status.body!)).toEqual({
+      branch: 'main',
+      changed: 2,
+      isWorktree: false,
+    });
     const reply = await read('diff');
     expect(reply.status).toBe(200);
     const body = JSON.parse(reply.body!);
@@ -127,6 +131,7 @@ describe('personal worker workspace Git', () => {
     expect(JSON.parse((await read()).body!)).toEqual({
       branch: null,
       changed: 2,
+      isWorktree: false,
     });
   });
   for (const [name, flag] of [
@@ -162,6 +167,7 @@ describe('personal worker workspace Git', () => {
     expect(JSON.parse((await read()).body!)).toEqual({
       branch: 'main',
       changed: 1,
+      isWorktree: false,
     });
     const child = join(root, 'child');
     await mkdir(child);
@@ -255,7 +261,11 @@ describe('personal worker workspace Git', () => {
     await writeFile(join(root, 'tracked.txt'), 'after\n');
     const status = await read();
     expect(status.status).toBe(200);
-    expect(JSON.parse(status.body!)).toEqual({ branch: 'main', changed: 1 });
+    expect(JSON.parse(status.body!)).toEqual({
+      branch: 'main',
+      changed: 1,
+      isWorktree: false,
+    });
     const diff = await read('diff');
     expect(diff.status).toBe(200);
     expect(JSON.parse(diff.body!).diff).toContain('+after');
@@ -302,6 +312,7 @@ describe('personal worker workspace Git', () => {
     expect(JSON.parse(status.body!)).toEqual({
       branch: 'main',
       changed: 8_002,
+      isWorktree: false,
     });
     const diff = await read('diff');
     expect(diff.status).toBe(200);
@@ -602,7 +613,11 @@ describe('personal worker workspace Git', () => {
     expect(rawBytes.length).toBeGreaterThan(256 * 1024);
     const status = await read('status');
     expect(status.status).toBe(200);
-    expect(JSON.parse(status.body!)).toEqual({ branch: 'main', changed: 4000 });
+    expect(JSON.parse(status.body!)).toEqual({
+      branch: 'main',
+      changed: 4000,
+      isWorktree: false,
+    });
   }, 30000);
   it('formats untracked binary previews with their own diff header', async () => {
     await writeFile(join(root, 'a.txt'), 'hello\n');
@@ -899,6 +914,7 @@ describe('personal worker workspace Git', () => {
       expect(JSON.parse(status.body!)).toEqual({
         branch: 'feat-legacy-wt',
         changed: 2,
+        isWorktree: true,
       });
       expect(diff.status).toBe(200);
       const patch = JSON.parse(diff.body!).diff as string;

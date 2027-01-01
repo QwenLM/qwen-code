@@ -927,7 +927,7 @@ export async function createWorkerGateway(
     }
 
     const action =
-      /^\/v1\/personal-workers\/workspaces\/([^/]+)\/(git|manage)$/.exec(
+      /^\/v1\/personal-workers\/workspaces\/([^/]+)\/(git|manage|worktree)$/.exec(
         pathname,
       );
     if (method === 'POST' && action) {
@@ -970,6 +970,17 @@ export async function createWorkerGateway(
           operation === 'remove' ? null : asString(body['displayName']),
         );
         writeJson(res, 200, { ok: true });
+        return;
+      }
+      if (action[2] === 'worktree') {
+        const result = await workerService.workspaceWorktree(
+          tenantId,
+          actorId,
+          workspaceId,
+          body,
+          singleHeader(req.headers, 'x-qwen-workspace-revision'),
+        );
+        writeJson(res, 200, result);
         return;
       }
       throw new GatewayError(
