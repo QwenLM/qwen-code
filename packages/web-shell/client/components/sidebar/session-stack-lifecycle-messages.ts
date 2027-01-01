@@ -41,6 +41,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'Sync request sent',
   'sidebar.stackSync.failed': (v) => `Send failed: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'not accepted; retry in a moment',
+  'sidebar.stackSync.queueBlocked':
+    'This session cannot queue messages while a submit hook is active.',
   'sidebar.stackSync.close': 'Close',
 };
 export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
@@ -78,6 +80,8 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `送信に失敗しました: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused':
     '受理されませんでした。しばらくしてから再試行してください',
+  'sidebar.stackSync.queueBlocked':
+    '送信フックが有効なため、このセッションではメッセージをキューに追加できません。',
   'sidebar.stackSync.close': '閉じる',
 };
 
@@ -93,7 +97,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
   'chatHeader.chooseStackUpstream': '选择上游会话',
   'sidebar.stackSync.retarget': '上游已合入',
-  'sidebar.stackSync.retargetTo': (v) => `Retarget 到 ${v?.['branch'] ?? ''}`,
+  'sidebar.stackSync.retargetTo': (v) =>
+    `将目标分支改为 ${v?.['branch'] ?? ''}`,
   'sidebar.stackSync.stale': '基线不同',
   'sidebar.stackSync.blocked': '上游阻塞',
   'sidebar.stackSync.action': '同步上游',
@@ -112,6 +117,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': '同步请求已发送',
   'sidebar.stackSync.failed': (v) => `发送失败：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，请稍后重试',
+  'sidebar.stackSync.queueBlocked':
+    '此会话的提交钩子处于启用状态，无法将消息加入队列。',
   'sidebar.stackSync.close': '关闭',
 };
 
@@ -146,6 +153,8 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': '同步請求已傳送',
   'sidebar.stackSync.failed': (v) => `傳送失敗：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，請稍後重試',
+  'sidebar.stackSync.queueBlocked':
+    '此工作階段的提交鉤子啟用中，無法將訊息加入佇列。',
   'sidebar.stackSync.close': '關閉',
 };
 
@@ -183,6 +192,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'Запрос отправлен',
   'sidebar.stackSync.failed': (v) => `Ошибка отправки: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'не принято; повторите через мгновение',
+  'sidebar.stackSync.queueBlocked':
+    'В этом сеансе нельзя поставить сообщение в очередь, пока активен хук отправки.',
   'sidebar.stackSync.close': 'Закрыть',
 };
 
@@ -219,5 +230,7 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'تم إرسال طلب المزامنة',
   'sidebar.stackSync.failed': (v) => `فشل الإرسال: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'غير مقبول؛ أعد المحاولة بعد قليل',
+  'sidebar.stackSync.queueBlocked':
+    'لا يمكن لهذه الجلسة وضع الرسائل في قائمة الانتظار أثناء تفعيل خطاف الإرسال.',
   'sidebar.stackSync.close': 'إغلاق',
 };

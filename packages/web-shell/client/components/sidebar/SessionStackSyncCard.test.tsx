@@ -209,7 +209,7 @@ describe('dispatchRetarget', () => {
     }
     await expect(
       dispatchRetarget({ ...options, queueBlocked: true }),
-    ).rejects.toThrow(refused);
+    ).rejects.toThrow('sidebar.stackSync.queueBlocked');
     expect(options.enqueue).not.toHaveBeenCalled();
     expect(options.send).not.toHaveBeenCalled();
     await expect(dispatchRetarget(options)).rejects.toThrow(refused);

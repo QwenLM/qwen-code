@@ -25,6 +25,7 @@ describe('session stack sync catalog parity', () => {
       number: 42,
       sha: 'abc1234',
       error: 'boom',
+      branch: 'release/1',
       position: 28,
       count: 95,
     };
@@ -33,6 +34,7 @@ describe('session stack sync catalog parity', () => {
       number: 43,
       sha: 'def5678',
       error: 'locked',
+      branch: 'release/2',
       position: 39,
       count: 86,
     };
@@ -49,6 +51,7 @@ describe('session stack sync catalog parity', () => {
           'number',
           'sha',
           'error',
+          'branch',
           'position',
           'count',
         ] as const) {
