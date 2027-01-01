@@ -71,11 +71,10 @@ const placeholderValues = new Set([
   'false',
 ]);
 
-// Words like "tokenizer" and "sessionStorage" are common in prose.
-// Match additional suffixes only when a separator marks an explicit value.
-const bareKeySource =
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)(?:[._-]?id)?|api[._-]?key)';
-const secretKeySource = `${bareKeySource}([A-Za-z0-9_-]{0,64})`;
+// The bridge joins separate console arguments with a space. Recognize the
+// same field names there as in assignments and JSON.
+const secretKeySource =
+  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -90,35 +89,45 @@ const assignmentKeys = new RegExp(
   'gi',
 );
 const punctuationKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]*[:=][ \\t]*)(?!(?:access|permission) (?:is )?denied\\b)([^\\s;}]+)`,
+  `(\\b${secretKeySource}["']?[ \\t]*[:=][ \\t]*)([^\\s;}]+)`,
   'gi',
 );
 const whitespaceKeys = new RegExp(
-  `(\\b${bareKeySource}["']?([ \\t]+))([^\\s,;}]+)`,
+  `(\\b${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
   'gi',
 );
 
-// Camel case, separators and digits mark a field boundary. An unbroken
-// lowercase word needs a recognizable field ending to distinguish it from prose.
-function isWordContinuation(suffix: string | undefined) {
-  return (
-    !!suffix &&
-    /^[a-z]+$/.test(suffix) &&
-    !/(?:key|value|hash|salt|name|count|reset|expiry|policy)$/.test(suffix)
-  );
+function isDiagnosticText(suffix: string | undefined, value: string) {
+  if (!suffix || !/^[a-z]+$/i.test(suffix)) return false;
+  if (/(?:id|key|value|hash|salt|name|count|data)$/i.test(suffix)) return false;
+  // Keep ordinary words like "tokenizer" distinct from fields like "tokenValue".
+  if (/^[a-z]+$/.test(suffix) && !/(?:reset|expiry|policy)$/.test(suffix))
+    return true;
+  if (/^storage$/i.test(suffix) && /^[a-z]+:?$/i.test(value)) return true;
+  if (/timeout$/i.test(suffix) && /^\d+$/.test(value)) return true;
+  return /^(?:ready|completed|cleared|initialized)$/i.test(value);
 }
 
 function replaceAssignment(match: string, prefix: string, suffix?: string) {
-  return isWordContinuation(suffix) ? match : `${prefix}[redacted]`;
+  return isDiagnosticText(suffix, match.slice(prefix.length))
+    ? match
+    : `${prefix}[redacted]`;
 }
 
 function replacePunctuationKey(
   match: string,
-  _prefix: string,
+  prefix: string,
   suffix: string,
   raw: string,
 ) {
-  if (isWordContinuation(suffix)) return match;
+  // A filename followed by line and column can also look like a dotted key.
+  if (
+    prefix.endsWith(':') &&
+    suffix.includes('.') &&
+    /^\d+:\d+\)?,?$/.test(raw)
+  )
+    return match;
+  if (isDiagnosticText(suffix, raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '');
   if (candidate.startsWith('[redacted]')) return match;
   return proseWords.has(candidate.toLowerCase()) ? match : '[redacted]';
@@ -127,9 +136,10 @@ function replacePunctuationKey(
 function replaceWhitespaceKey(
   match: string,
   prefix: string,
-  _separator: string,
+  suffix: string,
   raw: string,
 ) {
+  if (isDiagnosticText(suffix, raw)) return match;
   if (!/[A-Za-z0-9]/.test(raw) || /[:=]$/.test(raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '').toLowerCase();
   return proseWords.has(candidate) ? match : `${prefix}[redacted]`;
