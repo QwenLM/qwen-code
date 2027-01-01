@@ -313,11 +313,9 @@ describe('qwen-triage container apt mirror & retry resilience', () => {
     );
     expect(settingsMatch?.[1], 'triage settings.json heredoc').toBeTruthy();
     const settings = JSON.parse(settingsMatch[1]);
+    expect(settings.permissions.deny).toContain('Bash(qwen-apt-retry:*)');
     expect(settings.permissions.deny).toContain(
-      'run_shell_command(qwen-apt-retry)',
-    );
-    expect(settings.permissions.deny).toContain(
-      'run_shell_command(/usr/local/bin/qwen-apt-retry)',
+      'Bash(/usr/local/bin/qwen-apt-retry:*)',
     );
   });
 
