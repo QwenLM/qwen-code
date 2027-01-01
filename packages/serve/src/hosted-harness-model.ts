@@ -116,6 +116,7 @@ import {
   resolveCliGenerationConfig,
 } from './support/utils/modelConfigUtils.js';
 
+import type { HostedWorkspaceRules } from './hosted-workspace-rules.js';
 import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import type { HostedSkillCatalog } from './hosted-skill-catalog.js';
 import {
@@ -828,6 +829,7 @@ export async function runHostedHarnessTextTurn(input: {
         | 'setChildModelResolver'
         | 'planModeInstructions'
         | 'todoInstructions'
+        | 'projectDirectory'
         | 'workerInstructions'
         | 'diagnosticMcpToolNames'
       >
@@ -842,6 +844,8 @@ export async function runHostedHarnessTextTurn(input: {
   agentInstructions?: string;
   /** The user instructions the Session pinned; they precede the Workspace's. */
   userInstructions?: string;
+  /** The Workspace rules of the Session; they follow the Workspace's text. */
+  rules?: Pick<HostedWorkspaceRules, 'baseline' | 'active' | 'activate'>;
   /** The text the host set for this Turn; it is the last layer. */
   hostInstructions?: string;
   extensionInstructions?: string;
@@ -1015,6 +1019,8 @@ async function runPreparedHostedHarnessTextTurn(
         ? `# User instructions\n\n${input.userInstructions}`
         : undefined,
       context,
+      input.rules?.baseline,
+      input.rules?.active,
       hostInstructions,
     ]
       .filter(Boolean)
@@ -1926,6 +1932,15 @@ async function runPreparedHostedHarnessTextTurn(
       toolCallCap.reset(input.promptId);
       return true;
     };
+    const activateRules = (calls: readonly Part[], results: readonly Part[]) =>
+      input.rules?.activate(calls, results, () =>
+        input.toolTurn!.projectDirectory!(input.signal),
+      );
+    if (input.resumeFromToolResults)
+      await activateRules(
+        modelRecords[lastAssistant]?.message?.parts ?? [],
+        input.resumeFromToolResults,
+      );
     const maxRounds = resolveHostedMaxRounds(
       config.getMaxSessionTurns(),
       input.maxRounds,
@@ -2070,6 +2085,16 @@ async function runPreparedHostedHarnessTextTurn(
                   category: 'instructionFiles',
                   name: 'Workspace instructions',
                   text: input.workspaceContext?.read(),
+                },
+                {
+                  category: 'instructionFiles',
+                  name: 'Workspace rules',
+                  text: input.rules?.baseline,
+                },
+                {
+                  category: 'instructionFiles',
+                  name: 'Active rules',
+                  text: input.rules?.active,
                 },
                 {
                   category: 'instructionFiles',
@@ -2587,6 +2612,7 @@ async function runPreparedHostedHarnessTextTurn(
         config.getModel(),
         input.signal,
       );
+      await activateRules(parts, request);
       markHostedTurn('toolsExecuted');
       pendingToolResults = true;
     }

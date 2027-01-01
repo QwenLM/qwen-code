@@ -71,7 +71,10 @@ const LIVE_WORKTREE = {
 let root: Root;
 let container: HTMLDivElement;
 
-function renderSidebar(): void {
+const openSessions = vi.fn();
+const loadSession = vi.fn();
+
+function renderSidebar(canOpenSessionsOverview = true): void {
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -82,10 +85,11 @@ function renderSidebar(): void {
           onOpenDaemonStatus={() => {}}
           onOpenScheduledTasks={() => {}}
           onOpenGoals={() => {}}
-          onOpenSessions={() => {}}
+          canOpenSessionsOverview={canOpenSessionsOverview}
+          onOpenSessions={openSessions}
           onOpenSplitView={() => {}}
           onNewSession={() => false}
-          onLoadSession={vi.fn()}
+          onLoadSession={loadSession}
           onError={() => {}}
           sessionActions={{ inlineItems: ['delete'] }}
         />
@@ -137,6 +141,89 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   window.localStorage.clear();
+});
+
+describe('sidebar worktree sleep', () => {
+  const removed = {
+    ...LIVE_WORKTREE,
+    worktreeRemoved: { archiveKey: 'snapshot' },
+    canRestore: true,
+  };
+
+  beforeEach(() => {
+    openSessions.mockClear();
+    loadSession.mockClear();
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_worktree_restore_v1'],
+    };
+    active.sessions = [
+      makeSidebarSession('sleep', {
+        displayName: 'Sleeping',
+        worktree: removed,
+      }),
+    ];
+    active.data = active.sessions;
+  });
+
+  it('navigates to overview without activating the session row', async () => {
+    renderSidebar();
+    await flushSidebar();
+    const row = sessionRow('Sleeping');
+    expect(row.textContent).toContain('Worktree asleep');
+    const shortcut = sidebarAction('Restore via overview');
+    expect(shortcut.getAttribute('aria-label')).toContain('Sleeping');
+    act(() => {
+      shortcut.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      click(shortcut);
+    });
+    expect(openSessions).toHaveBeenCalledTimes(1);
+    expect(loadSession).not.toHaveBeenCalled();
+    await act(async () => click(row));
+    expect(loadSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, undefined])(
+    'does not offer recovery for canRestore=%s',
+    async (canRestore) => {
+      active.sessions[0].worktree = { ...removed, canRestore };
+      renderSidebar();
+      await flushSidebar();
+      const row = sessionRow('Sleeping');
+      expect(row.textContent).toContain(
+        canRestore === false ? 'restore blocked' : 'restore status unknown',
+      );
+      expect(row.textContent).not.toContain('Restore via overview');
+    },
+  );
+
+  it.each([
+    { hasActivePrompt: true },
+    { hasRunningBackgroundTasks: true },
+    { isArchived: true },
+    { isWaitingForPermission: true },
+    { worktree: LIVE_WORKTREE },
+  ])('does not infer sleep for %o', async (state) => {
+    Object.assign(active.sessions[0], state);
+    renderSidebar();
+    await flushSidebar();
+    expect(container.textContent).not.toContain('Worktree asleep');
+    expect(container.textContent).not.toContain('Restore via overview');
+  });
+
+  it.each(['overview', 'capability'])(
+    'keeps status without %s',
+    async (missing) => {
+      if (missing === 'capability') connection.capabilities = undefined;
+      renderSidebar(missing !== 'overview');
+      await flushSidebar();
+      const row = sessionRow('Sleeping');
+      expect(row.textContent).toContain('Worktree asleep');
+      expect(row.textContent).not.toContain('Restore via overview');
+    },
+  );
 });
 
 describe('session delete worktree lifecycle hint', () => {

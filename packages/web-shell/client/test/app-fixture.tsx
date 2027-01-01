@@ -701,6 +701,12 @@ const {
       modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
+      getSessionTranscriptPage: vi.fn().mockResolvedValue({
+        v: 1,
+        sessionId: 'session-1',
+        events: [],
+        hasMore: false,
+      }),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
       workspaceSkills: loadSkillsStatus,
       workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
@@ -1288,7 +1294,8 @@ const {
           workspaceCwd?: string,
           sessionContext?: DaemonProductSessionContext,
           restoredSession?: DaemonSessionClient,
-        ) => void;
+          options?: { onRestoreAccepted?: () => void },
+        ) => void | Promise<void>;
         onOpenSplit?: (sessionIds: string[]) => void;
         onCurrentSessionRemoved?: (session: {
           sessionId: string;
@@ -3581,7 +3588,8 @@ vi.doMock('../components/SessionOverviewPanel', async () => {
         workspaceCwd?: string,
         sessionContext?: DaemonProductSessionContext,
         restoredSession?: DaemonSessionClient,
-      ) => void;
+        options?: { onRestoreAccepted?: () => void },
+      ) => void | Promise<void>;
       onOpenSplit?: (sessionIds: string[]) => void;
       onCurrentSessionRemoved?: (session: {
         sessionId: string;
@@ -4810,6 +4818,7 @@ beforeEach(() => {
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+    getSessionTranscriptPage: mockWorkspace.client.getSessionTranscriptPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
     workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
     workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
