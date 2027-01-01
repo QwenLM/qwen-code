@@ -630,7 +630,7 @@ index ef659f3..e553c66 100644
 \ No newline at end of file
 +//# sourceMappingURL=ink.js.map
 diff --git a/node_modules/ink/build/log-update.js b/node_modules/ink/build/log-update.js
-index cdb5fc4..e044dc5 100644
+index cdb5fc41f1583..eefb05c4147fb 100644
 --- a/node_modules/ink/build/log-update.js
 +++ b/node_modules/ink/build/log-update.js
 @@ -1,9 +1,25 @@
@@ -907,7 +907,16 @@ index cdb5fc4..e044dc5 100644
          buffer.push(returnPrefix);
          // Clear extra lines if the current content's line count is lower than the previous.
          if (visibleCount < previousVisible) {
-@@ -180,20 +278,27 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+@@ -176,24 +274,35 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+                 // Don't move past the last line when there's no trailing newline,
+                 // otherwise the cursor overshoots the rendered block.
+                 if (!isLastLine || hasTrailingNewline) {
+-                    buffer.push(ansiEscapes.cursorNextLine);
++                    // Use VT100 CUD + CR instead of ECMA-48 CNL (CSI E): some
++                    // xterm emulators (e.g. SecureCRT) ignore CSI E while
++                    // honoring CSI n A, causing the cursor to drift upward on
++                    // every incremental redraw.
++                    buffer.push(`${ansiEscapes.cursorDown(1)}\r`);
                  }
                  continue;
              }
@@ -938,7 +947,7 @@ index cdb5fc4..e044dc5 100644
          return true;
      };
      render.clear = () => {
-@@ -203,12 +308,16 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+@@ -203,12 +312,16 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
          previousLines = [];
          previousCursorPosition = undefined;
          cursorWasShown = false;
@@ -955,7 +964,7 @@ index cdb5fc4..e044dc5 100644
          if (!showCursor) {
              cliCursor.show(stream);
              hasHiddenCursor = false;
-@@ -219,28 +328,40 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+@@ -219,28 +332,40 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
          previousLines = [];
          previousCursorPosition = undefined;
          cursorWasShown = false;

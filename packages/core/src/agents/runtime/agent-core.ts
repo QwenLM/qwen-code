@@ -84,6 +84,10 @@ import { isShellProgressData } from '../../tools/tools.js';
 import { buildAdvisorReminder } from '../../core/advisor-policy.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
 import {
+  canPromptForToolApproval,
+  needsConfirmation,
+} from '../../core/permissionFlow.js';
+import {
   isToolResultBoundaryDiagnosticsEnabled,
   observeToolResultBoundary,
   toolResultBoundaryArtifact,
@@ -129,6 +133,7 @@ import { AgentEventEmitter, AgentEventType } from './agent-events.js';
 import { AgentStatistics, type AgentStatsSummary } from './agent-statistics.js';
 import { canonicalToolName, ToolNames } from '../../tools/tool-names.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
+import { isDirectToolBridgeAvailable } from '../../tools/tool-search.js';
 import { getToolExposure, ToolMode } from '../../tools/code-mode.js';
 import { DEFAULT_QWEN_MODEL } from '../../config/models.js';
 import { type ContextState, templateString } from './agent-headless.js';
@@ -741,7 +746,10 @@ export class AgentCore {
     const [envHistory] = hasInitialMessages
       ? [[]]
       : await getInitialChatHistory(this.runtimeContext, undefined, {
-          includeDeferredToolsReminder: false,
+          includeDeferredToolsReminder: this.shouldDeferMcpTools()
+            ? ({ name, serverName }) =>
+                !!serverName && !this.isToolDisallowedByAgentConfig(name)
+            : false,
           includeAvailableSkillsReminder: hasSkillTool,
         });
 
@@ -799,6 +807,29 @@ export class AgentCore {
   }
 
   // ─── Tool Preparation ─────────────────────────────────────
+
+  private shouldDeferMcpTools(): boolean {
+    if (!this.toolConfig?.deferMcpTools) return false;
+    const config = this.runtimeContext;
+    if (canPromptForToolApproval(config)) return true;
+
+    // A matching hook can ask even in YOLO. Never run it to probe discovery.
+    if (
+      config
+        .getHookSystem()
+        ?.hasHooksMatchingTool(
+          'PreToolUse',
+          ToolNames.TOOL_SEARCH,
+          this.hookExecutionOwner?.sessionId,
+        )
+    )
+      return false;
+
+    return !(
+      config.getPermissionManager()?.hasAskRuleForTool(ToolNames.TOOL_SEARCH) &&
+      needsConfirmation('ask', config.getApprovalMode(), ToolNames.TOOL_SEARCH)
+    );
+  }
 
   /**
    * Returns true if this agent's effective tool surface will include the Skill
@@ -935,18 +966,37 @@ export class AgentCore {
       // which resolves zero names. Only a wildcard or an absent toolConfig
       // inherits the registry.
       if (hasWildcard) {
-        // Subagents inherit ordinary deferred tools (MCP, low-frequency
-        // built-ins). Tools demoted by the `settings.tools.eager` allowlist
-        // remain hidden and are reached through the stable ToolSearch +
-        // ToolCall bridge, preserving the allowlist's schema shrink without
-        // mutating the declarations.
-        toolsList.push(
-          ...toolRegistry
-            .getFunctionDeclarations({ includeDeferred: true })
-            .filter(
-              (t) => !isExcluded(t.name) && !isHiddenByEagerAllowList(t.name),
-            ),
-        );
+        // Custom wildcards still inherit full schemas. A built-in worker
+        // needs them too if it cannot both discover and call hidden tools.
+        const deferMcp =
+          this.shouldDeferMcpTools() &&
+          isDirectToolBridgeAvailable(toolRegistry);
+        const deferredNames: string[] = [];
+        for (const declaration of toolRegistry.getFunctionDeclarations({
+          includeDeferred: true,
+        })) {
+          const { name } = declaration;
+          if (isExcluded(name) || isHiddenByEagerAllowList(name)) continue;
+          if (
+            deferMcp &&
+            name &&
+            toolRegistry.isDeferredAndHidden(name) &&
+            toolRegistry.getMcpToolIdentity(name)
+          ) {
+            if (!this.isToolDisallowedByAgentConfig(name, toolRegistry)) {
+              deferredNames.push(name);
+            }
+            continue;
+          }
+          toolsList.push(declaration);
+        }
+        if (deferredNames.length) {
+          this.runtimeContext
+            .getDebugLogger()
+            ?.debug(
+              `[prepareTools] Deferred MCP tools: ${deferredNames.join(', ')}`,
+            );
+        }
       } else {
         // Explicit tool list: apply the full subagent exclusion set (not just
         // the recursion guard). This prevents control-plane tools
@@ -986,8 +1036,7 @@ export class AgentCore {
         }),
       );
     } else {
-      // Inherit all available tools by default when not specified — see the
-      // wildcard branch above for the two deferred-tool classes.
+      // Inherit ordinary deferred tools, but respect the eager allowlist.
       toolsList.push(
         ...toolRegistry
           .getFunctionDeclarations({ includeDeferred: true })

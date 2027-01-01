@@ -12,7 +12,12 @@ import java.util.concurrent.CompletionStage;
  */
 public interface HarnessSessionResolver {
     public record WorkspaceContext(String cwdRelative, String contextRevision, String projectRelative) { }
-    public record Capabilities(RuntimeScope scope, WorkspaceContext workspaceContext) { }
+
+    public record Capabilities(RuntimeScope scope, WorkspaceContext workspaceContext, boolean grepSupported) {
+        public Capabilities(RuntimeScope scope, WorkspaceContext workspaceContext) {
+            this(scope, workspaceContext, false);
+        }
+    }
 
     public default CompletionStage<Capabilities> resolveCapabilities(String harnessSessionId, RuntimeLifecycleAuthority authority) {
         return resolveAdmission(harnessSessionId, authority).thenApply(scope -> new Capabilities(scope, null));

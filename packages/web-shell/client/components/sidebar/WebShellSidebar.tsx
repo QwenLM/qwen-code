@@ -236,6 +236,11 @@ import type { SessionStackInfo } from './session-stack';
 import type { ManagedWorkspaceImportSidebarActions } from '../managed/useLocalWorkspaceManagedImport';
 import { deriveSidebarStacks } from './session-stack-map';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
+import { useWorkspaceDragReorder } from '../../sidebar-core/use-workspace-drag-reorder';
+import {
+  moveOrderKey,
+  reorderOrderKeys,
+} from '../../sidebar-core/workspace-order-utils';
 import {
   moveWorkspace,
   orderWorkspaces,
@@ -243,10 +248,13 @@ import {
 } from './workspaceOrder';
 import { useWorkspaceOrder } from './useWorkspaceOrder';
 import {
+  localWorkspaceOrderKey,
+  managedWorkspaceOrderKey,
   ManagedWorkspaceSlot,
   mixedWorkspaceView,
   workspaceMoveActions,
 } from './MixedWorkspaceList';
+import { useMixedWorkspaceOrder } from './use-mixed-workspace-order';
 import {
   ManagedWorkspaceHost,
   ManagedWorkspaceImportButton,
@@ -1693,22 +1701,27 @@ export function WebShellSidebar({
       connectionCapabilities: connection.capabilities,
       connectionWorkspaceCwd: connection.workspaceCwd,
     });
-  const {
-    order: workspaceOrder,
-    canReorder,
-    saveOrder,
-  } = useWorkspaceOrder({
-    client: workspace.client,
-    scope: workspaceOrderScope,
-    primaryWorkspaceCwd,
-    serverEnabled: workspaceFeatures?.includes('workspace_order') === true,
-    onError: (error) =>
+  const localOrderServerEnabled =
+    workspaceFeatures?.includes('workspace_order') === true;
+  const reportWorkspaceOrderError = useCallback(
+    (error: unknown) =>
       onError(
         new Error(t('sidebar.workspaceOrderError'), { cause: error }),
         t('sidebar.workspaceOrderError'),
       ),
+    [onError, t],
+  );
+  const {
+    order: workspaceOrder,
+    canReorder: localCanReorder,
+    saveOrder: saveLocalOrder,
+  } = useWorkspaceOrder({
+    client: workspace.client,
+    scope: workspaceOrderScope,
+    primaryWorkspaceCwd,
+    serverEnabled: localOrderServerEnabled,
+    onError: reportWorkspaceOrderError,
   });
-  const canReorderWorkspaces = workspaceFeatures !== undefined && canReorder;
   const primaryWorkspaceExpansionId = `primary:${
     primaryWorkspaceCwd ?? 'default'
   }`;
@@ -2276,36 +2289,11 @@ export function WebShellSidebar({
   useEffect(() => {
     if (workspaceExpansionRequest) setWorkspaceExpansionRequest(undefined);
   }, [workspaceExpansionRequest]);
-  const [workspaceDrag, setWorkspaceDrag] = useState<{
-    cwd: string;
-    targetCwd?: string;
-    after: boolean;
-  } | null>(null);
-  const workspaceDragStartRef = useRef<
-    | {
-        timer: number;
-        cwd: string;
-      }
-    | undefined
-  >(undefined);
   const sidebarBodyRef = useRef<HTMLDivElement>(null);
-  const workspaceDragScrollTopRef = useRef<number | undefined>(undefined);
   useEffect(() => {
-    window.clearTimeout(workspaceDragStartRef.current?.timer);
-    workspaceDragStartRef.current = undefined;
-    workspaceDragScrollTopRef.current = undefined;
     setWorkspaceExpansionRequest(undefined);
     setSecondaryWorkspaceExpanded({});
-    setWorkspaceDrag(null);
-    return () => window.clearTimeout(workspaceDragStartRef.current?.timer);
   }, [workspaceOrderScope, primaryWorkspaceCwd]);
-  useEffect(() => {
-    if (workspaceDrag) return;
-    const scrollTop = workspaceDragScrollTopRef.current;
-    if (scrollTop === undefined) return;
-    workspaceDragScrollTopRef.current = undefined;
-    if (sidebarBodyRef.current) sidebarBodyRef.current.scrollTop = scrollTop;
-  }, [workspaceDrag]);
   const [projectsExpanded, setProjectsExpanded] = useState(
     () => hideProjectHeader || readWorkspaceExpanded('projects'),
   );
@@ -2899,31 +2887,101 @@ export function WebShellSidebar({
   const showManagedHost = Boolean(managedWorkspaces) && !sectionView;
   const managedOptions = managedSidebarSnapshot?.workspaces;
   const dualSource = showManagedHost && Boolean(onManagedHostFiltersChange);
-  const workspaceView = mixedWorkspaceView(
-    projectWorkspaces,
-    dualSource ? (managedOptions ?? []) : undefined,
-    workspaceOrder,
-    workspaceFilter,
+  const managedOrder = dualSource
+    ? managedSidebarSnapshot?.workspaceOrder
+    : undefined;
+  const {
+    slots: workspaceSlots,
+    busy: savingLayout,
+    saveOrder,
+  } = useMixedWorkspaceOrder({
+    scope: workspaceOrderScope,
+    hasManagedSource: dualSource,
+    localCanReorder,
+    saveLocalOrder,
+    managedOrderHandle: managedOrder,
+    onError: reportWorkspaceOrderError,
+  });
+  const workspaceView = useMemo(
+    () =>
+      mixedWorkspaceView(
+        projectWorkspaces,
+        dualSource ? (managedOptions ?? []) : undefined,
+        workspaceOrder,
+        workspaceFilter,
+        managedOrder?.order,
+        workspaceSlots,
+      ),
+    [
+      dualSource,
+      managedOptions,
+      managedOrder?.order,
+      projectWorkspaces,
+      workspaceFilter,
+      workspaceOrder,
+      workspaceSlots,
+    ],
   );
-  useEffect(() => {
-    const sourceCwd = workspaceDrag?.cwd ?? workspaceDragStartRef.current?.cwd;
-    if (
-      sourceCwd &&
-      (!canReorderWorkspaces ||
-        lockedWorkspaceCwd ||
-        projectWorkspaces.length < 2 ||
-        !projectWorkspaces.some((entry) => entry.cwd === sourceCwd))
-    ) {
-      window.clearTimeout(workspaceDragStartRef.current?.timer);
-      workspaceDragStartRef.current = undefined;
-      setWorkspaceDrag(null);
-    }
-  }, [
-    workspaceDrag,
-    projectWorkspaces,
-    canReorderWorkspaces,
-    lockedWorkspaceCwd,
-  ]);
+  const reorderKeys = useMemo(
+    () =>
+      dualSource
+        ? workspaceView.visibleKeys
+        : workspaceView.ordered.map((entry) => entry.cwd),
+    [dualSource, workspaceView],
+  );
+  // One rank map per order change keeps every row lookup O(1) at the
+  // thousand-workspace scale the managed contract allows.
+  const reorderRanks = useMemo(
+    () => new Map(reorderKeys.map((key, index) => [key, index])),
+    [reorderKeys],
+  );
+  const reorderEnabled =
+    !activityDateMode &&
+    !selectionMode &&
+    !searchOpen &&
+    !lockedWorkspaceCwd &&
+    !savingLayout &&
+    workspaceFilter === 'all' &&
+    reorderKeys.length > 1;
+  const allowLocal =
+    reorderEnabled && workspaceFeatures !== undefined && localCanReorder;
+  // Menu moves stay available in pure-local mode while selecting or searching;
+  // only dual-source moves need the full drag gate for a stable slot mapping.
+  const localMoveEnabled =
+    workspaceFeatures !== undefined &&
+    localCanReorder &&
+    !lockedWorkspaceCwd &&
+    !savingLayout &&
+    (!dualSource || reorderEnabled) &&
+    reorderKeys.length > 1;
+  const allowManaged = reorderEnabled && managedOrder?.canReorder === true;
+  const canDragRowKey = useCallback(
+    (key: string) =>
+      dualSource
+        ? key.startsWith('managed:')
+          ? allowManaged
+          : allowLocal
+        : allowLocal,
+    [allowLocal, allowManaged, dualSource],
+  );
+  const workspaceDrag = useWorkspaceDragReorder({
+    enabled: reorderEnabled && (allowLocal || allowManaged),
+    visibleKeys: reorderKeys,
+    canDragKey: canDragRowKey,
+    resetKey: JSON.stringify([
+      workspaceOrderScope,
+      primaryWorkspaceCwd,
+      managedOrder?.scope,
+    ]),
+    scrollContainerRef: sidebarBodyRef,
+    onDragStartSideEffect: () => setOpenWorkspaceMenuId(null),
+    onReorder: (movedKey, targetKey, after) => {
+      const next = dualSource
+        ? reorderOrderKeys(reorderKeys, [], movedKey, targetKey, after)
+        : reorderWorkspace(reorderKeys, movedKey, targetKey, after);
+      if (next) void saveOrder(reorderKeys, next, movedKey);
+    },
+  });
   const anyWorkspaceExpanded = useMemo(
     () =>
       projectWorkspaces.some((entry) =>
@@ -2957,16 +3015,13 @@ export function WebShellSidebar({
     }
   };
   const moveWorkspaceInList = useCallback(
-    (cwd: string, direction: -1 | 1) => {
-      const next = moveWorkspace(
-        workspaceView.ordered.map((entry) => entry.cwd),
-        cwd,
-        direction,
-      );
-      if (!next) return;
-      void saveOrder(next);
+    (key: string, direction: -1 | 1) => {
+      const next = dualSource
+        ? moveOrderKey(reorderKeys, [], key, direction)
+        : moveWorkspace(reorderKeys, key, direction);
+      if (next) void saveOrder(reorderKeys, next, key);
     },
-    [workspaceView.ordered, saveOrder],
+    [dualSource, reorderKeys, saveOrder],
   );
   const resolveSessionWorkspaceScope = useCallback(
     (session: DaemonSessionSummary): SessionWorkspaceScope =>
@@ -8908,25 +8963,70 @@ export function WebShellSidebar({
       archivedSearchQuery,
       archivedWorkspaceFilter,
       useActionSheet,
+      ...(dualSource
+        ? {
+            workspaceReorder: {
+              canReorder: allowManaged,
+              getDropTargetProps: (id) =>
+                workspaceDrag.getDropTargetProps(managedWorkspaceOrderKey(id)),
+              dragging: workspaceDrag.isDragging,
+              orderKeys: reorderKeys,
+              onDragStart: (workspaceId, event) =>
+                workspaceDrag.startDrag(
+                  managedWorkspaceOrderKey(workspaceId),
+                  event,
+                ),
+              onDragEnd: workspaceDrag.endDrag,
+              getMoveActions: (workspaceId) => {
+                const key = managedWorkspaceOrderKey(workspaceId);
+                return workspaceMoveActions(
+                  key,
+                  allowManaged,
+                  reorderRanks.get(key) ?? -1,
+                  reorderKeys.length,
+                  moveWorkspaceInList,
+                );
+              },
+            },
+          }
+        : {}),
     },
     onManagedHostFiltersChange,
   });
   const renderWorkspaceRows = (
-    renderLocal: (ws: (typeof projectWorkspaces)[number]) => ReactNode,
+    renderLocal: (
+      ws: (typeof projectWorkspaces)[number],
+      rowKey: string,
+      dropPosition: 'before' | 'after' | null,
+    ) => ReactNode,
   ) =>
     activityDateMode
       ? null
-      : workspaceView.visible.map((row) =>
-          'cwd' in row ? (
-            renderLocal(row)
-          ) : (
+      : workspaceView.visible.map((row) => {
+          if ('cwd' in row) {
+            const rowKey = dualSource
+              ? localWorkspaceOrderKey(row.cwd)
+              : row.cwd;
+            return renderLocal(
+              row,
+              rowKey,
+              workspaceDrag.getDropPosition(rowKey),
+            );
+          }
+          const managedKey = managedWorkspaceOrderKey(row.workspaceId);
+          const dropPosition = workspaceDrag.getDropPosition(managedKey);
+          return (
             <ManagedWorkspaceSlot
-              key={`managed:${row.workspaceId}`}
+              key={managedKey}
               id={row.workspaceId}
               register={registerWorkspace}
+              className={cx(
+                dropPosition === 'after' && styles.workspaceDropAfter,
+                dropPosition === 'before' && styles.workspaceDropBefore,
+              )}
             />
-          ),
-        );
+          );
+        });
   const managedHostBlock = showManagedHost && (
     <ManagedWorkspaceHost
       homeRef={setManagedHomeNode}
@@ -10518,6 +10618,8 @@ export function WebShellSidebar({
                         managedWorkspaces={managedOptions}
                         managedSourcePresent={dualSource}
                         workspaceOrder={workspaceOrder}
+                        workspaceSlots={workspaceSlots}
+                        managedWorkspaceOrder={managedOrder?.order}
                         sortEnabled={sessionSortSupported}
                         recencyEnabled={recencySortSupported}
                         createdAtEnabled={createdAtEnabled}
@@ -10848,6 +10950,8 @@ export function WebShellSidebar({
                           managedWorkspaces={managedOptions}
                           managedSourcePresent={dualSource}
                           workspaceOrder={workspaceOrder}
+                          workspaceSlots={workspaceSlots}
+                          managedWorkspaceOrder={managedOrder?.order}
                           sortEnabled={sessionSortSupported}
                           recencyEnabled={recencySortSupported}
                           createdAtEnabled={createdAtEnabled}
@@ -10970,65 +11074,17 @@ export function WebShellSidebar({
                           }
                         />
                       )}
-                      {renderWorkspaceRows((ws) => (
+                      {renderWorkspaceRows((ws, rowKey, dropPosition) => (
                         <div
                           key={`local:${ws.cwd}`}
                           data-sidebar-workspace={ws.cwd}
                           className={cx(
-                            workspaceDrag?.cwd !== ws.cwd &&
-                              workspaceDrag?.targetCwd === ws.cwd &&
-                              (workspaceDrag.after
-                                ? styles.workspaceDropAfter
-                                : styles.workspaceDropBefore),
+                            dropPosition === 'after' &&
+                              styles.workspaceDropAfter,
+                            dropPosition === 'before' &&
+                              styles.workspaceDropBefore,
                           )}
-                          onDragOver={(event) => {
-                            if (!workspaceDrag || !canReorderWorkspaces) return;
-                            event.preventDefault();
-                            event.dataTransfer.dropEffect = 'move';
-                            const bounds =
-                              event.currentTarget.getBoundingClientRect();
-                            const after =
-                              event.clientY > bounds.top + bounds.height / 2;
-                            if (
-                              workspaceDrag.targetCwd !== ws.cwd ||
-                              workspaceDrag.after !== after
-                            ) {
-                              setWorkspaceDrag({
-                                ...workspaceDrag,
-                                targetCwd: ws.cwd,
-                                after,
-                              });
-                            }
-                          }}
-                          onDragLeave={(event) => {
-                            if (
-                              event.relatedTarget instanceof Node &&
-                              event.currentTarget.contains(event.relatedTarget)
-                            ) {
-                              return;
-                            }
-                            if (workspaceDrag?.targetCwd !== ws.cwd) return;
-                            setWorkspaceDrag({
-                              ...workspaceDrag,
-                              targetCwd: undefined,
-                            });
-                          }}
-                          onDrop={(event) => {
-                            if (!workspaceDrag || !canReorderWorkspaces) return;
-                            event.preventDefault();
-                            const bounds =
-                              event.currentTarget.getBoundingClientRect();
-                            const next = reorderWorkspace(
-                              workspaceView.ordered.map((entry) => entry.cwd),
-                              workspaceDrag.cwd,
-                              ws.cwd,
-                              event.clientY > bounds.top + bounds.height / 2,
-                            );
-                            if (next) {
-                              void saveOrder(next);
-                            }
-                            setWorkspaceDrag(null);
-                          }}
+                          {...workspaceDrag.getDropTargetProps(rowKey)}
                         >
                           <WorkspaceSection
                             sortBy={requestSort}
@@ -11042,50 +11098,15 @@ export function WebShellSidebar({
                                 ? workspaceExpansionRequest
                                 : undefined
                             }
-                            temporarilyCollapsed={workspaceDrag !== null}
+                            temporarilyCollapsed={workspaceDrag.isDragging}
                             sessionDropProps={
                               !selectionMode && !moveSubmitting
                                 ? workspaceDropProps(ws.cwd)
                                 : undefined
                             }
                             dragHandleProps={
-                              !selectionMode &&
-                              !lockedWorkspaceCwd &&
-                              canReorderWorkspaces &&
-                              workspaceView.ordered.length > 1
-                                ? {
-                                    draggable: true,
-                                    onDragStart: (event) => {
-                                      event.dataTransfer.effectAllowed = 'move';
-                                      event.dataTransfer.setData(
-                                        'application/x-qwen-workspace-cwd',
-                                        ws.cwd,
-                                      );
-                                      workspaceDragScrollTopRef.current =
-                                        sidebarBodyRef.current?.scrollTop;
-                                      setOpenWorkspaceMenuId(null);
-                                      // Moving the source during dragstart cancels native dragging.
-                                      workspaceDragStartRef.current = {
-                                        cwd: ws.cwd,
-                                        timer: window.setTimeout(() => {
-                                          workspaceDragStartRef.current =
-                                            undefined;
-                                          setWorkspaceDrag({
-                                            cwd: ws.cwd,
-                                            targetCwd: ws.cwd,
-                                            after: false,
-                                          });
-                                        }, 0),
-                                      };
-                                    },
-                                    onDragEnd: () => {
-                                      window.clearTimeout(
-                                        workspaceDragStartRef.current?.timer,
-                                      );
-                                      workspaceDragStartRef.current = undefined;
-                                      setWorkspaceDrag(null);
-                                    },
-                                  }
+                              allowLocal
+                                ? workspaceDrag.getDragHandleProps(rowKey)
                                 : undefined
                             }
                             executionLabel={
@@ -11339,15 +11360,11 @@ export function WebShellSidebar({
                                         },
                                       );
                                     const workspaceIndex =
-                                      workspaceView.ordered.findIndex(
-                                        (entry) => entry.cwd === ws.cwd,
-                                      );
+                                      reorderRanks.get(rowKey) ?? -1;
                                     const canMoveWorkspace =
-                                      !lockedWorkspaceCwd &&
-                                      canReorderWorkspaces &&
+                                      localMoveEnabled &&
                                       ws.trusted &&
-                                      workspaceIndex >= 0 &&
-                                      workspaceView.ordered.length > 1;
+                                      workspaceIndex >= 0;
                                     const menuActions: WorkspaceMenuActions = {
                                       importSessions: overloadPaused
                                         ? undefined
@@ -11451,10 +11468,10 @@ export function WebShellSidebar({
                                           }
                                         : {}),
                                       ...workspaceMoveActions(
-                                        ws.cwd,
+                                        rowKey,
                                         canMoveWorkspace,
                                         workspaceIndex,
-                                        workspaceView.ordered.length,
+                                        reorderKeys.length,
                                         moveWorkspaceInList,
                                       ),
                                       ...(canManage
@@ -11607,7 +11624,9 @@ export function WebShellSidebar({
                                   }
                             }
                             selectionToggle={
-                              selectionMode && ws.trusted && !workspaceDrag
+                              selectionMode &&
+                              ws.trusted &&
+                              !workspaceDrag.isDragging
                                 ? {
                                     sessionsOverride: ws.primary
                                       ? projectExpanded
@@ -11643,13 +11662,15 @@ export function WebShellSidebar({
                             <SessionList
                               ref={primarySessionListRef}
                               scope={
-                                workspaceDrag
+                                workspaceDrag.isDragging
                                   ? null
                                   : `${selectedSessionSource}:${sessionSort}`
                               }
                               className={styles.workspaceSessionBody}
                               style={
-                                workspaceDrag ? { display: 'none' } : undefined
+                                workspaceDrag.isDragging
+                                  ? { display: 'none' }
+                                  : undefined
                               }
                             >
                               {pending}

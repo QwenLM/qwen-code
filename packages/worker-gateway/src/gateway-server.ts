@@ -368,14 +368,17 @@ export async function createWorkerGateway(
           nodeId,
           tokenGeneration,
         ),
-      recordHeartbeat: (worker, command) => {
-        workerService.recordHeartbeat(worker, command);
-      },
+      recordHeartbeat: (worker, command) =>
+        workerService.recordHeartbeat(worker, command).lastHeartbeatAt,
       markConnectionOffline: (tenantId, nodeId, connectionId) => {
         workerService.markConnectionOffline(tenantId, nodeId, connectionId);
       },
     },
-    { now, maxTerminalChannelsPerNode },
+    {
+      now,
+      offlineGraceMs: config.offlineGraceMs,
+      maxTerminalChannelsPerNode,
+    },
   );
   streamRegistryRef = streamRegistry;
 
@@ -680,6 +683,11 @@ export async function createWorkerGateway(
         allowedRoots: asStringArray(body['allowedRoots']),
         resources: body['resources'],
       });
+      streamRegistry.evictStreamForPoll(
+        worker.tenantId,
+        worker.nodeId,
+        connectionId,
+      );
       const pollAbort = new AbortController();
       const onResClose = () => {
         if (!res.writableEnded) {
