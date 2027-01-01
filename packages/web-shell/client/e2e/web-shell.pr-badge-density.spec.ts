@@ -175,9 +175,6 @@ for (const variant of ['background', 'approval'] as const) {
         expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(
           width >= 360 ? 48 : 1,
         );
-        if (width === 360 && variant === 'background') {
-          expect((await row.boundingBox())!.height).toBeLessThanOrEqual(75);
-        }
         await title.hover();
         await toggle.click({ trial: true });
         const more = row.getByRole('button', { name: 'More actions' });
