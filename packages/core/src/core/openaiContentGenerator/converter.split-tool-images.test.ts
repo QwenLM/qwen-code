@@ -94,6 +94,32 @@ describe('split tool image ownership (#23655)', () => {
     },
   );
 
+  it.each(['parts', 'string'] as const)(
+    'lists exactly three images before the next %s reply',
+    (format) => {
+      const messages = splitShots(
+        ['aaa', 'bbb', 'ccc'].map(png),
+        [png('ddd')],
+        format,
+      );
+      expect(toolContents(messages)).toEqual([
+        'A\n[images: 1,2,3]',
+        'B\n[images: 4]',
+      ]);
+    },
+  );
+
+  it.each(['parts', 'string'] as const)(
+    'lists all three images on A when B is text-only (%s)',
+    (format) => {
+      const messages = splitShots(['aaa', 'bbb', 'ccc'].map(png), [], format);
+      expect(toolContents(messages)).toEqual([
+        'A\n[images: 1,2,3]',
+        format === 'string' ? 'B' : [{ type: 'text', text: 'B' }],
+      ]);
+    },
+  );
+
   it.each(['a', 'b'])(
     'labels only the image-bearing string reply (%s)',
     (owner) => {
