@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   mkdirSync,
   mkdtempSync,
@@ -123,7 +123,20 @@ it('ignores the execution launcher in home dotenv and workspace settings', () =>
     join(workspace, '.qwen', 'settings.json'),
     JSON.stringify({ env: { [key]: '/settings' } }),
   );
-  loadServeFastPathEnvironment(loadServeFastPathSettings(workspace), workspace);
-  expect(process.env['FAST_PATH_USER_SETTINGS_PROBE']).toBe('ok');
-  expect(process.env[key]).toBeUndefined();
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  try {
+    loadServeFastPathEnvironment(
+      loadServeFastPathSettings(workspace),
+      workspace,
+    );
+    expect(process.env['FAST_PATH_USER_SETTINGS_PROBE']).toBe('ok');
+    expect(process.env[key]).toBeUndefined();
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `cannot set ${key}; ignored. Export it in the launch environment instead.`,
+      ),
+    );
+  } finally {
+    stderr.mockRestore();
+  }
 });

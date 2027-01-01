@@ -219,7 +219,11 @@ describe('operator container requirement across environment reload', () => {
       fs.writeFileSync(
         settingsFile,
         JSON.stringify({
-          env: { [key]: 'docker', RUNTIME_SETTINGS_ONLY: 'loaded' },
+          env: {
+            [key]: 'docker',
+            qwen_code_execution_launcher: '/settings/private-launcher',
+            RUNTIME_SETTINGS_ONLY: 'loaded',
+          },
         }),
       );
       const settings = testSettings(
@@ -235,11 +239,15 @@ describe('operator container requirement across environment reload', () => {
             true,
           );
           expect(snapshot.effectiveEnv[key]).toBeUndefined();
+          expect(
+            snapshot.effectiveEnv['qwen_code_execution_launcher'],
+          ).toBeUndefined();
           expect(snapshot.effectiveEnv['RUNTIME_SETTINGS_ONLY']).toBe('loaded');
         } else {
           if (operation === 'load') loadEnvironment(settings, workspace);
           else reloadEnvironment(settings, workspace, true);
           expect(process.env[key]).toBeUndefined();
+          expect(process.env['qwen_code_execution_launcher']).toBeUndefined();
           expect(process.env['RUNTIME_SETTINGS_ONLY']).toBe('loaded');
         }
         expect(agentExecutionBackend()).toBeUndefined();
@@ -248,6 +256,14 @@ describe('operator container requirement across environment reload', () => {
           expect.stringContaining(
             'cannot set QWEN_AGENT_EXECUTION_BACKEND; ignored. Export it in the launch environment instead.',
           ),
+        );
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'cannot set qwen_code_execution_launcher; ignored. Export it in the launch environment instead.',
+          ),
+        );
+        expect(stderr).not.toHaveBeenCalledWith(
+          expect.stringContaining('/settings/private-launcher'),
         );
       } finally {
         stderr.mockRestore();

@@ -34,13 +34,21 @@ output, temporary and cache directories.
 
 ## Coverage and limits
 
-The integration covers local shell launches including PTY fallback and
+The launcher covers the 0.x CLI and core execution paths listed here. These
+include local shell launches with PTY fallback and
 background commands, web terminals, monitors, command hooks, discovered tools,
 stdio MCP clients in core and generated UI, Code Mode hosts and Serve external
-ACP and Codex subagents. Local edit and write tools send a versioned binary
+ACP and Codex subagents. With a launcher, approved in-place sed edits run as
+shell commands. Local `edit`, `write_file` and `notebook_edit` send a versioned binary
 request over stdin to the existing file worker through the launcher. The worker
 runs from `/` with a minimal environment. A simultaneous shell sandbox policy
 and launcher configuration is unsupported for file writes and fails closed.
+
+The Harness-backed ACP child (`packages/qwen`), Serve managed-runtime
+supervisors and extension processes, and language servers launch independently.
+Do not rely on this setting to constrain them. Image generation uses the
+service identity and writes private files (mode 0600). A command running under
+a different identity may be unable to read those images.
 
 Reads retain existing behavior. The service itself, installation and management
 operations, remote file providers, internal persistence and other integrations

@@ -534,6 +534,25 @@ describe('ShellExecutionService', () => {
       await handle.result;
     });
 
+    it('wraps the shell and arguments of a plain command', async () => {
+      const wrap = vi
+        .spyOn(launcher, 'executionLaunch')
+        .mockImplementation((command, args) => ({
+          command: '/opt/launcher',
+          args: [command, ...args],
+        }));
+      try {
+        await runPty('echo hi');
+        expect(mockPtySpawn).toHaveBeenCalledWith(
+          '/opt/launcher',
+          ['bash', '-c', 'echo hi'],
+          expect.any(Object),
+        );
+      } finally {
+        wrap.mockRestore();
+      }
+    });
+
     it('preserves the host launcher when PTY startup falls back to pipes', async () => {
       const child = pipe();
       const input = launch();

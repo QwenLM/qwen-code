@@ -1646,10 +1646,22 @@ export class HookRunner {
         options?.environment,
       );
       const { env, cwd = input.cwd } = invocation;
-      const { command: executable, args } = executionLaunch(
-        invocation.executable,
-        invocation.args,
-      );
+      let commandLaunch: ReturnType<typeof executionLaunch>;
+      try {
+        commandLaunch = executionLaunch(invocation.executable, invocation.args);
+      } catch (error) {
+        resolve({
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: error instanceof Error ? error : new Error(String(error)),
+          duration: Date.now() - startTime,
+          ...(options?.waitForProcessTree && { processTreeDrained: true }),
+        });
+        return;
+      }
+      const { command: executable, args } = commandLaunch;
       const portable = isPortableHook(hookConfig);
       let chunks: Buffer[] | undefined = portable ? [] : undefined;
       let bytes = 0;
