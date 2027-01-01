@@ -1068,9 +1068,9 @@ describe('compact desktop PR row contract', () => {
       ),
     ).toBe('-4px');
     expect(
-      declsOf('.sessionRow:has(> .compactPrMarkers) .sessionStatusSlot').get(
-        'top',
-      ),
+      declsOf(
+        '.sessionRow:not(.sessionRowTwoLine):has(> .compactPrMarkers) .sessionStatusSlot',
+      ).get('top'),
     ).toBe('17px');
     const inlineRule = declsOf(
       ".sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline']) > .compactPrMarkers",

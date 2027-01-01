@@ -10,8 +10,8 @@ import type {
   DaemonSessionClient,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { WorktreeSnapshotUnavailableError } from '../daemon/session/worktree-restore-error.js';
 import {
-  WorktreeSnapshotUnavailableError,
   canSendAfterRestore,
   matchesRestoredCheckout,
   resumeEditorSubmit,
@@ -26,6 +26,8 @@ import type { WebShellLanguage } from '../i18n-language.js';
 
 type Target = NonNullable<DaemonConnectionState['retainedWorktree']>;
 
+export type RetainedWorktreeFailureStage = 'restore' | 'open' | 'send';
+
 export const retainedWorktreeHint: Record<WebShellLanguage, string> = {
   en: 'This worktree was reclaimed. Restore its snapshot to continue.',
   'zh-CN': '工作树已回收，恢复快照后可继续会话。',
@@ -39,7 +41,7 @@ export function useRetainedWorktree(
   connection: DaemonConnectionState,
   actions: Pick<DaemonSessionActions, 'restoreWorktreeSession' | 'loadSession'>,
   isCurrent: () => boolean,
-  onFailure: (error: unknown) => void,
+  onFailure: (error: unknown, stage: RetainedWorktreeFailureStage) => void,
   client?: Pick<DaemonClient, 'listWorkspaceSessionsPage'>,
   submit: UseComposerCoreOptions['onSubmit'] = () => false,
   writeBlocked = true,
@@ -128,6 +130,7 @@ export function useRetainedWorktree(
     const sameVisit = () => owner.current === generation && isCurrent();
     pending.current.add(key);
     setBusy(new Set(pending.current));
+    let failureStage: RetainedWorktreeFailureStage = 'restore';
     let snapshot: DaemonSessionSummary | undefined;
     try {
       if (args) {
@@ -173,6 +176,7 @@ export function useRetainedWorktree(
         await restoredSession.detach().catch(() => {});
         throw new Error('Unexpected restored worktree');
       }
+      failureStage = 'open';
       await actions.loadSession(targetSessionId, {
         workspaceCwd: targetWorkspaceCwd,
         sessionContext: { kind: 'workspace', cwd: targetWorkspaceCwd },
@@ -182,7 +186,8 @@ export function useRetainedWorktree(
         handoff.current = {
           session: restoredSession,
           current: sameVisit,
-          resume: (send) => resumeEditorSubmit(args, send, onFailure),
+          resume: (send) =>
+            resumeEditorSubmit(args, send, (error) => onFailure(error, 'send')),
         };
       }
     } catch (error) {
@@ -191,7 +196,7 @@ export function useRetainedWorktree(
       if (args && !snapshot && (!active() || !args[4]?.isCurrentDraft?.()))
         return;
       attempted.current = target;
-      onFailure(error);
+      onFailure(error, failureStage);
     } finally {
       pending.current.delete(key);
       setBusy(new Set(pending.current));

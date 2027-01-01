@@ -142,6 +142,146 @@ describe('SessionRowMeta stack marker placement', () => {
   });
 });
 
+describe('SessionRowMeta compact cue priority', () => {
+  const crowded = {
+    stackMarker,
+    scheduledTaskMarker: <span>Scheduled</span>,
+    gitIcon: <span>Git</span>,
+    worktreeLabel: 'feat/topic',
+    attention: { short: 'Input', full: 'Waiting for input' },
+    needsUserInput: true,
+    secondaryStatusBadge: {
+      kind: 'error' as const,
+      short: 'Error',
+      full: 'Error',
+    },
+    retryingBadge: { short: '2/5', full: 'Retrying' },
+  };
+
+  it('keeps the scheduled origin on the line it opens while waiting for input', () => {
+    render({
+      useActionSheet: true,
+      scheduledTaskMarker: crowded.scheduledTaskMarker,
+      attention: crowded.attention,
+      needsUserInput: true,
+    });
+    expect(secondary()?.textContent).toBe('InputScheduled');
+  });
+
+  it.each([false, true])(
+    'keeps controls, structural markers and input status (touch: %s)',
+    (useActionSheet) => {
+      render({
+        ...crowded,
+        useActionSheet,
+        hasPrBadge: true,
+        prBadge: <button>PR</button>,
+        goalMarker: <button>Goal</button>,
+        actionsContent: <button>More</button>,
+      });
+      expect(container.querySelectorAll('button')).toHaveLength(3);
+      expect(pill()).not.toBeNull();
+      expect(container.textContent?.replace(/PR|Goal|More/g, '')).toBe(
+        useActionSheet ? 'Input2/3Scheduled' : '2/3ScheduledInput2/5Error',
+      );
+      expect(
+        container.querySelector('[aria-label="Waiting for input"]'),
+      ).not.toBeNull();
+    },
+  );
+
+  it('keeps the structural stack pill beside failure and retry cues on touch', () => {
+    const failed = { ...crowded, attention: null, needsUserInput: false };
+    render({ ...failed, useActionSheet: true });
+    expect(container.textContent).toBe('Error2/3feat/topicScheduled');
+    expect(pill()).not.toBeNull();
+    const retry = { ...failed, secondaryStatusBadge: null };
+    render({ ...retry, useActionSheet: true });
+    expect(container.textContent).toBe('2/52/3feat/topicScheduled');
+    expect(pill()).not.toBeNull();
+  });
+
+  it('keeps schedule and branch metadata beside the stack pill on an idle touch row', () => {
+    render({
+      useActionSheet: true,
+      stackMarker,
+      scheduledTaskMarker: <span>Scheduled</span>,
+      gitIcon: <span>Git</span>,
+      worktreeLabel: 'feat/topic',
+    });
+    expect(container.textContent).toBe('2/3feat/topicScheduled');
+    expect(pill()).not.toBeNull();
+  });
+
+  it('keeps desktop scheduled, branch, stack and PR cues all visible', () => {
+    render({
+      useActionSheet: false,
+      stackMarker,
+      scheduledTaskMarker: <span>Scheduled</span>,
+      gitIcon: <span>Git</span>,
+      hasPrBadge: true,
+      prBadge: <button>PR</button>,
+    });
+    expect(pill()).not.toBeNull();
+    expect(container.textContent).toContain('Scheduled');
+    expect(container.textContent).toContain('Git');
+    expect(container.querySelector('button')?.textContent).toBe('PR');
+  });
+
+  it('keeps the structural stack pill beside failure, retry, schedule and branch cues on desktop', () => {
+    const failed = { ...crowded, attention: null, needsUserInput: false };
+    render(failed);
+    expect(container.textContent).toBe('2/3Scheduled2/5Error');
+    expect(pill()).not.toBeNull();
+    const retry = { ...failed, secondaryStatusBadge: null };
+    render(retry);
+    expect(container.textContent).toBe('2/3Scheduled2/5');
+    expect(pill()).not.toBeNull();
+    const idle = { ...retry, retryingBadge: null };
+    render(idle);
+    expect(container.textContent).toBe('2/3ScheduledGit');
+    render({ ...idle, stackMarker: null });
+    expect(container.textContent).toBe('ScheduledGit');
+    render({ ...idle, stackMarker: null, scheduledTaskMarker: null });
+    expect(container.textContent).toBe('Git');
+  });
+
+  it('keeps execution visible when unread occupies the leading slot', () => {
+    render({
+      useActionSheet: true,
+      running: true,
+      leftShowsRunningStatus: false,
+      stackMarker,
+      worktreeLabel: 'feat/topic',
+    });
+    expect(container.querySelector('[aria-label="Running"]')).not.toBeNull();
+    expect(pill()).not.toBeNull();
+    expect(container.textContent).toBe('2/3feat/topic');
+  });
+
+  it('keeps a status-only touch row single-line even when it is stacked', () => {
+    render({
+      useActionSheet: true,
+      stackMarker,
+      attention: { short: 'Approval', full: 'Waiting for approval' },
+    });
+    expect(secondary()).toBeNull();
+    expect(pill()).toBeNull();
+    expect(container.textContent).toBe('Approval');
+  });
+
+  it('keeps all metadata and full time in detailed mode', () => {
+    render({
+      ...crowded,
+      details: { activity: { full: '3 min ago', short: '3m' } },
+    });
+    expect(secondary()?.textContent).toBe(
+      '2/3feat/topicScheduledInput2/5Error3m',
+    );
+    expect(secondary()?.querySelector('time')?.title).toBe('3 min ago');
+  });
+});
+
 describe('SessionRowMeta mobile single-line status badges', () => {
   it.each([
     [
@@ -262,8 +402,9 @@ function installFakeResizeObserver() {
 }
 
 function mockCompactRowRects(readRowWidth: () => number) {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
-    function (this: HTMLElement): DOMRect {
+  return vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement): DOMRect {
       const classes = this.getAttribute('class') ?? '';
       let width = 0;
       if (this === container || this.style.flexBasis === '100%') {
@@ -286,8 +427,7 @@ function mockCompactRowRects(readRowWidth: () => number) {
         y: 0,
         toJSON: () => ({}),
       } as DOMRect;
-    },
-  );
+    });
 }
 
 function prMeasureProps(): SessionRowMetaProps {
@@ -433,5 +573,53 @@ describe('SessionRowMeta compact PR row measurement', () => {
     expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toBe(
       '152px',
     );
+  });
+
+  it('re-measures only for dir writes on its ancestors', async () => {
+    installFakeResizeObserver();
+    const rectSpy = mockCompactRowRects(() => 300);
+    container.style.display = 'flex';
+    container.style.columnGap = '2px';
+    container.style.paddingLeft = '30px';
+    container.style.paddingRight = '0px';
+    act(() => {
+      root.render(
+        <>
+          <span
+            data-web-shell-session-title
+            style={{ marginLeft: '0px', marginRight: '4px' }}
+          >
+            Long session title
+          </span>
+          <SessionRowMeta {...prMeasureProps()} />
+        </>,
+      );
+    });
+    const wrapper = container.querySelector<HTMLElement>(
+      '[class*="compactPrMarkers"]',
+    )!;
+    wrapper.style.columnGap = '2px';
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    await flushMicrotasks();
+    const setProperty = vi.spyOn(wrapper.style, 'setProperty');
+    rectSpy.mockClear();
+
+    const unrelated = document.createElement('div');
+    document.body.appendChild(unrelated);
+    try {
+      unrelated.setAttribute('dir', 'rtl');
+      await flushMicrotasks();
+      expect(rectSpy).not.toHaveBeenCalled();
+      expect(setProperty).not.toHaveBeenCalled();
+    } finally {
+      unrelated.remove();
+    }
+
+    container.setAttribute('dir', 'rtl');
+    await flushMicrotasks();
+    expect(rectSpy).toHaveBeenCalled();
   });
 });

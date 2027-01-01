@@ -295,6 +295,10 @@
       "en": "Worker threads in each of the scan and delivery pools. Scheduled scans return after submission without waiting for delivery. Leases start at claim time. Must be positive when automation is enabled.",
       "zh": "扫描池和投递池各自的工作线程数。定时扫描提交后即返回，不等待投递完成。租约从认领时开始计算。开启自动化时必须为正数。"
     },
+    "qwen.managed-agent.automation.sharding-enabled": {
+      "en": "Distribute 256 virtual schedule shards across active scanners. Scanners renew membership on the database clock after successful discovery. With automation and sharding enabled, `lease` must exceed `scan-delay`; allow extra time for the scan itself. Drain older writers before migration and enable sharding on all replicas together. Schedule leases and occurrence uniqueness remain authoritative.",
+      "zh": "在活跃扫描器间分配 256 个虚拟分片。扫描器成功完成候选发现后按数据库时钟续约。同时开启自动化和分片时，`lease` 必须大于 `scan-delay`，并应为扫描本身留出时间。迁移前停止旧版写入进程，迁移后统一开启所有副本的分片。规则租约和 Occurrence 唯一性仍是正确性依据。"
+    },
     "qwen.managed-agent.channels.claim-lease": {
       "en": "How long a channel adapter's claim on an outbound delivery stays valid without a receipt. Once it lapses, the reconcile pass records the delivery's outcome as unknown and never resends it automatically. A plain number is seconds.",
       "zh": "渠道适配器对一条出站投递的认领在未收到回执时保持有效的时长。超时后，对账任务将该投递结果记为未知，且不会自动重发。不带单位的数字按秒计。"
@@ -605,6 +609,10 @@
     "qwen.managed-agent.harness.connect-timeout": {
       "en": "Reserved client timeout value for the Hosted Harness SDK configuration. Must be positive; a number without a unit is read as seconds.",
       "zh": "Hosted Harness SDK 配置保留的连接超时时长。必须为正值；不带单位的数字按秒解析。"
+    },
+    "qwen.managed-agent.harness.same-workspace-worktree-delegation-enabled": {
+      "en": "Allow eligible LOCAL root Sessions to create a new Session from committed HEAD with explicit worktree isolation. Requires session worktrees and same-workspace-worktree-delegation/1.",
+      "zh": "允许符合条件的 LOCAL 根会话显式使用 worktree 隔离，从已提交 HEAD 创建新会话。要求开启会话工作树并支持 same-workspace-worktree-delegation/1。"
     },
     "qwen.managed-agent.harness.cross-workspace-delegation-enabled": {
       "en": "Whether a Session of one Workspace may hand a task to another Workspace, to a new Session or to an existing one that it names by ID. It applies to active Sessions on a public Shell profile that are not owner-only, have no parent Session and were not created by a delegation themselves, and it also needs a Hosted Harness that advertises `cross-workspace-delegation/1`. Turn it on only after every server and Harness runs a version that supports it: an older Harness cannot open a Session that holds such a delegation. While it is on, upgrade the servers before the Harness. Turning it off refuses new delegations; the running ones still finish.",

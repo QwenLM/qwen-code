@@ -103,21 +103,30 @@ function unobserveCompactPrResize(
   }
 }
 
-const compactPrDirectionListeners = new Set<() => void>();
+const compactPrDirectionListeners = new Map<() => void, Element>();
 let sharedCompactPrDirectionObserver: MutationObserver | null = null;
 
 /* A dir flip changes resolved physical margins: compact PR badges keep a
    physical left margin alongside a logical start margin, so RTL can differ. */
-function subscribeCompactPrDirection(listener: () => void) {
-  compactPrDirectionListeners.add(listener);
+function subscribeCompactPrDirection(listener: () => void, row: Element) {
+  compactPrDirectionListeners.set(listener, row);
   if (
     !sharedCompactPrDirectionObserver &&
     typeof MutationObserver !== 'undefined' &&
     typeof document !== 'undefined' &&
     document.documentElement
   ) {
-    sharedCompactPrDirectionObserver = new MutationObserver(() => {
-      for (const notify of Array.from(compactPrDirectionListeners)) notify();
+    sharedCompactPrDirectionObserver = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const [notify, element] of compactPrDirectionListeners) {
+          if (
+            record.target === document.documentElement ||
+            record.target.contains(element)
+          ) {
+            notify();
+          }
+        }
+      }
     });
     sharedCompactPrDirectionObserver.observe(document.documentElement, {
       attributes: true,
@@ -284,7 +293,7 @@ function useCompactPrRowLayout(active: boolean) {
           });
     mutationObserver?.observe(row, { childList: true });
     mutationObserver?.observe(wrapper, { childList: true });
-    const unsubscribeDirection = subscribeCompactPrDirection(schedule);
+    const unsubscribeDirection = subscribeCompactPrDirection(schedule, row);
     syncTargets();
     schedule();
 
@@ -500,6 +509,7 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {retryingNode}
+          {secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null}
           {continuationNode}
           {loadingSpinner ?? branchIconNode}
           {actionsContent}
@@ -518,6 +528,17 @@ export function SessionRowMeta({
     scheduledTaskMarker,
     worktreeLabel: branchLabel,
   });
+  const showSecondary =
+    Boolean(details) || (useActionSheet && hasSecondaryMeta);
+  // PR and goal buttons are actions, not candidates for the single passive cue.
+  const compactStatus =
+    attentionNode ??
+    continuationNode ??
+    (secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null) ??
+    retryingNode ??
+    loadingSpinner;
+  const showStack = Boolean(stackMarker && (!useActionSheet || showSecondary));
+  const showBranch = !hasPrBadge && !goalMarker;
   const hasStatusSecondary = Boolean(
     attention ||
       retryingBadge ||
@@ -528,13 +549,16 @@ export function SessionRowMeta({
     hasSecondaryMeta || hasStatusSecondary || Boolean(stackMarker)
       ? activity?.short
       : undefined;
-  const showSecondary = Boolean(details) || hasSecondaryMeta;
-  const inlineErrorNode =
-    secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null;
-
   return (
     <>
       {backgroundTag}
+      {!showSecondary && (
+        <>
+          {showStack && stackMarker}
+          {prBadge}
+          {goalMarker}
+        </>
+      )}
       <div
         className={cx(
           styles.sessionMetaSlot,
@@ -542,15 +566,8 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
-        {!showSecondary && (
-          <>
-            {attentionNode}
-            {retryingNode}
-            {inlineErrorNode}
-            {continuationNode}
-          </>
-        )}
-        {loadingSpinner ?? (!details && branchIconNode)}
+        {!showSecondary && (compactStatus ?? (showBranch && branchIconNode))}
+        {details && loadingSpinner}
         {actionsContent}
       </div>
       {showSecondary && (
@@ -558,9 +575,10 @@ export function SessionRowMeta({
           className={styles.sessionSecondaryMeta}
           data-web-shell-session-secondary-meta=""
         >
-          {stackMarker}
+          {!details && compactStatus}
+          {(details || showStack) && stackMarker}
           {prBadge}
-          {branchLabel && (
+          {(details || showBranch) && branchLabel && (
             <span
               className={styles.sessionWorktreeBadge}
               data-web-shell-session-worktree={worktreeLabel ? '' : undefined}
@@ -585,10 +603,14 @@ export function SessionRowMeta({
           )}
           {goalMarker}
           {scheduledTaskMarker}
-          {attentionNode}
-          {retryingNode}
-          {secondaryStatusNode}
-          {continuationNode}
+          {details && (
+            <>
+              {attentionNode}
+              {retryingNode}
+              {secondaryStatusNode}
+              {continuationNode}
+            </>
+          )}
           {activity?.full && (
             <time
               title={shortTime ? activity.full : undefined}

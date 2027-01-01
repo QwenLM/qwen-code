@@ -229,7 +229,15 @@ export function formatRules(rules: RuleFile[], projectRoot: string): string {
 
 interface CompiledRule {
   rule: RuleFile;
-  matchers: picomatch.Matcher[];
+  matches: (relativePath: string) => boolean;
+}
+
+/** Whether a project-relative path matches one of the rule's `paths:`. */
+export function compileRulePaths(
+  rule: RuleFile,
+): (relativePath: string) => boolean {
+  const matchers = (rule.paths ?? []).map((p) => picomatch(p, { dot: true }));
+  return (relativePath) => matchers.some((m) => m(relativePath));
 }
 
 /**
@@ -263,7 +271,7 @@ export class ConditionalRulesRegistry {
     this.matchRoot = this.projectRoot;
     this.compiledRules = rules.map((rule) => ({
       rule,
-      matchers: (rule.paths ?? []).map((p) => picomatch(p, { dot: true })),
+      matches: compileRulePaths(rule),
     }));
     logger.debug(
       `ConditionalRulesRegistry created with ${rules.length} rule(s)`,
@@ -305,10 +313,10 @@ export class ConditionalRulesRegistry {
       return undefined;
     }
 
-    const newMatches = this.compiledRules.filter(({ rule, matchers }) => {
-      if (this.injected.has(rule.filePath)) return false;
-      return relativePaths.some((relPath) => matchers.some((m) => m(relPath)));
-    });
+    const newMatches = this.compiledRules.filter(
+      ({ rule, matches }) =>
+        !this.injected.has(rule.filePath) && relativePaths.some(matches),
+    );
 
     if (newMatches.length === 0) return undefined;
 

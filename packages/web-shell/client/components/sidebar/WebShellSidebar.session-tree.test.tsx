@@ -280,7 +280,7 @@ describe('WebShellSidebar session tree enhancements', () => {
       )!;
     const children = () =>
       container.querySelectorAll('[data-session-tree-depth="1"]');
-    expect(toggle().textContent).toBe('2/54');
+    expect(toggle().textContent).toBe('2·54');
     act(() => click(toggle()));
     expect(children()).toHaveLength(5);
     expect(rowOf('Task 52')).toBeDefined();
@@ -470,7 +470,7 @@ describe('WebShellSidebar session tree enhancements', () => {
       '[data-web-shell-session-tree-count]',
     );
     expect(badge?.tagName).toBe('BUTTON');
-    expect(badge?.textContent).toBe('1/2');
+    expect(badge?.textContent).toBe('1·2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
       '2 sub-sessions · Waiting for approval: 1',
@@ -911,6 +911,8 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     );
     const pill = rows[0]!.querySelector('[data-web-shell-session-stack]');
     expect(pill?.getAttribute('aria-label')).toBe('Stack 1/3');
+    expect(pill?.hasAttribute('title')).toBe(false);
+    expect(pill?.querySelector('[title="Stack 1/3"]')).not.toBeNull();
     expect(pill?.tagName).toBe('SPAN');
   });
 

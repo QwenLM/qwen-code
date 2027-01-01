@@ -117,6 +117,12 @@ export interface GatewayStore {
 
   // Personal workspaces
   upsertWorkspace(record: PersonalWorkspaceRecord): void;
+  removeWorkspace(record: PersonalWorkspaceRecord): void;
+  removedWorkspaceRevision(
+    tenantId: string,
+    actorId: string,
+    workspaceId: string,
+  ): number | null;
   findWorkspaceById(
     tenantId: string,
     workspaceId: string,
@@ -248,6 +254,14 @@ CREATE TABLE IF NOT EXISTS personal_workspaces (
 
 CREATE INDEX IF NOT EXISTS idx_workspaces_owner
   ON personal_workspaces (tenant_id, actor_id, node_id);
+
+CREATE TABLE IF NOT EXISTS removed_workspaces (
+  tenant_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  registration_revision INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, workspace_id)
+);
 
 CREATE TABLE IF NOT EXISTS runtime_leases (
   lease_id TEXT PRIMARY KEY,
@@ -914,11 +928,12 @@ export class SqliteGatewayStore implements GatewayStore {
   }
 
   markStaleNodesOffline(staleBefore: number, now: number): number {
+    // Expiry stops new work. Keep the connection ID to verify in-flight replies.
     const res = this.#db
       .prepare(
         `UPDATE worker_nodes
-         SET online_state = 'OFFLINE', active_connection_id = NULL, updated_at = ?
-         WHERE online_state = 'ONLINE' AND last_heartbeat_at > 0 AND last_heartbeat_at <= ?`,
+         SET online_state = 'OFFLINE', updated_at = ?
+         WHERE online_state = 'ONLINE' AND last_heartbeat_at > 0 AND last_heartbeat_at < ?`,
       )
       .run(now, staleBefore);
     return Number(res.changes);
@@ -992,6 +1007,39 @@ export class SqliteGatewayStore implements GatewayStore {
         expectedGeneration,
       );
     return Number(res.changes) === 1 ? nextGeneration : null;
+  }
+
+  removedWorkspaceRevision(
+    tenantId: string,
+    actorId: string,
+    workspaceId: string,
+  ): number | null {
+    const row = this.#db
+      .prepare(
+        `SELECT registration_revision FROM removed_workspaces
+      WHERE tenant_id = ? AND actor_id = ? AND workspace_id = ?`,
+      )
+      .get(tenantId, actorId, workspaceId);
+    return row ? num(row, 'registration_revision') : null;
+  }
+
+  removeWorkspace(record: PersonalWorkspaceRecord): void {
+    this.#db
+      .prepare(
+        `INSERT OR REPLACE INTO removed_workspaces
+      (tenant_id, workspace_id, actor_id, registration_revision) VALUES (?, ?, ?, ?)`,
+      )
+      .run(
+        record.tenantId,
+        record.workspaceId,
+        record.actorId,
+        record.registrationRevision,
+      );
+    this.#db
+      .prepare(
+        `DELETE FROM personal_workspaces WHERE tenant_id = ? AND workspace_id = ?`,
+      )
+      .run(record.tenantId, record.workspaceId);
   }
 
   upsertWorkspace(record: PersonalWorkspaceRecord): void {

@@ -19,6 +19,8 @@ import { Button } from '../../ui/button';
 import { Field, FieldLabel } from '../../ui/field';
 import {
   formatPersonalWorkerNodeStateLabel,
+  formatWorkerPlatform,
+  formatWorkerVersionLabel,
   isPersonalWorkerNodeOnline,
   resolvePersonalWorkerNodeState,
   sortPersonalWorkerNodes,
@@ -27,15 +29,6 @@ import {
 import type { WorkerGatewayNode } from './worker-gateway-client';
 import { WorkerResourceSummary } from './PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
-
-const platforms = new Map([
-  ['darwin', 'macOS'],
-  ['win32', 'Windows'],
-  ['linux', 'Linux'],
-  ['freebsd', 'FreeBSD'],
-  ['openbsd', 'OpenBSD'],
-  ['android', 'Android'],
-]);
 
 export type WorkspaceExecutionTarget = 'local' | 'remote-worker';
 
@@ -377,8 +370,8 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                       'cursor-not-allowed opacity-60 hover:bg-background',
                   )}
                 >
-                  <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                    <span className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-foreground">
+                  <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="flex min-w-0 flex-auto items-center gap-2 text-sm font-medium text-foreground">
                       <span
                         className={cn(
                           'flex size-4 shrink-0 items-center justify-center rounded-full border',
@@ -396,12 +389,27 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                       />
                       <span className="min-w-0 truncate">{nodeName}</span>
                     </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                       {node.platform && (
                         <Badge variant="outline" className="max-w-24 truncate">
-                          {platforms.get(node.platform) ?? node.platform}
+                          {formatWorkerPlatform(node.platform)}
                         </Badge>
                       )}
+                      {(() => {
+                        const versionLabel = formatWorkerVersionLabel(
+                          node.clientVersion,
+                        );
+                        return versionLabel ? (
+                          <Badge
+                            variant="outline"
+                            title={versionLabel}
+                            className="h-auto min-h-5 max-w-full whitespace-normal font-mono tabular-nums [overflow-wrap:anywhere]"
+                            data-testid={`workspace-remote-node-version-${node.nodeId}`}
+                          >
+                            <bdi dir="ltr">{versionLabel}</bdi>
+                          </Badge>
+                        ) : null;
+                      })()}
                       <Badge variant={stateBadgeVariant(state)}>
                         {formatPersonalWorkerNodeStateLabel(state, copy)}
                       </Badge>

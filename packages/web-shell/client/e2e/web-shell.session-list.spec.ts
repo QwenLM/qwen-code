@@ -8,6 +8,7 @@ import {
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import { createWebShellDaemonScenario } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 import {
   gotoSession,
   installScenario,
@@ -76,7 +77,7 @@ test('sidebar session drag appends a reference and waits for explicit send', asy
   );
   await gotoSession(page, scenario, daemon, 'dark');
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
-  const recent = page.getByTestId('recent-sessions');
+  const recent = await openRecentActivity(page);
   await editor.fill('Continue from');
   await recent.getByText(displayName).dragTo(editor);
   await expect(editor).toHaveText('Continue from');

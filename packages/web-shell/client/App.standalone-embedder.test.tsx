@@ -80,6 +80,8 @@ describe('App standalone embedder APIs (#20858)', () => {
       undefined,
       'Follow up',
       [resourceLink],
+      undefined,
+      false,
     );
 
     // 3. Failed-prompt retry re-sends the prepared extraBlocks without

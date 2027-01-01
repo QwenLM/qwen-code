@@ -5,6 +5,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { writeUiPreference } from '../../config/desktop-ui-preferences';
 
 export const MARKDOWN_SELECTION_ACTIONS_STORAGE_KEY =
   'qwen-code-web-shell-markdown-selection-actions';
@@ -147,7 +148,7 @@ export function setMarkdownSelectionActions(
   const normalized = normalizeActions(actions) ?? [];
   cachedCustomActions = normalized;
   try {
-    window.localStorage.setItem(
+    writeUiPreference(
       MARKDOWN_SELECTION_ACTIONS_STORAGE_KEY,
       JSON.stringify(normalized),
     );
@@ -161,7 +162,7 @@ export function resetMarkdownSelectionActions(): void {
   ensureInitialized();
   cachedCustomActions = null;
   try {
-    window.localStorage.removeItem(MARKDOWN_SELECTION_ACTIONS_STORAGE_KEY);
+    writeUiPreference(MARKDOWN_SELECTION_ACTIONS_STORAGE_KEY, null);
   } catch {
     // Keep reset state in memory when storage is unavailable.
   }

@@ -725,6 +725,7 @@ type MainSessionPromptConfig = Pick<
       | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
+      | 'getPromptLocalSubSessionReachable'
       | 'getShellExecutionSandbox'
     >
   >;
@@ -753,6 +754,8 @@ export function getMainSessionBaseSystemPrompt(
           mainSession: true,
           declaredTools: config.getPromptToolSnapshot?.(),
           agentReachable: config.getPromptAgentReachable?.(),
+          localSubSessionReachable:
+            config.getPromptLocalSubSessionReachable?.(),
           executionSandboxFilesystem:
             config.getShellExecutionSandbox?.()?.filesystem,
           executionSandboxBackend:
@@ -911,17 +914,42 @@ export class LlmClient {
     this.skillRemindersInitialized = true;
   }
 
-  private agentReachable(declared: ReadonlySet<string | undefined>): boolean {
-    // Agent is direct-only in Code Mode; registration alone does not imply visibility.
+  private toolReachable(
+    name: string,
+    declared: ReadonlySet<string | undefined>,
+  ): boolean {
     return (
-      declared.has(ToolNames.AGENT) ||
+      declared.has(name) ||
       (this.config.getToolMode?.() !== ToolMode.CodeModeOnly &&
         hasDeferredToolBridge(declared) &&
         this.config
           .getToolRegistry()
           .getDeferredToolSummary()
-          .some((tool) => tool.name === ToolNames.AGENT))
+          .some((tool) => tool.name === name))
     );
+  }
+
+  private agentReachable(declared: ReadonlySet<string | undefined>): boolean {
+    // Agent is direct-only in Code Mode; registration alone does not imply visibility.
+    return this.toolReachable(ToolNames.AGENT, declared);
+  }
+
+  private syncLocalSubSessionReachable(
+    declared?: ReadonlySet<string | undefined>,
+  ): void {
+    const reachable =
+      Boolean(this.config.getSubSessionSpawner?.()) &&
+      this.toolReachable(
+        ToolNames.CREATE_SUB_SESSION,
+        declared ??
+          new Set(
+            this.config
+              .getToolRegistry()
+              .getFunctionDeclarations()
+              .map((d) => d.name),
+          ),
+      );
+    this.config.setPromptLocalSubSessionReachable?.(reachable);
   }
 
   private async visibleAgents(
@@ -2665,6 +2693,7 @@ export class LlmClient {
       return;
     }
     await this.config.getToolRegistry().warmAll();
+    this.syncLocalSubSessionReachable();
     this.coreSystemPromptSource = undefined;
     this.chat.setSystemInstruction(this.getMainSessionSystemInstruction());
     if (this.lastSessionStartContext && this.lastSessionStartSource) {
@@ -3286,6 +3315,7 @@ export class LlmClient {
       this.config.setPromptToolSnapshot?.(declaredTools);
       const agentReachable = this.agentReachable(declaredTools);
       this.config.setPromptAgentReachable?.(agentReachable);
+      this.syncLocalSubSessionReachable(declaredTools);
       const agents = await profiler.time('agent_reminder_seed', () =>
         this.visibleAgents(agentReachable),
       );

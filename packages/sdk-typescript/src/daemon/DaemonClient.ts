@@ -32,6 +32,10 @@ import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import {
+  createDaemonSkillFilesClient,
+  type DaemonSkillFilesClient,
+} from './skill-files.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
@@ -63,10 +67,12 @@ import {
   dismissWorkspaceSessionPrReview as dismissPrReview,
   enableWorkspaceSessionPrAutoMerge as enablePrAutoMerge,
   getWorkspaceSessionPrMergeInfo as getPrMergeInfo,
+  getWorkspaceSessionPrRetargetInfo as getPrRetargetInfo,
   isDaemonSessionPrInfo,
   listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
   mergeWorkspaceSessionPr as mergePr,
   refreshWorkspaceSessionPr as refreshPr,
+  retargetWorkspaceSessionPr as retargetPr,
   updateWorkspaceSessionMetadata,
   updateWorkspaceSessionPrBranch as updatePrBranch,
   type DaemonSessionPrArgs,
@@ -4983,7 +4989,13 @@ export class DaemonClient {
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({ prompt, daemon, workspace, targetSessionId }),
+        body: JSON.stringify({
+          prompt,
+          daemon,
+          workspace,
+          targetSessionId,
+          idempotencyKey: req.idempotencyKey,
+        }),
       },
       async (res) => {
         if (!res.ok) {
@@ -5233,7 +5245,8 @@ export class DaemonClient {
    * Control a workflow run, or start a new one. `taskId` is the run id for the
    * control actions, the definition name for `run-saved`, and the caller's own
    * start key for `run-script` — two concurrent starts under one key start one
-   * run. `input` is read by the two start actions only.
+   * run. Only start actions read `input`. A saved start with a budget uses
+   * `run-saved-with-budget` on the wire.
    */
   async sessionWorkflowTaskAction(
     sessionId: string,
@@ -5245,6 +5258,7 @@ export class DaemonClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     clientId?: string,
     input?: DaemonWorkflowActionInput,
@@ -5253,6 +5267,11 @@ export class DaemonClient {
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }> {
+    if (action === 'run-saved-with-budget') {
+      if (!input?.budget) throw new Error('A workflow budget is required');
+    } else if (input?.budget !== undefined && action !== 'run-saved') {
+      throw new Error('Only run-saved supports a workflow budget');
+    }
     return await this.sessionTaskMutation<{
       changed: boolean;
       status?: DaemonSessionWorkflowTaskStatus['status'];
@@ -5262,7 +5281,12 @@ export class DaemonClient {
       taskId,
       'workflow-action',
       {
-        action,
+        // An old daemon must reject this start, not silently drop its limits.
+        action:
+          input?.budget !== undefined && action === 'run-saved'
+            ? 'run-saved-with-budget'
+            : action,
+        ...(input?.budget !== undefined ? { budget: input.budget } : {}),
         // Sent only when supplied, so a control action's body is what it was
         // before start input existed.
         ...(input?.args !== undefined ? { args: input.args } : {}),
@@ -6965,6 +6989,13 @@ export class DaemonClient {
       `/workspace/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'Skill',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) => this.jsonRequest(path, label, opts),
+      '/workspace/config/skills',
     );
   }
 
@@ -10663,6 +10694,19 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) =>
+        this.client.workspaceJsonRequest(
+          this.workspaceSelector,
+          path,
+          label,
+          opts,
+        ),
+      '/config/skills',
+    );
+  }
+
   workspaceProviders(): Promise<DaemonWorkspaceProvidersStatus> {
     return this.client.requestWorkspaceProviders(
       `/workspaces/${this.workspaceSelector}/providers`,
@@ -11123,6 +11167,14 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
 
   disableSessionPrAutoMerge(...args: DaemonSessionPrArgs['disableAutoMerge']) {
     return disablePrAutoMerge(this.client, this.workspaceSelector, ...args);
+  }
+
+  getSessionPrRetargetInfo(...args: DaemonSessionPrArgs['retargetInfo']) {
+    return getPrRetargetInfo(this.client, this.workspaceSelector, ...args);
+  }
+
+  retargetSessionPr(...args: DaemonSessionPrArgs['retarget']) {
+    return retargetPr(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {

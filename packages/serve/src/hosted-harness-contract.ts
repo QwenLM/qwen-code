@@ -155,6 +155,8 @@ export function createHostedHarnessContract(
       'session-skills/2',
       // createSession pins workspaceInstructionsRef/userInstructionsRef.
       'managed-instructions/1',
+      // createSession also pins workspaceRulesRef.
+      'workspace-rules/1',
       'workspace-shell-mcp/1',
       'session-mcp-management/1',
       'client-files/1',
@@ -175,6 +177,7 @@ export function createHostedHarnessContract(
       'web-fetch/1',
       // A create or load may let the Session delegate to another Workspace.
       'cross-workspace-delegation/1',
+      'same-workspace-worktree-delegation/1',
       HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
     ]),

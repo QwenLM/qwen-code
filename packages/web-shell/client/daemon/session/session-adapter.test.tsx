@@ -354,6 +354,67 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
     expect(nativeLoad).not.toHaveBeenCalled();
   });
 
+  it('parks a retained worktree 409 raised by workspace adapter load', async () => {
+    const client = new FakeAdapterClient({
+      baseUrl: 'http://host.example',
+    });
+    const cwd = '/registered';
+    const load = vi
+      .fn<WebShellWorkspaceSessionAdapter['load']>()
+      .mockRejectedValue(
+        new DaemonHttpError(
+          409,
+          { code: 'worktree_restore_unavailable', sessionId: 'retained' },
+          'retained',
+        ),
+      );
+    const adapter: WebShellWorkspaceSessionAdapter = {
+      supportsWorkspace: true,
+      createClient: () => client,
+      create: vi.fn(),
+      load,
+      submitPrompt: vi.fn(),
+    };
+    let session: DaemonSessionContextValue | undefined;
+    function Harness() {
+      session = useDaemonSession();
+      return null;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <DaemonWorkspaceProvider
+          baseUrl="http://host.example"
+          sessionAdapter={adapter}
+        >
+          <DaemonSessionProvider
+            sessionContext={{ kind: 'workspace', cwd }}
+            sessionId="retained"
+            sessionAdapter={adapter}
+            prefetchSkills={false}
+            prefetchGitBranch={false}
+            autoReconnect
+            reconnectDelayMs={1}
+            maxReconnectDelayMs={1}
+          >
+            <Harness />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(session?.connection).toMatchObject({
+        status: 'error',
+        sessionId: 'retained',
+        workspaceCwd: cwd,
+        retainedWorktree: { sessionId: 'retained', workspaceCwd: cwd },
+      }),
+    );
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['existing', '/other'],
     ['different', '/registered'],

@@ -30,7 +30,7 @@
 两个独立来源，渲染时 OR 组合：
 
 1. **主动轮询。** `useDaemonOverloadPause` 内部通过 `useOptionalDaemonWorkspace()` 将 `actions.loadDaemonStatus('summary')` 交给 `useDaemonResource`（`autoLoad: true`，门控在 `enabled && actions !== undefined && visible`），在 daemon 可用且标签页可见期间按 5 秒间隔 reload（挂载与定时间隔共用在途记账）。`useDaemonResource` 在重试在途期间保留上一条已结算的轮询错误，直到下一次成功响应才清除，避免状态轮询失败后在待定重试期间复活过期的 `overloaded: true` 载荷。`report.runtime.loadAdmission.overloaded`（门控在 `enabled && error === undefined`）驱动暂停状态；tooltip 文案由快照的 `reason`、`loadRatio`、`eventLoopLagP99Ms` 经 i18n 组合。
-2. **被动拒绝。** 已处理 `session_limit_exceeded` 的现有 notice effect 同时处理 `create_session`、`branch_session`、`fork_session`、`load_session`（含 `restoreWorktreeSession` 的 503 过载）和 `resume_session` 上 `code === 'system_overloaded'`：以 `Date.now() + 15_000`（daemon 的 `Retry-After`）为过期时间存储 notice 消息，由 timeout 清除。`createScheduledTask` 与 `runScheduledTask` 同样保留 `DaemonHttpError` 状态码与响应体，使 `App` 的 `reportError` 触发同一 15 秒被动暂停与警告 toast。覆盖轮询之间的窗口与 status 轮询失败的 daemon。
+2. **被动拒绝。** 已处理 `session_limit_exceeded` 的现有 notice effect 同时处理 `create_session`、`branch_session`、`fork_session`、`load_session` 和 `resume_session` 上 `code === 'system_overloaded'`：以 `Date.now() + 15_000`（daemon 的 `Retry-After`）为过期时间存储 notice 消息，由 timeout 清除。独立恢复工作树不派发加载通知。当前已回收会话使用本地化警告触发相同暂停；概览和收件箱各自展示结果，不触发全局拒绝状态。`createScheduledTask` 与 `runScheduledTask` 同样保留 `DaemonHttpError` 状态码与响应体，使 `App` 的 `reportError` 触发同一 15 秒被动暂停与警告 toast。覆盖轮询之间的窗口与 status 轮询失败的 daemon。
 
 `overloadPaused = pollOverloaded || reactiveUnexpired`。tooltip 在轮询报告过载时优先用轮询的本地化读数，否则用拒绝消息。不做合并状态机：轮询侧每次渲染从资源派生，被动侧是单个带过期时间的状态值。
 

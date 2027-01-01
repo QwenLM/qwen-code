@@ -129,6 +129,7 @@ class ManagedSessionImportStoreControllerTest {
                         .header(ManagedSessionImportStoreController.CLAIM_GENERATION_HEADER, Long.toString(gen)))
                 .andExpect(request().asyncStarted())
                 .andReturn();
+        assertThat(fullStart.getRequest().getAsyncContext().getTimeout()).isEqualTo(-1L);
         mvc.perform(asyncDispatch(fullStart))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
@@ -143,6 +144,7 @@ class ManagedSessionImportStoreControllerTest {
                         .header(HttpHeaders.RANGE, "bytes=10-19"))
                 .andExpect(request().asyncStarted())
                 .andReturn();
+        assertThat(rangeStart.getRequest().getAsyncContext().getTimeout()).isEqualTo(-1L);
         mvc.perform(asyncDispatch(rangeStart))
                 .andExpect(status().isPartialContent())
                 .andExpect(header().string(HttpHeaders.CONTENT_RANGE, "bytes 10-19/" + content.length))

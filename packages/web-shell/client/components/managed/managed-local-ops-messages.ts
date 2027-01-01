@@ -35,6 +35,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'resources.busy': 'Busy',
   'resources.unknown': 'Unknown',
   'resources.retired': 'Retired',
+  'resources.remoteRelease': 'Release remote runtime',
+  'resources.remoteIdle': 'Idle (remote)',
   'resources.release': 'Release',
   'resources.workspace': 'Release idle in workspace',
   'resources.all': 'Release all matching idle',
@@ -46,6 +48,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'resources.confirm': 'Confirm release',
   'resources.released': 'Released',
   'resources.skipped': 'Not released',
+  'managed.prRefreshPending':
+    'PR bindings are changing. Refresh when the update finishes.',
+  'managed.prRefreshUnsupported':
+    'This workspace does not support online PR refresh. Your bindings are unchanged.',
+  'managed.prRefreshCredentials':
+    'Refreshing PRs requires GitHub credentials. Your bindings are unchanged.',
+  'managed.prRefreshFailed': 'PR refresh failed. Showing the previous results.',
   'managed.prListExpired': 'This list has expired. Refresh to load it again.',
   'managed.prListTimeout':
     'Refresh timed out. Showing the last successful result.',
@@ -94,6 +103,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `Cache window age ${v?.['seconds'] ?? 0}s`,
   'managed.prPreviewObservedAt': 'Observed at',
+  'managed.prCommentsObservedAt': 'Comments observed at',
+  'managed.prThreadsIncomplete': 'Unknown (incomplete)',
   'managed.prPreviewCachedAt': 'Cached at',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
@@ -153,6 +164,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Showing the first 50 summarized workers',
   'managedLocalOps.workers.aliveTag': 'alive',
   'managedLocalOps.workers.staleTag': 'stale',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `record format v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 format',
   'managedLocalOps.takeover.phase': 'SQL writer lease',
   'managedLocalOps.takeover.steady': (v) =>
     `Steady (${v?.['seconds'] ?? 60}s lease window)`,
@@ -262,6 +276,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'Auto-start off',
   'managedLocalOps.worker.exitedHint':
     'Process exited. Select Start to resume manually.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `Restart worker to apply ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Read/write directories',
   'managedLocalOps.worker.shell': 'Shell',
   'managedLocalOps.worker.shellAllowed': 'allowed',
@@ -310,6 +326,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'resources.busy': '使用中',
   'resources.unknown': '不明',
   'resources.retired': '終了済み',
+  'resources.remoteRelease': 'リモート環境を解放',
+  'resources.remoteIdle': 'アイドル（リモート）',
   'resources.release': '解放',
   'resources.workspace': 'ワークスペースのアイドル分を解放',
   'resources.all': '該当するアイドル分をすべて解放',
@@ -321,6 +339,14 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'resources.confirm': '解放を確定',
   'resources.released': '解放済み',
   'resources.skipped': '未解放',
+  'managed.prRefreshPending':
+    'PR の紐付けを変更中です。完了後に更新してください。',
+  'managed.prRefreshUnsupported':
+    'このワークスペースでは PR のオンライン更新はサポートされていません。紐付けは変更されていません。',
+  'managed.prRefreshCredentials':
+    'PR の更新には GitHub の認証情報が必要です。紐付けは変更されていません。',
+  'managed.prRefreshFailed':
+    'PR の更新に失敗しました。前回の結果を表示しています。',
   'managed.prListExpired': '一覧の有効期限が切れました。更新してください。',
   'managed.prListTimeout':
     '更新がタイムアウトしました。前回取得した結果を表示しています。',
@@ -371,6 +397,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `キャッシュウィンドウの経過時間 ${v?.['seconds'] ?? 0}秒`,
   'managed.prPreviewObservedAt': '観測時刻',
+  'managed.prCommentsObservedAt': 'コメントの観測時刻',
+  'managed.prThreadsIncomplete': '不明（一部のみ取得）',
   'managed.prPreviewCachedAt': 'キャッシュ時刻',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
@@ -432,6 +460,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     '要約されたワーカーの先頭 50 件を表示中',
   'managedLocalOps.workers.aliveTag': '稼働中',
   'managedLocalOps.workers.staleTag': '古い',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `記録形式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 形式',
   'managedLocalOps.takeover.phase': 'SQL ライターリース',
   'managedLocalOps.takeover.steady': (v) =>
     `安定 (${v?.['seconds'] ?? 60}秒のリース期間)`,
@@ -543,6 +574,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': '自動起動オフ',
   'managedLocalOps.worker.exitedHint':
     'プロセスが終了しました。「開始」を選択して手動で再開してください。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `${v?.['version'] ?? ''} を適用するにはワーカーを再起動してください。`,
   'managedLocalOps.worker.allowedRoots': '読み書き可能なディレクトリ',
   'managedLocalOps.worker.shell': 'シェル',
   'managedLocalOps.worker.shellAllowed': '許可',
@@ -592,6 +625,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'resources.busy': '忙碌',
   'resources.unknown': '未知',
   'resources.retired': '已退役',
+  'resources.remoteRelease': '释放远程运行环境',
+  'resources.remoteIdle': '空闲（远程）',
   'resources.release': '释放',
   'resources.workspace': '释放本工作区空闲进程',
   'resources.all': '释放全部匹配的空闲进程',
@@ -603,6 +638,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'resources.confirm': '确认释放',
   'resources.released': '已释放',
   'resources.skipped': '未释放',
+  'managed.prRefreshPending': '正在更改 PR 绑定，请在完成后刷新。',
+  'managed.prRefreshUnsupported': '此工作区不支持在线刷新 PR，原有绑定已保留。',
+  'managed.prRefreshCredentials': '刷新 PR 需要 GitHub 凭据，原有绑定已保留。',
+  'managed.prRefreshFailed': '刷新 PR 失败，仍显示上次的结果。',
   'managed.prListExpired': '列表已过期，请刷新。',
   'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
   'managed.workspaceRemovedList': '已移除的工作区',
@@ -647,6 +686,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `缓存窗口已计时 ${v?.['seconds'] ?? 0} 秒`,
   'managed.prPreviewObservedAt': '观测时间',
+  'managed.prCommentsObservedAt': '评论观测时间',
+  'managed.prThreadsIncomplete': '未知（结果不完整）',
   'managed.prPreviewCachedAt': '缓存时间',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
@@ -703,6 +744,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': '仅展示前 50 条 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陈旧',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `记录格式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 格式',
   'managedLocalOps.takeover.phase': 'SQL Writer 租约',
   'managedLocalOps.takeover.steady': (v) =>
     `稳态（租约窗口 ${v?.['seconds'] ?? 60} 秒）`,
@@ -811,6 +855,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOn': '自动启动已开启',
   'managedLocalOps.worker.autoStartOff': '自动启动已关闭',
   'managedLocalOps.worker.exitedHint': '进程已退出，请点击“启动”手动恢复。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `重启 Worker 以应用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可读写目录',
   'managedLocalOps.worker.shell': 'Shell 命令',
   'managedLocalOps.worker.shellAllowed': '允许',
@@ -858,6 +904,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'resources.busy': '忙碌',
   'resources.unknown': '未知',
   'resources.retired': '已退役',
+  'resources.remoteRelease': '釋放遠端執行環境',
+  'resources.remoteIdle': '閒置（遠端）',
   'resources.release': '釋放',
   'resources.workspace': '釋放本工作區閒置程序',
   'resources.all': '釋放所有符合條件的閒置程序',
@@ -869,6 +917,12 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'resources.confirm': '確認釋放',
   'resources.released': '已釋放',
   'resources.skipped': '未釋放',
+  'managed.prRefreshPending': '正在變更 PR 繫結，請在完成後重新整理。',
+  'managed.prRefreshUnsupported':
+    '此工作區不支援線上重新整理 PR，已保留原有繫結。',
+  'managed.prRefreshCredentials':
+    '重新整理 PR 需要 GitHub 憑證，已保留原有繫結。',
+  'managed.prRefreshFailed': '重新整理 PR 失敗，仍顯示上次的結果。',
   'managed.prListExpired': '清單已過期，請重新整理。',
   'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
   'managed.workspaceRemovedList': '已移除的工作區',
@@ -913,6 +967,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `快取視窗已計時 ${v?.['seconds'] ?? 0} 秒`,
   'managed.prPreviewObservedAt': '觀測時間',
+  'managed.prCommentsObservedAt': '留言觀測時間',
+  'managed.prThreadsIncomplete': '未知（結果不完整）',
   'managed.prPreviewCachedAt': '快取時間',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
@@ -970,6 +1026,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': '僅顯示前 50 筆 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陳舊',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `紀錄格式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 格式',
   'managedLocalOps.takeover.phase': 'SQL Writer 租約',
   'managedLocalOps.takeover.steady': (v) =>
     `穩態（租約視窗 ${v?.['seconds'] ?? 60} 秒）`,
@@ -1078,6 +1137,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOn': '自動啟動已開啟',
   'managedLocalOps.worker.autoStartOff': '自動啟動已關閉',
   'managedLocalOps.worker.exitedHint': '程序已結束，請點擊「啟動」手動恢復。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `重啟 Worker 以套用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可讀寫目錄',
   'managedLocalOps.worker.shell': 'Shell 指令',
   'managedLocalOps.worker.shellAllowed': '允許',
@@ -1125,6 +1186,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'resources.busy': 'Занят',
   'resources.unknown': 'Неизвестно',
   'resources.retired': 'Завершён',
+  'resources.remoteRelease': 'Освободить удалённую среду',
+  'resources.remoteIdle': 'Простаивает (удалённо)',
   'resources.release': 'Освободить',
   'resources.workspace': 'Освободить простаивающие в области',
   'resources.all': 'Освободить все подходящие простаивающие',
@@ -1136,6 +1199,14 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'resources.confirm': 'Подтвердить освобождение',
   'resources.released': 'Освобождён',
   'resources.skipped': 'Не освобождён',
+  'managed.prRefreshPending':
+    'Привязки PR меняются. Обновите данные после завершения операции.',
+  'managed.prRefreshUnsupported':
+    'Эта рабочая область не поддерживает обновление PR через сеть. Привязки сохранены.',
+  'managed.prRefreshCredentials':
+    'Для обновления PR нужны учётные данные GitHub. Привязки сохранены.',
+  'managed.prRefreshFailed':
+    'Не удалось обновить PR. Показаны предыдущие результаты.',
   'managed.prListExpired': 'Срок действия списка истёк. Обновите его.',
   'managed.prListTimeout':
     'Время обновления истекло. Показан последний успешный результат.',
@@ -1185,6 +1256,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `Возраст окна кэша: ${v?.['seconds'] ?? 0} с`,
   'managed.prPreviewObservedAt': 'Время наблюдения',
+  'managed.prCommentsObservedAt': 'Время проверки комментариев',
+  'managed.prThreadsIncomplete': 'Неизвестно (неполные данные)',
   'managed.prPreviewCachedAt': 'Кэшировано',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
@@ -1245,6 +1318,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Показаны первые 50 сводок по воркерам',
   'managedLocalOps.workers.aliveTag': 'активен',
   'managedLocalOps.workers.staleTag': 'устарел',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `формат записи v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'формат cgroup v2',
   'managedLocalOps.takeover.phase': 'Аренда SQL-записи',
   'managedLocalOps.takeover.steady': (v) =>
     `Стабильно (окно аренды ${v?.['seconds'] ?? 60} с)`,
@@ -1358,6 +1434,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'Автозапуск отключён',
   'managedLocalOps.worker.exitedHint':
     'Процесс завершён. Нажмите «Запустить», чтобы возобновить вручную.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `Перезапустите воркер, чтобы применить ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Каталоги для чтения и записи',
   'managedLocalOps.worker.shell': 'Оболочка',
   'managedLocalOps.worker.shellAllowed': 'Разрешено',
@@ -1407,6 +1485,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'resources.busy': 'مشغولة',
   'resources.unknown': 'غير معروفة',
   'resources.retired': 'منتهية',
+  'resources.remoteRelease': 'تحرير بيئة التشغيل البعيدة',
+  'resources.remoteIdle': 'خامل (عن بُعد)',
   'resources.release': 'تحرير',
   'resources.workspace': 'تحرير العمليات الخاملة في مساحة العمل',
   'resources.all': 'تحرير كل العمليات الخاملة المطابقة',
@@ -1418,6 +1498,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'resources.confirm': 'تأكيد التحرير',
   'resources.released': 'تم التحرير',
   'resources.skipped': 'لم يتم التحرير',
+  'managed.prRefreshPending':
+    'يجري تغيير روابط طلبات السحب. حدّثها بعد اكتمال العملية.',
+  'managed.prRefreshUnsupported':
+    'مساحة العمل هذه لا تدعم تحديث طلبات السحب عبر الإنترنت. لم تتغيّر الروابط.',
+  'managed.prRefreshCredentials':
+    'يتطلّب تحديث طلبات السحب بيانات اعتماد GitHub. لم تتغيّر الروابط.',
+  'managed.prRefreshFailed': 'تعذّر تحديث طلبات السحب. تظهر النتائج السابقة.',
   'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
   'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
   'managed.workspaceRemovedList': 'مساحات العمل المُزالة',
@@ -1465,6 +1552,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `مدة نافذة التخزين المؤقت: ${v?.['seconds'] ?? 0} ث`,
   'managed.prPreviewObservedAt': 'وقت الرصد',
+  'managed.prCommentsObservedAt': 'وقت رصد التعليقات',
+  'managed.prThreadsIncomplete': 'غير معروف (نتائج غير مكتملة)',
   'managed.prPreviewCachedAt': 'وقت التخزين المؤقت',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
@@ -1523,6 +1612,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': 'تعرض أول 50 ملخصاً للعمّال',
   'managedLocalOps.workers.aliveTag': 'نشط',
   'managedLocalOps.workers.staleTag': 'قديم',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `تنسيق السجل \u2066v${v?.['version'] ?? 1}\u2069`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'تنسيق cgroup v2',
   'managedLocalOps.takeover.phase': 'عقد إيجار كاتب SQL',
   'managedLocalOps.takeover.steady': (v) =>
     `مستقر (نافذة الإيجار ${v?.['seconds'] ?? 60} ثانية)`,
@@ -1633,6 +1725,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'التشغيل التلقائي متوقف',
   'managedLocalOps.worker.exitedHint':
     'توقفت العملية. اختر «تشغيل» للاستئناف يدوياً.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `أعد تشغيل العامل لتطبيق \u2066${v?.['version'] ?? ''}\u2069.`,
   'managedLocalOps.worker.allowedRoots': 'الدلائل القابلة للقراءة والكتابة',
   'managedLocalOps.worker.shell': 'أوامر Shell',
   'managedLocalOps.worker.shellAllowed': 'مسموح',
