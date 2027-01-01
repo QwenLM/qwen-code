@@ -2602,6 +2602,7 @@ function ManagedSessionsContent({
     ];
     const draftQuotes = [...(composerRef.current?.getReplyQuotes?.() ?? [])];
     const draftDirectFileCount = files?.length ?? 0;
+    let assetChanged = () => false;
     if (!attempt) {
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
@@ -2641,8 +2642,8 @@ function ManagedSessionsContent({
         encoding.current = false;
         setBusy(false);
       }
-      const assetChanged = () =>
-        metadata?.assetReference &&
+      assetChanged = () =>
+        !!metadata?.assetReference &&
         (selection.current !== sessionId ||
           catalogRef.current?.catalog !== assetProvider ||
           catalogRef.current?.revision !== assetSource?.revision ||
@@ -2692,33 +2693,31 @@ function ManagedSessionsContent({
           ? { input }
           : {}),
       };
-      encoding.current = true;
-      setBusy(true);
-      const persisted = await persistPending(pendingKey, attempt);
-      const stale = persisted && !abort.signal.aborted && assetChanged();
-      const removed = stale && (await persistPending(pendingKey, undefined));
-      encoding.current = false;
-      if (abort.signal.aborted) return;
-      if (!persisted || stale) {
-        setRetriedTurnErrorId(undefined);
-        if (!removed)
-          setError(
-            t('managed.workspaceStorageUnavailable'),
-            false,
-            ownerSession,
-          );
-        setBusy(false);
-        return;
-      }
-      pendingRef.current = attempt;
-      setPending(attempt);
-      composerCommit.current = commit;
-      if (selection.current !== sessionId) {
-        setBusy(false);
-        return;
-      }
     }
+    encoding.current = true;
     setBusy(true);
+    // A lost storage write after dispatch must never restore a replayable command.
+    const blocked = { ...attempt, outcomeUnknown: true };
+    const persisted = await persistPending(pendingKey, blocked);
+    const stale = persisted && !abort.signal.aborted && assetChanged();
+    const removed = stale && (await persistPending(pendingKey, undefined));
+    encoding.current = false;
+    if (abort.signal.aborted) return;
+    if (!persisted || stale) {
+      setRetriedTurnErrorId(undefined);
+      if (!removed)
+        setError(t('managed.workspaceStorageUnavailable'), false, ownerSession);
+      setBusy(false);
+      return;
+    }
+    if (!pendingRef.current) composerCommit.current = commit;
+    pendingRef.current = attempt;
+    setPending(attempt);
+    if (selection.current !== sessionId) {
+      await persistPending(pendingKey, attempt);
+      if (!abort.signal.aborted) setBusy(false);
+      return;
+    }
     setError(undefined);
     const selectedAtSubmit = selection.current;
     const optimisticId = `optimistic-managed:${attempt.idempotencyKey}`;
@@ -2844,20 +2843,10 @@ function ManagedSessionsContent({
         );
       }
       if (abort.signal.aborted) return;
-      if (
+      const unknown =
         failure instanceof JavaManagedAgentHttpError &&
-        executionUnknown(failure.code)
-      ) {
-        const blocked = { ...attempt, outcomeUnknown: true };
-        pendingRef.current = blocked;
-        setPending(blocked);
-        if (
-          !(await persistPending(pendingKey, blocked)) &&
-          !abort.signal.aborted
-        )
-          setPendingRestoreFailed(true);
-        if (abort.signal.aborted) return;
-      } else if (isNonRetryableClientError(failure)) {
+        executionUnknown(failure.code);
+      if (!unknown && isNonRetryableClientError(failure)) {
         failedRetryTurnRef.current = attempt.retryTurn
           ? attempt.text
           : undefined;
@@ -2867,6 +2856,14 @@ function ManagedSessionsContent({
         if (abort.signal.aborted) return;
         if (selection.current === selectedAtSubmit && submittedFromComposer) {
           restorePendingDraft(attempt, restoreSnapshotsFor(attempt));
+        }
+      } else {
+        const allowRetry =
+          !unknown && (await persistPending(pendingKey, attempt));
+        if (abort.signal.aborted) return;
+        if (!allowRetry) {
+          pendingRef.current = blocked;
+          setPending(blocked);
         }
       }
       if (selection.current === selectedAtSubmit) {

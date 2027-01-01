@@ -97,7 +97,7 @@ async function installRecovery(
     },
     recovery: {
       state: 'awaiting_evidence',
-      reasonCode: 'input_unsettled',
+      reasonCode: options.reasonCode ?? 'input_unsettled',
       turnId: 't2',
       nextTurnAllowed: false,
       actions: { recheck: true, cancel: false, continueInNewSession: true },
@@ -297,7 +297,7 @@ async function installRecovery(
       summary.activeTurn!.status = 'cancelling';
       summary.recovery = {
         state: 'awaiting_evidence',
-        reasonCode: options.reasonCode ?? 'input_unsettled',
+        reasonCode: 'input_unsettled',
         turnId: 't2',
         nextTurnAllowed: false,
         actions: { recheck: true, cancel: false, continueInNewSession: true },
@@ -1055,6 +1055,17 @@ test('unknown execution does not offer a replay even after reload @smoke', async
   const scenario = await installRecovery(page, false, {
     state: 'ready',
     submitCode: 'ssh_runtime_outcome_unknown',
+  });
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    let written = false;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('qwen-managed-pending:')) {
+        if (written) throw new DOMException('Full', 'QuotaExceededError');
+        written = true;
+      }
+      save.call(this, key, value);
+    };
   });
   await page
     .locator('[data-web-shell-composer-editor] .cm-content')
