@@ -82,19 +82,23 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
     // PONG7742 is on screen three times before any reply — this typed prompt
     // echo, cron_create's description (`<cron>: <prompt>`) and the fired notice
     // (`Cron: <prompt.slice(0, 40)>`, which still holds the token) — so a fixed
-    // count also passes on a hung or errored turn. Sample at the notice and
-    // require one more: the queue drain renders a notice only while idle and a
-    // Cron submission adds no user-message row, so a further occurrence can
-    // only come from the fired prompt's reply.
+    // count passes on a hung or errored turn. Sampling at the notice and asking
+    // for one more fails too: the job is recurring, so the minute tick fires it
+    // again and a second notice raises the raw count once an errored turn goes
+    // idle and drains the queue. Count the token net of the notices instead —
+    // each notice adds one of each, so only the reply moves the difference.
     // Assistant turns no longer render a leading `◆` glyph to key off either.
+    const replyEvidence = (scr: string) =>
+      (scr.match(/PONG7742/g) ?? []).length -
+      (scr.match(/Cron: Reply with exactly/g) ?? []).length;
     const firedNotice = await session.waitForScreen(
       (scr) => scr.includes('Cron: Reply with exactly'),
       'cron notification for the fired job',
       60_000,
     );
-    const countAtNotice = (firedNotice.match(/PONG7742/g) ?? []).length;
+    const evidenceAtNotice = replyEvidence(firedNotice);
     await session.waitForScreen(
-      (scr) => (scr.match(/PONG7742/g) ?? []).length > countAtNotice,
+      (scr) => replyEvidence(scr) > evidenceAtNotice,
       'model replying PONG7742 to the fired cron prompt',
     );
   });
