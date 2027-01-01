@@ -226,7 +226,9 @@ const managedTasks = [
   },
 ];
 
-async function openManagedTasks(page: Page, width: number, delegation = false) {
+async function openManagedTasks(page: Page, width: number, targetRow?: number) {
+  const delegation = targetRow !== undefined;
+  const offsets: number[] = [];
   const rows = delegation
     ? ['completed', 'running'].map((state, index) => ({
         sessionId: 'managed-tasks-session',
@@ -312,6 +314,27 @@ async function openManagedTasks(page: Page, width: number, delegation = false) {
         return session
           ? route.fulfill({ json: session })
           : route.fulfill({ status: 403 });
+      }
+      if (delegation && granted) {
+        const offset = Number(body.cursor ?? 0);
+        offsets.push(offset);
+        const end = offset + body.limit;
+        const catalog = [
+          summary,
+          ...Array.from({ length: targetRow - 2 }, (_, i) => ({
+            ...summary,
+            sessionId: `other-${i}`,
+            activeTurn: undefined,
+          })),
+          target,
+        ];
+        return route.fulfill({
+          json: {
+            data: catalog.slice(offset, end),
+            hasMore: end < catalog.length,
+            nextCursor: end < catalog.length ? String(end) : undefined,
+          },
+        });
       }
       return route.fulfill({ json: { data, hasMore: false } });
     }
@@ -433,9 +456,11 @@ async function openManagedTasks(page: Page, width: number, delegation = false) {
   }
   const tasksButton = page.locator('[data-web-shell-environment-toggle]');
   await expect(tasksButton).toBeVisible();
+  offsets.length = 0;
   await tasksButton.click();
   await expect(page.locator('[data-managed-task-panel]')).toBeVisible();
   return {
+    offsets,
     revoke: () => {
       granted = false;
     },
@@ -460,7 +485,7 @@ for (const width of [1280, 390]) {
     test('@smoke restores the selected delegation only while open', async ({
       page,
     }) => {
-      const { reads } = await openManagedTasks(page, width, true);
+      const { reads } = await openManagedTasks(page, width, 50);
       const panel = page.locator('[data-managed-task-panel]');
       await panel.getByRole('button', { name: /review-1/ }).click();
       await expectReviewDetail(page);
@@ -477,14 +502,15 @@ for (const width of [1280, 390]) {
       ).toBeVisible();
       await expect(panel).toHaveCount(0);
     });
-    test('opens the authorized group and restores its Session on reload', async ({
+    test('opens row 150 and restores its Session on reload', async ({
       page,
     }) => {
-      const { reads } = await openManagedTasks(page, width, true);
+      const { reads, offsets } = await openManagedTasks(page, width, 150);
       const link = page
         .locator('[data-managed-task-panel]')
         .getByRole('button', { name: 'View delegated Session' });
       await expect(link).toBeVisible();
+      expect(offsets).toContain(100);
       expect(reads).not.toContain('review-session');
       if (width === 390) await link.tap();
       else await link.press('Enter');
@@ -497,10 +523,35 @@ for (const width of [1280, 390]) {
       await expect(
         page.locator('[data-web-shell-environment-toggle]'),
       ).toBeVisible();
+      await expect(page).toHaveURL(/managedSession=review-session(?:&|$)/);
       await shot(page, `a6-target-${width}`);
     });
+    test('never requests page four or navigates to row 151', async ({
+      page,
+    }) => {
+      const { reads, offsets } = await openManagedTasks(page, width, 151);
+      const panel = page.locator('[data-managed-task-panel]');
+      await expect(panel).toContainText(
+        'Destination Session summary unavailable',
+      );
+      expect(offsets).toEqual([0, 50, 100]);
+      await expect(
+        panel.getByRole('button', { name: 'View delegated Session' }),
+      ).toHaveCount(0);
+      await expect(panel).not.toContainText('src/review');
+      await expect(panel).not.toContainText('feature/review');
+      expect(reads).not.toContain('review-session');
+      await expect(page).toHaveURL(
+        /managedSession=managed-tasks-session(?:&|$)/,
+      );
+      await shot(page, `u2-limit-${width}`);
+    });
     test('removes destination context on revocation', async ({ page }) => {
-      const { revoke, reads } = await openManagedTasks(page, width, true);
+      const { revoke, reads } = await openManagedTasks(
+        page,
+        width,
+        width === 390 ? 51 : 101,
+      );
       const panel = page.locator('[data-managed-task-panel]');
       await expect(
         panel.getByRole('heading', { name: /review-session/ }),

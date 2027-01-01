@@ -173,9 +173,9 @@ export function ManagedTaskPanel({
   const targets = useDelegationTargets(
     tasksAvailable && tasks.error === undefined ? targetProvider : undefined,
     clientId,
-    destinations.size
-      ? JSON.stringify([sessionId, catalogRevision, [...destinations].sort()])
-      : '',
+    sessionId,
+    catalogRevision,
+    destinations,
   );
   const targetContext = (row: ManagedTask) => {
     if (!destinationKey(row)) return null;
