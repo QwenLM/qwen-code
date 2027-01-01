@@ -262,8 +262,14 @@ describe('saved workflow preview', () => {
       );
       expect(field().value).toBe('3');
       expect(confirm().disabled).toBe(true);
+      expect(dialog.textContent).toContain(
+        'Saved workflow budgets are not available in this session',
+      );
       await fill(field(), '');
       expect(dialog.querySelector('fieldset')).toBeNull();
+      expect(dialog.textContent).not.toContain(
+        'Saved workflow budgets are not available in this session',
+      );
       await act(async () => confirm().click());
       expect(run).toHaveBeenCalledExactlyOnceWith('s', undefined);
     } finally {

@@ -5,7 +5,7 @@
  */
 
 import { parse } from 'acorn';
-import type { Node } from 'acorn';
+import type { Node, Program } from 'acorn';
 import { simple } from 'acorn-walk';
 
 /**
@@ -32,7 +32,7 @@ export class WorkflowUnsupportedSyntaxError extends Error {
  */
 export function assertNoDynamicImport(wrappedSource: string) {
   let first: Node | undefined;
-  let ast;
+  let ast: Program;
   try {
     ast = parse(wrappedSource, {
       ecmaVersion: 'latest',

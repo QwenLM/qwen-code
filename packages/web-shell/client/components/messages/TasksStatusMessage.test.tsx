@@ -733,7 +733,12 @@ describe('TasksStatusMessage workflow details', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
     });
 
-    expect(cancelTaskMock).toHaveBeenCalledWith('workflow-b', 'workflow');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'workflow-b',
+      'workflow',
+      undefined,
+      'session-1',
+    );
   });
 
   it('opens the live graph and stops the workflow through the task API', async () => {
@@ -760,7 +765,12 @@ describe('TasksStatusMessage workflow details', () => {
 
     await act(async () => stop!.click());
 
-    expect(cancelTaskMock).toHaveBeenCalledWith('workflow-1', 'workflow');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'workflow',
+      undefined,
+      'session-1',
+    );
   });
 
   it('pauses and resumes a background workflow through the task API', async () => {
@@ -805,7 +815,12 @@ describe('TasksStatusMessage workflow details', () => {
     expect(stop).toBeDefined();
     expect(stop!.disabled).toBe(false);
     await act(async () => stop!.click());
-    expect(cancelTaskMock).toHaveBeenCalledWith('workflow-1', 'workflow');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'workflow',
+      undefined,
+      'session-1',
+    );
 
     controlWorkflowTaskMock.mockResolvedValue({
       changed: true,
@@ -847,6 +862,10 @@ describe('TasksStatusMessage workflow details', () => {
     );
     const sessionATask = workflowTask({ id: 'workflow-a', label: 'run-a' });
     const sessionBTask = workflowTask({ id: 'workflow-b', label: 'run-b' });
+    Object.assign(connectionState, {
+      sessionId: 'session-a',
+      commandsSessionId: 'session-a',
+    });
     const container = renderPanel([sessionATask], {
       embedded: true,
       keyboardShortcuts: false,
@@ -869,6 +888,10 @@ describe('TasksStatusMessage workflow details', () => {
       now: 11_000,
       tasks: [sessionBTask],
     };
+    Object.assign(connectionState, {
+      sessionId: 'session-b',
+      commandsSessionId: 'session-b',
+    });
     const root = mounted.at(-1)!.root;
     act(() => {
       root.render(
@@ -1067,12 +1090,22 @@ describe('TasksStatusMessage workflow details', () => {
       act(() =>
         container.querySelector<HTMLElement>('[aria-expanded]')!.click(),
       );
-      expect(
-        Array.from(container.querySelectorAll('button')).map(
-          (b) => b.textContent,
-        ),
-      ).not.toContain(label);
+      const labels = Array.from(container.querySelectorAll('button')).map(
+        (b) => b.textContent,
+      );
+      expect(labels).not.toContain(label);
+      if (isHistorical) expect(labels).not.toContain('Delete saved run');
     }
+    const running = renderPanel(
+      [workflowTask({ status: 'running', isBackgrounded: true })],
+      { embedded: true },
+    );
+    act(() => running.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    const runningLabels = Array.from(running.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    expect(runningLabels).not.toContain('Pause');
+    expect(runningLabels).not.toContain('Stop');
   });
 
   it('closes an open recovery dialog when the same task updates to another session in place', async () => {
@@ -1841,7 +1874,12 @@ describe('TasksStatusMessage nested-agent tree', () => {
     await press('ArrowDown'); // select the child (row 2)
     await press('x');
     expect(cancelTaskMock).toHaveBeenCalledTimes(1);
-    expect(cancelTaskMock).toHaveBeenCalledWith('fg-child', 'agent');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'fg-child',
+      'agent',
+      undefined,
+      'session-1',
+    );
   });
 
   it('requires a second press to cancel a user-blocking agent', async () => {
@@ -1870,7 +1908,12 @@ describe('TasksStatusMessage nested-agent tree', () => {
     expect(cancelTaskMock).not.toHaveBeenCalled();
     await press('x'); // second press confirms
     expect(cancelTaskMock).toHaveBeenCalledTimes(1);
-    expect(cancelTaskMock).toHaveBeenCalledWith('fg-root', 'agent');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'fg-root',
+      'agent',
+      undefined,
+      'session-1',
+    );
   });
 
   it('tags [blocking] only on a fully-foreground chain', () => {

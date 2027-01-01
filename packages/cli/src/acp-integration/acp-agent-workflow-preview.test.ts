@@ -88,6 +88,19 @@ it.each(['Date.now()', 'Math.random()'])(
   },
 );
 
+it.each([
+  ['return ( ;', 'syntax'],
+  ['await agent()', 'agent'],
+  ['await parallel({})', 'parallel'],
+  ['await pipeline(null)', 'pipeline'],
+] as const)(
+  'reports preflight failure %s as preview.error %s',
+  async (body, code) => {
+    const workflow = await readWorkflow(meta + body);
+    expect(workflow).toMatchObject({ preview: { error: code } });
+  },
+);
+
 it('keeps loops advisory when clock and random calls are only text', async () => {
   const workflow = await readWorkflow(
     meta + "for (const x of [1, 2]) await agent('Date.now()') // Math.random()",

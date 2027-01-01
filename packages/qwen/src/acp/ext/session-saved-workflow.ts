@@ -37,6 +37,7 @@ type EnabledPluginEntry = NonNullable<
 const MISSING_META_BLOCK_RE =
   /`export const meta = \{ name, description, phases \}` must be the FIRST statement/;
 const META_DECL_PREFIX_RE = /^\s*export\s+const\s+meta\b/;
+const INVALID_META_ERROR = 'Invalid workflow metadata.';
 
 export type ServeSavedWorkflowSource =
   ServeSessionSavedWorkflowDetail['source'];
@@ -442,7 +443,7 @@ export async function handleSessionSavedWorkflow(
       !MISSING_META_BLOCK_RE.test(message) &&
       (META_DECL_PREFIX_RE.test(resolved.script) || /\bmeta\b/i.test(message))
     ) {
-      metaError = message;
+      metaError = INVALID_META_ERROR;
     }
   }
 

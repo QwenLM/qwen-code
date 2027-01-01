@@ -1051,6 +1051,7 @@ export interface DaemonSessionActions {
     taskId: string,
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
+    expectedSessionId?: string,
   ): Promise<{ cancelled: boolean }>;
   retryVideoDownload?(
     sessionId: string,

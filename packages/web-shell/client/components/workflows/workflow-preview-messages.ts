@@ -31,6 +31,8 @@ const en = {
   keepModel: 'Keep existing settings',
   modelNotice:
     'Only for calls without a model or agent type. Savings are not guaranteed.',
+  budgetUnsupported:
+    'Saved workflow budgets are not available in this session. Clear the limits below to run without them.',
 };
 const messages: Partial<Record<WebShellLanguage, typeof en>> = {
   'zh-CN': {
@@ -57,6 +59,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
     defaultModel: '默认代理模型',
     keepModel: '沿用原设置',
     modelNotice: '仅用于未指定模型或代理类型的调用，不保证降低费用。',
+    budgetUnsupported:
+      '当前会话不支持已保存工作流的运行预算，请清空下方限制后不带预算运行。',
   },
   'zh-TW': {
     noPhases: '未宣告階段',
@@ -82,6 +86,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
     defaultModel: '預設代理模型',
     keepModel: '沿用原設定',
     modelNotice: '僅用於未指定模型或代理類型的呼叫，不保證降低費用。',
+    budgetUnsupported:
+      '目前工作階段不支援已儲存工作流程的執行預算，請清除下方限制後不帶預算執行。',
   },
   ja: {
     noPhases: 'フェーズの宣言なし',
@@ -109,6 +115,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
     keepModel: '現在の設定を維持',
     modelNotice:
       'モデルもエージェント種別も指定しない呼び出しに適用します。費用削減は保証されません。',
+    budgetUnsupported:
+      'このセッションでは保存済みワークフローの予算が利用できません。制限を空にして予算なしで実行してください。',
   },
   ru: {
     noPhases: 'Этапы не объявлены',
@@ -137,6 +145,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
     keepModel: 'Сохранить настройки',
     modelNotice:
       'Для вызовов без указания модели и типа агента. Экономия не гарантируется.',
+    budgetUnsupported:
+      'Бюджеты сохранённых workflow недоступны в этом сеансе. Очистите лимиты ниже, чтобы запустить без них.',
   },
   ar: {
     noPhases: 'لم تُحدّد مراحل',
@@ -165,6 +175,8 @@ const messages: Partial<Record<WebShellLanguage, typeof en>> = {
     keepModel: 'الاحتفاظ بالإعدادات الحالية',
     modelNotice:
       'للاستدعاءات التي لا تحدّد نموذجًا ولا نوع وكيل. لا ضمان لخفض التكلفة.',
+    budgetUnsupported:
+      'ميزانيات سير العمل المحفوظة غير متاحة في هذه الجلسة. امسح الحقول أدناه للتشغيل دونها.',
   },
 };
 export function workflowPreviewMessages(language: WebShellLanguage) {

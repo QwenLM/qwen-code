@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   createActionsHarness,
   createMockSession,
@@ -101,6 +101,17 @@ it.each(['pause', 'resume', 'retry', 'rerun', 'delete-history'] as const)(
   },
 );
 
+it('does not cancel a task for a different session', async () => {
+  const session = createMockSession('session-b');
+  const cancel = vi.fn();
+  (session as unknown as { cancelTask: typeof cancel }).cancelTask = cancel;
+  const { actions } = createActionsHarness({ session });
+  await expect(
+    actions.cancelTask('wf-1', 'workflow', undefined, 'session-a'),
+  ).resolves.toEqual({ cancelled: false });
+  expect(cancel).not.toHaveBeenCalled();
+});
+
 it.each([false, null])(
   'never downgrades a budget through an older host SDK with args %j',
   async (args) => {
@@ -142,16 +153,15 @@ it.each([
   async ({ args, budget }) => {
     const a = createMockSession('a');
     const b = createMockSession('b');
-    const { actions, sessionRef, replaceConnection } = createActionsHarness({
+    const { actions, sessionRef } = createActionsHarness({
       session: a,
       connection: connection('a'),
     });
     const confirm = () => actions.runSavedWorkflow('audit', args, budget, 'a');
     sessionRef.current = createActionsHarness({
       session: b,
+      connection: connection('b'),
     }).sessionRef.current;
-    await expect(confirm()).resolves.toEqual({ started: false });
-    replaceConnection(connection('b'));
     await expect(confirm()).resolves.toEqual({ started: false });
     expect(a.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
     expect(b.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();

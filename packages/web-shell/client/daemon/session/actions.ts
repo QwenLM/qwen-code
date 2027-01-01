@@ -4597,7 +4597,14 @@ export function createDaemonSessionActions({
       taskId: string,
       kind: DaemonSessionCancelableTaskKind,
       source?: 'cron' | 'wakeup',
+      expectedSessionId?: string,
     ) {
+      if (
+        expectedSessionId !== undefined &&
+        sessionRef.current?.sessionId !== expectedSessionId
+      ) {
+        return { cancelled: false };
+      }
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,

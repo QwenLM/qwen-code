@@ -42,6 +42,7 @@ describe('handleSessionSupportedCommands', () => {
         agentStepId: false,
         workflowStepId: false,
         runSavedArgs: false,
+        runSavedBudget: false,
         runScript: false,
         nameOnly: false,
         retryHistorical: false,
