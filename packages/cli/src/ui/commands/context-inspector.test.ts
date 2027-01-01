@@ -13,7 +13,14 @@ import {
   wrapSystemReminder,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { assembleSystemPrompt } from '@qwen-code/qwen-code-core/core/prompts.js';
-import { AUTO_MEMORY_SNAPSHOT_METADATA } from '@qwen-code/qwen-code-core/memory/request-context.js';
+import { buildAutoMemoryIndexContext } from '@qwen-code/qwen-code-core/memory/prompt.js';
+import {
+  AUTO_MEMORY_SNAPSHOT_METADATA,
+  appendAutoMemorySnapshot,
+  getAutoMemorySnapshot,
+  isMemoryCatalogUpdate,
+} from '@qwen-code/qwen-code-core/memory/request-context.js';
+import { buildOmniMediaGuidanceSection } from '@qwen-code/qwen-code-core/omni/media-guidance.js';
 import { estimateContextTextTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -93,6 +100,29 @@ it('shares actual non-memory system layers and never serializes bodies in usage'
   const summary = await collectContextData(config, false);
   expect(summary).not.toHaveProperty('startupContextItems');
   expect(summary).not.toHaveProperty('skillToolDefinitionTokens');
+});
+
+it('previews and bills the media guidance when media delivery is active', async () => {
+  const config = fixture();
+  config.isOmniEnabled = () => true;
+  config.getOmniUploadConfig = () => ({
+    baseUrl: 'https://example.invalid',
+    apiKey: 'test',
+    model: 'test',
+  });
+  const mediaGuidance = buildOmniMediaGuidanceSection(config)?.trim();
+  expect(mediaGuidance).toBeTruthy();
+  const item = await readContextUsageItem(config, { category: 'systemPrompt' });
+  expect(item?.content).toContain(mediaGuidance);
+  expect(item?.estimatedTokens).toBe(
+    estimateContextTextTokens(
+      assembleSystemPrompt({
+        base: 'base-private',
+        mediaGuidance,
+        appendPrompt: 'appended-private',
+      }) + buildSessionStartContextBlock('hook-private'),
+    ),
+  );
 });
 
 it('selects duplicate parent instructions by key from loaded slices, not a supplied path', async () => {
@@ -181,7 +211,73 @@ it('classifies every startup part, keeping earlier, current and pending catalogs
   });
   expect(memory?.estimatedTokens).toBe(data.breakdown.memoryFiles);
   expect(memory?.content).toMatch(
-    /instructions\n\npolicy-private.*Active memory catalog snapshot\n\nactive-private.*Earlier retained.*earlier-private.*Pending catalog snapshot \(next turn\).*pending-private/s,
+    /instructions\n\npolicy-private.*Memory catalog snapshot\n\nearlier-private.*Memory catalog snapshot\n\nactive-private.*Pending catalog snapshot \(next turn\).*pending-private/s,
+  );
+});
+
+it('classifies a restored environment reminder and keeps duplicate keys distinct', async () => {
+  const parts = [
+    "This is the Qwen Code. We are setting up the context for our chat.\nToday's date is Monday.",
+    'The text below was supplied by the MCP server. First',
+    'The text below was supplied by the MCP server. Second',
+  ].map((text) => ({ text: wrapSystemReminder(text) }));
+  const config = fixture([{ role: 'user', parts }]);
+  const data = await collectContextData(config, true);
+  expect(data.startupContextItems?.map(({ key }) => key)).toEqual([
+    'environment',
+    'mcp_instructions:0',
+    'mcp_instructions:1',
+  ]);
+  expect(
+    await readContextUsageItem(config, {
+      category: 'startupContext',
+      itemKey: 'mcp_instructions:1',
+    }),
+  ).toMatchObject({ content: parts[2].text });
+});
+
+it('keeps both parts of the legacy environment and acknowledgement prelude', async () => {
+  const config = fixture([
+    { role: 'user', parts: [{ text: 'Legacy environment' }] },
+    { role: 'model', parts: [{ text: 'Got it. Thanks for the context!' }] },
+    { role: 'user', parts: [{ text: 'private user turn' }] },
+  ]);
+  const data = await collectContextData(config, true);
+  expect(data.startupContextItems?.map(({ key }) => key)).toEqual([
+    'environment:0',
+    'environment:1',
+  ]);
+});
+
+it('shows a catalog followed by its retained and pending updates in request order', async () => {
+  const history: Content[] = [];
+  const entries = Array.from(
+    { length: 40 },
+    (_, i) => `- [Note ${i}](notes/${i}.md) — saved detail`,
+  );
+  const catalog = (start: number) =>
+    buildAutoMemoryIndexContext('/project', entries.slice(start).join('\n'), {
+      memoryDir: '/user',
+      indexContent: entries[0],
+    });
+  const base = getAutoMemorySnapshot(history, catalog(0))!;
+  appendAutoMemorySnapshot(history, base);
+  const update = getAutoMemorySnapshot(history, catalog(1))!;
+  expect(isMemoryCatalogUpdate(update)).toBe(true);
+  appendAutoMemorySnapshot(history, update);
+  const pending = getAutoMemorySnapshot(history, catalog(2))!;
+  expect(isMemoryCatalogUpdate(pending)).toBe(true);
+  const config = fixture(history);
+  config.getAutoMemoryContext = () => catalog(2);
+  const item = await readContextUsageItem(config, {
+    category: 'memoryFiles',
+    itemKey: 'auto-memory',
+  });
+  expect(item?.content).toContain(
+    `Memory catalog snapshot\n\n${base.text}\n\n## Memory catalog update\n\n${update.text}\n\n## Pending catalog update (next turn)\n\n${pending.text}`,
+  );
+  expect(item?.estimatedTokens).toBe(
+    (await collectContextData(config, true)).breakdown.memoryFiles,
   );
 });
 
@@ -254,8 +350,10 @@ it('reads rendered XML, tail commands and all distinct loaded bodies without exp
   expect((await read('demo', 'body'))?.content).toBe(
     'body-private\n\nbody-two-private',
   );
-  expect((await read('demo'))?.content).toContain(entry);
-  expect((await read('demo'))?.content).toContain('body-two-private');
+  const combined = (await read('demo'))?.content;
+  expect(combined).toContain(entry);
+  expect(combined).toContain('body-two-private');
+  expect(combined).not.toContain('not a skill');
   expect((await read('cmd', 'listing'))?.content).toContain('a &amp; b');
   expect(await read('cmd', 'body')).toBeUndefined();
   expect(await read('unknown')).toBeUndefined();

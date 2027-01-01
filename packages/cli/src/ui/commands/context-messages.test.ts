@@ -11,7 +11,10 @@ import {
   buildAddedSkillsReminder,
   wrapSystemReminder,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
-import { autoMemoryRecallPart } from '@qwen-code/qwen-code-core/memory/request-context.js';
+import {
+  AUTO_MEMORY_SNAPSHOT_METADATA,
+  autoMemoryRecallPart,
+} from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { collectContextData } from './contextCommand.js';
 import { readContextUsageMessages } from './context-messages.js';
@@ -367,4 +370,532 @@ it('reads message items and single parts without leaking media payloads or signa
 
   expect(await read('999')).toBeUndefined();
   expect(await read('3', '9')).toBeUndefined();
+});
+
+it('detects same-shape message substitution via content-digest snapshotRevision', async () => {
+  const before = fixture([{ role: 'user', parts: [{ text: 'hello' }] }]);
+  const after = fixture([{ role: 'user', parts: [{ text: 'world' }] }]);
+  const revBefore = (await readContextUsageMessages(before, {}))
+    .snapshotRevision;
+  const revAfter = (await readContextUsageMessages(after, {})).snapshotRevision;
+  expect(revBefore).not.toBe(revAfter);
+  expect(
+    await readContextUsageItem(after, {
+      category: 'messages',
+      itemKey: '0',
+      snapshotRevision: revBefore,
+    }),
+  ).toBeUndefined();
+  expect(
+    await readContextUsageItem(after, {
+      category: 'messages',
+      itemKey: '0',
+      snapshotRevision: revAfter,
+    }),
+  ).toMatchObject({ content: expect.stringContaining('world') });
+});
+
+it('keeps compressed prefix classification aligned when auto-memory snapshots sit before the summary', async () => {
+  const config = fixture([
+    {
+      role: 'user',
+      parts: [{ text: wrapSystemReminder("Today's date is 2027-01-01.") }],
+    },
+    {
+      role: 'user',
+      parts: [
+        {
+          text: '<system-reminder>catalog</system-reminder>',
+          partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true },
+        },
+      ],
+    },
+    {
+      role: 'user',
+      parts: [{ text: 'Resume the prior task: summary' }],
+    },
+    {
+      role: 'model',
+      parts: [{ text: 'Got it. Thanks for the additional context!' }],
+    },
+    {
+      role: 'user',
+      parts: [{ text: '<plan-mode-active>\nplan\n</plan-mode-active>' }],
+    },
+    { role: 'user', parts: [{ text: 'real turn' }] },
+  ]);
+  const status = await readContextUsageMessages(config, {});
+  expect(status.compressedPrefixCount).toBe(3);
+  expect(status.entries.map((entry) => entry.kind)).toEqual([
+    'compressed_summary',
+    'compressed_summary',
+    'post_compact_attachment',
+    'user',
+  ]);
+  expect(status.entries[3]?.isCompressedPrefix).toBeUndefined();
+});
+
+it('recursively redacts nested media and thought signatures inside functionResponse.response and tolerates null parts', async () => {
+  const config = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: 'c-nested',
+            name: 'mcp_tool',
+            response: {
+              result: {
+                inlineData: {
+                  mimeType: 'image/png',
+                  data: 'RESPONSE_BASE64_SECRET',
+                },
+                fileData: {
+                  mimeType: 'application/pdf',
+                  fileUri: 'file:///secret.pdf',
+                },
+                thoughtSignature: 'RESPONSE_SIG_SECRET',
+                note: 'visible',
+              },
+            },
+            parts: [null as unknown as never],
+          },
+        },
+      ],
+    },
+  ]);
+  const index = await readContextUsageMessages(config, {});
+  expect(index.entries[0]?.hasMedia).toBe(true);
+  expect(JSON.stringify(index)).not.toContain('RESPONSE_BASE64_SECRET');
+  expect(JSON.stringify(index)).not.toContain('RESPONSE_SIG_SECRET');
+  expect(JSON.stringify(index)).not.toContain('file:///secret.pdf');
+
+  const detail = await readContextUsageItem(config, {
+    category: 'messages',
+    itemKey: '0',
+    part: '0',
+  });
+  expect(detail?.content).toContain('[media: image/png');
+  expect(detail?.content).toContain('[media: application/pdf');
+  expect(detail?.content).toContain('(signature omitted)');
+  expect(detail?.content).toContain('visible');
+  expect(detail?.content).not.toContain('RESPONSE_BASE64_SECRET');
+  expect(detail?.content).not.toContain('RESPONSE_SIG_SECRET');
+  expect(detail?.content).not.toContain('file:///secret.pdf');
+});
+
+it('resists delimiter injection and metadata changes in snapshotRevision', async () => {
+  const single = fixture([{ role: 'user', parts: [{ text: 'a\x1et:b' }] }]);
+  const split = fixture([
+    { role: 'user', parts: [{ text: 'a' }, { text: 'b' }] },
+  ]);
+  expect(
+    (await readContextUsageMessages(single, {})).snapshotRevision,
+  ).not.toBe((await readContextUsageMessages(split, {})).snapshotRevision);
+
+  const plain = fixture([{ role: 'user', parts: [{ text: 'same' }] }]);
+  const recalled = fixture([
+    { role: 'user', parts: [autoMemoryRecallPart('same')] },
+  ]);
+  expect((await readContextUsageMessages(plain, {})).snapshotRevision).not.toBe(
+    (await readContextUsageMessages(recalled, {})).snapshotRevision,
+  );
+
+  const empty = fixture([{ role: 'model', parts: [{}] }]);
+  const thought = fixture([{ role: 'model', parts: [{ thought: true }] }]);
+  expect((await readContextUsageMessages(empty, {})).snapshotRevision).not.toBe(
+    (await readContextUsageMessages(thought, {})).snapshotRevision,
+  );
+});
+
+it('keeps model responses wrapped in system-reminder tags classified as model', async () => {
+  const config = fixture([
+    {
+      role: 'model',
+      parts: [{ text: wrapSystemReminder('quoted example') }],
+    },
+  ]);
+  const index = await readContextUsageMessages(config, {});
+  expect(index.entries[0]?.kind).toBe('model');
+  expect(index.entries[0]?.parts[0]?.kind).toBe('text');
+  const reminders = await readContextUsageMessages(config, {
+    filter: 'reminder',
+  });
+  expect(reminders.filteredEntries).toBe(0);
+});
+
+it('handles malformed non-string mimeType, shared DAG sub-objects, and inherited prototype fields safely', async () => {
+  const shared = { status: 'ok', count: 1 };
+  const media = {
+    inlineData: {
+      mimeType: 123 as unknown as string,
+      data: 'NONSTRING_MIME_SECRET',
+    },
+  };
+  const protoCarrier = Object.create({
+    inlineData: { mimeType: 'image/png', data: 'INHERITED_ONLY' },
+  });
+  const config = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'mcp_tool',
+            response: {
+              first: shared,
+              second: shared,
+              a: media,
+              b: media,
+              proto: protoCarrier,
+            },
+          },
+        },
+      ],
+    },
+  ]);
+  const index = await readContextUsageMessages(config, {});
+  expect(index.entries[0]?.hasMedia).toBe(true);
+  expect(JSON.stringify(index)).not.toContain('NONSTRING_MIME_SECRET');
+
+  const detail = await readContextUsageItem(config, {
+    category: 'messages',
+    itemKey: '0',
+    part: '0',
+  });
+  expect(detail?.content).not.toContain('(circular)');
+  expect(detail?.content).not.toContain('NONSTRING_MIME_SECRET');
+  const parsed = JSON.parse(detail!.content) as {
+    response: {
+      first: unknown;
+      second: unknown;
+      a: string;
+      b: string;
+      proto: Record<string, unknown>;
+    };
+  };
+  expect(parsed.response.first).toEqual(shared);
+  expect(parsed.response.second).toEqual(shared);
+  expect(parsed.response.a).toMatch(/^\[media: binary,/);
+  expect(parsed.response.b).toMatch(/^\[media: binary,/);
+  expect(parsed.response.proto).toEqual({});
+});
+
+it('handles circular values, BigInt, toJSON traps, __proto__ keys, and malformed top-level media safely', async () => {
+  const circular: Record<string, unknown> = { count: 42n };
+  circular['self'] = circular;
+  const protoTrap = JSON.parse('{"__proto__":{"polluted":true},"ok":1}');
+  const toJsonLeak = {
+    toJSON() {
+      return {
+        inlineData: { mimeType: 'image/png', data: 'TOJSON_LEAK_BASE64' },
+        thoughtSignature: 'TOJSON_LEAK_SIG',
+      };
+    },
+    safeField: 'kept',
+  };
+  const config = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'adversarial',
+            response: { circular, protoTrap, toJsonLeak },
+          },
+        },
+      ],
+    },
+    {
+      role: 'model',
+      parts: [
+        {
+          inlineData: { mimeType: 'image/png', data: 'AAAA' },
+          thoughtSignature: 'sig-1234567890abcdef',
+        },
+      ],
+    },
+    {
+      role: 'user',
+      parts: [
+        {
+          inlineData: {
+            mimeType: 123 as unknown as string,
+            data: 456 as unknown as string,
+          },
+          thoughtSignature: 789 as unknown as string,
+        },
+      ],
+    },
+  ]);
+
+  const index = await readContextUsageMessages(config, {});
+  const usage = await collectContextData(config, true);
+  const billedSum = index.entries.reduce(
+    (sum, entry) => sum + entry.messagesBilledTokens,
+    0,
+  );
+  expect(billedSum).toBe(usage.breakdown.messages);
+  expect(index.entries[2]?.parts[0]?.mimeType).toBeUndefined();
+  expect(JSON.stringify(index)).not.toContain('TOJSON_LEAK_BASE64');
+  expect(JSON.stringify(index)).not.toContain('TOJSON_LEAK_SIG');
+
+  const detail = await readContextUsageItem(config, {
+    category: 'messages',
+    itemKey: '0',
+    part: '0',
+  });
+  expect(detail?.content).toContain('(circular)');
+  expect(detail?.content).toContain('"42"');
+  expect(detail?.content).toContain('kept');
+  expect(detail?.content).not.toContain('TOJSON_LEAK_BASE64');
+  expect(detail?.content).not.toContain('TOJSON_LEAK_SIG');
+});
+
+it('survives throwing getters, deep nesting, wide shared DAGs, Date/boxed primitives, and dual media fields', async () => {
+  const throwing = {
+    ok: 'yes',
+    get boom(): string {
+      throw new Error('getter-boom');
+    },
+  };
+  let deep: unknown = 'leaf';
+  for (let i = 0; i < 64; i++) deep = [deep];
+  let dag: unknown = { v: 1 };
+  for (let i = 0; i < 14; i++) dag = [dag, dag];
+  const boxed = {
+    at: new Date('2027-01-02T00:00:00.000Z'),
+    invalidDate: new Date(NaN),
+    num: new Number(7),
+    flag: new Boolean(true),
+    str: new String('hi'),
+  };
+  const config = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'hostile',
+            response: { throwing, deep, boxed, dag },
+          },
+        },
+      ],
+    },
+  ]);
+
+  const index = await readContextUsageMessages(config, {});
+  expect(index.totalEntries).toBe(1);
+  const detail = await readContextUsageItem(config, {
+    category: 'messages',
+    itemKey: '0',
+    part: '0',
+  });
+  expect(detail?.content).toContain('(unreadable)');
+  expect(detail?.content).toContain('(max depth)');
+  expect(detail?.truncated || detail?.content.includes('(truncated)')).toBe(
+    true,
+  );
+  expect(detail?.content).toContain('2027-01-02T00:00:00.000Z');
+  expect(detail?.content).toContain('"num": 7');
+  expect(detail?.content).toContain('"flag": true');
+  expect(detail?.content).toContain('"str": "hi"');
+
+  const dualA = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          inlineData: {} as never,
+          fileData: { mimeType: 'image/png', fileUri: 'file:///a.png' },
+        },
+      ],
+    },
+  ]);
+  const dualB = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          inlineData: {} as never,
+          fileData: { mimeType: 'application/pdf', fileUri: 'file:///b.pdf' },
+        },
+      ],
+    },
+  ]);
+  expect((await readContextUsageMessages(dualA, {})).snapshotRevision).not.toBe(
+    (await readContextUsageMessages(dualB, {})).snapshotRevision,
+  );
+});
+
+it('blocks proxy traps, forged wrappers, boxed String leaks, leaf-heavy DAGs, and preserves dual nested media', async () => {
+  const fakeDate = Object.create(Date.prototype);
+  const fakeNum = Object.create(Number.prototype);
+  const { proxy: revokedProxy, revoke } = Proxy.revocable([], {});
+  revoke();
+  const valueOfTrap = Object.assign(new Number(1), {
+    valueOf() {
+      return {
+        inlineData: { mimeType: 'image/png', data: 'VALUEOF_LEAK_BASE64' },
+        thoughtSignature: 'VALUEOF_LEAK_SIG',
+      };
+    },
+  });
+  const boxedMedia = {
+    inlineData: {
+      mimeType: new String('image/png'),
+      data: new String('BOXED_LEAK_BASE64'),
+    },
+  };
+  const chunk = 'a'.repeat(10_000);
+  const leaf = Array.from({ length: 100 }, () => chunk);
+  const wideDag = Array.from({ length: 100 }, () => leaf);
+  const dualNested = {
+    inlineData: { mimeType: 'image/png', data: 'DUAL_INLINE_SECRET' },
+    fileData: { mimeType: 'application/pdf', fileUri: 'file:///dual.pdf' },
+  };
+  const config = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'hostile-wrappers',
+            response: {
+              fakeDate,
+              fakeNum,
+              revokedProxy,
+              valueOfTrap,
+              boxedMedia,
+              dualNested,
+              wideDag,
+            },
+          },
+        },
+      ],
+    },
+  ]);
+
+  const index = await readContextUsageMessages(config, {});
+  expect(index.entries[0]?.hasMedia).toBe(true);
+  const serializedIndex = JSON.stringify(index);
+  expect(serializedIndex).not.toContain('VALUEOF_LEAK_BASE64');
+  expect(serializedIndex).not.toContain('VALUEOF_LEAK_SIG');
+  expect(serializedIndex).not.toContain('BOXED_LEAK_BASE64');
+  expect(serializedIndex).not.toContain('DUAL_INLINE_SECRET');
+  expect(serializedIndex).not.toContain('file:///dual.pdf');
+
+  const detail = await readContextUsageItem(config, {
+    category: 'messages',
+    itemKey: '0',
+    part: '0',
+  });
+  expect(detail?.content).toContain('"valueOfTrap": 1');
+  expect(detail?.content).toContain('[media: image/png');
+  expect(detail?.content).toContain('[media: application/pdf');
+  expect(detail?.content).toContain('(truncated)');
+  expect(detail?.content).not.toContain('VALUEOF_LEAK_BASE64');
+  expect(detail?.content).not.toContain('VALUEOF_LEAK_SIG');
+  expect(detail?.content).not.toContain('BOXED_LEAK_BASE64');
+  expect(detail?.content).not.toContain('DUAL_INLINE_SECRET');
+  expect(detail?.content).not.toContain('file:///dual.pdf');
+});
+
+it('keeps hasMedia true for large responses with image parts and caps mimeType, symbol arrays, and hostile length proxies', async () => {
+  const { proxy: revokedObj, revoke: revokeObj } = Proxy.revocable({}, {});
+  revokeObj();
+  const { proxy: revokedArr, revoke: revokeArr } = Proxy.revocable([], {});
+  revokeArr();
+  const hostileLenArr = new Proxy([], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return Symbol('len');
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const symbolRow = Array.from({ length: 20_000 }, () => Symbol());
+  const config = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'big-with-image',
+            response: { output: 'a'.repeat(600_000) },
+            parts: [
+              {
+                inlineData: {
+                  mimeType: 'm'.repeat(500),
+                  data: 'BIG_PART_IMG_SECRET',
+                },
+              },
+            ],
+          },
+        },
+        {
+          functionResponse: {
+            name: 'revoked-and-symbols',
+            response: { symbolRow, bad: revokedObj, hostileLenArr },
+            parts: revokedArr as unknown as never[],
+          },
+        },
+        {
+          inlineData: {
+            mimeType: 'z'.repeat(500),
+            data: 'TOP_LEVEL_SECRET',
+          },
+        },
+      ],
+    },
+  ]);
+
+  const index = await readContextUsageMessages(config, {});
+  expect(index.entries[0]?.hasMedia).toBe(true);
+  expect(index.entries[0]?.parts[2]?.mimeType).toBe(`${'z'.repeat(128)}…`);
+  expect(JSON.stringify(index)).not.toContain('BIG_PART_IMG_SECRET');
+  expect(JSON.stringify(index)).not.toContain('TOP_LEVEL_SECRET');
+  const detail = await readContextUsageItem(config, {
+    category: 'messages',
+    itemKey: '0',
+    part: '0',
+  });
+  expect(detail?.content).toContain(`${'m'.repeat(128)}…`);
+  expect(detail?.content).not.toContain('m'.repeat(300));
+  expect(detail?.content).not.toContain('BIG_PART_IMG_SECRET');
+  const topMediaDetail = await readContextUsageItem(config, {
+    category: 'messages',
+    itemKey: '0',
+    part: '2',
+  });
+  expect(topMediaDetail?.title.length).toBeLessThan(200);
+
+  const { proxy: revokedFn, revoke: revokeFn } = Proxy.revocable(() => {}, {});
+  revokeFn();
+  const boundedConfig = fixture([
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'budget-boundary',
+            response: {
+              pad: 'a'.repeat(100_000),
+              nums: new Array(100_000).fill(0),
+            },
+          },
+        },
+        {
+          text: 'fn-sig',
+          thoughtSignature: revokedFn as unknown as string,
+        },
+      ],
+    },
+  ]);
+  const boundedIndex = await readContextUsageMessages(boundedConfig, {});
+  expect(boundedIndex.totalEntries).toBe(1);
+  const boundedDetail = await readContextUsageItem(boundedConfig, {
+    category: 'messages',
+    itemKey: '0',
+    part: '0',
+  });
+  expect(boundedDetail?.totalBytes).toBeLessThan(200_000);
 });

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   baseOpts,
   createServeApp,
@@ -14,6 +14,7 @@ import {
   WS_BOUND,
   WS_DIFFERENT,
 } from './__tests__/server-test-fixture.js';
+import { getServeHost, resetServeHost, setServeHost } from './host.js';
 import { createWorkspaceRegistry } from './workspace-registry.js';
 
 const host = `127.0.0.1:${baseOpts.port}`;
@@ -55,6 +56,33 @@ function setup(trusted = true) {
     read: vi.spyOn(secondary, 'getSessionContextUsageItem'),
   };
 }
+
+describe('context item negotiation', () => {
+  afterEach(resetServeHost);
+
+  it.each([true, false])(
+    'matches HTTP and ACP advertisements to child support (%s)',
+    async (supportsContextUsageItem) => {
+      setServeHost({ ...getServeHost(), supportsContextUsageItem });
+      const app = createServeApp(baseOpts, undefined, { bridge: fakeBridge() });
+      const caps = await request(app).get('/capabilities').set('Host', host);
+      expect(caps.body.features).toContain('session_context_usage');
+      expect(caps.body.features.includes('session_context_usage_content')).toBe(
+        supportsContextUsageItem,
+      );
+      const init = await request(app)
+        .post('/acp')
+        .set('Host', host)
+        .send({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+      const methods: string[] =
+        init.body.result.agentCapabilities._meta.qwen.methods;
+      expect(methods).toContain('_qwen/session/context_usage');
+      expect(methods.includes('_qwen/session/context_usage_item')).toBe(
+        supportsContextUsageItem,
+      );
+    },
+  );
+});
 
 describe('GET /session/:id/context-usage/item', () => {
   it('reads only the owner and never caches its response', async () => {
@@ -133,6 +161,7 @@ describe('GET /session/:id/context-usage/item', () => {
       'category=messages&itemKey=0&part=x',
       'category=messages&itemKey=0&snapshotRevision=%20',
       'category=messages&itemKey=0&snapshotRevision=',
+      'category=systemPrompt&snapshotRevision=v2%3A1%3A1%3Aabc',
       'category=builtinTools',
       'category=mcpTools&itemKey=%20',
       'category=skills&itemKey=a&part=0',

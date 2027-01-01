@@ -494,14 +494,26 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/session\/([^/]+)\/context-usage\/item$/,
     mapping: {
       method: '_qwen/session/context_usage_item',
-      extractParams: (segs, _b, _m, q) => ({
-        sessionId: segs[0],
-        ...strParam(q, 'category'),
-        ...strParam(q, 'itemKey'),
-        ...strParam(q, 'part'),
-        ...numParam(q, 'maxBytes'),
-        ...strParam(q, 'snapshotRevision'),
-      }),
+      extractParams: (segs, _b, _m, q) => {
+        const params: Record<string, unknown> = { sessionId: segs[0] };
+        for (const [key, value] of q ?? []) {
+          if (
+            ![
+              'category',
+              'itemKey',
+              'part',
+              'maxBytes',
+              'snapshotRevision',
+            ].includes(key) ||
+            Object.hasOwn(params, key) ||
+            (key === 'maxBytes' && !/^\d+$/.test(value))
+          ) {
+            throw new TypeError('Invalid context item parameters');
+          }
+          params[key] = key === 'maxBytes' ? Number(value) : value;
+        }
+        return params;
+      },
     },
   },
   {
@@ -509,13 +521,21 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/session\/([^/]+)\/context-usage\/messages$/,
     mapping: {
       method: '_qwen/session/context_usage_messages',
-      extractParams: (segs, _b, _m, q) => ({
-        sessionId: segs[0],
-        ...numParam(q, 'offset'),
-        ...numParam(q, 'limit'),
-        ...strParam(q, 'sort'),
-        ...strParam(q, 'filter'),
-      }),
+      extractParams: (segs, _b, _m, q) => {
+        const params: Record<string, unknown> = { sessionId: segs[0] };
+        for (const [key, value] of q ?? []) {
+          const numeric = key === 'offset' || key === 'limit';
+          if (
+            !['offset', 'limit', 'sort', 'filter'].includes(key) ||
+            Object.hasOwn(params, key) ||
+            (numeric && !/^\d+$/.test(value))
+          ) {
+            throw new TypeError('Invalid context messages parameters');
+          }
+          params[key] = numeric ? Number(value) : value;
+        }
+        return params;
+      },
     },
   },
   // GET /session/:id/supported-commands → _qwen/session/supported_commands

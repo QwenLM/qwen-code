@@ -5873,11 +5873,13 @@ describe('task activity key', () => {
     await flush();
     expect(mockWorkspace.client.sessionContextUsage).not.toHaveBeenCalled();
     expect(mockSessionActions.getContextUsage).not.toHaveBeenCalled();
-    await act(async () => {
-      document.body
-        .querySelector<HTMLButtonElement>('button[title="Pane context usage"]')!
-        .click();
-    });
+    const click = async (label: string) =>
+      act(async () =>
+        Array.from(document.querySelectorAll('button'))
+          .find((b) => b.textContent === label || b.title === label)!
+          .click(),
+      );
+    await click('Pane context usage');
     expect(mockWorkspace.client.sessionContextUsage).toHaveBeenCalledWith(
       'pane-session',
       { detail: true, silent: true },
@@ -5886,12 +5888,10 @@ describe('task activity key', () => {
     // The payload must reach the panel, not just the call site.
     expect(document.body.textContent).toContain('pane-only-model');
     expect(secondary).not.toHaveBeenCalled();
-    const click = async (label: string) =>
-      act(async () =>
-        Array.from(document.querySelectorAll('button'))
-          .find((b) => b.textContent === label || b.title === label)!
-          .click(),
-      );
+    secondary.mockRejectedValueOnce(new Error('temporary'));
+    await click('Inspect');
+    expect(document.body.textContent).toContain('Refresh the context panel');
+    await click('Pane context usage');
     await click('Inspect');
     expect(document.body.textContent).toContain('private-pane-value');
     expect(
@@ -5899,7 +5899,8 @@ describe('task activity key', () => {
     ).not.toMatch(/private-pane-value|context-item:/);
     await click('Pane context usage');
     await click('Inspect');
-    expect(secondary).toHaveBeenCalledExactlyOnceWith('pane-session', opts);
+    expect(secondary).toHaveBeenCalledTimes(2);
+    expect(secondary).toHaveBeenLastCalledWith('pane-session', opts);
   });
 
   it('restores a primary-session context tab through the live session actions', async () => {

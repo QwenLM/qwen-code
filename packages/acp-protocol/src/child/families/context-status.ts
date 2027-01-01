@@ -295,9 +295,23 @@ export interface ServeSessionContextUsageMessagesStatus {
 export const DEFAULT_CONTEXT_MESSAGES_LIMIT = 50;
 export const MAX_CONTEXT_MESSAGES_LIMIT = 100;
 
+const ALLOWED_CONTEXT_USAGE_MESSAGES_KEYS = new Set([
+  'sessionId',
+  '_meta',
+  'offset',
+  'limit',
+  'sort',
+  'filter',
+]);
+
 export function parseContextUsageMessagesOptions(
   params: Record<string, unknown>,
 ): ServeSessionContextUsageMessagesOptions | undefined {
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && !ALLOWED_CONTEXT_USAGE_MESSAGES_KEYS.has(key)) {
+      return undefined;
+    }
+  }
   const { offset, limit, sort, filter } = params;
   if (
     offset !== undefined &&
@@ -354,9 +368,24 @@ export interface ServeSessionContextUsageItemOptions {
   snapshotRevision?: string;
 }
 
+const ALLOWED_CONTEXT_USAGE_ITEM_KEYS = new Set([
+  'sessionId',
+  '_meta',
+  'category',
+  'itemKey',
+  'part',
+  'maxBytes',
+  'snapshotRevision',
+]);
+
 export function parseContextUsageItemOptions(
   params: Record<string, unknown>,
 ): ServeSessionContextUsageItemOptions | undefined {
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && !ALLOWED_CONTEXT_USAGE_ITEM_KEYS.has(key)) {
+      return undefined;
+    }
+  }
   const { category, itemKey, part, maxBytes, snapshotRevision } = params;
   if (
     category !== 'systemPrompt' &&
@@ -405,7 +434,8 @@ export function parseContextUsageItemOptions(
   }
   if (
     snapshotRevision !== undefined &&
-    (typeof snapshotRevision !== 'string' ||
+    (category !== 'messages' ||
+      typeof snapshotRevision !== 'string' ||
       !snapshotRevision.trim() ||
       snapshotRevision.length > 256 ||
       snapshotRevision.includes('\0'))

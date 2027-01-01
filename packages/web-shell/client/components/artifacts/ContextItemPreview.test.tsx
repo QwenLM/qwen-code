@@ -123,6 +123,7 @@ it('keeps grouped names, duplicate file keys and skill parts distinct, with no m
   expect(disk).toHaveBeenCalledExactlyOnceWith(legacyFile);
   act(() => view.render(<ContextUsageMessage compact status={status} />));
   expect(container.querySelector('button')).toBeNull();
+  expect(container.textContent).toContain('Skill tool');
 });
 
 it('opens the messages inspector only outside static HTML export', () => {

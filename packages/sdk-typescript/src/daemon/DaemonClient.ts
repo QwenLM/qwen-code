@@ -5056,7 +5056,7 @@ export class DaemonClient {
   }
 
   private readonly contextUsageRequests = makeContextUsageRequests(
-    (capability) => this.requireCapability(capability),
+    () => this.capabilities(),
     <T>(path: string, label: string, clientId?: string) =>
       this.fetchWithTimeout(
         this.baseUrl + path,

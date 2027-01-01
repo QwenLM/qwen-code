@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it, vi } from 'vitest';
 import {
   createActionsHarness,
@@ -29,6 +35,10 @@ describe('context inspection action', () => {
     const opts = { category: 'systemPrompt' } as const;
     await expect(inspect(opts)).resolves.toBe(status);
     expect(contextUsageItem).toHaveBeenCalledWith(opts);
+    await expect(
+      inspect({ category: 'messages', itemKey: '0' }),
+    ).rejects.toThrow('not supported');
+    expect(contextUsageItem).toHaveBeenCalledTimes(1);
     features.pop();
     expect(actions.getContextUsageItem).toBeUndefined();
     await expect(inspect(opts)).rejects.toThrow('not supported');

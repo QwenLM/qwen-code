@@ -149,4 +149,47 @@ describe('restoreContextMessagesTab', () => {
     expect(primaryMessages).not.toHaveBeenCalled();
     expect(primaryItem).not.toHaveBeenCalled();
   });
+
+  it('exposes secondary context inspection readers dynamically once capabilities negotiate', async () => {
+    let negotiated = false;
+    const client = {
+      sessionContextUsage: vi.fn(),
+      sessionContextUsageMessages: vi.fn().mockResolvedValue({ entries: [] }),
+      sessionContextUsageItem: vi.fn().mockResolvedValue({ item: 'ok' }),
+    };
+    const actions = {
+      getContextUsage: vi.fn(),
+      get getContextUsageItem() {
+        return negotiated ? vi.fn() : undefined;
+      },
+      get getContextUsageMessages() {
+        return negotiated ? vi.fn() : undefined;
+      },
+    } as unknown as DaemonSessionActions;
+    const bound = bindSecondaryContextUsageActions(
+      actions,
+      'pane-session',
+      client,
+    );
+    expect(bound.getContextUsageItem).toBeUndefined();
+    expect(bound.getContextUsageMessages).toBeUndefined();
+
+    negotiated = true;
+    expect(bound.getContextUsageItem).toBe(bound.getContextUsageItem);
+    expect(bound.getContextUsageMessages).toBe(bound.getContextUsageMessages);
+    await expect(
+      bound.getContextUsageItem!({ category: 'systemPrompt' }),
+    ).resolves.toEqual({ item: 'ok' });
+    await expect(
+      bound.getContextUsageMessages!({ offset: 0, limit: 50 }),
+    ).resolves.toEqual({ entries: [] });
+    expect(client.sessionContextUsageItem).toHaveBeenCalledWith(
+      'pane-session',
+      { category: 'systemPrompt' },
+    );
+    expect(client.sessionContextUsageMessages).toHaveBeenCalledWith(
+      'pane-session',
+      { offset: 0, limit: 50 },
+    );
+  });
 });

@@ -1311,6 +1311,56 @@ describe('acpRouteTable – query param coercion', () => {
     },
   );
 
+  it.each([
+    'maxbytes=1024',
+    'maxBytes=',
+    'maxBytes=1e5',
+    'maxBytes=1&maxBytes=2',
+    'snapshotRevision=v1&snapshotRevision=v2',
+  ])('rejects malformed context item query %s before ACP dispatch', (query) => {
+    expect(() =>
+      extract(
+        `/session/s1/context-usage/item?category=messages&itemKey=0&${query}`,
+        'GET',
+      ),
+    ).toThrow('Invalid context item parameters');
+  });
+
+  it('GET context-usage/messages coerces pagination and filter params', () => {
+    expect(
+      extract(
+        '/session/s1/context-usage/messages?offset=10&limit=25&sort=tokens_desc&filter=tool',
+        'GET',
+      ),
+    ).toEqual({
+      method: '_qwen/session/context_usage_messages',
+      params: {
+        sessionId: 's1',
+        offset: 10,
+        limit: 25,
+        sort: 'tokens_desc',
+        filter: 'tool',
+      },
+    });
+  });
+
+  it.each([
+    'unknown=1',
+    'offset=',
+    'offset=-1',
+    'offset=1e2',
+    'limit=abc',
+    'limit=10&limit=20',
+    'filter=all&filter=tool',
+  ])(
+    'rejects malformed context messages query %s before ACP dispatch',
+    (query) => {
+      expect(() =>
+        extract(`/session/s1/context-usage/messages?${query}`, 'GET'),
+      ).toThrow('Invalid context messages parameters');
+    },
+  );
+
   it('GET context-usage coerces detail to the boolean true', () => {
     const { method, params } = extract(
       '/session/s1/context-usage?detail=true',

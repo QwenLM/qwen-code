@@ -55,6 +55,7 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   authorizedMemoryCatalog,
   getAutoMemorySnapshot,
+  isMemoryCatalogUpdate,
   projectMemoryCatalogHistory,
   withoutAutoMemorySnapshots,
 } from '@qwen-code/qwen-code-core/memory/request-context.js';
@@ -305,7 +306,13 @@ function startupKind(text: string): StartupKind {
     return 'mcp_instructions';
   if (body.startsWith('Agent roster: available subagent_type values.'))
     return 'agent_roster';
-  if (body.startsWith("Today's date is ")) return 'environment';
+  if (
+    body.startsWith("Today's date is ") ||
+    body.startsWith(
+      'This is the Qwen Code. We are setting up the context for our chat.',
+    )
+  )
+    return 'environment';
   if (body.startsWith('Git snapshot at conversation start.'))
     return 'git_snapshot';
   if (body.startsWith('The following tools are reachable through '))
@@ -378,29 +385,292 @@ function measureStartupPrelude(
  * media is charged through the same resolution-aware estimator core uses
  * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
  */
+const MAX_SAFE_JSON_DEPTH = 32;
+const MAX_SAFE_JSON_NODES = 10_000;
+const MAX_SAFE_JSON_CHARS = 4 * 1024 * 1024;
+
+function tryUnboxBuiltin(
+  value: object,
+): { matched: true; result: unknown } | { matched: false } {
+  try {
+    const time = Date.prototype.getTime.call(value);
+    return {
+      matched: true,
+      result: Number.isNaN(time)
+        ? null
+        : Date.prototype.toISOString.call(value),
+    };
+  } catch {
+    // Not a genuine Date internal slot.
+  }
+  try {
+    return { matched: true, result: Number.prototype.valueOf.call(value) };
+  } catch {
+    // Not a genuine Number wrapper.
+  }
+  try {
+    return { matched: true, result: String.prototype.valueOf.call(value) };
+  } catch {
+    // Not a genuine String wrapper.
+  }
+  try {
+    return { matched: true, result: Boolean.prototype.valueOf.call(value) };
+  } catch {
+    // Not a genuine Boolean wrapper.
+  }
+  return { matched: false };
+}
+
+function consumeBudget(
+  budget: { remaining: number; chars: number },
+  chars = 1,
+): boolean {
+  if (budget.remaining <= 0 || budget.chars < chars) {
+    budget.chars = 0;
+    return false;
+  }
+  budget.remaining -= 1;
+  budget.chars -= chars;
+  return true;
+}
+
+function clipTextToBudget(
+  text: string,
+  budget: { remaining: number; chars: number },
+): string {
+  if (budget.remaining <= 0 || budget.chars <= 0) return '(truncated)';
+  budget.remaining -= 1;
+  if (text.length <= budget.chars) {
+    budget.chars -= text.length;
+    return text;
+  }
+  const kept = text.slice(0, budget.chars);
+  budget.chars = 0;
+  return `${kept}… (truncated)`;
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeArrayLength(arr: unknown[]): number | undefined {
+  try {
+    const length: unknown = arr.length;
+    return typeof length === 'number' && Number.isFinite(length) && length >= 0
+      ? length
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeUnboxStringValue(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object') {
+    try {
+      return String.prototype.valueOf.call(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function prepareJsonValue(
+  value: unknown,
+  seen: WeakSet<object>,
+  budget: { remaining: number; chars: number },
+  depth: number,
+): unknown {
+  if (typeof value === 'function' || typeof value === 'symbol') {
+    consumeBudget(budget, 4);
+    return undefined;
+  }
+  if (typeof value === 'bigint') {
+    return clipTextToBudget(value.toString(), budget);
+  }
+  if (typeof value === 'string') {
+    return clipTextToBudget(value, budget);
+  }
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return consumeBudget(budget, 8) ? value : '(truncated)';
+  }
+  if (!consumeBudget(budget, 4)) return '(truncated)';
+  const builtin = tryUnboxBuiltin(value);
+  if (builtin.matched) {
+    if (typeof builtin.result === 'string') {
+      return clipTextToBudget(builtin.result, budget);
+    }
+    return consumeBudget(budget, 8) ? builtin.result : '(truncated)';
+  }
+  if (depth >= MAX_SAFE_JSON_DEPTH) return '(max depth)';
+  if (seen.has(value)) return '(circular)';
+  seen.add(value);
+  try {
+    if (safeIsArray(value)) {
+      const arr = value as unknown[];
+      const length = safeArrayLength(arr);
+      if (length === undefined) return '(unreadable)';
+      const out: unknown[] = [];
+      for (let i = 0; i < length; i++) {
+        if (budget.remaining <= 0 || budget.chars <= 0) {
+          out.push('(truncated)');
+          break;
+        }
+        let item: unknown;
+        try {
+          item = arr[i];
+        } catch {
+          if (!consumeBudget(budget, 12)) {
+            out.push('(truncated)');
+            break;
+          }
+          out.push('(unreadable)');
+          continue;
+        }
+        out.push(prepareJsonValue(item, seen, budget, depth + 1));
+      }
+      return out;
+    }
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return '(unreadable)';
+    }
+    const record = value as Record<string, unknown>;
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of keys) {
+      if (!consumeBudget(budget, key.length + 4)) {
+        out['...'] = '(truncated)';
+        break;
+      }
+      let entry: unknown;
+      try {
+        entry = record[key];
+      } catch {
+        out[key] = '(unreadable)';
+        continue;
+      }
+      if (typeof entry === 'function' || typeof entry === 'symbol') continue;
+      out[key] = prepareJsonValue(entry, seen, budget, depth + 1);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function safeJsonStringify(value: unknown, space?: number): string {
+  try {
+    const prepared = prepareJsonValue(
+      value,
+      new WeakSet<object>(),
+      { remaining: MAX_SAFE_JSON_NODES, chars: MAX_SAFE_JSON_CHARS },
+      0,
+    );
+    return JSON.stringify(prepared, null, space) ?? 'null';
+  } catch {
+    return '"(unserializable)"';
+  }
+}
+
+function safeReadOwn(record: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function safeMediaPartForEstimate(part: Part): Part {
+  const record = part as unknown as Record<string, unknown>;
+  const rawSig = safeReadOwn(record, 'thoughtSignature');
+  const thoughtSignature =
+    typeof rawSig === 'string' ? { thoughtSignature: rawSig } : {};
+  const inlineRaw = safeReadOwn(record, 'inlineData');
+  if (inlineRaw && typeof inlineRaw === 'object' && !safeIsArray(inlineRaw)) {
+    const inline = inlineRaw as Record<string, unknown>;
+    const mimeRaw = safeUnboxStringValue(safeReadOwn(inline, 'mimeType'));
+    const dataRaw = safeUnboxStringValue(safeReadOwn(inline, 'data'));
+    if (mimeRaw !== undefined || dataRaw !== undefined) {
+      return {
+        inlineData: {
+          mimeType: mimeRaw && mimeRaw.length > 0 ? mimeRaw : 'binary',
+          ...(dataRaw !== undefined ? { data: dataRaw } : {}),
+        },
+        ...thoughtSignature,
+      };
+    }
+  }
+  const fileRaw = safeReadOwn(record, 'fileData');
+  if (fileRaw && typeof fileRaw === 'object' && !safeIsArray(fileRaw)) {
+    const file = fileRaw as Record<string, unknown>;
+    const mimeRaw = safeUnboxStringValue(safeReadOwn(file, 'mimeType'));
+    const uriRaw = safeUnboxStringValue(safeReadOwn(file, 'fileUri'));
+    if (mimeRaw !== undefined || uriRaw !== undefined) {
+      return {
+        fileData: {
+          mimeType: mimeRaw && mimeRaw.length > 0 ? mimeRaw : 'binary',
+          ...(uriRaw !== undefined ? { fileUri: uriRaw } : {}),
+        },
+        ...thoughtSignature,
+      };
+    }
+  }
+  if (inlineRaw && typeof inlineRaw === 'object' && !safeIsArray(inlineRaw)) {
+    return { inlineData: { mimeType: 'binary' }, ...thoughtSignature };
+  }
+  if (fileRaw && typeof fileRaw === 'object' && !safeIsArray(fileRaw)) {
+    return { fileData: { mimeType: 'binary' }, ...thoughtSignature };
+  }
+  return { ...thoughtSignature };
+}
+
 export function estimateFunctionResponseTokens(
   part: Part,
   imageTokenEstimate: number,
   countText: CountText,
 ): number {
-  const response = part.functionResponse!;
+  const response = part.functionResponse as unknown as Record<string, unknown>;
   let tokens = countText(
-    JSON.stringify({
-      id: response.id,
-      name: response.name,
-      response: response.response,
+    safeJsonStringify({
+      id: safeReadOwn(response, 'id'),
+      name: safeReadOwn(response, 'name'),
+      response: safeReadOwn(response, 'response'),
     }),
   );
   // Same carrier core's slimmer strips, read the same way.
-  const nested = (response as { parts?: unknown }).parts;
-  if (Array.isArray(nested)) {
-    for (const inner of nested as Part[]) {
-      if (inner.inlineData || inner.fileData) {
+  const nested = safeReadOwn(response, 'parts');
+  if (safeIsArray(nested)) {
+    const length = safeArrayLength(nested);
+    if (length === undefined) return tokens;
+    const maxParts = Math.min(length, MAX_SAFE_JSON_NODES);
+    for (let i = 0; i < maxParts; i++) {
+      let inner: unknown;
+      try {
+        inner = nested[i];
+      } catch {
+        continue;
+      }
+      if (!inner || typeof inner !== 'object') continue;
+      const innerRecord = inner as Record<string, unknown>;
+      if (
+        safeReadOwn(innerRecord, 'inlineData') ||
+        safeReadOwn(innerRecord, 'fileData')
+      ) {
+        const safeInner = safeMediaPartForEstimate(inner as Part);
         tokens += Math.ceil(
-          estimatePartChars(inner, imageTokenEstimate) / TOKEN_TO_CHAR_RATIO,
+          estimatePartChars(safeInner, imageTokenEstimate) /
+            TOKEN_TO_CHAR_RATIO,
         );
-      } else if (typeof inner.text === 'string') {
-        tokens += countText(inner.text);
+      } else {
+        const text = safeReadOwn(innerRecord, 'text');
+        if (typeof text === 'string') tokens += countText(text);
       }
     }
   }
@@ -424,9 +694,14 @@ export function consumeBilledSkillBody(
   billedSkillBodies: Set<string>,
 ): boolean {
   if (billedSkillBodies.size === 0) return false;
-  const output = (
-    part.functionResponse?.response as { output?: unknown } | undefined
-  )?.output;
+  const responseObj = safeReadOwn(
+    (part.functionResponse ?? {}) as unknown as Record<string, unknown>,
+    'response',
+  );
+  const output =
+    responseObj && typeof responseObj === 'object'
+      ? safeReadOwn(responseObj as Record<string, unknown>, 'output')
+      : undefined;
   if (typeof output !== 'string') return false;
   if (billedSkillBodies.delete(output)) return true;
   for (const body of billedSkillBodies) {
@@ -475,14 +750,20 @@ function estimateConversationTokens(
         // side-query transport guard's floor is that guard's own, for a 400
         // nothing recovers from (#17321).
         tokens += Math.ceil(
-          estimatePartChars(part, billing.imageTokenEstimate) /
-            TOKEN_TO_CHAR_RATIO,
+          estimatePartChars(
+            safeMediaPartForEstimate(part),
+            billing.imageTokenEstimate,
+          ) / TOKEN_TO_CHAR_RATIO,
         );
       } else if (part.functionCall) {
-        tokens += countText(JSON.stringify(part.functionCall));
+        tokens += countText(safeJsonStringify(part.functionCall));
       } else if (part.functionResponse) {
+        const responseName = safeReadOwn(
+          part.functionResponse as unknown as Record<string, unknown>,
+          'name',
+        );
         if (
-          part.functionResponse.name === ToolNames.SKILL &&
+          responseName === ToolNames.SKILL &&
           consumeBilledSkillBody(part, remainingSkillBodies)
         ) {
           continue;
@@ -552,8 +833,7 @@ export interface ResolvedContextSnapshot {
   instructionFiles: ParsedMemoryFile[];
   autoMemory: {
     policy: string;
-    retainedSnapshots: string[];
-    pendingSnapshot?: string;
+    catalog: Array<{ text: string; update: boolean; pending: boolean }>;
     tokens: number;
   };
   tools: {
@@ -592,11 +872,6 @@ export async function resolveContextSnapshot(
     : (activeChat?.getHistoryShallow?.() ?? activeChat?.getHistory?.() ?? []);
   // Determine the boundary before filtering; catalog-only entries can disappear.
   const preludeLength = getStartupContextLength(history);
-  const compressedPrefixLength = Math.max(
-    0,
-    getStartupContextLength(history, { includeCompressed: true }) -
-      preludeLength,
-  );
   const prelude = measureStartupPrelude(
     withoutAutoMemorySnapshots(history.slice(0, preludeLength)),
     preludeLength,
@@ -605,6 +880,12 @@ export async function resolveContextSnapshot(
   const conversationHistory = withoutAutoMemorySnapshots(
     history.slice(preludeLength),
   );
+  const compressedPrefixLength =
+    getStartupContextLength(conversationHistory) === 0
+      ? getStartupContextLength(conversationHistory, {
+          includeCompressed: true,
+        })
+      : 0;
   // Skill-listing reminders appended after the prelude are listing cost, not
   // conversation, and are billed with the startup listing under `skills`.
   const tailSkillListings = measureTailSkillListings(
@@ -724,29 +1005,25 @@ export async function resolveContextSnapshot(
         catalog,
       )
     : visible;
-  const extractSnapshots = (contents: Content[]) =>
-    contents.flatMap((content) =>
-      (content.parts ?? [])
-        .filter(
-          (part) =>
-            part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true &&
-            typeof part.text === 'string' &&
-            part.text.length > 0,
-        )
-        .map((part) => part.text!),
-    );
-  const projectedSnapshots = extractSnapshots(projected);
-  const hasProjectedPending =
-    typeof pending?.text === 'string' &&
-    pending.text.length > 0 &&
-    projectedSnapshots.at(-1) === pending.text;
-  const retainedSnapshots = hasProjectedPending
-    ? projectedSnapshots.slice(0, -1)
-    : projectedSnapshots;
-  const pendingSnapshot = hasProjectedPending ? pending.text : undefined;
+  const catalogParts = projected.flatMap((content) =>
+    (content.parts ?? []).flatMap((part) => {
+      if (
+        !part.text ||
+        part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true
+      )
+        return [];
+      return [
+        {
+          text: part.text,
+          update: isMemoryCatalogUpdate(part),
+          pending: part === pending,
+        },
+      ];
+    }),
+  );
   const autoMemoryTokens =
     countText(autoMemory) +
-    projectedSnapshots.reduce((sum, text) => sum + countText(text), 0);
+    catalogParts.reduce((sum, part) => sum + countText(part.text), 0);
 
   const skillTool = allTools.find((tool) => tool.name === ToolNames.SKILL);
   const loadedContentNames: ReadonlyMap<string, string> =
@@ -819,8 +1096,7 @@ export async function resolveContextSnapshot(
     instructionFiles,
     autoMemory: {
       policy: autoMemory,
-      retainedSnapshots,
-      pendingSnapshot,
+      catalog: catalogParts,
       tokens: autoMemoryTokens,
     },
     tools: {

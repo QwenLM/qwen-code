@@ -32,19 +32,54 @@ interface ContextUsageClient {
   ): ReturnType<ReadItem>;
 }
 
+export function isSessionUsagePanelTab(
+  tab: ArtifactPanelTab,
+): tab is Extract<
+  ArtifactPanelTab,
+  { kind: 'token_usage' | 'context_usage' | 'context_messages' }
+> {
+  return (
+    tab.kind === 'token_usage' ||
+    tab.kind === 'context_usage' ||
+    tab.kind === 'context_messages'
+  );
+}
+
 export function bindSecondaryContextUsageActions(
   sessionActions: DaemonSessionActions,
   sessionId: string,
   client: ContextUsageClient,
 ): DaemonSessionActions {
+  const readItem: ReadItem = (opts) => {
+    if (!sessionActions.getContextUsageItem) {
+      return Promise.reject(new Error('Context inspection is not supported'));
+    }
+    if (
+      (opts.category === 'messages' || opts.snapshotRevision !== undefined) &&
+      !sessionActions.getContextUsageMessages
+    ) {
+      return Promise.reject(
+        new Error('Context messages inspection is not supported'),
+      );
+    }
+    return client.sessionContextUsageItem(sessionId, opts);
+  };
+  const readMessages: ReadMessages = (opts) => {
+    if (!sessionActions.getContextUsageMessages) {
+      return Promise.reject(
+        new Error('Context messages inspection is not supported'),
+      );
+    }
+    return client.sessionContextUsageMessages(sessionId, opts);
+  };
   return {
     ...sessionActions,
-    getContextUsageItem: sessionActions.getContextUsageItem
-      ? (opts) => client.sessionContextUsageItem(sessionId, opts)
-      : undefined,
-    getContextUsageMessages: sessionActions.getContextUsageMessages
-      ? (opts) => client.sessionContextUsageMessages(sessionId, opts)
-      : undefined,
+    get getContextUsageItem() {
+      return sessionActions.getContextUsageItem ? readItem : undefined;
+    },
+    get getContextUsageMessages() {
+      return sessionActions.getContextUsageMessages ? readMessages : undefined;
+    },
     getContextUsage: (opts) => client.sessionContextUsage(sessionId, opts),
   };
 }
@@ -53,8 +88,13 @@ export function restoreContextMessagesTab(
   tab: ContextMessagesTab,
   connectionSessionId: string | null | undefined,
   sessionActions: DaemonSessionActions,
-  client: ContextUsageClient,
+  client: Pick<
+    ContextUsageClient,
+    'sessionContextUsageMessages' | 'sessionContextUsageItem'
+  >,
+  managedMode = false,
 ): ContextMessagesTab | undefined {
+  if (managedMode) return undefined;
   const sessionId = tab.sessionId;
   const {
     getContextUsageMessages: readMessages,
@@ -66,7 +106,24 @@ export function restoreContextMessagesTab(
   }
   return {
     ...tab,
-    readMessages: (opts) => client.sessionContextUsageMessages(sessionId, opts),
-    readItem: (opts) => client.sessionContextUsageItem(sessionId, opts),
+    readMessages: (opts) => {
+      if (!sessionActions.getContextUsageMessages) {
+        return Promise.reject(
+          new Error('Context messages inspection is not supported'),
+        );
+      }
+      return client.sessionContextUsageMessages(sessionId, opts);
+    },
+    readItem: (opts) => {
+      if (
+        !sessionActions.getContextUsageItem ||
+        !sessionActions.getContextUsageMessages
+      ) {
+        return Promise.reject(
+          new Error('Context messages inspection is not supported'),
+        );
+      }
+      return client.sessionContextUsageItem(sessionId, opts);
+    },
   };
 }

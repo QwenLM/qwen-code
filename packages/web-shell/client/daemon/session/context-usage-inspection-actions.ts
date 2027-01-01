@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2027 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -34,12 +34,15 @@ export function createContextUsageInspectionActions(
     getContextUsageItem: async (opts) => {
       const session = deps.getSession();
       if (!session) throw new Error('Daemon session is not connected');
-      if (
-        !deps
-          .getCapabilities()
-          ?.features.includes('session_context_usage_content')
-      ) {
+      const features = deps.getCapabilities()?.features;
+      if (!features?.includes('session_context_usage_content')) {
         throw new Error('Context inspection is not supported');
+      }
+      if (
+        (opts.category === 'messages' || opts.snapshotRevision !== undefined) &&
+        !features.includes('session_context_usage_messages')
+      ) {
+        throw new Error('Context messages inspection is not supported');
       }
       return deps.withTimeout(
         session.contextUsageItem(opts),

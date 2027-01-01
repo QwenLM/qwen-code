@@ -2277,7 +2277,6 @@ export function currentServeFeaturesForRunQwenServe(
   featureOptions: trustedChannels.ServeFeatureOptions = {},
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
-    contextInspectionAvailable: getServeHost().supportsContextInspection,
     executionSandboxEnabled: featureOptions.executionSandboxEnabled === true,
     hostedHarness: opts.profile === 'hosted-harness',
     requireAuth: opts.requireAuth === true,
@@ -2296,6 +2295,9 @@ export function currentServeFeaturesForRunQwenServe(
       opts.profile !== 'hosted-harness' && !opts.experimentalPairedEngines,
     userSkillActivationAvailable: true,
     sessionShellCommandEnabled,
+    sessionContextUsageItemAvailable: getServeHost().supportsContextUsageItem,
+    sessionContextUsageMessagesAvailable:
+      getServeHost().supportsContextUsageMessages,
     sessionArtifactsPersistenceAvailable,
     sessionGenerationAvailable: true,
     sessionBtwStreamAvailable: true,

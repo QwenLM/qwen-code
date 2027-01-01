@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import type { Content, Part } from '@google/genai';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
@@ -25,6 +26,8 @@ import {
   consumeBilledSkillBody,
   estimateFunctionResponseTokens,
   resolveContextSnapshot,
+  safeJsonStringify,
+  safeMediaPartForEstimate,
   type ResolvedContextSnapshot,
 } from './contextCommand.js';
 
@@ -111,52 +114,399 @@ function compactPreview(text: string, limit = MAX_PREVIEW_CHARS): string {
 
 function mediaTokenEstimate(part: Part, imageTokenEstimate: number): number {
   return Math.ceil(
-    estimatePartChars(part, imageTokenEstimate) / TOKEN_TO_CHAR_RATIO,
+    estimatePartChars(safeMediaPartForEstimate(part), imageTokenEstimate) /
+      TOKEN_TO_CHAR_RATIO,
   );
+}
+
+const MAX_MIME_DISPLAY_CHARS = 128;
+
+function clampMimeType(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.length === 0) return undefined;
+  return raw.length > MAX_MIME_DISPLAY_CHARS
+    ? `${raw.slice(0, MAX_MIME_DISPLAY_CHARS)}…`
+    : raw;
 }
 
 function mediaPlaceholder(part: Part, tokens: number): string {
+  const safe = safeMediaPartForEstimate(part);
   const mimeType =
-    part.inlineData?.mimeType ?? part.fileData?.mimeType ?? 'binary';
+    clampMimeType(safe.inlineData?.mimeType ?? safe.fileData?.mimeType) ??
+    'binary';
   return `[media: ${mimeType}, ~${tokens} tokens (estimated)]`;
 }
 
-function functionResponseHasMedia(part: Part): boolean {
-  const nested = (part.functionResponse as { parts?: unknown } | undefined)
-    ?.parts;
+const MAX_SANITIZE_DEPTH = 32;
+const MAX_SANITIZE_NODES = 10_000;
+const MAX_SANITIZE_CHARS = 128 * 1024;
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeArrayLength(arr: unknown[]): number | undefined {
+  try {
+    const length: unknown = arr.length;
+    return typeof length === 'number' && Number.isFinite(length) && length >= 0
+      ? length
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadOwn(record: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeUnboxString(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object') {
+    try {
+      return String.prototype.valueOf.call(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function safeUnboxBuiltin(
+  value: object,
+): { matched: true; result: unknown } | { matched: false } {
+  try {
+    const time = Date.prototype.getTime.call(value);
+    return {
+      matched: true,
+      result: Number.isNaN(time)
+        ? null
+        : Date.prototype.toISOString.call(value),
+    };
+  } catch {
+    // Not a genuine Date internal slot.
+  }
+  try {
+    return { matched: true, result: Number.prototype.valueOf.call(value) };
+  } catch {
+    // Not a genuine Number wrapper.
+  }
+  try {
+    return { matched: true, result: String.prototype.valueOf.call(value) };
+  } catch {
+    // Not a genuine String wrapper.
+  }
+  try {
+    return { matched: true, result: Boolean.prototype.valueOf.call(value) };
+  } catch {
+    // Not a genuine Boolean wrapper.
+  }
+  return { matched: false };
+}
+
+function consumeSanitizeBudget(
+  state: { remaining: number; chars: number },
+  chars = 1,
+): boolean {
+  if (state.remaining <= 0 || state.chars < chars) {
+    state.chars = 0;
+    return false;
+  }
+  state.remaining -= 1;
+  state.chars -= chars;
+  return true;
+}
+
+function clipSanitizeText(
+  text: string,
+  state: { remaining: number; chars: number },
+): string {
+  if (state.remaining <= 0 || state.chars <= 0) return '(truncated)';
+  state.remaining -= 1;
+  if (text.length <= state.chars) {
+    state.chars -= text.length;
+    return text;
+  }
+  const kept = text.slice(0, state.chars);
+  state.chars = 0;
+  return `${kept}… (truncated)`;
+}
+
+function isMediaCarrierObject(
+  value: unknown,
+): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || safeIsArray(value)) return false;
+  const record = value as Record<string, unknown>;
   return (
-    Array.isArray(nested) &&
-    (nested as Part[]).some((inner) =>
-      Boolean(inner.inlineData || inner.fileData),
-    )
+    safeUnboxString(safeReadOwn(record, 'mimeType')) !== undefined ||
+    safeUnboxString(safeReadOwn(record, 'data')) !== undefined ||
+    safeUnboxString(safeReadOwn(record, 'fileUri')) !== undefined
   );
+}
+
+function normalizeMediaCarrierEntry(
+  kind: 'inlineData' | 'fileData',
+  entry: Record<string, unknown>,
+): Part {
+  const rawMime = safeUnboxString(safeReadOwn(entry, 'mimeType'));
+  const mimeType = rawMime && rawMime.length > 0 ? rawMime : 'binary';
+  if (kind === 'inlineData') {
+    const rawData = safeUnboxString(safeReadOwn(entry, 'data'));
+    return {
+      inlineData: {
+        mimeType,
+        ...(rawData !== undefined ? { data: rawData } : {}),
+      },
+    };
+  }
+  const rawUri = safeUnboxString(safeReadOwn(entry, 'fileUri'));
+  return {
+    fileData: {
+      mimeType,
+      ...(rawUri !== undefined ? { fileUri: rawUri } : {}),
+    },
+  };
+}
+
+function sanitizeNestedValue(
+  value: unknown,
+  imageTokenEstimate: number,
+  state: { hasMedia: boolean; remaining: number; chars: number },
+  seen: WeakSet<object>,
+  depth: number,
+): unknown {
+  if (typeof value === 'function' || typeof value === 'symbol') {
+    consumeSanitizeBudget(state, 4);
+    return undefined;
+  }
+  if (typeof value === 'bigint') {
+    return clipSanitizeText(value.toString(), state);
+  }
+  if (typeof value === 'string') {
+    return clipSanitizeText(value, state);
+  }
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return consumeSanitizeBudget(state, 8) ? value : '(truncated)';
+  }
+  if (!consumeSanitizeBudget(state, 4)) return '(truncated)';
+  const builtin = safeUnboxBuiltin(value);
+  if (builtin.matched) {
+    if (typeof builtin.result === 'string') {
+      return clipSanitizeText(builtin.result, state);
+    }
+    return consumeSanitizeBudget(state, 8) ? builtin.result : '(truncated)';
+  }
+  if (depth >= MAX_SANITIZE_DEPTH) return '(max depth)';
+  if (seen.has(value)) return '(circular)';
+  seen.add(value);
+  try {
+    if (safeIsArray(value)) {
+      const arr = value as unknown[];
+      const length = safeArrayLength(arr);
+      if (length === undefined) return '(unreadable)';
+      const out: unknown[] = [];
+      for (let i = 0; i < length; i++) {
+        if (state.remaining <= 0 || state.chars <= 0) {
+          out.push('(truncated)');
+          break;
+        }
+        let item: unknown;
+        try {
+          item = arr[i];
+        } catch {
+          if (!consumeSanitizeBudget(state, 12)) {
+            out.push('(truncated)');
+            break;
+          }
+          out.push('(unreadable)');
+          continue;
+        }
+        out.push(
+          sanitizeNestedValue(item, imageTokenEstimate, state, seen, depth + 1),
+        );
+      }
+      return out;
+    }
+    const record = value as Record<string, unknown>;
+    let keys: string[];
+    try {
+      keys = Object.keys(record);
+    } catch {
+      return '(unreadable)';
+    }
+    const hasInlineKey = keys.includes('inlineData');
+    const hasFileKey = keys.includes('fileData');
+    if (
+      hasInlineKey !== hasFileKey &&
+      keys.every(
+        (key) =>
+          key === 'inlineData' ||
+          key === 'fileData' ||
+          key === 'thoughtSignature' ||
+          key === 'partMetadata',
+      )
+    ) {
+      const mediaKey = hasInlineKey ? 'inlineData' : 'fileData';
+      const rawCarrier = safeReadOwn(record, mediaKey);
+      if (isMediaCarrierObject(rawCarrier)) {
+        state.hasMedia = true;
+        const normalized = normalizeMediaCarrierEntry(mediaKey, rawCarrier);
+        const placeholder = mediaPlaceholder(
+          normalized,
+          mediaTokenEstimate(normalized, imageTokenEstimate),
+        );
+        consumeSanitizeBudget(state, placeholder.length);
+        return placeholder;
+      }
+    }
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of keys) {
+      if (!consumeSanitizeBudget(state, key.length + 4)) {
+        out['...'] = '(truncated)';
+        break;
+      }
+      let entry: unknown;
+      try {
+        entry = record[key];
+      } catch {
+        out[key] = '(unreadable)';
+        continue;
+      }
+      if (typeof entry === 'function' || typeof entry === 'symbol') continue;
+      if (
+        (key === 'inlineData' || key === 'fileData') &&
+        isMediaCarrierObject(entry)
+      ) {
+        state.hasMedia = true;
+        const normalized = normalizeMediaCarrierEntry(key, entry);
+        const placeholder = mediaPlaceholder(
+          normalized,
+          mediaTokenEstimate(normalized, imageTokenEstimate),
+        );
+        consumeSanitizeBudget(state, placeholder.length);
+        out[key] = placeholder;
+        continue;
+      }
+      if (key === 'thoughtSignature') {
+        out[key] = '(signature omitted)';
+        continue;
+      }
+      out[key] = sanitizeNestedValue(
+        entry,
+        imageTokenEstimate,
+        state,
+        seen,
+        depth + 1,
+      );
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function sanitizeFunctionResponseWithMeta(
+  part: Part,
+  imageTokenEstimate: number,
+): { safe: Record<string, unknown>; hasMedia: boolean } {
+  const response = part.functionResponse;
+  if (!response || typeof response !== 'object') {
+    return { safe: {}, hasMedia: false };
+  }
+  const responseRecord = response as unknown as Record<string, unknown>;
+  const seen = new WeakSet<object>();
+  const responseState = {
+    hasMedia: false,
+    remaining: MAX_SANITIZE_NODES,
+    chars: MAX_SANITIZE_CHARS,
+  };
+  const rawId = safeReadOwn(responseRecord, 'id');
+  const rawName = safeReadOwn(responseRecord, 'name');
+  const payload = safeReadOwn(responseRecord, 'response');
+  const nested = safeReadOwn(responseRecord, 'parts');
+  const safe: Record<string, unknown> = {
+    ...(rawId !== undefined
+      ? {
+          id: sanitizeNestedValue(
+            rawId,
+            imageTokenEstimate,
+            responseState,
+            seen,
+            0,
+          ),
+        }
+      : {}),
+    name: sanitizeNestedValue(
+      rawName,
+      imageTokenEstimate,
+      responseState,
+      seen,
+      0,
+    ),
+    response: sanitizeNestedValue(
+      payload,
+      imageTokenEstimate,
+      responseState,
+      seen,
+      0,
+    ),
+  };
+  let hasMedia = responseState.hasMedia;
+  if (safeIsArray(nested)) {
+    const length = safeArrayLength(nested) ?? 0;
+    if (length > 0) {
+      const partsState = {
+        hasMedia: false,
+        remaining: MAX_SANITIZE_NODES,
+        chars: MAX_SANITIZE_CHARS,
+      };
+      const safeParts: unknown[] = [];
+      for (let i = 0; i < length; i++) {
+        if (!consumeSanitizeBudget(partsState, 16)) {
+          safeParts.push('(truncated)');
+          break;
+        }
+        let inner: unknown;
+        try {
+          inner = nested[i];
+        } catch {
+          safeParts.push('(unreadable)');
+          continue;
+        }
+        if (!inner || typeof inner !== 'object') {
+          safeParts.push('(omitted part)');
+          continue;
+        }
+        safeParts.push(
+          sanitizeNestedValue(inner, imageTokenEstimate, partsState, seen, 0),
+        );
+      }
+      hasMedia = hasMedia || partsState.hasMedia;
+      safe['parts'] = safeParts;
+    }
+  }
+  return { safe, hasMedia };
 }
 
 function sanitizeFunctionResponse(
   part: Part,
   imageTokenEstimate: number,
 ): Record<string, unknown> {
-  const response = part.functionResponse;
-  if (!response) return {};
-  const nested = (response as { parts?: unknown }).parts;
-  const safe: Record<string, unknown> = {
-    ...(response.id !== undefined ? { id: response.id } : {}),
-    name: response.name,
-    response: response.response,
-  };
-  if (Array.isArray(nested) && nested.length > 0) {
-    safe['parts'] = (nested as Part[]).map((inner) => {
-      if (inner.inlineData || inner.fileData) {
-        return mediaPlaceholder(
-          inner,
-          mediaTokenEstimate(inner, imageTokenEstimate),
-        );
-      }
-      if (typeof inner.text === 'string') return { text: inner.text };
-      return '(omitted part)';
-    });
-  }
-  return safe;
+  return sanitizeFunctionResponseWithMeta(part, imageTokenEstimate).safe;
+}
+
+function functionResponseHasMedia(
+  part: Part,
+  imageTokenEstimate: number,
+): boolean {
+  return sanitizeFunctionResponseWithMeta(part, imageTokenEstimate).hasMedia;
 }
 
 type PartKind = ContextMessagePartSummary['kind'];
@@ -203,7 +553,7 @@ function projectPart(
     } else if (role === 'user' && isTaskNotificationEnvelope(part.text)) {
       kind = 'task_notification';
       label = 'Task notification';
-    } else if (isWrappedSystemReminderPart(part)) {
+    } else if (role === 'user' && isWrappedSystemReminderPart(part)) {
       kind = 'system_reminder';
       label = 'System reminder';
     } else if (part.thought === true) {
@@ -223,29 +573,40 @@ function projectPart(
     previewText = compactPreview(part.text);
   } else if (part.inlineData || part.fileData) {
     kind = 'media';
-    mimeType = part.inlineData?.mimeType ?? part.fileData?.mimeType;
+    const safeMedia = safeMediaPartForEstimate(part);
+    const rawMime =
+      safeMedia.inlineData?.mimeType ?? safeMedia.fileData?.mimeType;
+    mimeType =
+      rawMime && rawMime !== 'binary' ? clampMimeType(rawMime) : undefined;
     label = mimeType ? `Media (${mimeType})` : 'Media';
     estimatedTokens = mediaTokenEstimate(part, imageTokenEstimate);
     messagesTokens = estimatedTokens;
     previewText = mediaPlaceholder(part, estimatedTokens);
   } else if (part.functionCall) {
     kind = 'function_call';
-    label = part.functionCall.name || 'Tool call';
-    estimatedTokens = countText(JSON.stringify(part.functionCall));
+    const callRecord = part.functionCall as unknown as Record<string, unknown>;
+    const rawName = safeReadOwn(callRecord, 'name');
+    label = typeof rawName === 'string' && rawName ? rawName : 'Tool call';
+    estimatedTokens = countText(safeJsonStringify(part.functionCall));
     messagesTokens = estimatedTokens;
     previewText = compactPreview(
-      `${label}(${JSON.stringify(part.functionCall.args ?? {})})`,
+      `${label}(${safeJsonStringify(safeReadOwn(callRecord, 'args') ?? {})})`,
     );
   } else if (part.functionResponse) {
     kind = 'function_response';
-    label = part.functionResponse.name || 'Tool response';
+    const respRecord = part.functionResponse as unknown as Record<
+      string,
+      unknown
+    >;
+    const rawName = safeReadOwn(respRecord, 'name');
+    label = typeof rawName === 'string' && rawName ? rawName : 'Tool response';
     estimatedTokens = estimateFunctionResponseTokens(
       part,
       imageTokenEstimate,
       countText,
     );
     if (
-      part.functionResponse.name === ToolNames.SKILL &&
+      rawName === ToolNames.SKILL &&
       consumeBilledSkillBody(part, ctx.remainingSkillBodies)
     ) {
       billedCategory = 'skills';
@@ -253,14 +614,18 @@ function projectPart(
     } else {
       messagesTokens = estimatedTokens;
     }
-    const output = (
-      part.functionResponse.response as { output?: unknown } | undefined
-    )?.output;
+    const responseObj = safeReadOwn(respRecord, 'response');
+    const output =
+      responseObj && typeof responseObj === 'object'
+        ? safeReadOwn(responseObj as Record<string, unknown>, 'output')
+        : undefined;
     previewText =
       typeof output === 'string'
         ? compactPreview(output)
         : compactPreview(
-            JSON.stringify(sanitizeFunctionResponse(part, imageTokenEstimate)),
+            safeJsonStringify(
+              sanitizeFunctionResponse(part, imageTokenEstimate),
+            ),
           );
   } else {
     kind = part.thought === true ? 'thought' : 'text';
@@ -302,10 +667,135 @@ function classifyEntry(
   if (role === 'user' && isDeliveredNotificationTurn(source)) {
     return 'task_notification';
   }
-  if (isSystemReminderContent(source)) return 'system_reminder';
+  if (role === 'user' && isSystemReminderContent(source)) {
+    return 'system_reminder';
+  }
   if (hasFunctionCall) return 'tool_call';
   if (hasFunctionResponse) return 'tool_response';
   return role;
+}
+
+function feedPrefixed(hash: ReturnType<typeof createHash>, raw: unknown) {
+  let value: string;
+  if (typeof raw === 'string') {
+    value = raw;
+  } else if (raw === null || raw === undefined) {
+    value = '';
+  } else if (typeof raw === 'object') {
+    value = safeJsonStringify(raw);
+  } else if (typeof raw === 'function') {
+    value = '(function)';
+  } else {
+    try {
+      value = String(raw);
+    } catch {
+      value = '(unreadable)';
+    }
+  }
+  hash.update(`${value.length}:`);
+  hash.update(value);
+  hash.update(';');
+}
+
+function computeSnapshotRevision(
+  entries: readonly ProjectedEntry[],
+  resolved: ResolvedContextSnapshot,
+  compressedPrefixCount: number,
+): string {
+  const hash = createHash('sha256');
+  feedPrefixed(
+    hash,
+    `${resolved.history.length}:${resolved.conversationHistory.length}:${resolved.conversationTokens}:${compressedPrefixCount}`,
+  );
+  for (const entry of entries) {
+    feedPrefixed(hash, entry.summary.role);
+    feedPrefixed(hash, entry.summary.kind);
+    feedPrefixed(hash, entry.summary.promptId ?? '');
+    feedPrefixed(hash, String(entry.parts.length));
+    for (const projectedPart of entry.parts) {
+      const part = projectedPart.original;
+      feedPrefixed(hash, projectedPart.kind);
+      feedPrefixed(hash, projectedPart.summary.billedCategory ?? '');
+      if (typeof part.text === 'string') {
+        feedPrefixed(hash, part.thought === true ? 'tt' : 't');
+        feedPrefixed(hash, part.text);
+      } else if (part.inlineData || part.fileData) {
+        feedPrefixed(hash, 'm');
+        if (part.inlineData) {
+          feedPrefixed(hash, 'i');
+          feedPrefixed(
+            hash,
+            typeof part.inlineData === 'object'
+              ? safeReadOwn(
+                  part.inlineData as unknown as Record<string, unknown>,
+                  'mimeType',
+                )
+              : part.inlineData,
+          );
+          feedPrefixed(
+            hash,
+            typeof part.inlineData === 'object'
+              ? safeReadOwn(
+                  part.inlineData as unknown as Record<string, unknown>,
+                  'data',
+                )
+              : undefined,
+          );
+        }
+        if (part.fileData) {
+          feedPrefixed(hash, 'f');
+          feedPrefixed(
+            hash,
+            typeof part.fileData === 'object'
+              ? safeReadOwn(
+                  part.fileData as unknown as Record<string, unknown>,
+                  'mimeType',
+                )
+              : part.fileData,
+          );
+          feedPrefixed(
+            hash,
+            typeof part.fileData === 'object'
+              ? safeReadOwn(
+                  part.fileData as unknown as Record<string, unknown>,
+                  'fileUri',
+                )
+              : undefined,
+          );
+        }
+      } else if (part.functionCall) {
+        feedPrefixed(hash, 'c');
+        feedPrefixed(hash, safeJsonStringify(part.functionCall));
+      } else if (part.functionResponse) {
+        const respRecord = part.functionResponse as unknown as Record<
+          string,
+          unknown
+        >;
+        feedPrefixed(hash, 'r');
+        feedPrefixed(
+          hash,
+          safeJsonStringify({
+            id: safeReadOwn(respRecord, 'id'),
+            name: safeReadOwn(respRecord, 'name'),
+            response: safeReadOwn(respRecord, 'response'),
+          }),
+        );
+        const nestedParts = safeReadOwn(respRecord, 'parts');
+        if (nestedParts !== undefined) {
+          feedPrefixed(hash, 'rp');
+          feedPrefixed(hash, safeJsonStringify(nestedParts));
+        }
+      } else {
+        feedPrefixed(hash, part.thought === true ? 'et' : 'e');
+      }
+      if (part.thoughtSignature) {
+        feedPrefixed(hash, 's');
+        feedPrefixed(hash, part.thoughtSignature);
+      }
+    }
+  }
+  const digest = hash.digest('hex').slice(0, 16);
+  return `v2:${resolved.history.length}:${resolved.conversationHistory.length}:${digest}`;
 }
 
 function projectContextMessages(resolved: ResolvedContextSnapshot): {
@@ -351,7 +841,10 @@ function projectContextMessages(resolved: ResolvedContextSnapshot): {
         (part) =>
           part.kind === 'media' ||
           (part.kind === 'function_response' &&
-            functionResponseHasMedia(part.original)),
+            functionResponseHasMedia(
+              part.original,
+              resolved.imageTokenEstimate,
+            )),
       );
       const primary =
         parts.find(
@@ -378,7 +871,11 @@ function projectContextMessages(resolved: ResolvedContextSnapshot): {
       return { source, summary, parts };
     },
   );
-  const snapshotRevision = `v1:${resolved.history.length}:${resolved.conversationHistory.length}:${resolved.conversationTokens}:${compressedPrefixCount}`;
+  const snapshotRevision = computeSnapshotRevision(
+    entries,
+    resolved,
+    compressedPrefixCount,
+  );
   return { entries, compressedPrefixCount, snapshotRevision };
 }
 
@@ -461,25 +958,30 @@ function renderPartBody(
   let body: string;
   switch (part.kind) {
     case 'function_call': {
-      const call = original.functionCall;
-      body = JSON.stringify(
+      const callRecord = (original.functionCall ?? {}) as unknown as Record<
+        string,
+        unknown
+      >;
+      const callId = safeReadOwn(callRecord, 'id');
+      body = safeJsonStringify(
         {
-          ...(call?.id !== undefined ? { id: call.id } : {}),
-          name: call?.name ?? '',
-          args: call?.args ?? {},
+          ...(callId !== undefined ? { id: callId } : {}),
+          name: safeReadOwn(callRecord, 'name') ?? '',
+          args: safeReadOwn(callRecord, 'args') ?? {},
         },
-        null,
         2,
       );
       break;
     }
-    case 'function_response':
-      body = JSON.stringify(
-        sanitizeFunctionResponse(original, imageTokenEstimate),
-        null,
-        2,
-      );
+    case 'function_response': {
+      const sanitized = sanitizeFunctionResponse(original, imageTokenEstimate);
+      try {
+        body = JSON.stringify(sanitized, null, 2) ?? 'null';
+      } catch {
+        body = '"(unserializable)"';
+      }
       break;
+    }
     case 'media':
       body = mediaPlaceholder(original, part.summary.estimatedTokens);
       break;

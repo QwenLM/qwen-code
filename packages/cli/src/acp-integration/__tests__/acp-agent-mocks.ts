@@ -1194,7 +1194,15 @@ vi.mock('../../ui/commands/contextCommand.js', () => ({
     allToolsTokens: 300,
     displayBuiltinToolsTokens: 100,
     displayMcpToolsTokens: 200,
-    skillToolDefinitionTokens: 0,
+    skillToolDefinitionTokens: 8,
+    startupContextItems: [
+      {
+        key: 'environment',
+        kind: 'environment',
+        label: 'Environment',
+        tokens: 4,
+      },
+    ],
     loadedSkillBodiesTokens: 0,
     memoryFilesTokens: 50,
     breakdown: { instructionFiles: 30, memoryFiles: 20 },

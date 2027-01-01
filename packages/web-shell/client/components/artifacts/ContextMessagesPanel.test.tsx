@@ -17,7 +17,10 @@ import type {
 import { I18nProvider } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { ContextUsagePanel } from './ContextUsagePanel';
-import { ContextMessagesPanel } from './ContextMessagesPanel';
+import {
+  ContextMessagesPanel,
+  ContextMessagesTabPanel,
+} from './ContextMessagesPanel';
 
 vi.mock('../../utils/clipboard', () => ({ writeClipboardText: vi.fn() }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -341,7 +344,54 @@ describe('ContextMessagesPanel', () => {
     await act(async () => {});
     await act(async () => buttonByText(stale.container, 'Load more')!.click());
     expect(stale.container.textContent).toContain('Context changed');
+    expect(buttonByText(stale.container, 'Load more')).toBeUndefined();
+    expect(buttonByText(stale.container, '#0')?.disabled).toBe(true);
     expect(stale.rerender).toBeDefined();
+
+    const networkFail = vi
+      .fn()
+      .mockResolvedValueOnce(
+        status({ entries: [entries[0]!], filteredEntries: 2, hasMore: true }),
+      )
+      .mockRejectedValueOnce(new Error('network down'));
+    const failedPage = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={networkFail}
+        readItem={readItem}
+      />,
+    );
+    await act(async () => {});
+    await act(async () =>
+      buttonByText(failedPage.container, 'Load more')!.click(),
+    );
+    expect(failedPage.container.textContent).toContain('Message unavailable');
+    expect(failedPage.container.textContent).not.toContain('Context changed');
+
+    const dupes = vi
+      .fn()
+      .mockResolvedValueOnce(
+        status({ entries: [entries[0]!], filteredEntries: 2, hasMore: true }),
+      )
+      .mockResolvedValueOnce(
+        status({
+          offset: 1,
+          entries: [entries[0]!, entries[1]!],
+          hasMore: false,
+        }),
+      );
+    const deduped = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={dupes}
+        readItem={readItem}
+      />,
+    );
+    await act(async () => {});
+    await act(async () =>
+      buttonByText(deduped.container, 'Load more')!.click(),
+    );
+    expect(deduped.container.querySelectorAll('li')).toHaveLength(2);
 
     const foreign = vi
       .fn()
@@ -478,6 +528,108 @@ describe('ContextMessagesPanel', () => {
     await act(async () => buttonByText(itemView.container, '#0')!.click());
     expect(itemView.container.textContent).toContain('Message unavailable');
     expect(itemView.container.querySelector('pre')).toBeNull();
+  });
+
+  it('does not fetch when readItem is missing and preserves state across reader closure re-renders', async () => {
+    const partialRead = vi.fn().mockResolvedValue(status());
+    const partial = render(
+      <ContextMessagesPanel sessionId="sess" readMessages={partialRead} />,
+    );
+    await act(async () => {});
+    expect(partialRead).not.toHaveBeenCalled();
+    expect(partial.container.textContent).toContain('Message unavailable');
+
+    const firstReader = vi
+      .fn()
+      .mockResolvedValue(
+        status({ entries: [entries[0]!], filteredEntries: 2, hasMore: true }),
+      );
+    const secondReader = vi
+      .fn()
+      .mockResolvedValue(
+        status({ offset: 1, entries: [entries[1]!], hasMore: false }),
+      );
+    const itemReader = vi.fn().mockResolvedValue(item);
+    const view = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={firstReader}
+        readItem={itemReader}
+      />,
+    );
+    await act(async () => {});
+    expect(firstReader).toHaveBeenCalledTimes(1);
+    await act(async () => buttonByText(view.container, '#0')!.click());
+    expect(view.container.querySelector('pre')?.textContent).toBe(
+      '<img src=x>hello',
+    );
+
+    // Re-rendering with fresh reader references for the same session must not
+    // discard loaded pages or expanded details.
+    view.rerender(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={secondReader}
+        readItem={vi.fn().mockResolvedValue(item)}
+      />,
+    );
+    await act(async () => {});
+    expect(secondReader).not.toHaveBeenCalled();
+    expect(view.container.querySelector('pre')?.textContent).toBe(
+      '<img src=x>hello',
+    );
+    await act(async () => buttonByText(view.container, 'Load more')!.click());
+    expect(secondReader).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).toContain('#1');
+
+    // Switching sessionId on a reused instance immediately hides prior
+    // session stats, entries, expanded detail, and Load more while loading.
+    const pendingNext = new Promise<DaemonSessionContextUsageMessagesStatus>(
+      () => {},
+    );
+    view.rerender(
+      <ContextMessagesPanel
+        sessionId="sess-next"
+        readMessages={vi.fn().mockReturnValue(pendingNext)}
+        readItem={itemReader}
+      />,
+    );
+    expect(view.container.textContent).not.toContain('Entries: 2 / 2');
+    expect(view.container.textContent).not.toContain('#0');
+    expect(view.container.querySelector('pre')).toBeNull();
+    expect(buttonByText(view.container, 'Load more')).toBeUndefined();
+
+    // Runtime capability revocation clears tab readers and ignores in-flight responses.
+    let resolveInFlight!: (
+      value: DaemonSessionContextUsageMessagesStatus,
+    ) => void;
+    const revocableRead = vi.fn(
+      () =>
+        new Promise<DaemonSessionContextUsageMessagesStatus>((resolve) => {
+          resolveInFlight = resolve;
+        }),
+    );
+    const tab = {
+      id: 'context-messages:sess',
+      kind: 'context_messages' as const,
+      title: 'Messages',
+      sessionId: 'sess',
+      readMessages: revocableRead,
+      readItem: itemReader,
+    };
+    const revocable = render(<ContextMessagesTabPanel tab={tab} />);
+    await act(async () => {});
+    expect(revocableRead).toHaveBeenCalledTimes(1);
+    revocable.rerender(
+      <ContextMessagesTabPanel
+        tab={{ ...tab, readMessages: undefined, readItem: undefined }}
+      />,
+    );
+    await act(async () => {
+      resolveInFlight(status());
+    });
+    expect(revocable.container.textContent).toContain('Message unavailable');
+    expect(revocable.container.textContent).not.toContain('#0');
   });
 });
 

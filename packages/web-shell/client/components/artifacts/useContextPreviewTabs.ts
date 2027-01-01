@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useEffect,
   useMemo,
   type Dispatch,
   type RefObject,
@@ -17,6 +18,7 @@ import {
   createContextPreview,
   type OpenContextPreview,
 } from './ContextItemPreview';
+import { restoreContextMessagesTab } from './context-messages-tabs';
 import type { TranscriptContextInspector } from './contextUsageView';
 
 export type OpenContextMessages = (
@@ -26,9 +28,33 @@ export type OpenContextMessages = (
   closeWithPane?: boolean,
 ) => void;
 
+export function useTranscriptContextInspector(
+  sessionId: string | null | undefined,
+  read: DaemonSessionActions['getContextUsageItem'],
+  open: OpenContextPreview | undefined,
+  closeWithPane = false,
+  readMessages?: DaemonSessionActions['getContextUsageMessages'],
+  openMessages?: OpenContextMessages,
+) {
+  return useMemo<TranscriptContextInspector | undefined>(() => {
+    if (!sessionId || !read || !open) return undefined;
+    return {
+      sessionId,
+      inspect: (request) => open(request, sessionId, read, closeWithPane),
+      ...(readMessages && openMessages
+        ? {
+            openMessages: () =>
+              openMessages(sessionId, readMessages, read, closeWithPane),
+          }
+        : {}),
+    };
+  }, [sessionId, read, open, closeWithPane, readMessages, openMessages]);
+}
+
 export function useContextPreviewTabs({
   sessionId,
   sessionActions,
+  client,
   artifactPanelTabsRef,
   setArtifactPanelTabs,
   setActiveArtifactPanelTabId,
@@ -38,6 +64,7 @@ export function useContextPreviewTabs({
 }: {
   sessionId: string | null | undefined;
   sessionActions?: DaemonSessionActions;
+  client?: Parameters<typeof restoreContextMessagesTab>[3];
   artifactPanelTabsRef: RefObject<ArtifactPanelTab[]>;
   setArtifactPanelTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>;
   setActiveArtifactPanelTabId: (id: string) => void;
@@ -65,9 +92,13 @@ export function useContextPreviewTabs({
           closeWithPane,
         ),
       };
-      setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === id) ? tabs : [...tabs, tab],
-      );
+      setArtifactPanelTabs((tabs) => {
+        const existing = tabs.find((item) => item.id === id);
+        if (!existing) return [...tabs, tab];
+        if (existing.kind !== 'file' || !existing.contextPreview?.failed)
+          return tabs;
+        return tabs.map((item) => (item === existing ? tab : item));
+      });
       setActiveArtifactPanelTabId(id);
       setArtifactPanelOpen(true);
     },
@@ -85,9 +116,22 @@ export function useContextPreviewTabs({
         readMessages,
         readItem,
       };
-      setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === id) ? tabs : [...tabs, tab],
-      );
+      setArtifactPanelTabs((tabs) => {
+        const existing = tabs.find((item) => item.id === id);
+        if (!existing) return [...tabs, tab];
+        if (existing.kind !== 'context_messages') return tabs;
+        return tabs.map((item) =>
+          item === existing
+            ? {
+                ...existing,
+                title: tab.title,
+                readMessages,
+                readItem,
+                closeWithPane: Boolean(existing.closeWithPane && closeWithPane),
+              }
+            : item,
+        );
+      });
       setActiveArtifactPanelTabId(id);
       setArtifactPanelOpen(true);
     },
@@ -98,32 +142,78 @@ export function useContextPreviewTabs({
       t,
     ],
   );
-  const contextInspector = useMemo<
-    TranscriptContextInspector | undefined
-  >(() => {
-    if (!sessionId || !readContextItem) return undefined;
-    return {
-      sessionId,
-      inspect: (request) =>
-        openContextPreview(request, sessionId, readContextItem),
-      ...(readContextMessages
-        ? {
-            openMessages: () =>
-              openContextMessages(
-                sessionId,
-                readContextMessages,
-                readContextItem,
-              ),
+  const contextMessagesTabSignature = artifactPanelTabsRef.current
+    .filter((tab) => tab.kind === 'context_messages')
+    .map(
+      (tab) =>
+        `${tab.id}:${tab.sessionId}:${Boolean(tab.readMessages && tab.readItem)}`,
+    )
+    .join('|');
+  useEffect(() => {
+    const enabled = Boolean(readContextItem && readContextMessages);
+    setArtifactPanelTabs((tabs) => {
+      let changed = false;
+      const nextTabs = tabs.map((tab) => {
+        if (tab.kind !== 'context_messages') return tab;
+        if (!enabled) {
+          if (tab.readMessages === undefined && tab.readItem === undefined) {
+            return tab;
           }
-        : {}),
-    };
+          changed = true;
+          return { ...tab, readMessages: undefined, readItem: undefined };
+        }
+        if (sessionId && tab.sessionId === sessionId) {
+          if (
+            tab.readMessages === readContextMessages &&
+            tab.readItem === readContextItem
+          ) {
+            return tab;
+          }
+          changed = true;
+          return {
+            ...tab,
+            readMessages: readContextMessages,
+            readItem: readContextItem,
+          };
+        }
+        if (
+          tab.readMessages === undefined &&
+          tab.readItem === undefined &&
+          sessionActions &&
+          client
+        ) {
+          const restored = restoreContextMessagesTab(
+            tab,
+            sessionId,
+            sessionActions,
+            client,
+          );
+          if (restored) {
+            changed = true;
+            return restored;
+          }
+        }
+        return tab;
+      });
+      return changed ? nextTabs : tabs;
+    });
   }, [
-    sessionId,
+    client,
+    contextMessagesTabSignature,
     readContextItem,
     readContextMessages,
-    openContextPreview,
-    openContextMessages,
+    sessionActions,
+    sessionId,
+    setArtifactPanelTabs,
   ]);
+  const contextInspector = useTranscriptContextInspector(
+    sessionId,
+    readContextItem,
+    openContextPreview,
+    false,
+    readContextMessages,
+    openContextMessages,
+  );
   const closeUsageTabs = useCallback(
     (sessionIds?: readonly string[], paneOnly = false) => {
       const sessions = sessionIds ? new Set(sessionIds) : undefined;
@@ -151,7 +241,8 @@ export function useContextPreviewTabs({
   );
   return {
     openContextPreview,
-    openContextMessages,
+    openContextMessages:
+      readContextItem && readContextMessages ? openContextMessages : undefined,
     contextInspector,
     closeUsageTabs,
   };

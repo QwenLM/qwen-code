@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2027 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -11,6 +11,17 @@ import {
   type ServeSessionContextUsageItemOptions,
   type ServeSessionContextUsageMessagesOptions,
 } from '@qwen-code/acp-bridge/status';
+import { getServeHost } from '../host.js';
+
+export function isContextUsageMethodAdvertised(method: string): boolean {
+  if (method.endsWith('/context_usage_item')) {
+    return getServeHost().supportsContextUsageItem === true;
+  }
+  if (method.endsWith('/context_usage_messages')) {
+    return getServeHost().supportsContextUsageMessages === true;
+  }
+  return true;
+}
 
 interface ContextUsageDispatchArgs {
   method: string;

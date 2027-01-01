@@ -209,6 +209,11 @@ import type { ComposerToolbarAction } from './ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
 import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
+import type { OpenContextPreview } from './artifacts/ContextItemPreview';
+import {
+  useTranscriptContextInspector,
+  type OpenContextMessages,
+} from './artifacts/useContextPreviewTabs';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { useSessionRecovery } from './SessionRecoveryBanner';
@@ -409,6 +414,8 @@ export interface ChatPaneProps {
   ) => void;
   registerContextUsageControls?: RegisterContextUsageControls;
   onBeforeContextCompress?: (sessionId: string) => void;
+  onInspectContextItem?: OpenContextPreview;
+  onOpenContextMessages?: OpenContextMessages;
   onOpenContextUsage?: (
     sessionId: string,
     sessionActions: DaemonSessionActions,
@@ -471,6 +478,8 @@ export function ChatPane({
   onPaneArtifactsChange,
   registerContextUsageControls,
   onBeforeContextCompress,
+  onInspectContextItem,
+  onOpenContextMessages,
   onOpenContextUsage,
   messageTurnOutputs,
   embedded = false,
@@ -2392,6 +2401,14 @@ export function ChatPane({
       connectionStatus: connection.status,
       hasSession: Boolean(connection.sessionId),
     });
+  const contextInspector = useTranscriptContextInspector(
+    connection.sessionId,
+    contextUsageAvailable ? actions.getContextUsageItem : undefined,
+    onInspectContextItem,
+    true,
+    contextUsageAvailable ? actions.getContextUsageMessages : undefined,
+    onOpenContextMessages,
+  );
   const observedContextUsageAvailable =
     contextUsageAvailable ||
     ((connection.contextWindow ?? 0) > 0 &&
@@ -3104,6 +3121,7 @@ export function ChatPane({
                         // Panes have no shell dispatch of their own; omit shell
                         // card actions rather than routing `!cmd` into a prompt.
                         sessionViewportComponent: DaemonTranscriptViewport,
+                        contextInspector,
                         sourceSessionId: connection.sessionId,
                         historyBoundary: transcriptHistory.boundary,
                         catchingUp: connection.catchingUp,

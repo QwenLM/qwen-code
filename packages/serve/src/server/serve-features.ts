@@ -167,7 +167,6 @@ export function createServeFeatures(
       const currentAcpHttpEnabled =
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
-        contextInspectionAvailable: getServeHost().supportsContextInspection,
         executionSandboxEnabled: sandboxed,
         sessionTransferDisabled: deps.sessionTransferDisabled,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
@@ -188,6 +187,10 @@ export function createServeFeatures(
         modelPreferencesAvailable: deps.modelPreferencesAvailable,
         userSkillActivationAvailable: deps.userSkillActivationAvailable,
         sessionShellCommandEnabled,
+        sessionContextUsageItemAvailable:
+          getServeHost().supportsContextUsageItem,
+        sessionContextUsageMessagesAvailable:
+          getServeHost().supportsContextUsageMessages,
         sessionArtifactsPersistenceAvailable,
         sessionGenerationAvailable: sessionGenerationAvailable(),
         sessionBtwStreamAvailable: sessionBtwStreamAvailable(),

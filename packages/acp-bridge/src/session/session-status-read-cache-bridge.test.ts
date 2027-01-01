@@ -159,6 +159,38 @@ function makeStatsStatus(
 }
 
 describe('bridge session status read cache (context, stats, sources)', () => {
+  it('forwards every context item read to the owning child without caching content', async () => {
+    const method = SERVE_STATUS_EXT_METHODS.sessionContextUsageItem;
+    let reads = 0;
+    const handle = makeChannel({
+      extMethodImpl: async (name, params) => {
+        if (name !== method) return {};
+        return { ...params, item: { content: String(++reads) } };
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const opts = {
+        category: 'skills',
+        itemKey: 'demo',
+        part: 'body',
+        maxBytes: 1024,
+      } as const;
+      for (const content of ['1', '2']) {
+        await expect(
+          bridge.getSessionContextUsageItem(sessionId, opts),
+        ).resolves.toMatchObject({
+          ...opts,
+          sessionId,
+          item: { content },
+        });
+      }
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('invalidates context and stats on the same event bus when a branch settles', async () => {
     const actualFactoryModule = await import('./session-status-read-cache.js');
     const handle = makeChannel({

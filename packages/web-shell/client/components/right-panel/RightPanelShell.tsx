@@ -172,22 +172,24 @@ export function RightPanelShell({
   const showAddMenu = Boolean(activeTab) && menuEntries.length > 0;
   const focusRequestRef = useRef(focusActiveTabRequest);
   useEffect(() => {
-    if (
-      focusActiveTabRequest === undefined ||
-      focusRequestRef.current === focusActiveTabRequest
-    ) {
-      return;
-    }
-    focusRequestRef.current = focusActiveTabRequest;
     const tab = tabRefs.current[activeIndex];
     if (!tab) return;
-    tab.focus({ preventScroll: true });
-    // Reveal the close button alongside the focused tab.
+    if (
+      focusActiveTabRequest !== undefined &&
+      focusRequestRef.current !== focusActiveTabRequest
+    ) {
+      focusRequestRef.current = focusActiveTabRequest;
+      tab.focus({ preventScroll: true });
+    } else {
+      const strip = tab.parentElement?.parentElement;
+      if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+    }
+    // Reveal the close button alongside the active tab.
     tab.parentElement?.scrollIntoView?.({
       block: 'nearest',
       inline: 'nearest',
     });
-  }, [activeIndex, focusActiveTabRequest]);
+  }, [activeIndex, activeTab?.id, focusActiveTabRequest]);
   const panelId = tabpanelAccessibility ? `${idPrefix}-panel` : undefined;
   const activeTabDomId =
     tabpanelAccessibility && activeTab

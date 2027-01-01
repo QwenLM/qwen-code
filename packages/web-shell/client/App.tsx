@@ -1004,6 +1004,7 @@ import {
 import { useContextPreviewTabs } from './components/artifacts/useContextPreviewTabs';
 import {
   bindSecondaryContextUsageActions,
+  isSessionUsagePanelTab,
   restoreContextMessagesTab,
 } from './components/artifacts/context-messages-tabs';
 import { createContextUsageMessageData } from './components/messages/ContextUsageMessage';
@@ -8901,6 +8902,7 @@ export function App({
                     connection.sessionId,
                     sessionActions,
                     workspace.client,
+                    managedModeRef.current,
                   );
                 case 'context_usage':
                 case 'token_usage': {
@@ -9001,9 +9003,7 @@ export function App({
           // the decision is pending, commit and let the settled sweep reclaim.
           !splitViewSettledRef.current ||
           !(
-            (tab.kind === 'token_usage' ||
-              tab.kind === 'context_usage' ||
-              tab.kind === 'context_messages') &&
+            isSessionUsagePanelTab(tab) &&
             tab.closeWithPane &&
             (mainViewRef.current !== 'split' ||
               tab.sessionId === undefined ||
@@ -9836,6 +9836,7 @@ export function App({
   } = useContextPreviewTabs({
     sessionId: connection.sessionId,
     sessionActions: managedMode ? undefined : sessionActions,
+    client: managedMode ? undefined : workspace.client,
     artifactPanelTabsRef,
     setArtifactPanelTabs,
     setActiveArtifactPanelTabId,
@@ -11965,13 +11966,7 @@ export function App({
   const paneBoundUsageTabsSignature = useMemo(
     () =>
       artifactPanelTabs
-        .filter(
-          (tab) =>
-            (tab.kind === 'token_usage' ||
-              tab.kind === 'context_usage' ||
-              tab.kind === 'context_messages') &&
-            tab.closeWithPane,
-        )
+        .filter((tab) => isSessionUsagePanelTab(tab) && tab.closeWithPane)
         .map((tab) => tab.id)
         .join('\0'),
     [artifactPanelTabs],
@@ -11987,9 +11982,7 @@ export function App({
       const orphans = Array.from(
         new Set(
           artifactPanelTabsRef.current.flatMap((tab) =>
-            (tab.kind === 'token_usage' ||
-              tab.kind === 'context_usage' ||
-              tab.kind === 'context_messages') &&
+            isSessionUsagePanelTab(tab) &&
             tab.closeWithPane &&
             tab.sessionId !== undefined &&
             !live.has(tab.sessionId)
@@ -31533,6 +31526,8 @@ export function App({
                     <McpAppVisibilityContext.Provider value={!activePanel && !artifactPanelFullscreen}>
                       <SplitView
                         {...embeddedChatPaneProps}
+                        onInspectContextItem={managedMode ? undefined : openContextPreview}
+                        onOpenContextMessages={managedMode ? undefined : openContextMessages}
                         sessionIds={splitSessionIds}
                         showSessionDetails={sessionActionItems.includes('details')}
                         // Mirror live pane add/remove back up so switching away

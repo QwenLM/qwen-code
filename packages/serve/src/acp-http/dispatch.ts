@@ -95,8 +95,10 @@ import {
 } from '../support/runtime/agent-session-source.js';
 
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
-import { dispatchContextUsageRequest } from './context-usage-dispatch.js';
-import { getServeHost } from '../host.js';
+import {
+  dispatchContextUsageRequest,
+  isContextUsageMethodAdvertised,
+} from './context-usage-dispatch.js';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import {
   isReservedLiveSessionSource,
@@ -327,6 +329,8 @@ type AddSessionArtifactInput = Parameters<
 >[1];
 
 const SESSION_SHELL_METHOD = `${QWEN_METHOD_NS}session/shell`;
+const CONTEXT_USAGE_ITEM_METHOD = `${QWEN_METHOD_NS}session/context_usage_item`;
+const CONTEXT_USAGE_MESSAGES_METHOD = `${QWEN_METHOD_NS}session/context_usage_messages`;
 const SSH_METHODS = new Set([
   'authenticate',
   'session/new',
@@ -421,8 +425,8 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   SESSION_SHELL_METHOD,
   `${QWEN_METHOD_NS}session/detach`,
   `${QWEN_METHOD_NS}session/context_usage`,
-  `${QWEN_METHOD_NS}session/context_usage_item`,
-  `${QWEN_METHOD_NS}session/context_usage_messages`,
+  CONTEXT_USAGE_ITEM_METHOD,
+  CONTEXT_USAGE_MESSAGES_METHOD,
   `${QWEN_METHOD_NS}session/tasks`,
   `${QWEN_METHOD_NS}session/task_runtime`,
   `${QWEN_METHOD_NS}session/agents`,
@@ -476,8 +480,8 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
 ];
 
 const TRUSTED_WORKSPACE_METHODS = new Set<string>([
-  `${QWEN_METHOD_NS}session/context_usage_item`,
-  `${QWEN_METHOD_NS}session/context_usage_messages`,
+  CONTEXT_USAGE_ITEM_METHOD,
+  CONTEXT_USAGE_MESSAGES_METHOD,
   `${QWEN_METHOD_NS}workspace/mcp`,
   `${QWEN_METHOD_NS}workspace/skills`,
   `${QWEN_METHOD_NS}workspace/providers`,
@@ -555,16 +559,11 @@ const WORKSPACE_GENERATION_MUTATION_METHODS = new Set<string>([
 function advertisedQwenVendorMethods(
   sessionShellCommandEnabled: boolean,
 ): string[] {
-  const inspection = getServeHost().supportsContextInspection;
-  return ALL_QWEN_VENDOR_METHODS.filter((method) => {
-    if (
-      method === `${QWEN_METHOD_NS}session/context_usage_item` ||
-      method === `${QWEN_METHOD_NS}session/context_usage_messages`
-    ) {
-      return inspection;
-    }
-    return sessionShellCommandEnabled || method !== SESSION_SHELL_METHOD;
-  });
+  return ALL_QWEN_VENDOR_METHODS.filter(
+    (method) =>
+      (sessionShellCommandEnabled || method !== SESSION_SHELL_METHOD) &&
+      isContextUsageMethodAdvertised(method),
+  );
 }
 
 /**
@@ -4478,8 +4477,8 @@ export class AcpDispatcher {
           return;
         }
 
-        case `${QWEN_METHOD_NS}session/context_usage_item`:
-        case `${QWEN_METHOD_NS}session/context_usage_messages`: {
+        case CONTEXT_USAGE_ITEM_METHOD:
+        case CONTEXT_USAGE_MESSAGES_METHOD: {
           await dispatchContextUsageRequest({
             method,
             params,

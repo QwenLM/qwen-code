@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2027 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -23,7 +23,11 @@ describe('ACP HTTP context message window dispatch', () => {
       );
       const host = getServeHost();
       try {
-        setServeHost({ ...host, supportsContextInspection: supported });
+        setServeHost({
+          ...host,
+          supportsContextUsageItem: supported,
+          supportsContextUsageMessages: supported,
+        });
         const caps = dispatcher.buildInitializeResult('client')[
           'agentCapabilities'
         ] as {

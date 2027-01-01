@@ -72,7 +72,10 @@ export function ContextMessagesPanel({
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<'load' | 'stale' | null>(null);
+  const [error, setError] = useState<{
+    sessionId: string;
+    kind: 'load' | 'stale';
+  } | null>(null);
   const [selected, setSelected] = useState<{
     index: number;
     part?: number;
@@ -82,9 +85,25 @@ export function ContextMessagesPanel({
   } | null>(null);
   const requestRef = useRef(0);
   const detailRef = useRef(0);
+  const readMessagesRef = useRef(readMessages);
+  const readItemRef = useRef(readItem);
+  readMessagesRef.current = readMessages;
+  readItemRef.current = readItem;
+  const canInspect = Boolean(readMessages && readItem);
+  const activeStatus = status?.sessionId === sessionId ? status : null;
+  const activeEntries = activeStatus ? entries : [];
+  const activeError = error?.sessionId === sessionId ? error.kind : null;
+  const activeSelected = activeStatus ? selected : null;
 
   const loadFirst = useCallback(async () => {
-    if (!readMessages) {
+    const reader = readMessagesRef.current;
+    if (!canInspect || !reader || !readItemRef.current) {
+      requestRef.current += 1;
+      detailRef.current += 1;
+      setLoading(false);
+      setLoadingMore(false);
+      setError(null);
+      setSelected(null);
       setStatus(null);
       setEntries([]);
       return;
@@ -96,7 +115,7 @@ export function ContextMessagesPanel({
     setSelected(null);
     detailRef.current += 1;
     try {
-      const next = await readMessages({
+      const next = await reader({
         offset: 0,
         limit: PAGE_SIZE,
         sort,
@@ -106,7 +125,7 @@ export function ContextMessagesPanel({
       if (next.sessionId !== sessionId) {
         setStatus(null);
         setEntries([]);
-        setError('load');
+        setError({ sessionId, kind: 'load' });
         return;
       }
       setStatus(next);
@@ -115,11 +134,11 @@ export function ContextMessagesPanel({
       if (id !== requestRef.current) return;
       setStatus(null);
       setEntries([]);
-      setError('load');
+      setError({ sessionId, kind: 'load' });
     } finally {
       if (id === requestRef.current) setLoading(false);
     }
-  }, [filter, readMessages, sessionId, sort]);
+  }, [canInspect, filter, sessionId, sort]);
 
   useEffect(() => {
     void loadFirst();
@@ -134,23 +153,34 @@ export function ContextMessagesPanel({
   );
 
   const loadMore = async () => {
-    if (!readMessages || !status || loading || loadingMore) return;
+    const reader = readMessagesRef.current;
+    if (
+      !reader ||
+      !readItemRef.current ||
+      !activeStatus ||
+      loading ||
+      loadingMore
+    )
+      return;
     const id = ++requestRef.current;
     setLoadingMore(true);
     setError(null);
     try {
-      const next = await readMessages({
-        offset: entries.length,
+      const next = await reader({
+        offset: activeEntries.length,
         limit: PAGE_SIZE,
         sort,
         filter,
       });
       if (id !== requestRef.current) return;
-      if (
-        next.sessionId !== sessionId ||
-        next.snapshotRevision !== status.snapshotRevision
-      ) {
-        setError('stale');
+      if (next.sessionId !== sessionId) {
+        setError({ sessionId, kind: 'load' });
+        return;
+      }
+      if (next.snapshotRevision !== activeStatus.snapshotRevision) {
+        detailRef.current += 1;
+        setSelected(null);
+        setError({ sessionId, kind: 'stale' });
         return;
       }
       setStatus((previous) =>
@@ -164,25 +194,30 @@ export function ContextMessagesPanel({
             }
           : next,
       );
-      setEntries((current) => [...current, ...next.entries]);
+      setEntries((current) => {
+        const seen = new Set(current.map((item) => item.index));
+        const fresh = next.entries.filter((item) => !seen.has(item.index));
+        return fresh.length > 0 ? [...current, ...fresh] : current;
+      });
     } catch {
-      if (id === requestRef.current) setError('stale');
+      if (id === requestRef.current) setError({ sessionId, kind: 'load' });
     } finally {
       if (id === requestRef.current) setLoadingMore(false);
     }
   };
 
   const fetchItem = async (index: number, part?: number) => {
-    if (!readItem) return;
+    const itemReader = readItemRef.current;
+    if (!itemReader) return;
     const id = ++detailRef.current;
     setSelected({ index, part, loading: true, failed: false });
     try {
-      const next = await readItem({
+      const next = await itemReader({
         category: 'messages',
         itemKey: String(index),
         ...(part !== undefined ? { part: String(part) } : {}),
-        ...(status?.snapshotRevision
-          ? { snapshotRevision: status.snapshotRevision }
+        ...(activeStatus?.snapshotRevision
+          ? { snapshotRevision: activeStatus.snapshotRevision }
           : {}),
       });
       if (id !== detailRef.current) return;
@@ -208,7 +243,8 @@ export function ContextMessagesPanel({
   };
 
   const toggleEntry = (index: number) => {
-    if (selected?.index === index) {
+    if (activeError === 'stale') return;
+    if (activeSelected?.index === index) {
       detailRef.current += 1;
       setSelected(null);
       return;
@@ -224,6 +260,8 @@ export function ContextMessagesPanel({
       </section>
     );
   }
+
+  const showLoading = loading || (!activeStatus && !activeError);
 
   return (
     <section className="flex h-full min-h-0 flex-col gap-3 p-3 text-sm">
@@ -242,18 +280,19 @@ export function ContextMessagesPanel({
       <p className="text-xs text-muted-foreground" role="note">
         {copy.banner}
       </p>
-      {status && (
+      {activeStatus && (
         <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
           <span>
-            {copy.entries}: {status.filteredEntries} / {status.totalEntries}
+            {copy.entries}: {activeStatus.filteredEntries} /{' '}
+            {activeStatus.totalEntries}
           </span>
           <span>
-            {copy.totalTokens}: ≈ {status.totalEstimatedTokens}{' '}
+            {copy.totalTokens}: ≈ {activeStatus.totalEstimatedTokens}{' '}
             {t('contextUsage.tokens')}
           </span>
-          {status.compressedPrefixCount > 0 && (
+          {activeStatus.compressedPrefixCount > 0 && (
             <span>
-              {copy.compressedPrefix}: {status.compressedPrefixCount}
+              {copy.compressedPrefix}: {activeStatus.compressedPrefixCount}
             </span>
           )}
         </div>
@@ -296,30 +335,30 @@ export function ContextMessagesPanel({
           ))}
         </div>
       </div>
-      {error && (
+      {activeError && (
         <div
-          role={error === 'load' ? 'alert' : 'status'}
+          role={activeError === 'load' ? 'alert' : 'status'}
           className="flex flex-wrap items-center gap-2 text-xs"
         >
-          <span>{error === 'load' ? copy.unavailable : copy.stale}</span>
+          <span>{activeError === 'load' ? copy.unavailable : copy.stale}</span>
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={() => void loadFirst()}
           >
-            {error === 'load' ? copy.retry : t('common.refresh')}
+            {activeError === 'load' ? copy.retry : t('common.refresh')}
           </Button>
         </div>
       )}
-      {loading ? (
+      {showLoading ? (
         <div role="status">{t('common.loading')}</div>
-      ) : entries.length === 0 && !error ? (
+      ) : activeEntries.length === 0 && !activeError ? (
         <div role="status">{copy.empty}</div>
       ) : (
         <ul className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto">
-          {entries.map((entry) => {
-            const active = selected?.index === entry.index;
+          {activeEntries.map((entry) => {
+            const active = activeSelected?.index === entry.index;
             const billedDelta =
               entry.estimatedTokens - entry.messagesBilledTokens;
             return (
@@ -331,6 +370,7 @@ export function ContextMessagesPanel({
                   type="button"
                   className="flex w-full flex-wrap items-center gap-2 text-left"
                   aria-expanded={active}
+                  disabled={activeError === 'stale'}
                   onClick={() => toggleEntry(entry.index)}
                 >
                   <span className="font-mono text-xs text-muted-foreground">
@@ -357,16 +397,18 @@ export function ContextMessagesPanel({
                     {entry.previewText}
                   </span>
                 </button>
-                {active && (
+                {active && activeSelected && (
                   <div className="mt-2 flex flex-col gap-2 border-t border-border/60 pt-2">
                     {entry.parts.length > 0 && (
                       <div className="flex flex-wrap gap-1">
                         <Button
                           type="button"
                           size="sm"
-                          aria-pressed={selected.part === undefined}
+                          aria-pressed={activeSelected.part === undefined}
                           variant={
-                            selected.part === undefined ? 'outline' : 'ghost'
+                            activeSelected.part === undefined
+                              ? 'outline'
+                              : 'ghost'
                           }
                           onClick={() => void fetchItem(entry.index)}
                         >
@@ -377,9 +419,11 @@ export function ContextMessagesPanel({
                             key={part.partIndex}
                             type="button"
                             size="sm"
-                            aria-pressed={selected.part === part.partIndex}
+                            aria-pressed={
+                              activeSelected.part === part.partIndex
+                            }
                             variant={
-                              selected.part === part.partIndex
+                              activeSelected.part === part.partIndex
                                 ? 'outline'
                                 : 'ghost'
                             }
@@ -393,11 +437,11 @@ export function ContextMessagesPanel({
                         ))}
                       </div>
                     )}
-                    {selected.loading ? (
+                    {activeSelected.loading ? (
                       <div role="status" className="text-xs">
                         {t('common.loading')}
                       </div>
-                    ) : selected.failed ? (
+                    ) : activeSelected.failed ? (
                       <div
                         className="flex flex-wrap items-center gap-2 text-xs"
                         role="status"
@@ -412,40 +456,40 @@ export function ContextMessagesPanel({
                           {t('common.refresh')}
                         </Button>
                       </div>
-                    ) : selected.item ? (
+                    ) : activeSelected.item ? (
                       <>
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span>
-                            {selected.item.title} · ≈{' '}
-                            {selected.item.estimatedTokens}{' '}
+                            {activeSelected.item.title} · ≈{' '}
+                            {activeSelected.item.estimatedTokens}{' '}
                             {t('contextUsage.tokens')}
                           </span>
                           <CopyValueButton
-                            value={selected.item.content}
-                            label={selected.item.title}
+                            value={activeSelected.item.content}
+                            label={activeSelected.item.title}
                           />
                         </div>
-                        {selected.item.subtitle && (
+                        {activeSelected.item.subtitle && (
                           <div className="text-xs text-muted-foreground">
-                            {selected.item.subtitle}
+                            {activeSelected.item.subtitle}
                           </div>
                         )}
-                        {selected.item.note && (
+                        {activeSelected.item.note && (
                           <div className="text-xs text-muted-foreground">
-                            {selected.item.note}
+                            {activeSelected.item.note}
                           </div>
                         )}
-                        {selected.item.truncated && (
+                        {activeSelected.item.truncated && (
                           <div role="status" className="text-xs">
-                            {copy.truncated}: {selected.item.byteLength} /{' '}
-                            {selected.item.totalBytes}
+                            {copy.truncated}: {activeSelected.item.byteLength} /{' '}
+                            {activeSelected.item.totalBytes}
                           </div>
                         )}
                         <pre
                           dir="auto"
                           className="max-h-80 overflow-auto rounded bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap break-words select-text"
                         >
-                          {selected.item.content}
+                          {activeSelected.item.content}
                         </pre>
                       </>
                     ) : null}
@@ -456,7 +500,7 @@ export function ContextMessagesPanel({
           })}
         </ul>
       )}
-      {status?.hasMore && (
+      {activeStatus?.hasMore && activeError !== 'stale' && (
         <Button
           type="button"
           variant="outline"
