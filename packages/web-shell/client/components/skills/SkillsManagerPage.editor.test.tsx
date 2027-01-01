@@ -360,6 +360,68 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(editor.value).toContain('draft');
   });
+  it.each(['file', 'skill'])(
+    'restores the blocking %s deletion after approval until the request settles',
+    async (kind) => {
+      const pending = Promise.withResolvers<void>();
+      const api = skillsState.current;
+      const remove = kind === 'file' ? api.deleteFile : api.remove;
+      remove.mockReturnValueOnce(pending.promise);
+      api.listFiles.mockResolvedValue({
+        skillName: 'gh-skill',
+        level: 'project',
+        scope: 'workspace',
+        writable: true,
+        files: [
+          { path: 'SKILL.md', size: 30 },
+          { path: 'a.md', size: 5 },
+        ],
+      });
+      mockRead('original');
+      await renderAndOpenSkill();
+      await act(async () =>
+        container
+          .querySelector<HTMLElement>('[data-skill-file-path="a.md"]')!
+          .click(),
+      );
+      await markDirty(editorTextarea()!, 'draft');
+      const label = `Delete ${kind}`;
+      if (kind === 'file') {
+        await act(async () => findButton(label, container)!.click());
+      } else {
+        await act(async () => {
+          container
+            .querySelector('[data-testid="skill-actions"]')!
+            .dispatchEvent(
+              new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+            );
+        });
+        await act(async () =>
+          Array.from(
+            document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+          )
+            .find((item) => item.textContent?.trim() === label)!
+            .click(),
+        );
+      }
+      const dialog = () => document.querySelector('[role="alertdialog"]');
+      await act(async () => findButton(label, dialog()!)!.click());
+      expect(remove).toHaveBeenCalledOnce();
+      suspended = true;
+      await renderPage();
+      expect(dialog()).toBeNull();
+      suspended = false;
+      await renderPage();
+      expect(dialog()).not.toBeNull();
+      expect(findButton(label, dialog()!)?.disabled).toBe(true);
+      expect(findButton('cancel', dialog()!)?.disabled).toBe(true);
+      await act(async () => pending.reject(new Error('delete failed')));
+      expect(dialog()).toBeNull();
+      expect(editorTextarea()!.value).toContain('draft');
+      await markDirty(editorTextarea()!, 'retry');
+      expect(editorTextarea()!.value).toContain('retry');
+    },
+  );
   it('does not intercept navigation while adding a file with a clean buffer', async () => {
     mockSkillFiles();
     const pending = Promise.withResolvers<DaemonSkillFileWriteResult>();

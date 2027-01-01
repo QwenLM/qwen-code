@@ -757,11 +757,11 @@ export function SkillsManagerPage({
       return;
     }
     setRefreshOpen(false);
-    setDeleteOpen(false);
+    if (busySkill === null) setDeleteOpen(false);
     setCreateOpen(false);
     setInstallOpen(false);
     clearPendingLeaveAction();
-  }, [clearPendingLeaveAction, refreshState.refreshing, suspended]);
+  }, [busySkill, clearPendingLeaveAction, refreshState.refreshing, suspended]);
 
   useEffect(
     () => () => {
@@ -1110,7 +1110,7 @@ export function SkillsManagerPage({
           </AlertDialog>
 
           <AlertDialog
-            open={deleteOpen}
+            open={!suspended && deleteOpen}
             onOpenChange={(open) => {
               if (!open && busySkill !== null) return;
               setDeleteOpen(open);

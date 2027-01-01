@@ -112,6 +112,7 @@ const capabilities = (features: string[]) => ({
 
 let root: Root;
 let container: HTMLDivElement;
+let reportSession: (sessionId: string | undefined) => void;
 
 function renderSidebar(
   props: Partial<ComponentProps<typeof WebShellSidebar>> = {},
@@ -142,7 +143,10 @@ function renderSidebar(
           options={{}}
           externalTarget={{ sessionId: navigationSessionId }}
         >
-          {() => sidebar}
+          {(_, onChange) => {
+            reportSession = onChange;
+            return sidebar;
+          }}
         </WebShellNavigationBoundary>
       ) : (
         sidebar
@@ -401,6 +405,55 @@ describe('WebShellSidebar move session', () => {
         }
         expect(loadSession).toHaveBeenCalledOnce();
         expect(workspace.client.moveSession).toHaveBeenCalledOnce();
+      } finally {
+        unregister();
+      }
+    },
+  );
+  it.each(['drag', 'bulk'])(
+    'reports a held source close when the user declines to follow a %s move',
+    async (action) => {
+      connection.sessionId = 's1';
+      renderSidebar({}, 's1');
+      await flushSidebar();
+      act(() => reportSession('s1'));
+      const response = Promise.withResolvers<DaemonSessionMoveResult>();
+      workspace.client.moveSession.mockReturnValue(response.promise);
+      const guard = vi.fn<(proceed: () => void, cancel: () => void) => void>();
+      const unregister = registerUnsavedNavigationGuard(guard);
+      try {
+        if (action === 'drag') dropOnOtherWorkspace();
+        else {
+          act(() =>
+            click(
+              container.querySelector('button[aria-label="Select sessions"]')!,
+            ),
+          );
+          await flushSidebar();
+          act(() => click(container.querySelector('[role="checkbox"]')!));
+          await flushSidebar();
+          act(() =>
+            click(
+              container.querySelector('[data-web-shell-sidebar-bulk-move]')!,
+            ),
+          );
+          await flushSidebar();
+          await act(async () => click(targetButton(OTHER_CWD)!));
+        }
+        await act(async () => guard.mock.calls[0]![0]());
+        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
+        invalidateNavigationApproval();
+        act(() => reportSession(undefined));
+        await act(async () =>
+          response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD }),
+        );
+        expect(guard).toHaveBeenCalledTimes(2);
+        expect(location.pathname).toBe('/session/s1');
+        await act(async () => guard.mock.calls[1]![1]());
+        expect(loadSession).not.toHaveBeenCalled();
+        expect(location.pathname).toBe('/');
+        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
       } finally {
         unregister();
       }

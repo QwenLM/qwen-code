@@ -299,6 +299,34 @@ describe('navigation ownership', () => {
       expect(target.sessionId).toBe('p');
     },
   );
+  it('preserves forward entries after accepting Back outside the shell', async () => {
+    history.replaceState(null, '', '/host-page');
+    history.pushState(
+      { __qwenWebShellNavigation: { index: 1 } },
+      '',
+      '/agentic-code',
+    );
+    render();
+    act(() => controller!.openPage('settings'));
+    await traverse(() => history.back());
+    const guard = vi.fn<(proceed: () => void, cancel: () => void) => void>();
+    const unregister = registerUnsavedNavigationGuard(guard);
+    try {
+      history.back();
+      await vi.waitFor(() => expect(guard).toHaveBeenCalledOnce());
+      expect(location.pathname).toBe('/agentic-code');
+      await traverse(guard.mock.calls[0]![0]);
+      expect(location.pathname).toBe('/host-page');
+      history.forward();
+      await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(2));
+      guard.mock.calls[1]![1]();
+      expect(location.pathname).toBe('/host-page');
+    } finally {
+      unregister();
+    }
+    await traverse(() => history.go(2));
+    expect(location.pathname).toBe('/agentic-code/settings');
+  });
   it('direct page return is an empty target and popstate does not write history', () => {
     window.history.replaceState(null, '', '/agentic-code/goals');
     render();

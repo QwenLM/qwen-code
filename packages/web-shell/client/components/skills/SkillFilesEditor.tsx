@@ -261,9 +261,9 @@ export function SkillFilesEditor({
 
   useLayoutEffect(() => {
     if (!suspended) return;
-    setDeleteTargetPath(null);
+    if (!deletingFile) setDeleteTargetPath(null);
     setPendingAction(null);
-  }, [suspended]);
+  }, [deletingFile, suspended]);
 
   usePreserveImeEscape(creatingFile);
 
@@ -1054,7 +1054,7 @@ export function SkillFilesEditor({
           )}
 
           <AlertDialog
-            open={deleteTargetPath !== null}
+            open={!suspended && deleteTargetPath !== null}
             onOpenChange={(open) => {
               if (!open && deletingFile) return;
               if (!open) setDeleteTargetPath(null);

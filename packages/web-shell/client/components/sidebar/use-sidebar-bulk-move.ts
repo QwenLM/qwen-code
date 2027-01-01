@@ -19,6 +19,7 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { isAbortError } from '../../utils/errorDetail';
 import { hasLiveWork } from '../../session-catalog/session-live-work';
 import {
   getBulkMoveTargets,
@@ -111,6 +112,47 @@ export interface UseSidebarBulkMoveOptions {
   readonly t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
+async function followMovedSession(
+  starting: SidebarMoveFollowState,
+  stateRef: RefObject<SidebarMoveFollowState>,
+  stillActive: () => boolean,
+  workspaceCwd: string,
+  releaseSource: ((follow: boolean) => boolean) | undefined,
+  approval: NavigationApproval | undefined,
+) {
+  const { currentSessionId, currentSessionIdentity, navigation } = starting;
+  const canFollow = () => {
+    const current = stateRef.current;
+    return (
+      stillActive() &&
+      !current.lockedWorkspaceCwd &&
+      (!navigation || current.navigation?.revision === navigation.revision) &&
+      current.navigation?.historyRevision === navigation?.historyRevision &&
+      (current.currentSessionIdentity === currentSessionIdentity ||
+        !current.currentSessionId)
+    );
+  };
+  if (!currentSessionId || !canFollow()) return;
+
+  // A declined follow must leave the deferred close for the caller's finally.
+  const follow = () => {
+    if (!canFollow() || (releaseSource && !releaseSource(true))) return;
+    stateRef.current.handleLoadSession(
+      currentSessionId,
+      workspaceCwd,
+      undefined,
+      releaseSource ? 'replace' : undefined,
+      true,
+    );
+  };
+  if (approval && isNavigationApprovalCurrent(approval)) return follow();
+  try {
+    await runNavigationWithGuardAsync(follow);
+  } catch (error) {
+    if (!isAbortError(error)) throw error;
+  }
+}
+
 export async function executeSidebarSingleMove(params: {
   session: DaemonSessionSummary;
   targetCwd: string;
@@ -150,14 +192,18 @@ export async function executeSidebarSingleMove(params: {
   } = params;
   const sessionId = session.sessionId;
   const sourceCwd = getSessionWorkspaceCwd(session);
+  const starting = moveFollowStateRef.current;
   const {
     client,
     navigation,
     currentSessionId: startingId,
     currentSessionIdentity: startingIdentity,
-  } = moveFollowStateRef.current;
+  } = starting;
   const daemon = getDaemonBaseUrl();
-  const navigationRevision = navigation?.revision;
+  const stillActive = () =>
+    sidebarMountedRef.current &&
+    moveFollowStateRef.current.client === client &&
+    getDaemonBaseUrl() === daemon;
   // The daemon can close an open descendant before reporting which IDs moved.
   const openInSource =
     startingId &&
@@ -209,23 +255,14 @@ export async function executeSidebarSingleMove(params: {
         navigation.trackSessionMove(id, from)(to);
       }
     }
-    if (
-      openInSource &&
-      movedIds.includes(startingId) &&
-      sidebarMountedRef.current &&
-      !current.lockedWorkspaceCwd &&
-      (!navigation || current.navigation?.revision === navigationRevision) &&
-      current.navigation?.historyRevision === navigation?.historyRevision &&
-      (current.currentSessionIdentity === startingIdentity ||
-        !current.currentSessionId) &&
-      (!releaseSource || releaseSource(true))
-    ) {
-      current.handleLoadSession(
-        startingId,
+    if (openInSource && movedIds.includes(startingId)) {
+      await followMovedSession(
+        starting,
+        moveFollowStateRef,
+        stillActive,
         result.workspaceCwd,
-        undefined,
-        releaseSource ? 'replace' : undefined,
-        approval && isNavigationApprovalCurrent(approval),
+        releaseSource,
+        approval,
       );
     }
   } catch (err) {
@@ -355,18 +392,18 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       const snapshot = candidate;
       setBulkWorking(true);
       setError(undefined);
+      const starting = moveFollowStateRef.current;
       const {
         client,
         navigation,
         currentSessionId: startingId,
         currentSessionIdentity: startingIdentity,
-      } = moveFollowStateRef.current;
+      } = starting;
       const daemon = getDaemonBaseUrl();
       const stillActive = () =>
         sidebarMountedRef.current &&
         moveFollowStateRef.current.client === client &&
         getDaemonBaseUrl() === daemon;
-      const navigationRevision = navigation?.revision;
       const affectedCwds = new Set<string>([targetCwd]);
       const movedIdentities = new Set<string>();
       const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
@@ -450,7 +487,6 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 outcome: result.worktreeOutcome,
               });
             }
-            const current = moveFollowStateRef.current;
             if (!stillActive()) break;
             const source = workspaces.find((entry) => entry.cwd === sourceCwd);
             const targetEntry = workspaces.find(
@@ -463,25 +499,14 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 navigation.trackSessionMove(id, from)(to);
               }
             }
-            if (
-              openInSource &&
-              movedIds.includes(startingId) &&
-              sidebarMountedRef.current &&
-              !current.lockedWorkspaceCwd &&
-              (!navigation ||
-                current.navigation?.revision === navigationRevision) &&
-              current.navigation?.historyRevision ===
-                navigation?.historyRevision &&
-              (current.currentSessionIdentity === startingIdentity ||
-                !current.currentSessionId) &&
-              (!releaseSource || releaseSource(true))
-            ) {
-              current.handleLoadSession(
-                startingId,
+            if (openInSource && movedIds.includes(startingId)) {
+              await followMovedSession(
+                starting,
+                moveFollowStateRef,
+                stillActive,
                 result.workspaceCwd,
-                undefined,
-                releaseSource ? 'replace' : undefined,
-                approval && isNavigationApprovalCurrent(approval),
+                releaseSource,
+                approval,
               );
             }
           } catch (err) {

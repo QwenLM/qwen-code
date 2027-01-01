@@ -481,7 +481,10 @@ export function WebShellNavigationBoundary({
     const route = resolveMovedRoute(url, savedRoute);
     userSessionNavigation.current = false;
     restoringHistory.current = true;
-    if (!route) return;
+    if (!route) {
+      lastLocationRef.current = destination;
+      return;
+    }
     if (route !== savedRoute) {
       window.history.replaceState(
         window.history.state,
