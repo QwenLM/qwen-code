@@ -135,7 +135,10 @@ import {
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { useManagedGitCatalog } from './managed-git-session';
-import { useManagedGitDialog } from './use-managed-git-dialog';
+import {
+  ManagedChangesTrigger,
+  useManagedGitDialog,
+} from './use-managed-git-dialog';
 import { useManagedSessionHeaderWorkspaceDisplay } from './ManagedSessionWorkspaceBadges';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
@@ -1261,18 +1264,6 @@ function ManagedSessionsContent({
   const [gitWorkspaces, setGitWorkspaces] = useState<ManagedAgentWorkspace[]>(
     [],
   );
-  const git = useManagedGitDialog({
-    workspaces: gitWorkspaces,
-    provider,
-    workspaceId,
-    sessionId,
-    interactive: hostInteractive,
-    summary: filesSummary,
-    findSession: (id) =>
-      lifecycleSummaries.find((s) => s.sessionId === id) ??
-      unfilteredSessions.find((s) => s.sessionId === id),
-    catalog: { rows: gitCatalog, clientId },
-  });
   const lifecycle = useManagedSessionLifecycle(
     provider,
     clientId,
@@ -3156,6 +3147,19 @@ function ManagedSessionsContent({
     },
     [handleKnownWorkspacesChange],
   );
+  const git = useManagedGitDialog({
+    workspaces: gitWorkspaces,
+    workspaceLabels: workspaceLabelMap,
+    provider,
+    workspaceId,
+    sessionId,
+    interactive: hostInteractive,
+    summary: filesSummary,
+    findSession: (id) =>
+      lifecycleSummaries.find((s) => s.sessionId === id) ??
+      unfilteredSessions.find((s) => s.sessionId === id),
+    catalog: { rows: gitCatalog, clientId },
+  });
   const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
     summary,
     workspaceLabelMap,
@@ -3743,6 +3747,13 @@ function ManagedSessionsContent({
           </Button>
           <div className="flex flex-wrap items-center gap-2">
             {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
+            {!summary && interactive && (
+              <ManagedChangesTrigger
+                action={git.conversationChanges}
+                className={pageStyles.emptyStateAction}
+                onOpen={workersNav.leave(git.conversationChanges?.open)}
+              />
+            )}
             {!summary && (
               <button
                 type="button"
@@ -3845,6 +3856,13 @@ function ManagedSessionsContent({
         >
           {!summary && (home || gateway) && (
             <div className={pageStyles.emptyStateChrome}>
+              {interactive && (
+                <ManagedChangesTrigger
+                  action={git.conversationChanges}
+                  className={pageStyles.emptyStateAction}
+                  onOpen={workersNav.leave(git.conversationChanges?.open)}
+                />
+              )}
               {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
               <button
                 type="button"
@@ -3939,6 +3957,13 @@ function ManagedSessionsContent({
                   <>
                     {(home || gateway) && showUpgrade && (
                       <ManagedUpgrade actionsEnabled={interactive} />
+                    )}
+                    {interactive && (
+                      <ManagedChangesTrigger
+                        action={git.conversationChanges}
+                        className={actionClassName}
+                        onOpen={workersNav.leave(git.conversationChanges?.open)}
+                      />
                     )}
                     {interactive && terminalAvailable && (
                       <button
@@ -5139,6 +5164,11 @@ function ManagedSessionsContent({
               onTerminalReleased={clearTerminalId}
               restoreFocus={restoreOutputFocus}
               buildTraceUrl={buildTraceUrl}
+              onOpenChanges={
+                interactive && git.conversationChanges
+                  ? workersNav.leave(git.conversationChanges.open)
+                  : undefined
+              }
             />
           )}
         {provider.sideQueries && (
