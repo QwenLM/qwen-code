@@ -162,6 +162,7 @@ describe('WorkspaceDetailsTooltip', () => {
       </WorkspaceDetailsTooltip>,
     );
 
+    expect(document.activeElement).not.toBe(details);
     expect(details.textContent).toContain('qwen-code');
     expect(
       details.querySelector('[data-web-shell-workspace-path]')?.textContent,
@@ -454,6 +455,7 @@ describe('WorkspaceDetailsTooltip', () => {
     const details = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(details).not.toBeNull();
     expect(details?.textContent).toContain('/work/qwen-code');
+    expect(document.activeElement).toBe(details);
   });
 
   it('announces a successful open through a live region', async () => {

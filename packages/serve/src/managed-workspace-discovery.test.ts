@@ -140,6 +140,14 @@ describe('LOCAL workspace discovery', () => {
     },
   );
 
+  it('counts the local context slot alongside the root files', async () => {
+    await write('.qwen/QWEN.local.md');
+    expect(await discover()).toEqual({ ...empty, contextFiles: 1 });
+    await write('QWEN.md');
+    await write('AGENTS.md');
+    expect(await discover()).toEqual({ ...empty, contextFiles: 3 });
+  });
+
   it('skips interrupted install artifacts like the core loader does', async () => {
     await write('.qwen/skills/real/SKILL.md', manifest('real'));
     await write(

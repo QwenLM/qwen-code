@@ -6,7 +6,10 @@
 
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { SKILL_PROVIDER_CONFIG_DIRS } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  QWEN_DIR,
+  SKILL_PROVIDER_CONFIG_DIRS,
+} from '@qwen-code/qwen-code-core/config/storage.js';
 import { parseSkillContent } from '@qwen-code/qwen-code-core/skills/skill-load.js';
 import {
   isWorkspaceFilePath,
@@ -146,7 +149,11 @@ async function countRules(base: Directory, check: () => void) {
 
 async function countContext({ dir }: Directory, check: () => void) {
   let count = 0;
-  for (const name of ['QWEN.md', 'AGENTS.md']) {
+  for (const name of [
+    'QWEN.md',
+    'AGENTS.md',
+    path.join(QWEN_DIR, 'QWEN.local.md'),
+  ]) {
     check();
     if ((await optionalStat(path.join(dir, name)))?.isFile()) count++;
   }

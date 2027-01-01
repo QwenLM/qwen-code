@@ -464,7 +464,11 @@ export function WorkspaceDetailsTooltip({
         showArrow
         role="dialog"
         aria-label={label}
-        onOpenAutoFocus={(event) => event.preventDefault()}
+        onOpenAutoFocus={(event) => {
+          // Keyboard-opened cards take focus so arrow keys can scroll a
+          // height-capped card; hover must not steal it.
+          if (openedByHoverRef.current) event.preventDefault();
+        }}
         // Belt-and-braces for the nested picker. Radix already keeps a press
         // inside a React descendant off this layer's own outside path, so this
         // covers a dismissal arriving by some other route (a focus move) while
