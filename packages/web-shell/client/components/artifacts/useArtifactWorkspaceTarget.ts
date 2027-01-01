@@ -10,6 +10,10 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { isLocalDaemon } from '../../config/daemon';
 import {
+  useDaemonWorkspaceFiles,
+  type DaemonFileScope,
+} from './daemon-workspace-files.js';
+import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTargetFromRuntime,
   type ArtifactWorkspaceActions,
@@ -26,13 +30,15 @@ export {
 
 export function useArtifactWorkspaceTarget(
   workspaceCwd: string | undefined,
+  scope?: DaemonFileScope,
 ): ArtifactWorkspaceTarget | undefined {
   const workspace = useWorkspace();
   const primaryActions = useWorkspaceActions();
-  return useArtifactWorkspaceTargetFromRuntime(
+  const target = useArtifactWorkspaceTargetFromRuntime(
     workspace,
     primaryActions,
     workspaceCwd,
     isLocalDaemon,
   );
+  return useDaemonWorkspaceFiles(target, scope, workspace.client);
 }

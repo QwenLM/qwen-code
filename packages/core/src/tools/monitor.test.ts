@@ -126,7 +126,8 @@ vi.mock('../utils/shell-utils.js', async (importOriginal) => {
 
 const mockIsShellCommandReadOnlyAST = vi.hoisted(() => vi.fn());
 const mockExtractCommandRules = vi.hoisted(() => vi.fn());
-vi.mock('../utils/shellAstParser.js', () => ({
+vi.mock('../utils/shellAstParser.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/shellAstParser.js')>()),
   isShellCommandReadOnlyASTInDirectory: mockIsShellCommandReadOnlyAST,
   extractCommandRules: mockExtractCommandRules,
 }));
@@ -219,7 +220,10 @@ describe('MonitorTool', () => {
           .fn()
           .mockReturnValue(['/home/user/.claude/skills']),
         getProjectDir: vi.fn().mockReturnValue('/test/project/.qwen'),
+        getProjectTempDir: vi.fn().mockReturnValue('/test/project/tmp'),
+        getWorkflowRunsDir: vi.fn().mockReturnValue('/test/project/workflows'),
       },
+      getPlansDir: vi.fn().mockReturnValue('/test/plans'),
     } as unknown as Config;
 
     monitorTool = new MonitorTool(mockConfig);
@@ -492,15 +496,21 @@ describe('MonitorTool', () => {
       ]);
     });
 
-    it('falls back to a canonical Monitor rule if command extraction fails', async () => {
-      mockExtractCommandRules.mockRejectedValueOnce(new Error('parse failed'));
-      const details = await confirm(
-        `/bin/bash --noprofile -c 'tail -f /tmp/app.log &'`,
-      );
-      expect(details.permissionRules).toEqual([
-        'Monitor(tail -f /tmp/app.log)',
-      ]);
-    });
+    it.each([false, true])(
+      'keeps a matching fallback rule after extraction fails with read-only result %s',
+      async (readOnly) => {
+        mockIsShellCommandReadOnlyAST.mockResolvedValue(readOnly);
+        mockExtractCommandRules.mockRejectedValueOnce(
+          new Error('parse failed'),
+        );
+        const details = await confirm(
+          `/bin/bash --noprofile -c 'tail -f /tmp/app.log &'`,
+        );
+        expect(details.permissionRules).toEqual([
+          'Monitor(tail -f /tmp/app.log)',
+        ]);
+      },
+    );
 
     it('keeps sub-command in confirmation scope when AST read-only check fails', async () => {
       mockIsShellCommandReadOnlyAST.mockRejectedValueOnce(
@@ -553,17 +563,33 @@ describe('MonitorTool', () => {
         );
         mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
         const invocation = monitorTool.build({
-          command: 'tail -f /tmp/app.log',
+          command: 'tail -f app.log',
           directory,
         });
 
         await expect(invocation.getDefaultPermission()).resolves.toBe('allow');
+        await expect(
+          monitorTool
+            .build({ command: 'tail -f /test/other/app.log', directory })
+            .getDefaultPermission(),
+        ).resolves.toBe('ask');
         const details = await invocation.getConfirmationDetails(
           new AbortController().signal,
         );
         expect(details).not.toHaveProperty('warnings');
       },
     );
+
+    it('lists the part that reads outside the workspace', async () => {
+      vi.mocked(mockConfig.getWorkspaceContext).mockReturnValue(
+        createMockWorkspaceContext('/test/dir'),
+      );
+      mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
+      const details = await createInvocation({
+        command: 'tail app.log && head /test/other/app.log',
+      }).getConfirmationDetails(new AbortController().signal);
+      expect(details).toMatchObject({ rootCommand: 'head' });
+    });
 
     it('asks for a read-only command in a directory outside the workspace', async () => {
       mockIsShellCommandReadOnlyAST.mockResolvedValue(true);

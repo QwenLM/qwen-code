@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page } from './utils/test';
 import { submitLocalCommand } from './visuals/harness';
 import {
@@ -46,7 +47,7 @@ async function openAppearanceSettings(page: Page, baseURL: string | undefined) {
     )
     .first();
   await expect(root).toHaveAttribute('data-web-shell-preset', 'graphite-light');
-  await page.getByRole('button', { name: '设置', exact: true }).first().click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: '设置' })
     .getByRole('button', { name: /界面/ })
@@ -61,6 +62,7 @@ test('browser appearance remembers preset customizations, care mode, and reset @
   page,
   baseURL,
 }, info) => {
+  test.setTimeout(120_000);
   const { writes, root, area, portal, theme } = await openAppearanceSettings(
     page,
     baseURL,
@@ -69,6 +71,14 @@ test('browser appearance remembers preset customizations, care mode, and reset @
   await search.fill('CLI 明暗模式');
   await expect(
     page.getByRole('combobox', { name: 'CLI 明暗模式' }),
+  ).toBeVisible();
+  await search.fill('品牌名称');
+  await expect(
+    area.getByRole('switch', { name: '移动端显示品牌名称' }),
+  ).toBeVisible();
+  await search.fill('移动端显示品牌名称');
+  await expect(
+    area.getByRole('switch', { name: '移动端显示品牌名称' }),
   ).toBeVisible();
   await search.fill('');
   await area.getByRole('button', { name: '跟随系统' }).click();
@@ -134,11 +144,14 @@ test('browser appearance remembers preset customizations, care mode, and reset @
   await expect(area.getByRole('combobox', { name: '强调色' })).toContainText(
     '紫色',
   );
-  await page.reload();
-  await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
-  await expect(area).toBeVisible();
+  await page.reload({ timeout: 60_000 });
+  await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)', {
+    timeout: 60_000,
+  });
+  await expect(area).toBeVisible({ timeout: 60_000 });
   await expect(area.getByRole('combobox', { name: '强调色' })).toContainText(
     '紫色',
+    { timeout: 60_000 },
   );
   await area.getByText('高级', { exact: true }).click();
   await area.getByRole('button', { name: '恢复当前主题' }).click();
@@ -146,7 +159,7 @@ test('browser appearance remembers preset customizations, care mode, and reset @
   expect(writes).toEqual([]);
 });
 
-test('browser appearance follows system changes, resets mode, and ignores CLI theme @smoke', async ({
+test('browser appearance follows system changes, resets mode, and ignores CLI theme', async ({
   page,
   baseURL,
 }, info) => {

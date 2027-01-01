@@ -30,7 +30,8 @@ final class HarnessSdkValues {
                     new HarnessRuntimeRecovery.Execution(execution.getFunctionCallId(), execution.getToolName(),
                         execution.getExecutionCallId(), execution.getRuntimeSessionId(), execution.getProgressCursor(),
                         execution.getOutcome(), execution.getStatus())).toList(),
-                value.hasUnknownOutcome(), value.isContinuationReady(), value.isCancellationReady());
+                value.hasUnknownOutcome(), value.isContinuationReady(), value.isCancellationReady(),
+                value.getSavedReplySequence());
     }
 
     static Throwable failure(Throwable error) {
@@ -48,7 +49,10 @@ final class HarnessSdkValues {
                     ? new CompletionException(error.getMessage(), cause)
                     : error instanceof ExecutionException
                             ? new ExecutionException(error.getMessage(), cause)
-                            : new HarnessFailure(error.getMessage(), cause);
+                            : error instanceof HarnessPreparationFailure
+                                    ? new HarnessPreparationFailure(cause instanceof RuntimeException runtime
+                                            ? runtime : new HarnessFailure(error.getMessage(), cause))
+                                    : new HarnessFailure(error.getMessage(), cause);
         }
         if (mapped != error) {
             mapped.setStackTrace(error.getStackTrace());

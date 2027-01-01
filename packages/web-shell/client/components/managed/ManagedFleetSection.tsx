@@ -28,6 +28,7 @@ import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { RunningRingIcon } from '../ui/running-ring';
 import {
   Tooltip,
   TooltipContent,
@@ -40,6 +41,7 @@ import type {
 } from '../overview/overview-model';
 import {
   FLEET_PROVIDER_FILTERS,
+  managedFleetActionKey,
   matchesManagedFleetFilter,
   matchesManagedFleetSearch,
   type FleetProviderFilter,
@@ -127,6 +129,7 @@ const KNOWN_TASK_KINDS = new Set<ManagedFleetTaskPreview['kind']>([
   'monitor',
   'automation_run',
   'channel_delivery',
+  'session_delegation',
 ]);
 
 const KNOWN_TASK_STATES = new Set([
@@ -299,17 +302,19 @@ export const ManagedFleetSectionHeader = React.forwardRef<
 });
 
 export interface ManagedFleetPendingQueueProps {
+  readonly noMatches?: React.ReactElement;
   readonly items: readonly ManagedFleetPendingItem[];
   readonly searchQuery: string;
   readonly statusFilter: SessionOverviewFilter;
   readonly onOpenSession?: (sessionId: string, workspaceId?: string) => void;
+  readonly onOpenAction?: (item: ManagedFleetPendingItem) => void;
 }
 
 export const ManagedFleetPendingQueue = React.forwardRef<
   HTMLElement,
   ManagedFleetPendingQueueProps
 >(function ManagedFleetPendingQueue(
-  { items, searchQuery, statusFilter, onOpenSession },
+  { items, searchQuery, statusFilter, onOpenSession, onOpenAction, noMatches },
   ref,
 ) {
   const { t } = useI18n();
@@ -332,7 +337,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       )
     : items;
 
-  if (visible.length === 0) return null;
+  if (visible.length === 0) return noMatches ?? null;
 
   return (
     <section
@@ -354,7 +359,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       <div className={styles.pendingQueueList}>
         {visible.map((item) => (
           <div
-            key={`${item.ownerSessionId}:${item.actionId}`}
+            key={managedFleetActionKey(item)}
             className={styles.pendingQueueItem}
             data-web-shell-managed-pending-item={item.actionId}
             data-web-shell-managed-pending-kind={item.kind}
@@ -402,11 +407,13 @@ export const ManagedFleetPendingQueue = React.forwardRef<
               type="button"
               size="sm"
               variant="secondary"
-              disabled={!onOpenSession}
-              aria-label={`${t('sessionsOverview.fleet.respondAction')}: ${item.sessionTitle}`}
+              disabled={!onOpenSession && !onOpenAction}
+              aria-label={`${t('sessionsOverview.fleet.respondAction')}: ${item.sessionTitle}${onOpenAction ? ` · ${item.summary}` : ''}`}
               data-web-shell-managed-pending-open={item.ownerSessionId}
               onClick={() =>
-                onOpenSession?.(item.ownerSessionId, item.workspaceId)
+                onOpenAction
+                  ? onOpenAction(item)
+                  : onOpenSession?.(item.ownerSessionId, item.workspaceId)
               }
             >
               {t('sessionsOverview.fleet.respondAction')}
@@ -441,7 +448,7 @@ function ManagedStatusIndicator({
       title={label}
     >
       {status === 'running' && (
-        <span className={panelStyles.loading} aria-hidden="true" />
+        <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
       )}
       {status === 'needsApproval' && (
         <ShieldAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -499,6 +506,7 @@ function ManagedFleetSessionRow({
     item.tasks.backgroundShells > 0 ||
     item.tasks.monitors > 0 ||
     item.tasks.workflows > 0 ||
+    item.tasks.delegations > 0 ||
     item.tasks.automationRuns > 0 ||
     item.tasks.channelDeliveries > 0 ||
     item.tasks.other > 0 ||
@@ -687,6 +695,17 @@ function ManagedFleetSessionRow({
               <LayersIcon className="size-3" aria-hidden="true" />
               {t('sessionsOverview.fleet.tasks.workflows', {
                 count: item.tasks.workflows,
+              })}
+            </span>
+          )}
+          {item.tasks.delegations > 0 && (
+            <span
+              className={pillClass('info')}
+              data-web-shell-managed-task-pill="session_delegation"
+            >
+              <LayersIcon className="size-3" aria-hidden="true" />
+              {t('sessionsOverview.fleet.tasks.delegations', {
+                count: item.tasks.delegations,
               })}
             </span>
           )}
@@ -888,6 +907,25 @@ function ManagedFleetSessionRow({
                     }}
                   >
                     {t('sessionsOverview.fleet.tasks.openChild')}
+                  </Button>
+                )}
+                {task.target && onOpenSession && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label={`${t('sessionsOverview.fleet.tasks.openTarget')}: ${task.target.sessionId}`}
+                    data-web-shell-managed-task-open-target={
+                      task.target.sessionId
+                    }
+                    onClick={() =>
+                      onOpenSession(
+                        task.target!.sessionId,
+                        task.target!.workspaceId,
+                      )
+                    }
+                  >
+                    {t('sessionsOverview.fleet.tasks.openTarget')}
                   </Button>
                 )}
                 <span className="font-mono text-muted-foreground">

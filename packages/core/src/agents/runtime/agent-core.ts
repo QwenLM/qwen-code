@@ -65,7 +65,7 @@ import {
   type AgentLoopStopReason,
   type ModelRoundSource,
 } from '../../core/agent-loop.js';
-import { SendMessageType } from '../../core/client.js';
+import { SendMessageType } from '../../core/send-message-type.js';
 import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
 import { logLoopDetected } from '../../telemetry/loggers.js';
 import { LoopDetectedEvent, LoopType } from '../../telemetry/types.js';
@@ -83,6 +83,10 @@ import type {
 import { isShellProgressData } from '../../tools/tools.js';
 import { buildAdvisorReminder } from '../../core/advisor-policy.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
+import {
+  canPromptForToolApproval,
+  needsConfirmation,
+} from '../../core/permissionFlow.js';
 import {
   isToolResultBoundaryDiagnosticsEnabled,
   observeToolResultBoundary,
@@ -129,6 +133,7 @@ import { AgentEventEmitter, AgentEventType } from './agent-events.js';
 import { AgentStatistics, type AgentStatsSummary } from './agent-statistics.js';
 import { canonicalToolName, ToolNames } from '../../tools/tool-names.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
+import { isDirectToolBridgeAvailable } from '../../tools/tool-search.js';
 import { getToolExposure, ToolMode } from '../../tools/code-mode.js';
 import { DEFAULT_QWEN_MODEL } from '../../config/models.js';
 import { type ContextState, templateString } from './agent-headless.js';
@@ -221,11 +226,11 @@ function resolveEmptyTaskListBatchSignature(
 interface ApprovalDeliveryState {
   readonly callId: string;
   readonly confirmationDetails: ToolCallConfirmationDetails;
+  readonly abortController: AbortController;
   event: AgentApprovalRequestEvent;
   attempts: number;
   delivered: boolean;
   responded: boolean;
-  active: boolean;
   failedListeners?: Array<
     AgentEventListener<AgentEventType.TOOL_WAITING_APPROVAL>
   >;
@@ -738,10 +743,15 @@ export class AgentCore {
     // the parent conversation verbatim without duplicating env messages.
     const hasInitialMessages = this.promptConfig.initialMessages !== undefined;
     const hasSkillTool = this.willHaveSkillTool();
+    const shouldDeferMcpTool = hasInitialMessages
+      ? undefined
+      : this.getDeferredMcpToolPredicate();
     const [envHistory] = hasInitialMessages
       ? [[]]
       : await getInitialChatHistory(this.runtimeContext, undefined, {
-          includeDeferredToolsReminder: false,
+          includeDeferredToolsReminder: shouldDeferMcpTool
+            ? ({ name }) => shouldDeferMcpTool(name)
+            : false,
           includeAvailableSkillsReminder: hasSkillTool,
         });
 
@@ -799,6 +809,58 @@ export class AgentCore {
   }
 
   // ─── Tool Preparation ─────────────────────────────────────
+
+  private getDeferredMcpToolPredicate(
+    toolRegistry?: ToolRegistry,
+  ): ((name: string) => boolean) | undefined {
+    if (
+      !this.toolConfig?.deferMcpTools ||
+      !this.toolConfig.tools.includes('*')
+    ) {
+      return undefined;
+    }
+    const registry = toolRegistry ?? this.runtimeContext.getToolRegistry();
+    if (
+      !isDirectToolBridgeAvailable(registry) ||
+      this.isToolDisallowedByAgentConfig(ToolNames.TOOL_SEARCH, registry) ||
+      this.isToolDisallowedByAgentConfig(ToolNames.TOOL_CALL, registry)
+    ) {
+      return undefined;
+    }
+    const config = this.runtimeContext;
+    if (!canPromptForToolApproval(config)) {
+      // A matching hook can ask even in YOLO. Never run it to probe discovery.
+      if (
+        config
+          .getHookSystem()
+          ?.hasHooksMatchingTool(
+            'PreToolUse',
+            ToolNames.TOOL_SEARCH,
+            this.hookExecutionOwner?.sessionId,
+          )
+      ) {
+        return undefined;
+      }
+
+      if (
+        config
+          .getPermissionManager()
+          ?.hasAskRuleForTool(ToolNames.TOOL_SEARCH) &&
+        needsConfirmation(
+          'ask',
+          config.getApprovalMode(),
+          ToolNames.TOOL_SEARCH,
+        )
+      ) {
+        return undefined;
+      }
+    }
+
+    return (name: string) =>
+      registry.isDeferredAndHidden(name) &&
+      !!registry.getMcpToolIdentity(name) &&
+      !this.isToolDisallowedByAgentConfig(name, registry);
+  }
 
   /**
    * Returns true if this agent's effective tool surface will include the Skill
@@ -935,18 +997,29 @@ export class AgentCore {
       // which resolves zero names. Only a wildcard or an absent toolConfig
       // inherits the registry.
       if (hasWildcard) {
-        // Subagents inherit ordinary deferred tools (MCP, low-frequency
-        // built-ins). Tools demoted by the `settings.tools.eager` allowlist
-        // remain hidden and are reached through the stable ToolSearch +
-        // ToolCall bridge, preserving the allowlist's schema shrink without
-        // mutating the declarations.
-        toolsList.push(
-          ...toolRegistry
-            .getFunctionDeclarations({ includeDeferred: true })
-            .filter(
-              (t) => !isExcluded(t.name) && !isHiddenByEagerAllowList(t.name),
-            ),
-        );
+        // Custom wildcards still inherit full schemas. A built-in worker
+        // needs them too if it cannot both discover and call hidden tools.
+        const shouldDeferMcpTool =
+          this.getDeferredMcpToolPredicate(toolRegistry);
+        const deferredNames: string[] = [];
+        for (const declaration of toolRegistry.getFunctionDeclarations({
+          includeDeferred: true,
+        })) {
+          const { name } = declaration;
+          if (isExcluded(name) || isHiddenByEagerAllowList(name)) continue;
+          if (shouldDeferMcpTool && name && shouldDeferMcpTool(name)) {
+            deferredNames.push(name);
+            continue;
+          }
+          toolsList.push(declaration);
+        }
+        if (deferredNames.length) {
+          this.runtimeContext
+            .getDebugLogger()
+            ?.debug(
+              `[prepareTools] Deferred MCP tools: ${deferredNames.join(', ')}`,
+            );
+        }
       } else {
         // Explicit tool list: apply the full subagent exclusion set (not just
         // the recursion guard). This prevents control-plane tools
@@ -986,8 +1059,7 @@ export class AgentCore {
         }),
       );
     } else {
-      // Inherit all available tools by default when not specified — see the
-      // wildcard branch above for the two deferred-tool classes.
+      // Inherit ordinary deferred tools, but respect the eager allowlist.
       toolsList.push(
         ...toolRegistry
           .getFunctionDeclarations({ includeDeferred: true })
@@ -1929,7 +2001,10 @@ export class AgentCore {
     const declaredNames = new Map<ToolCallRequestInfo, string | undefined>();
     const callIds = new Set<string>();
     const refusals = new Map<ToolCallRequestInfo, string | undefined>();
-    const durations = new Map<string, number>();
+    const responseMetadata = new Map<
+      string,
+      { durationMs: number; ruleReminderDigest?: string }
+    >();
     const settledCalls: AgentLoopSettledCall[] = [];
     let replayIndex = 0;
     return {
@@ -1954,6 +2029,7 @@ export class AgentCore {
       reset: () => {
         declaredNames.clear();
         callIds.clear();
+        responseMetadata.clear();
         settledCalls.length = 0;
       },
       settle: ({ responseId, wasOutputTruncated }) => {
@@ -2041,7 +2117,7 @@ export class AgentCore {
                   executionStatus: 'not_started',
                 },
               });
-              durations.set(callId, 0);
+              responseMetadata.set(callId, { durationMs: 0 });
             }
             if (launched.length > 0) {
               await this.scheduleToolCalls({
@@ -2052,7 +2128,11 @@ export class AgentCore {
                 isFinished: hooks.isFinished,
                 onSettled: (call) => {
                   settled.set(call.response.callId, call);
-                  durations.set(call.response.callId, call.durationMs);
+                  const { callId, ruleReminderDigest } = call.response;
+                  responseMetadata.set(callId, {
+                    durationMs: call.durationMs,
+                    ...(ruleReminderDigest && { ruleReminderDigest }),
+                  });
                 },
               });
             }
@@ -2084,7 +2164,7 @@ export class AgentCore {
             resultDisplay: response.resultDisplay,
             currentRound: round,
           });
-          durations.set(request.callId, 0);
+          responseMetadata.set(request.callId, { durationMs: 0 });
         },
       },
       finish: (batch) => {
@@ -2101,14 +2181,11 @@ export class AgentCore {
         this.eventEmitter?.emit(AgentEventType.TOOL_RESPONSES_FINALIZED, {
           subagentId: this.subagentId,
           round,
-          responses: responses.map(({ callId, parts }) => {
-            const durationMs = durations.get(callId);
-            return {
-              callId,
-              responseParts: parts,
-              ...(durationMs !== undefined ? { durationMs } : {}),
-            };
-          }),
+          responses: responses.map(({ callId, parts }) => ({
+            callId,
+            responseParts: parts,
+            ...responseMetadata.get(callId),
+          })),
           timestamp: Date.now(),
         });
         const emptyTaskListSignature =
@@ -2614,7 +2691,7 @@ export class AgentCore {
     >();
     const currentApprovalDeliveries = new Map<string, ApprovalDeliveryState>();
     const retireApprovalDelivery = (state: ApprovalDeliveryState) => {
-      state.active = false;
+      state.abortController.abort();
       if (state.retryTimer !== undefined) {
         clearTimeout(state.retryTimer);
         state.retryTimer = undefined;
@@ -2671,7 +2748,7 @@ export class AgentCore {
     const deliverApproval = (state: ApprovalDeliveryState) => {
       if (
         isFinished?.() ||
-        !state.active ||
+        state.abortController.signal.aborted ||
         state.delivered ||
         state.responded ||
         state.attempts >= APPROVAL_DELIVERY_MAX_ATTEMPTS ||
@@ -2722,6 +2799,7 @@ export class AgentCore {
     };
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
+      getConditionalRulesRegistry: this.toolConfig?.getConditionalRulesRegistry,
       validationRetryCounts: this.validationRetryCounts,
       isFinished,
       ...(pendingToolWork && {
@@ -2935,7 +3013,7 @@ export class AgentCore {
           const { confirmationDetails } = waiting;
           let deliveryState =
             approvalDeliveryByDetails.get(confirmationDetails);
-          if (!deliveryState || !deliveryState.active) {
+          if (!deliveryState || deliveryState.abortController.signal.aborted) {
             const { onConfirm: _onConfirm, ...rest } = confirmationDetails;
             // Snapshot the ambient runtime view here, while the loop frame
             // is still live. For inheriting agents (no own runtimeView)
@@ -2955,13 +3033,14 @@ export class AgentCore {
             // can restore it. See `runInAgentFrames` for why this matters
             // (mis-attributed `from="leader"` + leader-guard bypass).
             const inheritedTeammateIdentity = getTeammateContext();
+            const approvalAbortController = new AbortController();
             const newDeliveryState: ApprovalDeliveryState = {
               callId,
               confirmationDetails,
+              abortController: approvalAbortController,
               attempts: 0,
               delivered: false,
               responded: false,
-              active: true,
               event: {
                 subagentId: this.subagentId,
                 round: currentRound,
@@ -2973,6 +3052,7 @@ export class AgentCore {
                 ),
                 args: waiting.request.args,
                 confirmationDetails: rest,
+                approvalSignal: approvalAbortController.signal,
                 respond: async (
                   outcome: ToolConfirmationOutcome,
                   payload?: Parameters<
@@ -2981,7 +3061,7 @@ export class AgentCore {
                 ) => {
                   if (
                     newDeliveryState.responded ||
-                    !newDeliveryState.active ||
+                    approvalAbortController.signal.aborted ||
                     currentApprovalDeliveries.get(callId) !== newDeliveryState
                   ) {
                     return;

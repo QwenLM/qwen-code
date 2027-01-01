@@ -5,7 +5,10 @@
  */
 
 import { expect, vi } from 'vitest';
-import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import {
+  InvalidSessionMetadataError,
+  SessionNotFoundError,
+} from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
   BridgeSessionExecutionSnapshot,
@@ -13,6 +16,7 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SessionStartupConfig } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 
 export type FakeEvent = { v: 1; type: string; data: unknown };
 
@@ -51,6 +55,8 @@ export function makeFakeBridge(opts?: {
   reapedParentAttached?: boolean;
   reapedParentHasActivePrompt?: boolean;
   reapedParentCurrentCwd?: string;
+  /** Canonical id `resumeSession` reports for a reaped parent. */
+  reapedParentResumedAs?: string;
   /** Make `resumeSession` throw for the reaped parent even though it exists,
    * exercising recovery failure after the directory was materialized. */
   resumeSessionRejects?: string;
@@ -95,6 +101,8 @@ export function makeFakeBridge(opts?: {
   sessionSummaries?: Readonly<Record<string, Partial<BridgeSessionSummary>>>;
 }) {
   const closedSessions = new Set<string>();
+  const overrideTitles: Record<string, string> = {};
+  const overrideSources: Record<string, 'manual' | 'auto'> = {};
   const spawns: Array<{
     workspaceCwd: string;
     sessionScope?: string;
@@ -142,6 +150,7 @@ export function makeFakeBridge(opts?: {
       taskId: string;
       status: string;
       kind: string;
+      label?: string;
     };
   }> = [];
   const parentObserverClosures: string[] = [];
@@ -214,7 +223,10 @@ export function makeFakeBridge(opts?: {
         parentSessionId: opts?.restoredCallerParents?.[sessionId],
         sourceType: opts?.callerSourceTypes?.[sessionId],
         sourceId: opts?.sourceIds?.[sessionId],
-        displayName: opts?.titles?.[sessionId],
+        displayName: overrideTitles[sessionId] ?? opts?.titles?.[sessionId],
+        ...(overrideSources[sessionId] !== undefined
+          ? { titleSource: overrideSources[sessionId] }
+          : {}),
         ...opts?.sessionSummaries?.[sessionId],
       };
     },
@@ -258,6 +270,23 @@ export function makeFakeBridge(opts?: {
       },
     ) => {
       names.push({ sessionId, ...metadata });
+      if (metadata.displayName !== undefined) {
+        if (
+          metadata.displayName.trim() === '' ||
+          metadata.displayName.length > SESSION_TITLE_MAX_LENGTH
+        ) {
+          throw new InvalidSessionMetadataError(
+            'displayName',
+            `must be 1-${SESSION_TITLE_MAX_LENGTH} characters`,
+          );
+        }
+        const currentTitle =
+          overrideTitles[sessionId] ?? opts?.titles?.[sessionId];
+        if (metadata.displayName !== currentTitle) {
+          overrideTitles[sessionId] = metadata.displayName;
+          overrideSources[sessionId] = metadata.titleSource ?? 'manual';
+        }
+      }
       return metadata;
     },
     getSessionLastEventId: () => 0,
@@ -280,7 +309,10 @@ export function makeFakeBridge(opts?: {
           state: {},
         };
       }
-      if (req.sessionId !== opts?.reapedParentSessionId) {
+      if (
+        !opts?.reapedParentSessionId ||
+        req.sessionId.toLowerCase() !== opts.reapedParentSessionId.toLowerCase()
+      ) {
         throw new SessionNotFoundError(req.sessionId);
       }
       if (opts?.resumeSessionRejects) {
@@ -288,7 +320,7 @@ export function makeFakeBridge(opts?: {
       }
       parentRestored = true;
       return {
-        sessionId: req.sessionId,
+        sessionId: opts.reapedParentResumedAs ?? req.sessionId,
         workspaceCwd: req.workspaceCwd,
         attached: opts?.reapedParentAttached ?? false,
         clientId: 'recovery-client',
@@ -413,7 +445,11 @@ export function makeFakeBridge(opts?: {
       },
     ) => {
       operations.push(`notify:${sessionId}`);
-      if (sessionId === opts?.reapedParentSessionId && !parentRestored) {
+      if (
+        opts?.reapedParentSessionId &&
+        sessionId.toLowerCase() === opts.reapedParentSessionId.toLowerCase() &&
+        !parentRestored
+      ) {
         throw new SessionNotFoundError(sessionId);
       }
       await opts?.beforeNotificationAck?.();

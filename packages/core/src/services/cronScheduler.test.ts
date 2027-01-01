@@ -708,12 +708,13 @@ describe('CronScheduler', () => {
       expectOnly(fired, { prompt: 'second' });
     });
 
-    it('names the work chain of the pending wakeup', () => {
-      expect(scheduler.pendingWakeupWorkChainId).toBeUndefined();
+    it('knows which work chain armed the pending wakeup', () => {
+      expect(scheduler.hasWorkFromChain('chain-1')).toBe(false);
       const w = scheduler.scheduleWakeup(300, 'check again', 'chain-1');
-      expect(scheduler.pendingWakeupWorkChainId).toBe('chain-1');
+      expect(scheduler.hasWorkFromChain('chain-1')).toBe(true);
+      expect(scheduler.hasWorkFromChain('chain-2')).toBe(false);
       scheduler.cancelWakeup(w.id);
-      expect(scheduler.pendingWakeupWorkChainId).toBeUndefined();
+      expect(scheduler.hasWorkFromChain('chain-1')).toBe(false);
     });
 
     it('cancelWakeup removes a pending wakeup', () => {

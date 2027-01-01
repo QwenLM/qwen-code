@@ -298,5 +298,84 @@ for (const mobile of [false, true]) {
       expect(daemon.promptRequests()).toHaveLength(0);
       expect(daemon.modelRequests()).toHaveLength(0);
     });
+
+    test('acknowledging failures does not change batch draft suggestions', async ({
+      page,
+    }, info) => {
+      const sessionId = `s6-ack-${mobile ? 'touch' : 'desktop'}`;
+      const workspaceCwd = `/tmp/${sessionId}`;
+      const now = Date.now();
+      const task = (
+        id: string,
+        label: string,
+        status: 'completed' | 'failed',
+        extra: Record<string, unknown> = {},
+      ) => ({
+        kind: 'session',
+        id: `task-${id}`,
+        sessionId: `child-${id}`,
+        workspaceCwd,
+        label,
+        status,
+        startTime: now - 2000,
+        endTime: now,
+        runtimeMs: 2000,
+        byPerson: false,
+        ...extra,
+      });
+      await mountWithTasks(page, info, sessionId, [
+        task('a', 'Alpha done', 'completed'),
+        task('b', 'Beta done', 'completed'),
+        task('c', 'Gamma failed', 'failed'),
+        task('d', 'Delta unknown', 'failed', { lostContact: true }),
+      ]);
+      const tasks = page.getByTestId('composer-task-chips');
+      const intentGroup = tasks
+        .getByRole('toolbar')
+        .locator('[data-web-shell-intent-chips]');
+      const failedChip = intentGroup.getByRole('button', {
+        name: 'View failed subtasks',
+      });
+      await expect(failedChip).toHaveCount(1);
+      const transcript = page.locator('[data-web-shell-message-list]');
+      const draftGroup = transcript.getByRole('group', {
+        name: 'From session status',
+      });
+      await expect(draftGroup).toHaveCount(0);
+      const fleetChip = tasks.locator(
+        'button[data-kind="session"][data-fleet="true"]',
+      );
+      await expect(fleetChip).toBeVisible();
+      const acknowledge = async (childSessionId: string) => {
+        const list = page.getByTestId('composer-task-list');
+        if ((await list.count()) === 0) {
+          if (mobile) await fleetChip.tap();
+          else await fleetChip.click();
+        }
+        await expect(list).toBeVisible();
+        const row = list.locator(
+          `[data-testid="composer-task-row"][data-session-id="${childSessionId}"]`,
+        );
+        const button = row.getByText('Acknowledge', { exact: true });
+        if (mobile) await button.tap();
+        else await button.click();
+      };
+      await acknowledge('child-d');
+      await expect(failedChip).toHaveCount(1);
+      await expect(draftGroup).toHaveCount(0);
+      await acknowledge('child-c');
+      await expect(failedChip).toHaveCount(0);
+      await expect(draftGroup).toHaveCount(0);
+      await expect(
+        transcript.getByRole('button', {
+          name: 'Insert draft: summarize results',
+        }),
+      ).toHaveCount(0);
+      await expect(
+        transcript.getByRole('button', {
+          name: 'Insert draft: check integration',
+        }),
+      ).toHaveCount(0);
+    });
   });
 }

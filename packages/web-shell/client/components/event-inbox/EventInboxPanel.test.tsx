@@ -28,6 +28,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 
+vi.mock('../../navigation', () => ({
+  useWebShellNavigation: () => ({ basePath: '' }),
+}));
+
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
   available: true,
@@ -89,6 +93,7 @@ const mocks = vi.hoisted(() => ({
 
 const mockClient = {
   getInboxAgent: vi.fn().mockResolvedValue(undefined),
+  getInboxEvent: vi.fn(),
   getInboxAgentSettings: vi.fn(),
   getInboxAgentStatus: vi.fn(),
   listInboxCases: vi.fn(),
@@ -126,9 +131,11 @@ const MockInnerSessionContext = createContext<{
   status: 'connected' | 'disconnected';
 }>({ sessionId: undefined, status: 'disconnected' });
 
+let baseUrl = 'https://external.example';
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => mocks.outerConnection,
   useWorkspace: () => ({
+    baseUrl,
     capabilities: mocks.outerConnection.capabilities,
     client: mockClient,
   }),
@@ -138,6 +145,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     loading: false,
     reload: mocks.reloadStatus,
   }),
+  useSettings: () => ({ status: undefined, settings: [] }),
   useSession: () => {
     const inner = useContext(MockInnerSessionContext);
     return {
@@ -291,6 +299,7 @@ describe('EventInboxPanel', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    baseUrl = 'https://external.example';
     mocks.scopedSessions = [];
     mocks.otherSessions = [];
     mocks.standaloneSessions = [];
@@ -337,6 +346,101 @@ describe('EventInboxPanel', () => {
     cleanup();
     rectSpy?.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps a deep-linked historical number read-only and reloadable across viewports', async () => {
+    mocks.mockContainerWidth = 360;
+    mocks.scopedSessions = [
+      makeSession({ hasTurnError: true, sessionId: 'E123' }),
+    ];
+    mockClient.getInboxEvent.mockReset();
+    const historical = {
+      id: 'historical-event',
+      version: 'v1',
+      kind: 'turn_completed',
+      eventNumber: 123,
+      summary: 'Earlier failure',
+      sessionId: 'E123',
+      occurredAt: 1,
+    };
+    mockClient.getInboxEvent
+      .mockResolvedValueOnce({ event: historical })
+      .mockResolvedValueOnce({ event: historical });
+    history.replaceState(
+      null,
+      '',
+      '/event-inbox?lang=en&inboxEvent=E123#history',
+    );
+    try {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+      expect(await screen.findByText('Earlier failure')).toBeTruthy();
+      expect(mockClient.getInboxEvent).toHaveBeenCalledWith(
+        123,
+        expect.any(AbortSignal),
+      );
+      expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-side-pane')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-ack-visible')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-tab-all')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-filter-all')).toBeNull();
+      expect(new URL(location.href).searchParams.get('inboxEvent')).toBe(
+        'E123',
+      );
+      expect(new URL(location.href).searchParams.get('lang')).toBe('en');
+      expect(location.hash).toBe('#history');
+
+      cleanup();
+      mocks.mockContainerWidth = 1280;
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+      expect(await screen.findByText('Earlier failure')).toBeTruthy();
+      expect(mockClient.getInboxEvent).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('event-inbox-number-placeholder')).toBeTruthy();
+      expect(screen.queryByTestId('event-inbox-placeholder')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull();
+      expect(screen.queryByTestId('event-inbox-ack-visible')).toBeNull();
+
+      fireEvent.change(screen.getByTestId('event-inbox-search'), {
+        target: { value: '' },
+      });
+      expect(await screen.findByTestId('event-inbox-card')).toBeTruthy();
+      await waitFor(() =>
+        expect(new URL(location.href).searchParams.has('inboxEvent')).toBe(
+          false,
+        ),
+      );
+      expect(new URL(location.href).searchParams.get('lang')).toBe('en');
+      expect(location.hash).toBe('#history');
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
+
+  it('clears inboxEvent after leaving the event inbox route', () => {
+    mocks.scopedSessions = [makeSession({ hasTurnError: true })];
+    mockClient.getInboxEvent.mockReset();
+    history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+    try {
+      const view = render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+      expect(screen.getByTestId('event-inbox-workbench')).toBeTruthy();
+      history.replaceState(null, '', '/session/next?inboxEvent=E123');
+      view.unmount();
+      expect(new URL(location.href).searchParams.has('inboxEvent')).toBe(false);
+    } finally {
+      history.replaceState(null, '', '/');
+    }
   });
 
   it.each(['assist', 'off', 'unsupported', 'failed'])(
@@ -400,6 +504,121 @@ describe('EventInboxPanel', () => {
     },
   );
 
+  it('loads only local alerts outside the inbox and hides unavailable snapshots', async () => {
+    let resolveAlerts!: (response: Response) => void;
+    const fetch = vi.fn().mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveAlerts = resolve;
+      }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const view = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender, container } = render(view());
+    expect(fetch).not.toHaveBeenCalled();
+    baseUrl = window.location.origin;
+    rerender(view());
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const liveRegion = container.querySelector(
+      '[aria-live="polite"][aria-atomic="true"]',
+    ) as HTMLElement | null;
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion!.textContent).toBe('');
+    await act(async () => {
+      resolveAlerts(
+        Response.json({
+          alerts: [
+            {
+              kind: 'new_remote',
+              sourceIp: '192.0.2.42',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+    expect(await screen.findByText('192.0.2.42')).toBeTruthy();
+    expect(liveRegion!.textContent).toContain('192.0.2.42');
+    const alertRegion = screen.getByRole('status', {
+      name: 'Local daemon alerts',
+    });
+    expect(alertRegion.textContent).toContain('192.0.2.42');
+    expect(alertRegion.tabIndex).toBe(0);
+    expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+    expect(JSON.stringify(window.localStorage)).not.toContain('192.0.2.42');
+    for (const [status, body] of [
+      [
+        403,
+        {
+          alerts: [
+            {
+              kind: 'auth_failures',
+              sourceIp: '198.51.100.99',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        },
+      ],
+      [404, null],
+      [503, { error: 'audit_disabled' }],
+    ] as const) {
+      let resolveRefresh!: (response: Response) => void;
+      fetch.mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+      );
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+      await act(async () => {
+        resolveRefresh(
+          body
+            ? Response.json(body, { status })
+            : new Response(null, { status }),
+        );
+      });
+      expect(screen.queryByText('192.0.2.42')).toBeNull();
+      expect(screen.queryByText('198.51.100.99')).toBeNull();
+      expect(
+        screen.queryByText('Could not check local daemon alerts.'),
+      ).toBeNull();
+    }
+    fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText('Could not check local daemon alerts.'),
+      ).toBeTruthy(),
+    );
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: 'audit_disabled' }, { status: 503 }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Could not check local daemon alerts.'),
+      ).toBeNull(),
+    );
+    fetch.mockRejectedValueOnce(new TypeError('network down'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText('Could not check local daemon alerts.'),
+      ).toBeTruthy(),
+    );
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
+      Array(7).fill(`${baseUrl}/daemon/audit?alerts=1`),
+    );
+  });
+
   it('refuses a newly queued session after the archive confirmation opens', async () => {
     mocks.scopedSessions = [makeSession({ hasTurnError: true })];
     const view = () => (
@@ -420,7 +639,17 @@ describe('EventInboxPanel', () => {
   });
 
   it('hands off a restored snapshot and keeps delete out of worktree actions', async () => {
-    const open = vi.fn();
+    const open = vi.fn(
+      (
+        _sessionId: string,
+        _workspaceCwd?: string,
+        _context?: unknown,
+        _restored?: unknown,
+        options?: { onRestoreAccepted?: () => void },
+      ) => {
+        options?.onRestoreAccepted?.();
+      },
+    );
     mocks.outerConnection.capabilities.features.push(
       'session_worktree_restore_v1',
     );
@@ -459,6 +688,7 @@ describe('EventInboxPanel', () => {
         '/repo/alpha',
         undefined,
         restored,
+        { onRestoreAccepted: expect.any(Function) },
       ),
     );
     expect(restored.detach).not.toHaveBeenCalled();

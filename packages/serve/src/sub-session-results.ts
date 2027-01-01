@@ -9,6 +9,10 @@ import { constants, existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type {
+  SubSessionDeliveryPr,
+  SubSessionDeliverySummary,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
+import type {
   AcpSessionBridge,
   BridgeSessionExecutionSnapshot,
   BridgeSessionSummary,
@@ -36,30 +40,11 @@ const SHA_PATTERN = /^[0-9a-fA-F]{7,64}$/;
 // eslint-disable-next-line no-control-regex -- rejecting control characters and whitespace
 const UNSAFE_TEXT_PATTERN = /[\s\x00-\x1f\x7f]/;
 
-export type SubSessionUnavailableReason =
-  | 'unknown'
-  | 'ambiguous'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
-  | 'lost_contact'
-  | 'not_recorded'
-  | 'evicted'
-  | 'store_corrupt'
-  | 'store_unreadable';
-
-export interface SubSessionDeliveryPr {
-  number: number;
-  url: string;
-  state?: 'open' | 'merged' | 'closed';
-}
-
-export interface SubSessionDeliverySummary {
-  resultAvailable: boolean;
-  pr?: SubSessionDeliveryPr;
-  branch?: string;
-  head?: string;
-}
+export type {
+  SubSessionDeliveryPr,
+  SubSessionDeliverySummary,
+  SubSessionUnavailableReason,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 
 export interface TrustedDeliveryMetadata {
   pr?: SubSessionDeliveryPr;

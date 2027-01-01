@@ -1539,4 +1539,86 @@ describe('StandaloneRecents', () => {
       hasMore: true,
     });
   });
+
+  it('supports custom groupLabel, showCount, and hideHeaderNewSessionAction for active standalone lists', async () => {
+    list.mockResolvedValueOnce({
+      sessions: [summary('s1', 'First task'), summary('s2', 'Second task')],
+      nextCursor: 'page-2',
+    });
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:standalone:active',
+      'false',
+    );
+    const onNewSession = vi.fn();
+
+    await act(async () =>
+      root.render(
+        <StandaloneRecents
+          archiveState="active"
+          groupLabel="Recent tasks"
+          showCount
+          hideHeaderNewSessionAction
+          onNewSession={onNewSession}
+          renderSession={(item) => (
+            <div key={item.sessionId} data-testid="standalone-row">
+              {item.displayName}
+            </div>
+          )}
+          onLoadSession={vi.fn()}
+          onError={vi.fn()}
+          onNotice={vi.fn()}
+        />,
+      ),
+    );
+
+    const group = container.querySelector(
+      '[data-testid="standalone-active-group"]',
+    )!;
+    expect(group.getAttribute('aria-label')).toBe('Recent tasks');
+    expect(group.textContent).toContain('Recent tasks');
+    expect(
+      group.querySelector('span[class*="projectsHeaderStatic"]'),
+    ).not.toBeNull();
+    expect(group.textContent).toContain('2+');
+    expect(group.querySelector('button[aria-expanded]')).toBeNull();
+    expect(
+      group.querySelector('button[aria-label="sidebar.newTask"]'),
+    ).toBeNull();
+    expect(
+      container.querySelectorAll('[data-testid="standalone-row"]'),
+    ).toHaveLength(2);
+  });
+
+  it('hides the active group header while keeping sessions visible when groupLabel is false', async () => {
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:standalone:active',
+      'false',
+    );
+
+    await act(async () =>
+      root.render(
+        <StandaloneRecents
+          archiveState="active"
+          groupLabel={false}
+          renderSession={(item) => (
+            <div key={item.sessionId} data-testid="standalone-row">
+              {item.displayName}
+            </div>
+          )}
+          onLoadSession={vi.fn()}
+          onError={vi.fn()}
+          onNotice={vi.fn()}
+        />,
+      ),
+    );
+
+    const group = container.querySelector(
+      '[data-testid="standalone-active-group"]',
+    )!;
+    expect(group.querySelector('button[aria-expanded]')).toBeNull();
+    expect(group.textContent).not.toContain('sidebar.noWorkspaceSessions');
+    expect(
+      container.querySelectorAll('[data-testid="standalone-row"]'),
+    ).toHaveLength(1);
+  });
 });

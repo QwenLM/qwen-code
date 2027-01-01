@@ -111,7 +111,7 @@ test('reads and renders the public session Hooks catalog on demand @smoke', asyn
   await expect(dialog).toHaveCount(0);
 });
 
-test('does not render a mismatched catalog and can retry after permission failure @smoke', async ({
+test('does not render a mismatched catalog and can retry after permission failure', async ({
   page,
 }) => {
   await registerManagedRoutes(page);

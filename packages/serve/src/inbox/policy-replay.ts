@@ -11,6 +11,7 @@ import {
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { InboxPrSignal } from './cluster.js';
+import { linkedInboxOutcomeFilter } from './episode-links.js';
 import type { InboxEvent } from './events.js';
 import {
   matchInboxPolicies,
@@ -18,7 +19,6 @@ import {
   type InboxPolicySettings,
 } from './policy.js';
 
-// A hypothetical replay candidate, not a registered Settings playbook.
 export const INBOX_REPLAY_READONLY_PLAYBOOK_ID = 'diagnose_pr_readonly';
 
 export type InboxReplayMode = InboxPolicySettings['mode'];
@@ -72,8 +72,11 @@ export interface InboxReplayEpisode {
   readonly proposedMode?: InboxReplayMode;
   readonly policyIds?: readonly string[];
   readonly humanAction: InboxReplayHumanAction;
+  readonly hasHumanDecision?: boolean;
   readonly selectedTargetKind?: InboxReplayTargetKind;
   readonly outcome?: InboxReplayOutcome;
+  readonly caseId?: string;
+  readonly decisionId?: string;
   readonly recordedAt: number;
 }
 
@@ -88,6 +91,7 @@ export type InboxReplaySessionSettings = Readonly<
 
 export interface InboxReplaySettings extends InboxPolicySettings {
   readonly session?: InboxReplaySessionSettings;
+  readonly executionModelServiceId?: string;
 }
 
 export interface InboxReplayModeShiftCounts {
@@ -232,6 +236,35 @@ function isKnownPrSignal(value: string): value is InboxPrSignal {
   return KNOWN_PR_SIGNALS.has(value);
 }
 
+export function isReplayActionableEpisode(episode: {
+  eventKind: string;
+  prSignals: readonly string[];
+  hadActiveWatch: boolean;
+}): boolean {
+  return (
+    KNOWN_EVENT_KINDS.has(episode.eventKind) &&
+    !HARD_BLOCKER_EVENT_KINDS.has(episode.eventKind) &&
+    !episode.hadActiveWatch &&
+    !(episode.eventKind === 'pr_attention' && !episode.prSignals.length) &&
+    episode.prSignals.every(isKnownPrSignal)
+  );
+}
+
+export function isReadonlyDiagnosisEpisode(episode: {
+  eventKind: string;
+  prSignals: readonly string[];
+  sessionOwnership: InboxReplaySessionOwnership;
+  proposedAction?: string | null;
+}): boolean {
+  return (
+    episode.eventKind === 'pr_attention' &&
+    episode.sessionOwnership === 'agent_private' &&
+    episode.proposedAction !== 'resume_session' &&
+    episode.prSignals.length > 0 &&
+    episode.prSignals.every((signal) => ACTIONABLE_PR_SIGNALS.has(signal))
+  );
+}
+
 function canonicalJson(value: unknown): string {
   if (value === undefined) return 'null';
   if (value === null || typeof value !== 'object') {
@@ -324,11 +357,7 @@ function evaluateEpisode(
     !match ||
     conflict ||
     mode === 'off' ||
-    !KNOWN_EVENT_KINDS.has(episode.eventKind) ||
-    HARD_BLOCKER_EVENT_KINDS.has(episode.eventKind) ||
-    episode.hadActiveWatch ||
-    (episode.eventKind === 'pr_attention' && !episode.prSignals.length) ||
-    !episode.prSignals.every(isKnownPrSignal)
+    !isReplayActionableEpisode(episode)
   ) {
     return {
       matched,
@@ -380,6 +409,7 @@ function evaluateEpisode(
   if (
     actionablePr &&
     match.allows('create_session') &&
+    settings.executionModelServiceId === undefined &&
     allowCreate &&
     useWorktree === false &&
     strategy !== 'existing_only' &&
@@ -389,8 +419,7 @@ function evaluateEpisode(
     allowedExecutionActions.push({ action: 'create_session' });
   }
   if (
-    actionablePr &&
-    episode.sessionOwnership === 'agent_private' &&
+    isReadonlyDiagnosisEpisode(episode) &&
     match.allows('dispatch_playbook', INBOX_REPLAY_READONLY_PLAYBOOK_ID)
   ) {
     allowedExecutionActions.push({
@@ -541,10 +570,21 @@ function resolveScopedWorkspaces(
   return [...authorized].sort(compareCodeUnits);
 }
 
+export function collapseInboxOutcomeEpisodes<T extends InboxReplayEpisode>(
+  episodes: readonly T[],
+): T[] {
+  const linked = linkedInboxOutcomeFilter(episodes);
+  return episodes.filter((ep) => !linked(ep));
+}
+
 function freezeCorpus(
   episodes: readonly InboxReplayEpisode[],
+  cutoffMs?: number,
 ): FrozenEpisode[] {
-  return episodes
+  return collapseInboxOutcomeEpisodes(episodes)
+    .filter(
+      (episode) => cutoffMs === undefined || episode.recordedAt >= cutoffMs,
+    )
     .map(freezeEpisode)
     .sort(
       (a, b) =>
@@ -576,11 +616,8 @@ export function replayInboxPolicies(
       : undefined;
 
   const frozenEpisodes = freezeCorpus(
-    input.episodes.filter(
-      (episode) =>
-        scopedSet.has(episode.workspaceId) &&
-        (cutoffMs === undefined || episode.recordedAt >= cutoffMs),
-    ),
+    input.episodes.filter((episode) => scopedSet.has(episode.workspaceId)),
+    cutoffMs,
   );
 
   const corpusDigest = sha256Hex(canonicalJson(frozenEpisodes));

@@ -9,6 +9,9 @@ import java.util.Optional;
 
 /** Persistence boundary for physical Runtime generations. */
 public interface RuntimeBindingRepository {
+    /** Reserve a control dispatch until its transport completes; returns the exact release action. */
+    public Runnable beginControlDispatch(RuntimeBindingRecord binding);
+
     /** Inserts only while the parent generation is READY and not draining.
      * Must share the generation lock used by compareAndSet. */
     public RuntimeSessionRecord admitSession(RuntimeSessionRepository sessions,
@@ -102,6 +105,12 @@ public interface RuntimeBindingRepository {
     }
 
     public default void requireHarnessCleanup(RuntimeScope scope, String harnessSessionId,
+            RuntimeLifecycleAuthority authority) {
+        throw new RuntimeBrokerException(409, "runtime_admission_closed", "Lifecycle cleanup is unavailable", false);
+    }
+
+    /** As the scope check, for work of the closing Session that needs no Runtime. */
+    public default void requireHarnessCleanup(String tenantId, String harnessSessionId,
             RuntimeLifecycleAuthority authority) {
         throw new RuntimeBrokerException(409, "runtime_admission_closed", "Lifecycle cleanup is unavailable", false);
     }
@@ -229,6 +238,17 @@ public interface RuntimeBindingRepository {
             }
         }
         return Map.copyOf(active);
+    }
+
+    /** Advisory only. Implementations without an atomic drain fence must refuse. */
+    public default boolean isIdleBinding(RuntimeBindingRecord expected) {
+        return false;
+    }
+
+    /** Rechecks idleness under both the Turn and Runtime admission locks before sealing READY. */
+    public default RuntimeBindingRecord beginIdleDrain(RuntimeBindingRecord expected,
+            RuntimeBindingRecord draining) {
+        return null;
     }
 
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,

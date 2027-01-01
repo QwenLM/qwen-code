@@ -20,6 +20,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcTerminatedExternalRelease;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,7 +36,9 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -77,6 +80,21 @@ public class JdbcWorkspaceExecutionStore
 
     public Path createdStorageRoot(String tenantId, String storageId) {
         return storageGuard == null ? null : storageGuard.createdStorageRoot(tenantId, storageId);
+    }
+
+    public Map<String, Path> listCreatedRoots(String tenant, List<String> storages) {
+        return storageGuard == null ? Map.of() : storageGuard.listCreatedRoots(tenant, storages);
+    }
+
+    public Set<String> localListStorages(String tenant, List<String> storages) {
+        if (storages.isEmpty()) {
+            return Set.of();
+        }
+        List<String> arguments = new ArrayList<>(storages);
+        arguments.add(tenant);
+        return Set.copyOf(jdbc.queryForList("SELECT storage_id FROM ma_storage WHERE storage_id IN ("
+                + AgentStoreRows.placeholders(storages.size()) + ") AND tenant_id = ? AND storage_kind = 'LOCAL'",
+                String.class, arguments.toArray()));
     }
 
     public boolean verifiedRecoveryEnabled() {
@@ -589,11 +607,11 @@ public class JdbcWorkspaceExecutionStore
     }
 
     /** Releases a maintenance hold, and only the one this claim took. */
-    public void releaseMaintenance(ContextBinding binding, String maintenanceId,
-            long claimGeneration, String executionId) {
+    public void releaseMaintenance(ContextBinding binding, String maintenanceId, long claimGeneration, String executionId) {
         transaction.executeWithoutResult(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, binding.getTenantId());
             String key = storageKey(binding);
+            StorageOwnerMembership.rejectGitHolder(jdbc, key, " FOR UPDATE");
             if (!WorkspaceMaintenanceRecovery.recordReturned(jdbc, binding, maintenanceId, claimGeneration, executionId)) {
                 return;
             }
@@ -639,7 +657,7 @@ public class JdbcWorkspaceExecutionStore
                 if (shared && !owner.fenced()) {
                     return false;
                 }
-                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
+                JdbcExternalWorkspaceOwnership.requireStopMembers(connection, owner, current);
                 return noActiveExecutions(current);
             });
     }
@@ -694,8 +712,16 @@ public class JdbcWorkspaceExecutionStore
 
     public void releaseLost(RuntimeBindingRecord saved) {
         if (RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(saved.getRequest().getProvisionerKind())) {
-            // LOST cannot bypass the persisted native receipt and DRAINING lifecycle gate.
-            throw unavailable();
+            // LOST bypasses the native receipt and DRAINING gate only when the provider confirmed the Worker is gone.
+            if (!saved.isWorkerTerminated() || saved.getOperationOwner() == null) {
+                throw unavailable();
+            }
+            WorkspaceStorageKindGuard.requireFreshTransaction();
+            transaction.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) connection -> {
+                JdbcTerminatedExternalRelease.release(connection, saved);
+                return null;
+            }));
+            return;
         }
         if (!saved.getRequest().isManagedContext() || saved.getState() != RuntimeBindingRecord.State.LOST
                 || !saved.hasStoppedWriters() || saved.getOperationOwner() == null) {

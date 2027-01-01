@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { Session } from '../Session.js';
@@ -486,6 +488,7 @@ let mockMemoryManager: {
   restoreMemoryBodiesPresentInHistory: ReturnType<typeof vi.fn>;
 };
 let mockBackgroundTaskRegistry: {
+  onInlineApproval: ReturnType<typeof vi.fn>;
   abortAll: ReturnType<typeof vi.fn>;
   setNotificationCallback: ReturnType<typeof vi.fn>;
   setStatusChangeCallback: ReturnType<typeof vi.fn>;
@@ -510,6 +513,7 @@ let mockBackgroundShellRegistry: {
   hasRunningEntries: ReturnType<typeof vi.fn>;
   getAll: ReturnType<typeof vi.fn>;
   get: ReturnType<typeof vi.fn>;
+  abortAll: ReturnType<typeof vi.fn>;
 };
 let mockToolRegistry: {
   getAllToolNames: ReturnType<typeof vi.fn>;
@@ -1110,6 +1114,7 @@ export function setupSessionTests() {
     };
     mockBackgroundTaskRegistry = {
       abortAll: vi.fn(),
+      onInlineApproval: vi.fn().mockReturnValue(vi.fn()),
       setNotificationCallback: vi.fn(),
       setStatusChangeCallback: vi.fn(),
       clearStatusChangeCallback: vi.fn(),
@@ -1144,6 +1149,7 @@ export function setupSessionTests() {
       clearStatusChangeCallback: vi.fn(),
       hasRunningEntries: vi.fn().mockReturnValue(false),
       getAll: vi.fn().mockReturnValue([]),
+      abortAll: vi.fn(),
       get: vi.fn().mockImplementation((shellId: string) =>
         (
           mockBackgroundShellRegistry.getAll() as Array<{
@@ -1450,6 +1456,7 @@ export function setupSessionTests() {
       getOutputStyle: vi.fn(),
       getProjectMemoryOwner: vi.fn(),
       getSdkMode: vi.fn(),
+      getSessionExecutionEngine: vi.fn(),
       getShellExecutionSandbox: vi.fn(),
       getSkillManager: vi.fn(),
       getSkipNextSpeakerCheck: vi.fn(),
@@ -1486,11 +1493,20 @@ export function setupSessionTests() {
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;
 
+    const settingsSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     mockSettings = {
       merged: {},
       isTrusted: false,
-      user: { settings: {}, originalSettings: {} },
-      workspace: { settings: {}, originalSettings: {} },
+      user: {
+        path: join(tmpdir(), `qwen-user-settings-${settingsSuffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
+      workspace: {
+        path: join(tmpdir(), `qwen-workspace-settings-${settingsSuffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
       recomputeMerged: vi.fn(),
       forScope: vi.fn((scope: SettingScope) =>
         scope === SettingScope.Workspace

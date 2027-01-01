@@ -18,6 +18,7 @@ function profile(...cells: string[]) {
 
 it('separates blank, nonblank and numeric denominators', () => {
   expect(profile('10', '20', '20', '', 'n/a', '  ', '20', '-10')).toEqual({
+    nulls: 0,
     blank: 2,
     nonblank: 6,
     distinct: 4,
@@ -70,6 +71,7 @@ it('retains text including rejected decimals without making up a numeric group',
     stats: undefined,
   });
   expect(profile('', '\u00a0', ' ')).toEqual({
+    nulls: 0,
     blank: 3,
     nonblank: 0,
     distinct: 0,
@@ -114,6 +116,7 @@ it('keeps the BigInt exponent nonnegative beyond the UI row cap', () => {
       name: '',
       label: 'A',
       cells,
+      values: cells,
       numbers,
       count: numbers.filter((value) => value !== null).length,
     }).stats?.mean,

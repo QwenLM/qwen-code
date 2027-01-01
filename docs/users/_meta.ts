@@ -16,6 +16,7 @@ export default {
   'integration-github-action': 'GitHub Actions',
   'qwen-serve': 'Daemon mode (qwen serve)',
   'qwen-serve-manage': 'Run and manage the daemon',
+  'backup-recovery': 'Backup and disaster recovery',
   'qwen-serve-deploy-local': 'Daemon mode — local launch templates',
   'qwen-serve-security': 'Daemon access and security',
   'qwen-serve-mobile': 'Use Qwen Code on a phone or tablet',

@@ -16,10 +16,13 @@ import type {
   DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
+  DaemonSessionPrRetargetInfo,
   DaemonSessionPrVerification,
   DaemonSessionPrVerificationReason,
   DaemonSessionPrVerificationStatus,
 } from '@qwen-code/sdk/daemon/types';
+
+type PrAttention = NonNullable<DaemonSessionPrActivity['inboxAttention']>;
 
 /** Upper bound for a bound PR URL; generous for enterprise hosts + long paths. */
 export const MAX_SESSION_PR_URL_LENGTH = 2048;
@@ -103,7 +106,10 @@ export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
   initialDisplayName?: string;
-  pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
+  pr?: Omit<
+    DaemonSessionPrInfo,
+    'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+  >;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindInput;
 }
@@ -328,6 +334,60 @@ function isValidUnresolvedReviewThreadAuthors(value: unknown): boolean {
   });
 }
 
+const PR_ATTENTION_EVIDENCE_KEYS = new Set([
+  'rerequested',
+  'head_updated',
+  'prior_review',
+  'changes_requested',
+  'recheck_requested',
+  'review_resolved',
+  'unresolved',
+  'threads_resolved',
+  'checks_failed',
+  'checks_passed',
+  'checks_pending',
+  'conflicting',
+  'mergeable',
+  'behind',
+  'up_to_date',
+  'incomplete',
+]);
+
+function isPrAttention(value: unknown): value is PrAttention {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Partial<PrAttention>;
+  if (
+    typeof v.headSha !== 'string' ||
+    !/^[0-9a-f]{7,64}$/i.test(v.headSha) ||
+    !isTimestamp(v.observedAt) ||
+    !isTimestamp(v.validUntil) ||
+    typeof v.complete !== 'boolean' ||
+    !Array.isArray(v.reasons) ||
+    v.reasons.length > 5
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const reason of v.reasons) {
+    if (
+      !reason ||
+      !['review', 'thread', 'ci', 'conflict', 'behind'].includes(reason.kind) ||
+      seen.has(reason.kind) ||
+      !['action', 'waiting', 'unknown', 'cleared'].includes(reason.state) ||
+      typeof reason.key !== 'string' ||
+      reason.key.length > 256 ||
+      !reason.key.trim() ||
+      hasControlOrBidiCharacter(reason.key) ||
+      typeof reason.evidence !== 'string' ||
+      !PR_ATTENTION_EVIDENCE_KEYS.has(reason.evidence)
+    ) {
+      return false;
+    }
+    seen.add(reason.kind);
+  }
+  return true;
+}
+
 function isDaemonSessionPrActivity(
   value: unknown,
 ): value is DaemonSessionPrActivity {
@@ -340,6 +400,9 @@ function isDaemonSessionPrActivity(
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['inboxAttention'] === undefined ||
+      (isPrAttention(v['inboxAttention']) &&
+        v['inboxAttention'].headSha === v['headSha'])) &&
     (v['isDraft'] === undefined || typeof v['isDraft'] === 'boolean') &&
     (v['mergeable'] === undefined ||
       v['mergeable'] === 'mergeable' ||
@@ -430,12 +493,76 @@ function isDaemonSessionPrActivity(
   );
 }
 
+function isValidDependencyHostname(hostname: string): boolean {
+  return (
+    hostname.length > 0 &&
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
+function dependencyUrl(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { number, url } = value as Record<string, unknown>;
+  if (
+    !isBindingUrl(url) ||
+    !Number.isSafeInteger(number) ||
+    !/^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(
+      url,
+    ) ||
+    !url.endsWith(`/pull/${number}`)
+  )
+    return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.href !== url || !isValidDependencyHostname(parsed.hostname))
+      return undefined;
+    return url.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Runtime guard for a session PR binding received from the daemon. */
 export function isDaemonSessionPrInfo(
   value: unknown,
 ): value is DaemonSessionPrInfo {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
+  const deliveryEntry =
+    (v['source'] === 'create' || v['source'] === 'worktree') &&
+    v['role'] !== 'review' &&
+    v['role'] !== 'verify';
+  const dependencyUpdatedAt = v['dependsOnPrsUpdatedAt'];
+  if (
+    dependencyUpdatedAt !== undefined &&
+    (!deliveryEntry ||
+      typeof dependencyUpdatedAt !== 'string' ||
+      !Number.isFinite(Date.parse(dependencyUpdatedAt)))
+  )
+    return false;
+  const refs = v['dependsOnPrs'];
+  if (refs !== undefined) {
+    if (!Array.isArray(refs) || refs.length !== 1 || !deliveryEntry)
+      return false;
+    const ref = refs[0];
+    if (
+      typeof ref !== 'object' ||
+      ref === null ||
+      Array.isArray(ref) ||
+      Object.keys(ref).length !== 2
+    )
+      return false;
+    const delivery = dependencyUrl(v);
+    const upstream = dependencyUrl(ref);
+    if (!delivery || !upstream || delivery === upstream) return false;
+  }
   return (
     typeof v['number'] === 'number' &&
     Number.isInteger(v['number']) &&
@@ -650,5 +777,41 @@ export function isDaemonSessionPrMergeInfo(
         !hasControlCharacter(v['viewerLogin']))) &&
     (v['defaultCommitMessages'] === undefined ||
       isDaemonSessionPrMergeDefaultCommitMessages(v['defaultCommitMessages']))
+  );
+}
+
+/** Runtime guard for the live retarget-info response body from the daemon. */
+export function isDaemonSessionPrRetargetInfo(
+  value: unknown,
+): value is DaemonSessionPrRetargetInfo {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  const state = v['state'];
+  const branches = v['branches'];
+  return (
+    (state === 'open' || state === 'merged' || state === 'closed') &&
+    Array.isArray(branches) &&
+    branches.length <= 100 &&
+    branches.every(isRefName) &&
+    (v['isCrossRepository'] === undefined ||
+      typeof v['isCrossRepository'] === 'boolean') &&
+    (v['title'] === undefined ||
+      (typeof v['title'] === 'string' &&
+        v['title'].length <= 512 &&
+        !hasControlCharacter(v['title']))) &&
+    (v['headRefName'] === undefined || isRefName(v['headRefName'])) &&
+    (v['baseRefName'] === undefined || isRefName(v['baseRefName'])) &&
+    (v['defaultBranch'] === undefined || isRefName(v['defaultBranch'])) &&
+    (v['branchesTruncated'] === undefined ||
+      typeof v['branchesTruncated'] === 'boolean') &&
+    (v['viewerLogin'] === undefined ||
+      (typeof v['viewerLogin'] === 'string' &&
+        v['viewerLogin'].length > 0 &&
+        v['viewerLogin'].length <= 100 &&
+        !hasControlCharacter(v['viewerLogin']))) &&
+    (v['viewerCanUpdate'] === undefined ||
+      typeof v['viewerCanUpdate'] === 'boolean')
   );
 }

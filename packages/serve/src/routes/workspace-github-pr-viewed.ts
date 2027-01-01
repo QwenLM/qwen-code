@@ -38,12 +38,23 @@ import {
   mapActionFailureToHttp,
   sendActionError,
 } from './session-pr-actions-route.js';
+import {
+  repositoryScopeResolvesSameRepo,
+  repositoryScopeStillCurrent,
+  resolveWorkspacePrRepositoryScope,
+  type WorkspacePrFilesReadInfo,
+} from './workspace-github-prs.js';
 
 export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
   'workspace_github_pr_viewed_files' as const;
 
 const POSITIVE_INT_RE = /^[1-9]\d{0,8}$/;
-const VIEWED_ALLOWED_KEYS = new Set(['path', 'viewed', 'repo']);
+const VIEWED_ALLOWED_KEYS = new Set([
+  'path',
+  'viewed',
+  'repo',
+  'expectedPrNodeId',
+]);
 const DEFAULT_PR_NODE_ID_TTL_MS = 5 * 60_000;
 const DEFAULT_PR_NODE_ID_MAX_ENTRIES = 128;
 
@@ -172,12 +183,43 @@ export interface WorkspaceGitHubPrViewedRouteDeps {
   sendBridgeError: SendBridgeError;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   prNodeIdCache?: PrNodeIdCache;
+  latestFilesRepoScope?: (
+    cwd: string,
+    prNumber: number,
+  ) => WorkspacePrFilesReadInfo | undefined;
+  filesReadScopesFor?: (
+    cwd: string,
+    prNumber: number,
+  ) => WorkspacePrFilesReadInfo[];
   onPrViewedMutated?: (workspaceCwd: string, prNumber: number) => void;
   resolvePullRequestUrl?: typeof resolveWorkspacePullRequestUrl;
   resolvePrNodeId?: typeof fetchGitHubPullRequestNodeId;
   setFileViewedState?: typeof setGitHubPullRequestFileViewedState;
   isAllowedHost?: typeof isAllowedPrSelectorHost;
   getRemoteWebUrl?: typeof fetchRemoteWebUrl;
+}
+
+function filesReadTargetMatches(
+  read: WorkspacePrFilesReadInfo | undefined,
+  targetUrl: string,
+  prNodeId: string,
+): boolean {
+  if (read === undefined) return true;
+  if (read.prNodeId !== undefined && read.prNodeId !== prNodeId) return false;
+  if (read.target !== undefined) {
+    const actual = parseGitHubPullRequestTarget(targetUrl);
+    if (
+      !actual ||
+      canonicalGhRepoHost(actual.host) !==
+        canonicalGhRepoHost(read.target.host) ||
+      actual.owner.toLowerCase() !== read.target.owner.toLowerCase() ||
+      actual.repo.toLowerCase() !== read.target.repo.toLowerCase() ||
+      actual.number !== read.target.number
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function parsePositiveIntParam(raw: unknown): number | undefined {
@@ -354,6 +396,20 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         return;
       }
       const viewed = rawBody['viewed'];
+      const bodyExpectedPrNodeId = parseOptionalSelectorString(
+        rawBody['expectedPrNodeId'],
+        'expectedPrNodeId',
+      );
+      if (!bodyExpectedPrNodeId.ok) {
+        sendActionError(res, {
+          status: 400,
+          code: 'invalid_pr_action',
+          message: bodyExpectedPrNodeId.message,
+          retryable: false,
+        });
+        return;
+      }
+      const expectedPrNodeId = bodyExpectedPrNodeId.value;
 
       const bodyRepo = parseOptionalSelectorString(rawBody['repo'], 'repo');
       if (!bodyRepo.ok) {
@@ -432,6 +488,97 @@ export function registerWorkspaceGitHubPrViewedRoutes(
 
       const rootKey = findGitRoot(cwd) ?? cwd;
       const envFp = envFingerprintForGh(env);
+      const repoScope = await resolveWorkspacePrRepositoryScope(
+        cwd,
+        canonicalRepo,
+        env,
+      );
+      if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+      const isImplicitScope = (scope: string | undefined): boolean =>
+        scope?.startsWith('inferred:') === true ||
+        scope?.startsWith('unresolved:') === true;
+      const latestRead =
+        canonicalRepo === undefined
+          ? deps.latestFilesRepoScope?.(cwd, prNumber)
+          : undefined;
+      const legacyReads =
+        expectedPrNodeId === undefined && canonicalRepo === undefined
+          ? (deps.filesReadScopesFor?.(cwd, prNumber) ??
+            (latestRead ? [latestRead] : []))
+          : [];
+      const implicitReads = legacyReads.filter((read) =>
+        isImplicitScope(read.repoScope),
+      );
+      const implicitRead =
+        repoScope?.startsWith('unresolved:') === true
+          ? implicitReads[implicitReads.length - 1]
+          : implicitReads.find((read) =>
+              repositoryScopeResolvesSameRepo(read.repoScope, repoScope),
+            );
+      const legacyRead =
+        expectedPrNodeId !== undefined || canonicalRepo !== undefined
+          ? undefined
+          : repoScope?.startsWith('unresolved:') === true
+            ? (implicitRead ?? latestRead)
+            : implicitReads.length > 0
+              ? (implicitRead ?? implicitReads[implicitReads.length - 1])
+              : (legacyReads.find((read) => read.repoScope === repoScope) ??
+                legacyReads.find(
+                  (read) =>
+                    read.repoScope !== undefined &&
+                    !read.repoScope.startsWith('unresolved:') &&
+                    repositoryScopeResolvesSameRepo(read.repoScope, repoScope),
+                ) ??
+                latestRead);
+      const sendStaleRepoScope = (): void => {
+        sendActionError(res, {
+          status: 409,
+          code: 'github_action_failed',
+          message:
+            'The workspace repository changed since the files were loaded. Reload the pull request and try again.',
+          retryable: true,
+        });
+      };
+      const implicitTargetKeys = new Set<string>();
+      const implicitNodeIds = new Set<string>();
+      for (const read of implicitReads) {
+        if (read.target) {
+          implicitTargetKeys.add(
+            `${canonicalGhRepoHost(read.target.host)}/${read.target.owner.toLowerCase()}/${read.target.repo.toLowerCase()}#${read.target.number}`,
+          );
+        }
+        if (read.prNodeId) implicitNodeIds.add(read.prNodeId);
+      }
+      const conflictingImplicitReads =
+        expectedPrNodeId === undefined &&
+        canonicalRepo === undefined &&
+        isImplicitScope(repoScope) &&
+        (implicitTargetKeys.size > 1 || implicitNodeIds.size > 1);
+      if (
+        conflictingImplicitReads ||
+        (expectedPrNodeId === undefined &&
+          canonicalRepo === undefined &&
+          legacyRead !== undefined &&
+          !repositoryScopeResolvesSameRepo(legacyRead.repoScope, repoScope))
+      ) {
+        sendStaleRepoScope();
+        return;
+      }
+      const targetStillCurrent = (url: string, nodeId: string): boolean =>
+        expectedPrNodeId !== undefined
+          ? expectedPrNodeId === nodeId
+          : legacyRead?.repoScope?.startsWith('unresolved:') === true
+            ? filesReadTargetMatches(legacyRead, url, nodeId)
+            : true;
+      const sendStaleTarget = (): void => {
+        sendActionError(res, {
+          status: 409,
+          code: 'github_action_failed',
+          message:
+            'The pull request changed since the files were loaded. Reload the pull request and try again.',
+          retryable: true,
+        });
+      };
 
       const resolveFreshPrUrl = async (): Promise<
         { ok: true; url: string; host: string } | { ok: false; handled: true }
@@ -475,6 +622,19 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           });
           return { ok: false, handled: true };
         }
+        if (
+          canonicalRepo === undefined &&
+          !(await repositoryScopeStillCurrent(cwd, repoScope, env))
+        ) {
+          sendActionError(res, {
+            status: 409,
+            code: 'github_action_failed',
+            message:
+              'The target repository changed during the request. Reload the pull request and try again.',
+            retryable: true,
+          });
+          return { ok: false, handled: true };
+        }
         const hostAllowed = await isAllowedHost(target.host, cwd, env);
         if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) {
           return { ok: false, handled: true };
@@ -496,23 +656,29 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         let targetHost: string | undefined;
         let result: Awaited<ReturnType<typeof setFileViewedState>> | undefined;
 
-        const cached = prNodeIdCache.get(
-          rootKey,
-          envFp,
-          canonicalRepo,
-          prNumber,
-        );
+        let cached = prNodeIdCache.get(rootKey, envFp, repoScope, prNumber);
+        if (cached !== undefined) {
+          const cachedTarget = parseGitHubPullRequestTarget(cached.url);
+          if (!cachedTarget || cachedTarget.number !== prNumber) {
+            prNodeIdCache.delete(rootKey, envFp, repoScope, prNumber);
+            cached = undefined;
+          }
+        }
         if (cached !== undefined) {
           const cachedHostAllowed = await isAllowedHost(cached.host, cwd, env);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (!cachedHostAllowed) {
-            prNodeIdCache.delete(rootKey, envFp, canonicalRepo, prNumber);
+            prNodeIdCache.delete(rootKey, envFp, repoScope, prNumber);
             sendActionError(res, {
               status: 400,
               code: 'invalid_pr_reference',
               message: 'pull request host is not configured for this workspace',
               retryable: false,
             });
+            return;
+          }
+          if (!targetStillCurrent(cached.url, cached.prNodeId)) {
+            sendStaleTarget();
             return;
           }
           const attempt = await setFileViewedState(cached.url, cwd, {
@@ -523,7 +689,7 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           });
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (attempt.kind === 'error' && attempt.reason === 'not_found') {
-            prNodeIdCache.delete(rootKey, envFp, canonicalRepo, prNumber);
+            prNodeIdCache.delete(rootKey, envFp, repoScope, prNumber);
           } else {
             result = attempt;
             targetUrl = cached.url;
@@ -556,6 +722,10 @@ export function registerWorkspaceGitHubPrViewedRoutes(
             );
             return;
           }
+          if (!targetStillCurrent(fresh.url, resolvedNode.prNodeId)) {
+            sendStaleTarget();
+            return;
+          }
           result = await setFileViewedState(fresh.url, cwd, {
             path: pathCheck.path,
             viewed,
@@ -577,7 +747,7 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         }
 
         if (targetUrl && targetHost) {
-          prNodeIdCache.set(rootKey, envFp, canonicalRepo, prNumber, {
+          prNodeIdCache.set(rootKey, envFp, repoScope, prNumber, {
             url: targetUrl,
             host: targetHost,
             prNodeId: result.prNodeId,

@@ -310,6 +310,35 @@ describe('App session callbacks', () => {
     ).toEqual(['fresh-skill']);
   });
 
+  it('preserves live skills and retries when sessionSupportedCommands is unavailable', async () => {
+    const names = () =>
+      testState.latestChatEditorProps?.skills?.map((s) => s.name);
+    const toggle = (open: boolean) =>
+      act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(open));
+    mockConnection.sessionId = 's1';
+    mockConnection.skills = ['live-review'];
+    mockConnection.commands = [{ name: 'live-review', description: '' }];
+    const base = { v: 1, sessionId: 's1', availableCommands: [] };
+    mockWorkspace.client.sessionSupportedCommands
+      .mockResolvedValueOnce({
+        ...base,
+        availableSkills: [],
+        unavailable: true,
+      })
+      .mockResolvedValueOnce({
+        ...base,
+        availableSkills: ['live-review', 'next'],
+      });
+    renderApp({ skillsRequireSession: true });
+    await flush();
+    toggle(true);
+    await flush();
+    expect(names()).toEqual(['live-review']);
+    toggle(false);
+    toggle(true);
+    await vi.waitFor(() => expect(names()).toEqual(['live-review', 'next']));
+  });
+
   it('keeps the workspace catalog across a session switch when session Skills are not required', async () => {
     mockConnection.skills = undefined;
     const skills = [{ name: 'review', description: 'Review', status: 'ok' }];
@@ -614,6 +643,35 @@ describe('App session callbacks', () => {
     expect(mockWorkspace.client.workspaceAcpPreheat).not.toHaveBeenCalled();
     expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce();
   });
+
+  it.each(['session', 'workspace'])(
+    'applies hidden slash commands to %s skill suggestions',
+    async (source) => {
+      const skills = [
+        { name: 'Deploy', description: 'Deploy changes' },
+        { name: 'review', description: 'Review changes' },
+      ];
+      if (source === 'session') {
+        mockConnection.skills = skills.map((s) => s.name);
+        mockConnection.commands = skills.map((s) =>
+          skillCommandFixture(s.name, s.description),
+        );
+      } else {
+        mockConnection.sessionId = undefined;
+        mockWorkspaceActions.loadSkillsStatus.mockResolvedValue({
+          skills: skills.map((s) => ({ ...s, status: 'ok' })),
+        });
+      }
+      const { rerender } = renderApp({ hiddenSlashCommands: [' /DEPLOY '] });
+      await flush();
+      if (source === 'workspace') await openComposerSkills();
+      expect(testState.latestChatEditorProps?.skills).toEqual([skills[1]]);
+
+      rerender({});
+      await flush();
+      expect(testState.latestChatEditorProps?.skills).toEqual(skills);
+    },
+  );
 
   it('filters disabled skills from the web-shell skills list', async () => {
     mockConnection.sessionId = undefined;
@@ -5115,6 +5173,8 @@ describe('App session callbacks', () => {
       undefined,
       '',
       undefined,
+      undefined,
+      false,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',

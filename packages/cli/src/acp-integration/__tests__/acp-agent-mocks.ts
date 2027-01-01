@@ -849,6 +849,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     _args: args,
   })),
   McpTransportPool: vi.fn().mockImplementation(() => ({
+    beginManualReconnect: vi.fn(() => vi.fn()),
     drainAll: mockMcpPoolDrainAll,
     getSnapshot: mockMcpPoolGetSnapshot,
     releaseSession: vi.fn(),

@@ -31,6 +31,7 @@ import {
   registerManagedContextRoutes,
   type ManagedContextPreloadedDependencies,
 } from './managed-context-worker.js';
+import { managedShellEnvironmentContext } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import {
   MANAGED_CONTEXT_PROTOCOL,
@@ -634,6 +635,19 @@ describe('managed extension passthroughEnv wiring', () => {
       () => true,
       async () => baseToolSet,
     );
+
+    const managed = await managedShellEnvironmentContext.run(
+      { EXT_VAR: 'from-session', XDG_CONFIG_HOME: null },
+      () =>
+        toolSet.runShell!(
+          {
+            command:
+              'printf "%s|%s|%s" "$HOME" "${XDG_CONFIG_HOME-unset}" "$EXT_VAR"',
+          },
+          new AbortController().signal,
+        ),
+    );
+    expect(managed.llmContent).toBe('/container/home|unset|from-session');
 
     const result = await toolSet.runShell!(
       {

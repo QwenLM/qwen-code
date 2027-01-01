@@ -878,6 +878,7 @@ describe('RipGrepTool', () => {
       // Verify both paths were passed to runRipgrep
       expect(runRipgrep).toHaveBeenCalledWith(
         expect.arrayContaining([
+          '--no-config',
           '--json',
           '--no-messages',
           tempRootDir,
@@ -1346,5 +1347,61 @@ describe('RipGrepTool', () => {
       const permission = await grepTool.build(params).getDefaultPermission();
       expect(permission).toBe(expected);
     });
+  });
+
+  it.each([false, true])(
+    'bounds zero-match output (incomplete=%s)',
+    async (incomplete) => {
+      const tool = new RipGrepTool(mockConfig, {
+        containmentRoot: tempRootDir,
+        maxOutputChars: 100,
+        maxOutputBytes: 120,
+      });
+      rgReturns('{"type":"summary"}\n', { incomplete });
+      const result = await search({ pattern: '😀'.repeat(100) }, tool);
+      const output = String(result.llmContent);
+      expect(output).toMatch(
+        incomplete ? /^Search did not complete/ : /^No matches/,
+      );
+      expect(output.length).toBeLessThanOrEqual(100);
+      expect(Buffer.byteLength(output)).toBeLessThanOrEqual(120);
+      expect(Buffer.from(output).toString()).toBe(output);
+      expect(output).not.toContain('\uFFFD');
+    },
+  );
+
+  it('sanitizes timeout and max_buffer errors under containmentRoot', async () => {
+    const contained = new RipGrepTool(mockConfig, {
+      containmentRoot: tempRootDir,
+      executionTimeoutMs: 10_000,
+      maxBufferBytes: 4 * 1024 * 1024,
+    });
+    rgRecovered(
+      '',
+      {
+        selectionMode: 'builtin',
+        retryTriggered: false,
+        failureKind: 'timeout',
+      },
+      new Error('Command failed: /host/vendor/rg --json -- /host/ws'),
+    );
+    const timeoutRes = await search({ pattern: 'a' }, contained);
+    expect(timeoutRes.error?.message).toBe(
+      'Grep search timed out after 10000ms.',
+    );
+
+    rgRecovered(
+      '',
+      {
+        selectionMode: 'builtin',
+        retryTriggered: false,
+        failureKind: 'max_buffer',
+      },
+      new Error('stdout maxBuffer length exceeded at /host/vendor/rg'),
+    );
+    const bufRes = await search({ pattern: 'a' }, contained);
+    expect(bufRes.error?.message).toBe(
+      'Grep search output exceeded the buffer limit.',
+    );
   });
 });

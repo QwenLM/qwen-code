@@ -1787,6 +1787,7 @@ class HostedHarnessClientTest {
             HarnessRuntimeRecovery recovery = session.getRuntimeRecovery();
             assertNotNull(recovery);
             assertEquals("await_runtime", recovery.getPhase());
+            assertNull(recovery.getSavedReplySequence());
             assertEquals("checkpoint-1", recovery.getCheckpointId());
             assertEquals("activation-1", recovery.getActivationId());
             assertTrue(recovery.hasUnknownOutcome());
@@ -1911,6 +1912,27 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void crossWorkspaceDelegationIsSentOnlyWhenAllowedAndSurvivesEveryLoadCopy() {
+        var create = CreateHarnessSession.builder().harnessSessionId(SESSION_ID);
+        assertFalse(create.build().toJson().containsKey("crossWorkspaceDelegation"));
+        assertEquals(Boolean.TRUE,
+                create.crossWorkspaceDelegation(true).build().toJson().get("crossWorkspaceDelegation"));
+        assertFalse(new LoadHarnessSession(SESSION_ID).withCrossWorkspaceDelegation(false).toJson()
+                .containsKey("crossWorkspaceDelegation"));
+        assertFalse(create.build().toJson().containsKey("sameWorkspaceWorktreeDelegation"));
+        assertEquals(Boolean.TRUE, create.sameWorkspaceWorktreeDelegation(true).build().toJson()
+                .get("sameWorkspaceWorktreeDelegation"));
+        var allowed = new LoadHarnessSession(SESSION_ID).withCrossWorkspaceDelegation(true)
+                .withSameWorkspaceWorktreeDelegation(true);
+        for (var load : List.of(allowed, allowed.withChildWorkspaces(true), allowed.withForegroundOnly(false),
+                allowed.withAskUserQuestionEnabled(false), allowed.forLifecycle("op-1", 3),
+                allowed.withStoppedMessages())) {
+            assertEquals(Boolean.TRUE, load.toJson().get("crossWorkspaceDelegation"));
+            assertEquals(Boolean.TRUE, load.toJson().get("sameWorkspaceWorktreeDelegation"));
+        }
+    }
+
+    @Test
     void preservesTheForegroundOnlyRestrictionAcrossEveryLoadCopy() {
         CreateHarnessSession.Builder create = CreateHarnessSession.builder()
                 .harnessSessionId(SESSION_ID);
@@ -1990,7 +2012,7 @@ class HostedHarnessClientTest {
         // or a cancellation — the daemon's no-results guard would error the
         // turn instead of failing loudly at admission.
         HarnessRuntimeRecovery recovery = new HarnessRuntimeRecovery(
-                "await_agent", "checkpoint-4", "activation-4", List.of());
+                "await_agent", "checkpoint-4", "activation-4", List.of(), null);
         assertFalse(recovery.isContinuationReady());
         assertFalse(recovery.isCancellationReady());
     }
@@ -2007,7 +2029,7 @@ class HostedHarnessClientTest {
                                 "known", Map.of("state", "executing")),
                         new HarnessRuntimeExecutionRecovery("call-2", "agent",
                                 "execution-2", "runtime-session", null,
-                                "unknown", Map.of("state", "executing"))));
+                                "unknown", Map.of("state", "executing"))), null);
         assertTrue(recovery.hasUnknownOutcome());
         assertFalse(recovery.isContinuationReady());
         assertFalse(recovery.isCancellationReady());
@@ -2039,6 +2061,7 @@ class HostedHarnessClientTest {
 
             assertNotNull(recovery);
             assertEquals("results_ready", recovery.getPhase());
+            assertEquals(12L, recovery.getSavedReplySequence());
             assertFalse(recovery.hasUnknownOutcome());
             assertTrue(recovery.isContinuationReady());
             assertEquals(2, recovery.getExecutions().size());
@@ -2143,7 +2166,7 @@ class HostedHarnessClientTest {
     @Test
     void requiresAtLeastOneRuntimeExecutionForContinuation() {
         HarnessRuntimeRecovery recovery = new HarnessRuntimeRecovery(
-                "results_ready", "checkpoint-1", "activation-1", List.of());
+                "results_ready", "checkpoint-1", "activation-1", List.of(), null);
 
         assertFalse(recovery.isContinuationReady());
     }
@@ -2157,7 +2180,7 @@ class HostedHarnessClientTest {
                                 Map.of("state", "executing")),
                         new HarnessRuntimeExecutionRecovery("call-2", "tool",
                                 "execution-2", "runtime-1", null, "unknown",
-                                null)));
+                                null)), null);
 
         assertTrue(recovery.hasUnknownOutcome());
         assertFalse(recovery.isContinuationReady());
@@ -10504,6 +10527,47 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void shellEnvironmentRequiresCapabilityAndIsPartOfActivePromptIdentity() {
+        requiresCapabilityAndIsPartOfActivePromptIdentity("shell-environment/1",
+                (turn, project) -> turn.shellEnvironment(Map.of("PROJECT_ID", project)));
+    }
+
+    @Test
+    void hostInstructionsRequireCapabilityAndArePartOfActivePromptIdentity() {
+        requiresCapabilityAndIsPartOfActivePromptIdentity("host-instructions/1",
+                (turn, project) -> turn.hostInstructionsRef(Map.of("resourceId", "host-instructions-" + project)));
+    }
+
+    @Test
+    void disabledSkillsRequireCapabilityAndArePartOfActivePromptIdentity() {
+        requiresCapabilityAndIsPartOfActivePromptIdentity("disabled-skills/1",
+                (turn, project) -> turn.disabledSkills(List.of(project)));
+    }
+
+    private void requiresCapabilityAndIsPartOfActivePromptIdentity(String feature,
+            java.util.function.BiFunction<SubmitHarnessTurn.Builder, String, SubmitHarnessTurn.Builder> setting) {
+        server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));
+        server.createContext("/session/" + SESSION_ID + "/prompt", exchange -> sendSessionJson(exchange, 202,
+                "{\"promptId\":\"" + PROMPT_ID + "\",\"lastEventId\":0,\"eventEpoch\":\"" + EVENT_EPOCH + "\"}"));
+        for (boolean supported : List.of(false, true)) {
+            capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
+                    "\"hostedHarness\":{\"features\":[" + (supported ? "\"" + feature + "\"" : "") + "],"));
+            try (HostedHarnessClient client = newClient()) {
+                HarnessSessionRef session = createSession(client);
+                java.util.function.Function<String, SubmitHarnessTurn> turn = project -> setting.apply(
+                        SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addText("hello")
+                                .payloadDigest(SubmitHarnessTurn.computePayloadDigest(
+                                        List.of(Map.of("type", "text", "text", "hello")))), project).build();
+                if (supported) {
+                    client.submitTurn(turn.apply("alpha"));
+                    client.submitTurn(turn.apply("alpha"));
+                }
+                assertThrows(DaemonException.class, () -> client.submitTurn(turn.apply("beta")));
+            }
+        }
+    }
+
+    @Test
     void refusesReasoningEffortSelectionWhenHarnessDoesNotAdvertiseCapability() {
         server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));
         capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
@@ -10652,6 +10716,7 @@ class HostedHarnessClientTest {
                 + "\",\"_meta\":{\"qwen.daemon.managedRuntimeRecovery\":{"
                 + "\"phase\":\"results_ready\","
                 + "\"checkpointId\":\"checkpoint-2\","
+                + "\"savedReplySequence\":12,"
                 + "\"activationId\":\"activation-2\",\"executions\":[{"
                 + "\"functionCallId\":\"function-1\","
                 + "\"toolName\":\"read_file\","

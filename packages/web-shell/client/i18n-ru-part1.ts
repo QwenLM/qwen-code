@@ -258,8 +258,12 @@ export const RU_PART1: Record<
     'Показаны первые совпадения. Уточните запрос, чтобы увидеть больше.',
   'managed.prompt': 'Сообщение управляемому агенту',
   'managed.queue.title': 'Сообщения в очереди',
+  'managed.queue.pausedTitle': 'Очередь сообщений · Пауза',
+  'managed.queue.emptyPausedNotice':
+    'В очереди нет сообщений. Новые сообщения будут оставаться на паузе в очереди, пока вы не возобновите её.',
   'managed.queue.paused': 'Пауза',
   'managed.queue.resume': 'Продолжить отправку',
+  'managed.queue.resumeEmpty': 'Возобновить очередь',
   'managed.queue.edit': 'Изменить',
   'managed.queue.withdraw': 'Отозвать',
   'managed.queue.discard': 'Убрать из очереди',
@@ -272,6 +276,8 @@ export const RU_PART1: Record<
   'managed.queue.blocked': 'Доставка требует восстановления',
   'managed.queue.imagesIdleOnly':
     'Дождитесь окончания текущего Turn, прежде чем отправлять изображения.',
+  'managed.queue.attachmentsIdleOnly':
+    'Дождитесь окончания текущего Turn, прежде чем отправлять вложения.',
   'managed.acp.attachments.imageUnsupported':
     'Вложения изображений не поддерживаются в этой сессии.',
   'managed.acp.attachments.fileUnsupported':
@@ -365,6 +371,11 @@ export const RU_PART1: Record<
   'managed.result.emptyStream': 'Пустой вывод (0 байт)',
   'managed.result.close': 'Закрыть вывод',
   'managed.result.refresh': 'Обновить вывод',
+  'managed.result.catalog.itemId': 'ID элемента',
+  'managed.result.catalog.turnId': 'ID хода',
+  'managed.result.catalog.reasonCode': 'Код причины',
+  'managed.result.catalog.stdoutArtifact': 'Есть артефакт stdout',
+  'managed.result.catalog.noStdoutArtifact': 'Нет артефакта stdout',
   // `Результаты` is this catalog's tool-outputs label
   // (`managed.result.outputs`), so reuse the `workflow.deliverables.title`
   // term to keep the two headings apart, as the Arabic catalog does.
@@ -693,7 +704,7 @@ export const RU_PART1: Record<
   'gitMode.worktreeBaseRefLabel': 'Базовая ссылка',
   'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
   'gitMode.worktreeHint':
-    'Необязательно — без базовой ссылки используется текущий HEAD; без ветки — отдельный checkout',
+    'Оставьте базу пустой для автоматического выбора или укажите HEAD для текущего коммита. Без имени ветки — отделённый HEAD.',
   'gitMode.confirmWorktree': 'Создать worktree',
   'gitMode.resetToCurrent': 'Сбросить на текущую ветку',
   'gitLog.title': 'История',
@@ -721,7 +732,6 @@ export const RU_PART1: Record<
   'gitWorktrees.unavailable': 'Git недоступен для этой рабочей области',
   'gitWorktrees.empty': 'Нет worktrees',
   'gitWorktrees.noMatches': 'Нет подходящих worktrees',
-  'gitWorktrees.filter': 'Фильтр по пути или ветке',
   'gitWorktrees.newSession': 'Новая сессия worktree…',
   'gitWorktrees.main': 'основной',
   'gitWorktrees.current': 'эта рабочая область',

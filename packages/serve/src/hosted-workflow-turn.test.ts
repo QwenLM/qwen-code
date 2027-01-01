@@ -301,9 +301,10 @@ describe('runHostedWorkflowTurn', () => {
       signal: new AbortController().signal,
       userInstructions: 'Answer briefly.',
       workspaceInstructions: 'project rules',
+      hostInstructions: 'Page: Alpha.',
     });
     expect(memoryAtStart).toEqual([
-      '# User instructions\n\nAnswer briefly.\n\nproject rules',
+      '# User instructions\n\nAnswer briefly.\n\nproject rules\n\n# Additional instructions\n\nPage: Alpha.',
     ]);
     const state = configDouble.current!;
     expect(state.setUserMemory.mock.invocationCallOrder[0]).toBeGreaterThan(

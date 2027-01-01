@@ -29,6 +29,7 @@ import {
   managedLocalJavaEnvironment,
   runManagedLocalServe,
 } from './managed-local-serve.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import { MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS } from './managed-local-worker-gateway.js';
 import type { ManagedLocalState } from './managed-local-state.js';
 
@@ -42,7 +43,10 @@ const mocks = vi.hoisted(() => ({
   loadModels: vi.fn(),
 }));
 
-vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('node:child_process', () => ({
+  spawn: mocks.spawn,
+  spawnSync: () => ({ status: 0 }),
+}));
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
   readManagedLocalRuntimeMetadata: async () => ({}),
@@ -59,44 +63,34 @@ vi.mock('./managed-local-state.js', async (importOriginal) => {
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: () => ({}),
 }));
+vi.mock('./managed-local-channels.js', () => ({
+  resolveManagedLocalChannels: vi.fn(async () => []),
+  parseManagedLocalWorkspaceSummary: vi.fn(() => ({ workspaceId: 'ws' })),
+  bindManagedLocalChannelWorkspaces: vi.fn(async () => ({})),
+  startManagedLocalChannelChildren: vi.fn(async () => ({
+    names: [],
+    stopAll: vi.fn(async () => {}),
+  })),
+}));
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
 // The gateway reaches managed-local-process-rss, which promisifies execFile at
-// module scope — unavailable under the spawn-only child_process mock above.
+// module scope — unavailable under the child_process mock above.
 vi.mock('./managed-local-gateway.js', () => ({
-  startManagedLocalGateway: vi.fn(),
+  startManagedLocalGateway: mocks.startWeb,
 }));
-vi.mock('./run-qwen-serve.js', async () => {
-  const { existsSync, realpathSync } = await import('node:fs');
-  const path = await import('node:path');
-  return {
-    prewarmServeRuntimeModules: vi.fn(),
-    runQwenServe: mocks.startWeb,
-    // Mirrors the real validator's boot-relevant contract (absolute path,
-    // existing directory, and realpath canonicalization); sandbox translation
-    // is covered by run-qwen-serve's own suite.
-    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
-      if (!path.isAbsolute(raw)) {
-        throw new Error(
-          `Invalid --workspace "${raw}": must be an absolute path.`,
-        );
-      }
-      if (!existsSync(raw)) {
-        throw new Error(
-          `Invalid --workspace "${raw}": directory does not exist.`,
-        );
-      }
-      return realpathSync.native(raw);
-    },
-  };
-});
+vi.mock('./run-qwen-serve.js', () => ({
+  prewarmServeRuntimeModules: vi.fn(),
+  runQwenServe: mocks.startWeb,
+}));
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: vi.fn(),
+  writeStderrLineSafe: vi.fn(),
 }));
 
 function stubWorkerGatewayEnv(values: Record<string, string>): void {
@@ -225,6 +219,29 @@ function stubGatewayAwareFetch(): { getHealthHits: () => number } {
 
 describe('managedLocalJavaEnvironment front-door isolation and approval mode', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    'QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION',
+    'QWEN-MANAGED-LOCAL-LOOPBACK-ADMISSION',
+    'qwen.managed.local.loopback.admission',
+  ])(
+    'removes ambient launcher admission token %s from the Java environment',
+    (key) => {
+      vi.stubEnv(key, 'v1');
+      const env = managedLocalJavaEnvironment(
+        sampleState(),
+        '/private/data',
+        {
+          java: '/package/jre/bin/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        },
+        [],
+      );
+      expect(env[key]).toBeUndefined();
+      expect(env['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION']).toBeUndefined();
+    },
+  );
 
   it('pins Java to 127.0.0.1 loopback even when ambient SERVER_ADDRESS is non-loopback and forwards auto-edit', () => {
     vi.stubEnv('SERVER_ADDRESS', '0.0.0.0');
@@ -358,12 +375,23 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       baseEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
     ).toBeUndefined();
     expect(
+      baseEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+    ).toBeUndefined();
+    expect(
       JSON.parse(baseEnv['SPRING_APPLICATION_JSON']!) as Record<
         string,
         unknown
       >,
     ).not.toHaveProperty(
       'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled',
+    );
+    expect(
+      JSON.parse(baseEnv['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >,
+    ).not.toHaveProperty(
+      'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled',
     );
 
     const companionEnv = managedLocalJavaEnvironment(
@@ -384,12 +412,16 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       companionEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
     ).toBe('true');
     expect(
+      companionEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+    ).toBe('true');
+    expect(
       JSON.parse(companionEnv['SPRING_APPLICATION_JSON']!) as Record<
         string,
         unknown
       >,
     ).toMatchObject({
       'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+      'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
     });
   });
 });
@@ -400,6 +432,244 @@ describe('runManagedLocalServe front-door parity', () => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
+
+  it.each(['', 'synthetic-secret', 'enterprise', 'untrusted-saas'])(
+    'rejects unsupported profile %s before provisioning',
+    async (profile) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', profile);
+      await expect(runManagedLocalServe({ port: 0 })).rejects.toThrow(
+        profile === 'enterprise' || profile === 'untrusted-saas'
+          ? /^Shared Managed security profiles are not supported\.$/u
+          : /^Unknown Managed security profile\.$/u,
+      );
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'QWEN-MANAGED-AGENT-SECURITY-PROFILE',
+    'qwen.managed_agent.security.profile',
+  ])('rejects ambient profile alias %s before provisioning', async (key) => {
+    vi.stubEnv(key, 'trusted-local');
+    await expect(runManagedLocalServe({ port: 0 })).rejects.toThrow(
+      /^Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE/u,
+    );
+    expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['localhost', '0.0.0.0', '::', '192.0.2.1'])(
+    'rejects unconfirmed front door %s',
+    async (hostname) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+      await expect(runManagedLocalServe({ port: 0, hostname })).rejects.toThrow(
+        /literal loopback/u,
+      );
+      expect(mocks.openState).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    'rejects explicit Channels under trusted-local (managedOnly=%s)',
+    async (managedOnly) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+      await expect(
+        runManagedLocalServe({
+          port: 0,
+          managedOnly,
+          channelSelection: { mode: 'names', names: ['telegram'] },
+        }),
+      ).rejects.toThrow(/without Channels/u);
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects Worker Gateway under trusted-local before resetting or opening state', async () => {
+    vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+    vi.stubEnv(
+      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL',
+      'http://127.0.0.1:8780',
+    );
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        dataDirectory: '/tmp/managed-local-trusted-local-gateway',
+        resetLocalStorage: true,
+      }),
+    ).rejects.toThrow(/trusted-local does not support Worker Gateway/u);
+    expect(mocks.resetStorage).not.toHaveBeenCalled();
+    expect(mocks.openState).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'checks launcher declaration and actual bind (managedOnly=%s)',
+    async (managedOnly) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+      vi.stubEnv('QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION', 'ambient');
+      const directory = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'managed-admission-')),
+      );
+      try {
+        await mkdir(path.join(directory, 'logs'));
+        mocks.resolveRuntime.mockResolvedValue({
+          java: '/package/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        });
+        mocks.loadModels.mockReturnValue({ models: [] });
+        mocks.openState.mockResolvedValue({
+          state: sampleState(),
+          directory,
+          release: vi.fn(),
+        });
+        installServeSpawnMocks();
+        stubGatewayAwareFetch();
+        const close = vi.fn(async () => {});
+        mocks.startWeb.mockResolvedValue({
+          url: 'http://127.0.0.1:9001',
+          server: Object.assign(new EventEmitter(), {
+            address: () => ({
+              address: managedOnly ? '127.0.0.1' : '0.0.0.0',
+              port: 9001,
+            }),
+          }),
+          close,
+        });
+        const startup = runManagedLocalServe({
+          port: 0,
+          managedOnly,
+          dataDirectory: directory,
+        });
+        if (managedOnly) await (await startup).close();
+        else await expect(startup).rejects.toThrow(/bound loopback/u);
+        if (!managedOnly) {
+          expect(mocks.startWeb.mock.calls[0]?.[1]).toMatchObject({
+            disableChannels: true,
+          });
+        }
+        expect(close).toHaveBeenCalled();
+        expect(mocks.spawn.mock.calls[1]?.[2]?.env).toMatchObject({
+          QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'trusted-local',
+          QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION: 'v1',
+          SPRING_CONFIG_IMPORT: 'classpath:managed-s1-admission.properties',
+          QWEN_MANAGED_AGENT_AUTH_MODE: 'signed',
+        });
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    ['127.0.0.1', undefined],
+    ['::1', undefined],
+    ['[::1]', undefined],
+    ['127.0.0.1', 'explicit'],
+    ['127.0.0.1', 'colocated'],
+    ['127.0.0.1', 'installed'],
+  ] as const)(
+    'accepts trusted-local host %s and preserves the team runtime %s on update',
+    async (hostname, source) => {
+      const team = source !== undefined;
+      const actorId = '57d801aa-007f-45ad-bfbf-5d8131d417da';
+      vi.stubEnv(
+        'QWEN_MANAGED_AGENT_SECURITY_PROFILE',
+        team ? undefined : 'trusted-local',
+      );
+      const directory = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'managed-admission-address-')),
+      );
+      try {
+        await mkdir(path.join(directory, 'logs'));
+        mocks.resolveRuntime.mockResolvedValue({
+          java: '/package/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+          source,
+        });
+        mocks.loadModels.mockReturnValue({ models: [] });
+        mocks.openState.mockResolvedValue({
+          state: team
+            ? {
+                ...sampleState(),
+                schemaVersion: 2,
+                team: {
+                  adminActorId: actorId,
+                  users: [
+                    {
+                      actorId,
+                      username: 'admin',
+                      role: 'ADMIN',
+                      enabled: true,
+                    },
+                  ],
+                },
+              }
+            : sampleState(),
+          directory,
+          release: vi.fn(),
+        });
+        installServeSpawnMocks();
+        stubGatewayAwareFetch();
+        const boundAddress = hostname === '[::1]' ? '::1' : hostname;
+        const close = vi.fn(async () => {});
+        mocks.startWeb.mockResolvedValue({
+          url: `http://${hostname === '127.0.0.1' ? '127.0.0.1' : '[::1]'}:9001`,
+          server: Object.assign(new EventEmitter(), {
+            address: () => ({ address: boundAddress, port: 9001 }),
+          }),
+          close,
+        });
+        const handle = await runManagedLocalServe({
+          port: 0,
+          hostname,
+          team,
+          managedOnly: true,
+          dataDirectory: directory,
+        });
+        if (team) {
+          expect(mocks.openState.mock.calls[0]?.[1]).toMatchObject({
+            team: true,
+          });
+          expect(mocks.stdout).toHaveBeenCalledWith(
+            expect.stringContaining('Team preview'),
+          );
+          expect(mocks.stdout).not.toHaveBeenCalledWith(
+            expect.stringContaining('#token='),
+          );
+          const instructions =
+            mocks.startWeb.mock.calls[0]![0].daemonUpdateManualOnlyInstructions(
+              '2.0.0',
+            );
+          expect(instructions[0]).toContain('qwen serve --managed --team');
+          expect(instructions[0]).toContain('--managed-data-dir');
+          expect(mocks.startWeb.mock.calls[0]![0].teamAuth).toEqual(
+            expect.objectContaining({
+              resolve: expect.any(Function),
+              router: expect.anything(),
+            }),
+          );
+        }
+        expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
+          team,
+          managedLocalWeb: { actorId: team ? actorId : 'local-user' },
+          expectedBoundAddress: boundAddress,
+        });
+        await handle.close();
+        expect(close).toHaveBeenCalled();
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('fails fast on invalid front-door options before resolving runtime or opening state', async () => {
     await expect(
@@ -819,6 +1089,28 @@ describe('runManagedLocalServe front-door parity', () => {
       expect(mocks.resolveRuntime).not.toHaveBeenCalled();
       expect(mocks.openState).not.toHaveBeenCalled();
       expect(mocks.spawn).not.toHaveBeenCalled();
+      await expect(
+        runManagedLocalServe({ port: 0, managedOnly: true, workspace: wsLink }),
+      ).rejects.toThrow(/symbolic link/u);
+      if (process.platform !== 'win32') {
+        const link = path.join(scratch, 'child-link');
+        await symlink(wsChild, link);
+        const ambiguous = `${link}/../ws-alpha-sibling`;
+        await mkdir(path.join(wsAlpha, 'ws-alpha-sibling'));
+        expect(await realpath(ambiguous)).toBe(
+          path.join(wsAlpha, 'ws-alpha-sibling'),
+        );
+        await expect(
+          runManagedLocalServe({
+            port: 0,
+            managedOnly: true,
+            workspace: ambiguous,
+          }),
+        ).rejects.toThrow(/ambiguous/u);
+      }
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
 
       // Distinct sibling prefix and leading `..` folder names pass validation
       // and reach runtime resolution through the real pre-boot path.
@@ -977,6 +1269,10 @@ describe('runManagedLocalServe front-door parity', () => {
           }),
         }),
       );
+
+      expect(
+        mocks.startWeb.mock.calls[0]![1].managedLocalWeb.workerManagement,
+      ).toBeUndefined();
 
       // Harness remains pull-mode loopback with its private harnessToken.
       const harnessEnv = mocks.spawn.mock.calls[0]![2].env;
@@ -1270,6 +1566,7 @@ describe('runManagedLocalServe front-door parity', () => {
     await mkdir(path.join(directory, 'logs'));
     stubWorkerGatewayEnv({
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:18880',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN: 'external-management',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL: 'http://127.0.0.1:18881',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
         'provider-token-valid-1234567890',
@@ -1310,6 +1607,9 @@ describe('runManagedLocalServe front-door parity', () => {
       expect(
         javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
       ).toBe('true');
+      expect(
+        javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+      ).toBe('true');
       expect(javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL']).toBe(
         'http://127.0.0.1:18881',
       );
@@ -1320,6 +1620,7 @@ describe('runManagedLocalServe front-door parity', () => {
         >,
       ).toMatchObject({
         'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
       });
 
       const managedLocalWeb = mocks.startWeb.mock.calls[0]?.[1] as {
@@ -1333,6 +1634,21 @@ describe('runManagedLocalServe front-door parity', () => {
         managedLocalWeb.managedLocalWeb?.localOps?.probeWorkerGatewayStatus;
       expect(probe).toBeTypeOf('function');
       const before = getHealthHits();
+      expect(
+        mocks.startWeb.mock.calls[0]![1].managedLocalWeb.workerManagement,
+      ).toEqual({
+        publicUrl: 'http://127.0.0.1:18880',
+        managementToken: 'external-management',
+        tenantId: 'local-id',
+        actorId: 'local-user',
+        authorized: expect.any(Function),
+        java: {
+          url: 'http://127.0.0.1:5011',
+          internalUrl: 'http://127.0.0.1:5011',
+          signingKey: 'private-signing-key',
+          operatorToken: 'private-broker-token',
+        },
+      });
       await expect(probe!()).resolves.toMatchObject({
         enabled: true,
         mode: 'external',
@@ -1348,14 +1664,172 @@ describe('runManagedLocalServe front-door parity', () => {
     }
   });
 
-  it('wires spawn worker-gateway companion Java env/Spring JSON, ops probe, and stop cleanup through runManagedLocalServe', async () => {
+  it('wires external Shell opt-in into spawned Java env and Spring JSON and refuses yolo before spawning', async () => {
     const directory = await realpath(
-      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-spawn-')),
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-shell-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:18880',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN: 'external-management',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL: 'http://127.0.0.1:18881',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+        'provider-token-valid-1234567890',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL: 'true',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    stubGatewayAwareFetch();
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+        approvalMode: 'default',
+      });
+      const javaEnv = mocks.spawn.mock.calls.find(
+        (call) =>
+          (call[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env?.[
+            'SPRING_APPLICATION_JSON'
+          ],
+      )?.[2]?.env as NodeJS.ProcessEnv;
+      expect(javaEnv).toBeDefined();
+      expect(
+        javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED'],
+      ).toBe('true');
+      expect(javaEnv['QWEN_MANAGED_AGENT_TOOL_PUBLICATION_ENABLED']).toBe(
+        'true',
+      );
+      expect(javaEnv['QWEN_MANAGED_AGENT_OBJECT_STORAGE_ENABLED']).toBe(
+        'false',
+      );
+      const springJson = JSON.parse(
+        javaEnv['SPRING_APPLICATION_JSON']!,
+      ) as Record<string, unknown>;
+      expect(springJson).toMatchObject({
+        'qwen.managed-agent.harness.external-workspace-shell-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-user-shell': false,
+        'qwen.managed-agent.runtime-broker.external-web-terminal': false,
+        'qwen.managed-agent.tool-publication.enabled': true,
+        'qwen.managed-agent.object-storage.enabled': false,
+      });
+      expect(
+        String(
+          springJson['qwen.managed-agent.tool-publication.service-base-url'],
+        ),
+      ).toMatch(/^http:\/\/127\.0\.0\.1:/u);
+      await handle.close();
+
+      mocks.spawn.mockClear();
+      mocks.openState.mockClear();
+      await expect(
+        runManagedLocalServe({
+          port: 0,
+          dataDirectory: directory,
+          approvalMode: 'yolo' as unknown as 'default',
+        }),
+      ).rejects.toThrow(/yolo/u);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a path-prefixed external gateway running but disables same-origin management', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-prefix-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:18880/qwen',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'external-management-secret',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/qwen/healthz')) {
+          return Response.json({ ok: true });
+        }
+        if (url.endsWith('/actuator/health/readiness')) {
+          return new Response('ready');
+        }
+        return Response.json({});
+      }),
+    );
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      expect(
+        mocks.startWeb.mock.calls[0]![1].managedLocalWeb.workerManagement,
+      ).toBeUndefined();
+      const warning = vi
+        .mocked(writeStderrLine)
+        .mock.calls.map(([message]) => message)
+        .join('');
+      expect(warning).toContain('same-origin Worker management is disabled');
+      expect(warning).not.toContain('external-management-secret');
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the Java internal listener for official spawn Java calls when channels are enabled', async () => {
+    const entry = path.resolve(
+      import.meta.dirname,
+      '../../worker-gateway/dist/cli.js',
+    );
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-channel-')),
     );
     await mkdir(path.join(directory, 'logs'));
     stubWorkerGatewayEnv({
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: entry,
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
@@ -1363,6 +1837,236 @@ describe('runManagedLocalServe front-door parity', () => {
         'provider-token-valid-1234567890',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
         'management-token-123456',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: { ...sampleState(), internalPort: 5012 },
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    stubGatewayAwareFetch();
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+        channelSelection: { mode: 'all' },
+      });
+      const gateway = mocks.spawn.mock.calls.find(
+        (call) => call[2].env.WORKER_GATEWAY_PUBLIC_PORT,
+      )!;
+      expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBe(
+        'http://127.0.0.1:5012',
+      );
+      const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
+      expect(web.workerManagement.java).toMatchObject({
+        url: 'http://127.0.0.1:5011',
+        internalUrl: 'http://127.0.0.1:5012',
+      });
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards backupConfigFile to the in-process legacy daemon in managed dual mode', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-backup-cfg-')),
+    );
+    try {
+      await mkdir(path.join(directory, 'logs'));
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/package/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      });
+      mocks.loadModels.mockReturnValue({ models: [] });
+      mocks.openState.mockResolvedValue({
+        state: sampleState(),
+        directory,
+        release: vi.fn(),
+      });
+      installServeSpawnMocks();
+      stubGatewayAwareFetch();
+      const close = vi.fn(async () => {});
+      mocks.startWeb.mockResolvedValue({
+        url: 'http://127.0.0.1:9001',
+        server: new EventEmitter(),
+        close,
+      });
+      const handle = await runManagedLocalServe(
+        { port: 0, dataDirectory: directory },
+        { backupConfigFile: '/private/schedule.json' },
+      );
+      expect(mocks.startWeb.mock.calls[0]?.[1]).toMatchObject({
+        backupConfigFile: '/private/schedule.json',
+        managedLocalWeb: { dataDirectory: directory },
+      });
+      await handle.close();
+      expect(close).toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('warns without disabling external HTTP management tokens silently', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-insecure-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://192.0.2.1:18880',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'external-management-secret',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ ok: true })),
+    );
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      expect(
+        mocks.startWeb.mock.calls[0]![1].managedLocalWeb.workerManagement,
+      ).toBeUndefined();
+      const warning = vi
+        .mocked(writeStderrLine)
+        .mock.calls.map(([message]) => message)
+        .join('');
+      expect(warning).toContain('same-origin Worker management is disabled');
+      expect(warning).not.toContain('external-management-secret');
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not warn about unsupported management when the gateway is disabled', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-off-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'stale-management-secret',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    stubGatewayAwareFetch();
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      expect(
+        mocks.startWeb.mock.calls[0]![1].managedLocalWeb.workerManagement,
+      ).toBeUndefined();
+      const warning = vi
+        .mocked(writeStderrLine)
+        .mock.calls.map(([message]) => message)
+        .join('');
+      expect(warning).not.toContain(
+        'same-origin Worker management is disabled',
+      );
+      expect(warning).not.toContain('stale-management-secret');
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  const spawnCases = [
+    'official',
+    'official-default',
+    'custom',
+    'custom-no-token',
+  ];
+  it.each(spawnCases)('wires %s spawn worker-gateway', async (scenario) => {
+    vi.stubEnv('NODE_OPTIONS', '--trace-warnings');
+    const officialEntry = await realpath(
+      path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js'),
+    );
+    const isOfficial =
+      scenario === 'official' || scenario === 'official-default';
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-spawn-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
+        scenario === 'official-default'
+          ? ''
+          : isOfficial
+            ? officialEntry
+            : process.execPath,
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+        'provider-token-valid-1234567890',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        scenario === 'official-default' || scenario === 'custom-no-token'
+          ? ''
+          : 'management-token-123456',
     });
     const release = vi.fn(async () => {});
     const close = vi.fn(async () => {});
@@ -1386,6 +2090,9 @@ describe('runManagedLocalServe front-door parity', () => {
     });
 
     try {
+      if (scenario === 'official') {
+        vi.stubEnv('SYSTEMROOT', 'C:\\Windows-upper-probe');
+      }
       const handle = await runManagedLocalServe({
         port: 0,
         dataDirectory: directory,
@@ -1399,6 +2106,9 @@ describe('runManagedLocalServe front-door parity', () => {
       expect(
         javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
       ).toBe('true');
+      expect(
+        javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+      ).toBe('true');
       expect(javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL']).toBe(
         'http://127.0.0.1:18781',
       );
@@ -1409,6 +2119,7 @@ describe('runManagedLocalServe front-door parity', () => {
         >,
       ).toMatchObject({
         'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
       });
       for (const call of mocks.spawn.mock.calls) {
         const childEnv = (call[2] as { env?: NodeJS.ProcessEnv } | undefined)
@@ -1440,9 +2151,86 @@ describe('runManagedLocalServe front-door parity', () => {
       });
       expect(getHealthHits()).toBe(before + 1);
 
+      const gateway = mocks.spawn.mock.calls.find(
+        (call) => call[2].env.WORKER_GATEWAY_PUBLIC_PORT,
+      )!;
+      const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
+      const broker = web.personalWorker.controller['broker'];
+      if (isOfficial) {
+        expect(broker).toMatchObject({
+          internalUrl: 'http://127.0.0.1:5011',
+          harnessToken: sampleState().harnessToken,
+        });
+        expect(broker.isAlive()).toBe(true);
+        expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBe(
+          'http://127.0.0.1:5011',
+        );
+        expect(gateway[2].env.WORKER_GATEWAY_JAVA_OPERATOR_TOKEN).toBe(
+          sampleState().brokerToken,
+        );
+        expect(gateway[2].env.NODE_OPTIONS).toBeUndefined();
+        if (scenario === 'official') {
+          expect(gateway[2].env.SystemRoot).toBe('C:\\Windows-upper-probe');
+        }
+        expect(gateway[1]).toEqual([officialEntry]);
+        const expectedManagementToken =
+          scenario === 'official'
+            ? 'management-token-123456'
+            : gateway[2].env.WORKER_GATEWAY_MANAGEMENT_TOKEN;
+        if (scenario === 'official-default') {
+          expect(expectedManagementToken).toMatch(/^wg_mgmt_[0-9a-f]{48}$/);
+        }
+        const authorized = (token: string) =>
+          web.workerManagement.authorized({
+            socket: {},
+            headers: { authorization: `Bearer ${token}` },
+          });
+        expect(authorized(handle.resolvedToken)).toBe(true);
+        expect(authorized(expectedManagementToken)).toBe(false);
+        expect(web.workerManagement).toEqual({
+          publicUrl: 'http://127.0.0.1:18780',
+          managementToken: expectedManagementToken,
+          tenantId: 'local-id',
+          actorId: 'local-user',
+          authorized: expect.any(Function),
+          java: {
+            url: 'http://127.0.0.1:5011',
+            internalUrl: 'http://127.0.0.1:5011',
+            signingKey: 'private-signing-key',
+            operatorToken: 'private-broker-token',
+          },
+        });
+        const warnings = vi
+          .mocked(writeStderrLine)
+          .mock.calls.map(([message]) => message)
+          .join('');
+        expect(warnings).not.toContain(
+          'same-origin Worker management is disabled',
+        );
+      } else {
+        expect(broker).toBeUndefined();
+        expect(
+          gateway[2].env.WORKER_GATEWAY_JAVA_OPERATOR_TOKEN,
+        ).toBeUndefined();
+        expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBeUndefined();
+        if (scenario === 'custom-no-token') {
+          expect(
+            gateway[2].env.WORKER_GATEWAY_MANAGEMENT_TOKEN,
+          ).toBeUndefined();
+        }
+        expect(web.workerManagement).toBeUndefined();
+        const warnings = vi
+          .mocked(writeStderrLine)
+          .mock.calls.map(([message]) => message)
+          .join('');
+        expect(
+          warnings.includes('same-origin Worker management is disabled'),
+        ).toBe(scenario === 'custom');
+      }
       const workerGatewayChild = getWorkerGatewayChild();
       expect(workerGatewayChild).toBeDefined();
       await handle.close();
+      if (isOfficial) expect(broker.isAlive()).toBe(false);
       expect(
         workerGatewayChild!.kill as unknown as ReturnType<typeof vi.fn>,
       ).toHaveBeenCalled();

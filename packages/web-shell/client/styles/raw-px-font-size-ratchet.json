@@ -62,7 +62,7 @@
     "components/messages/BtwMessage.module.css": 1,
     "components/messages/ContextUsageMessage.module.css": 4,
     "components/messages/GoalStatusMessage.module.css": 1,
-    "components/messages/McpApp.module.css": 6,
+    "components/messages/McpApp.module.css": 4,
     "components/messages/MemoryMessage.module.css": 2,
     "components/messages/PlanExecutionView.module.css": 18,
     "components/messages/PlanMessage.module.css": 1,

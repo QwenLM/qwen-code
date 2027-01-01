@@ -5,7 +5,10 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
+import {
+  createIdleWorkspaceSkillsStatus,
+  type ServeWorkspaceSkillsStatus,
+} from '@qwen-code/acp-bridge/status';
 import {
   evaluateDaemonWorkspaceTrust,
   type DaemonTrustPolicySnapshot,
@@ -19,6 +22,11 @@ import {
   runSkillArchiveInstall,
   sendSkillArchiveError,
 } from './skill-archive-install.js';
+import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
+import {
+  registerWorkspaceQualifiedSkillFilesRoutes,
+  registerWorkspaceSkillFilesRoutes,
+} from './workspace-skill-files.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -75,6 +83,7 @@ interface RegisterWorkspaceSkillsRoutesDeps {
     | Promise<DaemonTrustPolicySnapshot>;
   workspaceRuntime: WorkspaceRuntime;
   workspaceRegistry?: WorkspaceRegistry;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
   sendBridgeError: SendBridgeError;
@@ -146,7 +155,10 @@ async function sendArchiveAttempt(
   scope: WorkspaceSkillScope,
   deps: Pick<
     RegisterWorkspaceSkillsRoutesDeps,
-    'archiveInstalls' | 'getWorkspaceTrustPolicySnapshot' | 'workspaceRegistry'
+    | 'archiveInstalls'
+    | 'getWorkspaceTrustPolicySnapshot'
+    | 'workspaceRegistry'
+    | 'isStandbyBoundWorkspace'
   >,
   entry: WorkspaceEntry | undefined,
   runtime: WorkspaceRuntime | undefined,
@@ -168,7 +180,10 @@ async function sendArchiveAttempt(
       );
     const current = entry ? entry.current?.runtime : runtime;
     const trusted =
-      current?.provenance === 'managed-scratch' && current.trusted
+      (current?.provenance === 'managed-scratch' ||
+        current?.provenance === 'standby-bound' ||
+        deps.isStandbyBoundWorkspace?.(identity.workspaceCwd) === true) &&
+      current?.trusted
         ? true
         : deps.getWorkspaceTrustPolicySnapshot
           ? evaluateDaemonWorkspaceTrust(
@@ -536,6 +551,23 @@ export function registerWorkspaceSkillsRoutes(
       deps.invalidateSkillsConfigStatus(entry.workspaceCwd);
     }
   };
+  registerWorkspaceSkillFilesRoutes(app, {
+    mutate: deps.mutate,
+    safeBody: deps.safeBody,
+    sendBridgeError: deps.sendBridgeError,
+    getSkillsConfigStatus: deps.getSkillsConfigStatus,
+    locks: skillConfigMutationLocks,
+    lockKey: skillMutationLockKey,
+    bindGeneration: bindArchiveGeneration,
+    sendSkillManagementError,
+    reconcileSkills,
+    rejectSingularWorkspaceScope,
+    workspaceRuntime: deps.workspaceRuntime,
+    workspaceRegistry: deps.workspaceRegistry,
+    globalConfigOwner,
+    invalidateGlobalConfigStatus,
+    installSkillConfig: deps.installSkillConfig,
+  });
   app.get(
     '/workspace/config/skills/install-attempts/:attemptId',
     async (req, res) => {
@@ -655,13 +687,16 @@ export function registerWorkspaceSkillsRoutes(
     if (!requireTrustedWorkspaceRuntime(deps.workspaceRuntime, res)) return;
     const runtimeRoute = 'GET /workspace/runtime/skills';
     try {
-      res
-        .status(200)
-        .json(
-          await deps.workspaceRuntime.workspaceService.getWorkspaceSkillsRuntimeStatus(
-            buildWorkspaceCtx(runtimeRoute),
-          ),
-        );
+      res.status(200).json(
+        await fallbackOnAcpMethodNotFound(
+          () =>
+            deps.workspaceRuntime.workspaceService.getWorkspaceSkillsRuntimeStatus(
+              buildWorkspaceCtx(runtimeRoute),
+            ),
+          () =>
+            createIdleWorkspaceSkillsStatus(deps.workspaceRuntime.workspaceCwd),
+        ),
+      );
     } catch (error) {
       deps.sendBridgeError(res, error, { route: runtimeRoute });
     }
@@ -964,8 +999,24 @@ export function registerWorkspaceQualifiedSkillsRoutes(
     | 'invalidateSkillsConfigStatus'
     | 'archiveInstalls'
     | 'getWorkspaceTrustPolicySnapshot'
+    | 'isStandbyBoundWorkspace'
   > & { workspaceRegistry: WorkspaceRegistry },
 ): void {
+  registerWorkspaceQualifiedSkillFilesRoutes(app, {
+    mutate: deps.mutate,
+    safeBody: deps.safeBody,
+    sendBridgeError: deps.sendBridgeError,
+    getSkillsConfigStatus: deps.getSkillsConfigStatus,
+    locks: skillConfigMutationLocks,
+    lockKey: skillMutationLockKey,
+    bindGeneration: bindArchiveGeneration,
+    sendSkillManagementError,
+    reconcileSkills,
+    rejectQualifiedGlobalScope,
+    requireRuntimeCoordinator,
+    workspaceRegistry: deps.workspaceRegistry,
+    invalidateSkillsConfigStatus: deps.invalidateSkillsConfigStatus,
+  });
   app.get(
     '/workspaces/:workspace/config/skills/install-attempts/:attemptId',
     async (req, res) => {
@@ -1089,13 +1140,15 @@ export function registerWorkspaceQualifiedSkillsRoutes(
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     const runtimeRoute = 'GET /workspaces/:workspace/runtime/skills';
     try {
-      res
-        .status(200)
-        .json(
-          await runtime.workspaceService.getWorkspaceSkillsRuntimeStatus(
-            createBuildWorkspaceCtx(runtime.workspaceCwd)(runtimeRoute),
-          ),
-        );
+      res.status(200).json(
+        await fallbackOnAcpMethodNotFound(
+          () =>
+            runtime.workspaceService.getWorkspaceSkillsRuntimeStatus(
+              createBuildWorkspaceCtx(runtime.workspaceCwd)(runtimeRoute),
+            ),
+          () => createIdleWorkspaceSkillsStatus(runtime.workspaceCwd),
+        ),
+      );
     } catch (error) {
       deps.sendBridgeError(res, error, { route: runtimeRoute });
     }

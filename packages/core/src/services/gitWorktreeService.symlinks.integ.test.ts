@@ -17,6 +17,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { GitWorktreeService } from './gitWorktreeService.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 async function initRepo(dir: string): Promise<void> {
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
@@ -49,7 +50,8 @@ const isSymlink = (p: string) =>
     .catch(() => false);
 
 describe('GitWorktreeService.createUserWorktree() — symlinkDirectories', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   // The repo lives one level DOWN inside a per-test parent dir so that
   // tests needing a sibling of the repo (`../foo` traversal coverage)

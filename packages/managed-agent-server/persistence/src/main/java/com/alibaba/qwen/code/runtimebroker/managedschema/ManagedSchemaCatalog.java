@@ -151,30 +151,9 @@ final class ManagedSchemaCatalog {
         }
     }
 
-    static List<String> appliedHistoryVersions(Connection connection) throws SQLException {
-        if (!hasHistory(connection)) {
-            return List.of();
-        }
-        List<String> versions = new ArrayList<>();
-        try (var statement =
-                connection.prepareStatement(
-                        "SELECT version FROM flyway_schema_history"
-                                + " WHERE success = TRUE AND version IS NOT NULL"
-                                + " ORDER BY installed_rank")) {
-            try (var rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    String version = rows.getString(1);
-                    if (version != null && !version.isBlank()) {
-                        versions.add(version.trim());
-                    }
-                }
-            }
-        }
-        return versions;
-    }
-
-    private record HistoryReport(
-            List<String> applied, FutureHistory future, String unsupportedVersionless) {}
+    record HistoryReport(
+            List<String> applied, FutureHistory future, String unsupportedVersionless,
+            String incompatibleFutureVersion) {}
 
     static boolean newerMigrationsCompatible(Connection connection, String latestVersion)
             throws SQLException {
@@ -186,11 +165,12 @@ final class ManagedSchemaCatalog {
         return readHistory(connection, latestVersion).future();
     }
 
-    private static HistoryReport readHistory(Connection connection, String latestVersion)
+    static HistoryReport readHistory(Connection connection, String latestVersion)
             throws SQLException {
         List<String> applied = new ArrayList<>();
         boolean newer = false;
         String incompatibleMessage = null;
+        String incompatibleFutureVersion = null;
         String unsupportedVersionless = null;
         try (var statement =
                         connection.prepareStatement(
@@ -233,6 +213,14 @@ final class ManagedSchemaCatalog {
                 if (order <= 0) {
                     continue;
                 }
+                if (success && "SQL".equalsIgnoreCase(type)
+                        && description != null && description.startsWith(COMPATIBLE_DESCRIPTION)) {
+                    newer = true;
+                    continue;
+                }
+                if (incompatibleFutureVersion == null) {
+                    incompatibleFutureVersion = normalized;
+                }
                 if (!success) {
                     incompatibleMessage =
                             firstMessage(
@@ -243,11 +231,7 @@ final class ManagedSchemaCatalog {
                                             + " (latest supported: "
                                             + latestVersion
                                             + ")");
-                    continue;
-                }
-                if (!"SQL".equalsIgnoreCase(type)
-                        || description == null
-                        || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
+                } else {
                     incompatibleMessage =
                             firstMessage(
                                     incompatibleMessage,
@@ -258,16 +242,14 @@ final class ManagedSchemaCatalog {
                                             + latestVersion
                                             + "); an older distribution starts only when every"
                                             + " newer migration is marked compatible");
-                    continue;
                 }
-                newer = true;
             }
         }
         FutureHistory future =
                 incompatibleMessage != null
                         ? FutureHistory.incompatible(incompatibleMessage)
                         : (newer ? FutureHistory.COMPATIBLE : FutureHistory.NONE);
-        return new HistoryReport(applied, future, unsupportedVersionless);
+        return new HistoryReport(applied, future, unsupportedVersionless, incompatibleFutureVersion);
     }
 
     private static String firstMessage(String existing, String candidate) {
@@ -466,8 +448,11 @@ final class ManagedSchemaCatalog {
                     && meta.size() < 1_048_576) {
                 throw new SQLException("Managed schema body capacity differs: " + name + "." + key);
             }
+            if ("TEXT".equals(column.type()) && meta.size() < 16_383) {
+                throw new SQLException("Managed schema body capacity differs: " + name + "." + key);
+            }
             if ("MySQL".equals(snapshot.product())
-                    && Set.of("LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB")
+                    && Set.of("TEXT", "LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB")
                             .contains(column.type())
                     && !column.type().equalsIgnoreCase(meta.typeName())) {
                 throw new SQLException(
@@ -566,7 +551,7 @@ final class ManagedSchemaCatalog {
                             || type == Types.BIT
                             || type == Types.TINYINT;
             case "DATETIME" -> type == Types.TIMESTAMP;
-            case "LONGTEXT", "MEDIUMTEXT" ->
+            case "TEXT", "LONGTEXT", "MEDIUMTEXT" ->
                     type == Types.LONGVARCHAR
                             || type == Types.CLOB
                             || type == Types.VARCHAR;

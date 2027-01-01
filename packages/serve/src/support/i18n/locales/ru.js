@@ -18,6 +18,26 @@ function counted(one, few, many) {
 }
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме выполнение команд за пределами рабочей области требует ручного подтверждения.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'В автоматическом режиме изменение коммита требует ручного подтверждения.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Автоматический режим уже блокировал это действие. Проверьте его вручную.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'В автоматическом режиме достигнут лимит отказов подряд для этого действия{{detail}}. Проверьте его вручную.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'В автоматическом режиме достигнут лимит отказов за сеанс{{detail}}. Проверьте действие вручную.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную.',
   'Media upload failed. No video generation request was sent.':
     'Не удалось загрузить медиафайл. Запрос на генерацию видео не отправлен.',
   'Video submission timed out.':
@@ -824,6 +844,9 @@ export default {
     'В этом рабочем пространстве нет активных расширений. Используйте --all, чтобы показать все установленные версии.',
   'Removes unreferenced versioned extensions.':
     'Удаляет неиспользуемые версионированные расширения без ссылок.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Проверяет мод в локальном расширении и показывает, что работает в Qwen Code.',
+  'The directory of the extension.': 'Каталог расширения.',
   'Show what would be pruned without modifying disk or store state.':
     'Показать, что будет удалено, без изменения диска и состояния хранилища.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1201,12 +1224,12 @@ export default {
     'Не найдено совпадающих записей автопамяти: {{query}}',
   'Bind a GitHub pull request to this session':
     'Привязать pull request GitHub к этой сессии',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'К этой сессии не привязан ни один PR.',
   'Bound PRs: {{list}}': 'Привязанные PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Не удалось определить PR #{{number}} через gh. Укажите полный URL PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1750,6 +1773,9 @@ export default {
   'Background agent needs approval': 'Фоновый агент требует подтверждения',
   'Approve or deny the request above': 'Подтвердите или отклоните запрос выше',
   'from nested agent': 'от вложенного агента',
+  'Requested by {{agent}}': 'Запрос от {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" ожидает вашего одобрения. Отправьте или очистите ввод, чтобы ответить.',
   Running: 'Выполняется',
   Pausing: 'Приостанавливается',
   Paused: 'Приостановлено',
@@ -2566,6 +2592,15 @@ export default {
   'Claude plugin marketplace': 'Маркетплейс плагинов Claude',
   Commands: 'Команды',
   'Components:': 'Компоненты:',
+  'Mod:': 'Мод:',
+  'not running: {{reason}}': 'не работает: {{reason}}',
+  'Skipped:': 'Пропуск:',
+  'hooks for {{events}}': 'хуки для {{events}}',
+  'Failures:': 'Сбои:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} в этом сеансе, последний: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'другой мод отключён или удалён; перезапустите, чтобы работали остальные',
   'Could not load this marketplace.': 'Не удалось загрузить этот маркетплейс.',
   'Current: {{scope}}': 'Текущая: {{scope}}',
   Disabled: 'Отключено',
@@ -2681,6 +2716,7 @@ export default {
   'toolDisplayName.ReadFile': 'Чтение файла',
   'toolDisplayName.ZoomImage': 'Масштаб изображения',
   'toolDisplayName.Grep': 'Grep',
+  'toolDisplayName.GetContextRemaining': 'Проверка оставшегося контекста',
   'toolDisplayName.Glob': 'Glob',
   'toolDisplayName.Shell': 'Запуск команды',
   'toolDisplayName.Shell Command': 'Команда Shell',
@@ -3385,4 +3421,19 @@ export default {
     'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
   'advisory context only; use /permissions for enforced rules':
     'только рекомендательный контекст; для обязательных правил используйте /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Зависимость PR установлена: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'Зависимость PR очищена: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Зависимости PR поддерживаются только для HTTPS URL pull request GitHub.',
+  'A PR cannot depend on itself.': 'PR не может зависеть от самой себя.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Нельзя установить зависимость для PR на ревью или проверке.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Нескольким привязкам соответствует PR #{{number}}; нельзя выбрать цель зависимости.',
+  'Failed to update PR dependency: {{message}}':
+    'Не удалось обновить зависимость PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Конфликт зависимостей PR. Обновите список с помощью /pr и повторите попытку.',
+  'Failed to update PR dependency.': 'Не удалось обновить зависимость PR.',
 };

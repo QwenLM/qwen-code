@@ -16,8 +16,8 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { readHarnessCheckpoint } from '@qwen-code/qwen-code-core/managed-runtime/managed-checkpoint-history.js';
 import {
-  isChildSessionRun,
   parseChildRun,
+  returnsAcceptedResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import { parseMonitorRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
@@ -61,6 +61,7 @@ import {
   readHostedSkills,
 } from '../hosted-skill-catalog.js';
 import { parseHostedTodoState } from '../hosted-todo-session.js';
+import { parseHostedRulesState } from '../hosted-workspace-rules.js';
 import { parseHostedActionOptions } from '../hosted-tool-approval.js';
 import {
   HostedWorkspaceBroker,
@@ -91,6 +92,7 @@ const RESTORE_CONTAINER_KINDS = new Set([
   'managed-extension-root',
   'managed-file_history',
   'managed-todo_state',
+  'managed-rules_state',
   'managed-tool-outcome',
   'managed-tool-result-manifest',
   'managed-checkpoint',
@@ -221,6 +223,7 @@ async function checkWorkspaceRestore(
     else verified.set(id, { ref, done: Promise.resolve() });
   }
   const publicationManifests = new Set<string>();
+  const blockedManifests = new Set<string>();
   let incomplete = false;
   function readRef(ref: ManagedSessionDurableRef): Promise<void> {
     const previous = verified.get(ref.resourceId);
@@ -242,16 +245,19 @@ async function checkWorkspaceRestore(
       manifests.set(ref.resourceId, ref);
       keptManifests.keep(ref, bytes);
     }
-    if (ref.kind === 'managed-todo_state') {
-      parseHostedTodoState(bytes);
-      const previous = object(JSON.parse(bytes.toString('utf8')))?.[
-        'previousRecordRef'
-      ];
+    if (
+      ref.kind === 'managed-todo_state' ||
+      ref.kind === 'managed-rules_state'
+    ) {
+      const state = object(JSON.parse(bytes.toString('utf8')));
+      if (ref.kind === 'managed-todo_state') parseHostedTodoState(bytes);
+      else parseHostedRulesState(state);
+      const previous = state?.['previousRecordRef'];
       if (previous)
         await readRef(
           assertManagedSessionDurableRef(
             previous as ManagedSessionJsonValue,
-            'previous Todo state',
+            'previous state',
           ),
         );
     }
@@ -434,6 +440,7 @@ async function checkWorkspaceRestore(
         'file_history',
         'history_maintenance',
         'todo_state',
+        'rules_state',
         ...(session.mcp ? ['mcp_configuration', 'mcp_operation'] : []),
         // H3 families: an admitted child_run or monitor_run journal is
         // exactly what a workspace-profile load must restore, driven by
@@ -484,8 +491,13 @@ async function checkWorkspaceRestore(
       if (field.endsWith('Ref') && value !== null && value !== undefined) {
         refs.push(value as unknown as ManagedSessionDurableRef);
       } else if (field === 'resources' && Array.isArray(value)) {
-        for (const ref of value)
-          refs.push(ref as unknown as ManagedSessionDurableRef);
+        const blocked =
+          event.kind === 'tool.receipt' && event.payload['resultRef'] === null;
+        for (const item of value) {
+          const ref = item as unknown as ManagedSessionDurableRef;
+          refs.push(ref);
+          if (blocked) blockedManifests.add(ref.resourceId);
+        }
       }
     }
   }
@@ -590,10 +602,10 @@ async function checkWorkspaceRestore(
         : parseMonitorRun(
             JSON.parse((await resources.read(recordRef)).toString('utf8')),
           );
-    // A child Session run (child agent or workflow) owns no output
-    // manifest — its result travels the Session delivery line — so it has
-    // no detached lineage to verify.
-    if ('kind' in record && isChildSessionRun(record)) continue;
+    // A child Session run (child agent or workflow) or a delegation owns no
+    // output manifest — its result travels the Session delivery line — so it
+    // has no detached lineage to verify.
+    if ('kind' in record && returnsAcceptedResult(record)) continue;
     if (record.run.executionCallId !== null)
       detached.set(record.run.executionCallId, record.outputRef);
   }
@@ -619,8 +631,11 @@ async function checkWorkspaceRestore(
         throw new Error('Hosted publication has no verified receipt.');
       continue;
     }
-    if (manifest.captureStatus !== 'complete')
+    if (manifest.captureStatus !== 'complete') {
+      // Its receipt already records that this output was not admitted.
+      if (blockedManifests.has(ref.resourceId)) continue;
       throw new Error('Hosted tool result capture is incomplete.');
+    }
     await verifyContents(ref, manifest);
   }
   for (const [executionCallId, members] of lineages) {

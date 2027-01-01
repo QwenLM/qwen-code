@@ -254,6 +254,86 @@ describe('native role tool restrictions', () => {
 });
 
 describe('SessionAgentOrchestrator', () => {
+  it('keeps queued Codex requests separate and supports permission and cancellation', async () => {
+    const { orchestrator, turns } = harness({
+      extra: { codexCwd: () => projectRoot },
+    });
+    const send = (id: string) =>
+      orchestrator.mention(SESSION, {
+        text: `@codex ${id}`,
+        clientMessageId: id,
+        builtinCodex: true,
+      });
+    const first = await send('first');
+    const second = await send('second');
+    const third = await send('third');
+    expect(second.runs[0]!.runId).not.toBe(third.runs[0]!.runId);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const prompt: SessionAgentPermissionPrompt = {
+      requestId: 'p',
+      title: 'check',
+      toolName: 'execute',
+      options: [{ optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+    };
+    const { input } = turns[0]!;
+    input.onEvent({ type: 'permission_request', prompt });
+    const answer = input.awaitPermission(prompt);
+    orchestrator.resolvePermission(SESSION, first.runs[0]!.runId, 'p', 'no');
+    await expect(answer).resolves.toBe('no');
+    await orchestrator.cancel(SESSION, second.runs[0]!.runId);
+    await orchestrator.cancel(SESSION, first.runs[0]!.runId);
+    expect(input.signal.aborted).toBe(true);
+    await vi.waitFor(() => expect(turns[1]?.input.prompt).toBe('third'));
+    turns[1]!.finish({ outputText: 'done' });
+  });
+  it('isolates one-shot Codex from history, names, peer calls and retries', async () => {
+    const { orchestrator, turns, bridge } = harness({
+      roster: [{ ...alice, name: 'codex' }, bob],
+      extra: {
+        codexCwd: () => projectRoot,
+        sessionSendUrl: () => 'http://localhost:1234',
+      },
+    });
+    bridge.records.push({
+      uuid: 'before',
+      type: 'user',
+      message: { parts: [{ text: 'SECRET HISTORY' }] },
+    });
+    const post = {
+      text: '@codex review @bob',
+      clientMessageId: 'one',
+      builtinCodex: true as const,
+    };
+    const { runs } = await orchestrator.mention(SESSION, post);
+    await orchestrator.mention(SESSION, post);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0]!.program).toBe('codex');
+    expect(turns[0]!.input.prompt).toBe('review @bob');
+    expect(turns[0]!.input.sessionSendServer).toBeUndefined();
+    turns[0]!.finish({
+      status: 'failed',
+      error: 'oops',
+      nativeSessionId: 'old',
+    });
+    await vi.waitFor(() => expect(bridge.records).toHaveLength(3));
+    await orchestrator.retry(SESSION, runs[0]!.runId);
+    await expect(
+      orchestrator.retry(SESSION, runs[0]!.runId),
+    ).rejects.toMatchObject({ code: 'run_already_retried' });
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1]!.input.nativeSessionId).toBeUndefined();
+    expect(turns[1]!.input.prompt).toBe('review @bob');
+    turns[1]!.finish({ outputText: '@bob hello' });
+    await vi.waitFor(() => expect(bridge.records).toHaveLength(4));
+    expect(bridge.records[3]).toMatchObject({
+      subtype: 'agent_message',
+      systemPayload: {
+        displayText: '@bob hello',
+        author: { agentId: 'builtin:codex' },
+      },
+    });
+    expect((await fileFor()).runs).toHaveLength(2);
+  });
   it.each(['claude', 'codex'] as const)(
     'records a restricted %s role refusal without invoking its adapter',
     async (provider) => {

@@ -104,6 +104,7 @@ describe('managed-local-worker-gateway', () => {
       publicUrl: 'https://gateway.example.com',
       providerUrl: 'http://127.0.0.1:9781',
       providerToken: VALID_PROVIDER_TOKEN,
+      managementTokenExplicit: false,
       providerId: 'worker-gateway',
       healthPath: '/healthz',
     });
@@ -177,6 +178,7 @@ describe('managed-local-worker-gateway', () => {
       QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: 'worker-gateway',
       QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+      QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
     });
 
     healthyFlag = false;
@@ -373,6 +375,7 @@ describe('managed-local-worker-gateway', () => {
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: 'worker-gateway',
       QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+      QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
     });
 
     const health = await probeWorkerGatewayHealth(handle.publicUrl!);

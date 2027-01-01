@@ -68,7 +68,27 @@ final class JournalFencing {
         lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc, tenantId,
                 GUARD_ACQUIRE_TIMEOUT_SECONDS));
         ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        if (SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            return;
+        }
         JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority, true);
+    }
+
+    void requireAcquireAuthority(String tenantId, String sessionId,
+            RuntimeLifecycleAuthority authority) {
+        if (SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            return;
+        }
+        JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority,
+                JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority));
+    }
+
+    boolean isResourceCleanupClaim(String tenantId, String sessionId,
+            RuntimeLifecycleAuthority authority) {
+        if (authority == null || SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            return false;
+        }
+        return JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority);
     }
 
     static ManagedAgentException guardContended() {

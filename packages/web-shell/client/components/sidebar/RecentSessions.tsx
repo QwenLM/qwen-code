@@ -712,6 +712,7 @@ export function RecentSessions({
     setEntries([]);
     setRawEntries([]);
     setAmbiguousScopes(new Map());
+    setFailed(false);
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
     onStandaloneSessionsChangeRef.current?.(null);

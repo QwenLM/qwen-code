@@ -33,8 +33,13 @@ import type {
   BridgeSessionGoal,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge';
+import type { GoalSnapshotV2 } from '@qwen-code/qwen-code-core';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../support/runtime/agent-session-source.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import {
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from '../server/acp-method-not-found.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import {
@@ -55,11 +60,16 @@ export interface GoalsSessionBridge {
   getSessionGoal(sessionId: string): Promise<BridgeSessionGoal>;
 }
 
+export type PersistedGoalReader = (
+  sessionId: string,
+) => Promise<GoalSnapshotV2 | 'conflict' | null | undefined>;
+
 export interface RegisterGoalsRoutesDeps {
   boundWorkspace: string;
   bridge: GoalsSessionBridge;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
+  readPersistedGoal?: PersistedGoalReader;
 }
 
 export interface RegisterWorkspaceQualifiedGoalsRoutesDeps {
@@ -68,6 +78,10 @@ export interface RegisterWorkspaceQualifiedGoalsRoutesDeps {
    * inside the gate so a drain waits for it (and seals it with 503) instead
    * of shutting the bridge down under an in-flight probe fan-out. */
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+  readPersistedGoal?: (
+    runtime: import('../workspace-registry.js').WorkspaceRuntime,
+    sessionId: string,
+  ) => Promise<GoalSnapshotV2 | 'conflict' | null | undefined>;
 }
 
 /**
@@ -123,6 +137,12 @@ interface GoalView {
    */
   hasActivePrompt: boolean;
   snapshot: BridgeSessionGoal['snapshot'];
+  /**
+   * True when the goal came from persisted disk state because the live engine
+   * does not implement goal extension methods (`-32601`). Control mutations
+   * (`POST /session/:id/goal`, `/goal/clear`) are unavailable for such rows.
+   */
+  readOnly?: true;
 }
 
 /** One resolved listing target: a workspace's live sessions and its bridge. */
@@ -133,13 +153,20 @@ interface GoalsListingTarget {
   assertGenerationOpen?: () => void;
   /** Route name used in diagnostics, so drops are attributed to a surface. */
   routeLabel: string;
+  readPersistedGoal?: PersistedGoalReader;
 }
 
 async function respondWithGoals(
   res: Response,
   target: GoalsListingTarget,
 ): Promise<void> {
-  const { workspaceCwd, bridge, assertGenerationOpen, routeLabel } = target;
+  const {
+    workspaceCwd,
+    bridge,
+    assertGenerationOpen,
+    routeLabel,
+    readPersistedGoal,
+  } = target;
   try {
     assertGenerationOpen?.();
     const sessions = bridge
@@ -150,10 +177,43 @@ async function respondWithGoals(
     const settled = await allSettledWithLimit(
       sessions,
       PROBE_CONCURRENCY,
-      async (session) => ({
+      async (
         session,
-        goal: await bridge.getSessionGoal(session.sessionId),
-      }),
+      ): Promise<{
+        session: (typeof sessions)[number];
+        snapshot: BridgeSessionGoal['snapshot'] | null;
+        readOnly?: true;
+        conflict?: true;
+      }> => {
+        try {
+          const goal = await bridge.getSessionGoal(session.sessionId);
+          return { session, snapshot: goal.snapshot };
+        } catch (err) {
+          // Exception to the brownout rule below: when the child rejects with
+          // JSON-RPC -32601 (goal ext method not implemented), fall back to
+          // any persisted goal on disk under the same concurrency limit
+          // instead of counting a permanent capability gap as unreachable.
+          if (!isAcpMethodNotFoundError(err)) throw err;
+          if (!readPersistedGoal) return { session, snapshot: null };
+          let persisted: Awaited<ReturnType<PersistedGoalReader>>;
+          try {
+            persisted = await readPersistedGoal(session.sessionId);
+          } catch (readErr) {
+            if (
+              readErr instanceof Error &&
+              readErr.name === 'SessionTranscriptSnapshotUnavailableError'
+            ) {
+              persisted = await readPersistedGoal(session.sessionId);
+            } else {
+              throw readErr;
+            }
+          }
+          if (persisted === 'conflict') {
+            return { session, snapshot: null, conflict: true };
+          }
+          return { session, snapshot: persisted ?? null, readOnly: true };
+        }
+      },
     );
 
     const goals: GoalView[] = [];
@@ -165,15 +225,15 @@ async function respondWithGoals(
       // probes all failed look identical from the client.
       if (outcome.status !== 'fulfilled') {
         const sessionId = sessions[index]?.sessionId ?? '(unknown)';
-        const reason =
-          outcome.reason instanceof Error
-            ? outcome.reason.message
-            : String(outcome.reason);
-        dropped.push(`${sessionId}: ${reason}`);
+        dropped.push(`${sessionId}: ${errorMessage(outcome.reason)}`);
         continue;
       }
-      const { session, goal } = outcome.value;
-      const record = goal.snapshot.goal;
+      const { session, snapshot, readOnly, conflict } = outcome.value;
+      if (conflict) {
+        dropped.push(`${session.sessionId}: session storage conflict`);
+        continue;
+      }
+      const record = snapshot?.goal;
       if (!record || record.status === 'complete') continue;
       goals.push({
         sessionId: session.sessionId,
@@ -185,7 +245,8 @@ async function respondWithGoals(
           ? { lastReason: record.lastReason }
           : {}),
         hasActivePrompt: session.hasActivePrompt,
-        snapshot: goal.snapshot,
+        snapshot,
+        ...(readOnly ? { readOnly } : {}),
       });
     }
     if (dropped.length > 0) {
@@ -231,6 +292,9 @@ export function registerGoalsRoutes(
       bridge,
       ...(assertGenerationOpen ? { assertGenerationOpen } : {}),
       routeLabel: 'GET /goals',
+      ...(deps.readPersistedGoal
+        ? { readPersistedGoal: deps.readPersistedGoal }
+        : {}),
     });
   });
 }
@@ -266,6 +330,12 @@ export function registerWorkspaceQualifiedGoalsRoutes(
             }
           : {}),
         routeLabel: `GET /workspaces/${runtime.workspaceId}/goals`,
+        ...(deps.readPersistedGoal
+          ? {
+              readPersistedGoal: (sessionId) =>
+                deps.readPersistedGoal!(runtime, sessionId),
+            }
+          : {}),
       });
     if (runtime.provenance !== 'live-conversation') {
       await listing();

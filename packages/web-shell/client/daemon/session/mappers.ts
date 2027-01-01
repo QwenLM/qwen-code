@@ -454,11 +454,119 @@ export function mergeModelMetadata(
   });
 }
 
+export function applyUnavailableSessionContext(
+  current: DaemonConnectionState,
+  context: DaemonSessionContextStatus,
+): DaemonConnectionState {
+  return {
+    ...current,
+    context: current.context ?? context,
+    ...(current.workflowModeStatus === 'syncing'
+      ? { workflowModeStatus: 'unknown' as const }
+      : {}),
+  };
+}
+
+export function hasSessionContextModelCatalog(
+  context: DaemonSessionContextStatus | undefined,
+): boolean {
+  if (!context || context.unavailable) return false;
+  const models = mapSessionContextModels(context);
+  const rawModels = getRecord(context.state.models);
+  return Boolean(
+    models &&
+      (models.models.length > 0 ||
+        Array.isArray(rawModels?.['availableModels'])),
+  );
+}
+
+export function applyUnavailableModelRefresh(
+  current: DaemonConnectionState,
+  providers: NonNullable<DaemonConnectionState['providers']>,
+  providerModels: DaemonModelInfo[],
+  readOnly: boolean,
+  modelCatalogWarning: string | undefined,
+): DaemonConnectionState {
+  if (!hasSessionContextModelCatalog(current.context)) {
+    if (providerModels.length > 0) {
+      return {
+        ...current,
+        providers,
+        models: providerModels,
+        contextWindow:
+          providerModels.find((model) => model.id === current.currentModel)
+            ?.contextWindow ?? current.contextWindow,
+      };
+    }
+    if (!readOnly && !modelCatalogWarning && !providers.current?.authType) {
+      return { ...current, providers, models: [] };
+    }
+    return { ...current, providers };
+  }
+  return {
+    ...current,
+    providers,
+    ...(current.models
+      ? { models: mergeModelMetadata(current.models, providerModels) }
+      : {}),
+  };
+}
+
+export function resolveSessionModelRefresh(
+  status: DaemonSessionContextStatus,
+  sessionId: string,
+  currentContext: DaemonSessionContextStatus | undefined,
+  providers: NonNullable<DaemonConnectionState['providers']>,
+  readOnly: boolean,
+  modelCatalogWarning: string | undefined,
+) {
+  if (status.sessionId !== sessionId) {
+    throw new Error('Unable to read the refreshed session model list.');
+  }
+  const providerModels = mapProviderStatus(providers).models;
+  if (status.unavailable) {
+    if (!readOnly && hasSessionContextModelCatalog(currentContext)) {
+      throw new Error('Unable to read the refreshed session model list.');
+    }
+    if (
+      !readOnly &&
+      providerModels.length === 0 &&
+      providers.current?.authType &&
+      !modelCatalogWarning
+    ) {
+      throw new Error(
+        providers.errors?.[0]?.error ??
+          'Unable to read the refreshed model list.',
+      );
+    }
+    return {
+      refreshed: undefined,
+      providerModels,
+      applyUnavailable: (current: DaemonConnectionState) =>
+        applyUnavailableModelRefresh(
+          current,
+          providers,
+          providerModels,
+          readOnly,
+          modelCatalogWarning,
+        ),
+    };
+  }
+  const refreshed = mapSessionContextModels(status);
+  if (!refreshed && providers.current?.authType) {
+    throw new Error('Unable to read the refreshed session model list.');
+  }
+  return { refreshed, providerModels, applyUnavailable: undefined };
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
   modelsAtReadStart: DaemonConnectionState['models'],
 ): DaemonConnectionState {
+  if (context.unavailable) {
+    return applyUnavailableSessionContext(current, context);
+  }
   const models =
     current.models === modelsAtReadStart
       ? mapSessionContextModels(context)
@@ -499,6 +607,73 @@ export function applySessionConfigContext(
   );
 }
 
+export function resolveModelSelectionWindow(
+  current: Pick<
+    DaemonConnectionState,
+    'currentModel' | 'models' | 'contextWindow'
+  >,
+  modelId: string,
+  initialModel: string | undefined,
+): { contextWindow: number | undefined; preservedLiveWindow: boolean } {
+  const preservedLiveWindow =
+    initialModel === modelId &&
+    current.currentModel === modelId &&
+    current.contextWindow !== undefined;
+  const contextWindow = preservedLiveWindow
+    ? current.contextWindow
+    : (current.models?.find((model) => model.id === modelId)?.contextWindow ??
+      current.contextWindow);
+  return { contextWindow, preservedLiveWindow };
+}
+
+export function resolveModelContextWindow(
+  context: DaemonSessionContextStatus | undefined,
+  modelId: string,
+  currentContextWindow: number | undefined,
+): number | undefined {
+  const contextModels = mapSessionContextModels(context);
+  return (
+    (contextModels?.currentModel === modelId
+      ? contextModels.contextWindow
+      : undefined) ??
+    contextModels?.models.find((model) => model.id === modelId)
+      ?.contextWindow ??
+    currentContextWindow
+  );
+}
+
+export function resolveSessionContextModelUpdate(
+  current: Pick<
+    DaemonConnectionState,
+    'currentModel' | 'models' | 'contextWindow'
+  >,
+  context: DaemonSessionContextStatus,
+  modelsAtReadStart: DaemonConnectionState['models'],
+  beforeContextWindow: number | undefined,
+): Pick<DaemonConnectionState, 'currentModel' | 'contextWindow'> {
+  const contextModels =
+    current.models === modelsAtReadStart
+      ? mapSessionContextModels(context)
+      : undefined;
+  const currentModel = contextModels?.currentModel ?? current.currentModel;
+  const canApplyContextWindow =
+    contextModels !== undefined &&
+    current.contextWindow === beforeContextWindow &&
+    (currentModel !== current.currentModel ||
+      current.contextWindow === undefined);
+  const contextWindow = canApplyContextWindow
+    ? (contextModels.contextWindow ??
+      (currentModel !== undefined
+        ? (contextModels.models.find((model) => model.id === currentModel)
+            ?.contextWindow ??
+          current.models?.find((model) => model.id === currentModel)
+            ?.contextWindow)
+        : undefined) ??
+      current.contextWindow)
+    : current.contextWindow;
+  return { currentModel, contextWindow };
+}
+
 export function mapSessionContextReasoning(
   status: DaemonSessionContextStatus | undefined,
 ): DaemonReasoningControls | undefined {
@@ -527,6 +702,15 @@ export function mapSupportedCommands(
   };
 }
 
+// Older daemons report skill membership separately. Only an explicit
+// non-skill command overrides a skill with the same name.
+export function isExplicitNonSkillCommand(command: DaemonCommandInfo): boolean {
+  return (
+    command.source === 'builtin-command' ||
+    command.raw._meta?.['isSkill'] === false
+  );
+}
+
 function mergeAvailableSkills(
   commands: DaemonCommandInfo[],
   skills: readonly string[],
@@ -535,14 +719,7 @@ function mergeAvailableSkills(
   const skillCommands: DaemonCommandInfo[] = [];
   for (const name of skills) {
     const command = byName.get(name);
-    // Older daemons report skill membership separately. An explicit non-skill
-    // command wins when a file command and a skill share the same name.
-    if (
-      command?.source === 'builtin-command' ||
-      command?.raw._meta?.['isSkill'] === false
-    ) {
-      continue;
-    }
+    if (command && isExplicitNonSkillCommand(command)) continue;
     skillCommands.push({
       name,
       description: '',
@@ -632,6 +809,13 @@ export function updateConnectionFromDaemonEvent(
   event: DaemonEvent,
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
 ): void {
+  const data = getRecord(event.data);
+  if (
+    (event.type === 'turn_complete' || event.type === 'turn_error') &&
+    data?.['queuedOnly'] === true
+  ) {
+    return;
+  }
   if (event.type === 'session_update') {
     const update = getRecord(getRecord(event.data)?.['update']);
     const sessionUpdateType = getString(update, 'sessionUpdate');
@@ -836,7 +1020,13 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           currentModel: modelId || undefined,
-          ...(modelId ? {} : { contextWindow: undefined }),
+          contextWindow: modelId
+            ? current.currentModel === modelId &&
+              current.contextWindow !== undefined
+              ? current.contextWindow
+              : (current.models?.find((model) => model.id === modelId)
+                  ?.contextWindow ?? current.contextWindow)
+            : undefined,
           reasoning:
             current.currentModel === modelId ? current.reasoning : undefined,
         }));

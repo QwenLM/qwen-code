@@ -7,6 +7,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
 import { markAccessLogError } from './server/access-log.js';
+import { MANAGED_SHELL_ENVIRONMENT_FEATURE } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
+import {
+  MANAGED_DISABLED_SKILLS_FEATURE,
+  MANAGED_HOST_INSTRUCTIONS_FEATURE,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { HostedHarnessCapabilities } from './types.js';
 import {
   HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
@@ -21,6 +26,8 @@ export const HOSTED_LIFECYCLE_V2_PROFILES_ENV =
 export const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
 export const HOSTED_PACKAGE_PREPARATION_PREFIX =
   '/internal/hosted-harness/v1/managed-packages';
+export const HOSTED_SESSION_IMPORT_PREFIX = '/internal/hosted-session-imports';
+export const HOSTED_SESSION_IMPORT_FEATURE = 'hosted-session-import/1';
 const LIFECYCLE_V2_PROFILES = [
   CONFINED_SHELL_PROFILE,
   'hosted-workspace-files/1',
@@ -113,6 +120,7 @@ export function createHostedHarnessContract(
                   'holder-channel/1',
                   'first-placement/1',
                   'managed-package-preparation-link/1',
+                  HOSTED_SESSION_IMPORT_FEATURE,
                   'boot-lease/1',
                 ]
               : []),
@@ -122,23 +130,33 @@ export function createHostedHarnessContract(
       'model-selection/1',
       'session-model-config/1',
       'reasoning-effort/1',
+      'host-model-catalog/1',
+      'model-reasoning/1',
+      MANAGED_SHELL_ENVIRONMENT_FEATURE,
+      MANAGED_HOST_INSTRUCTIONS_FEATURE,
+      MANAGED_DISABLED_SKILLS_FEATURE,
       'side-query/1',
       'session-memory/1',
       'context-compression/1',
       'user-message-queue/1',
+      'user-message-send-now/1',
       'public-child-agents/1',
       'external-workspace-package-children/1',
       'approval-selection/1',
+      'ask-user-question-control/1',
       'auto-approval/1',
       'permission-rules/1',
       'live-approval-selection/1',
       'agent-definition-approval-selection/1',
+      'external-shell-approval-selection/1',
       'plan-mode/1',
       'input-attachments/1',
       'session-skills/1',
       'session-skills/2',
       // createSession pins workspaceInstructionsRef/userInstructionsRef.
       'managed-instructions/1',
+      // createSession also pins workspaceRulesRef.
+      'workspace-rules/1',
       'workspace-shell-mcp/1',
       'session-mcp-management/1',
       'client-files/1',
@@ -157,6 +175,9 @@ export function createHostedHarnessContract(
       // Turn's events when its submission asks for it.
       'event-ingest/1',
       'web-fetch/1',
+      // A create or load may let the Session delegate to another Workspace.
+      'cross-workspace-delegation/1',
+      'same-workspace-worktree-delegation/1',
       HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
     ]),

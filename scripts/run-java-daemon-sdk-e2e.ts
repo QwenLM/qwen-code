@@ -37,7 +37,10 @@ mkdirSync(workspace, { recursive: true });
 mkdirSync(path.join(testHome, '.qwen'), { recursive: true });
 writeFileSync(
   path.join(testHome, '.qwen', 'settings.json'),
-  JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+  JSON.stringify({
+    privacy: { usageStatisticsEnabled: false },
+    ui: { enableFollowupSuggestions: false },
+  }),
 );
 
 const fake = await startFakeOpenAIServer(({ body }) => {
@@ -118,6 +121,8 @@ const daemon = spawn(
       ...cleanEnvironment,
       HOME: testHome,
       QWEN_HOME: path.join(testHome, '.qwen'),
+      QWEN_USAGE_STATISTICS_ENABLED:
+        process.env['QWEN_USAGE_STATISTICS_ENABLED'] ?? 'false',
       NO_PROXY: '127.0.0.1,localhost',
       no_proxy: '127.0.0.1,localhost',
       OPENAI_API_KEY: 'fake-key',

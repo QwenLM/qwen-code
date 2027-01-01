@@ -98,6 +98,7 @@ import { apiActivityTracker } from './api-activity-tracker.js';
 import { QwenLogger } from './qwen-logger/qwen-logger.js';
 import * as sdk from './sdk.js';
 import * as tokenUsageService from '../services/tokenUsageService.js';
+import * as usageErrorLedger from '../services/usage-error-ledger.js';
 import { ToolCallDecision } from './tool-call-decision.js';
 import {
   ApiRequestEvent,
@@ -162,6 +163,10 @@ describe('loggers', () => {
     vi.spyOn(uiTelemetry.uiTelemetryService, 'addEvent').mockImplementation(
       mockUiEvent.addEvent,
     );
+    vi.spyOn(
+      usageErrorLedger,
+      'recordApiErrorFromEventBestEffort',
+    ).mockImplementation(() => undefined);
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2025-01-01T00:00:00.000Z'));
   });

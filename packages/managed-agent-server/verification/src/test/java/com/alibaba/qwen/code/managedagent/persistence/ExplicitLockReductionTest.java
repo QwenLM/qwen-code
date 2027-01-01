@@ -26,26 +26,15 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import javax.sql.DataSource;
-
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.DatabaseMetaData;
-import java.sql.SQLException;
 import java.time.Clock;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -177,25 +166,36 @@ class ExplicitLockReductionTest {
                 + " replay_floor_sequence, covered_sequence, gmt_modified) VALUES (?, ?, 'SESSION', '', 0, 0, 0, 1)",
                 TENANT, session);
 
+        Runnable assertLockShape = () -> {
+            List<String> sqls = dataSource.sqls();
+            assertThat(sqls.stream().filter(sql -> sql.contains("FROM ma_session ") && sql.contains("FOR UPDATE")).toList())
+                    .hasSize(1);
+            assertThat(sqls).noneMatch(sql -> sql.contains("SELECT is_plan_enabled FROM ma_session"));
+            assertThat(sqls.stream().filter(sql -> sql.contains("FOR SHARE")).toList()).hasSize(5);
+            assertThat(sqls.stream().filter(sql -> sql.contains("FROM ma_turn")
+                    || sql.contains("FROM ma_session_record")
+                    || sql.contains("FROM ma_operation")
+                    || sql.contains("FROM ma_request_receipt")).toList())
+                    .allMatch(sql -> sql.contains("FOR SHARE") && !sql.contains("FOR UPDATE"));
+        };
+
         dataSource.clear();
         transactions.executeWithoutResult(status -> store.requireMcpSettingsCommit(TENANT, WORKSPACE, session));
-        List<String> sqls = dataSource.sqls();
-        assertThat(sqls.stream().filter(sql -> sql.contains("FROM ma_session ") && sql.contains("FOR UPDATE")).toList())
-                .hasSize(1);
-        assertThat(sqls).noneMatch(sql -> sql.contains("SELECT is_plan_enabled FROM ma_session"));
-        assertThat(sqls.stream().filter(sql -> sql.contains("FOR SHARE")).toList()).hasSize(5);
-        assertThat(sqls.stream().filter(sql -> sql.contains("FROM ma_turn")
-                || sql.contains("FROM ma_session_record")
-                || sql.contains("FROM ma_operation")
-                || sql.contains("FROM ma_request_receipt")).toList())
-                .allMatch(sql -> sql.contains("FOR SHARE") && !sql.contains("FOR UPDATE"));
+        assertLockShape.run();
 
         jdbc.update("UPDATE ma_session SET is_plan_enabled = 1, selected_approval_mode = 'default',"
                 + " approval_revision = 1 WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        dataSource.clear();
+        transactions.executeWithoutResult(
+                status -> store.requireMcpSettingsCommit(TENANT, WORKSPACE, session));
+        assertLockShape.run();
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                + " status, gmt_create, gmt_modified) VALUES (?, ?, 'turn-1', 'prompt-1', '[]', 'digest',"
+                + " 'RUNNING', 1, 1)", TENANT, session);
         assertThatThrownBy(() -> transactions.executeWithoutResult(
                 status -> store.requireMcpSettingsCommit(TENANT, WORKSPACE, session)))
                 .isInstanceOf(ManagedAgentException.class)
-                .hasMessageContaining("Plan mode");
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode()).isEqualTo("turn_active"));
     }
 
     @Test
@@ -343,77 +343,6 @@ class ExplicitLockReductionTest {
 
         @Override
         public void validateConfiguration() {
-        }
-    }
-
-    /** Reports MySQL metadata to exercise FOR SHARE generation while delegating execution to H2. */
-    private static final class MySqlEmulatingDataSource extends DelegatingDataSource {
-        private final List<String> sqls = new ArrayList<>();
-
-        MySqlEmulatingDataSource(DataSource delegate) {
-            super(delegate);
-        }
-
-        synchronized void clear() {
-            sqls.clear();
-        }
-
-        synchronized List<String> sqls() {
-            return List.copyOf(sqls);
-        }
-
-        private synchronized void record(String sql) {
-            sqls.add(sql);
-        }
-
-        @Override
-        public Connection getConnection() throws SQLException {
-            return wrap(super.getConnection());
-        }
-
-        @Override
-        public Connection getConnection(String username, String password) throws SQLException {
-            return wrap(super.getConnection(username, password));
-        }
-
-        private Connection wrap(Connection delegate) {
-            return (Connection) Proxy.newProxyInstance(
-                    Connection.class.getClassLoader(),
-                    new Class<?>[] {Connection.class},
-                    (proxy, method, args) -> {
-                        if ("getMetaData".equals(method.getName())) {
-                            return wrapMetaData(delegate.getMetaData());
-                        }
-                        if ("prepareStatement".equals(method.getName()) && args != null && args.length > 0
-                                && args[0] instanceof String sql) {
-                            record(sql);
-                            Object[] rewritten = args.clone();
-                            rewritten[0] = rewriteForH2(sql);
-                            return invoke(delegate, method, rewritten);
-                        }
-                        return invoke(delegate, method, args);
-                    });
-        }
-
-        private static DatabaseMetaData wrapMetaData(DatabaseMetaData delegate) {
-            return (DatabaseMetaData) Proxy.newProxyInstance(
-                    DatabaseMetaData.class.getClassLoader(),
-                    new Class<?>[] {DatabaseMetaData.class},
-                    (proxy, method, args) -> "getDatabaseProductName".equals(method.getName())
-                            ? "MySQL" : invoke(delegate, method, args));
-        }
-
-        private static String rewriteForH2(String sql) {
-            return sql.toUpperCase(Locale.ROOT).contains(" FOR SHARE")
-                    ? sql.replace(" FOR SHARE", " FOR UPDATE") : sql;
-        }
-
-        private static Object invoke(Object target, Method method, Object[] args) throws Throwable {
-            try {
-                return method.invoke(target, args);
-            } catch (InvocationTargetException error) {
-                throw error.getCause();
-            }
         }
     }
 }

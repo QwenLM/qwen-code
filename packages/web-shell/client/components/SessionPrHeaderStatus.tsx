@@ -48,6 +48,7 @@ import {
 } from './sidebar/SessionDetailsTooltip';
 import { dismissSessionDetailsHover } from './sidebar/sidebar-hover-suppression';
 import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
+import type { StackSyncFollowUpHandler } from './sidebar/session-pr-stack-context';
 import {
   createSessionPrWorkspaceBindings,
   type SessionPrActionHandlers,
@@ -234,10 +235,7 @@ interface SessionPrHeaderStatusProps {
   /** Absent on hosts that cannot force a daemon-side PR re-read. */
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
-  onSendSyncFollowUp?: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
 }
 
 function SessionPrHeaderStatusWithWorkspace({
@@ -700,3 +698,41 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
     </>
   );
 });
+
+export function renderSessionPrHeaderStatus(
+  session: DaemonSessionSummary | null | undefined,
+  label: string,
+  compact: boolean,
+  onOpen: () => void,
+  actionClassName?: string,
+  extras?: {
+    hidePrSummary?: boolean;
+    standalone?: boolean;
+    readOnly?: boolean;
+    capabilityFeatures?: readonly string[];
+    prActions?: SessionPrActionHandlers;
+    prDetails?: SessionDetailsContentProps['details'];
+    onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+    onSendSyncFollowUp?: StackSyncFollowUpHandler;
+  },
+) {
+  if (!session) return undefined;
+  return (
+    <SessionPrHeaderStatus
+      key={session.sessionId}
+      session={session}
+      label={label}
+      compact={compact}
+      actionClassName={actionClassName}
+      standalone={extras?.standalone}
+      readOnly={extras?.readOnly}
+      capabilityFeatures={extras?.capabilityFeatures}
+      prActions={extras?.prActions}
+      onOpen={onOpen}
+      onRefreshPr={extras?.onRefreshPr}
+      prDetails={extras?.prDetails}
+      hidePrSummary={extras?.hidePrSummary}
+      onSendSyncFollowUp={extras?.onSendSyncFollowUp}
+    />
+  );
+}

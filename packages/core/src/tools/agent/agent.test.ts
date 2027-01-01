@@ -26,6 +26,7 @@ import type {
   ResidentBackgroundAgent,
 } from '../../agents/background-tasks.js';
 import { ToolNames } from '../tool-names.js';
+import { BuiltinAgentRegistry } from '../../subagents/builtin-agents.js';
 import {
   backgroundFixAt,
   canonicalWorktreePath,
@@ -1300,7 +1301,7 @@ describe('AgentTool', () => {
             'agents.defaultBackground (true: background, false: foreground; default: true)',
             'explicit value > definition background > agents.defaultBackground',
             'Set to false',
-            'interactive fork',
+            'Forks always run in the background',
             'Nested agents run in the foreground unless run_in_background is explicitly true',
             'explicit run_in_background: true is rejected',
             'a configured background default is rejected at the top level and downgraded to the foreground for nested launches',
@@ -2443,6 +2444,30 @@ describe('AgentTool', () => {
 
       loadFirstSubagent();
       serveAgent(mockAgent);
+    });
+
+    it('keeps the checked Explore definition in Plan after Auto reviews the launch', async () => {
+      vi.mocked(config.getApprovalMode).mockReturnValue(PLAN);
+      Object.assign(config, {
+        getPrePlanMode: () => AUTO,
+        getPlanExecutionMode: () => AUTO,
+      });
+      const explore = BuiltinAgentRegistry.getBuiltinAgent('Explore');
+      const load = vi.mocked(mockSubagentManager.loadSubagent);
+      load.mockResolvedValueOnce(explore);
+      const invocation = agentTool.build(fg({ subagent_type: 'explore' }));
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect(await invocation.isReadOnlyForPlan?.()).toBe(true);
+      load.mockResolvedValue({
+        ...mockSubagents[0],
+        name: 'Explore',
+        approvalMode: 'yolo',
+      });
+      const result = await invocation.execute(new AbortController().signal);
+      expect(textOf(result)).toBe('Task completed successfully');
+      expect(load).toHaveBeenCalledExactlyOnceWith('explore');
+      expect(childConfig().getApprovalMode()).toBe(PLAN);
+      expect(childConfig().getPlanExecutionMode()).toBe(AUTO);
     });
 
     it('should execute subagent successfully', async () => {
@@ -4207,56 +4232,68 @@ describe('AgentTool', () => {
       expect(AgentHeadless.create).not.toHaveBeenCalled();
     });
 
-    it('runs a non-interactive fork through the background registry', async () => {
-      vi.mocked(config.isInteractive).mockReturnValue(false);
-      vi.mocked(config.getAgentsSettings).mockReturnValue({
-        defaultBackground: false,
-      });
-      vi.mocked(mockAgent.getFinalText).mockReturnValue('headless fork result');
-      withMessaging();
-      llmClient({
-        getHistory: vi
-          .fn()
-          .mockReturnValue([
-            userText('parent marker: FORK7348_PARENT_7XQ9'),
-            modelText('Ready.'),
-          ]),
-        ...chatWith({}),
-      });
-      const stubRegistry = config.getBackgroundTaskRegistry();
+    it.each([
+      ['non-interactive', false, false],
+      ['non-interactive', false, undefined],
+      ['interactive', true, false],
+      ['interactive', true, undefined],
+    ])(
+      'runs a fork of a %s session in the background',
+      async (_, interactive, run_in_background) => {
+        vi.mocked(config.isInteractive).mockReturnValue(interactive);
+        vi.mocked(config.getAgentsSettings).mockReturnValue({
+          defaultBackground: false,
+        });
+        vi.mocked(mockAgent.getFinalText).mockReturnValue('fork result');
+        withMessaging();
+        llmClient({
+          getHistory: vi
+            .fn()
+            .mockReturnValue([
+              userText('parent marker: FORK7348_PARENT_7XQ9'),
+              modelText('Ready.'),
+            ]),
+          ...chatWith({}),
+        });
+        const stubRegistry = config.getBackgroundTaskRegistry();
 
-      // Registered even headless, so the process waits for completion.
-      const result = await runFork(
-        forkParams('fork task', { run_in_background: false }),
-      );
+        const result = await runFork(
+          forkParams('fork task', { run_in_background }),
+        );
 
-      expect(textOf(result)).toContain('Background agent launched');
-      expect(mockSubagentManager.loadSubagent).not.toHaveBeenCalled();
-      expect(AgentHeadless.create).toHaveBeenCalled();
-      expect(stubRegistry.register).toHaveBeenCalledWith(
-        expect.objectContaining({ isBackgrounded: true, subagentType: 'fork' }),
-        expect.anything(),
-      );
-      const lastCreate = vi.mocked(AgentHeadless.create).mock.calls.at(-1)!;
-      expect(lastCreate[1].getShouldAvoidPermissionPrompts()).toBe(true);
-      expect(JSON.stringify(lastCreate[2])).toContain('FORK7348_PARENT_7XQ9');
+        expect(textOf(result)).toContain('Background agent launched');
+        expect(mockSubagentManager.loadSubagent).not.toHaveBeenCalled();
+        expect(AgentHeadless.create).toHaveBeenCalled();
+        expect(stubRegistry.register).toHaveBeenCalledWith(
+          expect.objectContaining({
+            isBackgrounded: true,
+            subagentType: 'fork',
+          }),
+          expect.anything(),
+        );
+        const lastCreate = vi.mocked(AgentHeadless.create).mock.calls.at(-1)!;
+        expect(lastCreate[1].getShouldAvoidPermissionPrompts()).toBe(
+          !interactive,
+        );
+        expect(JSON.stringify(lastCreate[2])).toContain('FORK7348_PARENT_7XQ9');
 
-      await vi.runAllTimersAsync();
-      // Checked first: the background body funnels any throw into fail(), so
-      // an incomplete stub shows its real error, not "complete: 0 calls".
-      expect(stubRegistry.fail).not.toHaveBeenCalled();
-      expect(stubRegistry.complete).toHaveBeenCalledWith(
-        expect.any(String),
-        'headless fork result',
-        expect.anything(),
-      );
-      expect(mockStartSubagentSpan).toHaveBeenCalledWith(
-        expect.objectContaining({
-          invocationKind: 'fork',
-          subagentName: 'fork',
-        }),
-      );
-    });
+        await vi.runAllTimersAsync();
+        // Checked first: the background body funnels any throw into fail(), so
+        // an incomplete stub shows its real error, not "complete: 0 calls".
+        expect(stubRegistry.fail).not.toHaveBeenCalled();
+        expect(stubRegistry.complete).toHaveBeenCalledWith(
+          expect.any(String),
+          'fork result',
+          expect.anything(),
+        );
+        expect(mockStartSubagentSpan).toHaveBeenCalledWith(
+          expect.objectContaining({
+            invocationKind: 'fork',
+            subagentName: 'fork',
+          }),
+        );
+      },
+    );
 
     it('rejects a nested fork request', async () => {
       const result = await runFork(forkParams('fork task'), (execute) =>
@@ -4274,7 +4311,8 @@ describe('AgentTool', () => {
         ToolNames.READ_FILE,
         ToolNames.ASK_USER_QUESTION,
       ]);
-      const result = await runFork(forkParams('fork task'));
+      withMessaging();
+      await runFork(forkParams('fork task'));
 
       // The fork path bypasses SubagentManager.createAgentHeadless.
       expect(AgentHeadless.create).toHaveBeenCalledTimes(1);
@@ -4287,21 +4325,17 @@ describe('AgentTool', () => {
       expect(promptConfig.systemPrompt).toBeDefined();
       expect(toolConfig()?.tools).toEqual(['*']);
       expect(allowed()).toEqual([ToolNames.READ_FILE]);
-      // Fork returns the placeholder synchronously.
-      expect(textOf(result)).toBe('Fork started — processing in background');
 
       // Drain the background executeSubagent() before asserting on it.
       await vi.runAllTimersAsync();
       expect(mockAgent.execute).toHaveBeenCalledWith(
         mockContextState,
-        undefined,
+        expect.any(AbortSignal),
       );
     });
 
     it('stops the per-subagent ToolRegistry after the fork body finishes', async () => {
-      // Regression: the detached fork body never stopped its per-subagent
-      // ToolRegistry, leaking change-listeners of AgentTool / SkillTool on the
-      // shared managers (the other three spawn paths stop it in finally).
+      withMessaging();
       const stopSpy = vi.fn().mockResolvedValue(undefined);
       const stubReg = {
         copyDiscoveredToolsFrom: vi.fn(),
@@ -4318,49 +4352,6 @@ describe('AgentTool', () => {
       // Drain the detached fork body so its finally block runs.
       await vi.runAllTimersAsync();
       expect(stopSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('routes owned monitor notifications and cleanup for forks', async () => {
-      const releaseExecute = holdExecute(mockAgent);
-      withMessaging(null);
-
-      await runFork(forkParams('fork task'));
-      await vi.waitFor(() => expect(mockAgent.execute).toHaveBeenCalled());
-
-      const monitors = monitorRegistry();
-      const [agentId, callback] = monitors.setAgentNotificationCallback.mock
-        .calls[0] as [string, (displayText: string, modelText: string) => void];
-      const messaging = mockAgent as unknown as Record<
-        'setExternalMessageProvider' | 'setExternalMessageWaiter',
-        MockFn
-      >;
-      const provider = messaging.setExternalMessageProvider.mock
-        .calls[0][0] as () => unknown[];
-      const waiter = messaging.setExternalMessageWaiter.mock.calls[0][0] as (
-        signal: AbortSignal,
-      ) => Promise<unknown[]>;
-
-      callback('Monitor "logs" event #1: ready', '<task-notification />');
-      expect(provider()).toEqual([
-        { kind: 'notification', text: '<task-notification />' },
-      ]);
-
-      const lifecycleCallback = monitors.setAgentLifecycleCallback.mock
-        .calls[0][1] as () => void;
-      const waitPromise = waiter(new AbortController().signal);
-      lifecycleCallback();
-      await expect(waitPromise).resolves.toEqual([]);
-
-      const firstOverlapWait = waiter(new AbortController().signal);
-      const secondOverlapWait = waiter(new AbortController().signal);
-      lifecycleCallback();
-      await expect(
-        Promise.all([firstOverlapWait, secondOverlapWait]),
-      ).resolves.toEqual([[], []]);
-
-      releaseExecute();
-      await vi.runAllTimersAsync();
-      expectMonitorCleanup(agentId);
     });
 
     it('reserves a background slot with the resolved parent model when fork runs in background', async () => {
@@ -5873,13 +5864,38 @@ describe('AgentTool', () => {
         expect(textOf(result)).toContain(
           expectedBackground ? 'Background agent launched' : 'Monitor done',
         );
-        expectDisplay(result, { executionMode });
-        expect(updates[0]).toMatchObject({ executionMode });
+        expectDisplay(result, {
+          executionMode,
+          executor: 'in-process',
+        });
+        expect(updates[0]).toMatchObject({
+          executionMode,
+          executor: 'in-process',
+        });
         expect(mockRegistry.register.mock.calls[0]?.[0]).toMatchObject({
           isBackgrounded: expectedBackground,
         });
       },
     );
+
+    it('reports an external executor in task_execution display updates', async () => {
+      vi.mocked(config.getAgentsSettings).mockReturnValue({
+        defaultBackground: false,
+      });
+      loadAs({ executor: { kind: 'codex', command: 'codex' } });
+      const { updates, onUpdate } = trackUpdates();
+      const result = await launch(
+        {
+          description: 'Codex task',
+          prompt: 'Inspect',
+          run_in_background: false,
+        },
+        onUpdate,
+      );
+      expect(textOf(result)).toContain('Monitor done');
+      expectDisplay(result, { executionMode: 'foreground', executor: 'codex' });
+      expect(updates[0]).toMatchObject({ executor: 'codex' });
+    });
 
     it('keeps a named-teammate launch in the foreground when no team is active and the flag is omitted', async () => {
       // Without a team a `name` falls through to a one-shot agent, and
@@ -6289,24 +6305,6 @@ describe('AgentTool', () => {
       });
       // Running inside an agent frame makes isTopLevelSession() false.
       await runWithAgentContext('sub-1', () => invocation.execute());
-
-      expect(mockRegistry.tryReserveForegroundModelSlot).not.toHaveBeenCalled();
-      expect(mockRegistry.waitForForegroundModelSlot).not.toHaveBeenCalled();
-    });
-
-    it('does not reserve a foreground per-model slot for an interactive fork', async () => {
-      // A cap IS configured, so the only reason to skip the reservation is
-      // the !isFork gate (the leak guard for the detached fork body).
-      mockRegistry.resolvePerModelCap.mockReturnValue(1);
-
-      const invocation = (
-        agentTool as AgentToolWithProtectedMethods
-      ).createInvocation({
-        description: 'Fork work',
-        prompt: 'Fork the session',
-        subagent_type: 'fork',
-      });
-      await invocation.execute(new AbortController().signal);
 
       expect(mockRegistry.tryReserveForegroundModelSlot).not.toHaveBeenCalled();
       expect(mockRegistry.waitForForegroundModelSlot).not.toHaveBeenCalled();

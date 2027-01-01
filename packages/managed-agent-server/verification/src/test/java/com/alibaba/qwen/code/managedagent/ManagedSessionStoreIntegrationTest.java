@@ -910,6 +910,7 @@ class ManagedSessionStoreIntegrationTest {
                 .put("workspaceId", WORKSPACE)
                 .put("writerId", WRITER_A)
                 .put("writerGeneration", 1);
+        var history = sessionStore.transactions(TENANT, WORKSPACE, SESSION, TOKEN_A, 0, 2);
         postWithToken("/writers:seal", TOKEN_A, seal);
         JsonNode sealReplay = json(postWithToken("/writers:seal", TOKEN_A,
                 seal).getResponse().getContentAsString());
@@ -943,20 +944,33 @@ class ManagedSessionStoreIntegrationTest {
                 .put("digest", sha256(checkpointBytes))
                 .put("bytesBase64", Base64.getEncoder()
                         .encodeToString(checkpointBytes));
-        mvc.perform(post(BASE + "/transactions:commit")
-                        .header(TenantContextFilter.HEADER, TENANT)
-                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
-                                TOKEN_A)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(turn.toString()))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code")
-                        .value("managed_session_writer_conflict"));
+        var head = sessionStore.restore(TENANT, WORKSPACE, SESSION, TOKEN_B);
+        assertThat(head.writerGeneration()).isEqualTo(2);
+        assertThat(head.journalRevision()).isEqualTo(1);
+        assertThat(sessionStore.transactions(TENANT, WORKSPACE, SESSION, TOKEN_B, 0, 2)).isEqualTo(history);
+        for (String token : List.of(TOKEN_A, TOKEN_B)) {
+            turn.put("writerId", token.equals(TOKEN_A) ? WRITER_A : WRITER_B);
+            mvc.perform(post(BASE + "/transactions:commit")
+                            .header(TenantContextFilter.HEADER, TENANT)
+                            .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(turn.toString()))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error.code").value("managed_session_writer_conflict"));
+            assertThat(sessionStore.restore(TENANT, WORKSPACE, SESSION, TOKEN_B)).isEqualTo(head);
+            assertThat(sessionStore.transactions(TENANT, WORKSPACE, SESSION, TOKEN_B, 0, 2)).isEqualTo(history);
+        }
 
         turn.put("writerId", WRITER_B).put("writerGeneration", 2);
         JsonNode secondReceipt = json(postWithToken(
                 "/transactions:commit", TOKEN_B, turn)
                 .getResponse().getContentAsString());
+        assertThat(secondReceipt.get("replayed").booleanValue()).isFalse();
+        var journal = sessionStore.transactions(TENANT, WORKSPACE, SESSION, TOKEN_B, 0, 3).transactions();
+        assertThat(journal).hasSize(2);
+        assertThat(journal.getFirst()).isEqualTo(history.transactions().getFirst());
+        assertThat(journal.getLast().writerGeneration()).isEqualTo(2);
+        assertThat(journal.getLast().recordBytesBase64()).isEqualTo(base64(turnBytes));
         assertThat(secondReceipt.get("journalRevision").asLong())
                 .isEqualTo(2);
         assertThat(secondReceipt.get("committedSequence").asLong())

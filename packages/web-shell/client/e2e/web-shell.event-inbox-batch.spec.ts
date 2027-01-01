@@ -10,7 +10,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('Event Inbox confirms filtered cleanup and retries only failed sessions @smoke', async ({
+test('Event Inbox confirms filtered cleanup and retries only failed sessions', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/inbox-batch';
@@ -156,7 +156,7 @@ test('Event Inbox confirms filtered cleanup and retries only failed sessions @sm
   expect(deletes).toEqual([{ sessionIds: ['match-two'], requireIdle: true }]);
 });
 
-test('merged review cleanup never includes an author via a visible error @smoke', async ({
+test('merged review cleanup never includes an author via a visible error', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/inbox-roles';

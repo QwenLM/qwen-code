@@ -14,8 +14,8 @@
 // pins the gate's association-gated routing AND that ubuntu_runner keeps the
 // association gate for the test/integration lanes.
 //
-// test_windows stays unconditionally on GitHub-hosted windows-2022 while no
-// self-hosted ecs-win runner is provisioned, so scheduled/merge-queue/dispatch
+// test_windows_shards stays unconditionally on GitHub-hosted windows-2022 while
+// no self-hosted ecs-win runner is provisioned, so scheduled/merge-queue/dispatch
 // runs do not stall in queued state and no pull request can reach a persistent
 // Windows pool.
 import assert from 'node:assert/strict';
@@ -54,7 +54,7 @@ const HOSTED = '["ubuntu-latest"]';
 const WIN_HOSTED = 'windows-2022';
 
 const classifyRunsOn = String(ciDoc.jobs.classify_pr['runs-on']);
-const windowsRunsOn = String(ciDoc.jobs.test_windows['runs-on']);
+const windowsRunsOn = String(ciDoc.jobs.test_windows_shards['runs-on']);
 const pickRunner = ciDoc.jobs.classify_pr.steps.find(
   (s) => s.id === 'pick_runner',
 );
@@ -3488,17 +3488,17 @@ describe('ci.yml web_shell_e2e_smoke runner routing', () => {
   });
 });
 
-describe('ci.yml test_windows runner routing', () => {
+describe('ci.yml test_windows_shards runner routing', () => {
   it('routes every event to hosted windows-2022 while no ecs-win runner is provisioned', () => {
     assert.equal(
       windowsRunsOn,
       WIN_HOSTED,
-      'test_windows must stay on hosted windows-2022 until ecs-win runners are provisioned',
+      'test_windows_shards must stay on hosted windows-2022 until ecs-win runners are provisioned',
     );
     assert.doesNotMatch(
       windowsRunsOn,
       /ecs-win|self-hosted/,
-      'test_windows must not reference an unprovisioned self-hosted Windows pool',
+      'test_windows_shards must not reference an unprovisioned self-hosted Windows pool',
     );
   });
 });
@@ -4112,6 +4112,12 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
     // a fork PR can raise too: approving one must not put it on the pool.
     [
       'sdk-java.yml',
+      'build-cli-bundle',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
       'mysql-integration',
       'pull_request_review',
       ['push', 'merge_group', 'workflow_dispatch'],
@@ -4129,17 +4135,11 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
       ['schedule', 'workflow_dispatch'],
     ],
     // The gate's own jobs report the would-be required check, so a starved
-    // hosted queue must not hold them; fork PRs and fork approvals stay hosted.
+    // hosted queue must not hold them; fork PRs stay hosted.
     [
       'managed-agent-gate.yml',
       'scope',
       'pull_request',
-      ['push', 'merge_group'],
-    ],
-    [
-      'managed-agent-gate.yml',
-      'scope',
-      'pull_request_review',
       ['push', 'merge_group'],
     ],
     [

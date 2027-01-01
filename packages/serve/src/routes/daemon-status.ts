@@ -8,6 +8,7 @@ import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/
 import type { Application } from 'express';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import { startInbox } from '../inbox/collector.js';
 import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
@@ -25,6 +26,7 @@ import {
   type DaemonPerfSnapshot,
   type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
+  type DaemonStatusIssue,
   type DaemonTurnTimingSummary,
   parseDaemonStatusQuery,
   summarizeNativeScannerHealth,
@@ -66,6 +68,7 @@ interface RegisterDaemonStatusRoutesDeps {
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
   oauthEnabled?: boolean;
+  getOAuthSecurityIssues?: () => readonly DaemonStatusIssue[];
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures?: () => readonly ChannelRestoreFailure[];
@@ -122,17 +125,40 @@ export function registerDaemonStatusRoutes(
     deps.serveAppLifecycle.addAppDrain(inbox.stop);
     app.locals['daemonInbox'] = inbox;
     const allowed = createPrimaryRuntimeCredentialGate(deps.opts.token);
-    app.get('/daemon/inbox', (req, res) => {
-      if (!allowed(req)) {
-        res.status(403).json({
-          code: 'inbox_connection_unsupported',
-          error: 'Primary runtime credential required',
-        });
-        return;
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ events: inbox.current() });
-    });
+    app.get(
+      ['/daemon/inbox', '/daemon/inbox/events/:eventNumber'],
+      (req, res) => {
+        if (!allowed(req)) {
+          res.status(403).json({
+            code: 'inbox_connection_unsupported',
+            error: 'Primary runtime credential required',
+          });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        const raw = req.params['eventNumber'];
+        if (raw === undefined) {
+          res.json({ events: inbox.current() });
+          return;
+        }
+        const number = Number(raw);
+        if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(number)) {
+          res.status(400).json({
+            code: 'invalid_event_number',
+            error: 'Invalid event number',
+          });
+          return;
+        }
+        const event = inbox.lookup(number);
+        if (!event) {
+          res
+            .status(404)
+            .json({ code: 'inbox_event_not_found', error: 'Event not found' });
+          return;
+        }
+        res.json({ event });
+      },
+    );
   }
   app.get('/daemon/status', async (req, res) => {
     const parsedQuery = parseDaemonStatusQuery(req.query);
@@ -184,14 +210,17 @@ export function registerDaemonStatusRoutes(
       workspaceTarget = resolved.runtime;
     }
     try {
-      res.status(200).json(
-        await buildDaemonStatusResponse(parsedQuery.detail, {
-          ...statusOptions(parsedQuery.detail === 'health'),
-          ...(workspaceTarget ? { workspaceTarget } : {}),
-          includeMetrics: parsedQuery.includeMetrics,
-          metricsSince: parsedQuery.metricsSince,
-        }),
-      );
+      const status = await buildDaemonStatusResponse(parsedQuery.detail, {
+        ...statusOptions(parsedQuery.detail === 'health'),
+        ...(workspaceTarget ? { workspaceTarget } : {}),
+        includeMetrics: parsedQuery.includeMetrics,
+        metricsSince: parsedQuery.metricsSince,
+      });
+      if (status.detail !== 'health' && status.security.oauthEnabled) {
+        status.security.canAcknowledgeOAuthAlerts =
+          listenerIdentityOf(req).kind === 'primary';
+      }
+      res.status(200).json(status);
     } catch (err) {
       writeStderrLine(
         `qwen serve: /daemon/status failed: ${err instanceof Error ? err.message : String(err)}`,

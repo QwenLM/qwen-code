@@ -17,7 +17,8 @@ import {
   resolveTrustDecision,
 } from '@qwen-code/settings/config/trust-precedence.js';
 import stripJsonComments from 'strip-json-comments';
-import { isRecord, stripJsonc } from './legacy-settings-migration.js';
+import { isRecord } from './legacy-settings-keys.js';
+import { stripJsonc } from './legacy-settings-migration.js';
 
 const TRUST_LEVELS = ['TRUST_FOLDER', 'TRUST_PARENT', 'DO_NOT_TRUST'];
 
@@ -27,18 +28,27 @@ const TRUST_LEVELS = ['TRUST_FOLDER', 'TRUST_PARENT', 'DO_NOT_TRUST'];
  * system directory. Folder trust is off unless a settings file turns it on.
  * Like the daemon, this trusts nothing when any of the files is invalid.
  */
-export function isLegacyFolderTrusted(folder: string): boolean {
+/**
+ * Resolves the daemon's trust decision for `folder`: `true` when folder trust
+ * is off or the folder matches a trust rule, `false` on an explicit untrusted
+ * rule or any invalid trust/settings file, and `undefined` when folder trust
+ * is on and no rule matches.
+ */
+export function resolveLegacyFolderTrust(
+  folder: string,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): boolean | undefined {
   try {
-    const home = getGlobalQwenDirLite();
+    const home = getGlobalQwenDirLite(env);
     // All are read before one decides, since an invalid one overrides the rest.
     const [system, user, defaults] = [
-      getSystemSettingsPath(),
+      getSystemSettingsPath(env),
       join(home, 'settings.json'),
-      getSystemDefaultsPath(),
+      getSystemDefaultsPath(env),
     ].map(readFolderTrustSwitch);
     if (!(system ?? user ?? defaults)) return true;
     const file =
-      process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'] ||
+      env['QWEN_CODE_TRUSTED_FOLDERS_PATH'] ||
       join(home, 'trustedFolders.json');
     if (!lstatSync(file).isFile()) return false;
     const rules = Object.entries(
@@ -49,15 +59,20 @@ export function isLegacyFolderTrusted(folder: string): boolean {
       }
       return { path, trustLevel: trustLevel as string };
     });
-    return (
-      resolveTrustDecision(
-        buildTrustPrecedenceRules(rules),
-        getPathComparisonVariants(folder),
-      ) === true
+    return resolveTrustDecision(
+      buildTrustPrecedenceRules(rules),
+      getPathComparisonVariants(folder),
     );
   } catch {
     return false;
   }
+}
+
+export function isLegacyFolderTrusted(
+  folder: string,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): boolean {
+  return resolveLegacyFolderTrust(folder, env) === true;
 }
 
 function readFolderTrustSwitch(file: string): boolean | undefined {

@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { Message } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote';
 import { useConversationSearchI18n } from '../conversation-search-i18n';
 import { Button } from '../ui/button';
 
@@ -35,7 +36,7 @@ export interface ManagedTurnOutlinePage {
 }
 
 export function extractManagedOutlineLabel(content: string): string {
-  const firstNonEmptyLine = content
+  const firstNonEmptyLine = stripReplyQuotesForPreview(content)
     .split(/\r?\n/u)
     .find((line) => line.trim().length > 0);
   if (!firstNonEmptyLine) return '';

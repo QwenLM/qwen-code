@@ -1,4 +1,7 @@
-import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import {
+  cliInvocationArgs,
+  isCompiledBun,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { fork, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -176,11 +179,13 @@ export interface ChannelWorkerSupervisor {
 export interface ChannelWorkerChild {
   pid?: number;
   killed?: boolean;
+  readonly connected?: boolean;
   stdout?: WorkerLogStream;
   stderr?: WorkerLogStream;
   send?(message: unknown, callback?: (err: Error | null) => void): boolean;
   kill(signal?: NodeJS.Signals | number): boolean;
   on(event: 'message', listener: (message: unknown) => void): this;
+  on(event: 'error', listener: (err: Error) => void): this;
   removeListener(event: 'message', listener: (message: unknown) => void): this;
   removeListener(
     event: 'exit',
@@ -254,6 +259,11 @@ export interface CreateChannelWorkerSupervisorOptions {
   onLog?: (entry: ChannelWorkerLogEntry) => void;
   restartPolicy?: ChannelWorkerRestartPolicy;
   heartbeatTimeoutMs?: number;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ) => Promise<boolean>;
   registerChannelLoopMcp?: (request: {
     sessionId: string;
     ownerId: string;
@@ -281,7 +291,7 @@ function defaultSpawnWorker(
   // Bun implements fork() by re-entering the runtime through BUN_BE_BUN, which
   // a compiled AOT application does not carry, so relaunch the application
   // directly and keep the IPC channel the worker reports readiness over.
-  const child = aotBundleDir()
+  const child = isCompiledBun()
     ? spawn(execPath, argv, options)
     : fork(argv[0]!, argv.slice(1), { execPath, ...options });
   return child as ChildProcess & ChannelWorkerChild;
@@ -1055,12 +1065,11 @@ export function createChannelWorkerSupervisor(
 
   const launch = async (kind: 'initial' | 'restart'): Promise<void> => {
     clearStaleHeartbeatTimer();
-    const argv = [
-      ...(aotBundleDir() ? [] : [opts.cliEntryPath]),
+    const argv = cliInvocationArgs([], opts.cliEntryPath, [
       'channel',
       'daemon-worker',
       ...selectionChannelArgs(opts.selection),
-    ];
+    ]);
     const env = createWorkerEnv({
       daemonUrl: opts.daemonUrl,
       workspace: opts.workspace,
@@ -1156,13 +1165,28 @@ export function createChannelWorkerSupervisor(
     const channelLoopMcpOwnerId = `channel-worker:${randomUUID()}`;
     const registeredChannelLoopMcpSessions = new Set<string>();
     const activeChannelLoopMcpControls = new Set<string>();
+    let ipcSendFailureLogged = false;
     const sendToStartedChild: ChannelLoopMcpIpcSend = (message, callback) => {
-      if (child !== startedChild || !startedChild.send) {
+      if (
+        child !== startedChild ||
+        startedChild.connected === false ||
+        !startedChild.send
+      ) {
         throw new Error('Channel worker IPC is unavailable.');
       }
-      return callback
-        ? startedChild.send.call(startedChild, message, callback)
-        : startedChild.send.call(startedChild, message);
+      // Without a callback, Node emits async write failures on the child.
+      return startedChild.send(
+        message,
+        callback ??
+          ((err) => {
+            if (!err || ipcSendFailureLogged) return;
+            ipcSendFailureLogged = true;
+            notifyLog(opts.onLog, {
+              stream: 'stderr',
+              line: `Channel worker IPC send failed: ${sanitizeWorkerError(err.message, redaction)}`,
+            });
+          }),
+      );
     };
     const sendChannelLoopMcpMessage = (
       sessionId: string,
@@ -1468,35 +1492,51 @@ export function createChannelWorkerSupervisor(
         }
         activeChannelLoopMcpControls.add(message.id);
         const operation =
-          message.type === 'channel_loop_mcp_register'
-            ? (opts
-                .registerChannelLoopMcp?.({
-                  sessionId: message.sessionId,
-                  ownerId: channelLoopMcpOwnerId,
-                  sendMessage: (payload) =>
-                    sendChannelLoopMcpMessage(message.sessionId, payload),
-                })
-                .then(async () => {
-                  if (child !== startedChild) {
-                    await opts.unregisterChannelLoopMcp?.(
-                      message.sessionId,
-                      channelLoopMcpOwnerId,
-                    );
-                    throw new Error('Channel worker exited during MCP setup.');
-                  }
-                  registeredChannelLoopMcpSessions.add(message.sessionId);
-                }) ??
-              Promise.reject(
-                new Error('Channel loop MCP registration is unavailable.'),
-              ))
-            : (opts
-                .unregisterChannelLoopMcp?.(
-                  message.sessionId,
-                  channelLoopMcpOwnerId,
-                )
+          message.type === 'channel_user_message_accepted'
+            ? Promise.resolve()
                 .then(() => {
-                  registeredChannelLoopMcpSessions.delete(message.sessionId);
-                }) ?? Promise.resolve());
+                  if (stopping || child !== startedChild) return false;
+                  return opts.reportUserMessageAccepted?.(
+                    message.sessionId,
+                    message.clientId,
+                    message.attendanceKeys,
+                  );
+                })
+                .then((accepted) => {
+                  if (!accepted)
+                    throw new Error('Channel session unavailable.');
+                })
+            : message.type === 'channel_loop_mcp_register'
+              ? (opts
+                  .registerChannelLoopMcp?.({
+                    sessionId: message.sessionId,
+                    ownerId: channelLoopMcpOwnerId,
+                    sendMessage: (payload) =>
+                      sendChannelLoopMcpMessage(message.sessionId, payload),
+                  })
+                  .then(async () => {
+                    if (child !== startedChild) {
+                      await opts.unregisterChannelLoopMcp?.(
+                        message.sessionId,
+                        channelLoopMcpOwnerId,
+                      );
+                      throw new Error(
+                        'Channel worker exited during MCP setup.',
+                      );
+                    }
+                    registeredChannelLoopMcpSessions.add(message.sessionId);
+                  }) ??
+                Promise.reject(
+                  new Error('Channel loop MCP registration is unavailable.'),
+                ))
+              : (opts
+                  .unregisterChannelLoopMcp?.(
+                    message.sessionId,
+                    channelLoopMcpOwnerId,
+                  )
+                  .then(() => {
+                    registeredChannelLoopMcpSessions.delete(message.sessionId);
+                  }) ?? Promise.resolve());
         void operation
           .then(() => {
             sendChannelLoopMcpControlResult(message.id, { ok: true });
@@ -1578,8 +1618,10 @@ export function createChannelWorkerSupervisor(
           failBeforeReady(startupError(snapshot.error ?? message));
         }
       }
+      let errorHandled = false;
       function settleError(err: Error) {
-        if (child !== startedChild || exitObserved) return;
+        if (child !== startedChild || exitObserved || errorHandled) return;
+        errorHandled = true;
         if (settled && ready) {
           snapshot = {
             ...snapshot,
@@ -1617,7 +1659,7 @@ export function createChannelWorkerSupervisor(
       startupTimer.unref();
       startedChild.on('message', handleMessage);
       startedChild.once('exit', settleExit);
-      startedChild.once('error', settleError);
+      startedChild.on('error', settleError);
     });
   };
 

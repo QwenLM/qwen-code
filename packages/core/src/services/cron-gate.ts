@@ -32,6 +32,7 @@ import {
   runsOnlyComments,
 } from '../utils/shell-utils.js';
 import { extractCommandRules } from '../utils/shellAstParser.js';
+import { stopLeftovers } from '../utils/stop-leftovers.js';
 import type { CronJob } from './cronScheduler.js';
 
 const debugLogger = createDebugLogger('CRON_GATE');
@@ -308,6 +309,8 @@ export function createCronGateRunner(
       return failed(`could not start: ${getErrorMessage(error)}`);
     }
     if (trackingError !== undefined) throw trackingError;
+    // By contract the gate is finished, and every fire would leave one more
+    // process behind.
     if (result.stdoutHeldAfterExit && pid !== undefined) {
       stopLeftovers(pid);
     }
@@ -345,54 +348,6 @@ export function createCronGateRunner(
     }
     return { kind: 'output', stdout, truncated, durationMs };
   };
-}
-
-/** How long a stopped gate's group gets to exit before it is killed. */
-const LEFTOVER_KILL_DELAY_MS = 200;
-
-/**
- * Stops what a gate left running in its process group: by contract the gate
- * is finished, and every fire would leave one more behind. SIGTERM first, so
- * a part that holds a lock can release it, then SIGKILL for what is left.
- * Pids are handed out in sequence, so the group's id is not reused within
- * that time. A part that moved to its own group or session (`setsid`, GNU
- * `timeout`) is out of reach, and Windows has no group to signal.
- */
-function stopLeftovers(pgid: number): void {
-  if (process.platform === 'win32') return;
-  try {
-    process.kill(-pgid, 'SIGTERM');
-  } catch {
-    return; // Gone already.
-  }
-  stoppingGroups.add(pgid);
-  if (stoppingGroups.size === 1) process.once('exit', killStoppingGroups);
-  setTimeout(() => {
-    if (!stoppingGroups.delete(pgid)) return;
-    if (stoppingGroups.size === 0) {
-      process.removeListener('exit', killStoppingGroups);
-    }
-    killGroup(pgid);
-  }, LEFTOVER_KILL_DELAY_MS).unref();
-}
-
-/** Groups sent SIGTERM whose SIGKILL is still due. */
-const stoppingGroups = new Set<number>();
-
-/** A process that exits first (a headless run ending with its last gate)
- * sends the SIGKILLs still due, or a part that ignored SIGTERM outlives it. */
-function killStoppingGroups(): void {
-  for (const pgid of stoppingGroups) killGroup(pgid);
-  stoppingGroups.clear();
-}
-
-function killGroup(pgid: number): void {
-  try {
-    process.kill(-pgid, 0);
-    process.kill(-pgid, 'SIGKILL');
-  } catch {
-    // Gone.
-  }
 }
 
 /**

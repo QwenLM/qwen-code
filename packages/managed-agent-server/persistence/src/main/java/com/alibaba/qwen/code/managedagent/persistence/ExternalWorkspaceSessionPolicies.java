@@ -55,6 +55,11 @@ final class ExternalWorkspaceSessionPolicies {
         }
     }
 
+    static String defaultProfile(JdbcManagedWorkspaceRegistry workspaces, ContextBinding binding) {
+        return externalProfileAllowedOrRefuse(workspaces, binding, WorkspaceToolProfiles.EXTERNAL_SHELL)
+                ? WorkspaceToolProfiles.EXTERNAL_SHELL : WorkspaceToolProfiles.EXTERNAL_FILES;
+    }
+
     /**
      * Resolve the revision and compile the stored definition before Workspace
      * resolution. External-profile eligibility and requested approval/plan
@@ -80,7 +85,9 @@ final class ExternalWorkspaceSessionPolicies {
         }
         if (external) {
             String profile = resolvedPin.digest() != null ? resolvedPin.toolProfile()
-                    : requested == null ? WorkspaceToolProfiles.EXTERNAL_FILES : requested;
+                    : requested == null
+                            ? defaultProfile(workspaces, binding)
+                            : requested;
             if (!WorkspaceToolProfiles.isExternal(profile)
                     || !WorkspaceToolProfiles.hasAgentIdentity(command.agentId(), resolvedPin.digest())
                     || !externalProfileAllowedOrRefuse(workspaces, binding, profile)
@@ -91,7 +98,13 @@ final class ExternalWorkspaceSessionPolicies {
             }
             // The deployment's configured default reaches this path too, so the
             // profile's published modes also apply when the caller omits a selection.
-            if (!WorkspaceToolProfiles.admitsExternalApprovalMode(profile, resolvedPin.approvalMode())) {
+            // A published Shell definition must start from an asking policy (#13271);
+            // only the Session owner may later select classifier auto or Full Access.
+            boolean pinned = resolvedPin.digest() != null;
+            if (!WorkspaceToolProfiles.admitsExternalApprovalMode(profile, resolvedPin.approvalMode())
+                    || (WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
+                            profile, resolvedPin.approvalMode())
+                            && (pinned || !command.externalShellApprovalSelectionSupported()))) {
                 throw AgentSessionPolicies.workspaceExecutionUnavailable();
             }
             if (builtIn) {
@@ -101,7 +114,10 @@ final class ExternalWorkspaceSessionPolicies {
         } else if (requested != null || WorkspaceToolProfiles.isExternal(resolvedPin.toolProfile())) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
-        return selectApprovalMode(effective, command.requestedApprovalMode(), command.approvalSelectionSupported());
+        boolean selectionSupported = WorkspaceToolProfiles.isExternalShell(effective.toolProfile())
+                ? command.externalShellApprovalSelectionSupported()
+                : command.approvalSelectionSupported();
+        return selectApprovalMode(effective, command.requestedApprovalMode(), selectionSupported);
     }
 
     /** The requested approval mode, checked against the modes this pin publishes. */

@@ -143,6 +143,7 @@ export {
   McpServerNotFoundError,
   McpServerRestartFailedError,
   SessionBusyError,
+  SessionCwdChangedError,
   SessionResetPendingError,
   WorkspaceDrainingError,
   BridgeChannelQuarantinedError,

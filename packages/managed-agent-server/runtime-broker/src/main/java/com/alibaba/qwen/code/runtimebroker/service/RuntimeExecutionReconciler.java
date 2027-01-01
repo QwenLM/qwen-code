@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
 import java.time.Clock;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.evidenceUnavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.notFound;
@@ -83,7 +85,11 @@ final class RuntimeExecutionReconciler {
 
     CompletionStage<ToolExecutionRecord> measuredResult(ToolExecutionRecord original, int attempt) {
         if (!original.isSettled() || !RuntimeToolMeasurements.selected(original.getReference())
-                || original.getResult().containsKey(RuntimeToolMeasurements.FIELD) || attempt >= 100) {
+                || original.getResult() == null
+                || original.getResult().containsKey(RuntimeToolMeasurements.FIELD)
+                || RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                        original.getReference(), original.getResult())
+                || attempt >= 100) {
             return CompletableFuture.completedFuture(original);
         }
         requireOpen(closed);
@@ -145,8 +151,15 @@ final class RuntimeExecutionReconciler {
 
     CompletionStage<Map<String, Object>> acknowledgeMeasured(SessionContext context, ToolExecutionRecord original,
             Map<String, Object> receipt) {
-        return measuredResult(original, 0).thenCompose(record -> transport.acknowledgeV4(context.lease(), context.session(),
-                record.getReference(), record.getResult(), receipt)).thenApply(ignored -> Map.of("state", "settled"));
+        return measuredResult(original, 0).thenCompose(record -> {
+            if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                    record.getReference(), record.getResult())) {
+                return CompletableFuture.completedFuture(Map.of("state", "settled"));
+            }
+            return transport.acknowledgeV4(context.lease(), context.session(),
+                    record.getReference(), record.getResult(), receipt)
+                    .thenApply(ignored -> Map.of("state", "settled"));
+        });
     }
 
     /**
@@ -209,6 +222,17 @@ final class RuntimeExecutionReconciler {
             return CompletableFuture.completedFuture(notUnknown(unknown,
                     null));
         }
+        return safeStage(() -> reconcileUnknown(harnessSessionId, runtimeSessionId, unknown, cooled))
+                .whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        bindingRegistry.workerFailed(unknown.getBindingId());
+                    }
+                });
+    }
+
+    private CompletionStage<ExecutionReconciliation> reconcileUnknown(
+            String harnessSessionId, String runtimeSessionId,
+            ToolExecutionRecord unknown, boolean cooled) {
         if (isPublicationV3(unknown.getReference())
                 && publicationVerifier != null) {
             Map<String, Object> durable = publicationVerifier.finished(unknown);
@@ -237,6 +261,18 @@ final class RuntimeExecutionReconciler {
                     });
         }
         return reconcileInContext(context, unknown, false, cooled);
+    }
+
+    /** Adoption may have checked while the tool was still running. */
+    CompletionStage<ToolExecutionRecord> observeForeign(SessionContext context, ToolExecutionRecord current) {
+        if (!executionState.heldElsewhere(current)) {
+            return CompletableFuture.completedFuture(current);
+        }
+        return reconcileInContext(context, current, true, true)
+                .thenApply(ExecutionReconciliation::getRecord)
+                .toCompletableFuture()
+                // Bound this poll without abandoning the shared Worker lookup.
+                .completeOnTimeout(current, 2, TimeUnit.SECONDS);
     }
 
     CompletionStage<ExecutionReconciliation> reconcileInContext(
@@ -317,8 +353,7 @@ final class RuntimeExecutionReconciler {
         // returns or throws can leave the in-flight slot claimed, and bound
         // it so a hung transport call cannot hold the slot and every later
         // poll. Repository work afterwards relies on its own timeouts.
-        CompletableFuture<Map<String, Object>> lookup =
-                new CompletableFuture<>();
+        CompletableFuture<Answer> lookup = new CompletableFuture<>();
         try {
             CompletionStage<Map<String, Object>> query = safeStage(() ->
                     RuntimeToolMeasurements.selected(unknown.getReference())
@@ -334,7 +369,13 @@ final class RuntimeExecutionReconciler {
             query
                     .whenComplete((status, error) -> {
                         if (error == null) {
-                            lookup.complete(status);
+                            fenceUnknown(context, unknown, status).whenComplete((answer, failure) -> {
+                                if (failure == null) {
+                                    lookup.complete(answer);
+                                } else {
+                                    lookup.completeExceptionally(unwrap(failure));
+                                }
+                            });
                         } else {
                             lookup.completeExceptionally(error);
                         }
@@ -345,19 +386,23 @@ final class RuntimeExecutionReconciler {
         lookup.orTimeout(operationLeaseDuration.toMillis(),
                 TimeUnit.MILLISECONDS);
         // Every caller, joined or not, maps failures in reconcileExecution.
-        lookup.handle((status, error) -> {
+        lookup.handle((answer, error) -> {
             if (takeover) {
                 requireOpen(closed);
             }
             if (error != null) {
+                bindingRegistry.workerFailed(unknown.getBindingId());
                 if (takeover && !(unwrap(error) instanceof Error)) {
                     return new ExecutionReconciliation(unknown,
                             ExecutionReconciliation.Outcome.UNRESOLVED, null);
                 }
                 throw new CompletionException(unwrap(error));
             }
+            if (answer.lossEvidenceId() != null) {
+                return abandonFenced(unknown, answer.lossEvidenceId());
+            }
             try {
-                return absorbRuntimeStatus(unknown, requireRuntimeStatus(status), takeover, drainProofLane);
+                return absorbRuntimeStatus(unknown, requireRuntimeStatus(answer.status()), takeover, drainProofLane);
             } catch (RuntimeBrokerException failure) {
                 if (takeover && "runtime_execution_status_invalid".equals(failure.getCode())) {
                     return new ExecutionReconciliation(unknown,
@@ -390,6 +435,47 @@ final class RuntimeExecutionReconciler {
                     }
                 });
         return created;
+    }
+
+    /** A lookup's status, and the evidence of a fence when the Runtime gave the invocation up. */
+    private record Answer(Map<String, Object> status, String lossEvidenceId) { }
+
+    /**
+     * An external worker that restarted in place knows none of the calls of its previous process. Only for a record
+     * that is already UNKNOWN is it asked to give the call up: right after a dispatch, the request may still arrive.
+     */
+    private CompletionStage<Answer> fenceUnknown(SessionContext context, ToolExecutionRecord record,
+            Map<String, Object> status) {
+        if (status == null || !"unknown".equals(status.get("state"))
+                || record.getState() != ToolExecutionRecord.State.UNKNOWN
+                || ProviderRuntimeProtocol.isReference(record.getReference())
+                || !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())) {
+            return CompletableFuture.completedFuture(new Answer(status, null));
+        }
+        // An older worker refuses the request; the record then stays UNKNOWN, as without it.
+        return safeStage(() -> transport.fence(context.lease(), context.session(), record.getReference()))
+                .handle((evidenceId, error) -> {
+                    if (error != null && unwrap(error) instanceof Error fatal) {
+                        throw fatal;
+                    }
+                    return new Answer(status, error == null ? evidenceId : null);
+                });
+    }
+
+    private ExecutionReconciliation abandonFenced(ToolExecutionRecord unknown, String evidenceId) {
+        ToolExecutionRecord current = unknown;
+        for (int attempt = 0; attempt < MAX_CAS_ATTEMPTS && current != null; attempt++) {
+            if (current.getState() != ToolExecutionRecord.State.UNKNOWN) {
+                return notUnknown(current, "unknown");
+            }
+            // A racing cancel advances the version; re-read and retry.
+            ToolExecutionRecord abandoned = executionRepository.abandonFenced(current, evidenceId, clock.instant());
+            if (abandoned != null) {
+                return notUnknown(abandoned, "unknown");
+            }
+            current = executionRepository.findByExecutionCallId(unknown.getExecutionCallId());
+        }
+        throw unavailable("runtime_execution_reconcile_failed", "Runtime execution changed while reconciling");
     }
 
     private static ExecutionReconciliation notUnknown(
@@ -430,7 +516,8 @@ final class RuntimeExecutionReconciler {
         Map<String, Object> result = status.result();
         // A worker's settled envelope only identifies local bytes. Only a
         // durable Broker publication or a no-start receipt can settle this lane.
-        if (drainProofLane && !externalShellNoStartAnswer(result)) {
+        // The start of a background process has no output of its own.
+        if (drainProofLane && !externalShellNoStartAnswer(result) && !isDetachedCapture(result)) {
             if (takeover) {
                 return new ExecutionReconciliation(unknown,
                         ExecutionReconciliation.Outcome.UNRESOLVED, null);

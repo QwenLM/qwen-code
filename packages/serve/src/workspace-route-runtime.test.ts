@@ -12,6 +12,10 @@ import { execFileSync } from 'node:child_process';
 import type { Request, Response } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  initializeLazyCheckout,
+  isLazyWorktree,
+} from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import {
   createSingleWorkspaceRegistry,
   createWorkspaceRegistry,
   type WorkspaceRegistry,
@@ -33,6 +37,7 @@ vi.mock('./acp-session-bridge.js', async (importOriginal) => {
 });
 import {
   captureWorkspaceEntryCurrency,
+  createDaemonTelemetryWorkspaceResolver,
   resolveContainedCwd,
   resolveContainedCwdOrFail,
   resolveSessionManagedGitCwd,
@@ -213,14 +218,7 @@ describe('resolveSessionManagedGitCwd', () => {
     fs.rmSync(runtimeBase, { recursive: true, force: true });
   });
 
-  it('authorizes only the live session that owns the managed worktree', async () => {
-    const worktree = path.join(repo, '.qwen', 'worktrees', 'branch-a');
-    fs.mkdirSync(path.dirname(worktree), { recursive: true });
-    execFileSync(
-      'git',
-      ['worktree', 'add', '-q', '-b', 'worktree-branch-a', worktree, 'HEAD'],
-      { cwd: repo },
-    );
+  function bindWorktree(worktree: string, branch: string) {
     fs.writeFileSync(path.join(worktree, '.qwen-session'), sessionId);
     const runtime = {
       workspaceId: 'primary',
@@ -236,7 +234,7 @@ describe('resolveSessionManagedGitCwd', () => {
           worktree: {
             slug: 'branch-a',
             path: worktree,
-            branch: 'worktree-branch-a',
+            branch,
           },
         }),
       },
@@ -251,7 +249,7 @@ describe('resolveSessionManagedGitCwd', () => {
       JSON.stringify({
         slug: 'branch-a',
         worktreePath: worktree,
-        worktreeBranch: 'worktree-branch-a',
+        worktreeBranch: branch,
         originalCwd: repo,
         originalBranch: 'main',
         originalHeadCommit: execFileSync('git', ['rev-parse', 'HEAD'], {
@@ -261,6 +259,72 @@ describe('resolveSessionManagedGitCwd', () => {
       }),
     );
 
+    return { runtime, sidecarPath };
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves a deferred Git subdirectory only for its owner and checks it out on mutation',
+    async () => {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+      fs.mkdirSync(path.join(repo, 'src', 'lib'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'src/lib/a.ts'), 'export {};\n');
+      git('add', 'src');
+      git('commit', '-qm', 'source');
+      const worktree = path.join(
+        fs.realpathSync(repo),
+        '.qwen/worktrees/branch-a',
+      );
+      fs.mkdirSync(path.dirname(worktree), { recursive: true });
+      git('worktree', 'add', '-q', '--detach', '--no-checkout', worktree);
+      await initializeLazyCheckout(worktree, git('rev-parse', 'HEAD'), {
+        deferred: ['base.txt', 'src/lib/a.ts'],
+      });
+      const { runtime } = bindWorktree(worktree, '');
+      const cwd = path.join(worktree, 'src/lib');
+      const request = (method: string, dir = cwd, owner = sessionId) =>
+        ({
+          method,
+          query: { cwd: dir, sessionId: owner },
+        }) as unknown as Request;
+      const resolve = (req: Request) =>
+        resolveSessionManagedGitCwd(req, runtime);
+      expect(fs.existsSync(cwd)).toBe(false);
+      expect(
+        await resolve(
+          request('POST', cwd, '22222222-2222-4222-8222-222222222222'),
+        ),
+      ).toBeNull();
+      expect(
+        await resolve(request('POST', path.join(cwd, 'missing'))),
+      ).toBeNull();
+      expect(await resolve(request('GET', path.join(cwd, 'a.ts')))).toBeNull();
+      expect(
+        await resolveSessionManagedGitCwd(request('GET'), runtime, true),
+      ).toBeNull();
+      expect(await resolve(request('GET'))).toBe(worktree);
+      expect(await isLazyWorktree(worktree)).toBe(true);
+      expect(fs.existsSync(cwd)).toBe(false);
+      expect(await resolve(request('POST'))).toBe(cwd);
+      expect(fs.readFileSync(path.join(cwd, 'a.ts'), 'utf8')).toBe(
+        'export {};\n',
+      );
+      expect(await isLazyWorktree(worktree)).toBe(false);
+    },
+  );
+
+  it('authorizes only the live session that owns the managed worktree', async () => {
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'branch-a');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    execFileSync(
+      'git',
+      ['worktree', 'add', '-q', '-b', 'worktree-branch-a', worktree, 'HEAD'],
+      { cwd: repo },
+    );
+    const { runtime, sidecarPath } = bindWorktree(
+      worktree,
+      'worktree-branch-a',
+    );
     const owned = {
       query: { cwd: worktree, sessionId },
     } as unknown as Request;
@@ -559,6 +623,20 @@ describe('resolveSessionManagedGitCwd', () => {
         fs.realpathSync(worktree),
       );
       expect(readSpy.mock.calls.length).toBeGreaterThan(1);
+
+      const markerPath = path.join(worktree, '.qwen-session');
+      const markerHardlink = `${markerPath}.tmp`;
+      fs.linkSync(markerPath, markerHardlink);
+      try {
+        const legacyRequest = {
+          query: { cwd: worktree },
+        } as unknown as Request;
+        expect(await resolveSessionManagedGitCwd(legacyRequest, runtime)).toBe(
+          fs.realpathSync(worktree),
+        );
+      } finally {
+        fs.rmSync(markerHardlink, { force: true });
+      }
     } finally {
       readSpy.mockRestore();
     }
@@ -1509,6 +1587,27 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('createDaemonTelemetryWorkspaceResolver', () => {
+  it('resolves plural workspace prefixes case-insensitively', () => {
+    const runtime = makeRuntime();
+    const registry = createSingleWorkspaceRegistry(runtime);
+    const resolve = createDaemonTelemetryWorkspaceResolver(
+      registry,
+      '/work/primary',
+    );
+    expect(
+      resolve({
+        path: `/WORKSPACES/${runtime.workspaceId}/generated-ui/EVENTS`,
+      } as unknown as Request),
+    ).toBe(runtime.workspaceCwd);
+    expect(
+      resolve({
+        path: `/WORKSPACE/${runtime.workspaceId}/SESSIONS`,
+      } as unknown as Request),
+    ).toBe(runtime.workspaceCwd);
   });
 });
 

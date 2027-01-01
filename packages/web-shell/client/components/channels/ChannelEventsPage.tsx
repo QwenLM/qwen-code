@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -18,7 +19,6 @@ import {
   ArrowLeftIcon,
   CheckIcon,
   CopyIcon,
-  MessageSquareIcon,
   RefreshCwIcon,
 } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
@@ -55,6 +55,11 @@ import {
 } from '../ui/select';
 import { Spinner } from '../ui/spinner';
 import { githubEventNumber, githubEventWebUrl } from './channel-platform';
+import {
+  ambiguousJournalNames,
+  ChannelSessionNavigation,
+  ChannelSessionButton,
+} from './ChannelSessionNavigation';
 import styles from './ChannelEventsPage.module.css';
 
 interface ChannelEventsPageProps {
@@ -64,11 +69,12 @@ interface ChannelEventsPageProps {
   workspaceCwd?: string;
   onWorkspaceCwdChange?: (cwd: string) => void;
   initialChannel?: string;
+  onChannelChange?: (channel: string | undefined) => void;
 }
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
 type EventTypeFilter = (typeof EVENT_TYPES)[number] | 'all';
-const ALL_CHANNELS = '__all__';
+const CHANNEL_PREFIX = 'channel:';
 
 /**
  * Outcomes the page knows how to label. Anything else renders as its raw
@@ -84,6 +90,8 @@ export const KNOWN_OUTCOMES = new Set([
   'posting',
   'failed',
   'failed_ambiguous',
+  'repo_failed',
+  'cursor_aged_out',
   'ok',
   'degraded',
   'running',
@@ -105,7 +113,130 @@ const RECOVERY_REASONS = new Set([
 ]);
 
 const SENDER_DENIED_REASONS = new Set(['sender_denied', 'group_sender_denied']);
+const FILTERED_RETIREMENT_REASONS = new Set([
+  'preflight_rejected',
+  'ci_notice_pairing_rejected',
+  'bound_no_candidate',
+  'siblings_still_follow',
+  'already_delivered_other_role',
+  'private_only_no_target',
+]);
+const FILTERED_DEAD_LETTER_PATTERNS = [
+  'event already delivered privately',
+  'the adapter PR state watch was retired',
+  'all resolved bound fan-out slots are already settled',
+  'all matching bound sessions authored this comment',
+  'no watch-eligible bound session',
+  'no role matched the event class',
+];
 const COPY_FEEDBACK_MS = 1500;
+export const CHANNEL_EVENTS_LIMIT = 200;
+const RESULTS = ['all', 'failed', 'filtered', 'pending', 'success'] as const;
+
+function isRecoveredPoll(outcome: string, reason?: string): boolean {
+  return outcome === 'degraded' && RECOVERY_REASONS.has(reason ?? '');
+}
+
+function isFilteredDeadLetter(error?: string): boolean {
+  return FILTERED_DEAD_LETTER_PATTERNS.some(
+    (pattern) => error?.includes(pattern) === true,
+  );
+}
+
+export function eventResult(outcome: string, reason?: string, error?: string) {
+  if (isRecoveredPoll(outcome, reason)) return 'success';
+  switch (outcome) {
+    case 'failed':
+    case 'failed_ambiguous':
+    case 'repo_failed':
+    case 'cursor_aged_out':
+    case 'degraded':
+      return 'failed';
+    case 'retired':
+      if (reason === 'dead_letter') {
+        return isFilteredDeadLetter(error) ? 'filtered' : 'failed';
+      }
+      return FILTERED_RETIREMENT_REASONS.has(reason ?? '')
+        ? 'filtered'
+        : undefined;
+    case 'skipped':
+      return reason === 'github_api_error' ? 'failed' : 'filtered';
+    case 'suppressed':
+      return 'filtered';
+    case 'posting':
+    case 'running':
+    case 'reply_pending':
+      return 'pending';
+    case 'accepted':
+    case 'posted':
+    case 'delivered':
+    case 'ok':
+      return 'success';
+    default:
+      return undefined;
+  }
+}
+
+const HINTS = new Map([
+  ['sender_denied', 'sender'],
+  ['group_sender_denied', 'groupSender'],
+  ['document_sender_denied', 'senderPolicy'],
+  ['todo_sender_denied', 'senderPolicy'],
+  ['group_not_allowlisted', 'group'],
+  ['group_disabled', 'policy'],
+  ['dm_disabled', 'policy'],
+  ['sender_pairing_required', 'pairing'],
+  ['group_pairing_required', 'pairing'],
+  ['document_sender_pairing_required', 'pairing'],
+  ['todo_sender_pairing_required', 'pairing'],
+  ['ci_notice_pairing_rejected', 'pairingPolicy'],
+  ['preflight_rejected', 'preflight'],
+  ['mention_required', 'mention'],
+  ['group_mention_required', 'mention'],
+  ['bound_watch_required', 'boundWatch'],
+  ['no_role_matched', 'boundTargets'],
+  ['bound_no_candidate', 'boundTargets'],
+  ['private_only_no_target', 'boundTargets'],
+  ['comment_watch_no_target', 'commentWatch'],
+  ['comment_digest_retired', 'preflight'],
+  ['message_route', 'route'],
+  ['github_api_error', 'github'],
+  ['dead_letter_write_failed', 'localState'],
+  ['bindings_cold_empty', 'bindings'],
+  ['bindings_partial', 'bindings'],
+  ['bindings_unreachable', 'bindings'],
+  ['watch_budget_low', 'budget'],
+]);
+
+export const CHANNEL_EVENT_HINT_IDS = Array.from(
+  new Set([
+    ...HINTS.values(),
+    'ambiguous',
+    'deadLetter',
+    'cursorAgedOut',
+    'repoFailed',
+  ]),
+);
+
+export function eventHint(outcome: string, reason?: string, error?: string) {
+  if (outcome === 'failed_ambiguous') return 'ambiguous';
+  if (outcome === 'cursor_aged_out') return 'cursorAgedOut';
+  if (outcome === 'repo_failed') return 'repoFailed';
+  if (reason === 'dead_letter') {
+    if (!isFilteredDeadLetter(error)) {
+      if (error?.includes('binding snapshot never completed'))
+        return 'bindings';
+      return 'deadLetter';
+    }
+    if (error?.includes('authored this comment')) return 'commentWatch';
+    if (error?.includes('no watch-eligible bound session')) return 'boundWatch';
+    if (error?.includes('no role matched the event class')) {
+      return 'boundTargets';
+    }
+    return undefined;
+  }
+  return HINTS.get(reason ?? '');
+}
 
 export function ChannelEventsPage({
   onClose,
@@ -114,10 +245,12 @@ export function ChannelEventsPage({
   workspaceCwd: controlledWorkspaceCwd,
   onWorkspaceCwdChange,
   initialChannel,
+  onChannelChange,
 }: ChannelEventsPageProps) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const workspace = useWorkspace();
+  const navigation = useContext(ChannelSessionNavigation);
   const supportsChannelEvents =
     workspace.capabilities?.features.includes('channel_management') === true;
   // The provider's cwd is the daemon-wide primary workspace, so a Channel
@@ -127,17 +260,26 @@ export function ChannelEventsPage({
     const listed = (workspace.capabilities?.workspaces ?? []).filter(
       (entry) => entry.kind !== 'live',
     );
-    if (listed.length > 0) return listed;
-    if (!workspace.workspaceCwd) return [];
-    return [
-      {
-        id: 'primary',
-        cwd: workspace.workspaceCwd,
-        primary: true,
-        trusted: true,
-      },
-    ];
-  }, [workspace.capabilities?.workspaces, workspace.workspaceCwd]);
+    const available =
+      listed.length > 0
+        ? listed
+        : workspace.workspaceCwd
+          ? [
+              {
+                id: 'primary',
+                cwd: workspace.workspaceCwd,
+                primary: true,
+                trusted: true,
+              },
+            ]
+          : [];
+    if (navigation && !navigation.legacyPrimary) {
+      return available.filter((entry) =>
+        navigation.workspaces.includes(entry.cwd),
+      );
+    }
+    return available;
+  }, [navigation, workspace.capabilities?.workspaces, workspace.workspaceCwd]);
   const defaultWorkspace =
     registeredWorkspaces.find((entry) => entry.primary) ??
     registeredWorkspaces.find((entry) => entry.trusted) ??
@@ -147,13 +289,45 @@ export function ChannelEventsPage({
   >(() => controlledWorkspaceCwd);
   const effectiveWorkspaceCwd = controlledWorkspaceCwd ?? selectedWorkspaceCwd;
   const activeWorkspace =
-    registeredWorkspaces.find((entry) => entry.cwd === effectiveWorkspaceCwd) ??
-    defaultWorkspace;
-  const workspaceCwd = activeWorkspace?.cwd;
-  const [channel, setChannel] = useState<string>(
-    () => initialChannel || ALL_CHANNELS,
-  );
+    effectiveWorkspaceCwd === undefined
+      ? defaultWorkspace
+      : registeredWorkspaces.find(
+          (entry) => entry.cwd === effectiveWorkspaceCwd,
+        );
+  const workspaceCwd = activeWorkspace?.trusted
+    ? activeWorkspace.cwd
+    : undefined;
+  const resolvedWorkspaceRef = useRef(workspaceCwd !== undefined);
+  const userSelectedWorkspaceRef = useRef(false);
+  const [selection, setSelection] = useState({
+    workspaceCwd,
+    channel: initialChannel,
+  });
+  const channel =
+    selection.workspaceCwd === workspaceCwd ? selection.channel : undefined;
+  if (selection.workspaceCwd !== workspaceCwd) {
+    const preserveInitial =
+      selection.workspaceCwd === undefined &&
+      !resolvedWorkspaceRef.current &&
+      !userSelectedWorkspaceRef.current &&
+      initialChannel !== undefined &&
+      selection.channel === initialChannel;
+    setSelection({
+      workspaceCwd,
+      channel: preserveInitial ? initialChannel : undefined,
+    });
+  } else if (
+    workspaceCwd === undefined &&
+    !resolvedWorkspaceRef.current &&
+    !userSelectedWorkspaceRef.current &&
+    selection.channel === undefined &&
+    initialChannel !== undefined
+  ) {
+    setSelection({ workspaceCwd, channel: initialChannel });
+  }
+  if (workspaceCwd !== undefined) resolvedWorkspaceRef.current = true;
   const [type, setType] = useState<EventTypeFilter>('all');
+  const [result, setResult] = useState('all');
   const [copyState, setCopyState] = useState<{
     key: string;
     status: 'copied' | 'failed';
@@ -161,7 +335,6 @@ export function ChannelEventsPage({
   const copyTokenRef = useRef(0);
   const copyTimerRef = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
-  const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -175,7 +348,7 @@ export function ChannelEventsPage({
     copyTokenRef.current += 1;
     window.clearTimeout(copyTimerRef.current);
     setCopyState(null);
-  }, [workspaceCwd, channel, type]);
+  }, [workspaceCwd, channel, type, result]);
 
   const handleCopyActor = useCallback(async (key: string, actor: string) => {
     const token = ++copyTokenRef.current;
@@ -197,38 +370,58 @@ export function ChannelEventsPage({
     }
   }, []);
 
-  useEffect(() => {
-    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
-    prevWorkspaceCwdRef.current = workspaceCwd;
-    setChannel(ALL_CHANNELS);
-  }, [workspaceCwd]);
-
   const handleSelectWorkspace = useCallback(
     (cwd: string) => {
+      if (cwd !== workspaceCwd) {
+        userSelectedWorkspaceRef.current = true;
+        setSelection({ workspaceCwd, channel: undefined });
+      }
       setSelectedWorkspaceCwd(cwd);
       onWorkspaceCwdChange?.(cwd);
     },
-    [onWorkspaceCwdChange],
+    [onWorkspaceCwdChange, workspaceCwd],
   );
 
   const { data, loading, error, reload } = useChannelEvents({
     enabled: supportsChannelEvents && Boolean(workspaceCwd),
     workspaceCwd,
-    ...(channel === ALL_CHANNELS ? {} : { channel }),
+    ...(channel ? { channel } : {}),
     ...(type === 'all' ? {} : { types: [type] }),
-    limit: 200,
+    limit: CHANNEL_EVENTS_LIMIT,
   });
-  const { channels } = useChannels({
-    autoLoad: supportsChannelEvents,
-    enabled: supportsChannelEvents,
+  const {
+    channels,
+    reload: reloadChannels,
+    error: channelsError,
+  } = useChannels({
+    autoLoad: supportsChannelEvents && Boolean(workspaceCwd),
+    enabled: supportsChannelEvents && Boolean(workspaceCwd),
     workspaceCwd,
   });
 
-  const events = useMemo(() => data?.events ?? [], [data?.events]);
+  const events = useMemo(
+    () => (workspaceCwd ? (data?.events ?? []) : []),
+    [data?.events, workspaceCwd],
+  );
+  const visibleEvents =
+    result === 'all'
+      ? events
+      : events.filter(
+          (event) =>
+            eventResult(event.outcome, event.reason, event.error) === result,
+        );
+  const emptyJournal = events.length === 0 && !data?.truncated;
+  const truncatedEmptyWindow = events.length === 0 && data?.truncated === true;
+  const noMatches =
+    data !== undefined && events.length > 0 && visibleEvents.length === 0;
+  const ambiguousNames = useMemo(
+    () => ambiguousJournalNames(channels),
+    [channels],
+  );
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
-    if (channel !== ALL_CHANNELS) names.add(channel);
+    if (channel) names.add(channel);
     return [...names].sort((left, right) => left.localeCompare(right));
   }, [channel, channels, events]);
   const timeFormatter = useMemo(
@@ -243,7 +436,7 @@ export function ChannelEventsPage({
   );
 
   const outcomeLabel = (outcome: string, reason?: string) =>
-    RECOVERY_REASONS.has(reason ?? '')
+    isRecoveredPoll(outcome, reason)
       ? t('channelEvents.outcome.recovered')
       : KNOWN_OUTCOMES.has(outcome)
         ? t(`channelEvents.outcome.${outcome}`)
@@ -285,6 +478,38 @@ export function ChannelEventsPage({
               {t('channelEvents.unavailable')}
             </AlertDescription>
           </Alert>
+        ) : !workspaceCwd &&
+          (effectiveWorkspaceCwd ||
+            activeWorkspace ||
+            (navigation && !navigation.legacyPrimary)) ? (
+          <Alert role="alert">
+            <AlertCircleIcon />
+            <AlertTitle>
+              {t('capacityChoice.blocked.runtime_unavailable')}
+            </AlertTitle>
+            <AlertDescription>
+              {registeredWorkspaces.some((entry) => entry.trusted) ? (
+                <div className="flex flex-col items-start gap-2">
+                  {registeredWorkspaces
+                    .filter((entry) => entry.trusted)
+                    .map((entry) => (
+                      <Button
+                        key={entry.id}
+                        variant="outline"
+                        className="max-w-full"
+                        onClick={() => handleSelectWorkspace(entry.cwd)}
+                      >
+                        <span className="truncate" dir="auto">
+                          {entry.cwd}
+                        </span>
+                      </Button>
+                    ))}
+                </div>
+              ) : (
+                t('channels.workspace.noneAvailable')
+              )}
+            </AlertDescription>
+          </Alert>
         ) : (
           <>
             <div className={styles.toolbar}>
@@ -316,7 +541,17 @@ export function ChannelEventsPage({
                     </SelectContent>
                   </Select>
                 )}
-                <Select value={channel} onValueChange={setChannel}>
+                <Select
+                  value={channel ? CHANNEL_PREFIX + channel : 'all'}
+                  onValueChange={(value) => {
+                    const next =
+                      value === 'all'
+                        ? undefined
+                        : value.slice(CHANNEL_PREFIX.length);
+                    setSelection({ workspaceCwd, channel: next });
+                    onChannelChange?.(next);
+                  }}
+                >
                   <SelectTrigger
                     className={styles.channelSelect}
                     aria-label={t('channelEvents.filterChannel')}
@@ -324,12 +559,27 @@ export function ChannelEventsPage({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={ALL_CHANNELS}>
+                    <SelectItem value="all">
                       {t('channelEvents.allChannels')}
                     </SelectItem>
                     {channelOptions.map((name) => (
-                      <SelectItem key={name} value={name}>
+                      <SelectItem key={name} value={CHANNEL_PREFIX + name}>
                         {name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={result} onValueChange={setResult}>
+                  <SelectTrigger
+                    className={styles.channelSelect}
+                    aria-label={t('channelEvents.filterResult')}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {RESULTS.map((value) => (
+                      <SelectItem key={value} value={value}>
+                        {t(`channelEvents.result.${value}`)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -360,8 +610,11 @@ export function ChannelEventsPage({
               <Button
                 variant="outline"
                 className={styles.refreshButton}
-                disabled={loading}
-                onClick={() => void reload()}
+                disabled={loading || !workspaceCwd}
+                onClick={() => {
+                  void reloadChannels();
+                  void reload();
+                }}
               >
                 {loading ? <Spinner /> : <RefreshCwIcon />}
                 {t('channelEvents.refresh')}
@@ -374,9 +627,17 @@ export function ChannelEventsPage({
                 <AlertTitle>{t('channelEvents.errorTitle')}</AlertTitle>
                 <AlertDescription>{extractErrorDetail(error)}</AlertDescription>
               </Alert>
+            ) : channelsError ? (
+              <Alert>
+                <AlertCircleIcon />
+                <AlertTitle>{t('channelEvents.channelsErrorTitle')}</AlertTitle>
+                <AlertDescription>
+                  {extractErrorDetail(channelsError)}
+                </AlertDescription>
+              </Alert>
             ) : null}
 
-            {loading && events.length === 0 ? (
+            {loading && events.length === 0 && !truncatedEmptyWindow ? (
               <div
                 className={styles.loadingState}
                 role="status"
@@ -387,7 +648,7 @@ export function ChannelEventsPage({
               </div>
             ) : null}
 
-            {!loading && !error && events.length === 0 ? (
+            {!loading && !error && emptyJournal ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
@@ -401,19 +662,37 @@ export function ChannelEventsPage({
               </Empty>
             ) : null}
 
-            {data?.truncated ? (
-              <p className={styles.truncated}>{t('channelEvents.truncated')}</p>
+            {data && (data.truncated || result !== 'all') ? (
+              <p className={styles.truncated}>
+                {t('channelEvents.window', { limit: CHANNEL_EVENTS_LIMIT })}{' '}
+                {data.truncated && <span>{t('channelEvents.truncated')}</span>}
+              </p>
+            ) : null}
+            {truncatedEmptyWindow ? (
+              <p className={styles.truncated} role="status">
+                {t('channelEvents.truncatedEmpty')}
+              </p>
+            ) : null}
+            {noMatches ? (
+              <p className={styles.truncated} role="status">
+                {t('channelEvents.noMatch')}
+              </p>
             ) : null}
 
-            {events.length > 0 ? (
+            {visibleEvents.length > 0 ? (
               <ul
                 className={styles.eventList}
                 data-testid="channel-events-list"
               >
-                {events
+                {visibleEvents
                   .slice()
                   .reverse()
                   .map((event, index) => {
+                    const hint = eventHint(
+                      event.outcome,
+                      event.reason,
+                      event.error,
+                    );
                     const at = new Date(event.at);
                     // Same derivation the URL uses: the shared inbound path
                     // journals without `number`, only `thread: 'pr:42'`.
@@ -438,6 +717,11 @@ export function ChannelEventsPage({
                         ? targetUrl
                         : undefined;
                     const rowKey = `${event.at}-${event.channel}-${index}`;
+                    const resultBucket = eventResult(
+                      event.outcome,
+                      event.reason,
+                      event.error,
+                    );
                     const deniedActor =
                       SENDER_DENIED_REASONS.has(event.reason ?? '') &&
                       event.actor &&
@@ -467,6 +751,7 @@ export function ChannelEventsPage({
                         <span
                           className={styles.outcome}
                           data-outcome={event.outcome}
+                          data-result={resultBucket}
                         >
                           {outcomeLabel(event.outcome, event.reason)}
                         </span>
@@ -486,11 +771,19 @@ export function ChannelEventsPage({
                             >
                               {target ?? ''}
                             </a>
-                          ) : (
-                            (target ?? '')
-                          )}
+                          ) : target ? (
+                            <span className={styles.targetText}>{target}</span>
+                          ) : null}
                           {event.actor ? (
-                            <span className={styles.actor}>@{event.actor}</span>
+                            <span
+                              className={
+                                target
+                                  ? `${styles.actor} ${styles.actorWithTarget}`
+                                  : styles.actor
+                              }
+                            >
+                              @{event.actor}
+                            </span>
                           ) : null}
                         </span>
                         <span className={styles.marker}>
@@ -593,34 +886,13 @@ export function ChannelEventsPage({
                               ) : null}
                             </>
                           ) : null}
-                          {event.sessionId ? (
-                            <Button
-                              variant="ghost"
-                              size="icon"
+                          {event.sessionId &&
+                          !ambiguousNames.has(event.channel) ? (
+                            <ChannelSessionButton
+                              event={event}
+                              workspaceCwd={workspaceCwd}
                               className={styles.sessionButton}
-                              aria-label={t('channelEvents.openSession')}
-                              title={t('channelEvents.openSession')}
-                              onClick={() => {
-                                // Same navigation path as markdown session
-                                // links and turn notifications. Older
-                                // records lack the owner workspace; the
-                                // journal's own workspace is the fallback
-                                // (correct for the Channel's own reply
-                                // session).
-                                window.dispatchEvent(
-                                  new CustomEvent('qwen:open-session', {
-                                    detail: {
-                                      sessionId: event.sessionId,
-                                      workspaceCwd:
-                                        event.sessionWorkspaceCwd ??
-                                        workspaceCwd,
-                                    },
-                                  }),
-                                );
-                              }}
-                            >
-                              <MessageSquareIcon />
-                            </Button>
+                            />
                           ) : null}
                         </span>
                         {rowCopyState === 'failed' && deniedActor ? (
@@ -634,8 +906,21 @@ export function ChannelEventsPage({
                             </code>
                           </span>
                         ) : null}
+                        {hint ? (
+                          <span className={styles.hint}>
+                            {t(`channelEvents.hint.${hint}`)}
+                          </span>
+                        ) : null}
                         {event.error ? (
-                          <span className={styles.error}>{event.error}</span>
+                          <span
+                            className={
+                              resultBucket === 'filtered'
+                                ? styles.errorMuted
+                                : styles.error
+                            }
+                          >
+                            {event.error}
+                          </span>
                         ) : null}
                       </li>
                     );

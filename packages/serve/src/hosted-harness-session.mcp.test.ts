@@ -54,8 +54,8 @@ describe('Hosted Harness no-tool session', () => {
     );
   });
 
-  it('admits ordinary Shell with MCP, keeps file history available and refuses Plan before MCP starts', async () => {
-    const { server, authorize, requests } = await mcpApp(
+  it('admits ordinary Shell with MCP and Plan while keeping file history available and refusing Plan on legacy MCP profile', async () => {
+    const { server, authorize } = await mcpApp(
       false,
       ['demo'],
       'hosted-workspace-shell/1',
@@ -65,6 +65,40 @@ describe('Hosted Harness no-tool session', () => {
     );
     expect(history.status).toBe(200);
     expect(history.body.history).toBeNull();
+    const prompt = [{ type: 'text', text: 'plan without running tools' }];
+    const admitted = await authorize(
+      supertest(server).post(`/session/${SESSION_ID}/prompt`),
+    ).send({
+      prompt,
+      promptId: PROMPT_ID,
+      payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      approvalSelection: { mode: 'default', revision: 1, planMode: true },
+    });
+    expect(admitted.status).toBe(202);
+    await vi.waitFor(
+      async () =>
+        expect(
+          (
+            await authorize(
+              supertest(server).get(`/session/${SESSION_ID}/status`),
+            )
+          ).body.hasActivePrompt,
+        ).toBe(false),
+      { timeout: settleTimeoutMs() },
+    );
+    const close = await headers(
+      supertest(server).delete(`/session/${SESSION_ID}`),
+    );
+    expect(close.status).toBe(409);
+    expect(close.body.code).toBe('hosted_lifecycle_required');
+  });
+
+  it('still refuses Plan on the legacy MCP-only profile before MCP starts', async () => {
+    const { server, authorize, requests } = await mcpApp(
+      false,
+      ['demo'],
+      'hosted-workspace-mcp/1',
+    );
     const prompt = [{ type: 'text', text: 'plan without running tools' }];
     const refused = await authorize(
       supertest(server).post(`/session/${SESSION_ID}/prompt`),
@@ -77,11 +111,6 @@ describe('Hosted Harness no-tool session', () => {
     expect(refused.status).toBe(400);
     expect(refused.body.code).toBe('invalid_hosted_approval_selection');
     expect(requests).toEqual([]);
-    const close = await headers(
-      supertest(server).delete(`/session/${SESSION_ID}`),
-    );
-    expect(close.status).toBe(409);
-    expect(close.body.code).toBe('hosted_lifecycle_required');
   });
 
   it.each(['hosted-workspace-files/1', 'hosted-workspace-shell/1'])(

@@ -15,7 +15,9 @@ import {
   ThumbsUpIcon,
 } from 'lucide-react';
 import { Markdown } from './Markdown';
+import { pagedTableText } from './PagedMarkdownTable';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
+import type { ReplyQuote } from '../../utils/reply-quote';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { TurnSources } from '../sources/TurnSources';
@@ -60,6 +62,8 @@ import { HookStatistics } from './HookStatistics';
 import type { HookStatisticsTurn } from './hook-statistics-context';
 import { ReadAloudButton } from '../../read-aloud/ReadAloudButton';
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export interface AssistantMessageProps {
   sourceRecordIds?: readonly string[];
   segmentId?: string;
@@ -90,6 +94,7 @@ export interface AssistantMessageProps {
   onSourceOpen?: (source: WebShellSource) => void;
   displayContent?: string;
   copySource?: RefObject<HTMLDivElement | null>;
+  onQuoteReply?: (quote: ReplyQuote) => void;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
@@ -116,6 +121,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSourceOpen,
   displayContent = content,
   copySource,
+  onQuoteReply,
 }: AssistantMessageProps) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
@@ -169,10 +175,18 @@ export const AssistantMessage = memo(function AssistantMessage({
       if (format === 'text') {
         const body = (copySource ?? contentRef).current;
         if (!body) return;
-        const range = body.ownerDocument.createRange();
-        range.selectNodeContents(body);
-        const extracted = getSelectedReplyText(body, range);
-        value = extracted && extracted.trim() ? extracted : content;
+        const tableText =
+          typeof __QWEN_HTML_EXPORT__ === 'undefined'
+            ? pagedTableText(body)
+            : undefined;
+        if (tableText !== undefined) {
+          value = tableText;
+        } else {
+          const range = body.ownerDocument.createRange();
+          range.selectNodeContents(body);
+          const extracted = getSelectedReplyText(body, range);
+          value = extracted && extracted.trim() ? extracted : content;
+        }
       }
       void writeClipboardText(value)
         .then(format === 'text' ? flashCopied : flashMarkdownCopied)
@@ -272,6 +286,9 @@ export const AssistantMessage = memo(function AssistantMessage({
             className={styles.contentBody}
             content={displayContent}
             enabled={renderMode === 'interactive' && !isStreaming}
+            messageId={messageId}
+            recordId={sourceRecordIds?.[0]}
+            onQuote={onQuoteReply}
           >
             <Markdown
               content={displayContent}

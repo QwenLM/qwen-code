@@ -34,8 +34,8 @@ for (const touch of [false, true]) {
     for (const edited of [true, false]) {
       test(
         edited
-          ? 'keeps edits made after Send and the final transcript for a second confirmation @smoke'
-          : 'sends an unchanged draft with dictation once @smoke',
+          ? 'keeps edits made after Send and the final transcript for a second confirmation'
+          : 'sends an unchanged draft with dictation once',
         async ({ page, browserName }, testInfo) => {
           test.skip(browserName !== 'chromium', 'Uses Chromium fake media');
           const scenario = createWebShellDaemonScenario({
@@ -184,7 +184,7 @@ async function openPendingModeSend(
   return { daemon, editor, send, finish: () => finish() };
 }
 
-test('holds a final transcript while a Workflow change is pending @smoke', async ({
+test('holds a final transcript while a Workflow change is pending', async ({
   page,
   baseURL,
 }) => {
@@ -228,7 +228,7 @@ test('holds a final transcript while a Workflow change is pending @smoke', async
   });
 });
 
-test('holds a final transcript while a Shift+Tab approval change is pending @smoke', async ({
+test('holds a final transcript while a Shift+Tab approval change is pending', async ({
   page,
   baseURL,
 }) => {

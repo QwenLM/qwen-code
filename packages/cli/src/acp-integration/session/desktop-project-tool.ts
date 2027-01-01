@@ -104,11 +104,12 @@ class DesktopProjectTool extends BaseDeclarativeTool<
 
 export async function registerDesktopProjectTool(
   config: Config,
-): Promise<void> {
+  options?: { deferSetTools?: boolean },
+): Promise<boolean | void> {
   const status = await config
     .getPermissionManager()
     ?.getToolRegistrationStatus(CREATE_PROJECT_TOOL_NAME);
-  if (status === 'disabled') return;
+  if (status === 'disabled') return false;
   const registry = config.getToolRegistry();
   if (status === 'deferred') {
     registry.registerPermissionDeferredFactory(
@@ -118,5 +119,8 @@ export async function registerDesktopProjectTool(
   } else {
     registry.registerTool(new DesktopProjectTool(config));
   }
-  await config.getLlmClient().setTools();
+  if (!options?.deferSetTools) {
+    await config.getLlmClient().setTools();
+  }
+  return true;
 }

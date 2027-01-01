@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { handleSessionApprovalMode } from './session-approval-mode.js';
+import {
+  buildSessionModesData,
+  handleSessionApprovalMode,
+  isDaemonApprovalMode,
+} from './session-approval-mode.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
 
@@ -131,5 +135,28 @@ describe('session approval mode', () => {
     });
     expect(setPermissionMode).not.toHaveBeenCalled();
     expect(host.setPlanMode).not.toHaveBeenCalled();
+  });
+
+  it('accepts every mode ID advertised by buildSessionModesData', async () => {
+    const advertised = buildSessionModesData({
+      getPermissionMode: () => 'default',
+      isPlanMode: () => false,
+    }).availableModes;
+
+    expect(advertised.find((m) => m.id === 'auto')?.description).toBe(
+      'LLM classifier auto-approves safe actions, blocks risky ones',
+    );
+    expect(advertised.find((m) => m.id === 'yolo')?.description).toBe(
+      'Automatically approve all tools',
+    );
+    expect(isDaemonApprovalMode('acceptEdits')).toBe(false);
+    expect(isDaemonApprovalMode('dontAsk')).toBe(false);
+
+    for (const entry of advertised) {
+      expect(isDaemonApprovalMode(entry.id)).toBe(true);
+      const { set } = setup();
+      const result = await set({ mode: entry.id });
+      expect(result['current']).toBe(entry.id);
+    }
   });
 });

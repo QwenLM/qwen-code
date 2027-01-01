@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -25,6 +25,27 @@ const cacheScriptPath = resolve('.github/scripts/release-build-cache.sh');
 const releaseStepScriptPath = resolve('.github/scripts/run-release-step.sh');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+const hasRealFlock =
+  process.platform !== 'win32' &&
+  spawnSync('sh', ['-c', 'command -v flock'], { stdio: 'ignore' }).status === 0;
+
+const runAsync = (command, args, options) =>
+  new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, options);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', reject);
+    child.on('close', (status) => {
+      resolvePromise({ status, stdout, stderr });
+    });
+  });
 
 const parseOutputs = (filePath) =>
   Object.fromEntries(
@@ -358,18 +379,34 @@ printf 'tampered' > "$dir/release-build.tar.xz"
       expect(parseOutputs(output2)).toEqual({ cache_hit: 'false' });
     });
 
-    it('rejects symlinks and bounds retained cache entries while keeping the active digest', () => {
+    it('rejects symlinks and bounds retained cache entries on both seed and fast-path hits', () => {
       const cacheDir = join(root, 'cache');
       const symlinkDir = join(root, 'symlink-cache');
+      const binDir = join(root, 'bin');
+      const runnerTemp = join(root, 'runner-temp');
+      const ghCalls = join(root, 'gh-calls');
       mkdirSync(cacheDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
       symlinkSync(cacheDir, symlinkDir);
 
       const bytes = Buffer.from('active-entry');
       const digest = sha256(bytes);
       const src = join(root, 'active.tar.xz');
       writeFileSync(src, bytes);
+      // Pre-populate the real directory behind the symlink and provide full
+      // download tooling so a missing symlink guard would either hit or call gh.
+      writeFileSync(join(cacheDir, `${digest}.tar.xz`), bytes);
 
-      // Symlinked cache dir must be refused cleanly without failing the job.
+      const flockStub = join(binDir, 'flock');
+      writeFileSync(flockStub, '#!/bin/sh\nexit 0\n');
+      chmodSync(flockStub, 0o755);
+
+      const ghStub = join(binDir, 'gh');
+      writeFileSync(ghStub, `#!/bin/sh\necho called >> "${ghCalls}"\nexit 0\n`);
+      chmodSync(ghStub, 0o755);
+
+      // Symlinked cache dir must be refused cleanly for the right reason.
       const outputSym = join(root, 'output-sym');
       writeFileSync(outputSym, '');
       const symRes = spawnSync(
@@ -378,16 +415,26 @@ printf 'tampered' > "$dir/release-build.tar.xz"
         {
           env: {
             ...process.env,
+            PATH: `${binDir}:${process.env['PATH']}`,
+            RUNNER_TEMP: runnerTemp,
             RELEASE_BUILD_CACHE_DIR: symlinkDir,
             GITHUB_OUTPUT: outputSym,
+            GH_TOKEN: 'test-token',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_RUN_ID: '88888',
           },
           encoding: 'utf8',
         },
       );
       expect(symRes.status, symRes.stderr).toBe(0);
       expect(parseOutputs(outputSym)).toEqual({ cache_hit: 'false' });
+      expect(symRes.stdout).toContain(
+        'Refusing to use symlinked release build cache directory',
+      );
+      expect(existsSync(ghCalls)).toBe(false);
 
       // Populate 3 older archives and seed a 4th with max_entries=2.
+      rmSync(join(cacheDir, `${digest}.tar.xz`), { force: true });
       const now = Date.now();
       const olderDigests = ['a', 'b', 'c'].map((ch, idx) => {
         const d = ch.repeat(64);
@@ -422,6 +469,34 @@ printf 'tampered' > "$dir/release-build.tar.xz"
       expect(existsSync(join(cacheDir, `${olderDigests[2]}.tar.xz`))).toBe(
         false,
       );
+
+      // Fast-path hit also sweeps stale/excess entries while keeping active digest.
+      const extraOld = 'd'.repeat(64);
+      const extraOldPath = join(cacheDir, `${extraOld}.tar.xz`);
+      writeFileSync(extraOldPath, 'old-d');
+      const expiredTime = new Date(now - 5 * 24 * 60 * 60 * 1000);
+      utimesSync(extraOldPath, expiredTime, expiredTime);
+
+      const outputHit = join(root, 'output-hit-sweep');
+      const dstHit = join(root, 'dst-hit-sweep/release-build.tar.xz');
+      writeFileSync(outputHit, '');
+      const hitRes = spawnSync(
+        'bash',
+        [cacheScriptPath, 'restore', dstHit, digest],
+        {
+          env: {
+            ...process.env,
+            RELEASE_BUILD_CACHE_DIR: cacheDir,
+            RELEASE_BUILD_CACHE_MAX_ENTRIES: '2',
+            GITHUB_OUTPUT: outputHit,
+          },
+          encoding: 'utf8',
+        },
+      );
+      expect(hitRes.status, hitRes.stderr).toBe(0);
+      expect(parseOutputs(outputHit)).toEqual({ cache_hit: 'true' });
+      expect(existsSync(join(cacheDir, `${digest}.tar.xz`))).toBe(true);
+      expect(existsSync(extraOldPath)).toBe(false);
     });
 
     it('re-checks the cache after acquiring flock so a sibling-populated archive skips gh', () => {
@@ -478,5 +553,130 @@ printf 'tampered' > "$dir/release-build.tar.xz"
       expect(existsSync(ghCalls)).toBe(false);
       expect(readFileSync(dst).equals(validBytes)).toBe(true);
     });
+
+    it.skipIf(!hasRealFlock)(
+      'serializes concurrent restores with real flock so gh downloads once and handles lock timeouts cleanly',
+      async () => {
+        const cacheDir = join(root, 'cache');
+        const binDir = join(root, 'bin');
+        const runnerTemp = join(root, 'runner-temp');
+        const payloadFile = join(root, 'concurrent-payload.tar.xz');
+        const ghCalls = join(root, 'gh-calls');
+        mkdirSync(cacheDir, { recursive: true });
+        mkdirSync(binDir, { recursive: true });
+        mkdirSync(runnerTemp, { recursive: true });
+
+        const validBytes = Buffer.from('real-flock-concurrent-payload');
+        const digest = sha256(validBytes);
+        writeFileSync(payloadFile, validBytes);
+
+        const ghStub = join(binDir, 'gh');
+        writeFileSync(
+          ghStub,
+          `#!/bin/sh
+echo "$$" >> "${ghCalls}"
+sleep 0.8
+dir=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--dir" ]; then
+    dir="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+cp "${payloadFile}" "$dir/release-build.tar.xz"
+`,
+        );
+        chmodSync(ghStub, 0o755);
+
+        const out1 = join(root, 'conc-out1');
+        const out2 = join(root, 'conc-out2');
+        const dst1 = join(root, 'conc-dst1/release-build.tar.xz');
+        const dst2 = join(root, 'conc-dst2/release-build.tar.xz');
+        writeFileSync(out1, '');
+        writeFileSync(out2, '');
+
+        const baseEnv = {
+          ...process.env,
+          PATH: `${binDir}:${process.env['PATH']}`,
+          RUNNER_TEMP: runnerTemp,
+          RELEASE_BUILD_CACHE_DIR: cacheDir,
+          GH_TOKEN: 'test-token',
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+          GITHUB_RUN_ID: '99999',
+        };
+
+        const [r1, r2] = await Promise.all([
+          runAsync('bash', [cacheScriptPath, 'restore', dst1, digest], {
+            env: { ...baseEnv, GITHUB_OUTPUT: out1 },
+          }),
+          runAsync('bash', [cacheScriptPath, 'restore', dst2, digest], {
+            env: { ...baseEnv, GITHUB_OUTPUT: out2 },
+          }),
+        ]);
+
+        expect(r1.status, r1.stderr).toBe(0);
+        expect(r2.status, r2.stderr).toBe(0);
+        expect(parseOutputs(out1)).toEqual({ cache_hit: 'true' });
+        expect(parseOutputs(out2)).toEqual({ cache_hit: 'true' });
+        expect(readFileSync(dst1).equals(validBytes)).toBe(true);
+        expect(readFileSync(dst2).equals(validBytes)).toBe(true);
+        expect(readFileSync(ghCalls, 'utf8').trim().split('\n')).toHaveLength(
+          1,
+        );
+        const combined = r1.stdout + r2.stdout;
+        expect(combined).toContain('Host-local release build cache POPULATED');
+        expect(combined).toContain('Host-local release build cache HIT');
+
+        // Verify lock wait timeout falls back cleanly without failing the job.
+        const timeoutDigest = sha256(Buffer.from('timeout-payload'));
+        const lockFile = join(cacheDir, `${timeoutDigest}.lock`);
+        const readyFile = join(root, 'lock-ready');
+        const holder = spawn(
+          'flock',
+          [lockFile, 'sh', '-c', 'touch "$1" && sleep 10', '_', readyFile],
+          { detached: true, stdio: 'ignore' },
+        );
+        try {
+          const deadline = Date.now() + 5000;
+          while (!existsSync(readyFile) && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          expect(existsSync(readyFile)).toBe(true);
+
+          const outTimeout = join(root, 'timeout-out');
+          writeFileSync(outTimeout, '');
+          const timeoutRes = spawnSync(
+            'bash',
+            [
+              cacheScriptPath,
+              'restore',
+              join(root, 'timeout-dst/release-build.tar.xz'),
+              timeoutDigest,
+            ],
+            {
+              env: {
+                ...baseEnv,
+                RELEASE_BUILD_CACHE_LOCK_WAIT_SECONDS: '1',
+                GITHUB_OUTPUT: outTimeout,
+              },
+              encoding: 'utf8',
+            },
+          );
+          expect(timeoutRes.status, timeoutRes.stderr).toBe(0);
+          expect(parseOutputs(outTimeout)).toEqual({ cache_hit: 'false' });
+          expect(timeoutRes.stdout).toContain('Timed out waiting');
+        } finally {
+          if (holder.pid) {
+            try {
+              process.kill(-holder.pid, 'SIGKILL');
+            } catch {
+              holder.kill('SIGKILL');
+            }
+          }
+        }
+      },
+    );
   },
 );

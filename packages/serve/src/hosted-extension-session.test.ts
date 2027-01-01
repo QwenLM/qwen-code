@@ -15,7 +15,15 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type { ManagedExtensionRuntimeControl } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
 import { HostedExtensionSession } from './hosted-extension-session.js';
-import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import { createHostedExtensionsManager } from './hosted-harness-session/configuration-routes.js';
+import type { HostedHarnessContract } from './hosted-harness-contract.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
+import { hostedConfigScopedOwnerId } from './hosted-hook-session.js';
+import { parseMcpConfiguration } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-record.js';
+import {
+  HostedWorkspaceBroker,
+  HostedWorkspaceBrokerRejection,
+} from './hosted-workspace-broker.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { ManagedExtensionRuntime } from './managed-extension-runtime.js';
 
@@ -61,7 +69,7 @@ async function fixture() {
     await session.close();
     await rm(root, { recursive: true, force: true });
   });
-  const owners = {
+  let owners = {
     bindingId: 'original-binding',
     generation: '1',
     workspaceGeneration: '1',
@@ -70,6 +78,7 @@ async function fixture() {
     .spyOn(HostedWorkspaceBroker.prototype, 'warm')
     .mockImplementation(async function (this: HostedWorkspaceBroker) {
       this.runtime = owners;
+      this.provisionerKind = provisionerKind;
     });
   vi.spyOn(
     HostedWorkspaceBroker.prototype,
@@ -87,6 +96,12 @@ async function fixture() {
       this: HostedWorkspaceBroker,
       operation: ManagedExtensionRuntimeControl,
     ) {
+      if (this['extensionBinding']?.runtimeBindingId !== owners.bindingId)
+        throw new HostedWorkspaceBrokerRejection(
+          503,
+          'runtime_broker_runtime_lost',
+          { terminated: true },
+        );
       this.runtime = owners;
       this.provisionerKind = provisionerKind;
       const common = {
@@ -167,14 +182,20 @@ async function fixture() {
     validate: vi.fn(),
     drain: vi.fn(async () => undefined),
     enable: vi.fn(async () => undefined),
+    restarted: vi.fn(),
+    move: vi.fn((_bundle: unknown, commit: () => Promise<void>) => commit()),
   };
-  const manager = new HostedExtensionSession(
-    session,
-    { baseUrl: 'http://127.0.0.1:1', token: 'fixture-no-traffic' },
-    { mcpRevision: 0, mcpServers: [], hookCatalog: null },
-    callbacks,
-  );
-  await manager.open();
+  const open = async () => {
+    const opened = new HostedExtensionSession(
+      session,
+      { baseUrl: 'http://127.0.0.1:1', token: 'fixture-no-traffic' },
+      { mcpRevision: 0, mcpServers: [], hookCatalog: null },
+      callbacks,
+    );
+    await opened.open();
+    return opened;
+  };
+  const manager = await open();
   const command = (expectedRevision = 0, extensionId = 'sample') => ({
     operationId: randomUUID(),
     actorKey: 'a'.repeat(64),
@@ -186,6 +207,7 @@ async function fixture() {
   return {
     session,
     manager,
+    open,
     warm,
     control,
     callbacks,
@@ -204,6 +226,10 @@ async function fixture() {
     },
     restart: (operationId: string) => {
       states.set(operationId, { state: 'prepared', revision: 1 });
+    },
+    replaceRuntime: (bindingId: string) => {
+      owners = { ...owners, bindingId };
+      states.clear();
     },
   };
 }
@@ -284,6 +310,28 @@ describe('Hosted extension Session configuration', () => {
     );
     expect(activations()).toHaveLength(1);
     expect(context.warm).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds only the prepared record of an apply and flushes before Broker requests', async () => {
+    const context = await fixture();
+    const commits = vi.spyOn(context.session.authority, 'commitDomainRecord');
+    await context.manager.submit(context.command());
+    expect(
+      commits.mock.calls.map(([command, , , options]) => [
+        command.operation,
+        options?.batchWithNext ?? false,
+      ]),
+    ).toEqual([
+      ['applyExtensions.apply.preparing', false],
+      ['applyExtensions.apply.prepared', true],
+      ['applyExtensions.apply.committed', false],
+      ['applyExtensions.apply.active', false],
+    ]);
+
+    const flush = vi.spyOn(context.session.authority, 'sendHeldCommits');
+    const broker = context.control.mock.contexts[0] as HostedWorkspaceBroker;
+    await broker.beforeRequest?.();
+    expect(flush).toHaveBeenCalledTimes(1);
   });
 
   it('restores saved pins as a newer revision after proving the failed owner stopped', async () => {
@@ -516,9 +564,18 @@ describe('Hosted extension Session configuration', () => {
   });
 
   it.each(['revision', 'executionMode'] as const)(
-    'fails closed if extension-status reports mismatched %s after prepare',
+    'fails closed if extension-status reports mismatched %s during recovery',
     async (mismatch) => {
       const context = await fixture();
+      const command = context.command();
+      context.callbacks.drain.mockRejectedValueOnce(
+        new Error('interrupted before activate'),
+      );
+      await expect(context.manager.submit(command)).rejects.toThrow(
+        'interrupted before activate',
+      );
+      context.callbacks.drain.mockClear();
+      context.control.mockClear();
       const original = context.control.getMockImplementation()!;
       context.control.mockImplementation(async function (
         this: HostedWorkspaceBroker,
@@ -535,15 +592,20 @@ describe('Hosted extension Session configuration', () => {
         }
         return result;
       });
-      await expect(context.manager.submit(context.command())).rejects.toThrow(
-        'requires recovery',
-      );
+      await expect(
+        context.manager.continue(command.operationId),
+      ).rejects.toThrow('requires recovery');
       expect(context.callbacks.drain).not.toHaveBeenCalled();
+      expect(
+        context.control.mock.calls.filter(
+          ([operation]) => operation.kind === 'extension-status',
+        ),
+      ).toHaveLength(1);
       expect(
         context.control.mock.calls.filter(
           ([operation]) => operation.kind === 'extension-prepare',
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(0);
       expect(
         context.control.mock.calls.filter(
           ([operation]) => operation.kind === 'extension-activate',
@@ -556,22 +618,12 @@ describe('Hosted extension Session configuration', () => {
     },
   );
 
-  it('reuses broker across submit/continue and skips redundant post-activate status', async () => {
+  it('reuses broker across submit/continue and skips redundant status probes', async () => {
     const context = await fixture();
     await context.manager.submit(context.command());
-    const statusCalls = context.control.mock.calls.filter(
-      ([operation]) => operation.kind === 'extension-status',
-    );
-    // 1 initial runtime check + 1 post-prepare check (reuses broker in continue and activate response)
-    expect(statusCalls).toHaveLength(2);
-    const prepareCalls = context.control.mock.calls.filter(
-      ([operation]) => operation.kind === 'extension-prepare',
-    );
-    const activateCalls = context.control.mock.calls.filter(
-      ([operation]) => operation.kind === 'extension-activate',
-    );
-    expect(prepareCalls).toHaveLength(1);
-    expect(activateCalls).toHaveLength(1);
+    expect(
+      context.control.mock.calls.map(([operation]) => operation.kind),
+    ).toEqual(['extension-prepare', 'extension-activate']);
   });
 
   it('reuses in-memory bundle and packages from prepare in continue without store read-backs', async () => {
@@ -604,25 +656,25 @@ describe('Hosted extension Session configuration', () => {
       const context = await fixture();
       const command = context.command();
       await context.manager.submit(command);
-      const onRestarted = vi.fn();
+      const { restarted } = context.callbacks;
       const kinds = () =>
         context.control.mock.calls.map(([operation]) => operation.kind);
       context.provider(provisionerKind);
 
       context.control.mockClear();
-      await context.manager.restoreRuntime(onRestarted);
-      expect(kinds()).not.toContain('extension-prepare');
-      expect(onRestarted).not.toHaveBeenCalled();
+      await context.manager.restoreRuntime();
+      expect(kinds()).toEqual(['extension-status']);
+      expect(restarted).not.toHaveBeenCalled();
 
       context.restart(command.operationId);
       context.control.mockClear();
-      await context.manager.restoreRuntime(onRestarted);
+      await context.manager.restoreRuntime();
       expect(kinds()).toEqual(
         restored
           ? ['extension-status', 'extension-prepare', 'extension-activate']
           : [],
       );
-      expect(onRestarted).toHaveBeenCalledTimes(restored ? 1 : 0);
+      expect(restarted).toHaveBeenCalledTimes(restored ? 1 : 0);
     },
   );
 
@@ -630,10 +682,270 @@ describe('Hosted extension Session configuration', () => {
     const context = await fixture();
     await context.manager.submit(context.command());
     context.control.mockRejectedValue(new Error('owner unavailable'));
-    const onRestarted = vi.fn();
+    await expect(context.manager.restoreRuntime(true)).resolves.toBeUndefined();
+    expect(context.callbacks.restarted).not.toHaveBeenCalled();
+    expect(context.callbacks.move).not.toHaveBeenCalled();
+  });
+});
+
+describe('Hosted extension Session on a Runtime that is gone for good', () => {
+  const moved = async (context: Awaited<ReturnType<typeof fixture>>) => ({
+    binding: (await context.manager.runtimeOwner())?.runtime.bindingId,
+    owner: context.manager.ownerId(1),
+  });
+
+  it('installs the same packages on the next Runtime and names a new owner', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    const command = context.command();
+    await context.manager.submit(command);
+    const original = context.manager.ownerId(1);
+    expect(original).toBe(
+      hostedConfigScopedOwnerId(
+        context.session.authority.sessionHeader.sessionKey,
+        1,
+      ),
+    );
+
+    context.replaceRuntime('second-binding');
+    context.control.mockClear();
+    await context.manager.restoreRuntime(true);
+    expect(
+      context.control.mock.calls.map(([operation]) => operation.kind),
+    ).toEqual([
+      'extension-status',
+      'extension-status',
+      'extension-prepare',
+      'extension-activate',
+    ]);
+    const second = await moved(context);
+    expect(second.binding).toBe('second-binding');
+    expect(second.owner).not.toBe(original);
+    expect(await context.manager.active()).toMatchObject({
+      configRevision: 1,
+      packages: [{ pin: { extensionId: 'sample' } }],
+    });
+
+    await context.manager.restoreRuntime(true);
+    expect(context.callbacks.move).toHaveBeenCalledTimes(1);
+
+    // Another Harness reads the move from the journal.
+    const reopened = await context.open();
+    expect(reopened.ownerId(1)).toBe(second.owner);
+    context.warm.mockClear();
+    await reopened.restoreRuntime(true);
+    expect(context.warm).not.toHaveBeenCalled();
+    expect(context.callbacks.move).toHaveBeenCalledTimes(1);
+
+    context.replaceRuntime('third-binding');
+    await context.manager.restoreRuntime(true);
+    const third = await moved(context);
+    expect(third.binding).toBe('third-binding');
+    expect(new Set([original, second.owner, third.owner]).size).toBe(3);
+  });
+
+  it('stays where it is in the middle of a Turn', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    await context.manager.submit(context.command());
+    context.replaceRuntime('second-binding');
+    context.warm.mockClear();
+    await context.manager.restoreRuntime();
+    expect(context.warm).not.toHaveBeenCalled();
+    expect(context.callbacks.move).not.toHaveBeenCalled();
+    expect((await moved(context)).binding).toBe('original-binding');
+  });
+
+  it('repeats a move that did not finish', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    await context.manager.submit(context.command());
+    context.replaceRuntime('second-binding');
+    context.failPrepare();
+    await context.manager.restoreRuntime(true);
+    context.failPrepare(false);
+    context.callbacks.move.mockRejectedValueOnce(new Error('store lost'));
+    await context.manager.restoreRuntime(true);
+    expect((await moved(context)).binding).toBe('original-binding');
+    await context.manager.restoreRuntime(true);
+    expect((await moved(context)).binding).toBe('second-binding');
+  });
+
+  it('moves the packages in use after a failed change', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    await context.manager.submit(context.command());
+    context.failPrepare();
     await expect(
-      context.manager.restoreRuntime(onRestarted),
-    ).resolves.toBeUndefined();
-    expect(onRestarted).not.toHaveBeenCalled();
+      context.manager.submit(context.command(1, 'broken')),
+    ).rejects.toThrow('invalid package');
+    context.failPrepare(false);
+
+    context.replaceRuntime('second-binding');
+    await context.manager.restoreRuntime(true);
+    expect(context.callbacks.move).toHaveBeenCalledTimes(1);
+    expect((await moved(context)).binding).toBe('second-binding');
+    expect(await context.manager.active()).toMatchObject({
+      configRevision: 1,
+      packages: [{ pin: { extensionId: 'sample' } }],
+    });
+  });
+
+  it('gates package changes at preparing before forgetting a terminated Runtime', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    await context.manager.submit(context.command());
+    context.replaceRuntime('second-binding');
+    context.callbacks.drain.mockClear();
+
+    // If the server's idle gate rejects preparing, submit must not commit a
+    // move or touch live components first.
+    const commitSpy = vi
+      .spyOn(context.session.authority, 'commitDomainRecord')
+      .mockRejectedValueOnce(new Error('turn_active'));
+    await expect(
+      context.manager.submit(context.command(1, 'next')),
+    ).rejects.toThrow('turn_active');
+    expect(context.callbacks.move).not.toHaveBeenCalled();
+    expect(context.callbacks.drain).not.toHaveBeenCalled();
+    expect((await moved(context)).binding).toBe('original-binding');
+    commitSpy.mockRestore();
+
+    // Once preparing is admitted, drain is told the previous Runtime was
+    // confirmed terminated and rev 2 activates on the replacement Runtime.
+    await context.manager.submit(context.command(1, 'next'));
+    expect(context.callbacks.move).not.toHaveBeenCalled();
+    expect(context.callbacks.drain).toHaveBeenLastCalledWith(
+      expect.objectContaining({ configRevision: 2 }),
+      undefined,
+      true,
+    );
+    expect(await context.manager.active()).toMatchObject({
+      configRevision: 2,
+      packages: [{ pin: { extensionId: 'next' } }],
+    });
+    expect(context.manager.ownerId(2)).toBe(
+      hostedConfigScopedOwnerId(
+        context.session.authority.sessionHeader.sessionKey,
+        2,
+      ),
+    );
+  });
+
+  it('wires createHostedExtensionsManager.move to release MCP rows before committing and rebinding owners', async () => {
+    const context = await fixture();
+    context.provider('external-workspace');
+    const mcpPin = {
+      serverId: 'sample:srv',
+      serverRevision: 1,
+      definitionDigest: 'c'.repeat(64),
+    };
+    const hookPin = {
+      catalogId: 'sample-hooks',
+      catalogRevision: 1,
+      definitionDigest: 'd'.repeat(64),
+    };
+    const baseControl = context.control.getMockImplementation()!;
+    context.control.mockImplementation(async function (
+      this: HostedWorkspaceBroker,
+      operation: ManagedExtensionRuntimeControl,
+    ) {
+      const result = await baseControl.call(this, operation);
+      if (operation.kind === 'extension-prepare') {
+        return {
+          ...result,
+          mcpServers: [mcpPin],
+          hookCatalog: hookPin,
+        };
+      }
+      return result;
+    });
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
+      async function (this: HostedWorkspaceBroker) {
+        this.runtime = {
+          bindingId: 'original-binding',
+          generation: '1',
+          workspaceGeneration: '1',
+        };
+      },
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'control').mockImplementation(
+      async (operation) => ({
+        operationId: operation.operationId,
+        state: 'settled',
+        catalog:
+          operation.kind === 'mcp-configure'
+            ? {
+                serverId: mcpPin.serverId,
+                serverRevision: mcpPin.serverRevision,
+                definitionDigest: mcpPin.definitionDigest,
+                configRevision: operation.configRevision,
+                connectionGeneration: 1,
+                catalogRevision: 1,
+                tools: [],
+                resources: [],
+                prompts: [],
+                discovery: {
+                  tools: 'complete',
+                  resources: 'complete',
+                  prompts: 'complete',
+                },
+              }
+            : undefined,
+      }),
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'hookControl').mockImplementation(
+      async (operation) => ({
+        operationId: operation.operationId,
+        state: 'settled',
+        catalog: { ...hookPin, hooks: [] },
+      }),
+    );
+
+    const hosted = {
+      managed: context.session,
+      toolProfile: 'hosted-workspace-shell/1',
+    } as unknown as HostedSession;
+    const manager = await createHostedExtensionsManager(
+      { baseUrl: 'http://127.0.0.1:1', token: 'fixture-no-traffic' },
+      {
+        lifecycleV2Profiles: ['hosted-workspace-shell/1'],
+      } as unknown as HostedHarnessContract,
+    )(hosted);
+    await manager.submit(context.command());
+    const originalOwner = manager.ownerId(1);
+    expect(hosted.mcp?.broker.runtimeSessionId).toBe(originalOwner);
+    expect(hosted.hooks?.broker.runtimeSessionId).toBe(originalOwner);
+
+    const order: string[] = [];
+    const origForget = hosted.mcp!.forgetRuntime.bind(hosted.mcp!);
+    vi.spyOn(hosted.mcp!, 'forgetRuntime').mockImplementation(async () => {
+      order.push('forget');
+      await origForget();
+    });
+    const origCommit = context.session.authority.commitDomainRecord.bind(
+      context.session.authority,
+    );
+    vi.spyOn(
+      context.session.authority,
+      'commitDomainRecord',
+    ).mockImplementation(async (...args) => {
+      order.push('commit');
+      return origCommit(...args);
+    });
+
+    context.replaceRuntime('second-binding');
+    await manager.restoreRuntime(true);
+
+    const nextOwner = manager.ownerId(1);
+    expect(order).toEqual(['forget', 'commit']);
+    expect(nextOwner).not.toBe(originalOwner);
+    expect(hosted.mcp?.broker.runtimeSessionId).toBe(nextOwner);
+    expect(hosted.hooks?.broker.runtimeSessionId).toBe(nextOwner);
+    expect(
+      context.session.authority
+        .extensionRecordsInDomain('mcp_configuration')
+        .map((entry) => parseMcpConfiguration(entry.record).releaseState),
+    ).toEqual(['released']);
   });
 });

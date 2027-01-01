@@ -10,6 +10,7 @@ import express from 'express';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   MAX_UPLOAD_BYTES,
+  MAX_READ_BYTES,
   FsError,
   hasSuspiciousPathPattern,
   isContentHash,
@@ -32,6 +33,7 @@ import {
   setWorkspaceRouteContext,
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import { resolveFileScope } from './workspace-file-scope.js';
 
 interface RegisterDeps {
   bridge: AcpSessionBridge;
@@ -45,7 +47,8 @@ function getFsFactory(
   res: Response,
 ): WorkspaceFileSystemFactory | null {
   const context = getWorkspaceRouteContext(req);
-  if (context) return context.runtime.routeFileSystemFactory;
+  if (context)
+    return context.fileScope?.factory ?? context.runtime.routeFileSystemFactory;
   const factory = (req.app.locals as { fsFactory?: WorkspaceFileSystemFactory })
     .fsFactory;
   if (!factory) {
@@ -260,6 +263,7 @@ async function handlePostFileWrite(
     }
     const out = await fs.writeTextAtomic(resolved, content, {
       mode,
+      assertFileScope: getWorkspaceRouteContext(req)?.fileScope?.assertCurrent,
       ...(expectedHash ? { expectedHash } : {}),
       ...(bom !== undefined ? { bom } : {}),
       ...(encoding !== undefined ? { encoding } : {}),
@@ -428,6 +432,30 @@ export function registerWorkspaceQualifiedFileWriteRoutes(
     (req, res) => {
       if (!resolve(req, res)) return;
       void handlePostDirectoryCreate(req, res, deps);
+    },
+  );
+  app.post(
+    '/workspaces/:workspace/files/file/write',
+    deps.mutate({ strict: true }),
+    async (req, res) => {
+      const { mode, content } = deps.safeBody(req);
+      if (
+        mode !== 'replace' ||
+        typeof content !== 'string' ||
+        Buffer.byteLength(content) > MAX_READ_BYTES ||
+        content.includes('\0') ||
+        /[\uD800-\uDFFF]/u.test(content)
+      ) {
+        sendParseError(
+          res,
+          req.path,
+          'Expected replace with at most 256 KiB of UTF-8 text',
+        );
+        return;
+      }
+      if (await resolveFileScope(req, res, deps.workspaceRegistry)) {
+        await handlePostFileWrite(req, res, deps);
+      }
     },
   );
   app.post(

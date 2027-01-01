@@ -104,6 +104,7 @@ export function matchInboxPolicies(
       level = Math.min(level, modes.indexOf('assist'));
   }
   const policies = [...matches];
+  const matched = policies.length > 0;
   const instructions = new Set(
     [settings.instructions, ...policies.map((p) => p.instructions)]
       .map((s) => s.trim())
@@ -111,9 +112,10 @@ export function matchInboxPolicies(
   );
   return {
     policyIds: policies.map((p) => p.id),
-    mode: modes[level] ?? 'off',
-    instructions: [...instructions],
+    mode: matched ? (modes[level] ?? 'off') : 'off',
+    instructions: matched ? [...instructions] : [],
     allows: (action: string, playbookId?: string) =>
+      matched &&
       policies.every(
         (p) =>
           p.allowedActions.includes(action) &&

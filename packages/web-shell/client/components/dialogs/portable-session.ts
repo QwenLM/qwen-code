@@ -45,9 +45,13 @@ export interface PortableProps {
 }
 
 // A tab can change daemons. Keep file contents, filenames and connection tokens out of storage.
-function storageKey(baseUrl: string, workspaceId: string) {
+export function storageKey(
+  baseUrl: string,
+  workspaceId: string,
+  kind: 'imports' | 'transfers' = 'imports',
+) {
   const url = new URL(baseUrl, window.location.href);
-  return `qwen:session-imports:${url.origin}${url.pathname}:${workspaceId}`;
+  return `qwen:session-${kind}:${url.origin}${url.pathname}:${workspaceId}`;
 }
 
 // Some hosts disable sessionStorage. Keep unconfirmed operations until this page closes.

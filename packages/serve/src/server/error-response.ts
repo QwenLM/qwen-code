@@ -34,6 +34,13 @@ import {
 import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  extractAcpMethodNotFoundMethod,
+  fallbackOnAcpMethodNotFound,
+  isAcpMethodNotFoundError,
+} from './acp-method-not-found.js';
+import {
   AcpChildCapacityExceededError,
   BranchWhilePromptActiveError,
   BridgeChannelQuarantinedError,
@@ -56,6 +63,7 @@ import {
   RestoreInProgressError,
   SessionRestoreTimeoutError,
   SessionArtifactAuthorizationError,
+  SessionCwdChangedError,
   SessionArchivedError,
   SessionArchivingError,
   SessionBusyError,
@@ -196,6 +204,7 @@ function recordExpectedBridgeError(
   ctx: BridgeErrorContext | undefined,
   daemonLog: DaemonLogger | undefined,
 ): void {
+  const extraContext = bridgeErrorExtraContext(ctx);
   recordDaemonBridgeError(err);
   recordDaemonError(undefined, err, {
     ...(ctx?.route ? { 'http.route': ctx.route } : {}),
@@ -204,6 +213,7 @@ function recordExpectedBridgeError(
   emitDaemonLog('Daemon bridge request failed.', {
     ...(ctx?.route ? { 'http.route': ctx.route } : {}),
     ...(ctx?.sessionId ? { 'session.id': ctx.sessionId } : {}),
+    ...extraContext,
     'error.type': err.name,
     'error.message': err.message.slice(0, 1024),
   });
@@ -211,6 +221,7 @@ function recordExpectedBridgeError(
     ...(ctx?.route ? { route: ctx.route } : {}),
     ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
     errorType: err.name,
+    ...extraContext,
   });
 }
 
@@ -574,7 +585,10 @@ export function sendBridgeError(
     res.status(409).json({
       error: err.message,
       code:
-        err.reason === 'target_exists' || err.reason === 'subagent_conflict'
+        err.reason === 'target_exists' ||
+        err.reason === 'subagent_conflict' ||
+        err.reason === 'worktree_conflict' ||
+        err.reason === 'worktree_occupied'
           ? 'session_move_conflict'
           : 'session_move_unsupported',
       reason: err.reason,
@@ -618,6 +632,11 @@ export function sendBridgeError(
     return;
   }
   if (err instanceof InvalidSessionTranscriptCursorError) {
+    recordExpectedBridgeError(
+      err,
+      { ...ctx, errorCode: 'invalid_transcript_cursor' },
+      daemonLog,
+    );
     res.status(400).json({
       error: err.message,
       code: 'invalid_transcript_cursor',
@@ -626,6 +645,11 @@ export function sendBridgeError(
     return;
   }
   if (err instanceof InvalidSessionTranscriptTurnAnchorError) {
+    recordExpectedBridgeError(
+      err,
+      { ...ctx, errorCode: 'invalid_turn_anchor' },
+      daemonLog,
+    );
     res.status(400).json({
       error: err.message,
       code: 'invalid_turn_anchor',
@@ -784,6 +808,15 @@ export function sendBridgeError(
     res.status(409).json({
       error: err.message,
       code: 'cd_while_prompt_active',
+      sessionId: err.sessionId,
+    });
+    return;
+  }
+  if (err instanceof SessionCwdChangedError) {
+    recordExpectedBridgeError(err, ctx, daemonLog);
+    res.status(409).json({
+      error: err.message,
+      code: 'session_cwd_changed',
       sessionId: err.sessionId,
     });
     return;
@@ -1424,25 +1457,23 @@ export function sendBridgeError(
         });
         return;
       }
-      if (kind === 'invalid_transcript_cursor') {
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_transcript_cursor',
-        });
-        return;
-      }
-      if (kind === 'invalid_transcript_limit') {
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_transcript_limit',
-        });
-        return;
-      }
-      if (kind === 'invalid_turn_anchor') {
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_turn_anchor',
-        });
+      if (
+        kind === 'invalid_transcript_cursor' ||
+        kind === 'invalid_turn_anchor' ||
+        kind === 'invalid_transcript_limit'
+      ) {
+        // ACP messages and RangeErrors can quote caller-supplied record ids or
+        // limits. Keep the raw message on the wire only.
+        recordExpectedBridgeError(
+          kind === 'invalid_transcript_cursor'
+            ? new InvalidSessionTranscriptCursorError()
+            : kind === 'invalid_turn_anchor'
+              ? new InvalidSessionTranscriptTurnAnchorError()
+              : new Error('Invalid transcript limit'),
+          { ...ctx, errorCode: kind },
+          daemonLog,
+        );
+        res.status(400).json({ error: errorMessage(err), code: kind });
         return;
       }
       if (kind === 'transcript_snapshot_unavailable') {
@@ -1516,6 +1547,7 @@ export function sendBridgeError(
       }
     }
   }
+  if (sendAcpMethodNotFoundError(res, err, ctx, daemonLog)) return;
   // 5xx is the kind of error operators need to see in their daemon log
   // — bridge ENOMEM, agent stack trace, unexpected throw, etc. Without
   // logging here every 500 disappears once the caller consumes the
@@ -1527,24 +1559,29 @@ export function sendBridgeError(
   res.status(500).json(errorPayload(err));
 }
 
-/**
- * Coerce an arbitrary thrown value to a useful string. Plain `String(err)`
- * yields `[object Object]` for JSON-RPC-shaped errors (`{code, message,
- * data}`) which are exactly what the ACP SDK forwards from the agent. Try
- * the `message` field first, fall back to JSON-stringify, then `String`.
- */
-export function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (err && typeof err === 'object') {
-    const maybe = (err as { message?: unknown }).message;
-    if (typeof maybe === 'string' && maybe.length > 0) return maybe;
-    try {
-      return JSON.stringify(err);
-    } catch {
-      /* fall through */
-    }
-  }
-  return String(err);
+export {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  extractAcpMethodNotFoundMethod,
+  fallbackOnAcpMethodNotFound,
+  isAcpMethodNotFoundError,
+};
+
+export function sendAcpMethodNotFoundError(
+  res: Response,
+  err: unknown,
+  ctx?: BridgeErrorContext,
+  daemonLog?: DaemonLogger,
+): boolean {
+  if (!isAcpMethodNotFoundError(err)) return false;
+  const payload = acpMethodNotFoundPayload(err);
+  recordExpectedBridgeError(
+    err instanceof Error ? err : new Error(payload.error),
+    ctx,
+    daemonLog,
+  );
+  res.status(501).json(payload);
+  return true;
 }
 
 /**

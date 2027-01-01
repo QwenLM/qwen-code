@@ -7,7 +7,8 @@ enablement is tracked in #17039. Historical tracking issues: #14392, #14381.
 
 The design below records the original rollout. See
 [Managed Agent checks by changed path](2026-11-25-managed-agent-path-checks.md)
-for the current fast-check scope, separate approval result, and rollout criteria.
+for the current fast-check scope, removal of PR-approval full-suite triggers,
+and rollout criteria.
 
 ## Problem
 

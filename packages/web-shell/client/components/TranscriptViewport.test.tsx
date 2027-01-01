@@ -54,7 +54,7 @@ vi.mock('../daemon-react-sdk', () => ({
 }));
 vi.mock('../i18n', () => {
   const t = (key: string) => key;
-  return { useI18n: () => ({ t }) };
+  return { useI18n: () => ({ t, language: 'en' }) };
 });
 vi.mock('./MessageList', () => ({
   MessageList: forwardRef<MessageListHandle, MessageListProps>(
@@ -235,6 +235,68 @@ async function setup(supported = true, cursorOnly = false, turnCount = 4) {
 }
 
 describe('TranscriptViewport', () => {
+  it('only mounts loaded ACP history for the active live session without pagination', async () => {
+    const { props, legacyLoad, getTranscriptPage } = await setup();
+    const text =
+      'data-result/v1 {"columns":[{"name":"n","type":"int"}],"rows":[[1]],"truncated":false,"displaySql":"select 1"}';
+    const messages: Message[] = [
+      {
+        role: 'tool_group',
+        id: 'group',
+        tools: [
+          {
+            callId: 'one',
+            toolName: 'query',
+            status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text } }],
+          },
+        ],
+      },
+    ];
+    function render(
+      sourceSessionId: string,
+      hasOlderHistory = false,
+      overrides: Partial<TranscriptViewportProps> = {},
+    ) {
+      act(() =>
+        root!.render(
+          <TranscriptViewport
+            {...props}
+            {...overrides}
+            messages={messages}
+            sourceSessionId={sourceSessionId}
+            hasOlderHistory={hasOlderHistory}
+          />,
+        ),
+      );
+    }
+    render('session');
+    expect(container!.querySelector('summary')?.textContent).toContain(
+      'Analysis history',
+    );
+    expect(container!.querySelector('code')?.textContent).toBe('select 1');
+    act(() => container!.querySelector('summary')!.click());
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label^="Jump"]')!
+        .click(),
+    );
+    expect(container!.querySelector('details')?.open).toBe(false);
+    act(() => container!.querySelector('summary')!.click());
+    render('session', false, { workspaceCwd: '/other' });
+    expect(container!.querySelector('details')?.open).toBe(false);
+    render('session', false, { catchingUp: true });
+    expect(container!.querySelector('summary')).toBeNull();
+    render('session', false, { mcpAppSessionId: 'other' });
+    expect(container!.querySelector('summary')).toBeNull();
+    render('other');
+    expect(container!.querySelector('summary')).toBeNull();
+    render('session', true);
+    expect(container!.querySelector('summary')).toBeNull();
+    expect(legacyLoad).not.toHaveBeenCalled();
+    expect(getTranscriptPage).not.toHaveBeenCalled();
+  });
+
   it('centers navigation for approval footers without treating them as tool approvals', async () => {
     const { props } = await setup(true, false, 6);
     for (const approvalOverlayActive of [false, true, false]) {

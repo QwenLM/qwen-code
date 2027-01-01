@@ -11201,7 +11201,7 @@ child.on("exit", (c) => process.exit(c ?? 1));
     expect(mutant.innerAlive).toBe(true);
     expect(mutant.grandchildAlive).toBe(true);
     expect(mutant.decoyAlive).toBe(true);
-  }, 20_000);
+  });
 
   it('skips bwrap and inner timeout completely on github-hosted runners', () => {
     const res = runTmpIsolationScenario({ runnerEnvironment: 'github-hosted' });

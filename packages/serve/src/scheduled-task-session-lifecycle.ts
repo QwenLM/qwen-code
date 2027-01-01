@@ -27,6 +27,12 @@ import {
   getCronFilePath,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  cascadeDeleteScheduledTaskWebhookRecord,
+  loadScheduledTaskWebhooks,
+  reconcileScheduledTaskWebhooks,
+} from './scheduled-task-webhooks.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
 
 /** A task is session-bound when it carries a non-empty `sessionId`. Mirrors the
  * strict check the other scheduled-task modules use (`scheduled-tasks.ts`,
@@ -137,14 +143,31 @@ export async function removeTasksForSessions(
   try {
     await access(getCronFilePath(projectRoot));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      await reconcileScheduledTaskWebhooks(projectRoot).catch(() => undefined);
+      return;
+    }
     throw error;
+  }
+  let webhookSnapshot: Array<{
+    taskId: string;
+    sessionId: string | null;
+    webhookId: string;
+  }> = [];
+  try {
+    webhookSnapshot = await loadScheduledTaskWebhooks(projectRoot);
+  } catch (error) {
+    writeStderrLine(
+      `qwen serve: failed to snapshot scheduled task webhooks before session deletion: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   const targets = new Set(sessionIds.map(cronTaskSessionDeletionId));
   const removedDeletionIds: string[] = [];
+  let removedTasks: Array<{ taskId: string; sessionId: string }> = [];
   await updateCronTasks(
     projectRoot,
     (tasks) => {
+      const removed: Array<{ taskId: string; sessionId: string }> = [];
       const next = tasks.filter((task) => {
         if (
           !isBoundTask(task) ||
@@ -152,10 +175,36 @@ export async function removeTasksForSessions(
         )
           return true;
         removedDeletionIds.push(JSON.stringify([task.sessionId, task.id]));
+        removed.push({ taskId: task.id, sessionId: task.sessionId });
         return false;
       });
+      removedTasks = removed;
       return next.length === tasks.length ? tasks : next;
     },
     { ...options, deletionIds: () => [...removedDeletionIds, ...targets] },
   );
+  for (const removed of removedTasks) {
+    const webhookIds = webhookSnapshot
+      .filter(
+        (record) =>
+          record.taskId === removed.taskId &&
+          record.sessionId === removed.sessionId,
+      )
+      .map((record) => record.webhookId);
+    await cascadeDeleteScheduledTaskWebhookRecord(
+      projectRoot,
+      removed.taskId,
+      removed.sessionId,
+      webhookIds.length > 0 ? { webhookIds } : undefined,
+    ).catch((error) => {
+      writeStderrLine(
+        `qwen serve: failed to clean up scheduled task webhook for ${removed.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
+  await reconcileScheduledTaskWebhooks(projectRoot).catch((error) => {
+    writeStderrLine(
+      `qwen serve: failed to reconcile scheduled task webhooks after session deletion: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
 }

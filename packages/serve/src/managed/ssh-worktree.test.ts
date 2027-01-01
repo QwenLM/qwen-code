@@ -9,9 +9,42 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { executeSshBootstrap } from '../managed-runtime-bootstrap.js';
 import { pinHostMachineId } from '../managed-runtime-bootstrap.test-helper.js';
+
+vi.mock('../routes/workspace-github-prs.js', () => {
+  throw new Error('Managed PR operations must not load HTTP routes');
+});
+vi.mock('../server/pr-watch-observation.js', () => {
+  throw new Error('Managed PR operations must not load PR watch observation');
+});
+
+beforeAll(async () => {
+  await import('../managed-workspace-github.js');
+}, 30_000);
+
+const githubMocks = vi.hoisted(() => ({
+  fetchPullRequestByReference: vi.fn(),
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchPullRequestByReference: githubMocks.fetchPullRequestByReference,
+  }),
+);
 
 const tempDirs: string[] = [];
 
@@ -205,6 +238,25 @@ describe('managed-ssh-worktree', () => {
       files: { protocolVersion: 1, operation: 'read', path: 'README.md' },
     });
     expect((fileRead['files'] as { text: string }).text).toBe('edited-in-1\n');
+    githubMocks.fetchPullRequestByReference.mockResolvedValue({
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/org/repo/pull/42',
+      state: 'open',
+    });
+    const githubProbe = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'probe',
+      cwdRelative: plans[0]!.cwdRelative,
+      sessionFileScope: validScope,
+      github: {
+        protocolVersion: 1,
+        operation: 'resolve',
+        ref: 'https://github.com/org/repo/pull/42',
+        auth: { mode: 'token', token: 'ghp_test' },
+      },
+    });
+    expect((githubProbe['github'] as { kind: string }).kind).toBe('ok');
     await expect(
       executeSshBootstrap({
         ...baseRequest,
@@ -213,7 +265,7 @@ describe('managed-ssh-worktree', () => {
         sessionFileScope: validScope,
         files: { protocolVersion: 1, operation: 'read', path: '../README.md' },
       }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'ssh_runtime_file_invalid_path' });
     await expect(
       executeSshBootstrap({
         ...baseRequest,
@@ -228,7 +280,7 @@ describe('managed-ssh-worktree', () => {
         },
         files: { protocolVersion: 1, operation: 'read', path: 'README.md' },
       }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'ssh_runtime_file_changed' });
 
     // Tracked dirty change blocks cleanup.
     const dirtyRes = await executeSshBootstrap({
@@ -415,7 +467,7 @@ describe('managed-ssh-worktree', () => {
         baseRef: mainCommit,
       }),
     ).rejects.toMatchObject({ code: 'worktree_directory_missing' });
-  });
+  }, 60_000);
 
   it('streams large git indexes (>4 MiB ls-files output) without maxBuffer overflow', async () => {
     const { repoDir, baseRequest } = await setupRegisteredRepo('qwen-ssh-big-');

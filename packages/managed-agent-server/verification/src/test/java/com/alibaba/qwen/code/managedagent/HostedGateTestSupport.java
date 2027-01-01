@@ -54,10 +54,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.Principal;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,6 +74,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 // #14147: the helpers the hosted gate probes and ITs used to carry as
 // per-class private copies (the FG6e/FG8/FG10a rounds; see
@@ -262,6 +265,78 @@ public final class HostedGateTestSupport {
         return out.toString();
     }
 
+    /** The Session stream's committed public events, in sequence. */
+    static List<Map<String, Object>> sessionLedger(JdbcTemplate jdbc,
+            String tenant, String session) {
+        return jdbc.queryForList("SELECT schema_version, projection_version,"
+                + " sequence_id, CAST(event_id AS CHAR) AS event_id,"
+                + " CAST(session_id AS CHAR) AS session_id,"
+                + " CAST(turn_id AS CHAR) AS turn_id,"
+                + " CAST(item_id AS CHAR) AS item_id,"
+                + " CAST(content_part_id AS CHAR) AS content_part_id,"
+                + " event_type, gmt_create, data_json, is_terminal"
+                + " FROM ma_public_event WHERE tenant_id = ? AND"
+                + " session_id = ? AND stream_kind = 'SESSION' AND"
+                + " stream_id = '' ORDER BY sequence_id", tenant, session);
+    }
+
+    /**
+     * One ledger row exactly as the surface serves it: snake_case and seconds
+     * publicly, camelCase and milliseconds on the WebShell, nulls omitted.
+     */
+    static JsonNode servedEvent(Map<String, Object> row, String surface)
+            throws IOException {
+        boolean web = "webshell".equals(surface);
+        Object created = row.get("gmt_create");
+        long millis = created instanceof Timestamp stamp
+                ? stamp.getTime()
+                : ((Number) created).longValue();
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("schema_version", row.get("schema_version"));
+        fields.put("projection_version", row.get("projection_version"));
+        fields.put("sequence", row.get("sequence_id"));
+        fields.put("event_id", row.get("event_id"));
+        fields.put("session_id", row.get("session_id"));
+        fields.put("turn_id", row.get("turn_id"));
+        fields.put("item_id", row.get("item_id"));
+        fields.put("content_part_id", row.get("content_part_id"));
+        fields.put("type", row.get("event_type"));
+        fields.put("created_at", web ? millis : millis / 1000);
+        fields.put("data", JSON.readTree(row.get("data_json").toString()));
+        Object terminal = row.get("is_terminal");
+        fields.put("terminal", terminal instanceof Boolean flag ? flag
+                : ((Number) terminal).intValue() != 0);
+        ObjectNode node = JSON.createObjectNode();
+        fields.forEach((key, value) -> {
+            if (value != null) {
+                node.set(web ? camel(key) : key, JSON.valueToTree(value));
+            }
+        });
+        return JSON.readTree(JSON.writeValueAsString(node));
+    }
+
+    static List<JsonNode> evidenceEvents(Path evidence, String kind)
+            throws IOException {
+        if (!Files.exists(evidence)) {
+            return List.of();
+        }
+        List<JsonNode> result = new ArrayList<>();
+        for (String line : Files.readAllLines(evidence)) {
+            JsonNode event = JSON.readTree(line);
+            if (kind.equals(event.path("event").asText())) {
+                result.add(event);
+            }
+        }
+        return result;
+    }
+
+    static String turnStatus(JdbcTemplate jdbc, String tenant, String session,
+            String turn) {
+        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE"
+                + " tenant_id = ? AND session_id = ? AND turn_id = ?",
+                String.class, tenant, session, turn);
+    }
+
     // Keep a newly admitted close invisible until the fixture owns its claim.
     static OperationRecord admitAndClaimClose(TransactionTemplate transactions,
             ManagedAgentStore store, String tenant, String sessionId,
@@ -381,6 +456,94 @@ public final class HostedGateTestSupport {
         return key;
     }
 
+    /** Creates a cgroup for the extensions of one test, which Linux needs. */
+    static Path createCgroup(String name) throws IOException {
+        String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
+        assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
+        return Files.createDirectory(Path.of(delegated).resolve(name + "-" + UUID.randomUUID()));
+    }
+
+    static void removeCgroup(Path cgroup) throws IOException {
+        Files.writeString(cgroup.resolve("cgroup.kill"), "1");
+        await().atMost(Duration.ofSeconds(10)).until(() -> Files.readAllLines(
+                cgroup.resolve("cgroup.events")).contains("populated 0"));
+        try (var entries = Files.walk(cgroup)) {
+            for (Path entry : entries.filter(Files::isDirectory).sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(entry);
+            }
+        }
+    }
+
+    /** Serves the links through which a Harness fetches a package that it prepares. The caller stops the server. */
+    static HttpServer servePackageLinks(ConfigurableApplicationContext spring) throws IOException {
+        Map<String, byte[]> linkObjects = new ConcurrentHashMap<>();
+        HttpServer linkServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        linkServer.createContext("/", exchange -> {
+            try (exchange) {
+                String key = exchange.getRequestURI().getRawPath().replaceFirst("^/", "");
+                if ("GET".equals(exchange.getRequestMethod())) {
+                    byte[] data = linkObjects.get(key);
+                    if (data == null) {
+                        exchange.sendResponseHeaders(404, -1);
+                        return;
+                    }
+                    exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                    exchange.sendResponseHeaders(200, data.length);
+                    exchange.getResponseBody().write(data);
+                } else if ("PUT".equals(exchange.getRequestMethod())) {
+                    byte[] data = exchange.getRequestBody().readAllBytes();
+                    linkObjects.put(key, data);
+                    exchange.sendResponseHeaders(200, -1);
+                } else {
+                    exchange.sendResponseHeaders(405, -1);
+                }
+            }
+        });
+        int linkPort = linkServer.getAddress().getPort();
+        var linkStore = new ToolPublicationObjectStore() {
+            @Override
+            public void putIfAbsent(String key, byte[] bytes) {
+                linkObjects.putIfAbsent(key, bytes);
+            }
+
+            @Override
+            public URI presign(String key, String method, Instant expiresAt) {
+                return URI.create("http://127.0.0.1:" + linkPort + "/" + key);
+            }
+
+            @Override
+            public InputStream open(String key) {
+                byte[] bytes = linkObjects.get(key);
+                if (bytes == null) {
+                    throw new IllegalStateException("Missing staged object " + key);
+                }
+                return new ByteArrayInputStream(bytes);
+            }
+
+            @Override
+            public InputStream openRange(String key, long offset, long length, Runnable guard) {
+                guard.run();
+                byte[] bytes = linkObjects.get(key);
+                return new ByteArrayInputStream(bytes, (int) offset, (int) length);
+            }
+
+            @Override
+            public void deleteIfPresent(String key) {
+                linkObjects.remove(key);
+            }
+
+            @Override
+            public void validateConfiguration() {
+            }
+        };
+        ((HarnessPoolConnector) connectorOwning(spring.getBean(HarnessConnector.class)))
+                .usePackagePreparationLinks(linkStore, 120_000L);
+        spring.getBean(HarnessWorkPoll.class)
+                .usePackagePreparationLinks(linkStore);
+        linkServer.start();
+        return linkServer;
+    }
+
     /** Publishes the package in {@code source} through a Harness and returns the pin a new Session selects. */
     static Pin publishExtension(ConfigurableApplicationContext spring, String tenant, String workspace, Path source)
             throws Exception {
@@ -405,72 +568,8 @@ public final class HostedGateTestSupport {
         envelope.put("input", JSON.convertValue(new ImportMetadata("extension", new Target(platform, "any"), digest, 1, null),
                 JSON.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
         var service = spring.getBean(ManagedExtensionPackageService.class);
-        Map<String, byte[]> linkObjects = new ConcurrentHashMap<>();
-        HttpServer linkServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        linkServer.createContext("/", exchange -> {
-            try (exchange) {
-                String key = exchange.getRequestURI().getRawPath().replaceFirst("^/", "");
-                if ("GET".equals(exchange.getRequestMethod())) {
-                    byte[] data = linkObjects.get(key);
-                    if (data == null) {
-                        exchange.sendResponseHeaders(404, -1);
-                        return;
-                    }
-                    exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
-                    exchange.sendResponseHeaders(200, data.length);
-                    exchange.getResponseBody().write(data);
-                } else if ("PUT".equals(exchange.getRequestMethod())) {
-                    byte[] data = exchange.getRequestBody().readAllBytes();
-                    linkObjects.put(key, data);
-                    exchange.sendResponseHeaders(200, -1);
-                } else {
-                    exchange.sendResponseHeaders(405, -1);
-                }
-            }
-        });
-        linkServer.start();
+        HttpServer linkServer = servePackageLinks(spring);
         try {
-            int linkPort = linkServer.getAddress().getPort();
-            var linkStore = new ToolPublicationObjectStore() {
-                @Override
-                public void putIfAbsent(String key, byte[] bytes) {
-                    linkObjects.putIfAbsent(key, bytes);
-                }
-
-                @Override
-                public URI presign(String key, String method, Instant expiresAt) {
-                    return URI.create("http://127.0.0.1:" + linkPort + "/" + key);
-                }
-
-                @Override
-                public InputStream open(String key) {
-                    byte[] bytes = linkObjects.get(key);
-                    if (bytes == null) {
-                        throw new IllegalStateException("Missing staged object " + key);
-                    }
-                    return new ByteArrayInputStream(bytes);
-                }
-
-                @Override
-                public InputStream openRange(String key, long offset, long length, Runnable guard) {
-                    guard.run();
-                    byte[] bytes = linkObjects.get(key);
-                    return new ByteArrayInputStream(bytes, (int) offset, (int) length);
-                }
-
-                @Override
-                public void deleteIfPresent(String key) {
-                    linkObjects.remove(key);
-                }
-
-                @Override
-                public void validateConfiguration() {
-                }
-            };
-            ((HarnessPoolConnector) connectorOwning(spring.getBean(HarnessConnector.class)))
-                    .usePackagePreparationLinks(linkStore, 120_000L);
-            spring.getBean(HarnessWorkPoll.class)
-                    .usePackagePreparationLinks(linkStore);
             try (var input = Files.newInputStream(archive);
                     var prepared = spring.getBean(HarnessConnector.class).preparePackage(envelope, input)) {
                 JsonNode tree = JSON.valueToTree(prepared.descriptor());

@@ -70,7 +70,7 @@ test('hooks management dialog @smoke', async ({ page }, testInfo) => {
   await expect(warning).toBeVisible();
 });
 
-test('hooks management dialog zh-CN @smoke', async ({ page }, testInfo) => {
+test('hooks management dialog zh-CN', async ({ page }, testInfo) => {
   await openHooksManagementHarness(page, String(testInfo.project.use.baseURL), {
     lang: 'zh-CN',
   });

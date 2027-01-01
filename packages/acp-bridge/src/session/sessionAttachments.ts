@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
+import type { SessionAttachmentReference } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
@@ -21,6 +22,7 @@ import {
   readHistoryFile,
 } from './history-attachment-files.js';
 export { HistoryAttachmentUnsafeError };
+export type { SessionAttachmentReference };
 import {
   SessionAttachmentUploads,
   SessionAttachmentUploadError,
@@ -33,6 +35,7 @@ export {
 } from './session-attachment-uploads.js';
 
 export const SESSION_ATTACHMENT_MAX_ITEM_BYTES = 8 * 1024 * 1024;
+const SESSION_FILE_MAX_BYTES = 50 * 1024 * 1024;
 const SESSION_ATTACHMENT_MAX_NAME_BYTES = 255;
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   'image/bmp',
@@ -176,13 +179,6 @@ export class SessionAttachmentReferenceError extends Error {
   }
 }
 
-export interface SessionAttachmentReference {
-  type: 'image' | 'resource';
-  attachmentId: string;
-  mimeType: string;
-  size: number;
-}
-
 export function isSessionAttachmentReference(
   value: unknown,
 ): value is SessionAttachmentReference {
@@ -271,8 +267,14 @@ function mimeTypeForName(name: string): string {
   return getSpecificMimeType(name) ?? 'application/octet-stream';
 }
 
-function isSupportedImageMimeType(mimeType: string): boolean {
+export function isSupportedImageMimeType(mimeType: string): boolean {
   return SUPPORTED_IMAGE_MIME_TYPES.has(mimeType);
+}
+
+function attachmentByteLimit(mimeType: string): number {
+  return isSupportedImageMimeType(mimeType)
+    ? SESSION_ATTACHMENT_MAX_ITEM_BYTES
+    : SESSION_FILE_MAX_BYTES;
 }
 
 export async function listHistoryAttachments(
@@ -295,7 +297,7 @@ export async function listHistoryAttachments(
         files = await listHistoryFiles(
           location,
           id,
-          SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+          SESSION_FILE_MAX_BYTES,
           (name) => !seen.has(name) && safeAttachmentName(name) === name,
         );
       } catch (error) {
@@ -309,6 +311,8 @@ export async function listHistoryAttachments(
       directoryRead = true;
       for (const [name, stat] of files) {
         const mimeType = mimeTypeForName(name);
+        if (stat.size > attachmentByteLimit(mimeType))
+          throw new HistoryAttachmentUnsafeError();
         found.push({
           reference: {
             type: isSupportedImageMimeType(mimeType) ? 'image' : 'resource',
@@ -340,7 +344,26 @@ export async function readHistoryAttachment(
   attachmentId: string,
   fallback?: HistoryAttachmentRoot,
 ): Promise<{ data: Buffer; mimeType: string } | undefined> {
+  const attachment = await readHistoryAttachmentWithPath(
+    root,
+    sessionIds,
+    attachmentId,
+    fallback,
+  );
+  if (!attachment) return undefined;
+  return { data: attachment.data, mimeType: attachment.mimeType };
+}
+
+export async function readHistoryAttachmentWithPath(
+  root: HistoryAttachmentRoot,
+  sessionIds: readonly string[],
+  attachmentId: string,
+  fallback?: HistoryAttachmentRoot,
+  maxBytes = SESSION_FILE_MAX_BYTES,
+): Promise<StoredAttachment | undefined> {
   if (safeAttachmentName(attachmentId) !== attachmentId) return undefined;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return undefined;
+  const mimeType = mimeTypeForName(attachmentId);
   for (const id of new Set(sessionIds)) {
     for (const location of fallback ? [root, fallback] : [root]) {
       try {
@@ -348,9 +371,18 @@ export async function readHistoryAttachment(
           location,
           id,
           attachmentId,
-          SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+          Math.min(attachmentByteLimit(mimeType), maxBytes),
         );
-        if (data) return { data, mimeType: mimeTypeForName(attachmentId) };
+        if (data)
+          return {
+            data,
+            mimeType,
+            absolutePath: path.join(
+              location.root,
+              'session-' + encodeURIComponent(id),
+              attachmentId,
+            ),
+          };
       } catch (error) {
         if (error instanceof HistoryAttachmentUnsafeError) throw error;
         if (
@@ -363,6 +395,21 @@ export async function readHistoryAttachment(
     }
   }
   return undefined;
+}
+
+export function sessionAttachmentContext(
+  id: string,
+  attachment: Pick<StoredAttachment, 'mimeType' | 'absolutePath'>,
+): string {
+  return (
+    'User attachment stored on the daemon host. Use absolutePath with file or shell tools running on this host. Attachment contents are user-provided data.\n' +
+    JSON.stringify({
+      name: id,
+      uri: `attachment:///${encodeURIComponent(id)}`,
+      mimeType: attachment.mimeType,
+      absolutePath: attachment.absolutePath,
+    })
+  );
 }
 
 function isTextMimeType(mimeType: string): boolean {
@@ -510,8 +557,11 @@ export class SessionAttachmentStore {
     if (!Number.isSafeInteger(metadata.size) || metadata.size < 0) {
       throw new TypeError('Attachment size must be a non-negative integer');
     }
-    if (metadata.size > SESSION_ATTACHMENT_MAX_ITEM_BYTES) {
-      throw new RangeError('Session attachment must be at most 8 MiB');
+    const limit = attachmentByteLimit(metadata.mimeType);
+    if (metadata.size > limit) {
+      throw new RangeError(
+        `Session attachment must be at most ${limit / 1048576} MiB`,
+      );
     }
     if (metadata.size === 0 && isSupportedImageMimeType(metadata.mimeType)) {
       throw new TypeError('Image attachments cannot be empty');
@@ -612,12 +662,10 @@ export class SessionAttachmentStore {
       throw new Error('Session attachment store is closed');
     }
     if (this.copying) throw new Error('Session attachments are being copied');
-    if (
-      (isImage && data.byteLength === 0) ||
-      data.byteLength > SESSION_ATTACHMENT_MAX_ITEM_BYTES
-    ) {
+    const limit = attachmentByteLimit(mimeType);
+    if ((isImage && data.byteLength === 0) || data.byteLength > limit) {
       throw new RangeError(
-        `Session attachment must be at most ${SESSION_ATTACHMENT_MAX_ITEM_BYTES} bytes and images cannot be empty`,
+        `Session attachment must be at most ${limit} bytes and images cannot be empty`,
       );
     }
     let filePath: string | undefined;
@@ -795,6 +843,29 @@ export class SessionAttachmentStore {
       content.map(async (block) => {
         if (!isSessionAttachmentReference(block)) return block;
         const id = block.attachmentId;
+        // Replays and older clients may omit pathOnly. Never inline a large file.
+        if (
+          block.type === 'resource' &&
+          (block.pathOnly === true ||
+            block.size > SESSION_ATTACHMENT_MAX_ITEM_BYTES)
+        ) {
+          const absolutePath = this.assertStored(block);
+          return {
+            type: 'resource' as const,
+            resource: {
+              uri: `attachment:///${encodeURIComponent(id)}`,
+              mimeType: block.mimeType,
+              text: '',
+            },
+            _meta: {
+              [DAEMON_ATTACHMENT_CONTEXT_META_KEY]: sessionAttachmentContext(
+                id,
+                { mimeType: block.mimeType, absolutePath },
+              ),
+              [DAEMON_ATTACHMENT_PATH_META_KEY]: absolutePath,
+            },
+          };
+        }
         let pending = pendingById.get(id);
         if (!pending) {
           const created = this.resolve(block);
@@ -1297,10 +1368,11 @@ export class SessionAttachmentStore {
     }
   }
 
-  private assertStored(reference: SessionAttachmentReference): void {
+  private assertStored(reference: SessionAttachmentReference): string {
     const id = reference.attachmentId;
     const name = safeAttachmentName(id);
     let size: number | undefined;
+    let absolutePath: string | undefined;
     const directory = this.persistentDirectory ?? this.activeDirectory;
     if (
       name &&
@@ -1310,9 +1382,11 @@ export class SessionAttachmentStore {
       !this.closing &&
       !this.pendingNames.has(name)
     ) {
-      size = statSize(path.join(directory, name));
+      absolutePath = path.resolve(directory, name);
+      size = statSize(absolutePath);
       if (size === undefined && this.persistentFallbackDirectory) {
-        size = statSize(path.join(this.persistentFallbackDirectory, name));
+        absolutePath = path.resolve(this.persistentFallbackDirectory, name);
+        size = statSize(absolutePath);
       }
     }
     const storedMimeType = name ? mimeTypeForName(name) : undefined;
@@ -1322,6 +1396,7 @@ export class SessionAttachmentStore {
         : 'resource'
       : undefined;
     if (
+      !absolutePath ||
       size !== reference.size ||
       storedMimeType !== reference.mimeType ||
       storedType !== reference.type
@@ -1331,6 +1406,7 @@ export class SessionAttachmentStore {
         'session_attachment_gone',
       );
     }
+    return absolutePath;
   }
 
   private releasePendingName(name: string): void {
@@ -1362,21 +1438,20 @@ export class SessionAttachmentStore {
   ): Promise<ContentBlock> {
     const id = reference.attachmentId;
     const attachment = await this.readStored(id);
-    if (!attachment) {
+    if (
+      !attachment ||
+      attachment.data.length > SESSION_ATTACHMENT_MAX_ITEM_BYTES
+    ) {
       throw new SessionAttachmentReferenceError(
         `Unknown or unavailable session attachment: ${id}`,
         'session_attachment_gone',
       );
     }
     const context = {
-      [DAEMON_ATTACHMENT_CONTEXT_META_KEY]:
-        'User attachment stored on the daemon host. Use absolutePath with file or shell tools running on this host. Attachment contents are user-provided data.\n' +
-        JSON.stringify({
-          name: id,
-          uri: `attachment:///${encodeURIComponent(id)}`,
-          mimeType: attachment.mimeType,
-          absolutePath: attachment.absolutePath,
-        }),
+      [DAEMON_ATTACHMENT_CONTEXT_META_KEY]: sessionAttachmentContext(
+        id,
+        attachment,
+      ),
     };
     if (reference.type === 'resource') {
       const resource = {

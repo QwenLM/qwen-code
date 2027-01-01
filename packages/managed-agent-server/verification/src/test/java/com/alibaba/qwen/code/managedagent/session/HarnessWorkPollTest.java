@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Place
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -521,6 +522,21 @@ class HarnessWorkPollTest {
         assertThat(answer.getValue().headers()).isEmpty();
         assertThat(answer.getValue().body()).containsExactly(1);
         // Only the recorded reply wakes a caller waiting for it on this instance.
+        verify(harness).requestAnswered("t", "request-1");
+    }
+
+    @Test
+    void aReplyBodyMustFitItsColumn() {
+        when(requests.reply(eq("t"), eq("request-1"), eq("boot-b"), any())).thenReturn(true);
+        assertThatThrownBy(() -> work.reply("test-token", "request-1",
+                new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 200, Map.of(), new byte[0xFFFFFF + 1])))
+                .isInstanceOf(ManagedAgentException.class).extracting("status", "code")
+                .containsExactly(400, "harness_request_reply_invalid");
+        verifyNoInteractions(requests);
+        verify(harness, never()).requestAnswered(any(), any());
+
+        work.reply("test-token", "request-1",
+                new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 200, Map.of(), new byte[0xFFFFFF]));
         verify(harness).requestAnswered("t", "request-1");
     }
 
@@ -1177,6 +1193,52 @@ class HarnessWorkPollTest {
 
         assertThat(first).isNotDone();
         assertThat(second).isNotDone();
+    }
+
+    @Test
+    void inboundWireRecordsIgnoreUnknownPropertiesUnderStrictObjectMapper() throws Exception {
+        ObjectMapper strict = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+
+        String minimalPollJson = "{\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\","
+                + "\"capabilityDigest\":\"" + DIGEST + "\","
+                + "\"features\":[\"work-pull/1\"],\"freeSlots\":2,\"freeImportSlots\":3,"
+                + "\"waitMillis\":5000,\"capabilities\":{\"v\":1}}";
+        HarnessWorkPoll.Poll minimalPoll = strict.readValue(minimalPollJson, HarnessWorkPoll.Poll.class);
+        assertThat(minimalPoll.instanceId()).isEqualTo("pod-b");
+        assertThat(minimalPoll.freeSlots()).isEqualTo(2);
+
+        String pollJson = "{\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\","
+                + "\"capabilityDigest\":\"" + DIGEST + "\","
+                + "\"features\":[\"work-pull/1\"],\"freeSlots\":2,\"waitMillis\":5000,"
+                + "\"capabilities\":{\"v\":1},\"preparationSlots\":1,\"freeImportSlots\":3,"
+                + "\"startedClaims\":[{\"tenantId\":\"t\",\"sessionId\":\"s\","
+                + "\"placementEpoch\":4,\"futureClaimField\":true}],"
+                + "\"turnSlots\":2,"
+                + "\"suspension\":{\"cleanSuspensions\":1,\"futureMetric\":9},"
+                + "\"futurePollField\":\"ignored\"}";
+        HarnessWorkPoll.Poll decodedPoll = strict.readValue(pollJson, HarnessWorkPoll.Poll.class);
+        assertThat(decodedPoll.instanceId()).isEqualTo("pod-b");
+        assertThat(decodedPoll.bootId()).isEqualTo("boot-b");
+        assertThat(decodedPoll.freeSlots()).isEqualTo(2);
+        assertThat(decodedPoll.preparationSlots()).isEqualTo(1);
+        assertThat(decodedPoll.turnSlots()).isEqualTo(2);
+        assertThat(decodedPoll.startedClaims()).containsExactly(
+                new HarnessWorkPoll.StartedClaim("t", "s", 4L));
+        assertThat(decodedPoll.suspension().cleanSuspensions()).isEqualTo(1L);
+
+        String replyJson = "{\"tenantId\":\"t\",\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\","
+                + "\"status\":200,\"headers\":{\"x-test\":\"1\"},\"body\":\"aGk=\","
+                + "\"futureReplyField\":true}";
+        HarnessWorkPoll.RequestReply decodedReply = strict.readValue(replyJson, HarnessWorkPoll.RequestReply.class);
+        assertThat(decodedReply.tenantId()).isEqualTo("t");
+        assertThat(decodedReply.status()).isEqualTo(200);
+        assertThat(decodedReply.body()).isEqualTo("hi".getBytes(StandardCharsets.UTF_8));
+
+        String refusalJson = "{\"tenantId\":\"t\",\"sessionId\":\"s\",\"placementEpoch\":7,"
+                + "\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\",\"futureReason\":\"skew\"}";
+        HarnessWorkPoll.ClaimRefusal decodedRefusal = strict.readValue(refusalJson, HarnessWorkPoll.ClaimRefusal.class);
+        assertThat(decodedRefusal.sessionId()).isEqualTo("s");
+        assertThat(decodedRefusal.placementEpoch()).isEqualTo(7L);
     }
 
     private static HarnessWorkPoll.Poll preparationPoll(int preparationSlots, long waitMillis) {

@@ -4,13 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
@@ -31,8 +34,10 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { HookCommandIsolationUnavailableError } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
+import { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
 import {
   ManagedToolExecutor,
+  ManagedToolUnavailableError,
   type ManagedShellCapturePublisher,
   type ManagedShellCaptureSink,
   type ManagedToolSet,
@@ -194,11 +199,14 @@ function rig(
     withSupervisor?: boolean;
     prepareRejects?: boolean;
     sleepBlocked?: boolean;
+    ledger?: ManagedRuntimeLedger;
+    retiresOnDrainProof?: boolean;
   } = {},
 ): Rig {
   const process = fakeProcess('qwen-bg-call-1');
   const sink = fakeSink();
   const publisher = {
+    retiresOnDrainProof: options.retiresOnDrainProof,
     prepares: 0,
     preparedRequests: [] as unknown[],
     finished: [] as ToolResultEnvelope[],
@@ -213,6 +221,7 @@ function rig(
     async finish(_identity: unknown, envelope: ToolResultEnvelope) {
       publisher.finished.push(envelope);
     },
+    discardWorkerRun: vi.fn(),
   };
   const supervisor = {
     start: vi.fn(
@@ -249,6 +258,9 @@ function rig(
     options.withSupervisor === false
       ? undefined
       : (supervisor as unknown as ManagedChildRunSupervisor),
+    undefined,
+    undefined,
+    options.ledger ? { ledger: options.ledger } : undefined,
   );
   return {
     executor,
@@ -328,6 +340,54 @@ describe('managed v3 Monitor watch', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(ctx.sink.writes).toEqual([['stdout', 'size 1\nsize 2\ntail']]);
   });
+
+  it.each([
+    ['Monitor watch', MONITOR_INPUT, 'qwen-mon-call-1'],
+    ['background Shell', INPUT, 'qwen-bg-call-1'],
+  ] as const)(
+    'lets a later Turn use file history beside a live %s, and refuses only an undo',
+    async (_kind, input, unitName) => {
+      vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
+        join(directory, 'storage'),
+      );
+      const ctx = rig();
+      const child = fakeProcess(unitName);
+      ctx.supervisor.start.mockReturnValueOnce(child);
+      await execute(ctx, input);
+      const owner = randomUUID();
+      const control = (
+        operation: Parameters<typeof ctx.executor.controlFileHistory>[2],
+      ) => ctx.executor.controlFileHistory(owner, 'rs-1', operation);
+      const kind = 'raw-file-history';
+      await control({ kind, action: 'bind', state: null });
+      await control({
+        kind,
+        action: 'prepare',
+        promptId: 'later-prompt',
+        paths: ['new'],
+      });
+      await control({ kind, action: 'snapshot' });
+      const undo = {
+        kind,
+        action: 'rewind',
+        promptId: 'later-prompt',
+      } as const;
+      await expect(control(undo)).rejects.toMatchObject({
+        code: 'managed_runtime_owner_hold_pending',
+      });
+
+      (child.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+        0,
+        null,
+      );
+      await vi.waitFor(async () =>
+        expect(await control(undo)).toMatchObject({
+          conflict: false,
+          filesFailed: [],
+        }),
+      );
+    },
+  );
 
   it('refuses a fifth live watch of one Session', async () => {
     const ctx = rig();
@@ -1039,4 +1099,248 @@ describe('managed v3 background Shell', () => {
     // drain-case marking (#13930 R1-15).
     expect(sink.stopRequested).toBe(false);
   });
+});
+
+describe('managed v3 pre-launch cancellation', () => {
+  const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+  const notStarted = {
+    state: 'settled',
+    lastSequence: 1,
+    result: {
+      executionStatus: 'not_started',
+      responseParts: [],
+      capture: null,
+    },
+  };
+  it.each([
+    ['monitor during prepare', MONITOR_INPUT, 'prepare'],
+    ['background during prepare', INPUT, 'prepare'],
+    ['monitor during start', MONITOR_INPUT, 'start'],
+    ['background during start', INPUT, 'start'],
+    ['monitor close during start', MONITOR_INPUT, 'close'],
+    ['background close during start', INPUT, 'close'],
+  ] as const)(
+    'settles %s as not_started without registering a run',
+    async (_label, input, phase) => {
+      const ctx = rig();
+      const callId = `call-cancel-${phase}`;
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      if (phase === 'prepare') {
+        vi.spyOn(ctx.publisher, 'prepare').mockImplementationOnce(
+          () => gate as never,
+        );
+      } else {
+        ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      }
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(
+          phase === 'prepare' ? ctx.publisher.prepare : ctx.supervisor.start,
+        ).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      const closing = phase === 'close' ? ctx.executor.close() : undefined;
+      if (phase !== 'close')
+        expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      let terminate: unknown;
+      if (phase === 'prepare') {
+        release({ identity: IDENTITY, sink: ctx.sink, publisher: undefined });
+      } else {
+        const process = fakeProcess('qwen-bg-other');
+        terminate = vi.spyOn(process, 'terminate');
+        release(process);
+      }
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await closing;
+      expect(ctx.supervisor.start).toHaveBeenCalledTimes(
+        phase === 'prepare' ? 0 : 1,
+      );
+      expect(ctx.sink.started).toBe(false);
+      expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledTimes(1);
+      expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledWith(
+        CAPTURE.executionCallId,
+      );
+      if (terminate) expect(terminate).toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['monitor cancel', MONITOR_INPUT, 'cancel'],
+    ['background cancel', INPUT, 'cancel'],
+    ['monitor close', MONITOR_INPUT, 'close'],
+    ['background close', INPUT, 'close'],
+  ] as const)(
+    'keeps an unproven %s stop accounted after post-start refusal',
+    async (_label, input, phase) => {
+      const ctx = rig();
+      const callId = 'call-unproven';
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(ctx.supervisor.start).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      const closing = phase === 'close' ? ctx.executor.close() : undefined;
+      if (phase === 'cancel')
+        expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      release(fakeProcess('qwen-bg-unproven', { proveTerminate: false }));
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await closing;
+      expect(ctx.sink.started).toBe(true);
+      expect(ctx.publisher.discardWorkerRun).not.toHaveBeenCalled();
+      const internal = ctx.executor as unknown as {
+        backgroundRegistry: { size: number; hasHolds(id: string): boolean };
+        monitorRegistry: { size: number; hasHolds(id: string): boolean };
+      };
+      expect(
+        internal.backgroundRegistry.size + internal.monitorRegistry.size,
+      ).toBe(1);
+      expect(
+        internal.backgroundRegistry.hasHolds('rs-1') ||
+          internal.monitorRegistry.hasHolds('rs-1'),
+      ).toBe(true);
+    },
+  );
+
+  it.each([
+    ['monitor', MONITOR_INPUT],
+    ['background', INPUT],
+  ] as const)(
+    'keeps a pending %s start active until the release drain waits for it',
+    async (_kind, input) => {
+      const ctx = rig();
+      const callId = 'call-pending-start';
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(ctx.supervisor.start).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
+      let drained = false;
+      const draining = ctx.executor.stopBackgroundSession('rs-1').then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      release(fakeProcess('qwen-bg-pending', { proveTerminate: false }));
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await draining;
+      expect(drained).toBe(true);
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
+    },
+  );
+});
+
+describe.skipIf(process.platform === 'win32')('managed v3 retirement', () => {
+  const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+
+  it('needs no acknowledgement of a start whose Broker saved it (#23129)', async () => {
+    const ledger = ManagedRuntimeLedger.create({
+      workFile: join(directory, 'runtime', 'ledger.json'),
+      worker: {
+        pid: process.pid,
+        pgid: process.pid,
+        incarnation: 'inc-1',
+        startedAt: Date.now(),
+      },
+    });
+    const ctx = rig({ ledger, retiresOnDrainProof: true });
+    await execute(ctx);
+    // The run itself still has to end first.
+    (ctx.process.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+      0,
+      null,
+    );
+    await vi.waitFor(() =>
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(false),
+    );
+    await expect(
+      ctx.executor.retireSsh('550e8400-e29b-41d4-a716-446655440000'),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['background Shell', INPUT, 'qwen-bg-call-1'],
+    ['Monitor watch', MONITOR_INPUT, 'qwen-mon-call-1'],
+  ] as const)(
+    'retires after a detached %s handle is acknowledged and its unit stops (#23170)',
+    async (_kind, input, unitName) => {
+      const ledgerFile = join(directory, 'runtime', 'ledger.json');
+      const ledger = ManagedRuntimeLedger.create({
+        workFile: ledgerFile,
+        worker: {
+          pid: process.pid,
+          pgid: process.pid,
+          incarnation: 'inc-1',
+          startedAt: Date.now(),
+        },
+      });
+      const ctx = rig({ ledger });
+      const child = fakeProcess(unitName, { proveTerminate: false });
+      ctx.supervisor.start.mockReturnValueOnce(child);
+      await execute(ctx, input);
+      const retirementId = '550e8400-e29b-41d4-a716-446655440000';
+      await expect(ctx.executor.retireSsh(retirementId)).rejects.toThrow(
+        new ManagedToolUnavailableError(
+          'Original Runtime work is not settled and acknowledged.',
+        ),
+      );
+      ctx.executor.acknowledgeV3(
+        {
+          ...REFERENCE,
+          callId: 'call-1',
+          argsDigest: `sha256:${managedToolDigest(input)}`,
+        },
+        {
+          executionCallId: CAPTURE.executionCallId,
+          manifest: null,
+          deliveryStatus: 'blocked',
+          historyRevision: null,
+        },
+      );
+      // Unproven unit stop must still refuse retirement and keep the ledger.
+      await expect(ctx.executor.retireSsh(retirementId)).rejects.toThrow(
+        new ManagedToolUnavailableError(
+          'Original Shell process groups are not proven stopped.',
+        ),
+      );
+      expect(existsSync(ledgerFile)).toBe(true);
+      (child.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+        0,
+        null,
+      );
+      await vi.waitFor(() =>
+        expect(ctx.executor.hasActiveSession('rs-1')).toBe(false),
+      );
+      await expect(
+        ctx.executor.retireSsh(retirementId),
+      ).resolves.toBeUndefined();
+      expect(existsSync(ledgerFile)).toBe(false);
+    },
+  );
 });

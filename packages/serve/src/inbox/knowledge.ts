@@ -139,7 +139,7 @@ function decodeExcerpt(bytes: Buffer, maxBytes: number = excerptBytes) {
   );
 }
 
-function truncateUtf8Bytes(text: string, maxBytes: number): string {
+export function truncateUtf8Bytes(text: string, maxBytes: number): string {
   if (maxBytes <= 0 || !text) return '';
   let candidate = text;
   if (candidate.length > maxBytes) {

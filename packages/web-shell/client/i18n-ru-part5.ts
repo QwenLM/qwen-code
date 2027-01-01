@@ -58,6 +58,31 @@ export const RU_PART5: Record<
   'goals.notYetEvaluated': 'ещё не оценено',
   'goals.openSessionHint': 'Открыть сессию этой цели',
   'goals.viewAll': 'Все цели',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'Все',
+        'goals.filterActive': 'В работе',
+        'goals.attention': 'Требуют внимания',
+        'goals.search': 'Поиск целей или сессий',
+        'goals.allWorkspaces': 'Все рабочие области',
+        'goals.sort': 'Сортировка целей',
+        'goals.newest': 'Сначала новые',
+        'goals.budgetSort': 'По доле расхода бюджета',
+        'goals.reset': 'Сбросить фильтры',
+        'goals.noMatches': 'Нет целей, соответствующих фильтрам.',
+        'goals.confirmClear':
+          'Снять цель? Автономное продолжение остановится, переписка сохранится.',
+        'goals.confirmRenew':
+          'Возобновление разрешит новый бюджет автономного выполнения.',
+        'goals.renew': 'Разрешить и продолжить',
+        'goals.details': 'Сведения о цели',
+        'goals.blockedHint':
+          'Откройте сессию и устраните препятствие перед продолжением.',
+        'goals.limitedHint': 'Перед повтором проверьте причину в сессии.',
+        'goals.error.goalChanged':
+          'Цель изменилась. Проверьте её и повторите попытку.',
+      }),
   'goals.budget.turns': 'Ходы',
   'goals.budget.tokens': 'Токены',
   'goals.budget.time': 'Активное время',
@@ -146,7 +171,30 @@ export const RU_PART5: Record<
   'plan.toggle.on': 'Сначала составить план',
   'plan.toggle.off': (v) =>
     `Планирование; после одобрения выполнить в режиме ${v?.mode}. Нажмите, чтобы выйти из планирования.`,
+  'toolName.exit_plan_mode': 'Подтверждение выполнения плана',
+  'plan.result.started': (v) =>
+    `Выполнение началось в [дочерней сессии ${v?.id}](${v?.href}). Текущая сессия остаётся в режиме планирования.`,
+  'plan.result.unconfirmed': (v) =>
+    `Не удалось подтвердить запуск дочерней сессии (${v?.reason}). Текущая сессия остаётся в режиме планирования. Прежде чем снова запрашивать одобрение, проверьте, не запущена ли уже дочерняя сессия.`,
   'approval.option.executePlan': (v) => `Одобрить и выполнить · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `Выполнить здесь · ${v?.mode}`,
+  'approval.option.executeHereShort': 'Выполнить здесь',
+  'approval.planSubSessionFailed':
+    'Не удалось подтвердить запуск дочерней сессии. Перед повторной попыткой проверьте результат инструмента.',
+  'approval.option.executeInSubSession': (v) =>
+    `Выполнить в новой дочерней сессии (только план) · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': 'В новой дочерней сессии',
+  'approval.plan.hereDescription':
+    'Сохранить контекст планирования и выйти из режима плана здесь',
+  'approval.plan.subSessionDescription':
+    'Передать только план; текущая сессия останется в режиме плана',
+  'approval.plan.chooseDestination': 'Выбор места выполнения',
+  'approval.plan.chooseMode': 'Режим одобрения выполнения',
+  'approval.plan.chooseModel': 'Модель и глубина рассуждения',
+  'approval.plan.switchedToSubSession':
+    'Переключено на новую дочернюю сессию, чтобы не менять модель текущей.',
+  'approval.plan.resetModel': 'Сбросить',
+  'approval.plan.noReasoning': 'Не поддерживается',
   'mode.label.plan': 'План',
   'mode.label.default': 'Запрашивать одобрение',
   'mode.label.auto-edit': 'Автоправка',
@@ -471,6 +519,7 @@ export const RU_PART5: Record<
   'stats.toolTime': 'Время инструментов',
   'stats.total': 'Всего',
   'stats.totalReviewed': 'Всего просмотренных предложений:',
+  'stats.unavailable': 'Расход для этой сессии недоступен.',
   'contextUsage.refresh': 'Обновить',
   'contextUsage.remaining': 'Осталось',
   'contextUsage.advanced': 'Дополнительно · расход по категориям',
@@ -505,10 +554,25 @@ export const RU_PART5: Record<
   'contextUsage.compressUnavailable':
     'Нужна простаивающая подключённая сессия с правом сжимать контекст.',
   'contextCompression.result': (v) =>
-    `Контекст сжат ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `Контекст сжат · ${v?.from ?? ''} → ${v?.to ?? ''} ${ruPlural(String(v?.to ?? '').replace(/^~/, ''), 'токен', 'токена', 'токенов')}`,
   'contextCompression.instructionsTruncated': (v) =>
     `Инструкции сжатия усечены до ${v?.max ?? ''} ${ruPlural(v?.max, 'символа', 'символов', 'символов')}.`,
   'contextCompression.noop': 'Сжатие не требуется.',
+  'timelineDivider.model': (v) => `Модель · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `Модель · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) =>
+    `Переключение модели · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `Переключение модели · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) =>
+    `Уровень размышления · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `Уровень размышления · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `Изменение уровня размышления · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `Изменение уровня размышления · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': 'Повторить',
   'contextUsage.loadError': 'Не удалось загрузить расход контекста.',
   'contextUsage.previousReading':
@@ -826,6 +890,9 @@ export const RU_PART5: Record<
   'sources.attachmentsLoadFailed': (v) =>
     `Не удалось загрузить файлы: ${v?.error ?? 'Неизвестная ошибка'}`,
   'sources.openOriginal': 'Открыть оригинал',
+  'sources.openSession': 'Открыть сессию',
+  'sources.displayOnly': 'Только просмотр',
+  'sources.details': 'Сведения об источнике',
   'sources.unavailable': 'Эта ссылка больше недоступна в этой рабочей области.',
   'environment.attachments': 'Вложения',
   'environment.artifacts': 'Артефакты',

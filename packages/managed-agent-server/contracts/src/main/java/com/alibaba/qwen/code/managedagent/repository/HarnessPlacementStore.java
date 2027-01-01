@@ -111,7 +111,8 @@ public interface HarnessPlacementStore {
 
     /**
      * Takes over the placement, or places a Session never placed, for a poller and reserves the new pull-held
-     * placement for that poller alone. Refused once the Session's claim demand is gone.
+     * placement for that poller alone. Refused once the Session's claim demand is gone. Null when a Session with no
+     * journal and no active Turn already let a whole reservation lapse; its demand is dropped instead.
      */
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot);
 

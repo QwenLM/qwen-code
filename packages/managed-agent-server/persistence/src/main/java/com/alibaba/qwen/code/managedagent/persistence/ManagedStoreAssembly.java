@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetri
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
@@ -37,6 +36,7 @@ final class ManagedStoreAssembly {
     private final AgentMessageProjection messageProjection;
     private final MessageHandoffReader messageHandoffReader;
     private final AgentSessionPolicies sessionPolicies;
+    private final SessionModelChanges sessionModels;
     private final AgentSessionCommands sessionCommands;
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentSessionAdmissions sessionAdmissions;
@@ -45,6 +45,7 @@ final class ManagedStoreAssembly {
     private final AgentTurnPhaseTimings turnPhaseTimings;
     private final AgentActionParking actionParking;
     private final AgentExecutionOperations executionOperations;
+    private final JdbcTurnSettingsStore turnSettings;
 
     ManagedStoreAssembly(JdbcTemplate jdbc, ObjectMapper objectMapper,
             Clock clock, CommittedEventPublisher eventPublisher,
@@ -63,7 +64,9 @@ final class ManagedStoreAssembly {
         String agentRevision = properties.getAgentRevision();
         List<String> definitionToolProfiles = properties.getDefinitionToolProfiles();
         List<String> definitionModels = properties.getDefinitionModels();
-        List<WebShellModelOption> modelCatalog = ManagedSessionModelConfigs.catalog(properties);
+        ManagedModelCatalogStore modelCatalog = modelConfigs != null
+                ? modelConfigs.catalogStore()
+                : new ManagedModelCatalogStore(jdbc, objectMapper, properties, clock);
         boolean workspaceFilesEnabled = properties.getHarness().isWorkspaceFilesEnabled();
         boolean workspaceShellEnabled = properties.getHarness().isWorkspaceShellEnabled();
         boolean workspaceChildAgentsEnabled = properties.admitsPublicChildAgents();
@@ -95,15 +98,21 @@ final class ManagedStoreAssembly {
         this.sessionContentSearch = new AgentSessionContentSearch(storeRows, worktreeFiles, jdbc, objectMapper, clock, objects);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock, objects, properties, projectionTx);
         this.messageHandoffReader = new MessageHandoffReader(eventJournal, storeRows, messageProjection, jdbc, objectMapper);
-        this.sessionPolicies = new AgentSessionPolicies(eventJournal, sessionQueries, storeRows, worktreeFiles, harnessRules, configRecords, jdbc, objectMapper, clock, approvalMode, workspaces, agentRevision, definitionToolProfiles, definitionModels, modelCatalog, definitions, creationSkills, workspaceFilesEnabled, workspaceShellEnabled);
-        this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, workspaceShellEnabled);
+        this.sessionPolicies = new AgentSessionPolicies(eventJournal, sessionQueries, storeRows, worktreeFiles, harnessRules, configRecords, jdbc, objectMapper, clock, approvalMode, workspaces, agentRevision, definitionToolProfiles, definitionModels, definitions, creationSkills, workspaceFilesEnabled, workspaceShellEnabled);
+        this.sessionModels = new SessionModelChanges(sessionPolicies, eventJournal, storeRows, jdbc, clock, workspaces, modelCatalog, workspaceFilesEnabled);
+        this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, modelCatalog, workspaceFilesEnabled, workspaceShellEnabled);
         this.lifecycleOperations = new AgentLifecycleOperations(eventJournal, sessionCommands, sessionPolicies, sessionQueries, storeRows, jdbc, lifecycle, objectMapper, clock, workspaces, workspaceFilesEnabled, lifecycleHandoffMillis);
         this.sessionAdmissions = new AgentSessionAdmissions(eventJournal, sessionCommands, sessionPolicies, storeRows, configRecords, jdbc, clock, approvalMode, workspaces, agentRevision, modelCatalog, definitions, creationSkills, sessionWorktrees, extensionPackages, workspaceFilesEnabled, workspaceShellEnabled, workspaceChildAgentsEnabled, managedExtensionExecutionEnabled, workspaceMounts, createdRoots, modelConfigs,
-                properties.getRuntimeBroker().privateRootfs() != null);
+                properties.getRuntimeBroker().privateRootfs() != null, properties.defaultWorkspaceSessionsToPrivate());
         TransactionTemplate defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration(), defaultTx);
-        this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
+        this.turnHandOff = new AgentTurnHandOff(turnExecution, eventJournal, storeRows, jdbc, clock);
+        this.turnSettings = new JdbcTurnSettingsStore(
+                new JdbcShellEnvironmentStore(jdbc, objectMapper, clock, workspaces, properties),
+                new JdbcHostInstructionsStore(jdbc, objectMapper, clock, workspaces, properties),
+                new JdbcDisabledSkillsStore(jdbc, objectMapper, clock, workspaces, properties),
+                new JdbcWakeModelStore(jdbc, clock, modelCatalog));
         boolean phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
                 || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
         this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc, phaseTimingsPersistenceEnabled);
@@ -139,6 +148,10 @@ final class ManagedStoreAssembly {
         return sessionPolicies;
     }
 
+    SessionModelChanges sessionModels() {
+        return sessionModels;
+    }
+
     AgentSessionCommands sessionCommands() {
         return sessionCommands;
     }
@@ -169,6 +182,10 @@ final class ManagedStoreAssembly {
 
     AgentExecutionOperations executionOperations() {
         return executionOperations;
+    }
+
+    JdbcTurnSettingsStore turnSettings() {
+        return turnSettings;
     }
 
     JdbcTemplate jdbc() {

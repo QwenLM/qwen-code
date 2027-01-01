@@ -29,6 +29,7 @@ import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-user-shell-routes.js'
 import { OWNED_MANAGED_RUNTIME_ROUTES } from './managed-runtime-attestation-contract.js';
 import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
 import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
+import { MANAGED_RUNTIME_FENCE_ROUTE } from './managed-runtime-route-definitions.js';
 import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-tool-v4-routes.js';
 import {
   MANAGED_EXTENSION_PROBE_ROUTE,
@@ -335,6 +336,7 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
         ...EXTENSION_ROUTES,
         ...MANAGED_TOOL_RESULT_ROUTES,
         ...EXTERNAL_PUBLICATION_ROUTES,
+        MANAGED_RUNTIME_FENCE_ROUTE,
         PUBLICATION_INSTALL_ROUTE,
         MANAGED_SHELL_PUBLISHER_ROUTE,
         MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,

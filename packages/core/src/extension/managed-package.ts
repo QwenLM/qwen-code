@@ -54,7 +54,8 @@ export type ManagedPackageComponent =
   | 'context'
   | 'mcp'
   | 'hooks'
-  | 'settings';
+  | 'settings'
+  | 'workflows';
 export interface ManagedPackageTarget {
   platform: 'linux' | 'darwin';
   arch: 'arm64' | 'x64' | 'any';
@@ -157,6 +158,8 @@ export interface ManagedPackageContributions {
   mcpServers: Record<string, unknown>;
   hooks: Record<string, unknown>;
   settings: Array<{ name: string; envVar: string; sensitive?: boolean }>;
+  /** The package has workflows. No Runtime runs them yet. */
+  workflows?: true;
 }
 export interface CompiledManagedPackage {
   manifest: ManagedPackageManifest;
@@ -310,7 +313,7 @@ async function rawConfig(
     const raw = await readObject(root, 'gemini-extension.json');
     rejectFields(
       raw,
-      ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
+      ['lspServers', 'channels', 'executor', 'outputStyles'],
       'gemini-extension.json',
     );
     const converted: Record<string, unknown> = {
@@ -329,7 +332,7 @@ async function rawConfig(
     const raw = await readObject(root, pluginFile);
     rejectFields(
       raw,
-      ['lspServers', 'channels', 'workflows', 'outputStyles', 'executor'],
+      ['lspServers', 'channels', 'outputStyles', 'executor'],
       pluginFile,
     );
     const config: Record<string, unknown> = {
@@ -345,6 +348,7 @@ async function rawConfig(
       'settings',
       'mcpServers',
       'hooks',
+      'workflows',
     ])
       if (raw[key] !== undefined) config[key] = raw[key];
     return config;
@@ -360,7 +364,7 @@ async function rawConfig(
       ]);
     rejectFields(
       raw,
-      ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
+      ['lspServers', 'channels', 'executor', 'outputStyles'],
       'plugin.json',
     );
     const converted: Record<string, unknown> = {
@@ -547,10 +551,10 @@ export async function compileManagedExtensionPackage(
   }
   rejectFields(
     config,
-    ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
+    ['lspServers', 'channels', 'executor', 'outputStyles'],
     'manifest',
   );
-  if (files.some((file) => /^(?:workflows|channels|lsp)\//.test(file)))
+  if (files.some((file) => /^(?:channels|lsp)\//.test(file)))
     throw new ManagedPackageCompatibilityError([
       'package contains unsupported executable components',
     ]);
@@ -825,6 +829,12 @@ export async function compileManagedExtensionPackage(
     throw new ManagedPackageCompatibilityError([
       'component catalog limit exceeded',
     ]);
+  if (
+    config['workflows'] == null
+      ? files.some((file) => /^workflows\/[^/]+\.js$/.test(file))
+      : hasValue(config['workflows'])
+  )
+    contributions.workflows = true;
   const components: ManagedPackageComponent[] = [];
   if (discoveredSkillNames.size > 0) components.push('skills');
   if (contributions.commands.length) components.push('commands');
@@ -833,6 +843,7 @@ export async function compileManagedExtensionPackage(
   if (Object.keys(contributions.mcpServers).length) components.push('mcp');
   if (Object.keys(contributions.hooks).length) components.push('hooks');
   if (contributions.settings.length) components.push('settings');
+  if (contributions.workflows) components.push('workflows');
   return {
     manifest: {
       schemaVersion: 1,

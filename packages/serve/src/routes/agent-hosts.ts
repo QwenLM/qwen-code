@@ -49,7 +49,10 @@ import {
   type SessionAgentProgram,
   type SessionAgentStep,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { isTerminalSessionAgentRunStatus } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
+import {
+  isTerminalSessionAgentRunStatus,
+  isValidSessionAgentsSessionId,
+} from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -62,7 +65,10 @@ import type {
   RateLimiterInstance,
   RateLimitTierConfig,
 } from '../rate-limit.js';
-import { getSessionAgentOrchestrator } from '../session-agents/orchestrator.js';
+import {
+  HOST_TURN_LEASE_MS,
+  getSessionAgentOrchestrator,
+} from '../session-agents/orchestrator.js';
 import { ensureSessionAgentOrchestratorForRuntime } from './session-agents.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
 import { createHostProgramAgentEnsurer } from '../agent-host-program-agents.js';
@@ -477,23 +483,56 @@ export function readHostTurnResult(
   return { sessionId, runId, attempt, leaseId, result: turn };
 }
 
-function readLeaseRefs(
-  value: unknown,
-): Array<{ runId: string; attempt: number; leaseId: string }> | undefined {
+function readLeaseRefs(value: unknown):
+  | Array<{
+      runId: string;
+      attempt: number;
+      leaseId: string;
+      sessionId?: string;
+    }>
+  | undefined {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_RUNS_PER_HEARTBEAT) {
     return undefined;
   }
-  const refs: Array<{ runId: string; attempt: number; leaseId: string }> = [];
+  const refs: Array<{
+    runId: string;
+    attempt: number;
+    leaseId: string;
+    sessionId?: string;
+  }> = [];
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return undefined;
-    const { runId, attempt, leaseId } = entry as Record<string, unknown>;
-    if (!isId(runId) || !isAttempt(attempt) || !isId(leaseId)) {
+    const { runId, attempt, leaseId, sessionId } = entry as Record<
+      string,
+      unknown
+    >;
+    if (
+      !isId(runId) ||
+      !isAttempt(attempt) ||
+      !isId(leaseId) ||
+      (sessionId !== undefined && !isValidSessionAgentsSessionId(sessionId))
+    ) {
       return undefined;
     }
-    refs.push({ runId, attempt, leaseId });
+    refs.push({
+      runId,
+      attempt,
+      leaseId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+    });
   }
   return refs;
+}
+
+function hasPendingSessionRecovery(
+  orchestrator: NonNullable<ReturnType<typeof getSessionAgentOrchestrator>>,
+  sessionId: string,
+): boolean {
+  return typeof orchestrator.hasPendingCollaborationRecoveryForSession ===
+    'function'
+    ? orchestrator.hasPendingCollaborationRecoveryForSession(sessionId)
+    : orchestrator.hasPendingCollaborationRecovery?.() === true;
 }
 
 /** `awaiting` of a decisions poll: the requests a Host waits on. */
@@ -547,6 +586,10 @@ export function registerAgentHostTransportRoutes(
 ): void {
   const json = express.json({ limit: '16kb' });
   const ensureProgramAgents = createHostProgramAgentEnsurer();
+  // When recovery makes a lease's state unknown, heartbeats omit it so a
+  // current Host keeps the turn while retrying. Remember when suppression
+  // began so even a pre-deadline Host is released after one lease term.
+  const suppressedLeases = new Map<string, number>();
   const requireEnabled = (workspaceCwd: string, res: Response): boolean => {
     if (isEnabledFor(workspaceCwd)) return true;
     res.status(404).json({ error: 'Workspace not found.' });
@@ -829,8 +872,19 @@ export function registerAgentHostTransportRoutes(
           getSessionAgentOrchestrator(runtime.workspaceCwd);
         // Startup recovery re-adopts leased runs; renewing before it ends
         // would answer `unknown_run` and make the Host drop a live turn.
-        await orchestrator?.ready();
-        const leases = runs.map((run): HostLeaseStatus => {
+        let readyFailed = false;
+        try {
+          await orchestrator?.ready();
+        } catch (error) {
+          debugLogger.warn('Agent Host heartbeat awaiting recovery:', error);
+          readyFailed = true;
+        }
+        const pendingRecovery = (sessionId: string | undefined): boolean =>
+          readyFailed ||
+          (sessionId !== undefined && orchestrator !== undefined
+            ? hasPendingSessionRecovery(orchestrator, sessionId)
+            : orchestrator?.hasPendingCollaborationRecovery?.() === true);
+        const leases = runs.flatMap((run): HostLeaseStatus[] => {
           const ack = readHostAck(
             orchestrator?.renewLease(
               hostId,
@@ -839,13 +893,41 @@ export function registerAgentHostTransportRoutes(
               run.leaseId,
             ),
           );
-          return {
-            runId: run.runId,
-            ok: ack.ok,
-            // The person stopped it: the Host aborts the turn, no result.
-            ...(ack.cancelled ? { cancelled: true } : {}),
-          };
+          const suppressionKey = `${hostId}\0${run.runId}\0${run.leaseId}`;
+          const suppress =
+            (ack.ok && readyFailed) ||
+            (!ack.ok &&
+              ack.reason === 'unknown_run' &&
+              pendingRecovery(run.sessionId));
+          if (suppress) {
+            // Recovery cannot confirm this lease yet: leave it out so a
+            // current Host keeps the turn while results retry, but bounded to
+            // one lease term so an older Host still releases the slot.
+            const startedAt = suppressedLeases.get(suppressionKey);
+            if (startedAt === undefined) {
+              suppressedLeases.set(suppressionKey, Date.now());
+              return [];
+            }
+            if (Date.now() - startedAt < HOST_TURN_LEASE_MS) return [];
+            suppressedLeases.delete(suppressionKey);
+            return [{ runId: run.runId, ok: false }];
+          }
+          suppressedLeases.delete(suppressionKey);
+          return [
+            {
+              runId: run.runId,
+              ok: ack.ok,
+              // The person stopped it: the Host aborts the turn, no result.
+              ...(ack.cancelled ? { cancelled: true } : {}),
+            },
+          ];
         });
+        if (suppressedLeases.size > 0) {
+          const staleBefore = Date.now() - HOST_TURN_LEASE_MS;
+          for (const [key, startedAt] of suppressedLeases) {
+            if (startedAt <= staleBefore) suppressedLeases.delete(key);
+          }
+        }
         if (host.protocol === HOST_PROTOCOL_VERSION) {
           try {
             const added = await ensureProgramAgents(runtime.workspaceCwd, host);
@@ -1120,10 +1202,23 @@ export function registerAgentHostTransportRoutes(
         res.status(409).json({ error: 'unknown_run' });
         return;
       }
-      await orchestrator.ready();
+      try {
+        await orchestrator.ready();
+      } catch (error) {
+        debugLogger.warn('Agent Host events unavailable:', error);
+        res.status(503).json({ error: 'Agent Host events not applied.' });
+        return;
+      }
       const raw = orchestrator.acceptHostEvents(hostId, batch);
       const ack = readHostAck(raw);
       if (!ack.ok) {
+        if (
+          ack.reason === 'unknown_run' &&
+          hasPendingSessionRecovery(orchestrator, batch.sessionId)
+        ) {
+          res.status(503).json({ error: 'Agent Host events not applied.' });
+          return;
+        }
         res.status(409).json(refusal(ack));
         return;
       }
@@ -1161,12 +1256,19 @@ export function registerAgentHostTransportRoutes(
         res.status(409).json({ error: 'unknown_run' });
         return;
       }
-      await orchestrator.ready();
       try {
+        await orchestrator.ready();
         const ack = readHostAck(
           await orchestrator.completeHostTurn(hostId, input),
         );
         if (!ack.ok) {
+          if (
+            ack.reason === 'unknown_run' &&
+            hasPendingSessionRecovery(orchestrator, input.sessionId)
+          ) {
+            res.status(503).json({ error: 'Agent Host result not applied.' });
+            return;
+          }
           res.status(409).json(refusal(ack));
           return;
         }

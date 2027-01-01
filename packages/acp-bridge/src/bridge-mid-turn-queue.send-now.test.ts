@@ -9,6 +9,7 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { ContentBlock, PromptRequest } from '@agentclientprotocol/sdk';
 import { InvalidClientIdError } from './bridgeErrors.js';
 import type { BridgeEvent } from './eventBus.js';
+import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import {
   MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_SEND_NOW_METHOD,
@@ -29,6 +30,141 @@ import { SessionAttachmentStore } from './session/sessionAttachments.js';
  * caller-supplied id makes retries idempotent.
  */
 describe('createAcpSessionBridge — mid-turn message queue (send-now and closing)', () => {
+  it('reports each accepted human prompt and queued message once before delivery', async () => {
+    const hold = deferred<void>();
+    const handle = makeChannel({
+      promptImpl: async (req) => {
+        if ((req.prompt[0] as { text?: string }).text === 'working') {
+          await hold.promise;
+        }
+        return { stopReason: 'end_turn' };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxPendingPromptsPerSession: 8,
+    });
+    const { sessionId, clientId } = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      clientId: 'registered-client',
+    });
+    if (!clientId) throw new Error('The bridge did not register a client.');
+    const send = (
+      text: string,
+      context?: Parameters<typeof bridge.sendPrompt>[3],
+    ) =>
+      bridge.sendPrompt(
+        sessionId,
+        { sessionId, prompt: [{ type: 'text', text }] },
+        undefined,
+        context,
+      );
+    const reports = () =>
+      handle.agent.extMethodCalls.filter(
+        ({ method }) =>
+          method === SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted,
+      );
+    const turn = send('working');
+    const pending = [turn];
+    try {
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
+      pending.push(send('queued prompt', { userPrompt: true }));
+      const channelWorkflowOrigin = {
+        channelName: 'channel',
+        chatId: 'chat',
+        senderId: 'sender',
+        userInitiated: true as const,
+      };
+      pending.push(
+        send('polled task', {
+          channelPrompt: true,
+          userPrompt: true,
+          channelWorkflowOrigin,
+        }),
+      );
+      const attendanceKeys = ['a'.repeat(64)];
+      pending.push(
+        send('channel message', {
+          channelPrompt: true,
+          channelWorkflowOrigin,
+          channelAttendance: attendanceKeys,
+        }),
+        send('explicit mention via bound relay', {
+          channelPrompt: true,
+          channelAttendance: 'human',
+        }),
+      );
+      await expect(
+        bridge.reportChannelUserMessageAccepted?.(
+          sessionId,
+          'unknown',
+          attendanceKeys,
+        ),
+      ).rejects.toBeInstanceOf(InvalidClientIdError);
+      await expect(
+        bridge.reportChannelUserMessageAccepted?.(
+          sessionId,
+          clientId,
+          attendanceKeys,
+        ),
+      ).resolves.toBe(true);
+      pending.push(
+        send('automated channel work', {
+          channelPrompt: true,
+          channelWorkflowOrigin,
+        }),
+      );
+      pending.push(
+        send('peer message', {
+          userPrompt: true,
+          promptSource: { sessionId: 'peer', workspaceCwd: WS_A },
+        }),
+      );
+
+      expect(bridge.enqueueMidTurnMessage(sessionId, '  ').accepted).toBe(
+        false,
+      );
+      bridge.enqueueMidTurnMessage(
+        sessionId,
+        'delegated',
+        undefined,
+        undefined,
+        { queueOnly: true },
+      );
+      expect(
+        bridge.enqueueMidTurnMessage(
+          sessionId,
+          'steer',
+          { clientId },
+          'steer-1',
+        ).accepted,
+      ).toBe(true);
+      expect(
+        bridge.enqueueMidTurnMessage(
+          sessionId,
+          'steer',
+          { clientId },
+          'steer-1',
+        ),
+      ).toMatchObject({ duplicate: true });
+      const expected = [false, true, false, true, false].map((keyed) => ({
+        method: SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted,
+        params: { sessionId, ...(keyed ? { attendanceKeys } : {}) },
+      }));
+      await vi.waitFor(() => expect(reports()).toEqual(expected));
+      expect(handle.agent.promptCalls).toHaveLength(1);
+
+      hold.resolve();
+      await Promise.all(pending);
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(8));
+      expect(reports()).toEqual(expected);
+    } finally {
+      hold.resolve();
+      await Promise.allSettled(pending);
+      await bridge.shutdown();
+    }
+  });
+
   it('owns and promotes a request without a caller-supplied id', async () => {
     const { factory, release } = hangingPromptFactory();
     const bridge = makeBridge({ channelFactory: factory });

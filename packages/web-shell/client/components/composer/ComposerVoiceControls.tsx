@@ -293,19 +293,6 @@ export function ComposerVoiceControls({
 }: ComposerVoiceControlsProps): React.JSX.Element {
   return (
     <>
-      {LiveVoiceButtonComponent && (
-        <LiveVoiceButtonComponent
-          ref={liveVoiceRef}
-          portalContainer={liveVoicePortalContainer}
-          portalVariant={liveVoicePortalVariant}
-          hideInactiveTrigger={hideInactiveLiveTrigger}
-          open={liveVoiceOpen}
-          onOpenChange={onLiveVoiceOpenChange}
-          onSupportedChange={onLiveVoiceSupportedChange}
-          onActiveChange={onLiveVoiceActiveChange}
-          onRequestFocusFallback={onLiveRequestFocusFallback}
-        />
-      )}
       {VoiceButtonComponent && (
         <span
           data-web-shell-simple-voice={isSimple ? '' : undefined}
@@ -335,6 +322,19 @@ export function ComposerVoiceControls({
             onInsert={onInsertVoice}
           />
         </span>
+      )}
+      {LiveVoiceButtonComponent && (
+        <LiveVoiceButtonComponent
+          ref={liveVoiceRef}
+          portalContainer={liveVoicePortalContainer}
+          portalVariant={liveVoicePortalVariant}
+          hideInactiveTrigger={hideInactiveLiveTrigger}
+          open={liveVoiceOpen}
+          onOpenChange={onLiveVoiceOpenChange}
+          onSupportedChange={onLiveVoiceSupportedChange}
+          onActiveChange={onLiveVoiceActiveChange}
+          onRequestFocusFallback={onLiveRequestFocusFallback}
+        />
       )}
     </>
   );

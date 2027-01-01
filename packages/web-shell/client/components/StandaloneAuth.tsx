@@ -42,6 +42,7 @@ import {
   parsePublicOAuthProviders,
   type PublicOAuthProvider,
 } from '../utils/oauth-login-url.js';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { Button } from './ui/button';
 import {
   Card,
@@ -561,19 +562,32 @@ function consumeOAuthErrorFromUrl(): string | undefined {
   }
 }
 
-function resolveOAuthErrorCopy(copy: AuthCopy, code: string): string {
+type AuthStatus =
+  | { failure: RemoteConnectionFailure }
+  | { detail: string }
+  | {
+      [K in keyof AuthCopy]: AuthCopy[K] extends string ? K : never;
+    }[keyof AuthCopy];
+
+function resolveOAuthErrorKey(code: string): AuthStatus {
   switch (code) {
     case 'access_denied':
-      return copy.oauthErrorAccessDenied;
+      return 'oauthErrorAccessDenied';
     case 'invalid_state':
-      return copy.oauthErrorInvalidState;
+      return 'oauthErrorInvalidState';
     case 'not_authorized':
-      return copy.oauthErrorNotAuthorized;
+      return 'oauthErrorNotAuthorized';
     case 'session_unavailable':
-      return copy.oauthErrorSessionUnavailable;
+      return 'oauthErrorSessionUnavailable';
     default:
-      return copy.oauthErrorProviderError;
+      return 'oauthErrorProviderError';
   }
+}
+
+function statusMessage(copy: AuthCopy, status: AuthStatus): string {
+  if (typeof status === 'string') return copy[status];
+  if ('detail' in status) return `${copy.startFailed} ${status.detail}`;
+  return remoteFailureMessage(copy, status.failure, window.location.origin);
 }
 
 function buildOAuthLoginUrl(baseUrl: string, providerId: string): string {
@@ -598,6 +612,7 @@ export function StandaloneAuth({
   initialToken,
   initialAddress = baseUrl,
   language = 'en',
+  onLanguageChange,
   theme = WebShellThemeId.Dark,
   appearance,
   invalidTarget = false,
@@ -614,6 +629,7 @@ export function StandaloneAuth({
   initialAddress?: string;
   /** Selects the gate copy. Defaults to English when omitted. */
   language?: WebShellLanguage;
+  onLanguageChange?: (language: WebShellLanguage) => void;
   /** Selects the theme palette the app root will apply after mount. */
   theme?: WebShellTheme;
   appearance?: Appearance;
@@ -654,16 +670,16 @@ export function StandaloneAuth({
   // is not "a credential worked".
   const awaitingPairing = pairingFailed && !initialToken;
   const awaitingOAuthRetry = Boolean(oauthErrorCode) && !initialToken;
-  const [status, setStatus] = useState(
+  const [status, setStatus] = useState<AuthStatus>(
     invalidTarget
-      ? copy.invalidAddress
+      ? 'invalidAddress'
       : confirming
-        ? copy.confirmTarget
+        ? 'confirmTarget'
         : awaitingOAuthRetry && oauthErrorCode
-          ? resolveOAuthErrorCopy(copy, oauthErrorCode)
+          ? resolveOAuthErrorKey(oauthErrorCode)
           : awaitingPairing
-            ? copy.pairingFailed
-            : copy.connecting,
+            ? 'pairingFailed'
+            : 'connecting',
   );
   const [busy, setBusy] = useState(
     !awaitingPairing && !awaitingOAuthRetry && !invalidTarget && !confirming,
@@ -718,9 +734,7 @@ export function StandaloneAuth({
         });
         if (updateIdleStatus) {
           setStatus((current) =>
-            current === copyRef.current.enterToken
-              ? copyRef.current.oauthSignInPrompt
-              : current,
+            current === 'enterToken' ? 'oauthSignInPrompt' : current,
           );
         }
       } catch {
@@ -752,10 +766,6 @@ export function StandaloneAuth({
     failure: RemoteConnectionFailure;
   } | null>(null);
   const retryBaseUrlRef = useRef(baseUrl);
-  // Read through a ref so a language change re-labels the gate without
-  // re-probing the daemon.
-  const copyRef = useRef(copy);
-  copyRef.current = copy;
 
   // Stop the probe loop synchronously. Clearing the controller alone is not
   // enough: `retryIn`'s ownership check runs only when a response lands, so an
@@ -781,7 +791,7 @@ export function StandaloneAuth({
         setBusy(false);
         setNeedsToken(false);
         setHelpContext({ kind: 'mixed-content' });
-        setStatus(copyRef.current.mixedContent);
+        setStatus('mixedContent');
         return;
       }
       const operatorProbe = operatorProbeRef.current;
@@ -797,13 +807,13 @@ export function StandaloneAuth({
         // the submit landed. retryIn overwrites this once the outcome is
         // known. The automatic retry leaves both alone, so the transient
         // copy and an enabled button survive the whole cold start.
-        setStatus(copyRef.current.connecting);
+        setStatus('connecting');
         setHelpContext(null);
       }
       const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
       // Transient failures re-probe on their own and leave the button enabled,
       // so a manual retry can always jump the queue.
-      const retryIn = (delayMs: number, message: string): void => {
+      const retryIn = (delayMs: number, message: AuthStatus): void => {
         if (controllerRef.current !== controller) return;
         setBusy(false);
         setStatus(message);
@@ -856,11 +866,11 @@ export function StandaloneAuth({
           setStatus(
             candidate
               ? pairingFailed && candidate === initialCandidateRef.current
-                ? copyRef.current.pairingFailed
-                : copyRef.current.invalidToken
+                ? 'pairingFailed'
+                : 'invalidToken'
               : pairingFailed
-                ? copyRef.current.pairingFailed
-                : copyRef.current.enterToken,
+                ? 'pairingFailed'
+                : 'enterToken',
           );
         } else if (response.status === 403) {
           const body: unknown = await response.json().catch(() => undefined);
@@ -877,19 +887,12 @@ export function StandaloneAuth({
               kind: 'remote-failure',
               failure: 'origin-denied',
             });
-            retryIn(
-              retry.delayMs,
-              remoteFailureMessage(
-                copyRef.current,
-                'origin-denied',
-                window.location.origin,
-              ),
-            );
+            retryIn(retry.delayMs, { failure: 'origin-denied' });
           } else {
             setBusy(false);
             setNeedsToken(false);
             setHelpContext({ kind: 'policy-blocked' });
-            setStatus(copyRef.current.policyBlocked);
+            setStatus('policyBlocked');
           }
         } else {
           // The daemon discriminates permanent startup failure by body.code,
@@ -908,18 +911,12 @@ export function StandaloneAuth({
                 ? (body as { error: string }).error
                 : undefined;
             setBusy(false);
-            setStatus(
-              detail
-                ? `${copyRef.current.startFailed} ${detail}`
-                : copyRef.current.startFailed,
-            );
+            setStatus(detail ? { detail } : 'startFailed');
           } else {
             const retryAfter = retryAfterMs(response);
             retryIn(
               retryAfter ?? RETRY_DELAY_MS,
-              response.status === 503
-                ? copyRef.current.starting
-                : copyRef.current.notReady,
+              response.status === 503 ? 'starting' : 'notReady',
             );
           }
         }
@@ -930,7 +927,7 @@ export function StandaloneAuth({
         if (controllerRef.current !== controller) return;
         if (baseUrl === window.location.origin) {
           setHelpContext(null);
-          retryIn(RETRY_DELAY_MS, copyRef.current.unreachable);
+          retryIn(RETRY_DELAY_MS, 'unreachable');
           return;
         }
         let failure: RemoteConnectionFailure;
@@ -962,14 +959,7 @@ export function StandaloneAuth({
         );
         remoteFailureStepRef.current = retry.step;
         setHelpContext({ kind: 'remote-failure', failure });
-        retryIn(
-          retry.delayMs,
-          remoteFailureMessage(
-            copyRef.current,
-            failure,
-            window.location.origin,
-          ),
-        );
+        retryIn(retry.delayMs, { failure });
       } finally {
         clearTimeout(timeout);
       }
@@ -1024,6 +1014,13 @@ export function StandaloneAuth({
     appearance?.overrides?.[presetId],
     careMode,
   );
+  const languageSwitcher = onLanguageChange && (
+    <LanguageSwitcher
+      language={language}
+      onChange={onLanguageChange}
+      className="relative grid size-10 shrink-0 place-items-center"
+    />
+  );
   if (verifyingBootCredential) {
     return (
       <div
@@ -1049,6 +1046,7 @@ export function StandaloneAuth({
           <Spinner aria-hidden="true" />
           <span>{copy.connecting}</span>
         </div>
+        {languageSwitcher}
       </div>
     );
   }
@@ -1085,7 +1083,10 @@ export function StandaloneAuth({
     >
       <Card className="w-full max-w-md">
         <CardHeader className="items-center text-center">
-          <CardTitle className="text-2xl">{copy.heading}</CardTitle>
+          <div className="flex items-center justify-center gap-2">
+            <CardTitle className="text-2xl">{copy.heading}</CardTitle>
+            {languageSwitcher}
+          </div>
           {normalizedAddress && (
             <CardDescription className="font-mono text-xs break-all" dir="ltr">
               {normalizedAddress}
@@ -1097,7 +1098,7 @@ export function StandaloneAuth({
             role="status"
             className="text-center text-sm text-muted-foreground"
           >
-            {status}
+            {statusMessage(copy, status)}
           </p>
           {oauthEnabledOnSameOrigin && oauthConfig && (
             <div className="flex flex-col gap-2.5">
@@ -1144,14 +1145,14 @@ export function StandaloneAuth({
                 if (!normalizedAddress) {
                   setBusy(false);
                   setHelpContext(null);
-                  setStatus(copy.invalidAddress);
+                  setStatus('invalidAddress');
                   return;
                 }
                 if (isDaemonMixedContent(normalizedAddress)) {
                   retireProbe();
                   setBusy(false);
                   setHelpContext({ kind: 'mixed-content' });
-                  setStatus(copy.mixedContent);
+                  setStatus('mixedContent');
                   return;
                 }
                 if (changingTarget) {
@@ -1169,7 +1170,7 @@ export function StandaloneAuth({
                   if (switched === false) {
                     setBusy(false);
                     setHelpContext(null);
-                    setStatus(copy.switchUnavailable);
+                    setStatus('switchUnavailable');
                   }
                   return;
                 }
@@ -1197,7 +1198,7 @@ export function StandaloneAuth({
                     setConfirming(true);
                     setBusy(false);
                     setHelpContext(null);
-                    setStatus(copy.addressChanged);
+                    setStatus('addressChanged');
                     setAddress(event.target.value);
                     setToken('');
                   }}

@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -17,9 +16,7 @@ import {
   makeSampleDecisionResponse,
   makeSampleFilesPayload,
 } from '../../test/pr-panel-fixtures';
-
 const HEAD_B = 'b'.repeat(40);
-
 const workspaceGitHubPullRequestFiles = vi.fn();
 const workspaceJsonRequest = vi.fn();
 let mockFeatures: string[] = [
@@ -27,24 +24,19 @@ let mockFeatures: string[] = [
   'workspace_github_pr_actions',
   'workspace_github_pr_viewed_files',
 ];
-
 const mockClient = {
   workspaceByCwd: () => ({ workspaceGitHubPullRequestFiles }),
   workspaceJsonRequest,
 };
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     client: mockClient,
     capabilities: { features: mockFeatures },
   }),
 }));
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 let container: HTMLDivElement;
 let root: Root;
-
 async function flush() {
   await act(async () => {
     await Promise.resolve();
@@ -52,7 +44,15 @@ async function flush() {
     await Promise.resolve();
   });
 }
-
+const viewedResponse = (path: string, prNodeId = 'PR_kwDO108') => ({
+  v: 1,
+  workspaceCwd: '/repo',
+  prNumber: 108,
+  prNodeId,
+  path,
+  viewed: true,
+  viewedState: 'VIEWED' as const,
+});
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -62,7 +62,6 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-
 async function renderPanel(props?: Partial<Parameters<typeof PrPanelView>[0]>) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -83,7 +82,6 @@ async function renderPanel(props?: Partial<Parameters<typeof PrPanelView>[0]>) {
   });
   await flush();
 }
-
 describe('PrPanelView viewed files bidirectional sync', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -103,7 +101,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       },
     );
   });
-
   afterEach(async () => {
     if (root) {
       await act(async () => {
@@ -112,7 +109,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
     }
     container?.remove();
   });
-
   it('renders VIEWED progress, dimmed viewed rows, and DISMISSED badges without extra toolbars', async () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       ...makeSampleFilesPayload(),
@@ -139,14 +135,11 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         },
       ],
     });
-
     await renderPanel();
-
     expect(
       container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
         ?.textContent,
     ).toBe('1/3 viewed');
-
     const rows = Array.from(
       container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
     );
@@ -154,7 +147,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
     expect(rows[0]?.getAttribute('data-viewed-state')).toBe('VIEWED');
     expect(rows[1]?.getAttribute('data-viewed-state')).toBe('DISMISSED');
     expect(rows[2]?.getAttribute('data-viewed-state')).toBe('UNVIEWED');
-
     const toggles = Array.from(
       container.querySelectorAll<HTMLButtonElement>(
         '[data-testid="pr-panel-file-viewed-toggle"]',
@@ -164,14 +156,12 @@ describe('PrPanelView viewed files bidirectional sync', () => {
     expect(toggles[0]?.getAttribute('aria-checked')).toBe('true');
     expect(toggles[1]?.getAttribute('aria-checked')).toBe('false');
     expect(toggles[2]?.getAttribute('aria-checked')).toBe('false');
-
     const dismissedBadges = container.querySelectorAll(
       '[data-testid="pr-panel-file-dismissed-badge"]',
     );
     expect(dismissedBadges).toHaveLength(1);
     expect(dismissedBadges[0]?.textContent).toBe('Changed');
   });
-
   it('hides viewed checkboxes when workspace_github_pr_viewed_files capability is absent', async () => {
     mockFeatures = [
       'workspace_github_pr_decision',
@@ -188,9 +178,7 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         },
       ],
     });
-
     await renderPanel();
-
     expect(
       container.querySelectorAll('[data-testid="pr-panel-file-viewed-toggle"]'),
     ).toHaveLength(0);
@@ -200,7 +188,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       ),
     ).toHaveLength(1);
   });
-
   it('optimistically marks and unmarks files strictly in workspaceCwd scope', async () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       ...makeSampleFilesPayload(),
@@ -221,7 +208,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         },
       ],
     });
-
     let resolveMutation!: (value: unknown) => void;
     workspaceJsonRequest.mockImplementation(
       (_selector: string, path: string, _route: string, init?: unknown) => {
@@ -248,24 +234,18 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         return Promise.resolve({});
       },
     );
-
     await renderPanel({
       repo: 'ghe.corp.example/org/repo',
     });
-
     const getToggles = () =>
       Array.from(
         container.querySelectorAll<HTMLButtonElement>(
           '[data-testid="pr-panel-file-viewed-toggle"]',
         ),
       );
-
-    // Click src/a.ts (UNVIEWED -> VIEWED)
     await act(async () => {
       getToggles()[0]?.click();
     });
-
-    // Optimistically checked & disabled while in-flight; sibling stays enabled.
     expect(getToggles()[0]?.getAttribute('aria-checked')).toBe('true');
     expect(getToggles()[0]?.disabled).toBe(true);
     expect(getToggles()[1]?.disabled).toBe(false);
@@ -273,7 +253,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
         ?.textContent,
     ).toBe('2/2 viewed');
-
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Frepo',
       '/github/prs/108/files/viewed',
@@ -284,40 +263,26 @@ describe('PrPanelView viewed files bidirectional sync', () => {
           path: 'src/a.ts',
           viewed: true,
           repo: 'ghe.corp.example/org/repo',
+          expectedPrNodeId: 'PR_kwDO108',
         },
       }),
     );
-
-    // Resolve mutation for src/a.ts
     await act(async () => {
-      resolveMutation({
-        v: 1,
-        workspaceCwd: '/repo',
-        prNumber: 108,
-        prNodeId: 'PR_kwDO108',
-        path: 'src/a.ts',
-        viewed: true,
-        viewedState: 'VIEWED',
-      });
+      resolveMutation(viewedResponse('src/a.ts'));
     });
     await flush();
-
     expect(getToggles()[0]?.disabled).toBe(false);
     expect(getToggles()[0]?.getAttribute('aria-checked')).toBe('true');
-
-    // Unmark src/b.ts (VIEWED -> UNVIEWED)
     await act(async () => {
       getToggles()[1]?.click();
     });
     await flush();
-
     expect(getToggles()[1]?.getAttribute('aria-checked')).toBe('false');
     expect(
       container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
         ?.textContent,
     ).toBe('1/2 viewed');
   });
-
   it('rolls back DISMISSED and unknown states accurately on mutation failure and surfaces permission feedback', async () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       ...makeSampleFilesPayload(),
@@ -336,7 +301,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         },
       ],
     });
-
     workspaceJsonRequest.mockImplementation(
       (_selector: string, path: string) => {
         if (path.includes('/decision')) {
@@ -353,9 +317,7 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         return Promise.resolve({});
       },
     );
-
     await renderPanel();
-
     const getRows = () =>
       Array.from(
         container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
@@ -366,13 +328,10 @@ describe('PrPanelView viewed files bidirectional sync', () => {
           '[data-testid="pr-panel-file-viewed-toggle"]',
         ),
       );
-
     await act(async () => {
       getToggles()[0]?.click();
     });
     await flush();
-
-    // Must roll back to DISMISSED (preserving badge), never coerced to UNVIEWED.
     expect(getRows()[0]?.getAttribute('data-viewed-state')).toBe('DISMISSED');
     expect(
       container.querySelectorAll(
@@ -382,16 +341,12 @@ describe('PrPanelView viewed files bidirectional sync', () => {
     expect(
       container.querySelector('[data-testid="pr-panel-feedback"]')?.textContent,
     ).toContain('Permission denied');
-
     await act(async () => {
       getToggles()[1]?.click();
     });
     await flush();
-
-    // Unknown viewed state stays unknown on rollback.
     expect(getRows()[1]?.getAttribute('data-viewed-state')).toBe('unknown');
   });
-
   it('preserves known viewed states on unavailable refresh with same headSha, and avoids fabricating DISMISSED on new headSha', async () => {
     let decisionHead = SAMPLE_HEAD_SHA;
     let currentFiles: Record<string, unknown> = {
@@ -408,30 +363,35 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         },
       ],
     };
+    let postedBody: Record<string, unknown> | undefined;
     workspaceJsonRequest.mockImplementation(
-      (_selector: string, path: string) => {
+      (
+        _selector: string,
+        path: string,
+        _route?: string,
+        options?: { body?: Record<string, unknown> },
+      ) => {
         if (path.includes('/decision')) {
           return Promise.resolve(
             makeSampleDecisionResponse({}, { headSha: decisionHead }),
           );
         }
+        if (path.includes('/files/viewed')) {
+          postedBody = options?.body;
+          return Promise.resolve(viewedResponse('src/a.ts', 'PR_B'));
+        }
         return Promise.resolve({});
       },
     );
-
     workspaceGitHubPullRequestFiles.mockImplementation(() =>
       Promise.resolve(currentFiles),
     );
-
     await renderPanel();
-
     expect(
       container
         .querySelector('[data-testid="pr-panel-file-row"]')
         ?.getAttribute('data-viewed-state'),
     ).toBe('VIEWED');
-
-    // Refresh with same headSha + viewedStateStatus=unavailable -> preserves VIEWED!
     currentFiles = {
       ...makeSampleFilesPayload(),
       headSha: SAMPLE_HEAD_SHA,
@@ -445,7 +405,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       refreshBtn?.click();
     });
     await flush();
-
     expect(
       container
         .querySelector('[data-testid="pr-panel-file-row"]')
@@ -456,8 +415,35 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         '[data-testid="pr-panel-file-dismissed-badge"]',
       ),
     ).toHaveLength(0);
-
-    // Refresh with NEW headSha + viewedStateStatus=unavailable -> unknown (NOT stale VIEWED, NOT false DISMISSED).
+    currentFiles = {
+      ...makeSampleFilesPayload(),
+      headSha: SAMPLE_HEAD_SHA,
+      prNodeId: 'PR_B',
+      viewedStateStatus: 'unavailable',
+      files: [{ path: 'src/a.ts', additions: 10, deletions: 2 }],
+    };
+    await act(async () => {
+      refreshBtn?.click();
+    });
+    await flush();
+    expect(
+      container
+        .querySelector('[data-testid="pr-panel-file-row"]')
+        ?.getAttribute('data-viewed-state'),
+    ).toBe('unknown');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-panel-file-viewed-toggle"]',
+        )
+        ?.click();
+    });
+    await flush();
+    expect(postedBody).toMatchObject({
+      path: 'src/a.ts',
+      viewed: true,
+      expectedPrNodeId: 'PR_B',
+    });
     decisionHead = HEAD_B;
     currentFiles = {
       ...makeSampleFilesPayload(),
@@ -469,8 +455,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       refreshBtn?.click();
     });
     await flush();
-    // If files raced ahead of decision's new headSha and entered head-mismatch
-    // retry state, trigger one retry now that decisionHeadShaRef holds HEAD_B.
     const retryBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="pr-panel-files-retry"]',
     );
@@ -480,7 +464,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       });
       await flush();
     }
-
     expect(
       container
         .querySelector('[data-testid="pr-panel-file-row"]')
@@ -492,7 +475,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       ),
     ).toHaveLength(0);
   });
-
   it('keeps a same-head refresh pending lock and rolls back to DISMISSED with feedback on failure', async () => {
     const initialPayload = {
       ...makeSampleFilesPayload(),
@@ -527,7 +509,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         return Promise.resolve({});
       },
     );
-
     await renderPanel();
     const getRow = () =>
       container.querySelector('[data-testid="pr-panel-file-row"]');
@@ -541,7 +522,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         '[data-testid="pr-panel-file-dismissed-badge"]',
       ),
     ).toHaveLength(1);
-
     await act(async () => {
       getToggle()?.click();
     });
@@ -551,7 +531,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
         ?.textContent,
     ).toBe('1/1 viewed');
-
     const refreshBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="pr-panel-refresh"]',
     );
@@ -569,9 +548,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       await Promise.resolve();
     });
     await flush();
-
-    // Optimistic VIEWED was never confirmed, so the unavailable refresh must
-    // merge the confirmed DISMISSED state and keep the pending lock.
     expect(getRow()?.getAttribute('data-viewed-state')).toBe('DISMISSED');
     expect(
       container.querySelectorAll(
@@ -582,7 +558,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
     expect(
       container.querySelector('[data-testid="pr-panel-files-viewed-count"]'),
     ).toBeNull();
-
     await act(async () => {
       postDeferred.reject(
         Object.assign(new Error('Forbidden'), {
@@ -593,7 +568,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       await Promise.resolve();
     });
     await flush();
-
     expect(getRow()?.getAttribute('data-viewed-state')).toBe('DISMISSED');
     expect(getToggle()?.getAttribute('aria-checked')).toBe('false');
     expect(getToggle()?.disabled).toBe(false);
@@ -609,7 +583,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       container.querySelector('[data-testid="pr-panel-files-viewed-count"]'),
     ).toBeNull();
   });
-
   it('applies a late confirmed VIEWED result after a same-head refresh returned the stale DISMISSED state', async () => {
     const initialPayload = {
       ...makeSampleFilesPayload(),
@@ -644,7 +617,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         return Promise.resolve({});
       },
     );
-
     await renderPanel();
     const getRow = () =>
       container.querySelector('[data-testid="pr-panel-file-row"]');
@@ -652,7 +624,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       container.querySelector<HTMLButtonElement>(
         '[data-testid="pr-panel-file-viewed-toggle"]',
       );
-
     await act(async () => {
       getToggle()?.click();
     });
@@ -680,7 +651,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       await Promise.resolve();
     });
     await flush();
-
     expect(getRow()?.getAttribute('data-viewed-state')).toBe('DISMISSED');
     expect(getToggle()?.disabled).toBe(true);
     expect(
@@ -688,21 +658,11 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         '[data-testid="pr-panel-file-dismissed-badge"]',
       ),
     ).toHaveLength(1);
-
     await act(async () => {
-      postDeferred.resolve({
-        v: 1,
-        workspaceCwd: '/repo',
-        prNumber: 108,
-        prNodeId: 'PR_kwDO108',
-        path: 'src/dismissed.ts',
-        viewed: true,
-        viewedState: 'VIEWED',
-      });
+      postDeferred.resolve(viewedResponse('src/dismissed.ts'));
       await Promise.resolve();
     });
     await flush();
-
     expect(getRow()?.getAttribute('data-viewed-state')).toBe('VIEWED');
     expect(getToggle()?.getAttribute('aria-checked')).toBe('true');
     expect(getToggle()?.disabled).toBe(false);
@@ -716,7 +676,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         ?.textContent,
     ).toBe('1/1 viewed');
   });
-
   it('discards stale mutation responses and unlocks only the active attempt after a head change', async () => {
     let decisionHead = SAMPLE_HEAD_SHA;
     let currentFiles: Record<string, unknown> = {
@@ -752,7 +711,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         return Promise.resolve({});
       },
     );
-
     await renderPanel();
     const getRow = () =>
       container.querySelector('[data-testid="pr-panel-file-row"]');
@@ -760,13 +718,11 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       container.querySelector<HTMLButtonElement>(
         '[data-testid="pr-panel-file-viewed-toggle"]',
       );
-
     await act(async () => {
       getToggle()?.click();
     });
     expect(getToggle()?.disabled).toBe(true);
     expect(postCalls).toBe(1);
-
     decisionHead = HEAD_B;
     currentFiles = {
       ...makeSampleFilesPayload(),
@@ -797,49 +753,116 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       });
       await flush();
     }
-
-    // Head change discarded mutation #1's pending lock and result.
     expect(getToggle()?.disabled).toBe(false);
     expect(getRow()?.getAttribute('data-viewed-state')).toBe('UNVIEWED');
-
     await act(async () => {
       getToggle()?.click();
     });
     expect(getToggle()?.disabled).toBe(true);
     expect(postCalls).toBe(2);
-
-    // Stale mutation #1 (old head) settles: must neither change state nor
-    // release mutation #2's lock.
     await act(async () => {
-      postDeferreds[0]?.resolve({
-        v: 1,
-        workspaceCwd: '/repo',
-        prNumber: 108,
-        prNodeId: 'PR_kwDO108',
-        path: 'src/a.ts',
-        viewed: true,
-        viewedState: 'VIEWED',
-      });
+      postDeferreds[0]?.resolve(viewedResponse('src/a.ts'));
       await Promise.resolve();
     });
     await flush();
     expect(getToggle()?.disabled).toBe(true);
     expect(getToggle()?.getAttribute('aria-checked')).toBe('true');
-
     await act(async () => {
-      postDeferreds[1]?.resolve({
-        v: 1,
-        workspaceCwd: '/repo',
-        prNumber: 108,
-        prNodeId: 'PR_kwDO108',
-        path: 'src/a.ts',
-        viewed: true,
-        viewedState: 'VIEWED',
-      });
+      postDeferreds[1]?.resolve(viewedResponse('src/a.ts'));
       await Promise.resolve();
     });
     await flush();
     expect(getToggle()?.disabled).toBe(false);
     expect(getToggle()?.getAttribute('aria-checked')).toBe('true');
+  });
+  it('preserves another PR node ID and its viewed state across late same-head mutations', async () => {
+    const files = ['src/a.ts', 'src/b.ts'].map((path) => ({
+      path,
+      additions: 1,
+      deletions: 0,
+      viewedState: 'UNVIEWED' as const,
+    }));
+    const aPayload = {
+      ...makeSampleFilesPayload(),
+      headSha: SAMPLE_HEAD_SHA,
+      viewedStateStatus: 'available' as const,
+      prNodeId: 'PR_A',
+      files,
+    };
+    const refreshDeferred = deferred<unknown>();
+    const postA = deferred<unknown>();
+    const postB = deferred<unknown>();
+    let filesCalls = 0;
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      filesCalls++ === 0 ? Promise.resolve(aPayload) : refreshDeferred.promise,
+    );
+    workspaceJsonRequest.mockImplementation(
+      (
+        _selector: string,
+        path: string,
+        _route: string,
+        options?: { body?: { path?: string } },
+      ) => {
+        if (path.includes('/decision')) {
+          return Promise.resolve(makeSampleDecisionResponse());
+        }
+        if (path !== '/github/prs/108/files/viewed') {
+          return Promise.resolve({});
+        }
+        return options?.body?.path === 'src/a.ts'
+          ? postA.promise
+          : postB.promise;
+      },
+    );
+    await renderPanel();
+    const toggles = () =>
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="pr-panel-file-viewed-toggle"]',
+      );
+    await act(async () => {
+      toggles()[0]?.click();
+      toggles()[1]?.click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="pr-panel-refresh"]')
+        ?.click();
+    });
+    await flush();
+    const result = (path: string) => viewedResponse(path, 'PR_A');
+    await act(async () => {
+      postA.resolve(result('src/a.ts'));
+      await Promise.resolve();
+    });
+    await flush();
+    await act(async () => {
+      refreshDeferred.resolve({ ...aPayload, prNodeId: 'PR_B' });
+      await Promise.resolve();
+    });
+    await flush();
+    await act(async () => {
+      postB.resolve(result('src/b.ts'));
+      await Promise.resolve();
+    });
+    await flush();
+    for (const toggle of Array.from(toggles())) {
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+    }
+    await act(async () => {
+      toggles()[0]?.click();
+    });
+    await flush();
+    expect(workspaceJsonRequest).toHaveBeenLastCalledWith(
+      '%2Frepo',
+      '/github/prs/108/files/viewed',
+      'POST /workspaces/:workspace/github/prs/:number/files/viewed',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.objectContaining({
+          path: 'src/a.ts',
+          expectedPrNodeId: 'PR_B',
+        }),
+      }),
+    );
   });
 });

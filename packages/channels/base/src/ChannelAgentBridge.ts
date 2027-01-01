@@ -2,7 +2,14 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import type { ChannelAttendance } from './channel-message-attendance.js';
 import type { SessionTarget } from './types.js';
+
+export { CHANNEL_ATTENDANCE_META_KEY } from './channel-message-attendance.js';
+export type {
+  ChannelAttendance,
+  ChannelInputSource,
+} from './channel-message-attendance.js';
 
 export const CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY =
   'qwen.daemon.promptDisplayText';
@@ -128,7 +135,10 @@ export interface PermissionResolvedEvent {
 }
 
 export type ChannelWorkflowOrigin = Readonly<
-  SessionTarget & { userInitiated?: true; backgroundWorkflowBlocked?: true }
+  SessionTarget & {
+    userInitiated?: true;
+    backgroundWorkflowBlocked?: true;
+  }
 >;
 
 export function parseChannelWorkflowOrigin(
@@ -291,6 +301,7 @@ export interface ChannelPromptImage {
 
 export interface ChannelAgentBridgePromptOptions {
   outputMode?: 'per_task';
+  attendance?: ChannelAttendance;
   workflowOrigin?: ChannelWorkflowOrigin;
   onTaskResult?: (result: { partial: boolean }) => void;
   images?: ChannelPromptImage[];
@@ -424,6 +435,10 @@ export interface ChannelAgentBridge {
    * directly.
    */
   queueMidTurnMessage?(sessionId: string, text: string): MidTurnQueueReceipt;
+  reportUserMessageAccepted?(
+    sessionId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean>;
   /**
    * Take back accepted mid-turn messages the owning turn never drained, at its
    * turn boundary, so the channel can replay them as a new turn instead of

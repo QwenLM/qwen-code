@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { afterEach, expect, it } from 'vitest';
-import { isFocusUnclaimed } from './dom';
+import { hasOpenModalSurface, isFocusUnclaimed } from './dom';
 
 const hosts: HTMLElement[] = [];
 afterEach(() => {
@@ -66,4 +66,22 @@ it('does not recover through a disconnected shadow host', () => {
   const { host, root } = shadow();
   host.remove();
   expect(isFocusUnclaimed(root)).toBe(false);
+});
+
+it('can ignore the artifact panel drawer while detecting other modals', () => {
+  const drawer = document.createElement('div');
+  drawer.setAttribute('data-slot', 'drawer-content');
+  drawer.setAttribute('data-state', 'open');
+  drawer.setAttribute('data-artifact-panel-drawer', 'true');
+  document.body.append(drawer);
+  hosts.push(drawer);
+  expect(hasOpenModalSurface(null)).toBe(true);
+  expect(hasOpenModalSurface(null, true)).toBe(false);
+
+  const dialog = document.createElement('div');
+  dialog.setAttribute('data-slot', 'dialog-content');
+  dialog.setAttribute('data-state', 'open');
+  document.body.append(dialog);
+  hosts.push(dialog);
+  expect(hasOpenModalSurface(null, true)).toBe(true);
 });

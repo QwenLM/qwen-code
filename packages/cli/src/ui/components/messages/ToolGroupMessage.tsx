@@ -23,9 +23,12 @@ import { InlineParallelAgentsDisplay } from './InlineParallelAgentsDisplay.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import { useShowToolCallArgs } from '../../hooks/use-show-tool-call-args.js';
 import { ICON } from '../../constants.js';
+import { theme } from '../../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../../utils/surface-color.js';
 import type { AgentResultDisplay } from '@qwen-code/qwen-code-core';
 import { ToolStatusIndicator } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
+import { ShimmerText } from '../shared/ShimmerText.js';
 import { localizeToolDisplayName } from '../../../i18n/index.js';
 
 function isAgentWithPendingConfirmation(
@@ -158,6 +161,10 @@ interface ToolGroupMessageProps {
   hideDetails?: boolean;
   expandHint?: string;
   summaryRef?: React.Ref<DOMElement>;
+  /** Highlight the header row on mouse hover in both collapsed and expanded states. */
+  headerHovered?: boolean;
+  /** Subtle hint shown on the expanded tool header when hovered. */
+  collapseHint?: string;
 }
 
 const HiddenToolDetailsSummary: React.FC<{
@@ -165,7 +172,8 @@ const HiddenToolDetailsSummary: React.FC<{
   contentWidth: number;
   expandHint?: string;
   summaryRef?: React.Ref<DOMElement>;
-}> = ({ toolCalls, contentWidth, expandHint, summaryRef }) => {
+  headerHovered?: boolean;
+}> = ({ toolCalls, contentWidth, expandHint, summaryRef, headerHovered }) => {
   if (toolCalls.length === 0) return null;
 
   const status = getOverallStatus(toolCalls);
@@ -184,14 +192,34 @@ const HiddenToolDetailsSummary: React.FC<{
         ? `${names[0]} × ${toolCalls.length}`
         : `${names.join(', ')} · ${toolCalls.length} tool calls`;
 
+  const isActive =
+    status === ToolCallStatus.Executing ||
+    status === ToolCallStatus.Pending ||
+    status === ToolCallStatus.Confirming;
+  const labelColor =
+    isActive || headerHovered ? theme.text.primary : theme.text.secondary;
+
   return (
-    <Box ref={summaryRef} flexDirection="row" width={contentWidth}>
+    <Box
+      ref={summaryRef}
+      flexDirection="row"
+      width={contentWidth}
+      backgroundColor={headerHovered ? getInteractiveSurfaceBg() : undefined}
+    >
       <ToolStatusIndicator status={status} name={activeTool.name} />
       <Box flexGrow={1}>
-        <Text bold wrap="truncate-end">
-          {label}
+        <Text wrap="truncate-end">
+          <ShimmerText
+            text={label}
+            active={status === ToolCallStatus.Executing}
+            color={labelColor}
+            bold={isActive || headerHovered}
+          />
           {expandHint && (
-            <Text bold={false} dimColor>
+            <Text
+              bold={false}
+              color={headerHovered ? theme.text.accent : theme.ui.comment}
+            >
               {' '}
               · {expandHint}
             </Text>
@@ -222,6 +250,8 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   hideDetails = false,
   expandHint,
   summaryRef,
+  headerHovered = false,
+  collapseHint,
 }) => {
   const config = useConfig();
   const showToolCallArgs = useShowToolCallArgs();
@@ -347,6 +377,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
         contentWidth={contentWidth}
         expandHint={expandHint}
         summaryRef={summaryRef}
+        headerHovered={headerHovered}
       />
     );
   }
@@ -517,10 +548,17 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   if (collapsibleTools.length > 0 && nonCollapsibleTools.length === 0) {
     return (
       <Box flexDirection="column" width={contentWidth}>
-        <CompactToolGroupDisplay
-          toolCalls={collapsibleTools}
-          contentWidth={contentWidth}
-        />
+        <Box
+          flexDirection="row"
+          backgroundColor={
+            headerHovered ? getInteractiveSurfaceBg() : undefined
+          }
+        >
+          <CompactToolGroupDisplay
+            toolCalls={collapsibleTools}
+            contentWidth={contentWidth}
+          />
+        </Box>
         {memoryBadge}
       </Box>
     );
@@ -589,17 +627,21 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
         />
       )}
       {memoryBadge}
-      {nonCollapsibleTools.map((tool) => {
+      {nonCollapsibleTools.map((tool, index) => {
         const isConfirming = toolAwaitingApproval?.callId === tool.callId;
         const isSubagentFocused =
           isFocused &&
           !toolAwaitingApproval &&
           keyboardFocusedSubagentCallId === tool.callId;
+        const highlightHeader =
+          headerHovered && collapsibleTools.length === 0 && index === 0;
         return (
           <Box key={tool.callId} flexDirection="column" minHeight={1}>
             <Box flexDirection="row" alignItems="center">
               <ToolMessage
                 {...tool}
+                headerHovered={highlightHeader}
+                collapseHint={highlightHeader ? collapseHint : undefined}
                 availableTerminalHeight={availableTerminalHeightPerToolMessage}
                 contentWidth={contentWidth}
                 emphasis={

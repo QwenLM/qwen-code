@@ -119,7 +119,7 @@ describe('extractPrRepoAndNumber & renderPrActionTemplate', () => {
   });
   it('substitutes known variables safely, keeps unknown/prototype/%title% literal, and sanitizes/caps %sender%', () => {
     const longSender = `alice\r\n\u0000\u001b[31m${'x'.repeat(250)}`;
-    const rendered = renderPrActionTemplate(
+    const { prompt: rendered, prNumberOffset } = renderPrActionTemplate(
       'Repo=%repo% #%pr% URL=%url% Event=%event% Role=%role% Sender=%sender% Pct=%% Unknown=%unknown% Title=%title% Proto=%constructor%/%toString%/%__proto__%',
       {
         repo: 'QwenLM/qwen-code',
@@ -131,6 +131,7 @@ describe('extractPrRepoAndNumber & renderPrActionTemplate', () => {
       },
     );
     expect(rendered).toContain('Repo=QwenLM/qwen-code #123');
+    expect(prNumberOffset).toBe(rendered.indexOf('123'));
     expect(rendered).toContain(`URL=${PR_URL}`);
     expect(rendered).toContain('Event=new_comment Role=fix');
     expect(rendered).toContain('Pct=% Unknown=%unknown%');

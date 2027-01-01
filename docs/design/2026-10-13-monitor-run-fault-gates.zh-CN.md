@@ -155,5 +155,5 @@ publisher 住在 Harness 进程内，所以「杀掉 publisher」是一次只断
 
 ## 待定问题
 
-1. 片 3 的 FG8c 是否还应钉住跨 _broker_ 重启（不只是 Harness 重启）的 #13986 held-Runtime 回填 —— 只有对着合入后的 #13986 表面才能定。
+1. 片 3 的 FG8c 是否还应钉住跨 _broker_ 重启（不只是 Harness 重启）的 #13986 held-Runtime 回填 —— **已在 #15750 中解决**，通过 `HostedMonitorRunFaultGatesIT.fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql`（`broker-restart-backfill`）设门，详见 `docs/design/2026-10-16-monitor-run-fault-gates-c.zh-CN.md`。
 2. FG8e 的连续性断言是否应扩展到后续切片新增的 WebShell 镜像路由 —— 留给那个切片，如同 FG7 为自己的重定范围所做的记录。

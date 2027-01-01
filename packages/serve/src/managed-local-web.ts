@@ -4,18 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, createHmac } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { createWsCloseCodeWatcher } from './server/ws-close-frame.js';
+import type { WsAudit } from './server/ws-audit.js';
 import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
+import { mountManagedLocalWorkerManagement } from './managed-local-worker-management.js';
+import { signedManagedHeaders } from './managed-local-signed-headers.js';
+import { mountManagedLocalWorkerRoutes } from './managed-local-worker-routes.js';
+import type { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
 import type { ManagedLocalWorkerGatewayStatus } from './managed-local-worker-gateway.js';
+
+export { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 export interface ManagedLocalOpsRuntimeInfo {
   cliVersion?: string;
+  hostCliVersion?: string;
+  resolveHostCliVersion?: () => string | undefined;
   javaVersion?: string;
   javaSource?: 'bundled' | 'system';
   serverSha256Prefix?: string;
@@ -60,6 +69,11 @@ export interface ManagedLocalWebOptions {
     modelId?: string;
   }>;
   localOps?: ManagedLocalOpsRuntimeContext;
+  workerManagement?: Parameters<typeof mountManagedLocalWorkerManagement>[1];
+  personalWorker?: {
+    controller: ManagedLocalPersonalWorker;
+    authorized: (req: express.Request) => boolean;
+  };
 }
 
 const MANAGED_TERMINAL_UPGRADE_PATH =
@@ -130,6 +144,7 @@ function forwardManagedWebSocketUpgrade(
   head: Buffer,
   tracked: Set<Duplex>,
   upstreamPath: string | undefined,
+  audit?: WsAudit,
 ): void {
   // Track both ends (including the in-flight upgrade) so gateway shutdown can
   // destroy them; closeAllConnections() does not reach upgraded sockets.
@@ -148,6 +163,18 @@ function forwardManagedWebSocketUpgrade(
     path: upstreamPath,
     headers,
   });
+  let clientGone = false;
+  let upgradedSocket: Duplex | undefined;
+  let peerCloseReason: string | undefined;
+  const markClientGone = (reason?: string): void => {
+    if (clientGone) return;
+    clientGone = true;
+    const resolvedReason = peerCloseReason ?? reason;
+    if (resolvedReason) audit?.close(resolvedReason);
+    else audit?.close();
+    upstream.destroy();
+    upgradedSocket?.destroy();
+  };
   // Track the upstream socket as soon as it is assigned — before the 101
   // arrives — so shutdown destroys an in-flight upgrade's control-plane leg
   // too, not just the browser end.
@@ -158,6 +185,11 @@ function forwardManagedWebSocketUpgrade(
   upstream.on('upgrade', (upstreamRes, upstreamSocket, upstreamHead) => {
     tracked.add(upstreamSocket);
     upstreamSocket.once('close', () => tracked.delete(upstreamSocket));
+    if (clientGone || socket.destroyed) {
+      upstreamSocket.destroy();
+      return;
+    }
+    upgradedSocket = upstreamSocket;
     const lines = [
       'HTTP/1.1 101 Switching Protocols',
       'Upgrade: websocket',
@@ -168,9 +200,26 @@ function forwardManagedWebSocketUpgrade(
       if (typeof value === 'string') lines.push(`${name}: ${value}`);
     }
     socket.write(lines.join('\r\n') + '\r\n\r\n');
+    if (audit) {
+      audit.auth = 'managed-ticket';
+      audit.opened();
+      const watchCloseCode = (code: number) => {
+        peerCloseReason ??= `ws_${code}`;
+      };
+      // Node delivers the first frame bytes in the upgrade heads, before data events.
+      const fromClient = createWsCloseCodeWatcher(watchCloseCode);
+      const fromUpstream = createWsCloseCodeWatcher(watchCloseCode);
+      fromClient(head);
+      fromUpstream(upstreamHead);
+      socket.on('data', fromClient);
+      upstreamSocket.on('data', fromUpstream);
+    }
     if (upstreamHead.length > 0) socket.write(upstreamHead);
     if (head.length > 0) upstreamSocket.write(head);
-    upstreamSocket.on('error', () => socket.destroy());
+    upstreamSocket.on('error', () => {
+      if (!clientGone) audit?.close(peerCloseReason ?? 'upstream_error');
+      socket.destroy();
+    });
     upstreamSocket.pipe(socket);
     socket.pipe(upstreamSocket);
     // After the 101 Node detaches the socket from the ClientRequest, so the
@@ -179,22 +228,45 @@ function forwardManagedWebSocketUpgrade(
     // forward; destroy the opposite leg explicitly in both directions so
     // neither side leaks.
     socket.once('close', () => upstreamSocket.destroy());
-    upstreamSocket.once('close', () => socket.destroy());
+    socket.once('end', () => upstreamSocket.destroy());
+    upstreamSocket.once('close', () => {
+      if (!clientGone) audit?.close(peerCloseReason ?? 'upstream_error');
+      socket.destroy();
+    });
   });
   upstream.on('response', (res) => {
+    if (clientGone) {
+      res.destroy();
+      return;
+    }
+    const status = res.statusCode ?? 502;
+    if (audit) {
+      if (status === 401 || status === 403) audit.auth = 'rejected';
+      if (status >= 500) audit.error(status);
+      else audit.reject(status);
+    }
     socket.write(
-      `HTTP/1.1 ${res.statusCode ?? 502} ${res.statusMessage ?? ''}\r\n` +
+      `HTTP/1.1 ${status} ${res.statusMessage ?? ''}\r\n` +
         'Connection: close\r\n\r\n',
     );
     res.destroy();
     socket.destroy();
   });
-  upstream.on('error', () => socket.destroy());
-  socket.on('error', () => upstream.destroy());
+  upstream.on('error', () => {
+    if (clientGone) {
+      audit?.close('client_disconnect');
+      socket.destroy();
+      return;
+    }
+    audit?.error();
+    socket.destroy();
+  });
+  socket.once('error', () => markClientGone('client_disconnect'));
+  socket.once('end', () => markClientGone('client_half_close'));
   // Shutdown destroys the tracked browser socket, which emits 'close' (not
   // 'error'); tear down the in-flight upstream request too, or it survives
   // close() and a late 101 is relayed to a client that no longer exists.
-  socket.once('close', () => upstream.destroy());
+  socket.once('close', () => markClientGone());
   upstream.end();
 }
 
@@ -204,8 +276,17 @@ export function forwardManagedTerminalUpgrade(
   socket: Duplex,
   head: Buffer,
   tracked: Set<Duplex>,
+  audit?: WsAudit,
 ): void {
-  forwardManagedWebSocketUpgrade(java, req, socket, head, tracked, req.url);
+  forwardManagedWebSocketUpgrade(
+    java,
+    req,
+    socket,
+    head,
+    tracked,
+    req.url,
+    audit,
+  );
 }
 
 export function forwardManagedAcpUpgrade(
@@ -214,41 +295,17 @@ export function forwardManagedAcpUpgrade(
   socket: Duplex,
   head: Buffer,
   tracked: Set<Duplex>,
+  audit?: WsAudit,
 ): void {
-  forwardManagedWebSocketUpgrade(java, req, socket, head, tracked, '/acp');
-}
-
-export function signedManagedHeaders(options: {
-  method: string;
-  path: string;
-  body: Buffer;
-  signingKey: string;
-  tenantId: string;
-  actorId: string;
-  idempotencyKey?: string;
-}): Record<string, string> {
-  const queryIndex = options.path.indexOf('?');
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const canonical = [
-    'qwen-broker-auth-v1',
-    options.method,
-    queryIndex < 0 ? options.path : options.path.slice(0, queryIndex),
-    queryIndex < 0 ? '' : options.path.slice(queryIndex + 1),
-    options.tenantId,
-    options.actorId,
-    timestamp,
-    createHash('sha256').update(options.body).digest('hex'),
-    options.idempotencyKey ?? '',
-  ].join('\n');
-  return {
-    'X-Qwen-Tenant-Id': options.tenantId,
-    'X-Qwen-Actor-Id': options.actorId,
-    'X-Qwen-Signature-Timestamp': timestamp,
-    'X-Qwen-Signature': `v1=${createHmac('sha256', options.signingKey).update(canonical).digest('hex')}`,
-    ...(options.idempotencyKey === undefined
-      ? {}
-      : { 'Idempotency-Key': options.idempotencyKey }),
-  };
+  forwardManagedWebSocketUpgrade(
+    java,
+    req,
+    socket,
+    head,
+    tracked,
+    '/acp',
+    audit,
+  );
 }
 
 const RESPONSE_HEADERS = [
@@ -318,6 +375,11 @@ export function parseManagedLocalJavaUrl(javaUrl: string): URL {
 export function mountManagedLocalWeb(
   app: Application,
   options: ManagedLocalWebOptions,
+  observeTicket?: (
+    request: IncomingMessage,
+    response: IncomingMessage,
+    path: string,
+  ) => void,
 ): void {
   const java = parseManagedLocalJavaUrl(options.javaUrl);
   const localOpsAvailable = Boolean(options.localOps && options.dataDirectory);
@@ -329,13 +391,25 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
-      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
+      ...(localOpsAvailable
+        ? { localOpsAvailable: true, localTelemetryAvailable: true }
+        : {}),
       ...(options.managedOnly && options.localUpdateAvailable
         ? { localUpdateAvailable: true }
         : {}),
     });
   });
+  if (options.workerManagement) {
+    mountManagedLocalWorkerManagement(app, options.workerManagement);
+  }
   if (options.dataDirectory) {
+    if (options.personalWorker) {
+      mountManagedLocalWorkerRoutes(
+        app,
+        options.dataDirectory,
+        options.personalWorker,
+      );
+    }
     mountManagedLocalAssetsBridgeRoutes(app, {
       dataDirectory: options.dataDirectory,
       tenantId: options.tenantId,
@@ -436,6 +510,7 @@ export function mountManagedLocalWeb(
           res.setHeader('cache-control', 'no-store');
           res.setHeader('x-content-type-options', 'nosniff');
           response.on('error', () => res.destroy());
+          observeTicket?.(req, response, rawPath);
           response.pipe(res);
         },
       );

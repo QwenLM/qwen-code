@@ -67,6 +67,24 @@ describe('frozen table shadow direction', () => {
   });
 });
 
+describe('keyboard scroll padding', () => {
+  it('keeps focused cells clear of the sticky header and action column', () => {
+    expect(declarations('.scroller')).toMatchObject({
+      '--action-column-width': '40px',
+      'scroll-padding-block-start':
+        'calc(40px * var(--web-shell-font-scale, 1))',
+    });
+    expect(
+      tidy(declarations('.scroller')['scroll-padding-inline-start']!),
+    ).toBe(
+      'calc( var(--action-column-width) + var(--frozen-column-width, 0px) )',
+    );
+    expect(declarations('.headerCell').height).toBe(
+      'calc(40px * var(--web-shell-font-scale, 1))',
+    );
+  });
+});
+
 describe('scroll-edge shadow contracts', () => {
   it('declares the fullscreen square-corner reset after the RTL radius rules', () => {
     // Both selectors are (0,2,0) in RTL fullscreen, so only source order can

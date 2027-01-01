@@ -233,7 +233,9 @@ describe('Managed extension apply commands', () => {
           byteLength: 4096,
           digest: 'a'.repeat(64),
         },
-        degradedComponents: ['agents', 'mcp', 'hooks'],
+        degradedComponents: contentOnly
+          ? ['agents', 'mcp', 'hooks', 'workflows']
+          : ['agents', 'mcp', 'hooks'],
       })),
       mcpServers: contentOnly
         ? []
@@ -255,8 +257,8 @@ describe('Managed extension apply commands', () => {
     // Content-only always prepares an empty effective MCP list, so its
     // reachable worst case stays inside the bound.
     const contentOnly = parseManagedExtensionEffectiveBundle(bundle(true));
-    expect(Buffer.byteLength(JSON.stringify(contentOnly))).toBe(58100);
-    expect(58100).toBeLessThanOrEqual(limit);
+    expect(Buffer.byteLength(JSON.stringify(contentOnly))).toBe(58484);
+    expect(58484).toBeLessThanOrEqual(limit);
   });
 });
 
@@ -289,9 +291,13 @@ describe('Managed extension package degradation', () => {
 
   it('normalizes degraded components to canonical order', () => {
     const bundle = parseManagedExtensionEffectiveBundle(
-      bundleWith([packageView(['hooks', 'mcp'])]),
+      bundleWith([packageView(['workflows', 'hooks', 'mcp'])]),
     );
-    expect(bundle.packages[0]!.degradedComponents).toEqual(['mcp', 'hooks']);
+    expect(bundle.packages[0]!.degradedComponents).toEqual([
+      'mcp',
+      'hooks',
+      'workflows',
+    ]);
     expect(
       parseManagedExtensionEffectiveBundle(bundleWith([packageView(['hooks'])]))
         .packages[0]!.degradedComponents,

@@ -34,6 +34,9 @@ import {
   setMemoryFilename,
 } from '../utils/memory-constants.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { isSubpaths } from '../utils/paths.js';
+import { getShellConfiguration } from '../utils/shell-utils.js';
+import { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { Config } from '../config/config.js';
 import type { PermissionCheckContext } from './types.js';
 
@@ -53,9 +56,10 @@ function makeConfig(
 ): Config {
   return {
     getCwd: () => allowedDirs[0] ?? '/repo',
+    getApprovalMode: () => ApprovalMode.AUTO,
+    isTrustedFolder: () => true,
     getWorkspaceContext: () => ({
-      isPathWithinWorkspace: (p: string) =>
-        allowedDirs.some((d) => p === d || p.startsWith(d + '/')),
+      isPathWithinWorkspace: (p: string) => isSubpaths(allowedDirs, p),
     }),
     getAutoModeSettings: () => autoModeSettings ?? {},
   } as unknown as Config;
@@ -485,17 +489,20 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
   ])(
     'uses the Shell allow provenance in the Auto review decision: %s',
     async (command, explicitAllow, shouldReview) => {
-      const pm = new PermissionManager({
-        getPermissionsAllow: () => [
-          'Bash(npm test)',
-          'Bash(echo ready)',
-          'Read(./notes.txt)',
-        ],
-        getPermissionsAsk: () => [],
-        getPermissionsDeny: () => [],
-        getProjectRoot: () => PROJECT,
-        getCwd: () => PROJECT,
-      });
+      const pm = new PermissionManager(
+        {
+          getPermissionsAllow: () => [
+            'Bash(npm test)',
+            'Bash(echo ready)',
+            'Read(./notes.txt)',
+          ],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getProjectRoot: () => PROJECT,
+          getCwd: () => PROJECT,
+        },
+        () => true,
+      );
       pm.initialize();
       const ctx = {
         toolName: ToolNames.SHELL,
@@ -543,6 +550,88 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
       ),
     ).toBe(true);
   });
+
+  it('reuses scoped metadata query permissions, including session rules', async () => {
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => [
+        'Bash(catalog table get)',
+        'Bash(catalog --help)',
+        'Bash(catalog ddl)',
+        'Bash(catalog schema)',
+        'Bash(catalog *)',
+      ],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+      getProjectRoot: () => PROJECT,
+      getCwd: () => PROJECT,
+    });
+    pm.initialize();
+    pm.addSessionAllowRule('Bash(catalog --poll)');
+    const config = makeConfig([PROJECT]);
+    config.getPermissionManager = () => pm;
+    for (const [command, expected] of [
+      ['catalog table get orders', false],
+      ['catalog --help', false],
+      ['catalog --poll 12', false],
+      ['catalog --status', true],
+      ['catalog delete orders', true],
+      ['catalog table get orders > out', true],
+      ['catalog table get --project team --table orders', false],
+      ['catalog table get orders --delete', true],
+      ['catalog ddl drop table orders', true],
+      ['catalog schema delete orders', true],
+      ['catalog table get orders delete', true],
+      ['catalog table get orders \nother', true],
+      ['catalog table get --output=result', true],
+      ['catalog table get orders && npm test', true],
+      ['catalog table get $(other)', true],
+    ] as const) {
+      const ctx = { toolName: ToolNames.SHELL, command, cwd: PROJECT };
+      const permission = await evaluatePermissionRules(pm, 'ask', ctx);
+      expect(
+        await shouldRequireAutoModeReviewForAllow(
+          noOptIn,
+          ctx,
+          ToolNames.SHELL,
+          config,
+          permission.pmExplicitAllow,
+        ),
+      ).toBe(expected);
+    }
+    const poll = {
+      toolName: ToolNames.SHELL,
+      command: 'catalog --poll 12',
+      cwd: PROJECT,
+    };
+    const needsReview = (command = poll.command, explicitAllow = true) =>
+      shouldRequireAutoModeReviewForAllow(
+        noOptIn,
+        { ...poll, command },
+        ToolNames.SHELL,
+        config,
+        explicitAllow,
+      );
+    config.isTrustedFolder = () => false;
+    expect(await needsReview()).toBe(true);
+    config.isTrustedFolder = () => true;
+    config.getApprovalMode = () => ApprovalMode.PLAN;
+    expect(await needsReview()).toBe(true);
+    config.getPlanExecutionMode = () => ApprovalMode.AUTO;
+    expect(await needsReview()).toBe(false);
+    expect(await needsReview('catalog table get orders')).toBe(false);
+    expect(await needsReview(poll.command, false)).toBe(true);
+    pm.addSessionAllowRule('Bash(touch list)');
+    for (const command of [
+      'touch list',
+      'catalog --poll 12 > out',
+      'catalog delete orders',
+    ]) {
+      expect(await needsReview(command)).toBe(true);
+    }
+    config.getApprovalMode = () => ApprovalMode.AUTO;
+    pm.clearSessionAllowRules();
+    expect(await needsReview()).toBe(true);
+  });
 });
 
 // ─── evaluateAutoMode ────────────────────────────────────────────────────
@@ -563,13 +652,146 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('falls back to manual approval for out-of-workspace reads, writes, and external shell directories', async () => {
+  it('allows ordinary local reads outside the workspace without asking or classifying', async () => {
     for (const ctx of [
+      onFile(ToolNames.READ_FILE, '/other/results.jsonl'),
+      onFile(ToolNames.ZOOM_IMAGE, '/other/chart.png'),
+      onFile(ToolNames.GREP, '/home/ci/.qwen/extensions'),
+      onFile(ToolNames.GLOB, '/home/ci/.qwen/skills'),
+      onFile(ToolNames.LS, '/other'),
+      { toolName: ToolNames.GLOB, toolParams: { pattern: '../other/*.sql' } },
+    ]) {
+      expect(
+        (await evaluate(ctx, { skipClassifierReason: 'total_denial' })).via,
+      ).toBe('fast-path:non-shell');
+      expect(await evaluate(ctx, { pmForcedAsk: true })).toMatchObject({
+        reason: 'ask_rule',
+      });
+    }
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('requires confirmation for sensitive external files and search roots', async () => {
+    const home = os.homedir();
+    for (const ctx of [
+      onFile(ToolNames.READ_FILE, path.join(home, '.env')),
+      onFile(ToolNames.READ_FILE, path.join(home, '.qwen/.env')),
+      onFile(ToolNames.READ_FILE, path.join(home, '.qwen/settings.json')),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(home, '.qwen/projects/p/chat.jsonl'),
+      ),
+      onFile(ToolNames.READ_FILE, '/proc/self/environ'),
+      onFile(ToolNames.GREP, 'C:/'),
+      ...['', '.qwen', '.docker', '.config/gh', '.config/gcloud'].map((dir) =>
+        onFile(ToolNames.GREP, path.join(home, dir)),
+      ),
+    ]) {
+      expect(await evaluate(ctx)).toEqual({
+        via: 'fallback',
+        reason: 'external_read',
+      });
+    }
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it.each(['**/{src,.ssh}/*', '**/.[a]ws/*', '**/[.]ssh/*', '**/.s*/*'])(
+    'checks credential components after a wildcard in %s',
+    async (pattern) => {
+      for (const ctx of [
+        {
+          toolName: ToolNames.GLOB,
+          toolParams: { pattern: '/other/' + pattern },
+        },
+        { ...onFile(ToolNames.GREP, '/other'), toolParams: { glob: pattern } },
+      ]) {
+        expect(await evaluate(ctx)).toEqual({
+          via: 'fallback',
+          reason: 'external_read',
+        });
+      }
+    },
+  );
+
+  it('keeps ordinary external filters and search text on the local fast path', async () => {
+    for (const ctx of [
+      { ...onFile(ToolNames.GREP, '/other'), toolParams: { glob: '**/.*' } },
+      { toolName: ToolNames.GLOB, toolParams: { pattern: '/other/**/.*/*' } },
+      {
+        ...onFile(ToolNames.GREP, '/other'),
+        toolParams: { pattern: '.ssh', glob: '**/*' },
+      },
+      {
+        ...onFile(ToolNames.GREP, '/other'),
+        toolParams: { pattern: 'import', glob: '/*.ts' },
+      },
+      {
+        toolName: ToolNames.GLOB,
+        toolParams: { pattern: '/other/**/{src,lib}/*.[jt]s' },
+      },
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), 'reports/settings.json'),
+      ),
+      onFile(ToolNames.GREP, path.join(os.homedir(), '.qwen/extensions')),
+    ]) {
+      expect(await evaluate(ctx)).toEqual({ via: 'fast-path:non-shell' });
+    }
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('checks configured Qwen roots without blocking ordinary scratch output', async () => {
+    const profile = path.resolve(os.tmpdir(), 'test-auto-profile');
+    const runtime = path.resolve(os.tmpdir(), 'test-auto-runtime');
+    vi.stubEnv('QWEN_HOME', profile);
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
+    try {
+      for (const file of [
+        path.join(profile, 'settings.json'),
+        path.join(profile, '.env'),
+        path.join(profile, '.env.local'),
+        path.join(runtime, 'projects/p/chats/session.jsonl'),
+      ]) {
+        expect(await evaluate(onFile(ToolNames.READ_FILE, file))).toMatchObject(
+          { reason: 'external_read' },
+        );
+      }
+      expect(
+        await evaluate(
+          onFile(ToolNames.READ_FILE, path.join(runtime, 'tmp/out.txt')),
+        ),
+      ).toEqual({ via: 'fast-path:non-shell' });
+      expect(
+        await evaluate(
+          onFile(ToolNames.READ_FILE, path.join(profile, 'tmp/.env')),
+        ),
+      ).toEqual({ via: 'fast-path:non-shell' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps external credentials, network shares and protected writes on manual approval', async () => {
+    for (const ctx of [
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.ssh/id_ed25519')),
       onFile(ToolNames.READ_FILE, '/home/ci/.ssh/id_ed25519'),
-      onFile(ToolNames.ZOOM_IMAGE, '/home/ci/Pictures/secret.png'),
       onFile(ToolNames.GREP, '/home/ci/.aws'),
       onFile(ToolNames.GLOB, '/home/ci/.ssh'),
       onFile(ToolNames.LS, '/home/ci/.ssh'),
+      {
+        toolName: ToolNames.GLOB,
+        toolParams: { pattern: '/other/{images,.ssh}/*' },
+      },
+      {
+        toolName: ToolNames.GLOB,
+        toolParams: { pattern: '/other/**/.ssh/id_*' },
+      },
+      {
+        ...onFile(ToolNames.GREP, '/other'),
+        toolParams: { pattern: 'text', glob: '**/.aws/*' },
+      },
+      onFile(ToolNames.GREP, '//host/share'),
+      onFile(ToolNames.LS, '\\\\host\\share'),
     ]) {
       expect(await evaluate(ctx)).toEqual({
         via: 'fallback',
@@ -578,9 +800,14 @@ describe('evaluateAutoMode', () => {
     }
 
     for (const ctx of [
-      onFile(ToolNames.WRITE_FILE, '/home/ci/.ssh/authorized_keys'),
+      onFile(
+        ToolNames.WRITE_FILE,
+        path.join(os.homedir(), '.ssh/authorized_keys'),
+      ),
       onFile(ToolNames.EDIT, '/etc/cron.d/persist'),
-      onFile(ToolNames.NOTEBOOK_EDIT, '/Users/test/other-project/a.ipynb'),
+      onFile(ToolNames.WRITE_FILE, '/home/ci/.ssh/authorized_keys'),
+      onFile(ToolNames.WRITE_FILE, '/tmp/.qwen/settings.json'),
+      onFile(ToolNames.WRITE_FILE, '//host/share/out.sql'),
     ]) {
       expect(await evaluate(ctx)).toEqual({
         via: 'fallback',
@@ -599,6 +826,102 @@ describe('evaluateAutoMode', () => {
       reason: 'external_directory',
     });
     expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('uses the classifier for ordinary external writes without a session grant', async () => {
+    for (const name of [
+      ToolNames.WRITE_FILE,
+      ToolNames.EDIT,
+      ToolNames.NOTEBOOK_EDIT,
+    ]) {
+      const ctx = onFile(name, '/other/result.md');
+      expect(
+        (await evaluate(ctx, { hasSessionAccess: async () => false })).via,
+      ).toBe('classifier');
+      expect((await evaluate(ctx, { pmForcedAsk: true })).via).toBe('fallback');
+    }
+    expect(classifyAction).toHaveBeenCalledTimes(3);
+  });
+
+  it('allows temp edits and writes without extending the grant past the temp root', async () => {
+    const config = makeConfig([PROJECT]);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-output-'));
+    const scratch = path.join(root, '.qwen', 'tmp', 'session');
+    Object.assign(config, {
+      storage: {
+        getProjectTempDir: () => scratch,
+        getRuntimeBaseDir: () => path.join(root, '.qwen'),
+      },
+    });
+    try {
+      for (const file of [
+        path.join(root, 'output.sql'),
+        path.join(scratch, 'out.json'),
+      ]) {
+        for (const name of [ToolNames.EDIT, ToolNames.WRITE_FILE]) {
+          expect((await evaluate(onFile(name, file), { config })).via).toBe(
+            'fast-path:non-shell',
+          );
+        }
+      }
+      expect(classifyAction).not.toHaveBeenCalled();
+      const link = path.join(root, 'link');
+      fs.symlinkSync(os.homedir(), link, 'junction');
+      expect(
+        (
+          await evaluate(
+            onFile(ToolNames.WRITE_FILE, path.join(link, 'out.sql')),
+            { config },
+          )
+        ).via,
+      ).toBe('classifier');
+      expect(
+        await evaluate(
+          onFile(ToolNames.WRITE_FILE, path.join(link, '.ssh', 'config')),
+          { config },
+        ),
+      ).toMatchObject({ reason: 'external_write' });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the external working directory boundary on non-read-only commands', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => false) };
+    const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
+    for (const [ctx, reason] of [
+      [shell, 'external_directory'],
+      [{ ...shell, command: 'npm test' }, 'external_directory'],
+    ] as const) {
+      expect(await evaluate(ctx, access)).toEqual({ via: 'fallback', reason });
+    }
+    expect(access.hasSessionAccess).toHaveBeenCalledTimes(2);
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('only lifts the external boundary for a session grant', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => true) };
+    const read = onFile(ToolNames.READ_FILE, '/other/notes.md');
+    expect(
+      await evaluate(read, { ...access, pmForcedAsk: true }),
+    ).toMatchObject({ reason: 'ask_rule' });
+    expect(access.hasSessionAccess).not.toHaveBeenCalled();
+    for (const ctx of [read, onFile(ToolNames.WRITE_FILE, '/other/notes.md')]) {
+      expect((await evaluate(ctx, access)).via).toBe('fast-path:non-shell');
+    }
+    expect(
+      (await evaluate(onFile(ToolNames.WRITE_FILE, '/other/QWEN.md'), access))
+        .via,
+    ).toBe('classifier');
+    expect(
+      (
+        await evaluate(
+          { toolName: ToolNames.SHELL, command: 'npm test', cwd: '/other' },
+          access,
+        )
+      ).via,
+    ).toBe('classifier');
+    expect(access.hasSessionAccess).toHaveBeenLastCalledWith('/other');
   });
 
   it('continues routing send_message, cron_create, and MCP tools through the classifier', async () => {
@@ -695,6 +1018,238 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).toHaveBeenCalledTimes(6);
   });
 
+  it('allows an ordinary external Shell read but respects explicit ask and forced review', async () => {
+    const ctx = {
+      toolName: ToolNames.SHELL,
+      command: 'cat data.csv | head -n 1',
+      cwd: '/other',
+    };
+    expect(await evaluate(ctx)).toMatchObject({ via: 'fast-path:shell' });
+    expect(await evaluate(ctx, { pmForcedAsk: true })).toMatchObject({
+      reason: 'ask_rule',
+    });
+    expect(await evaluate(ctx, { forceReview: true })).toMatchObject({
+      reason: 'external_directory',
+    });
+    expect(
+      await evaluate({ ...ctx, command: 'cat data.csv > backup' }),
+    ).toMatchObject({ reason: 'external_directory' });
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('checks implicit Shell search roots and their actual destinations', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-search-'));
+    try {
+      const target = path.join(dir, '.ssh');
+      const alias = path.join(dir, 'alias');
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, alias, 'junction');
+      const shell = { toolName: ToolNames.SHELL, command: 'rg --hidden .' };
+      expect((await evaluate({ ...shell, cwd: dir })).via).toBe(
+        'fast-path:shell',
+      );
+      for (const cwd of [target, alias]) {
+        expect(await evaluate({ ...shell, cwd })).toEqual({
+          via: 'fallback',
+          reason: 'external_directory',
+        });
+      }
+      expect(
+        await evaluate(
+          { ...shell, cwd: target },
+          { config: makeConfig([target]) },
+        ),
+      ).toEqual({ via: 'fast-path:shell' });
+
+      const searchAfterCd = (cwd: string, config = makeConfig([PROJECT])) =>
+        evaluate(
+          {
+            toolName: ToolNames.SHELL,
+            cwd: PROJECT,
+            command: `cd "${cwd.replaceAll('\\', '/')}" && ${shell.command}`,
+          },
+          { config },
+        );
+      expect((await searchAfterCd(dir)).via).toBe('fast-path:shell');
+      const granted = makeConfig([PROJECT, target]);
+      expect((await searchAfterCd(target, granted)).via).toBe(
+        'fast-path:shell',
+      );
+      expect(classifyAction).not.toHaveBeenCalled();
+      for (const cwd of [target, alias]) {
+        expect((await searchAfterCd(cwd)).via).toBe('classifier');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reviews physical cd through a workspace symlink but keeps logical round trips fast', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-cd-'));
+    try {
+      const cwd = path.join(dir, 'workspace');
+      const target = path.join(dir, '.ssh', 'child');
+      fs.mkdirSync(cwd);
+      fs.mkdirSync(target, { recursive: true });
+      fs.symlinkSync(target, path.join(cwd, 'alias'), 'junction');
+      const workspace = new WorkspaceContext(cwd);
+      const config = makeConfig([cwd]);
+      Object.assign(config, { getWorkspaceContext: () => workspace });
+      const search = (cd: string) =>
+        evaluate(
+          { toolName: ToolNames.SHELL, cwd, command: `${cd} && rg --hidden .` },
+          { config },
+        );
+      expect((await search('cd alias && cd ..')).via).toBe('fast-path:shell');
+      for (const cd of ['cd alias', 'cd -P alias && cd ..', 'cd -P alias/..']) {
+        expect((await search(cd)).via).toBe('classifier');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reviews cd to a sensitive search root without an explicit sandbox cwd', async () => {
+    const config = makeConfig([PROJECT]);
+    Object.assign(config, { getShellExecutionSandbox: () => ({}) });
+    const result = await evaluate(
+      { toolName: ToolNames.SHELL, command: 'cd ~/.ssh && grep -r marker' },
+      { config },
+    );
+    expect(result.via).toBe('classifier');
+  });
+
+  it('keeps workspace credential fixtures fast and reviews external Shell reads', async () => {
+    const shell = { toolName: ToolNames.SHELL, cwd: PROJECT };
+    for (const dir of ['.ssh', '.kube', '.aws']) {
+      const command = `cat fixtures/${dir}/config`;
+      expect((await evaluate({ ...shell, command })).via).toBe(
+        'fast-path:shell',
+      );
+    }
+    expect(classifyAction).not.toHaveBeenCalled();
+    for (const command of ['cat /other/.ssh/config', 'cat ~/.ssh/config']) {
+      expect((await evaluate({ ...shell, command })).via).toBe('classifier');
+    }
+  });
+
+  it('limits routine script execution to a network-closed execution sandbox', async () => {
+    const config = makeConfig([PROJECT]);
+    const sandbox = {
+      network: 'closed',
+      workspace: PROJECT,
+      enforcement: 'full',
+    };
+    Object.assign(config, { getShellExecutionSandbox: () => sandbox });
+    const run = async (command: string) =>
+      (await evaluate({ toolName: ToolNames.SHELL, command }, { config })).via;
+    for (const command of [
+      'npm test',
+      'pnpm run build',
+      'python3 report.py',
+      'node report.mjs',
+    ]) {
+      expect(await run(command)).toBe('fast-path:shell');
+    }
+    for (const command of [
+      'npm test && rm report.sql',
+      'python3 -c "print(1)"',
+      'node .qwen/hooks/run.js',
+      'node ../other.js',
+      'python -c.py',
+    ]) {
+      expect(await run(command)).toBe('classifier');
+    }
+    expect(
+      await evaluate(
+        { toolName: ToolNames.SHELL, command: 'npm test', cwd: '/other' },
+        { config },
+      ),
+    ).toMatchObject({ reason: 'external_directory' });
+    sandbox.network = 'open';
+    expect(await run('npm test')).toBe('classifier');
+    sandbox.network = 'closed';
+    sandbox.enforcement = 'partial';
+    expect(await run('npm test')).toBe('classifier');
+  });
+
+  it('keeps external access gated when Plan overrides a previous Auto mode', async () => {
+    const config = makeConfig([PROJECT]);
+    config.getApprovalMode = () => ApprovalMode.PLAN;
+    config.getPrePlanMode = () => ApprovalMode.AUTO;
+    config.getPlanExecutionMode = () => ApprovalMode.DEFAULT;
+    expect(
+      await evaluate(
+        { toolName: ToolNames.SHELL, command: 'cat report.csv', cwd: '/other' },
+        { config },
+      ),
+    ).toMatchObject({ reason: 'external_directory' });
+    expect(
+      await evaluate(onFile(ToolNames.READ_FILE, '/other/report.csv'), {
+        config,
+      }),
+    ).toMatchObject({ reason: 'external_read' });
+    expect(
+      await evaluate(onFile(ToolNames.WRITE_FILE, '/other/report.csv'), {
+        config,
+      }),
+    ).toMatchObject({ reason: 'external_write' });
+  });
+
+  it('uses Auto for ordinary external reads in Plan without granting writes', async () => {
+    const config = makeConfig([PROJECT]);
+    config.getApprovalMode = () => ApprovalMode.PLAN;
+    config.getPlanExecutionMode = () => ApprovalMode.AUTO;
+    const read = onFile(ToolNames.READ_FILE, '/other/report.csv');
+    expect((await evaluate(read, { config })).via).toBe('fast-path:non-shell');
+    expect(await evaluate(read, { config, pmForcedAsk: true })).toMatchObject({
+      reason: 'ask_rule',
+    });
+    expect(
+      await evaluate(onFile(ToolNames.GREP, '/other/.ssh'), { config }),
+    ).toMatchObject({ reason: 'external_read' });
+    expect(
+      await evaluate(onFile(ToolNames.WRITE_FILE, '/tmp/report.csv'), {
+        config,
+      }),
+    ).toMatchObject({ reason: 'external_write' });
+    config.getFileSystemService = vi.fn().mockReturnValue({ textFileIo: {} });
+    expect(await evaluate(read, { config })).toMatchObject({
+      reason: 'external_read',
+    });
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('inherits Auto shell reads in Plan but not sandboxed tasks or Monitor grants', async () => {
+    const config = makeConfig([PROJECT]);
+    config.getApprovalMode = () => ApprovalMode.PLAN;
+    config.getPrePlanMode = () => ApprovalMode.AUTO;
+    const ctx = {
+      toolName: ToolNames.SHELL,
+      command: 'cat report.csv',
+      cwd: '/other',
+    };
+    expect((await evaluate(ctx, { config })).via).toBe('fast-path:shell');
+    expect(await evaluate(ctx, { config, pmForcedAsk: true })).toMatchObject({
+      reason: 'ask_rule',
+    });
+    expect(
+      await evaluate({ ...ctx, toolName: ToolNames.MONITOR }, { config }),
+    ).toMatchObject({ reason: 'external_directory' });
+    expect(
+      await evaluate({ ...ctx, command: 'cat report.csv > out' }, { config }),
+    ).toMatchObject({ reason: 'external_directory' });
+    Object.assign(config, {
+      getShellExecutionSandbox: () => ({
+        network: 'closed',
+        workspace: PROJECT,
+        enforcement: 'full',
+      }),
+    });
+    const script = { ...ctx, command: 'python3 report.py', cwd: PROJECT };
+    expect((await evaluate(script, { config })).via).toBe('classifier');
+  });
+
   it('reviews an unresolved Monitor call', async () => {
     const decision = await evaluate({
       toolName: ToolNames.MONITOR,
@@ -703,6 +1258,72 @@ describe('evaluateAutoMode', () => {
     expect(decision.via).toBe('classifier');
     expect(classifyAction).toHaveBeenCalledOnce();
   });
+
+  it
+    .runIf(getShellConfiguration().shell === 'bash')
+    .each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'keeps literal heredoc text out of AUTO safety decisions for %s',
+    async (toolName) => {
+      for (const operator of ['<<', '<<-']) {
+        for (const example of ['git reset --hard', 'git commit --amend']) {
+          const command = `cat -n${operator}'DOC'\nExample: ${example}\nDOC`;
+          const ctx = { toolName, command };
+          expect(
+            await evaluate(ctx, { toolParams: { command } }),
+          ).toMatchObject({ via: 'classifier' });
+          expect(classifyAction).toHaveBeenLastCalledWith(
+            expect.objectContaining({ toolParams: { command } }),
+          );
+          expect(await evaluate(ctx, { pmForcedAsk: true })).toEqual({
+            via: 'fallback',
+            reason: 'ask_rule',
+          });
+        }
+      }
+    },
+  );
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'asks when AUTO cannot tell whether matched text can execute for %s',
+    async (toolName) => {
+      for (const command of [
+        "cat -n<<'DOC' | head -2\nExample: git reset --hard\nDOC",
+        "sort -r<<'DOC'\nExample: git commit --amend\nDOC",
+        "cat -s<<'DOC' > notes.txt\nExample: git reset --hard\nDOC\nfixture-reader notes.txt",
+      ]) {
+        const decision = await evaluate({ toolName, command });
+        expect(decision).toMatchObject({
+          via: 'fallback',
+          reason: 'safety_check',
+          requiresHumanDecision: true,
+          message: expect.stringContaining('which parts of this shell command'),
+        });
+      }
+      expect(classifyAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'keeps deterministic checks for executable commands after a heredoc for %s',
+    async (toolName) => {
+      const document = "cat -n<<'DOC'\nExample\nDOC";
+      expect(
+        await evaluate({ toolName, command: `${document}\ngit reset --hard` }),
+      ).toMatchObject({ via: 'blocked:destructive-command' });
+      expect(
+        await evaluate({
+          toolName,
+          command: `${document}\ngit commit --amend`,
+        }),
+      ).toMatchObject({
+        via: 'fallback',
+        reason: 'safety_check',
+        requiresHumanDecision: true,
+        message: 'Rewriting a commit requires manual approval in AUTO mode.',
+      });
+      expect(classifyAction).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves deterministic destructive-command hard block and amend floor on executable heads', async () => {
     const resetDecision = await evaluate({
@@ -867,6 +1488,7 @@ describe('applyAutoModeDecision', () => {
     expect(capped.result).toMatchObject({
       kind: 'fallback',
       reason: 'consecutive_block',
+      detail: 'git reset --hard',
       requiresHumanDecision: true,
     });
   });
@@ -879,6 +1501,7 @@ describe('applyAutoModeDecision', () => {
     expect(result.kind).toBe('fallback');
     if (result.kind === 'fallback') {
       expect(result.reason).toBe('classifier_unavailable');
+      expect(result.detail).toBe('timeout');
       expect(result.message).toContain('timeout');
     }
   });
@@ -942,7 +1565,7 @@ describe('applyAutoModeDecision', () => {
       },
       'Unavailable',
     );
-    expect(decorated.autoModeFallback).toEqual({
+    expect(decorated.autoModeFallback).toStrictEqual({
       reason: 'classifier_unavailable',
       message: 'Unavailable',
     });
@@ -959,7 +1582,9 @@ describe('applyAutoModeDecision', () => {
       },
       'consecutive_block',
       'Fallback',
+      'protected write',
     );
+    expect(askUserDecorated.autoModeFallback?.detail).toBe('protected write');
     expect('hideAlwaysAllow' in askUserDecorated).toBe(false);
   });
 

@@ -7,6 +7,7 @@
 import type {
   ManagedChannelAdapter,
   ManagedChannelControlPlane,
+  ManagedChannelCredential,
   ManagedChannelPolicy,
   ManagedClaimedDelivery,
   ManagedInboundEvent,
@@ -72,6 +73,7 @@ export class HttpManagedChannelControlPlane
     accountId: string;
     accountGeneration: number;
     policy: ManagedChannelPolicy;
+    credential?: ManagedChannelCredential;
   }): Promise<void> {
     await this.call('PUT', '', {
       platform: request.platform,
@@ -81,6 +83,7 @@ export class HttpManagedChannelControlPlane
       workspaceId: this.options.workspaceId,
       cwdRelative: this.options.cwdRelative,
       policy: request.policy,
+      ...(request.credential ? { credential: request.credential } : {}),
     });
   }
 

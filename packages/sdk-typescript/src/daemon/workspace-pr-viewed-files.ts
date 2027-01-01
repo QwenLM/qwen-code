@@ -10,6 +10,7 @@ export interface DaemonWorkspacePrFileViewedRequest {
   path: string;
   viewed: boolean;
   repo?: string;
+  expectedPrNodeId?: string;
 }
 
 export interface DaemonWorkspacePrFileViewedResult {
@@ -68,6 +69,24 @@ export function isDaemonWorkspacePrFileViewedResult(
   return value['viewedState'] === expectedState;
 }
 
+export function resolveWorkspacePrFileViewedRepo(
+  request: DaemonWorkspacePrFileViewedRequest,
+  options?: DaemonWorkspacePrFileViewedOptions,
+): string | undefined {
+  const reqRepo =
+    request.repo !== undefined && request.repo !== ''
+      ? request.repo
+      : undefined;
+  const optRepo =
+    options?.repo !== undefined && options.repo !== ''
+      ? options.repo
+      : undefined;
+  if (reqRepo !== undefined && optRepo !== undefined && reqRepo !== optRepo) {
+    throw new Error('`repo` in request conflicts with options.repo.');
+  }
+  return reqRepo ?? optRepo;
+}
+
 export async function requestWorkspaceGitHubPrFileViewed(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
   encodedWorkspaceSelector: string,
@@ -82,18 +101,15 @@ export async function requestWorkspaceGitHubPrFileViewed(
   if (typeof request.viewed !== 'boolean') {
     throw new Error('PR file viewed flag must be a boolean.');
   }
-  const reqRepo =
-    request.repo !== undefined && request.repo !== ''
-      ? request.repo
-      : undefined;
-  const optRepo =
-    options?.repo !== undefined && options.repo !== ''
-      ? options.repo
-      : undefined;
-  if (reqRepo !== undefined && optRepo !== undefined && reqRepo !== optRepo) {
-    throw new Error('`repo` in request conflicts with options.repo.');
+  if (
+    request.expectedPrNodeId !== undefined &&
+    (typeof request.expectedPrNodeId !== 'string' ||
+      request.expectedPrNodeId.trim().length === 0)
+  ) {
+    throw new Error('`expectedPrNodeId` must be a non-empty string.');
   }
-  const repo = reqRepo ?? optRepo;
+  const expectedPrNodeId = request.expectedPrNodeId?.trim();
+  const repo = resolveWorkspacePrFileViewedRepo(request, options);
 
   const result = await client.workspaceJsonRequest<unknown>(
     encodedWorkspaceSelector,
@@ -105,6 +121,7 @@ export async function requestWorkspaceGitHubPrFileViewed(
         path: request.path,
         viewed: request.viewed,
         ...(repo !== undefined ? { repo } : {}),
+        ...(expectedPrNodeId !== undefined ? { expectedPrNodeId } : {}),
       },
       mode: 'rest',
       timeoutMs: PR_FILE_VIEWED_MUTATION_TIMEOUT_MS,

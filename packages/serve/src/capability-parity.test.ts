@@ -22,11 +22,11 @@ import {
   HOSTED_CRON_CREATE_TOOL,
   HOSTED_MEMBER_BOARD_TOOLS,
   HOSTED_MEMBER_COMMAND_TOOL_NAMES,
-  HOSTED_WORKFLOW_TOOL,
   HOSTED_WORKSPACE_FILE_TOOLS,
   HOSTED_WORKSPACE_READ_TOOLS,
   HOSTED_WORKSPACE_SHELL_TOOLS,
 } from './hosted-workspace-tool-turn.js';
+import { HOSTED_WORKFLOW_TOOL } from './hosted-workflow-launch.js';
 import {
   HOSTED_TEAM_PLAN_TOOL,
   HOSTED_TEAM_TOOLS,
@@ -215,6 +215,10 @@ describe('capability parity matrix', () => {
     [
       'workspace_archived_session_export',
       { standing: 'managed', evidence: 'surface:ITEM_LIST' },
+    ],
+    [
+      'session_mid_turn_send_now',
+      { standing: 'managed', evidence: 'surface:USER_MESSAGE_COMMAND' },
     ],
     [
       'session_worktree_persistence_v1',

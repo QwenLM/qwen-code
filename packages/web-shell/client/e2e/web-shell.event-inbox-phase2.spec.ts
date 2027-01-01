@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
@@ -204,6 +205,7 @@ for (const vp of viewports) {
       agreementRate: 0.83,
       contradictionCount: 1,
       replaySummary: {
+        id: sampleReplayReport.id,
         corpusDigest: sampleReplayReport.corpusDigest,
         sampleCount: sampleReplayReport.sampleCount,
         matchedCount: sampleReplayReport.matchedCount,
@@ -398,6 +400,82 @@ for (const vp of viewports) {
 
     // Open Learning tab
     await agent.getByTestId('inbox-scheduler-tab-learning').click();
+    const scope = {
+      workspaceId: 'project',
+      eventKind: 'pr_attention',
+      prSignal: 'failingCi',
+    };
+    const item = { ...scope, routine: 'maintenance', preference: 'flash' };
+    const input = { ...scope, source: 'user_preference', text: '维护用 Flash' };
+    const token = 'a'.repeat(64);
+    const version = 'bb0645b1-bd36-41aa-a366-c927093dbfb9';
+    const writes: unknown[] = [];
+    await page.route('**/daemon/inbox/agent/manage/knowledge/*', (route) => {
+      const req = route.request();
+      const body: unknown = req.postDataJSON();
+      if (req.url().endsWith('/list')) {
+        expect(body).toEqual({ workspaceId: 'project' });
+        return route.fulfill({
+          json: { revision: version, items: writes.length === 1 ? [item] : [] },
+        });
+      }
+      if (req.url().endsWith('/preview')) {
+        expect(body).toEqual(input);
+        return route.fulfill({
+          json: {
+            token,
+            drafts: [
+              {
+                ...item,
+                source: input.source,
+                status: 'draft',
+                grantsAuthority: false,
+                untrusted: true,
+                supportCount: 0,
+                evidenceFingerprints: [],
+                fingerprint: 'b'.repeat(64),
+                reviewReason: null,
+                confidence: 'explicit',
+              },
+            ],
+          },
+        });
+      }
+      writes.push(body);
+      return route.fulfill({
+        json: req.url().endsWith('/save') ? { saved: true } : { revoked: true },
+      });
+    });
+    const filter = agent.getByLabel('Filter by project');
+    await filter.selectOption('project');
+    await agent
+      .locator('select')
+      .filter({ hasText: 'Any PR signal' })
+      .selectOption('failingCi');
+    const preference = agent.getByRole('textbox', {
+      name: 'PR model preferences',
+    });
+    await preference.fill(input.text);
+    await agent.getByText('Preview preference', { exact: true }).click();
+    await expect(
+      agent.getByText('Maintenance · Flash', { exact: true }),
+    ).toBeVisible();
+    await expect(agent).not.toContainText(token);
+    expect(writes).toEqual([]);
+    await assertZeroOverflow();
+    await agent.getByText('Confirm save', { exact: true }).click();
+    await expect(preference).toHaveValue('');
+    const savedPreference = agent.getByText('Failing CI · Maintenance · Flash');
+    await expect(savedPreference).toBeVisible();
+    await agent.getByText('Revoke', { exact: true }).click();
+    expect(writes).toEqual([{ preview: input, token, confirmed: true }]);
+    await assertZeroOverflow();
+    await agent.getByText('Confirm revocation', { exact: true }).click();
+    await expect(savedPreference).toHaveCount(0);
+    await expect(preference).toBeEnabled();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual({ item, revision: version, confirmed: true });
+    await filter.selectOption('');
     const proposalCard = agent.getByTestId('inbox-proposal-card-prop-1');
     await expect(proposalCard).toBeVisible();
     await expect(
@@ -420,7 +498,13 @@ for (const vp of viewports) {
     await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
       '409',
     );
-    expect(decideBodies).toEqual([{ settingsRevision: 1, choice: 'accept' }]);
+    expect(decideBodies).toEqual([
+      {
+        settingsRevision: 1,
+        choice: 'accept',
+        expectedReplayId: 'rep-1',
+      },
+    ]);
 
     // Second Accept uses refreshed revision 2 and succeeds -> Rollback works
     await proposalCard
@@ -429,7 +513,11 @@ for (const vp of viewports) {
     await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
       'Proposal accepted',
     );
-    expect(decideBodies[1]).toEqual({ settingsRevision: 2, choice: 'accept' });
+    expect(decideBodies[1]).toEqual({
+      settingsRevision: 2,
+      choice: 'accept',
+      expectedReplayId: 'rep-1',
+    });
 
     await agent.getByLabel('Proposal status').selectOption('accepted');
     await expect(proposalCard).toBeVisible();
@@ -443,8 +531,23 @@ for (const vp of viewports) {
     // Experience CRUD + Backfill + Clear
     const expCard = agent.getByTestId('inbox-experience-card-exp-1');
     await expect(expCard).toContainText('ep-1');
+    await expCard.getByText('Preview SKILL.md draft').press('Enter');
+    const download = expCard.getByRole('link', {
+      name: 'Download draft (not installed)',
+    });
+    await expect(download).toBeVisible();
+    await assertZeroOverflow();
+    const downloaded = page.waitForEvent('download');
+    await download.click();
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toBe('SKILL.md');
+    const draft = await readFile(await file.path(), 'utf8');
+    expect(draft).toBe(await expCard.locator('pre').textContent());
+    expect(draft).toContain(experiences[0]!.guidance);
+    expect(draft).not.toContain('ep-1');
     await expCard.getByRole('button', { name: 'Stale', exact: true }).click();
     await expect(expCard).toContainText('Stale');
+    await expect(download).toHaveCount(0);
 
     const backfill = agent.getByTestId('inbox-backfill-panel');
     await backfill

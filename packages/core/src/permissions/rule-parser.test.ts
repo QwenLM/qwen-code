@@ -51,6 +51,18 @@ describe('root directory permissions', () => {
   });
 });
 
+// A pathless glob search prompts with no concrete path in its permission
+// context. `Read` is a meta-category covering every read tool, so persisting it
+// there would allow reads of any path; the prompt has to stay one-time.
+describe('path tools without a concrete path', () => {
+  it.each(['glob', 'grep_search'])(
+    'does not persist a tool-wide rule for %s',
+    (toolName) => {
+      expect(buildPermissionRules({ toolName })).toEqual([]);
+    },
+  );
+});
+
 // A lone CR right after a clobber operator is the whole redirect target: bash
 // writes a file named `\r`, so the CR stays in the segment instead of being
 // dropped as a line ending. `1>|` and `2>|` name it exactly as `>|` does.

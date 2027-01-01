@@ -33,6 +33,7 @@ import {
   createSessionPrActions,
   SESSION_PR_ACTIONS_FEATURE,
   SESSION_PR_MERGE_FEATURE,
+  SESSION_PR_RETARGET_FEATURE,
   type SessionPrActionHandlers,
 } from '../sidebar/session-pr-actions';
 import {
@@ -51,6 +52,7 @@ import {
 } from './actions';
 import { statusMessages, statusPrompt } from './messages';
 import type { PrBarDirectActionsHostContext } from './pr-bar-direct-actions';
+import { resolvePrPromptLanguage } from './pr-prompt-language';
 import {
   extractPrActionTemplates,
   serializePrActionTemplates,
@@ -62,15 +64,15 @@ import {
   type PrSuggestionFillHostHooks,
   type PrSuggestionFillTracker,
 } from './pr-suggestion-fill';
+import type { InboxPrSyncClient } from '../event-inbox/event-inbox-pr-sync';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 
 export function usePrSuggestionFillHost(
   connectionRef: { readonly current: { readonly sessionId?: string } },
   getWorkspaceCwd: () => string | undefined,
-  editorRef: { readonly current: { clear(): void } | null },
 ): PrSuggestionFillHostHooks {
   const [host] = useState(() =>
-    createPrSuggestionFillHost(connectionRef, getWorkspaceCwd, editorRef),
+    createPrSuggestionFillHost(connectionRef, getWorkspaceCwd),
   );
   return host;
 }
@@ -85,13 +87,15 @@ export interface StatusTailPrHost extends HostSessionPrRefreshHost {
   expandCollapsed?: boolean;
   workspace?: {
     readonly client: Pick<DaemonClient, 'workspaceByCwd'> &
-      Partial<Pick<DaemonClient, 'workspaceJsonRequest'>>;
+      Partial<Pick<DaemonClient, 'workspaceJsonRequest'>> &
+      InboxPrSyncClient;
     readonly capabilities?: HostSessionPrRefreshHost['workspaceCapabilities'] & {
       readonly features?: readonly string[];
     };
   };
   client?: Pick<DaemonClient, 'workspaceByCwd'> &
-    Partial<Pick<DaemonClient, 'workspaceJsonRequest'>>;
+    Partial<Pick<DaemonClient, 'workspaceJsonRequest'>> &
+    InboxPrSyncClient;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
   onRefreshed?: () => void;
   canSaveTemplate?: boolean;
@@ -178,6 +182,11 @@ export function useStatusTail(options: Options) {
     options.primary && !workspaceSettingsState.error
       ? workspaceSettingsState.status
       : options.qualifiedWorkspaceSettings;
+  const promptLanguage = resolvePrPromptLanguage({
+    uiLanguage: options.language,
+    settings,
+  });
+  const promptText = statusMessages[promptLanguage];
   const checkout =
     options.worktreeResolvedSessionId === connection.sessionId &&
     gitDiffWorkspaceCwd
@@ -274,6 +283,8 @@ export function useStatusTail(options: Options) {
               prHostFeatures?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
             sessionPrMergeEnabled:
               prHostFeatures?.includes(SESSION_PR_MERGE_FEATURE) === true,
+            sessionPrRetargetEnabled:
+              prHostFeatures?.includes(SESSION_PR_RETARGET_FEATURE) === true,
             standalone: prHostStandalone,
             refreshWorkspace,
           },
@@ -423,6 +434,9 @@ export function useStatusTail(options: Options) {
                 : prHost?.openPrLink,
           onRefreshPr: effectiveOnRefreshPr,
           directActionsHost: effectiveDirectActionsHost,
+          inboxSyncClient: prHostClient,
+          inboxSyncWorkspaces:
+            prHostWorkspaces ?? prHostWorkspaceCapabilities?.workspaces,
           actionTemplates:
             options.prOptions.actionTemplates !== undefined
               ? options.prOptions.actionTemplates
@@ -430,12 +444,16 @@ export function useStatusTail(options: Options) {
           onSaveTemplate: effectiveOnSaveTemplate,
           requiresTemplateModeConfirmation: !prActionTemplatesConfigured,
           focusEditor: () => editorRef.current?.focus?.(),
+          promptLanguage: options.prOptions.promptLanguage ?? promptLanguage,
+          sessionTarget: options.prOptions.sessionTarget ?? {
+            sessionId: connection.sessionId,
+            workspaceCwd: options.workspaceCwd,
+          },
         }
       : undefined;
 
   const quick = usePrSuggestions(
-    visible &&
-      connection.sessionId &&
+    connection.sessionId &&
       options.workspaceCwd &&
       summary?.sessionId === connection.sessionId &&
       summary.workspaceCwd === options.workspaceCwd
@@ -443,6 +461,7 @@ export function useStatusTail(options: Options) {
       : undefined,
     options.language,
     prOptionsWithBindings,
+    Boolean(visible),
     (button) => setTrigger(button),
     prFillTracker,
   );
@@ -514,7 +533,7 @@ export function useStatusTail(options: Options) {
               if (Date.now() >= expires || !editor || editor.getText() !== '')
                 return;
               options.expand();
-              editor.insertText(statusPrompt(text, action));
+              editor.insertText(statusPrompt(promptText, action));
             }}
           />
         );
@@ -577,8 +596,9 @@ export function useStatusTail(options: Options) {
         leading
       ),
     intents,
-    prBar: quick?.bar,
+    prBar: quick?.recovery ?? quick?.bar,
     prDetails: quick?.details,
+    promptLanguage,
     hasStatusActions: items.length > 0,
   };
 }

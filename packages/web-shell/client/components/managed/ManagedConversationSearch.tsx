@@ -19,6 +19,7 @@ import {
   findConversationSearchMatch,
   type ConversationSearchMatch,
 } from '../../utils/conversation-search-snippet';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote';
 import { useConversationSearchI18n } from '../conversation-search-i18n';
 import { DialogShell } from '../dialogs/DialogShell';
 import type { MessageListHandle } from '../MessageList';
@@ -119,7 +120,11 @@ function extractSearchResults(
     ) {
       hit = cached.hit;
     } else {
-      const match = findConversationSearchMatch(message.content, pattern);
+      const searchableContent =
+        message.role === 'user'
+          ? stripReplyQuotesForPreview(message.content)
+          : message.content;
+      const match = findConversationSearchMatch(searchableContent, pattern);
       hit = match
         ? {
             key: message.id,

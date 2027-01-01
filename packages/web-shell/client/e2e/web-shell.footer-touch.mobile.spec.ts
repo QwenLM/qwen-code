@@ -8,7 +8,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('keeps the footer timestamp visible without hover on touch devices @smoke', async ({
+test('keeps the footer timestamp visible without hover on touch devices', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

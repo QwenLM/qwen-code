@@ -90,6 +90,19 @@ export function getEffortDisplay(config: Config): {
   return { currentEffort };
 }
 
+export function formatEffortPolicyLockedMessage(
+  tier: ReasoningEffort,
+  applied: boolean,
+): string {
+  if (!applied) {
+    return t('Thinking is still off: the reasoning effort was not applied.');
+  }
+  return t(
+    'Reasoning effort set to {{tier}} for this session, but system policy prevents saving it.',
+    { tier },
+  );
+}
+
 export function formatEffortChangeMessage(
   config: Config,
   tier: ReasoningEffort,

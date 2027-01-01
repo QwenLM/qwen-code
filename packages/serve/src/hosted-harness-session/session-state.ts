@@ -25,6 +25,7 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedWakeTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { SseAdmissionCaps } from '../daemon-status.js';
 import type { HostedActionParkRefusal } from '../hosted-action-parking.js';
@@ -65,6 +66,7 @@ import type {
   HostedApprovalWaiters,
 } from '../hosted-tool-approval.js';
 import type { HostedCleanupHold } from '../hosted-turn-cleanup.js';
+import type { HostedWorkspaceRules } from '../hosted-workspace-rules.js';
 import type {
   HostedShellTurnOptions,
   HostedWorkspaceToolProfile,
@@ -72,6 +74,14 @@ import type {
 import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import type { HostedSessionTokenCountsAnchor } from '../hosted-turn-token-counts.js';
 import type { HostedEventIngest } from './event-ingest.js';
+
+/** A Turn that waits between its saved tool results and its next model request. */
+export interface HostedStepBoundary {
+  readonly promptId: string;
+  readonly held: () => boolean;
+  /** True ends this Harness's part of the Turn for good. */
+  readonly freeze: () => boolean;
+}
 
 export interface HostedSession {
   placement?: HostedHarnessPlacement;
@@ -82,6 +92,8 @@ export interface HostedSession {
    * uncertain; this field is only the resident's handle to it.
    */
   suspension?: SessionSuspension;
+  /** Tries to give the Turn that waits at a step boundary to another Harness. */
+  handOverStep?: (step: HostedStepBoundary) => Promise<void>;
   ownershipRelease?: {
     operationId: string;
     proof?: HostedHarnessReleaseReceipt['commitProof'];
@@ -135,6 +147,11 @@ export interface HostedSession {
     nonAbortable?: 'file_rewind';
     /** Foreground child results the Turn waits for; while any, it takes no Turn slot. */
     childWaits?: number;
+    /** Lets the load that resumed this Turn answer. Only a relay that has the
+     * Session loaded can end a wait for a child. */
+    childWaitStarted?: () => void;
+    /** Requests immediate consumption of queued user messages during an open model stream. */
+    sendQueuedUserMessagesNow?: () => boolean;
   };
   deadlineTimer?: NodeJS.Timeout;
   admissions: Map<string, { digest: string; lastEventId: number }>;
@@ -146,10 +163,18 @@ export interface HostedSession {
   recoveryReason?: string;
   /** Original prompt parked by a Broker that has yet to adopt its Runtime. */
   runtimeRecoveryPromptId?: string;
+  /** The Turn a recovery last took up, with its `turnProgress` at that time. */
+  takenUp?: {
+    promptId: string;
+    progress: number;
+    /** The recovery replaced a writer that had stopped. */
+    replacedWriter: boolean;
+  };
   /** The one A6 block whose pre-aborted managed cancel can still settle. */
   recoveryCancelPromptId?: string;
   toolProfile?: HostedWorkspaceToolProfile | typeof HOSTED_MCP_PROFILE;
   foregroundOnly?: boolean;
+  askUserQuestionEnabled?: boolean;
   publicChildAgentsVersion?: 1;
   externalPackageChildren?: true;
   publicChildModelRoute?: PublicChildModelRoute;
@@ -204,6 +229,12 @@ export interface HostedSession {
    * describes the host and counts only beside it.
    */
   childSnapshots?: boolean;
+  /**
+   * #22906: the control plane lets this Session delegate work to another
+   * Workspace. Every create or load restates it and nothing persists it.
+   */
+  crossWorkspaceDelegation?: boolean;
+  sameWorkspaceWorktreeDelegation?: boolean;
   /** Depth of this Session in its child tree; absent or 0 is the root. */
   childDepth?: number;
   /** Tool-arm results answered by a turn; flushed at that turn's settle. */
@@ -237,6 +268,15 @@ export interface HostedSession {
   workspaceContext?: string;
   /** The user instructions the Session pinned at creation, if any. */
   userInstructions?: string;
+  /** The Workspace rules the Session pinned at creation, if any. */
+  rules?: HostedWorkspaceRules;
+  /** The last host instructions a Turn read; each Turn names its own text. */
+  hostInstructions?: { readonly digest: string; readonly text: string };
+  /** What the Store froze for the last Turn this Harness started itself. */
+  wakeSettings?: {
+    readonly promptId: string;
+    readonly value: ManagedWakeTurnSettings;
+  };
   monitorWake?: HostedMonitorWakeScheduler;
   /** The shared aftermath of a wake turn that died inside its attempt:
    * settles its run, its parked Runtime executions and the consume write,

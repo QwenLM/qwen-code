@@ -300,6 +300,7 @@ function SubagentDetailContent({
         loadingTranscript={connection.loadingTranscript}
         catchingUp={connection.catchingUp}
         isResponding={isRunning}
+        isChildSession
         activeTurnStartedAt={isRunning ? rootTool.startTime : undefined}
         workspaceCwd={connection.workspaceCwd || ''}
         hideSessionTimeline
@@ -612,12 +613,30 @@ export function SubagentDetail({
             markCancelled();
           };
 
+  // A streamed round suppresses its canonical replay on the live connection.
+  // Codex uses one round for all commentary, tools and the final answer.
+  const rawExecutor =
+    rootTool.rawOutput &&
+    typeof rootTool.rawOutput === 'object' &&
+    (rootTool.rawOutput as Record<string, unknown>)['type'] === 'task_execution'
+      ? (rootTool.rawOutput as Record<string, unknown>)['executor']
+      : undefined;
+  const executesCodex =
+    rawExecutor === 'codex' ||
+    (rawExecutor === undefined && rootTool.args?.subagent_type === 'codex');
+  const settledCodex =
+    executesCodex &&
+    resolution.status !== 'running' &&
+    resolution.status !== 'paused';
+  const clientId = settledCodex
+    ? `${instance.clientId}-final`
+    : instance.clientId;
   return (
     <DaemonSessionProvider
-      key={`${instance.key}:${resolution.sessionId}`}
+      key={`${clientId}:${resolution.sessionId}`}
       sessionId={resolution.sessionId}
       workspaceCwd={workspaceCwd}
-      clientId={instance.clientId}
+      clientId={clientId}
       maxQueued={256}
       maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
       subagentTranscriptMode="full"

@@ -64,8 +64,23 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsAskUserQuestionControl() {
+        return call(delegate::supportsAskUserQuestionControl);
+    }
+
+    @Override
     public boolean supportsLiveApprovalSelection() {
         return call(delegate::supportsLiveApprovalSelection);
+    }
+
+    @Override
+    public boolean supportsCrossWorkspaceDelegation() {
+        return call(delegate::supportsCrossWorkspaceDelegation);
+    }
+
+    @Override
+    public boolean supportsSameWorkspaceWorktreeDelegation() {
+        return call(delegate::supportsSameWorkspaceWorktreeDelegation);
     }
 
     @Override
@@ -84,13 +99,43 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsExternalShellApprovalSelection() {
+        return call(delegate::supportsExternalShellApprovalSelection);
+    }
+
+    @Override
     public boolean supportsModelSelection() {
         return call(delegate::supportsModelSelection);
     }
 
     @Override
+    public boolean supportsShellEnvironment() {
+        return call(delegate::supportsShellEnvironment);
+    }
+
+    @Override
+    public boolean supportsHostInstructions() {
+        return call(delegate::supportsHostInstructions);
+    }
+
+    @Override
+    public boolean supportsDisabledSkills() {
+        return call(delegate::supportsDisabledSkills);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return call(delegate::supportsReasoningEffort);
+    }
+
+    @Override
+    public boolean supportsHostModelCatalog() {
+        return call(delegate::supportsHostModelCatalog);
+    }
+
+    @Override
+    public boolean supportsModelReasoning() {
+        return call(delegate::supportsModelReasoning);
     }
 
     @Override
@@ -106,6 +151,16 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsUserMessageQueue() {
         return call(delegate::supportsUserMessageQueue);
+    }
+
+    @Override
+    public boolean supportsUserMessageSendNow() {
+        return call(delegate::supportsUserMessageSendNow);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return call(() -> delegate.sendUserMessagesNow(tenantId, sessionId));
     }
 
     @Override
@@ -226,12 +281,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
             var prepared = delegate.prepareContextCompression(tenantId, sessionId, body);
             return () -> call(prepared::submit);
         });
-    }
-
-    @Override
-    public Map<String, Object> runContextCompression(String tenantId, String sessionId,
-            Map<String, Object> body) {
-        return call(() -> delegate.runContextCompression(tenantId, sessionId, body));
     }
 
     @Override
@@ -466,6 +515,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public RecoveryStatus confirmRecovery(String tenantId, String sessionId, String promptId) {
+        return call(() -> delegate.confirmRecovery(tenantId, sessionId, promptId));
+    }
+
+    @Override
     public RecoveryStatus inspectUnattachedRecovery(SessionRecord session, String promptId) {
         return call(() -> delegate.inspectUnattachedRecovery(session, promptId));
     }
@@ -567,11 +621,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public String writerIdentity() {
         return call(delegate::writerIdentity);
-    }
-
-    @Override
-    public boolean activateForWake(String tenantId, String sessionId) {
-        return call(() -> delegate.activateForWake(tenantId, sessionId));
     }
 
     @Override

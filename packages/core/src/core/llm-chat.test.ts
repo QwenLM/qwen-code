@@ -3682,6 +3682,36 @@ describe('LlmChat', async () => {
       );
     });
 
+    it('pairs context details with usage across config refresh and unmetered sends', async () => {
+      chat.setSystemInstruction('first');
+      mockStream(textStream('response', { promptTokenCount: 42 }));
+      await sendDrain('hello', 'counted');
+      const prompt = chat.getLastPromptSnapshot();
+      expect(prompt?.systemInstruction).toBe('first');
+      expect(prompt?.contents).toEqual([userText('hello')]);
+      chat.setHistory(chat.getHistory(), [], { preserveCountedPrompt: true });
+      expect(chat.getLastPromptSnapshot()).toBe(prompt);
+
+      chat.setSystemInstruction('second');
+      chat.enablePermissionContext();
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.AUTO);
+      mockStream(textStream('unmetered'));
+      await sendDrain('again', 'no-usage');
+      expect(chat.getLastPromptTokenCount()).toBeGreaterThan(42);
+      expect(chat.getLastPromptSnapshot()).toBe(prompt);
+      expect(prompt?.promptTokenCount).toBe(42);
+      mockStream(textStream('reply', { promptTokenCount: 42 }));
+      await sendDrain('last', 'same-count');
+      expect(chat.getLastPromptSnapshot()?.systemInstruction).toBe('second');
+      chat.setHistory([]);
+      expect(chat.getLastPromptSnapshot()).toBeUndefined();
+      mockStream(textStream('reply', { promptTokenCount: 42 }));
+      await sendDrain('new', 'new-count');
+      expect(chat.getLastPromptSnapshot()).toBeDefined();
+      chat.seedResumeTokenCounts(42, 0);
+      expect(chat.getLastPromptSnapshot()).toBeUndefined();
+    });
+
     it('retains unchanged memory snapshots and appends only the latest revision', async () => {
       let catalog = 'first catalog';
       mockConfig.getAutoMemoryContext = () => catalog;
@@ -16510,7 +16540,34 @@ describe('LlmChat', async () => {
       expectStreamCalls(5);
     });
 
-    it('should pop dangling recovery message and emit STOP chunk when recovery throws', async () => {
+    it.each([
+      FinishReason.STOP,
+      FinishReason.SAFETY,
+      FinishReason.IMAGE_SAFETY,
+      FinishReason.IMAGE_RECITATION,
+      FinishReason.IMAGE_PROHIBITED_CONTENT,
+      FinishReason.IMAGE_OTHER,
+    ])(
+      'keeps %s when transport fails after recovery closes',
+      async (reason) => {
+        serveStreams(
+          truncated('initial'),
+          truncated('escalated'),
+          streamThenThrow(
+            [textChunk('done', reason)],
+            new Error('transport failed after close'),
+          ),
+        );
+        const events = await collect(
+          await sendPro('essay', 'prompt-closed-recovery'),
+        );
+        expect(events.at(-1)).toMatchObject({
+          type: StreamEventType.CHUNK,
+          value: { candidates: [{ finishReason: reason }] },
+        });
+      },
+    );
+    it('should pop dangling recovery message and preserve truncation when recovery throws', async () => {
       serveStreams(
         truncated('partial'),
         truncated('still partial'),
@@ -16521,12 +16578,12 @@ describe('LlmChat', async () => {
         await sendPro('recovery fails', 'prompt-recovery-fail'),
       );
 
-      // The last chunk is the catch's synthetic STOP chunk.
+      // The failed continuation leaves the answer truncated.
       const lastChunk = eventsOfType(events, StreamEventType.CHUNK).at(-1)!;
       expect(
         (lastChunk as { value: GenerateContentResponse }).value.candidates?.[0]
           ?.finishReason,
-      ).toBe('STOP');
+      ).toBe(FinishReason.MAX_TOKENS);
       // No dangling recovery user message: roles alternate, so providers don't
       // reject the next turn as consecutive same-role content.
       const history = chat.getHistory();
@@ -16552,7 +16609,7 @@ describe('LlmChat', async () => {
           'synthetic recovery mid-tool_use cut',
         ),
       );
-      // The catch swallows the error and emits a synthetic STOP chunk.
+      // The catch emits a terminal chunk.
       await drain(
         await sendPro(
           'recovery throws after functionCall',

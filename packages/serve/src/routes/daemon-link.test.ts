@@ -10,6 +10,7 @@ import http from 'node:http';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import type { DaemonLinkGrant } from '../daemon-link-grants.js';
 import {
   SubSessionLaunchRefusal,
@@ -157,6 +158,7 @@ describe('POST /daemon-link/sub-sessions/resolve', () => {
       protocolVersion: 1,
       supportsSessionFollowUp: true,
       supportsCallerReasoningEffort: true,
+      supportsRequestedReasoningEffort: true,
       workspaceId: 'id-b',
       workspaceCwd: '/srv/b',
       workspaceGeneration: 'gen-id-b',
@@ -297,6 +299,11 @@ describe('POST /daemon-link/sub-sessions', () => {
     ['an unknown approval mode', { approvalMode: 'anything' }],
     ['an unknown completion', { completion: 'later' }],
     ['an invalid caller effort', { callerReasoningEffort: 'bogus' }],
+    ['an invalid requested effort', { reasoningEffort: 'bogus' }],
+    [
+      'a follow-up with a reasoning effort',
+      { sessionId: randomUUID(), reasoningEffort: 'low' },
+    ],
   ])('refuses %s before launching', async (_, overrides) => {
     const { launch, launchForRemoteCaller } = setup();
     const res = await launch(launchBody(overrides));
@@ -363,6 +370,39 @@ describe('POST /daemon-link/sub-sessions', () => {
     });
   });
 
+  it('forwards an explicit reasoningEffort onto the target launch', async () => {
+    const { launch, launchForRemoteCaller } = setup({
+      launch: async (_info, caller) => {
+        caller.report!.started({
+          id: 'child-1',
+          sessionId: 'child-1',
+          workspaceCwd: '/srv/a',
+          label: 'Run',
+          byPerson: false,
+        });
+        caller.report!.settled('completed');
+        return { sessionId: 'child-1' };
+      },
+    });
+    const res = await launch(
+      launchBody({ model: 'model-x', reasoningEffort: 'low' }),
+    );
+    expect(res.status).toBe(200);
+    expect(launchForRemoteCaller).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'model-x',
+        reasoningEffort: 'low',
+      }),
+      expect.anything(),
+    );
+    expect((await launch(launchBody({ reasoningEffort: 'high' }))).status).toBe(
+      200,
+    );
+    const effortOnly = launchForRemoteCaller.mock.lastCall?.[0];
+    expect(effortOnly).toHaveProperty('reasoningEffort', 'high');
+    expect(effortOnly).not.toHaveProperty('model');
+  });
+
   it('streams a first-turn launch and settles only after its result', async () => {
     const { launch, launchForRemoteCaller } = setup({
       launch: async (_info, caller) => {
@@ -416,6 +456,43 @@ describe('POST /daemon-link/sub-sessions', () => {
     });
   });
 
+  it('forwards lost contact from a first-turn observation timeout', async () => {
+    const { launch, launchForRemoteCaller } = setup({
+      launch: async (_info, caller: LinkCaller) => {
+        caller.report!.started({
+          id: 'child-1',
+          sessionId: 'child-1',
+          workspaceCwd: '/srv/a',
+          label: 'Still running',
+          byPerson: false,
+        });
+        caller.report!.settled('failed', undefined, true);
+        return {
+          sessionId: 'child-1',
+          result: 'partial',
+          stopReason: 'timeout',
+        };
+      },
+    });
+    const res = await launch(launchBody());
+    expect(res.status).toBe(200);
+    expect(events(res.text)).toEqual([
+      {
+        event: 'accepted',
+        data: expect.objectContaining({ sessionId: 'child-1' }),
+      },
+      {
+        event: 'first_turn',
+        data: { result: 'partial', stopReason: 'timeout' },
+      },
+      {
+        event: 'settled',
+        data: { status: 'failed', lostContact: true },
+      },
+    ]);
+    expect(launchForRemoteCaller).toHaveBeenCalledTimes(1);
+  });
+
   it('streams a sent launch: the completion, then settled', async () => {
     const { launch } = setup({
       launch: async (_info, caller: LinkCaller) => {
@@ -459,6 +536,20 @@ describe('POST /daemon-link/sub-sessions', () => {
       const res = await launch(launchBody());
       expect(res.status).toBe(status);
       expect(res.body).toEqual({ code, error: 'refused' });
+    },
+  );
+
+  it.each(['invalid_startup_config', 'startup_config_rejected'] as const)(
+    'returns a definitive refusal for %s before acceptance',
+    async (code) => {
+      const { launch } = setup({
+        launch: async () => {
+          throw new SessionStartupConfigError(code, 'effort unavailable');
+        },
+      });
+      const res = await launch(launchBody({ reasoningEffort: 'high' }));
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code, error: 'effort unavailable' });
     },
   );
 

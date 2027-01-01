@@ -179,7 +179,7 @@ describe('AgentTool per-turn size budgets', () => {
     const tool = await buildTool();
     expect(tool.alwaysListsWhenToUse).toBe(true);
     expect(tool.description.split('\n')[0]).toBe(
-      'Delegate complex, independent work to specialized agents for explicit parallel requests or broad codebase research that clearly needs more than 3 searches.',
+      'Delegate substantial independent tasks, parallel checks or reviews to specialized agents; use for broad codebase research needing more than 3 searches.',
     );
   });
 
@@ -442,14 +442,14 @@ describe('AgentTool per-turn size budgets', () => {
     expect(on).toContain('Named teammates');
     expect(on.length - off.length).toBe(341);
     // What must survive the gating: the rules that hold either way. Between
-    // this list and the `Set to false` / `interactive fork` assertions in
+    // this list and the `Set to false` assertion in
     // agent.test.ts, every sentence of RUN_IN_BACKGROUND_DESCRIPTION is now
-    // pinned. The headless-fork clause was the one no test named: deleting
+    // pinned. The fork clause was the one no test named: deleting
     // it from the constant left every suite green and this 341 delta
     // unchanged, because both arms shrink together.
     for (const clause of [
       'explicit value > definition background > agents.defaultBackground (true: background, false: foreground; default: true)',
-      'headless forks always run in the background',
+      'Forks always run in the background',
       'Nested agents run in the foreground',
       'Unnamed caller-owned working_dir launches run in the foreground',
       'A configured default comes from a subagent definition',

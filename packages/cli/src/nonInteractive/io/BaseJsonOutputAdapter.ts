@@ -71,6 +71,8 @@ export interface ResultOptions {
   readonly isError: boolean;
   readonly terminalReason?: string;
   readonly errorMessage?: string;
+  /** Text output already has the replies, so only an error is left to write. */
+  readonly replyPrinted?: boolean;
   readonly durationMs: number;
   readonly apiDurationMs: number;
   readonly numTurns: number;

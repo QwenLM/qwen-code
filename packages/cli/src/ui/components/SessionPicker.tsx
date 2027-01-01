@@ -4,12 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Box, Text } from 'ink';
+import { useContext, useRef } from 'react';
+import { Box, Text, type DOMElement } from 'ink';
 import type {
   SessionListItem as SessionData,
   SessionService,
 } from '@qwen-code/qwen-code-core';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
+import { SettingsContext } from '../contexts/SettingsContext.js';
+import { useVirtualViewport } from '../contexts/VirtualViewportContext.js';
+import { useMouseTrackingEnabled } from '../hooks/use-mouse-tracking-enabled.js';
 import { useSessionPicker } from '../hooks/useSessionPicker.js';
 import { formatRelativeTime } from '../utils/formatters.js';
 import {
@@ -19,6 +24,8 @@ import {
 import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { t } from '../../i18n/index.js';
 import { SessionPreview } from './SessionPreview.js';
+import { MouseTarget } from './shared/MouseTarget.js';
+import { RowMouseController } from './shared/RowMouseController.js';
 
 export interface SessionPickerProps {
   sessionService: SessionService | null;
@@ -86,18 +93,10 @@ const PREFIX_CHARS = {
 interface SessionListItemViewProps {
   session: SessionData;
   isSelected: boolean;
-  isFirst: boolean;
   isLast: boolean;
-  showScrollUp: boolean;
-  showScrollDown: boolean;
   maxPromptWidth: number;
-  prefixChars?: {
-    selected: string;
-    scrollUp: string;
-    scrollDown: string;
-    normal: string;
-  };
-  boldSelectedPrefix?: boolean;
+  rowSurfaceBg?: string;
+  itemRef?: (node: DOMElement | null) => void;
   /** When defined, render a leading `[x]`/`[ ]` checkbox. */
   isChecked?: boolean;
   /** Item cannot be checked — render dim and append a hint. */
@@ -109,13 +108,10 @@ interface SessionListItemViewProps {
 function SessionListItemView({
   session,
   isSelected,
-  isFirst,
   isLast,
-  showScrollUp,
-  showScrollDown,
   maxPromptWidth,
-  prefixChars = PREFIX_CHARS,
-  boldSelectedPrefix = true,
+  rowSurfaceBg,
+  itemRef,
   isChecked,
   isDisabled = false,
   disabledHint,
@@ -131,16 +127,8 @@ function SessionListItemView({
       ? formatMessageCount(session.messageCount)
       : undefined;
 
-  const showUpIndicator = isFirst && showScrollUp;
-  const showDownIndicator = isLast && showScrollDown;
-
-  const prefix = isSelected
-    ? prefixChars.selected
-    : showUpIndicator
-      ? prefixChars.scrollUp
-      : showDownIndicator
-        ? prefixChars.scrollDown
-        : prefixChars.normal;
+  const prefix = isSelected ? PREFIX_CHARS.selected : PREFIX_CHARS.normal;
+  const rowBg = isSelected ? rowSurfaceBg : undefined;
 
   const promptText =
     session.customTitle ||
@@ -155,23 +143,23 @@ function SessionListItemView({
     Math.max(1, maxPromptWidth - checkboxWidth),
   );
   // Dim auto-generated titles so users can distinguish a model guess from
-  // a title they chose themselves with `/rename`. Selected row keeps the
-  // accent color — legibility of the focused row wins over source hinting.
+  // a title they chose themselves with `/rename`. Selected row keeps clean
+  // primary text legibility over the neutral surface highlight.
   const isAutoTitle =
     session.titleSource === 'auto' && Boolean(session.customTitle);
 
   return (
-    <Box flexDirection="column" marginBottom={isLast ? 0 : 1}>
-      <Box>
+    <Box
+      ref={itemRef}
+      flexDirection="column"
+      marginBottom={isLast ? 0 : 1}
+      width="100%"
+      backgroundColor={rowBg}
+    >
+      <Box width="100%" backgroundColor={rowBg}>
         <Text
-          color={
-            isSelected
-              ? theme.text.accent
-              : showUpIndicator || showDownIndicator
-                ? theme.text.secondary
-                : undefined
-          }
-          bold={isSelected && boldSelectedPrefix}
+          color={isSelected ? theme.text.accent : undefined}
+          backgroundColor={rowBg}
         >
           {prefix}
         </Text>
@@ -187,6 +175,7 @@ function SessionListItemView({
                     : theme.text.secondary
             }
             bold={isChecked}
+            backgroundColor={rowBg}
           >
             {isChecked ? '[x] ' : '[ ] '}
           </Text>
@@ -196,18 +185,23 @@ function SessionListItemView({
             isDisabled
               ? theme.text.secondary
               : isSelected
-                ? theme.text.accent
+                ? theme.text.primary
                 : isAutoTitle
                   ? theme.text.secondary
                   : theme.text.primary
           }
           bold={isSelected && !isDisabled}
+          backgroundColor={rowBg}
         >
           {truncatedPrompt}
         </Text>
       </Box>
-      <Box paddingLeft={2}>
-        <Text color={theme.text.secondary} wrap="truncate-end">
+      <Box paddingLeft={2} width="100%" backgroundColor={rowBg}>
+        <Text
+          color={theme.ui.comment}
+          backgroundColor={rowBg}
+          wrap="truncate-end"
+        >
           {timeAgo}
           {messageText !== undefined && ` · ${messageText}`}
           {session.gitBranch && ` · ${session.gitBranch}`}
@@ -234,6 +228,21 @@ export function SessionPicker(props: SessionPickerProps) {
   } = props;
 
   const { columns: width, rows: height, isDialog } = useDialogSize();
+  const settings = useContext(SettingsContext);
+  const mouseTrackingEnabled = useMouseTrackingEnabled();
+  const mouseEnabled =
+    useVirtualViewport(settings?.merged?.ui?.useTerminalBuffer) &&
+    mouseTrackingEnabled;
+  const listContainerRef = useRef<DOMElement | null>(null);
+  const itemRefs = useRef<Array<DOMElement | null>>([]);
+  const activeTheme = themeManager.getActiveTheme();
+  const rowSurfaceBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
 
   // Calculate box width (marginX={2})
   const boxWidth = Math.max(4, width - (isDialog ? 0 : 4));
@@ -331,38 +340,102 @@ export function SessionPicker(props: SessionPickerProps) {
 
         {/* Search row — three states share this row at constant height so
             the visible-item count doesn't shift between them:
-              - search: "Search: <query>▌" (live editing, caret visible)
+              - search: "/ <query>▌" (live editing, caret visible)
               - list + non-empty query: "Filter: <query>" (read-only,
                 no caret — user has stopped typing but the filter sticks)
-              - list + empty query: "Press / to search" hint */}
-        <Box paddingX={1}>
-          {picker.isSearchActive ? (
-            <>
-              <Text color={theme.text.secondary}>{t('Search: ')}</Text>
-              <Text color={theme.text.primary} wrap="truncate-end">
-                {picker.searchQuery}
-                <Text color={theme.text.secondary}>▌</Text>
+              - list + empty query: "/ Search sessions…" hint */}
+        <Box
+          paddingX={1}
+          flexDirection="row"
+          justifyContent="space-between"
+          width="100%"
+        >
+          <MouseTarget onClick={picker.enterSearch} flexShrink={1}>
+            {({ hovered }) => {
+              const rowBg =
+                picker.isSearchActive || hovered ? rowSurfaceBg : undefined;
+              return (
+                <Box backgroundColor={rowBg}>
+                  {picker.isSearchActive ? (
+                    <>
+                      <Text color={theme.text.accent} backgroundColor={rowBg}>
+                        {'/ '}
+                      </Text>
+                      <Text
+                        color={theme.text.primary}
+                        backgroundColor={rowBg}
+                        wrap="truncate-end"
+                      >
+                        {picker.searchQuery}
+                        <Text color={theme.text.accent}>▌</Text>
+                      </Text>
+                    </>
+                  ) : picker.searchQuery !== '' ? (
+                    <>
+                      <Text color={theme.ui.comment} backgroundColor={rowBg}>
+                        {t('Filter: ')}
+                      </Text>
+                      <Text
+                        color={theme.text.primary}
+                        backgroundColor={rowBg}
+                        wrap="truncate-end"
+                      >
+                        {picker.searchQuery}
+                      </Text>
+                    </>
+                  ) : (
+                    <Text
+                      color={hovered ? theme.text.primary : theme.ui.comment}
+                      backgroundColor={rowBg}
+                    >
+                      {t('/ Search sessions…')}
+                    </Text>
+                  )}
+                </Box>
+              );
+            }}
+          </MouseTarget>
+          {(picker.showScrollUp || picker.showScrollDown) && (
+            <Box flexShrink={0} marginLeft={1}>
+              <Text color={theme.ui.comment}>
+                {`${picker.showScrollUp ? '▲' : ''}${picker.showScrollUp && picker.showScrollDown ? ' ' : ''}${picker.showScrollDown ? '▼' : ''}`}
               </Text>
-            </>
-          ) : picker.searchQuery !== '' ? (
-            <>
-              <Text color={theme.text.secondary}>{t('Filter: ')}</Text>
-              <Text color={theme.text.primary} wrap="truncate-end">
-                {picker.searchQuery}
-              </Text>
-            </>
-          ) : (
-            <Text color={theme.text.secondary}>{t('Press / to search')}</Text>
+            </Box>
           )}
         </Box>
 
-        {/* Separator */}
-        <Box>
-          <Text color={theme.border.default}>{'─'.repeat(boxWidth - 2)}</Text>
-        </Box>
+        {/* Clean whitespace separation (no heavy horizontal rules) */}
+        <Box height={1} />
 
         {/* Session list */}
-        <Box flexDirection="column" flexGrow={1} paddingX={1} overflow="hidden">
+        <Box
+          ref={listContainerRef}
+          flexDirection="column"
+          flexGrow={1}
+          paddingX={1}
+          overflow="hidden"
+        >
+          {mouseEnabled && picker.visibleSessions.length > 0 && (
+            <RowMouseController
+              containerRef={listContainerRef}
+              itemRefs={itemRefs}
+              scrollOffset={picker.scrollOffset}
+              isDisabled={(index) => {
+                const session = picker.filteredSessions[index];
+                return (
+                  enableMultiSelect &&
+                  Boolean(
+                    session && picker.disabledIdSet.has(session.sessionId),
+                  )
+                );
+              }}
+              onHoverIndex={(index) => picker.hoverIndex(index)}
+              onSelectIndex={(index) => picker.activateIndex(index)}
+              onWheel={(direction) =>
+                picker.scrollByWheel(direction === 'up' ? -1 : 1)
+              }
+            />
+          )}
           {!sessionService || picker.isLoading ? (
             <Box paddingY={1} justifyContent="center">
               <Text color={theme.text.secondary}>
@@ -395,13 +468,12 @@ export function SessionPicker(props: SessionPickerProps) {
                     !picker.isSearchActive &&
                     actualIndex === picker.selectedIndex
                   }
-                  isFirst={visibleIndex === 0}
                   isLast={visibleIndex === picker.visibleSessions.length - 1}
-                  showScrollUp={picker.showScrollUp}
-                  showScrollDown={picker.showScrollDown}
                   maxPromptWidth={boxWidth - 6}
-                  prefixChars={PREFIX_CHARS}
-                  boldSelectedPrefix={false}
+                  rowSurfaceBg={rowSurfaceBg}
+                  itemRef={(node) => {
+                    itemRefs.current[visibleIndex] = node;
+                  }}
                   isChecked={
                     enableMultiSelect
                       ? picker.checkedIds.has(session.sessionId)
@@ -419,10 +491,8 @@ export function SessionPicker(props: SessionPickerProps) {
           )}
         </Box>
 
-        {/* Separator */}
-        <Box>
-          <Text color={theme.border.default}>{'─'.repeat(boxWidth - 2)}</Text>
-        </Box>
+        {/* Clean whitespace separation */}
+        <Box height={1} />
 
         {/* Footer */}
         <Box paddingX={1}>

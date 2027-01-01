@@ -21,6 +21,9 @@ import type { OpenTuiSlashGateway } from './slash-gateway.js';
 import type { HistoryItem } from '../types.js';
 import { useTextBuffer } from '../components/shared/text-buffer.js';
 import type { LiveHistoryItem } from './live-session-model.js';
+import type { WaitingCallInfo } from './live-session.js';
+import type { InlineApprovalListener } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createInteractiveModSession } from '../../services/interactive-mod-session.js';
 import {
   ModSession,
@@ -98,6 +101,8 @@ const mocks = vi.hoisted(() => {
         event: OpenTuiStreamEvent,
       ) => readonly LiveHistoryItem[] | void;
       slashGateway?: OpenTuiSlashGateway;
+      agentToolCall?: WaitingCallInfo;
+      onAgentToolCallVisible?: (call: WaitingCallInfo | null) => void;
       onToggleVim?: () => Promise<boolean>;
       vimMode?: string;
       vim?: InputPromptProps['vim'];
@@ -357,6 +362,12 @@ function buildConfig(authType: 'qwen-oauth' | 'none' = 'qwen-oauth'): Config {
     getLlmClient: () => ({ requestShutdown: () => {} }),
     isTelemetryInitializationDeferred: () => false,
     getHookSystem: () => null,
+    getBackgroundTaskRegistry: () => ({
+      onInlineApproval: () => () => {},
+      setApprovalChangeCallback: () => {},
+    }),
+    getTeamManager: () => null,
+    onTeamManagerChange: () => {},
     getTranscriptPath: () => '/tmp/project/transcript.jsonl',
     initialize: vi.fn(async () => {}),
     trackSessionRegistration: vi.fn(),
@@ -430,6 +441,7 @@ describe('startOpenTuiUI fallback contract', () => {
     check: (rerender: () => void) => void | Promise<void>,
     config = buildConfig(),
     entrySettings: LoadedSettings = settings,
+    startupWarnings: string[] = [],
   ) {
     const write = vi
       .spyOn(process.stdout, 'write')
@@ -439,7 +451,7 @@ describe('startOpenTuiUI fallback contract', () => {
       await startOpenTuiUI(
         config,
         entrySettings,
-        [],
+        startupWarnings,
         '/tmp/project',
         {} as InitializationResult,
       );
@@ -473,6 +485,31 @@ describe('startOpenTuiUI fallback contract', () => {
         foregroundShellControl: mocks.state.foregroundShellControl,
       });
     });
+  });
+
+  it('tags startup warnings from both producers as compact notices', async () => {
+    const config = Object.assign(buildConfig(), {
+      getWarnings: () => ['from config'],
+    });
+    await withEntryApp(
+      async () => {
+        await vi.waitFor(() => {
+          expect(mocks.state.transcript).toContainEqual({
+            type: 'warning',
+            text: 'from startup',
+            presentation: 'startup-warning',
+          });
+          expect(mocks.state.transcript).toContainEqual({
+            type: 'warning',
+            text: 'from config',
+            presentation: 'startup-warning',
+          });
+        });
+      },
+      config,
+      settings,
+      ['from startup'],
+    );
   });
 
   it('starts a fresh command history without a replay reset', async () => {
@@ -1397,6 +1434,67 @@ describe('startOpenTuiUI fallback contract', () => {
         expect(mocks.state.interrupt).not.toHaveBeenCalled();
         act(() => mocks.state.keyboard.at(-1)!({ name, ctrl: true }));
         expect(exitSession).toHaveBeenCalledExactlyOnceWith(config, 0);
+      }, config);
+    },
+  );
+
+  it.each([false, true])(
+    'routes Ctrl+C only to a displayed agent confirmation (visible=%s)',
+    async (visible) => {
+      const config = buildConfig();
+      const onInlineApproval = vi.fn(
+        (_listener: InlineApprovalListener) => () => {},
+      );
+      vi.spyOn(config, 'getBackgroundTaskRegistry').mockReturnValue({
+        onInlineApproval,
+        setApprovalChangeCallback: () => {},
+      } as unknown as ReturnType<Config['getBackgroundTaskRegistry']>);
+      mocks.state.streaming = true;
+      const respond = vi.fn(async () => {});
+
+      await withEntryApp(() => {
+        const listener = onInlineApproval.mock.calls.at(-1)![0];
+        mocks.state.appProps!.composerHandle!.current = {
+          getText: () => '',
+          setText: () => {},
+        };
+        act(() =>
+          listener(
+            {
+              callId: 'call-1',
+              subagentId: 'helper',
+              round: 1,
+              name: 'example',
+              args: {},
+              description: 'Review notes',
+              timestamp: 0,
+              confirmationDetails: {
+                type: 'info',
+                title: 'Review notes',
+                prompt: 'Continue?',
+              },
+              respond,
+            },
+            {
+              agentId: 'helper',
+              description: 'Review notes',
+            } as Parameters<InlineApprovalListener>[1],
+          ),
+        );
+        const { agentToolCall, onAgentToolCallVisible } = mocks.state.appProps!;
+        expect(agentToolCall).toBeDefined();
+        onAgentToolCallVisible!(visible ? agentToolCall! : null);
+
+        act(() => mocks.state.keyboard.at(-1)!({ name: 'c', ctrl: true }));
+        if (visible) {
+          expect(respond).toHaveBeenCalledExactlyOnceWith(
+            ToolConfirmationOutcome.Cancel,
+            undefined,
+          );
+        } else {
+          expect(respond).not.toHaveBeenCalled();
+        }
+        expect(mocks.state.interrupt).toHaveBeenCalledTimes(visible ? 0 : 1);
       }, config);
     },
   );

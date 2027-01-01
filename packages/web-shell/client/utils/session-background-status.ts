@@ -70,12 +70,18 @@ export function getSidebarBackgroundTagKeys(
       };
 }
 
+function getUsableTimestamp(value: string | undefined): string | undefined {
+  const timestamp = value?.trim();
+  return timestamp && Number.isFinite(Date.parse(timestamp))
+    ? timestamp
+    : undefined;
+}
+
 export function resolveLastChatTimestamp(
   session: Pick<DaemonSessionSummary, 'lastUserPromptAt' | 'recencyAt'>,
 ): string | undefined {
-  const promptTime = session.lastUserPromptAt?.trim();
-  if (promptTime) return promptTime;
-  const recencyTime = session.recencyAt?.trim();
-  if (recencyTime) return recencyTime;
-  return undefined;
+  return (
+    getUsableTimestamp(session.lastUserPromptAt) ??
+    getUsableTimestamp(session.recencyAt)
+  );
 }

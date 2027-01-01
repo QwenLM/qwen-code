@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type RefObject } from 'react';
 import { Loader2Icon, SparklesIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
@@ -10,6 +10,7 @@ import { Input } from '../ui/input';
 import { DialogShell } from './DialogShell';
 
 interface SessionRenameDialogProps {
+  title?: string;
   value: string;
   busy: boolean;
   error?: string;
@@ -17,9 +18,11 @@ interface SessionRenameDialogProps {
   onSubmit: (displayName: string) => void;
   onClose: () => void;
   onSuggestTitle?: SessionTitleSuggestionHandler;
+  modalRestoreFocusRef?: RefObject<HTMLElement | null>;
 }
 
 export function SessionRenameDialog({
+  title,
   value,
   busy,
   error,
@@ -27,6 +30,7 @@ export function SessionRenameDialog({
   onSubmit,
   onClose,
   onSuggestTitle,
+  modalRestoreFocusRef,
 }: SessionRenameDialogProps) {
   const { t } = useI18n();
   const [suggestError, setSuggestError] = useState<string | null>(null);
@@ -50,7 +54,12 @@ export function SessionRenameDialog({
   const alertMessage = error || suggestError;
 
   return (
-    <DialogShell title={t('sidebar.rename')} size="sm" onClose={handleClose}>
+    <DialogShell
+      title={title ?? t('sidebar.rename')}
+      size="sm"
+      modalRestoreFocusRef={modalRestoreFocusRef}
+      onClose={handleClose}
+    >
       <form
         className="flex flex-col gap-4"
         onSubmit={(event) => {
@@ -66,7 +75,7 @@ export function SessionRenameDialog({
           <Input
             ref={inputRef}
             autoFocus
-            aria-label={t('sidebar.rename')}
+            aria-label={title ?? t('sidebar.rename')}
             className="min-w-0 flex-1"
             maxLength={256}
             value={value}

@@ -21,6 +21,7 @@ export { ACP_EVENT_LOOP_STALL_RESTART_MS, AcpBridge } from './AcpBridge.js';
 export {
   ACP_PRIVATE_PARENT_CAPABILITY_ENV,
   ACP_PRIVATE_PARENT_CAPABILITY_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_BTW_METHOD,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY,
@@ -40,6 +41,8 @@ export type {
   BridgeSessionInfo,
   ChannelBtwResult,
   ChannelAgentBridge,
+  ChannelAttendance,
+  ChannelInputSource,
   ChannelLoopToolCreateInput,
   ChannelLoopToolHandler,
   ChannelLoopToolResult,
@@ -69,6 +72,7 @@ export type {
   DaemonPermissionResolvedEvent,
 } from './DaemonChannelBridge.js';
 export { ChannelBase, CLEAR_CANCEL_TIMEOUT_MS } from './ChannelBase.js';
+export { CHANNEL_TOOL_CALL_CAP_CODE } from './channel-tool-call-cap.js';
 export {
   CHANNEL_PROACTIVE_DELIVERY_ERROR_CODE,
   ChannelProactiveDeliveryError,
@@ -213,6 +217,7 @@ export type {
   ChannelProactiveTarget,
   ChannelQrLoginDescriptor,
   ChannelQrLoginHandlers,
+  ChannelResponseOutcome,
   ChannelRuntimeIdentity,
   ChannelRuntimeMemoryScope,
   ChannelTaskCancellationReason,
@@ -253,6 +258,7 @@ export type {
   ManagedChannelAdapter,
   ManagedChannelCapabilities,
   ManagedChannelPolicy,
+  ManagedChannelCredential,
   ManagedInboundEvent,
   ManagedClaimedDelivery,
   ManagedReceipt,

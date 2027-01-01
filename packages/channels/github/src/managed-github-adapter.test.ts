@@ -796,6 +796,7 @@ describe('managed GitHub adapter inbound', () => {
         allowedSenders: ['alice'],
         dispatchMode: 'followup',
       },
+      credential: { token: 'ghp_test_token', host: 'github.com' },
     });
     await adapter.disconnect();
   });

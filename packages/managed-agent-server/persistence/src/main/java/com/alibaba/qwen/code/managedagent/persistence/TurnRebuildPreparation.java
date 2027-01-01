@@ -50,7 +50,7 @@ final class TurnRebuildPreparation {
     static void retractContinuationOutput(TransactionTemplate turnTx, JdbcTemplate jdbc,
             AgentStoreRows storeRows, AgentEventJournal eventJournal,
             AgentMessageProjection projection, String tenantId, String sessionId,
-            String turnId, String harnessBootId, String eventEpoch,
+            String turnId, String harnessBootId, String eventEpoch, long fromSourceId,
             Consumer<PreparedBatch> lockedAction) {
         if (turnTx == null || TransactionSynchronizationManager.isActualTransactionActive()) {
             lockedAction.accept(PreparedBatch.EMPTY);
@@ -67,7 +67,8 @@ final class TurnRebuildPreparation {
                 tenantId, sessionId, turnId,
                 () -> resolveRetractionStage(jdbc, eventJournal, tenantId, sessionId, turnId,
                         reconciliationKey,
-                        event -> event.sourceKey() != null && event.sourceKey().startsWith(sourcePrefix)),
+                        event -> TurnDeltaReconciliation.matchesRetraction(event.sourceKey(), sourcePrefix, null,
+                                false, fromSourceId, null)),
                 lockedAction);
     }
 

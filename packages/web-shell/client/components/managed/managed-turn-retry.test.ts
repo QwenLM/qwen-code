@@ -2,10 +2,28 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '../../adapters/types';
 import {
   findRetryableManagedTurnError,
+  hasManagedAsset,
   markRetryableManagedTurnError,
 } from './managed-turn-retry';
+import { ASSET_PREFIX } from '../../utils/composerTag';
+import { replyQuote } from '../../test/replyQuoteHelper';
+import { expandPromptWithReplyQuotes } from '../../utils/reply-quote';
 
 describe('managed-turn-retry', () => {
+  it('uses asset provenance before the legacy text heuristic', () => {
+    const text = ASSET_PREFIX + 'literal';
+    expect(hasManagedAsset(text)).toBe(true);
+    const quoted = expandPromptWithReplyQuotes(
+      [replyQuote('a', 'snippet')],
+      text,
+    );
+    expect(hasManagedAsset(quoted)).toBe(true);
+    expect(hasManagedAsset(quoted, false)).toBe(false);
+    expect(hasManagedAsset(text, false)).toBe(false);
+    expect(hasManagedAsset('other', true)).toBe(true);
+    expect(hasManagedAsset('other')).toBe(false);
+  });
+
   it('identifies the latest turn_error system message and preceding plain-text user prompt', () => {
     const messages: Message[] = [
       { id: 'u1', role: 'user', content: 'First prompt', timestamp: 1 },

@@ -201,6 +201,37 @@ export type RemoteOAuthErrorCode =
   | 'provider_error'
   | 'session_unavailable';
 
+export const OAUTH_ALERT_CODES = [
+  'oauth_unauthorized_attempt',
+  'oauth_probe_spike',
+  'oauth_provider_error',
+  'oauth_session_evicted',
+] as const;
+
+export type OAuthAlertCode = (typeof OAUTH_ALERT_CODES)[number];
+
+export function isOAuthAlertCode(value: unknown): value is OAuthAlertCode {
+  return (
+    typeof value === 'string' &&
+    (OAUTH_ALERT_CODES as readonly string[]).includes(value)
+  );
+}
+
+export interface OAuthSecurityAlertItem {
+  code: OAuthAlertCode;
+  severity: 'warning';
+  count: number;
+  capped?: boolean;
+  lastOccurredAt: number;
+  providers?: readonly string[];
+  message: string;
+}
+
+export interface OAuthSecurityAlertsSnapshot {
+  alerts: readonly OAuthSecurityAlertItem[];
+  acknowledgedAt: number | null;
+}
+
 export class RemoteOAuthFlowError extends Error {
   readonly code: RemoteOAuthErrorCode;
 

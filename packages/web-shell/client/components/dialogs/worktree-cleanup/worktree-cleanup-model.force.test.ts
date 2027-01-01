@@ -139,7 +139,17 @@ describe('worktree force-clean eligibility', () => {
     );
     expect(sessionlessEntry.hasNoSession).toBe(true);
     expect(sessionlessEntry.blockReason).toBe('status_pending');
-    expect(sessionlessEntry.isForceCleanEligible).toBe(true);
+    expect(sessionlessEntry.isForceCleanEligible).toBe(false);
+    expect(sessionlessEntry.forceBlockReason).toBe('status_pending');
+    expect(
+      classifyWorktreeGovernance(
+        sessionless,
+        readyStatus(sessionless.path, { unstaged: 1 }),
+        [],
+        NOW,
+        '/repo',
+      ).isForceCleanEligible,
+    ).toBe(true);
 
     const stale = makeWorktree({
       path: '/repo/.qwen/worktrees/stale',

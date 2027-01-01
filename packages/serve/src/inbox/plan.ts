@@ -10,6 +10,7 @@ import {
   INBOX_AGENT_PR_SIGNALS,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
+import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import {
   clusterInboxEvents,
   dedupeInboxEvents,
@@ -25,7 +26,10 @@ import { INBOX_PROMPT_MAX_BYTES } from './conversation-model.js';
 import type { TriageEvent } from './triage.js';
 
 export type InboxPlaybookId = (typeof INBOX_AGENT_PLAYBOOK_IDS)[number];
-export type ManualInboxPlaybookId = Exclude<InboxPlaybookId, 'maintain_pr'>;
+export type ManualInboxPlaybookId = Exclude<
+  InboxPlaybookId,
+  'maintain_pr' | 'diagnose_pr_readonly'
+>;
 
 export type InboxActionKind =
   | 'archive_session'
@@ -86,7 +90,8 @@ const MAX_REPLY_CHARS = 64_000;
 
 export const playbookIdSchema = z.enum(INBOX_AGENT_PLAYBOOK_IDS);
 export const MANUAL_INBOX_PLAYBOOK_IDS = INBOX_AGENT_PLAYBOOK_IDS.filter(
-  (id): id is ManualInboxPlaybookId => id !== 'maintain_pr',
+  (id): id is ManualInboxPlaybookId =>
+    id !== 'maintain_pr' && id !== 'diagnose_pr_readonly',
 ) as [ManualInboxPlaybookId, ...ManualInboxPlaybookId[]];
 const manualPlaybookIdSchema = z.enum(MANUAL_INBOX_PLAYBOOK_IDS);
 
@@ -190,7 +195,10 @@ export function renderPlaybookPrompt(
     : 'the pull request';
   switch (playbookId) {
     case 'resolve_pr_conflict':
-      return `Fetch the latest base branch, merge or rebase ${prRef} to resolve merge conflicts cleanly, run targeted verification checks, and report the result.`;
+      return buildPrConflictResolutionPrompt(
+        numbers.length > 0 ? { numbers } : {},
+        'en',
+      );
     case 'investigate_pr_ci':
       return `Inspect the failing CI checks on ${prRef}, diagnose the root cause from logs, apply a minimal fix if it is a real regression, verify locally, and report the outcome.`;
     case 'address_pr_review':

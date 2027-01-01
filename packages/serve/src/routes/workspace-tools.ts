@@ -31,6 +31,7 @@ interface RegisterWorkspaceToolsRoutesDeps {
     req: Request,
     res: Response,
   ) => string | undefined | null;
+  invalidateServeFeaturesCache?: () => void;
 }
 
 export function registerWorkspaceToolsRoutes(
@@ -110,6 +111,7 @@ export function registerWorkspaceToolsRoutes(
           toolName,
           enabled,
         );
+        deps.invalidateServeFeaturesCache?.();
         res.status(200).json(result);
       } catch (err) {
         sendBridgeError(res, err, {
@@ -124,7 +126,7 @@ export function registerWorkspaceQualifiedToolsRoutes(
   app: Application,
   deps: Pick<
     RegisterWorkspaceToolsRoutesDeps,
-    'mutate' | 'safeBody' | 'sendBridgeError'
+    'mutate' | 'safeBody' | 'sendBridgeError' | 'invalidateServeFeaturesCache'
   > & {
     workspaceRegistry: WorkspaceRegistry;
   },
@@ -188,6 +190,7 @@ export function registerWorkspaceQualifiedToolsRoutes(
           toolName,
           enabled,
         );
+        deps.invalidateServeFeaturesCache?.();
         res.status(200).json(result);
       } catch (err) {
         deps.sendBridgeError(res, err, { route });

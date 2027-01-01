@@ -48,6 +48,7 @@ export function questionWaitDefinitionAdmitted(
     !definition ||
     typeof definition !== 'object' ||
     Array.isArray(definition) ||
+    definition['askUserQuestionEnabled'] === false ||
     definition['foregroundOnly'] === true ||
     definition['mcpServers'] !== undefined ||
     definition['hookCatalog'] !== undefined ||
@@ -87,53 +88,73 @@ export async function acquireHostedQuestionRuntime(
   broker: HostedWorkspaceBroker,
   original: NonNullable<HostedApprovalContinuation['runtime']>,
   signal: AbortSignal,
-  expiresAt?: number,
+  {
+    expiresAt,
+    onWait,
+    clearPersistedWait,
+  }: {
+    expiresAt?: number;
+    onWait?: () => (() => void) | undefined;
+    clearPersistedWait?: () => void;
+  } = {},
 ): Promise<boolean> {
   if (
     original.provisionerKind !== 'local-process' ||
     broker.runtimeSessionId !== original.runtimeSessionId
   )
     throw new Error('Original question Runtime is not qualified.');
-  for (;;) {
-    if (signal.aborted || (expiresAt !== undefined && Date.now() >= expiresAt))
-      return false;
-    try {
-      await broker.acquire({
-        runtimeBindingId: original.bindingId,
-        generation: original.generation,
-      });
-      break;
-    } catch (cause) {
+  let endWait: (() => void) | undefined;
+  try {
+    for (;;) {
       if (
-        !(cause instanceof HostedWorkspaceBrokerRejection) ||
-        cause.status !== 409 ||
-        cause.code !== 'workspace_busy'
+        signal.aborted ||
+        (expiresAt !== undefined && Date.now() >= expiresAt)
       )
-        throw cause;
+        return false;
       try {
-        await delay(
-          Math.min(
-            250,
-            expiresAt === undefined ? 250 : Math.max(0, expiresAt - Date.now()),
-          ),
-          undefined,
-          { signal, ref: false },
-        );
+        await broker.acquire({
+          runtimeBindingId: original.bindingId,
+          generation: original.generation,
+        });
+        break;
       } catch (cause) {
-        // Only the definite busy refusal proves this attempt acquired nothing.
-        if (signal.aborted) return false;
-        throw cause;
+        if (
+          !(cause instanceof HostedWorkspaceBrokerRejection) ||
+          cause.status !== 409 ||
+          cause.code !== 'workspace_busy'
+        )
+          throw cause;
+        endWait ??= onWait?.();
+        try {
+          await delay(
+            Math.min(
+              250,
+              expiresAt === undefined
+                ? 250
+                : Math.max(0, expiresAt - Date.now()),
+            ),
+            undefined,
+            { signal, ref: false },
+          );
+        } catch (cause) {
+          // Only the definite busy refusal proves this attempt acquired nothing.
+          if (signal.aborted) return false;
+          throw cause;
+        }
       }
     }
+    if (
+      broker.runtime?.bindingId !== original.bindingId ||
+      broker.runtime.generation !== original.generation ||
+      broker.runtime.workspaceGeneration !== original.workspaceGeneration ||
+      broker.provisionerKind !== original.provisionerKind
+    )
+      throw new Error('Original question Runtime identity changed.');
+    if (!endWait) clearPersistedWait?.();
+    return true;
+  } finally {
+    endWait?.();
   }
-  if (
-    broker.runtime?.bindingId !== original.bindingId ||
-    broker.runtime.generation !== original.generation ||
-    broker.runtime.workspaceGeneration !== original.workspaceGeneration ||
-    broker.provisionerKind !== original.provisionerKind
-  )
-    throw new Error('Original question Runtime identity changed.');
-  return true;
 }
 
 export async function waitForHostedQuestion(options: {

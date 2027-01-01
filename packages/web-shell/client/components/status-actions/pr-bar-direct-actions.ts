@@ -17,6 +17,7 @@ import type { PrSuggestionKind } from '../../utils/pr-suggestions';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import {
   SESSION_PR_ACTIONS_FEATURE,
+  SESSION_PR_RETARGET_FEATURE,
   canPerformSessionPrActions,
   createSessionPrActions,
   extractPrActionErrorMessage,
@@ -112,6 +113,8 @@ export function createPrBarDirectActionsHost(
       client: options.client,
       sessionPrActionsEnabled:
         options.features?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
+      sessionPrRetargetEnabled:
+        options.features?.includes(SESSION_PR_RETARGET_FEATURE) === true,
       standalone: false,
       refreshWorkspace: options.refreshWorkspace,
     },
@@ -239,6 +242,7 @@ export function buildPrBarDirectActions(options: {
   readonly sessionWorkspaceCwd?: string;
   readonly text: PrMessages;
   readonly host?: PrBarDirectActionsHostContext;
+  readonly onDirectActionSucceeded?: (pr: DaemonSessionPrInfo) => void;
 }): PrBarDirectActions {
   const {
     pr,
@@ -248,6 +252,7 @@ export function buildPrBarDirectActions(options: {
     sessionWorkspaceCwd,
     text,
     host,
+    onDirectActionSucceeded,
   } = options;
   if (!host || host.standalone) return {};
   if (
@@ -289,6 +294,7 @@ export function buildPrBarDirectActions(options: {
       run: async (): Promise<PrBarDirectActionResult> => {
         try {
           await updateBranchFn(pr);
+          onDirectActionSucceeded?.(pr);
           return {
             kind: 'success',
             message: text.bar.updateBranchSucceeded,
@@ -332,6 +338,9 @@ export function buildPrBarDirectActions(options: {
           const outcome = formatPrBarRerunResult(result, text);
           if (result.rerunRunIds.length > 0) {
             triggerBestEffortRefresh(pr, resolvedCwd, host);
+          }
+          if (outcome.kind === 'success') {
+            onDirectActionSucceeded?.(pr);
           }
           return outcome;
         } catch (error: unknown) {

@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
@@ -27,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -79,7 +81,10 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
+    private static final int MAX_IMPORTS = 4;
     private static final int MAX_CAPABILITIES_BYTES = 64 << 10;
+    // The capacity of the MEDIUMBLOB column reply_body.
+    private static final int MAX_REPLY_BODY_BYTES = 16_777_215;
     private static final int MAX_SUSPENSION_ENTRIES = 64;
     private static final int MAX_REFUSAL_REASON_LENGTH = 64;
     private static final List<String> REQUIRED_FEATURES = List.of("work-pull/1", "harness-pool-owner/1",
@@ -121,6 +126,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private DemandMark demand;
     private int ticks;
     private volatile PackagePreparationLinks links;
+    private volatile SessionImportWorkSource sessionImports;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
     private volatile ManagedOpsAuditPort opsAuditPort;
 
@@ -138,6 +144,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private final ExecutorService attempts = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("managed-harness-work-attempt-", 0).factory());
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record SuspensionReport(
             long cleanSuspensions,
             long revertedAttempts,
@@ -173,46 +180,58 @@ public class HarnessWorkPoll implements SmartLifecycle {
     /**
      * {@code capabilities} is the poller's own capabilities document.
      * {@code preparationSlots}: how many package preparations it can take now.
+     * {@code freeImportSlots}: how many cloud JSONL Session imports it can take now; null when unsupported.
      * {@code startedClaims}: its claims whose load it has started; null from a Harness that sends none.
      * {@code turnSlots}: how many more Turns it can start now; null from a Harness without a Turn limit, which
      * receives its prompts as they come.
      * {@code suspension}: optional unacknowledged suspension deltas and reopen latency samples from the poller.
      */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
             int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
-            List<StartedClaim> startedClaims, Integer turnSlots, SuspensionReport suspension) {
+            List<StartedClaim> startedClaims, Integer turnSlots, SuspensionReport suspension,
+            Integer freeImportSlots) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null, null, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null, null, null,
+                    null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null, null,
-                    null);
+                    null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
-                    preparationSlots, null, null, null);
+                    preparationSlots, null, null, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
                 List<StartedClaim> startedClaims) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
-                    preparationSlots, startedClaims, null, null);
+                    preparationSlots, startedClaims, null, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
                 List<StartedClaim> startedClaims, Integer turnSlots) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
-                    preparationSlots, startedClaims, turnSlots, null);
+                    preparationSlots, startedClaims, turnSlots, null, null);
+        }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+                List<StartedClaim> startedClaims, Integer turnSlots, SuspensionReport suspension) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, startedClaims, turnSlots, suspension, null);
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record StartedClaim(String tenantId, String sessionId, long placementEpoch) {
     }
 
@@ -253,11 +272,13 @@ public class HarnessWorkPoll implements SmartLifecycle {
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
             Map<String, String> headers, byte[] body) {
     }
 
     /** A claim the poller's own load refused before it acquired a writer. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ClaimRefusal(String tenantId, String sessionId, long placementEpoch, String instanceId,
             String bootId) {
     }
@@ -297,6 +318,15 @@ public class HarnessWorkPoll implements SmartLifecycle {
     @Autowired(required = false)
     public void usePackagePreparationLinks(ToolPublicationObjectStore objects) {
         links = new PackagePreparationLinks(objects);
+    }
+
+    /** Delivers cloud JSONL Session imports to pollers advertising {@code hosted-session-import/1}. */
+    @Autowired(required = false)
+    public void useSessionImports(SessionImportWorkSource value) {
+        this.sessionImports = value;
+        if (value != null) {
+            value.onWakeRequested(this::wake);
+        }
     }
 
     @Autowired(required = false)
@@ -403,8 +433,20 @@ public class HarnessWorkPoll implements SmartLifecycle {
     /** Records the holder's reply to a request it received in a poll; a request no longer open refuses it. */
     public void reply(String token, String requestId, RequestReply reply) {
         authenticate(token, reply.instanceId(), reply.bootId(), true);
-        if (reply.status() < 100 || reply.status() > 599) {
+        if (reply.status() < 100 || reply.status() > 599
+                || reply.body() != null && reply.body().length > MAX_REPLY_BODY_BYTES) {
             throw new ManagedAgentException(400, "harness_request_reply_invalid", "The Harness request reply is invalid.");
+        }
+        SessionImportWorkSource imports = this.sessionImports;
+        if (imports != null && imports.onDispatchReply(reply.tenantId(), requestId,
+                reply.instanceId(), reply.bootId(), reply.status(), reply.body())) {
+            Waiter waiting = waiters.get(new ProcessKey(reply.instanceId(), reply.bootId()));
+            if (waiting != null && Integer.valueOf(0).equals(waiting.poll().freeImportSlots())
+                    && waiting.poll().features().contains(SessionImportWorkSource.FEATURE)
+                    && waiting.refresh().compareAndSet(false, true)) {
+                submitAttempt(() -> check(waiting));
+            }
+            return;
         }
         var answer = new HarnessRequestStore.Reply(reply.status(),
                 reply.headers() == null ? Map.of() : reply.headers(), reply.body());
@@ -446,6 +488,8 @@ public class HarnessWorkPoll implements SmartLifecycle {
                         && poll.features() != null && poll.features().containsAll(REQUIRED_FEATURES)
                         && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS
                         && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS
+                        && (poll.freeImportSlots() == null
+                                || poll.freeImportSlots() >= 0 && poll.freeImportSlots() <= MAX_SLOTS)
                         && (poll.startedClaims() == null || poll.startedClaims().size() <= MAX_SLOTS)
                         && (poll.turnSlots() == null || poll.turnSlots() >= 0 && poll.turnSlots() <= MAX_SLOTS)
                         && validSuspension(poll.suspension())
@@ -558,6 +602,11 @@ public class HarnessWorkPoll implements SmartLifecycle {
             boolean preparations = demandTick
                     && waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
                     && requests.hasPendingUnaddressed();
+            SessionImportWorkSource imports = this.sessionImports;
+            boolean importsDue = demandTick
+                    && imports != null
+                    && waiters.values().stream().anyMatch(waiter -> importing(waiter.poll()))
+                    && imports.hasDueImports();
             boolean demanded = false;
             if (demandTick) {
                 DemandMark mark = placements.unreservedDemand();
@@ -568,7 +617,9 @@ public class HarnessWorkPoll implements SmartLifecycle {
             for (Waiter waiter : waiters.values()) {
                 boolean pendingReady = pending.contains(waiter.key().bootId())
                         && now - waiter.deliveryRetryAfter().get() >= 0;
-                if (demanded || pendingReady || preparations && preparing(waiter.poll())) {
+                if (demanded || pendingReady
+                        || preparations && preparing(waiter.poll())
+                        || importsDue && importing(waiter.poll())) {
                     submitAttempt(() -> check(waiter));
                 }
             }
@@ -611,9 +662,10 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
             boolean fresh = !waiter.checked().getAndSet(true)
                     || nanoClock.getAsLong() - waiter.arrived() < CLAIM_FRESH_NANOS;
+            Boolean[] operatorDrainingCache = new Boolean[1];
             Offers offers;
             try {
-                offers = offers(waiter.poll(), fresh);
+                offers = offers(waiter.poll(), fresh, operatorDrainingCache);
             } catch (RuntimeException failure) {
                 LOG.warn("work poll attempt failed instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
@@ -633,11 +685,30 @@ public class HarnessWorkPoll implements SmartLifecycle {
                 delivered = List.of();
                 items = List.of();
             }
-            if (offers.answer() || !items.isEmpty() || waiter.refresh().get()
+            List<RequestItem> importItems = List.of();
+            SessionImportWorkSource imports = this.sessionImports;
+            if (imports != null && importing(waiter.poll(), operatorDrainingCache)) {
+                try {
+                    if (imports.hasDueImports()) {
+                        importItems = imports.claimForPoll(waiter.poll().instanceId(), waiter.poll().bootId(),
+                                Math.min(waiter.poll().freeImportSlots(), MAX_IMPORTS));
+                    }
+                } catch (RuntimeException failure) {
+                    LOG.warn("work poll could not claim session imports instance={} failure={}",
+                            waiter.poll().instanceId(), failure.getMessage(), failure);
+                }
+            }
+            List<RequestItem> allItems = importItems.isEmpty() ? items : mergeItems(items, importItems);
+            if (offers.answer() || !allItems.isEmpty() || waiter.refresh().get()
                     || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
-                if (!waiter.reply().complete(new Reply(offers.claims(), items)) && !delivered.isEmpty()) {
-                    undeliver(waiter.poll(), delivered);
+                if (!waiter.reply().complete(new Reply(offers.claims(), allItems))) {
+                    if (!delivered.isEmpty()) {
+                        undeliver(waiter.poll(), delivered);
+                    }
+                    if (!importItems.isEmpty() && imports != null) {
+                        imports.onUndelivered(waiter.poll().instanceId(), waiter.poll().bootId(), importItems);
+                    }
                 }
                 return true;
             }
@@ -654,11 +725,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
         }
     }
 
-    private Offers offers(Poll poll, boolean fresh) {
-        ManagedOpsAuditPort audit = this.opsAuditPort;
-        boolean operatorDraining = audit != null && audit.isHarnessDraining(poll.instanceId());
-        boolean acceptsNew = !operatorDraining
-                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
+    private Offers offers(Poll poll, boolean fresh, Boolean[] operatorDrainingCache) {
         List<ClaimOffer> offers = new ArrayList<>();
         boolean answer = false;
         // Re-offering an existing reservation is recovery, not new-work admission:
@@ -680,7 +747,9 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
         }
         int remaining = poll.freeSlots() - offers.size();
-        if (!acceptsNew || remaining <= 0) {
+        if (remaining <= 0
+                || !harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId())
+                || isOperatorDraining(poll.instanceId(), operatorDrainingCache)) {
             return new Offers(offers, answer);
         }
         // Re-offers and requests still leave while another poll claims.
@@ -752,6 +821,9 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
             return null;
         }
+        if (claim == null) {
+            return null;
+        }
         if (claim.loads() && (load == null || !claim.placement().equals(next))) {
             load = load(claim.placement());
             if (load == null) {
@@ -787,6 +859,41 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private boolean preparing(Poll poll) {
         return links != null && poll.preparationSlots() > 0 && poll.features().contains(PackagePreparationLinks.FEATURE)
                 && harness.acceptsPackagePreparation(poll.instanceId(), poll.bootId());
+    }
+
+    /** Whether this poller takes cloud JSONL Session imports now. */
+    private boolean importing(Poll poll) {
+        return importing(poll, null);
+    }
+
+    private boolean importing(Poll poll, @Nullable Boolean[] operatorDrainingCache) {
+        return sessionImports != null
+                && poll.freeImportSlots() != null && poll.freeImportSlots() > 0
+                && poll.features().contains(SessionImportWorkSource.FEATURE)
+                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId())
+                && !isOperatorDraining(poll.instanceId(), operatorDrainingCache);
+    }
+
+    private boolean isOperatorDraining(String instanceId, @Nullable Boolean[] cache) {
+        if (cache != null && cache[0] != null) {
+            return cache[0];
+        }
+        ManagedOpsAuditPort audit = this.opsAuditPort;
+        boolean draining = audit != null && audit.isHarnessDraining(instanceId);
+        if (cache != null) {
+            cache[0] = draining;
+        }
+        return draining;
+    }
+
+    private static List<RequestItem> mergeItems(List<RequestItem> base, List<RequestItem> extra) {
+        if (base.isEmpty()) {
+            return extra;
+        }
+        List<RequestItem> merged = new ArrayList<>(base.size() + extra.size());
+        merged.addAll(base);
+        merged.addAll(extra);
+        return List.copyOf(merged);
     }
 
     /** A poll that ended while this attempt ran never carried its requests, so the next poll gets them. */

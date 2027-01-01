@@ -133,8 +133,9 @@ test('composer context ring opens the shared right panel context tab @smoke', as
   ).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // The diagnostics button still opens the shared diagnostics dialog.
-  await page.getByRole('button', { name: 'Session diagnostics' }).click();
+  // The diagnostics menu item still opens the shared diagnostics dialog.
+  await page.locator('button[data-managed-header-actions-trigger]').click();
+  await page.getByRole('menuitem', { name: 'Session diagnostics' }).click();
   const dialog = page.locator('[role="dialog"]', {
     hasText: 'Session diagnostics',
   });
@@ -153,7 +154,7 @@ test('composer context ring opens the shared right panel context tab @smoke', as
   expect(errors).toEqual([]);
 });
 
-test('diagnostics-only sessions get the context tab without tool results @smoke', async ({
+test('diagnostics-only sessions get the context tab without tool results', async ({
   page,
 }, testInfo) => {
   await mockContextRoutes(page);
@@ -179,7 +180,7 @@ test('diagnostics-only sessions get the context tab without tool results @smoke'
   expect(errors).toEqual([]);
 });
 
-test('without the diagnostics capability the context contribution stays hidden @smoke', async ({
+test('without the diagnostics capability the context contribution stays hidden', async ({
   page,
 }) => {
   await mockManagedRightPanelRoutes(page);
@@ -195,7 +196,10 @@ test('without the diagnostics capability the context contribution stays hidden @
     });
   });
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await page.locator('button[aria-label="Add panel"]').click();
   await expect(page.getByRole('menuitem', { name: 'Outputs' })).toBeVisible();
   await expect(
@@ -204,7 +208,7 @@ test('without the diagnostics capability the context contribution stays hidden @
   expect(errors).toEqual([]);
 });
 
-test('header right-panel toggle stays available on diagnostics-only home views @smoke', async ({
+test('header right-panel toggle stays available on diagnostics-only home views', async ({
   page,
 }) => {
   await mockContextRoutes(page);
@@ -238,7 +242,7 @@ test('header right-panel toggle stays available on diagnostics-only home views @
   expect(errors).toEqual([]);
 });
 
-test('re-clicking the context ring re-opens a closed context tab @smoke', async ({
+test('re-clicking the context ring re-opens a closed context tab', async ({
   page,
 }) => {
   await mockContextRoutes(page);
@@ -255,7 +259,7 @@ test('re-clicking the context ring re-opens a closed context tab @smoke', async 
   expect(errors).toEqual([]);
 });
 
-test('closing the ring-opened panel restores focus to the ring @smoke', async ({
+test('closing the ring-opened panel restores focus to the ring', async ({
   page,
 }) => {
   await mockContextRoutes(page);

@@ -151,7 +151,7 @@ test('dismiss one suggestion or the entire group without sending @smoke', async 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('desktop multi options complete from the first ghost and keep it on mismatch @smoke', async ({
+test('desktop multi options complete from the first ghost and keep it on mismatch', async ({
   page,
 }, testInfo) => {
   const { daemon, sessionId, promptId } = await setup(page, testInfo);
@@ -207,7 +207,7 @@ test('desktop multi options complete from the first ghost and keep it on mismatc
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('a replayed single ghost survives reload only until explicitly dismissed @smoke', async ({
+test('a replayed single ghost survives reload only until explicitly dismissed', async ({
   page,
 }, testInfo) => {
   // Three full page loads: the first replay proves the frame reaches the editor.
@@ -248,7 +248,7 @@ test('a replayed single ghost survives reload only until explicitly dismissed @s
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('Escape ignores a suggestion group after menus and same-tab restore does not revive it @smoke', async ({
+test('Escape ignores a suggestion group after menus and same-tab restore does not revive it', async ({
   page,
 }, testInfo) => {
   const { daemon, scenario, history, sessionId, promptId, answer, ready } =

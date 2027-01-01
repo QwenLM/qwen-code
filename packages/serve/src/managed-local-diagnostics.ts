@@ -14,7 +14,12 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import path from 'node:path';
-import type { Application } from 'express';
+import {
+  json,
+  type Application,
+  type ErrorRequestHandler,
+  type RequestHandler,
+} from 'express';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import type {
   ManagedLocalLogSource,
@@ -75,6 +80,7 @@ const MEASURED_TOP_LEVEL_DIRS = new Set([
   'backups',
   'workspaces',
   'runtime',
+  'tool-publications',
 ]);
 const SENSITIVE_ACTUATOR_DETAIL_KEY_RE =
   /token|secret|password|passwd|key|credential|auth|signature|cookie/i;
@@ -1226,6 +1232,7 @@ async function readStorageSummary(
       backupsWalk,
       workspacesWalk,
       runtimeWalk,
+      toolPublicationsWalk,
       otherWalk,
       fsStats,
       backupMeta,
@@ -1248,6 +1255,12 @@ async function readStorageSummary(
         remaining: STORAGE_WALK_MAX_ENTRIES,
       }),
       computeDirectoryBytesNoFollow(
+        path.join(dataDirectory, 'tool-publications'),
+        {
+          remaining: STORAGE_WALK_MAX_ENTRIES,
+        },
+      ),
+      computeDirectoryBytesNoFollow(
         dataDirectory,
         { remaining: STORAGE_WALK_MAX_ENTRIES },
         0,
@@ -1267,6 +1280,7 @@ async function readStorageSummary(
       backupsBytes +
       workspacesBytes +
       runtimeBytes +
+      toolPublicationsWalk.bytes +
       otherWalk.bytes;
     const dataDirectoryBytesTruncated =
       Boolean(databaseWalk?.truncated) ||
@@ -1274,6 +1288,7 @@ async function readStorageSummary(
       backupsWalk.truncated ||
       workspacesWalk.truncated ||
       runtimeWalk.truncated ||
+      toolPublicationsWalk.truncated ||
       otherWalk.truncated;
 
     let diskFreeBytes: number | null = null;
@@ -1469,7 +1484,8 @@ async function readRuntimeWorkersSummary(
       const startedAt = resolveWorkerStartedAt(started, bootTimeSeconds);
       const version =
         typeof record['version'] === 'number' &&
-        Number.isInteger(record['version'])
+        Number.isInteger(record['version']) &&
+        record['version'] >= 1
           ? record['version']
           : 1;
       if (!state || pid === null) continue;
@@ -1737,8 +1753,20 @@ export async function collectManagedLocalOpsStatus(
   }
 
   const runtimeInfo = options.localOps?.runtimeInfo;
+  let resolvedHostCliVersion = runtimeInfo?.hostCliVersion;
+  if (runtimeInfo?.resolveHostCliVersion) {
+    try {
+      resolvedHostCliVersion =
+        runtimeInfo.resolveHostCliVersion() ?? resolvedHostCliVersion;
+    } catch {
+      // Fall back to static hostCliVersion if dynamic lookup fails.
+    }
+  }
   const runtime: ManagedLocalOpsRuntimeConfig = {
     ...(runtimeInfo?.cliVersion ? { cliVersion: runtimeInfo.cliVersion } : {}),
+    ...(resolvedHostCliVersion
+      ? { hostCliVersion: resolvedHostCliVersion }
+      : {}),
     ...(runtimeInfo?.javaVersion
       ? { javaVersion: runtimeInfo.javaVersion }
       : {}),
@@ -1988,6 +2016,78 @@ export function mountManagedLocalDiagnostics(
   deps: ManagedLocalDiagnosticsDeps = {},
 ): void {
   if (!options.localOps || !options.dataDirectory) return;
+
+  const resources: RequestHandler = async (req, res) => {
+    const release = req.method === 'POST';
+    const ids: unknown = req.body?.ids;
+    if (
+      release &&
+      (!req.is('application/json') ||
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > 1024 ||
+        ids.some((id) => typeof id !== 'string' || !id.trim()) ||
+        new Set(ids).size !== ids.length)
+    ) {
+      res.status(400).json({ error: 'invalid_resources' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const token = options.localOps?.harnessToken?.trim();
+    if (!token) {
+      res.status(503).json({ error: 'managed_local_resources_unavailable' });
+      return;
+    }
+    try {
+      const base = parseManagedLocalJavaUrl(
+        options.localOps?.internalUrl ?? options.javaUrl,
+      );
+      const url = new URL('/internal/managed-ops/v1/resources', base);
+      if (release) url.pathname += '/release';
+      const response = await (deps.fetchImpl ?? fetch)(url, {
+        method: release ? 'POST' : 'GET',
+        body: release ? JSON.stringify({ ids }) : undefined,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(release ? 60_000 : 10_000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        res.status(502).json({ error: 'managed_local_resources_unavailable' });
+        return;
+      }
+      const data = JSON.parse(
+        await readBoundedResponseText(response, 8 * 1024 * 1024),
+      );
+      if (release) {
+        res.json({ results: data.results });
+        return;
+      }
+      const { items }: { items: Array<{ pid?: number; rssBytes?: number }> } =
+        data;
+      const pids = items.flatMap(({ pid }) => (pid ? [pid] : []));
+      const rss = await (deps.readProcessRssBytes ?? readProcessRssBytes)(pids);
+      for (const item of items) {
+        if (item.pid) item.rssBytes = rss.get(item.pid);
+      }
+      res.json({ items });
+    } catch {
+      res.status(502).json({ error: 'managed_local_resources_unavailable' });
+    }
+  };
+  app.get('/managed/local/resources', resources);
+  const releaseBodyError: ErrorRequestHandler = (error, _req, res, _next) => {
+    res.status(error.status ?? 400).json({ error: 'invalid_resources' });
+  };
+  app.post(
+    '/managed/local/resources/release',
+    json({ limit: '128kb' }),
+    releaseBodyError,
+    resources,
+  );
 
   app.get('/managed/local/ops/status', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

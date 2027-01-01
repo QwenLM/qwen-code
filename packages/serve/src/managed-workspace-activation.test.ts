@@ -9,6 +9,7 @@ import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   WORKSPACE_CAPABILITY_DIGEST,
@@ -31,6 +32,9 @@ describe('measured workspace capability predicates', () => {
     ).toBe(true);
     expect(isMeasuredWorkspaceCapability(WORKSPACE_CAPABILITY_DIGEST)).toBe(
       false,
+    );
+    expect(EXTERNAL_SHELL_CAPABILITY_DIGEST).toBe(
+      'sha256:3c5d6034815a24441f8ba119e7f6f81baa09686d4bbfd7bbf3ce75837be2f840',
     );
     expect(
       isMeasuredWorkspaceCapability(

@@ -107,4 +107,71 @@ describe('pr-watch-store verification and excerpt persistence', () => {
       }),
     ).toBeNull();
   });
+
+  it('rejects malformed or head-mismatched inboxAttention instead of stripping it', async () => {
+    const attention = {
+      headSha: HEAD_A,
+      observedAt: '2026-12-13T01:00:00Z',
+      validUntil: '2026-12-13T01:10:00Z',
+      complete: true,
+      reasons: [
+        {
+          kind: 'ci' as const,
+          key: 'ci:1',
+          state: 'action' as const,
+          evidence: 'checks_failed',
+        },
+      ],
+    };
+    const base = {
+      pr: IDENTITY,
+      observedAt: '2026-12-13T01:00:00Z',
+      state: 'open',
+      headSha: HEAD_A,
+      checks: 'passing' as const,
+    };
+    expect(parsePrWatchState({ ...base, inboxAttention: attention })).toEqual(
+      expect.objectContaining({ inboxAttention: attention }),
+    );
+    expect(
+      parsePrWatchState({
+        ...base,
+        headObservedAt: base.observedAt,
+      }),
+    ).toEqual(expect.objectContaining({ headObservedAt: base.observedAt }));
+    expect(
+      parsePrWatchState({ ...base, headObservedAt: 'not-a-timestamp' }),
+    ).toBeNull();
+    expect(
+      parsePrWatchState({
+        ...base,
+        inboxAttention: {
+          ...attention,
+          reasons: [
+            { ...attention.reasons[0], evidence: 'unknown_key' as never },
+          ],
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parsePrWatchState({
+        ...base,
+        headSha: 'b'.repeat(40),
+        inboxAttention: attention,
+      }),
+    ).toBeNull();
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-watch-attn-'));
+    tempDirs.push(dir);
+    await expect(
+      writePrWatchState(dir, IDENTITY, {
+        ...base,
+        inboxAttention: {
+          ...attention,
+          reasons: [
+            { ...attention.reasons[0], evidence: 'unknown_key' as never },
+          ],
+        },
+      } as PrWatchState),
+    ).rejects.toThrow('Refusing to write an invalid PR watch state.');
+  });
 });

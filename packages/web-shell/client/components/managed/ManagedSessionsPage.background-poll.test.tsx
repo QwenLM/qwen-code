@@ -250,6 +250,45 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
     expect(container.textContent).toContain('Background Task');
   });
 
+  it('keeps list attention flags through an equal updatedAt background detail poll', async () => {
+    const initial = makeSummary('s2', {
+      title: 'Background Task',
+      phase: 'agent_running',
+      updatedAt: 200,
+      pendingApproval: true,
+      pendingQuestion: true,
+    });
+    const fixture = renderBackgroundPollFixture(
+      initial,
+      () =>
+        makeSummary('s2', {
+          title: 'Background Task',
+          phase: 'agent_running',
+          updatedAt: 200,
+        }),
+      { gateway: true },
+    );
+
+    await fixture.mount();
+    const rendersBeforePoll = messageListRenderSpy.mock.calls.length;
+    const row = () => container.querySelector('[data-managed-session-id="s2"]');
+    expect(row()?.textContent).toContain(
+      'Waiting for approval · User input needed',
+    );
+
+    for (const expectedPolls of [1, 2]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+
+      expect(fixture.backgroundCalls()).toBe(expectedPolls);
+      expect(row()?.textContent).toContain(
+        'Waiting for approval · User input needed',
+      );
+      expect(messageListRenderSpy.mock.calls.length).toBe(rendersBeforePoll);
+    }
+  });
+
   it('updates and re-renders when a background poll returns an equal updatedAt with a changed field', async () => {
     const initial = makeSummary('s2', {
       title: 'Background Task',

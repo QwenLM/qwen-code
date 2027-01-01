@@ -15,6 +15,7 @@ import type {
 import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
 import { isSubAgentToolCall } from '../../adapters/toolClassification';
 import type { DaemonSessionActions } from '../../daemon/session/types';
+import type { GoalControlExpectation } from '../../utils/goalControlRequest';
 import { canResumeGoal } from '../../utils/goalGate';
 import {
   adaptGoalStages,
@@ -47,6 +48,7 @@ interface SessionConnectionLike {
   status: string;
   sessionId?: string;
   catchingUp?: boolean;
+  goalReadOnly?: boolean;
 }
 
 interface SessionOwnerGuardLike {
@@ -103,6 +105,7 @@ export interface GoalStagesState {
   isTurnRunning: boolean;
   blockedBannerAcknowledged: boolean;
   showAttentionDot: boolean;
+  goalReadOnly: boolean;
   goalSnapshot: GoalSnapshotV2 | null;
   toolActivityMessages: readonly Message[];
   sessionActions: GoalStageSessionActions;
@@ -329,6 +332,7 @@ export function useGoalStages({
     isTurnRunning,
     blockedBannerAcknowledged,
     showAttentionDot,
+    goalReadOnly: connection.goalReadOnly === true,
     goalSnapshot,
     toolActivityMessages,
     sessionActions,
@@ -401,7 +405,10 @@ export interface UseGoalStagesWorkflowArgs {
   setSelectedWorkflowTodoId: (todoId: string | undefined) => void;
   mainView: string;
   refreshGoal: () => Promise<GoalSnapshotV2 | null | undefined>;
-  runGoalControl: (action: 'pause' | 'resume') => void;
+  runGoalControl: (
+    action: 'pause' | 'resume',
+    expected?: GoalControlExpectation,
+  ) => void;
   sendPrompt: (
     text: string,
     images?: undefined,
@@ -443,6 +450,7 @@ export function useGoalStagesWorkflow({
   const {
     acknowledgeLocally,
     applyServerStages,
+    goalReadOnly,
     goalSnapshot,
     rollbackLocalAck,
     sessionActions,
@@ -481,6 +489,7 @@ export function useGoalStagesWorkflow({
 
   const handleConfirmContinue = useCallback(
     (stageId: string, pendingAction?: string) => {
+      if (goalReadOnly) return;
       const owner = sessionOwnerGuard.capture();
       const beforeGoal = goalSnapshotRef.current?.goal;
       const trimmedAction = pendingAction?.trim();
@@ -612,6 +621,7 @@ export function useGoalStagesWorkflow({
     [
       acknowledgeLocally,
       applyServerStages,
+      goalReadOnly,
       goalSnapshotRef,
       refreshGoal,
       resumePinnedGoal,
@@ -621,6 +631,15 @@ export function useGoalStagesWorkflow({
       sessionOwnerGuard,
       t,
     ],
+  );
+
+  const handleDismissConfirmation = useCallback(
+    (stageId: string, pendingAction?: string) => {
+      const beforeGoal = goalSnapshotRef.current?.goal;
+      const trimmedAction = pendingAction?.trim();
+      acknowledgeLocally(stageId, trimmedAction, beforeGoal);
+    },
+    [acknowledgeLocally, goalSnapshotRef],
   );
 
   const handleSelectInlineStage = useCallback(
@@ -639,12 +658,20 @@ export function useGoalStagesWorkflow({
         ? {
             snapshot: goalSnapshot,
             busy: goalControlBusy,
+            readOnly: state.goalReadOnly,
             hasPendingApproval: approvalOverlayActive,
             isTurnRunning: state.isTurnRunning,
             blockedBannerAcknowledged: state.blockedBannerAcknowledged,
-            onPause: () => runGoalControl('pause'),
-            onResume: () => runGoalControl('resume'),
-            onConfirmContinue: handleConfirmContinue,
+            onPause: state.goalReadOnly
+              ? undefined
+              : () => runGoalControl('pause'),
+            onResume: state.goalReadOnly
+              ? undefined
+              : (expected) => runGoalControl('resume', expected),
+            onConfirmContinue: state.goalReadOnly
+              ? undefined
+              : handleConfirmContinue,
+            onDismissConfirmation: handleDismissConfirmation,
             stageDetails: state.adaptedGoalStages?.stageDetails,
             stages: state.effectiveGoalStages,
             messages: toolActivityMessages,
@@ -655,10 +682,12 @@ export function useGoalStagesWorkflow({
       goalControlBusy,
       goalSnapshot,
       handleConfirmContinue,
+      handleDismissConfirmation,
       runGoalControl,
       state.adaptedGoalStages?.stageDetails,
       state.blockedBannerAcknowledged,
       state.effectiveGoalStages,
+      state.goalReadOnly,
       state.isTurnRunning,
       state.usingGoalStages,
       toolActivityMessages,

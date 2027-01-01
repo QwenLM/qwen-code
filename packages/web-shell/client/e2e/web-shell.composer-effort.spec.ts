@@ -110,18 +110,68 @@ test('changes desktop effort from the hover card without sending a model change 
   await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
   await openReasoning(page, 'qwen3.8-max');
   await expect.poll(() => reloads).toBe(1);
+  const popover = page.locator('[data-web-shell-model-picker]');
+  const rightEdge = (el: Element) => el.getBoundingClientRect().right;
+  await expect
+    .poll(async () =>
+      Math.abs(
+        (await popover.evaluate(rightEdge)) -
+          (await modelButton.evaluate(rightEdge)),
+      ),
+    )
+    .toBeLessThanOrEqual(1);
   const controls = page.locator('[data-web-shell-model-reasoning]');
   await controls.locator('[data-web-shell-effort="medium"]').click();
   await expect(controls).toHaveCount(0);
   await expect(modelButton).toHaveAccessibleName(/Medium/);
   expect(daemon.configOptionRequests().map((request) => request.body)).toEqual([
-    { configId: 'reasoning_effort', value: 'medium', persistIfUnset: true },
+    {
+      configId: 'reasoning_effort',
+      value: 'medium',
+      persistModelPreference: true,
+    },
   ]);
   expect(daemon.modelRequests()).toHaveLength(0);
   expect(reloads).toBe(1);
 
   await openReasoning(page, 'qwen3.8-max');
   await expect.poll(() => reloads).toBe(2);
+});
+
+test('keeps a long model name ahead of effort in a narrow desktop pane', async ({
+  page,
+}, testInfo) => {
+  const name =
+    'Qwen Test with a very long display name for the desktop composer';
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'qwen3.8-max',
+    state: {
+      configOptions: qwen38ReasoningConfigOptions('medium'),
+      models: {
+        currentModelId: 'qwen3.8-max',
+        availableModels: [{ modelId: 'qwen3.8-max', name }],
+      },
+    },
+  });
+  scenario.providers.providers[0]!.models![0]!.name = name;
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  const surface = page.locator('[data-web-shell-composer-surface]');
+  const model = surface.locator('[data-web-shell-model-button]');
+  await expect(model).toHaveText(`${name} · Medium`);
+  await surface.evaluate((el) => {
+    el.style.width = '300px';
+  });
+  await expect(model).toHaveText(name);
+  await expect(model).toHaveAccessibleName(/desktop composer · Medium/);
+  const label = model.getByText(name, { exact: true });
+  await expect(label).toBeVisible();
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await surface.evaluate((el) => el.style.removeProperty('width'));
+  await expect(model).toHaveText(`${name} · Medium`);
 });
 
 test('keeps model and approval mode popovers mutually exclusive', async ({
@@ -170,7 +220,7 @@ test('keeps model and approval mode popovers mutually exclusive', async ({
   await expect(popovers).toHaveCount(1);
 });
 
-test('restores a recent model and effort in two clicks @smoke', async ({
+test('restores a recent model and effort in two clicks', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -209,7 +259,7 @@ test('restores a recent model and effort in two clicks @smoke', async ({
   ).toEqual(['medium', 'low', 'medium']);
 });
 
-test('configures qwen3.8-max reasoning from the model hover card @smoke', async ({
+test('configures qwen3.8-max reasoning from the model hover card', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -255,7 +305,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Medium/);
@@ -272,7 +322,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
@@ -291,7 +341,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'xhigh',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(modelButton).toHaveAccessibleName(/Extra High/);
   await modelButton.click();
@@ -308,7 +358,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   expect(daemon.configOptionRequests()).toHaveLength(4);
 });
 
-test('keeps all six desktop effort stops on a single row and avoids overlapping the picker @smoke', async ({
+test('keeps all six desktop effort stops on a single row and avoids overlapping the picker', async ({
   page,
 }, testInfo) => {
   const sixStopOptions = [
@@ -339,6 +389,8 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
 
   await openReasoning(page, 'qwen3.8-max');
   const hoverCard = page.locator('[data-web-shell-model-hover-card]');
+  const picker = page.locator('[data-web-shell-model-picker]');
+  const row = picker.locator('[data-model-id="qwen3.8-max"]');
   const buttons = hoverCard.locator('[data-web-shell-effort]');
   await expect(buttons).toHaveCount(6);
 
@@ -371,14 +423,18 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
   expect(layout.maxColumnGap).toBeLessThanOrEqual(6);
   expect(layout.extraHighHeight).toBeLessThan(28);
   expect(layout.scrollOverflowX).toBe(false);
-  expect(layout.cardRect.left).toBeGreaterThanOrEqual(
-    layout.pickerRect.right - 1,
-  );
+  const gap = layout.pickerRect.left - layout.cardRect.right;
+  expect(gap).toBeGreaterThanOrEqual(-1);
+  expect(gap).toBeLessThanOrEqual(10);
 
-  // Resize while the hover card stays mounted: the popover and composer keep
-  // transitioning after the resize event, so the card must keep re-syncing
-  // until the picker settles instead of latching mid-transition coordinates.
+  // Resize while the hover card stays mounted where possible: the popover and
+  // composer keep transitioning after the resize event, so the card must keep
+  // re-syncing until the picker settles instead of latching mid-transition
+  // coordinates. A right-aligned picker can slide away from a stationary
+  // pointer, and WebKit treats that as pointerleave; re-hover the row so this
+  // check holds on every engine.
   await page.setViewportSize({ width: 1024, height: 720 });
+  await row.hover();
   await expect(hoverCard).toBeVisible();
   await expect
     .poll(async () => {
@@ -414,8 +470,7 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
   // must cap its max-width to the remaining side space, stay anchored beside
   // the picker without overlapping it, and remain inside the viewport.
   await page.setViewportSize({ width: 660, height: 720 });
-  const picker = page.locator('[data-web-shell-model-picker]');
-  await picker.locator('[data-model-id="qwen3.8-max"]').hover();
+  await row.hover();
   await expect(hoverCard).toBeVisible();
   await expect
     .poll(async () => {
@@ -450,7 +505,7 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
     .toBe(true);
 });
 
-test('sizes two-stop reasoning-only hover cards compactly instead of pinning 304px @smoke', async ({
+test('sizes two-stop reasoning-only hover cards compactly instead of pinning 304px', async ({
   page,
 }, testInfo) => {
   const toggleOnlyOptions = [

@@ -30,6 +30,7 @@ public final class LoadHarnessSession {
     private Map<String, Object> publicChildExtensionAgent;
     private boolean stopMessages;
     private boolean foregroundOnly;
+    private boolean askUserQuestionEnabled = true;
     private String recoveryCleanupPromptId;
     private String cancellationPromptId;
 
@@ -68,6 +69,22 @@ public final class LoadHarnessSession {
     private boolean childWorkspaces;
     /** #13753 I3: with child Workspaces, the control plane serves snapshots too. */
     private boolean childSnapshots;
+    private boolean crossWorkspaceDelegation;
+    private boolean sameWorkspaceWorktreeDelegation;
+
+    public LoadHarnessSession withSameWorkspaceWorktreeDelegation(boolean value) {
+        this.sameWorkspaceWorktreeDelegation = value;
+        return this;
+    }
+
+    /**
+     * #22906: whether the Session may hand work to another Workspace now
+     * (see {@link CreateHarnessSession.Builder#crossWorkspaceDelegation}).
+     */
+    public LoadHarnessSession withCrossWorkspaceDelegation(boolean value) {
+        this.crossWorkspaceDelegation = value;
+        return this;
+    }
 
     public LoadHarnessSession withPublicChildExtensionAgent(Map<String, Object> value) {
         this.publicChildExtensionAgent = value == null ? null : Map.copyOf(value);
@@ -166,10 +183,13 @@ public final class LoadHarnessSession {
         copy.childSnapshots = value && snapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
+        copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -194,10 +214,44 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = value;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
+        copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
+        copy.publicChildModelRoute = publicChildModelRoute;
+        copy.publicChildExtensionAgent = publicChildExtensionAgent;
+        return copy;
+    }
+
+    /** Restates the immutable per-Session ask_user_question opt-out on attachment. */
+    public LoadHarnessSession withAskUserQuestionEnabled(boolean value) {
+        LoadHarnessSession copy = new LoadHarnessSession(harnessSessionId, managedSessionStore,
+                passiveManagedRuntimeRecovery, toolProfile, driveRuntimeRecovery, cancellationTakeover,
+                suppressChildAgents);
+        copy.harnessPlacement = harnessPlacement;
+        copy.agentDefinition = agentDefinition;
+        copy.modelConfigDigest = modelConfigDigest;
+        copy.memoryStoreId = memoryStoreId;
+        copy.sessionSkillsRef = sessionSkillsRef;
+        copy.initialSelection = initialSelection;
+        copy.mcpServers = mcpServers;
+        copy.hookCatalog = hookCatalog;
+        copy.lifecycleAuthority = lifecycleAuthority;
+        copy.lifecycleProtocolVersion = lifecycleProtocolVersion;
+        copy.childWorkspaces = childWorkspaces;
+        copy.childSnapshots = childSnapshots;
+        copy.stopMessages = stopMessages;
+        copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = value;
+        copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
+        copy.cancellationPromptId = cancellationPromptId;
+        copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
+        copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -234,10 +288,13 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
+        copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -263,10 +320,13 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = true;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
+        copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -418,6 +478,15 @@ public final class LoadHarnessSession {
         }
         if (childSnapshots) {
             result.put("childSnapshots", true);
+        }
+        if (sameWorkspaceWorktreeDelegation) {
+            result.put("sameWorkspaceWorktreeDelegation", true);
+        }
+        if (crossWorkspaceDelegation) {
+            result.put("crossWorkspaceDelegation", true);
+        }
+        if (!askUserQuestionEnabled) {
+            result.put("askUserQuestionEnabled", false);
         }
         return result;
     }

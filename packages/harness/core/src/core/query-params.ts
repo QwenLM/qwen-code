@@ -47,6 +47,25 @@ import type { QueryEventRuntime } from '../event-bus/runtime.js';
 /** Default maximum number of tool-loop turns before forced termination. */
 export const DEFAULT_MAX_TURNS = 1000;
 
+export interface InterTurnDrainScope {
+  /** Root session id; a subagent carries the id of the session it serves. */
+  readonly sessionId: string;
+  readonly isSubagent: boolean;
+  /** Only set for subagents; some internal forks have none. */
+  readonly agentId?: string;
+  /** Aborted when the turn is cancelled; do not queue messages after that. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Awaited once per tool batch, right before the in-process message queue is
+ * read for the next request, so a host can queue messages it holds elsewhere.
+ * Errors are logged and ignored. The host owns any timeout.
+ */
+export type BeforeInterTurnDrain = (
+  scope: InterTurnDrainScope,
+) => Promise<void>;
+
 export interface QueryParams {
   /** 本次 query 的模型与配置要求；最终选择由 selector 决定，不修改会话默认值。 */
   querySelection?: RequestModelOverride;

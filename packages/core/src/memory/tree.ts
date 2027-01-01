@@ -13,6 +13,8 @@ import {
   type AutoMemoryType,
 } from './types.js';
 import {
+  MAX_MEMORY_DESCRIPTION_CHARS,
+  MAX_MEMORY_TITLE_CHARS,
   MAX_USAGE_SCENARIO_CHARS,
   sanitizeAutoMemoryPromptField,
   type MemorySourceStatus,
@@ -90,7 +92,10 @@ function toAutoMemoryTreeLeaf(
   doc: ScannedAutoMemoryDocument,
 ): AutoMemoryTreeLeaf {
   const ref = toAutoMemoryRef(doc);
-  const description = sanitizeAutoMemoryPromptField(doc.description, 512);
+  const description = sanitizeAutoMemoryPromptField(
+    doc.description,
+    MAX_MEMORY_DESCRIPTION_CHARS,
+  );
   // The scenario side is sanitized twice (once by the parser's usage_scenarios
   // fallback, once by sanitizeList below); sanitize the comparison side the
   // same number of times or the dedup misses when the 64-char cut lands on
@@ -104,7 +109,7 @@ function toAutoMemoryTreeLeaf(
     scope: doc.scope,
     type: doc.type,
     category: doc.category,
-    title: sanitizeAutoMemoryPromptField(doc.title, 256),
+    title: sanitizeAutoMemoryPromptField(doc.title, MAX_MEMORY_TITLE_CHARS),
     description,
     keywords: sanitizeList(doc.keywords, 64),
     usageScenarios: sanitizeList(doc.usageScenarios, 64).filter(

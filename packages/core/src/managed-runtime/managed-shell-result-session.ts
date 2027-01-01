@@ -302,7 +302,7 @@ export class ManagedShellResultSession {
     return this.acceptPrepared(identity, candidate, false);
   }
 
-  async acceptRecoveredCancelled(
+  async acceptRecovered(
     request: LocalShellCaptureRequest,
     modelCallId: string,
     candidate: ToolResultEnvelope | undefined,
@@ -313,13 +313,13 @@ export class ManagedShellResultSession {
     const envelope = parseToolResultEnvelope(candidate);
     const capture = envelope.capture;
     if (
-      envelope.executionStatus !== 'cancelled' ||
+      envelope.executionStatus === 'not_started' ||
       capture?.deliveryStatus !== 'blocked' ||
       (!capture.manifest &&
         (capture.captureStatus !== 'unavailable' ||
           capture.captureReason !== 'producer_lost'))
     ) {
-      throw new Error('Recovered Shell result is not a blocked cancellation.');
+      throw new Error('Recovered Shell result has no blocked capture.');
     }
     return this.acceptPrepared(
       identity,

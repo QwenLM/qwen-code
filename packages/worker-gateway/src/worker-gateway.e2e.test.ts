@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { computeExternalStorageRef } from './crypto-utils.js';
 import { createWorkerGateway } from './gateway-server.js';
@@ -28,6 +32,129 @@ afterEach(async () => {
 });
 
 describe('Worker Gateway E2E', () => {
+  it('hides expired pairings before the cleanup timer runs', async () => {
+    let now = Date.now();
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'prov-secret-1',
+      managementToken: 'mgmt-secret-1',
+      now: () => now,
+    });
+    activeCleanups.push(() => gateway.close());
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const base = `${gateway.publicUrl}/v1/personal-workers`;
+    const issued = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const url = `${base}/pairings/${issued.json['pairingId']}/node`;
+    expect((await fetch(url, { headers })).status).toBe(200);
+    const used = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/enroll`,
+      {
+        enrollmentToken: used.json['enrollmentToken'],
+      },
+    );
+    expect(enrolled.status).toBe(200);
+    now = Number(issued.json['expiresAt']);
+    expect((await fetch(url, { headers })).status).toBe(404);
+    const lookup = await fetch(
+      `${base}/pairings/${used.json['pairingId']}/node`,
+      { headers },
+    );
+    expect(await lookup.json()).toMatchObject({
+      node: { nodeId: enrolled.json['nodeId'], online: false },
+    });
+  });
+
+  it('keeps consumed pairings queryable while the node remains active', async () => {
+    let now = Date.now();
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'prov-secret-1',
+      managementToken: 'mgmt-secret-1',
+      now: () => now,
+      sweepIntervalMs: 0,
+    });
+    activeCleanups.push(() => gateway.close());
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const base = `${gateway.publicUrl}/v1/personal-workers`;
+    const issued = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/enroll`,
+      { enrollmentToken: issued.json['enrollmentToken'] },
+    );
+    expect(enrolled.status).toBe(200);
+    const url = `${base}/pairings/${issued.json['pairingId']}/node`;
+
+    now += 2 * 60 * 60 * 1000;
+    gateway.workerService.sweepStaleState();
+    const lookup = await fetch(url, { headers });
+    expect(lookup.status).toBe(200);
+    expect(await lookup.json()).toMatchObject({
+      node: { nodeId: enrolled.json['nodeId'], online: false },
+    });
+
+    const revoked = await postJson(
+      `${base}/nodes/${enrolled.json['nodeId']}/revoke`,
+      {},
+      headers,
+    );
+    expect(revoked.status).toBe(200);
+    gateway.workerService.sweepStaleState();
+    expect((await fetch(url, { headers })).status).toBe(404);
+  });
+
+  it('folds missing node rows for consumed pairings into pairing_not_found and prunes them', async () => {
+    let now = Date.now();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-orphan-pairing-'));
+    const dbPath = path.join(dir, 'gateway.db');
+    const gateway = await createWorkerGateway({
+      dbPath,
+      providerToken: 'prov-secret-1',
+      managementToken: 'mgmt-secret-1',
+      now: () => now,
+      sweepIntervalMs: 0,
+    });
+    activeCleanups.push(async () => {
+      await gateway.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const base = `${gateway.publicUrl}/v1/personal-workers`;
+    const issued = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/enroll`,
+      { enrollmentToken: issued.json['enrollmentToken'] },
+    );
+    expect(enrolled.status).toBe(200);
+    const url = `${base}/pairings/${issued.json['pairingId']}/node`;
+    expect((await fetch(url, { headers })).status).toBe(200);
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.prepare('DELETE FROM worker_nodes WHERE node_id = ?').run(
+        String(enrolled.json['nodeId']),
+      );
+    } finally {
+      db.close();
+    }
+
+    const orphan = await fetch(url, { headers });
+    expect(orphan.status).toBe(404);
+    expect(await orphan.json()).toMatchObject({
+      error: { code: 'personal_worker_pairing_not_found' },
+    });
+
+    now += 2 * 60 * 60 * 1000;
+    gateway.workerService.sweepStaleState();
+    expect(
+      gateway.store.findOwnedPairing(
+        'tenant-1',
+        'actor-alice',
+        String(issued.json['pairingId']),
+      ),
+    ).toBeNull();
+  });
+
   it('supports Device Flow pairing, enrollment tokens, 4409 replacement, and 4401 rotation/revocation eviction', async () => {
     const gateway = await createWorkerGateway({
       dbPath: ':memory:',
@@ -123,6 +250,22 @@ describe('Worker Gateway E2E', () => {
       actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1'),
     );
     expect(issuedEnr.status).toBe(200);
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const pairingUrl = `${gateway.publicUrl}/v1/personal-workers/pairings/${issuedEnr.json['pairingId']}/node`;
+    expect((await fetch(pairingUrl)).status).toBe(401);
+    const withoutManagementToken = await fetch(pairingUrl, {
+      headers: actorHeaders('tenant-1', 'actor-alice'),
+    });
+    expect(withoutManagementToken.status).toBe(401);
+    const pending = await fetch(pairingUrl, { headers });
+    expect(pending.status).toBe(200);
+    expect(await pending.json()).toEqual({ node: null });
+    for (const foreign of [
+      actorHeaders('tenant-1', 'actor-bob', 'mgmt-secret-1'),
+      actorHeaders('tenant-2', 'actor-alice', 'mgmt-secret-1'),
+    ]) {
+      expect((await fetch(pairingUrl, { headers: foreign })).status).toBe(404);
+    }
     const enrToken = String(issuedEnr.json['enrollmentToken']);
     const enrolled = await postJson(
       `${gateway.publicUrl}/v1/worker/v1/enroll`,
@@ -199,6 +342,15 @@ describe('Worker Gateway E2E', () => {
       deviceToken: token2,
       connectionId: 'conn-n2',
     });
+    const paired = await fetch(pairingUrl, { headers });
+    expect(paired.status).toBe(200);
+    const detail = await fetch(
+      `${gateway.publicUrl}/v1/personal-workers/nodes/${nodeId2}`,
+      { headers },
+    );
+    const publicNode = await detail.json();
+    expect(publicNode).toMatchObject({ nodeId: nodeId2, online: true });
+    expect(await paired.json()).toEqual({ node: publicNode });
     const revokeRes = await postJson(
       `${gateway.publicUrl}/v1/personal-workers/nodes/${nodeId2}/revoke`,
       {},
@@ -207,6 +359,7 @@ describe('Worker Gateway E2E', () => {
     expect(revokeRes.status).toBe(200);
     expect(revokeRes.json['status']).toBe('REVOKED');
     expect((await connNode2.closedPromise).code).toBe(TOKEN_REVOKED_CLOSE_CODE);
+    expect((await fetch(pairingUrl, { headers })).status).toBe(404);
 
     const revokedPoll = await postJson(
       `${gateway.publicUrl}/v1/worker/v1/poll`,
@@ -397,8 +550,15 @@ describe('Worker Gateway E2E', () => {
     expect(virtualMountRoot).toBe(`/personal/${workspaceId}`);
     expect(wsRes.json['canonicalRoot']).toBe(realWindowsRoot);
 
-    expect(mockJava.requests).toHaveLength(2);
-    const [regReq, matReq] = mockJava.requests;
+    expect(mockJava.requests).toHaveLength(3);
+    const [regReq, matReq, capReq] = mockJava.requests;
+    expect(capReq!.path).toBe(
+      '/internal/managed-workspaces/v1/storage:update-capabilities',
+    );
+    expect(capReq!.body).toMatchObject({
+      providerId: 'worker-gateway',
+      tenantWorkspaceId: workspaceId,
+    });
     expect(regReq!.path).toBe(
       '/internal/managed-workspaces/v1/storage:register-external',
     );
@@ -687,19 +847,23 @@ describe('Worker Gateway E2E', () => {
     );
     activeCleanups.push(() => javaServer.close());
 
-    const gateway = await createWorkerGateway({
-      dbPath: ':memory:',
-      providerToken: 'java-provider-secret',
-      providerId: 'worker-gateway',
-      managementToken: 'mgmt-secret',
-      javaWorkspaceApi: {
-        baseUrl: javaServer.baseUrl,
-        operatorAuth: {
-          token: 'java-op-secret',
-          headerName: 'X-Qwen-Operator-Token',
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-'));
+    activeCleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const startGateway = () =>
+      createWorkerGateway({
+        dbPath: path.join(dir, 'gw.db'),
+        providerToken: 'java-provider-secret',
+        providerId: 'worker-gateway',
+        managementToken: 'mgmt-secret',
+        javaWorkspaceApi: {
+          baseUrl: javaServer.baseUrl,
+          operatorAuth: {
+            token: 'java-op-secret',
+            headerName: 'X-Qwen-Operator-Token',
+          },
         },
-      },
-    });
+      });
+    let gateway = await startGateway();
     activeCleanups.push(() => gateway.close());
 
     const enrollTokenRes = await postJson(
@@ -814,6 +978,14 @@ describe('Worker Gateway E2E', () => {
             },
             body: JSON.stringify({
               protocolVersion: 2,
+              proof: {
+                resourceId: 'f120dc54-3d91-4dbb-84e3-3ca1127a883c',
+                kind: 'external-publication',
+                schemaVersion: 1,
+                byteLength: 231,
+                digest: 'a'.repeat(64),
+              },
+              receipts: [],
               state: 'drained',
             }),
           };
@@ -855,6 +1027,11 @@ describe('Worker Gateway E2E', () => {
       }),
       handle: javaHandle,
     };
+    const files =
+      'sha256:7df3981fa14b397fe09f6ba84ed0c096c71902394da667bf47f3b315866e7f91';
+    const body = provBody as Record<string, unknown>;
+    (body['boot'] as Record<string, unknown>)['capabilityDigest'] = files;
+    delete (body['scope'] as Record<string, unknown>)['capabilityDigest'];
     const provisioned = await postJson(
       `${gateway.providerUrl}/provision`,
       provBody,
@@ -864,6 +1041,12 @@ describe('Worker Gateway E2E', () => {
     expect(provisioned.json['handle']).toEqual(javaHandle);
     expect(sawExternalStorage).toBe(true);
 
+    const conflict = await postJson(
+      `${gateway.providerUrl}/provision`,
+      { ...provBody, identity: 'wrong' },
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(conflict.status).toBe(409);
     const stopHeaders = {
       Authorization: 'Bearer lease-tok-obj-1',
       'X-Qwen-Managed-Lease-Id': 'lease-obj-1',
@@ -888,6 +1071,13 @@ describe('Worker Gateway E2E', () => {
     expect(observedWhileUndrained.status).toBe(200);
     expect(observedWhileUndrained.json['state']).toBe('RUNNING');
 
+    const originalLease = gateway.store.findLeaseById('lease-obj-1')!;
+    const pendingQuery = await postJson(
+      `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:drain-receipt`,
+      { protocolVersion: 2, channel: 'all' },
+      stopHeaders,
+    );
+    expect(pendingQuery.status).toBe(403);
     const drained = await postJson(
       `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
       { protocolVersion: 2, channel: 'all' },
@@ -905,5 +1095,67 @@ describe('Worker Gateway E2E', () => {
     expect(observedAfterStop.status).toBe(200);
     expect(observedAfterStop.json['handle']).toEqual(javaHandle);
     expect(observedAfterStop.json['state']).toBe('GONE');
+    await worker.close();
+    await gateway.close();
+    gateway = await startGateway();
+    const url = `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:drain-receipt`;
+    const query = { protocolVersion: 2, channel: 'all' };
+    const hint = await fetch(
+      `${gateway.proxyOrigin}/internal/managed-runtime/v3/attest`,
+      { method: 'POST', headers: stopHeaders, body: '{}' },
+    );
+    expect(hint.status).toBe(403);
+    expect(hint.headers.get('X-Qwen-Drain-Receipt')).toBe('available');
+    await hint.text();
+    for (const header of [
+      'X-Qwen-Managed-Storage-Revision',
+      'X-Qwen-Managed-Runtime-Incarnation',
+      'X-Qwen-Managed-Lease-Epoch',
+      'Authorization',
+    ]) {
+      const headers: Record<string, string> = { ...stopHeaders };
+      delete headers[header];
+      expect((await postJson(url, query, headers)).status).not.toBe(200);
+      expect(
+        (await postJson(url, query, { ...stopHeaders, [header]: '2' })).status,
+      ).not.toBe(200);
+    }
+    expect(
+      (await postJson(url, { ...query, extra: true }, stopHeaders)).status,
+    ).toBe(403);
+    const recovered = await postJson(url, query, stopHeaders);
+    expect(recovered.status).toBe(200);
+    expect(recovered.json).toEqual(drained.json);
+    expect(stopDrainedCalls).toBe(2);
+    expect(() => gateway.store.upsertLease(originalLease)).toThrow(
+      'original lease changed',
+    );
+    expect(
+      (
+        await postJson(
+          `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
+          query,
+          stopHeaders,
+        )
+      ).status,
+    ).toBe(403);
+    const db = new DatabaseSync(path.join(dir, 'gw.db'));
+    try {
+      const revision = db.prepare(
+        'UPDATE personal_workspaces SET registration_revision=? WHERE workspace_id=?',
+      );
+      expect(revision.run(2, workspaceId).changes).toBe(1);
+      expect(
+        gateway.store.findWorkspaceById('tenant-a', workspaceId)
+          ?.registrationRevision,
+      ).toBe(2);
+      expect((await postJson(url, query, stopHeaders)).status).toBe(403);
+      revision.run(1, workspaceId);
+      expect((await postJson(url, query, stopHeaders)).status).toBe(200);
+      db.exec('DELETE FROM confirmed_drains');
+      expect((await postJson(url, query, stopHeaders)).status).toBe(403);
+    } finally {
+      db.close();
+    }
   });
 });

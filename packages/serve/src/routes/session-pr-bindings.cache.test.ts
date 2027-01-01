@@ -1,0 +1,485 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import * as fsp from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import * as sessionPrService from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  resetBindingsScanCacheForTesting,
+  SCAN_FAILURE_WARN_COOLDOWN_MS,
+  scanWorkspaceBindings,
+  type SessionPrBindingSummary,
+} from './session-pr-bindings.js';
+import { makeRuntime as makeBaseRuntime } from './workspace-github-pr-decision.test-helper.js';
+const watchMocks = vi.hoisted(() => ({
+  collectActivePrWatches: vi.fn(),
+}));
+vi.mock('./session-pr-watches.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./session-pr-watches.js')>();
+  return {
+    ...actual,
+    collectActivePrWatches: watchMocks.collectActivePrWatches,
+  };
+});
+const SESSION_A = '11111111-1111-4111-8111-111111111111';
+const SESSION_B = '22222222-2222-4222-8222-222222222222';
+const makeRuntime = (workspaceCwd: string) =>
+  makeBaseRuntime(workspaceCwd, { workspaceId: workspaceCwd });
+describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throttling', () => {
+  let tmpRoot: string;
+  let workspaceCwd: string;
+  let chatsDir: string;
+  beforeEach(async () => {
+    resetBindingsScanCacheForTesting();
+    watchMocks.collectActivePrWatches.mockReset();
+    watchMocks.collectActivePrWatches.mockResolvedValue(new Map());
+    tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'pr-bindings-cache-'));
+    process.env['QWEN_RUNTIME_DIR'] = tmpRoot;
+    const rawCwd = path.join(tmpRoot, 'repo');
+    await fsp.mkdir(rawCwd, { recursive: true });
+    workspaceCwd = await fsp.realpath(rawCwd);
+    chatsDir = path.join(new Storage(workspaceCwd).getProjectDir(), 'chats');
+    await fsp.mkdir(chatsDir, { recursive: true });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    resetBindingsScanCacheForTesting();
+    delete process.env['QWEN_RUNTIME_DIR'];
+    await fsp.rm(tmpRoot, { recursive: true, force: true });
+  });
+  async function seedSession(
+    sessionId: string,
+    prNumbers: number[],
+  ): Promise<{ transcriptPath: string; prPath: string }> {
+    const transcriptPath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const prPath = path.join(chatsDir, `${sessionId}.pr.json`);
+    await fsp.writeFile(
+      transcriptPath,
+      `${JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-20T00:00:00Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        version: '0.30.9',
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      })}\n`,
+      'utf8',
+    );
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: prNumbers.map((number) => ({
+          number,
+          url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+          createdAt: '2026-12-20T00:00:00Z',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-20T01:00:00Z',
+            headSha: 'a'.repeat(40),
+            unresolvedReviewThreads: 1,
+          },
+        })),
+      }),
+      'utf8',
+    );
+    return { transcriptPath, prPath };
+  }
+  const writeRuntimeStatus = (runtimeStatusPath: string) =>
+    fsp.writeFile(
+      runtimeStatusPath,
+      JSON.stringify({
+        schema_version: 1,
+        pid: 4242,
+        session_id: SESSION_A,
+        work_dir: workspaceCwd,
+        hostname: 'test-host',
+        started_at: 1_800_000_000_000,
+        qwen_version: '0.30.9',
+      }),
+      'utf8',
+    );
+  async function setTranscriptCwd(
+    transcriptPath: string,
+    cwd: string,
+  ): Promise<void> {
+    const record = JSON.parse(
+      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
+    );
+    record.cwd = cwd;
+    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+  }
+  function gateOwnershipCheck() {
+    const original =
+      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
+    let entered!: () => void;
+    let release!: () => void;
+    const atGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(
+      SessionService.prototype,
+      'sessionPrSidecarBelongsToCurrentProject',
+    ).mockImplementationOnce(async function (
+      this: SessionService,
+      ...args: Parameters<typeof original>
+    ) {
+      const result = await original.apply(this, args);
+      entered();
+      await gate;
+      return result;
+    });
+    return { atGate, release };
+  }
+  const collect = async (
+    runtime: ReturnType<typeof makeRuntime>,
+    view?: 'delivery' | 'links',
+  ) => {
+    const out: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out, undefined, view)).toBe(
+      false,
+    );
+    return out;
+  };
+  it('hits memory cache with zero transcript/sidecar reads on unchanged stamps and invalidates on edits', async () => {
+    const { prPath } = await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const belongsSpy = vi.spyOn(
+      SessionService.prototype,
+      'sessionPrSidecarBelongsToCurrentProject',
+    );
+    const listItemSpy = vi.spyOn(
+      SessionService.prototype,
+      'getSessionListItem',
+    );
+    const readPrSpy = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
+    const firstOut = await collect(runtime);
+    expect(firstOut).toHaveLength(1);
+    expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
+    expect(belongsSpy).toHaveBeenCalledTimes(1);
+    expect(listItemSpy).toHaveBeenCalledTimes(1);
+    expect(readPrSpy).toHaveBeenCalledTimes(1);
+    const secondOut = await collect(runtime);
+    expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([101]);
+    expect(belongsSpy).toHaveBeenCalledTimes(1);
+    expect(listItemSpy).toHaveBeenCalledTimes(1);
+    expect(readPrSpy).toHaveBeenCalledTimes(1);
+    const linksOut = await collect(runtime, 'links');
+    expect(linksOut[0]!.prs[0]?.activity?.unresolvedReviewThreads).toBe(1);
+    expect(firstOut[0]!.prs[0]?.activity).toBeUndefined();
+    expect(readPrSpy).toHaveBeenCalledTimes(1);
+    await sessionPrService.upsertSessionPr(prPath, {
+      number: 202,
+      url: 'https://github.com/QwenLM/qwen-code/pull/202',
+      state: 'open',
+    });
+    fakeNow += 10_000;
+    const thirdOut = await collect(runtime);
+    expect(thirdOut[0]!.prs.map((p) => p.number)).toEqual([101, 202]);
+    expect(belongsSpy).toHaveBeenCalledTimes(1);
+    expect(listItemSpy).toHaveBeenCalledTimes(1);
+    expect(readPrSpy).toHaveBeenCalledTimes(2);
+  });
+  it('negative-caches symlink transcripts, throttles repeated stderr warnings, re-emits on failure-set change or cooldown, and re-arms on recovery', async () => {
+    const targetFile = path.join(tmpRoot, 'external-transcript.jsonl');
+    await fsp.writeFile(targetFile, '{"sessionId":"x"}\n', 'utf8');
+    const symlinkTranscript = path.join(chatsDir, `${SESSION_A}.jsonl`);
+    await fsp.symlink(targetFile, symlinkTranscript);
+    const prPathA = path.join(chatsDir, `${SESSION_A}.pr.json`);
+    await sessionPrService.upsertSessionPr(prPathA, {
+      number: 55,
+      url: 'https://github.com/QwenLM/qwen-code/pull/55',
+      state: 'open',
+    });
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const stderrLines: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      stderrLines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    const listItemSpy = vi.spyOn(
+      SessionService.prototype,
+      'getSessionListItem',
+    );
+    const runtime = makeRuntime(workspaceCwd);
+    expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
+    expect(listItemSpy).toHaveBeenCalledTimes(1);
+    expect(
+      stderrLines.filter((l) => l.includes('PR bindings scan:')),
+    ).toHaveLength(1);
+    fakeNow += 60_000;
+    expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
+    fakeNow += 60_000;
+    expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
+    expect(listItemSpy).toHaveBeenCalledTimes(1);
+    expect(
+      stderrLines.filter((l) => l.includes('PR bindings scan:')),
+    ).toHaveLength(1);
+    fakeNow += SCAN_FAILURE_WARN_COOLDOWN_MS;
+    expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
+    const afterCooldown = stderrLines.filter((l) =>
+      l.includes('PR bindings scan:'),
+    );
+    expect(afterCooldown).toHaveLength(2);
+    expect(afterCooldown[1]).toContain('(2 suppressed repeats)');
+    await seedSession(SESSION_B, [77]);
+    const prPathB = path.join(chatsDir, `${SESSION_B}.pr.json`);
+    await fsp.writeFile(prPathB, '{not-json', 'utf8');
+    fakeNow += 1_000;
+    expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
+    expect(
+      stderrLines.filter((l) => l.includes('PR bindings scan:')),
+    ).toHaveLength(3);
+    await fsp.unlink(symlinkTranscript);
+    await seedSession(SESSION_A, [55]);
+    await seedSession(SESSION_B, [77]);
+    fakeNow += 1_000;
+    const recoveredOut = await collect(runtime);
+    expect(recoveredOut).toHaveLength(2);
+    await fsp.writeFile(prPathB, '{broken-again', 'utf8');
+    fakeNow += 1_000;
+    expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
+    expect(
+      stderrLines.filter((l) => l.includes('PR bindings scan:')),
+    ).toHaveLength(4);
+  });
+  it('does not poison the cache from a scan inside the racy timestamp window', async () => {
+    const { prPath } = await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    const firstOut = await collect(runtime);
+    expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
+    const raw = await fsp.readFile(prPath, 'utf8');
+    const updated = raw.replaceAll('101', '102');
+    expect(updated.length).toBe(raw.length);
+    await fsp.writeFile(prPath, updated, 'utf8');
+    const futureNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockReturnValue(futureNow);
+    const secondOut = await collect(runtime);
+    expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([102]);
+  });
+  it('does not let an older concurrent scan overwrite a newer cached transcript snapshot', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    const oldMtime = new Date('2026-01-02T03:04:05.000Z');
+    await fsp.utimes(transcriptPath, oldMtime, oldMtime);
+    const baseNow = Date.now();
+    const fakeNow = baseNow + 10_000;
+    vi.spyOn(Date, 'now').mockReturnValue(fakeNow);
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const original = SessionService.prototype.getSessionListItem;
+    let calls = 0;
+    vi.spyOn(SessionService.prototype, 'getSessionListItem').mockImplementation(
+      function (
+        this: SessionService,
+        ...args: Parameters<SessionService['getSessionListItem']>
+      ) {
+        calls += 1;
+        if (calls === 1) {
+          const pending = original.apply(this, args);
+          return pending.then(async (item) => {
+            await firstGate;
+            return item;
+          });
+        }
+        return original.apply(this, args);
+      },
+    );
+    const scanA = scanWorkspaceBindings(runtime, []);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const newMtime = new Date('2026-06-07T08:09:10.000Z');
+    await fsp.appendFile(
+      transcriptPath,
+      `${JSON.stringify({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        sessionId: SESSION_A,
+        timestamp: '2026-06-07T08:09:10.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        version: '0.30.9',
+        message: { role: 'user', parts: [{ text: 'updated' }] },
+      })}\n`,
+      'utf8',
+    );
+    await fsp.utimes(transcriptPath, newMtime, newMtime);
+    const outB = await collect(runtime);
+    expect(outB[0]!.updatedAt).toBe(newMtime.toISOString());
+    releaseFirst();
+    expect(await scanA).toBe(false);
+    const outC = await collect(runtime);
+    expect(outC[0]!.updatedAt).toBe(newMtime.toISOString());
+    expect(calls).toBe(2);
+  });
+  it('does not reuse cached snapshots while file timestamps are inside the racy window', async () => {
+    const { transcriptPath, prPath } = await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    const [transcriptStat, prStat] = await Promise.all([
+      fsp.stat(transcriptPath),
+      fsp.stat(prPath),
+    ]);
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Math.max(
+        transcriptStat.ctimeMs,
+        transcriptStat.mtimeMs,
+        prStat.ctimeMs,
+        prStat.mtimeMs,
+      ),
+    );
+    const listItemSpy = vi.spyOn(
+      SessionService.prototype,
+      'getSessionListItem',
+    );
+    const readPrSpy = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
+    const firstOut = await collect(runtime);
+    const secondOut = await collect(runtime);
+    expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
+    expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([101]);
+    expect(listItemSpy).toHaveBeenCalledTimes(2);
+    expect(readPrSpy).toHaveBeenCalledTimes(2);
+  });
+  it('revalidates ownership when the runtime-status sidecar appears or disappears', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    const writeStatus = () => writeRuntimeStatus(runtimeStatusPath);
+    await writeStatus();
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const out1 = await collect(runtime);
+    expect(out1[0]?.prs.map((p) => p.number)).toEqual([101]);
+    await fsp.unlink(runtimeStatusPath);
+    fakeNow += 10_000;
+    const out2: SessionPrBindingSummary[] = [];
+    await scanWorkspaceBindings(runtime, out2);
+    expect(out2).toHaveLength(0);
+    await writeStatus();
+    fakeNow += 10_000;
+    const out3 = await collect(runtime);
+    expect(out3[0]?.prs.map((p) => p.number)).toEqual([101]);
+  });
+  it('retries a transient sidecar read error instead of pinning it to the fingerprint', async () => {
+    await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const readSpy = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
+    readSpy.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+    });
+    const out1: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out1)).toBe(true);
+    expect(out1).toHaveLength(0);
+    fakeNow += 7 * 24 * 60 * 60 * 1000;
+    const out2 = await collect(runtime);
+    expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
+    expect(readSpy).toHaveBeenCalledTimes(2);
+  });
+  const runSlowScan = async (options: {
+    transcriptPath: string;
+    duringGate: (transcriptPath: string) => Promise<void>;
+    expectNew: (out: SessionPrBindingSummary[]) => void;
+    expectOld?: (out: SessionPrBindingSummary[]) => void;
+    skipSlowScanAssertion?: boolean;
+  }) => {
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const { atGate, release } = gateOwnershipCheck();
+    const outA: SessionPrBindingSummary[] = [];
+    const scanA = scanWorkspaceBindings(runtime, outA);
+    await atGate;
+    await options.duringGate(options.transcriptPath);
+    fakeNow += 10_000;
+    const outB = await collect(runtime);
+    options.expectNew(outB);
+    release();
+    const slow = await scanA;
+    if (!options.skipSlowScanAssertion) expect(slow).toBe(false);
+    options.expectOld?.(outA);
+    for (const view of ['delivery', 'links'] as const) {
+      options.expectNew(await collect(runtime, view));
+    }
+  };
+  it('prevents a slow earlier scan from overwriting newer ownership after runtime status appears', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    await runSlowScan({
+      transcriptPath,
+      duringGate: () => writeRuntimeStatus(runtimeStatusPath),
+      expectNew: (out) =>
+        expect(out[0]?.prs.map((p) => p.number)).toEqual([101]),
+      expectOld: (out) => expect(out).toHaveLength(0),
+    });
+  });
+  it('prevents a slow earlier scan from overwriting newer rejection after runtime status is removed', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    await writeRuntimeStatus(runtimeStatusPath);
+    await runSlowScan({
+      transcriptPath,
+      duringGate: () => fsp.unlink(runtimeStatusPath),
+      expectNew: (out) => expect(out).toHaveLength(0),
+      skipSlowScanAssertion: true,
+    });
+  });
+  it('does not cache a negative ownership verdict when runtime status read fails transiently', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    await writeRuntimeStatus(runtimeStatusPath);
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const belongsSpy = vi
+      .spyOn(
+        SessionService.prototype,
+        'sessionPrSidecarBelongsToCurrentProject',
+      )
+      .mockResolvedValueOnce(false);
+    const out1 = await collect(runtime);
+    expect(out1).toHaveLength(0);
+    const out2 = await collect(runtime);
+    expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
+    fakeNow += 7 * 24 * 60 * 60 * 1000;
+    const out3 = await collect(runtime);
+    expect(out3[0]?.prs.map((p) => p.number)).toEqual([101]);
+    expect(belongsSpy).toHaveBeenCalledTimes(2);
+  });
+  it('prevents a slow earlier scan from overwriting ownership after transcript moves into workspace', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
+    await runSlowScan({
+      transcriptPath,
+      duringGate: async (file) => {
+        const record = JSON.parse(
+          (await fsp.readFile(file, 'utf8')).trim(),
+        ) as Record<string, unknown>;
+        record['cwd'] = workspaceCwd;
+        await fsp.writeFile(file, `${JSON.stringify(record)}\n`, 'utf8');
+      },
+      expectNew: (out) =>
+        expect(out[0]?.prs.map((p) => p.number)).toEqual([101]),
+      expectOld: (out) => expect(out).toHaveLength(0),
+    });
+  });
+});

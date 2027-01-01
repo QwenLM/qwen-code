@@ -19,7 +19,7 @@ import { startInbox } from './collector.js';
 import * as model from './conversation-model.js';
 import { startDaemonInboxAgent } from './daemon-agent.js';
 import { createInboxActionExecutor } from './executor.js';
-import { gh, mkSum } from './inbox-fixtures.test-helper.js';
+import { gh, listenForInboxTest, mkSum } from './inbox-fixtures.test-helper.js';
 import type { InboxRestrictedRuntimeDeps } from './restricted-runtime.js';
 import {
   createRuntimeFixture,
@@ -604,7 +604,7 @@ esac
       },
     );
 
-    const startAgent = () => {
+    const startAgent = async () => {
       const app = express();
       app.use(express.json());
       const agent = startDaemonInboxAgent(app, {
@@ -625,11 +625,11 @@ esac
           connect: connectSpy,
         },
       });
-      return { app, agent, api: request(app) };
+      return { agent, api: request(await listenForInboxTest(app)) };
     };
 
     const auth = { Authorization: 'Bearer test' };
-    const first = startAgent();
+    const first = await startAgent();
     onTestFinished(() => first.agent.stop());
 
     await executor.execute({
@@ -745,7 +745,7 @@ esac
       join(f.base, 'settings.json'),
       JSON.stringify({ ...userSettings, serve: { inboxAgent: inboxSettings } }),
     );
-    const second = startAgent();
+    const second = await startAgent();
     onTestFinished(() => second.agent.stop());
     await vi.advanceTimersByTimeAsync(6000);
     const afterRestart = await second.api

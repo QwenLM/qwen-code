@@ -5,6 +5,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import {
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
   CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -25,6 +26,11 @@ import {
   type ChannelToolDefinition,
   type ToolCallEvent,
 } from './ChannelAgentBridge.js';
+import {
+  CHANNEL_TOOL_CALL_CAP_CODE,
+  ChannelToolCallCapError,
+  channelToolCallCapMessage,
+} from './channel-tool-call-cap.js';
 import { readAvailableCommandAltNames } from './AcpBridge.js';
 import { formatBindError, sanitizeLogText } from './sanitize.js';
 import {
@@ -48,6 +54,7 @@ export interface DaemonChannelEvent {
 
 export interface DaemonChannelSessionClient {
   readonly sessionId: string;
+  readonly clientId?: string;
   readonly workspaceCwd: string;
   readonly worktree?: { slug: string; path: string; branch: string };
   readonly worktreeState?: 'persisted-v1';
@@ -127,6 +134,11 @@ export interface DaemonChannelBridgeOptions {
   modelServiceId?: string;
   sessionScope?: SessionScope;
   channelLoopMcpHost?: DaemonChannelLoopMcpHost;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ) => Promise<boolean>;
   deleteSessionData?: (sessionId: string) => Promise<void>;
   promptAuthorization?: string;
   /**
@@ -443,6 +455,20 @@ export class DaemonChannelBridge
     this.connected = true;
   }
 
+  async reportUserMessageAccepted(
+    sessionId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean> {
+    const clientId = this.sessions.get(sessionId)?.clientId;
+    return clientId
+      ? ((await this.options.reportUserMessageAccepted?.(
+          sessionId,
+          clientId,
+          attendanceKeys,
+        )) ?? false)
+      : false;
+  }
+
   async newSession(
     cwd: string,
     options?: ChannelAgentBridgeSessionOptions,
@@ -714,6 +740,12 @@ export class DaemonChannelBridge
     this.on('responseBoundary', clearChunks);
     this.on('sessionDied', onSessionDied);
     const turnBarrier = this.createTurnBarrier(sessionId);
+    // Blocking SDKs may not deliver a terminal SSE event.
+    const waitForTurnEvents = () =>
+      Promise.race([
+        turnBarrier,
+        new Promise<void>((resolve) => setTimeout(resolve, 0)),
+      ]);
     const uploadedAttachmentIds: string[] = [];
     let rollbackUploadedAttachments = false;
     const uploadAttachment = session.uploadAttachment?.bind(session);
@@ -838,6 +870,9 @@ export class DaemonChannelBridge
             prompt,
             _meta: {
               [CHANNEL_PROMPT_META_KEY]: true,
+              ...(options?.attendance
+                ? { [CHANNEL_ATTENDANCE_META_KEY]: options.attendance }
+                : {}),
               ...(options?.workflowOrigin
                 ? { [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: options.workflowOrigin }
                 : {}),
@@ -860,6 +895,16 @@ export class DaemonChannelBridge
           controller.signal,
         );
       } catch (error) {
+        const message = channelToolCallCapMessage(error);
+        if (message !== undefined) {
+          await waitForTurnEvents();
+          controller.signal.throwIfAborted();
+          throw new ChannelToolCallCapError(
+            message,
+            taskOutput?.text || chunks.join('') || slashCommandOutput,
+            turnNotice,
+          );
+        }
         // Roll back only when the turn was never admitted; once admitted the
         // daemon may already have resolved the uploads.
         if (isDefinitePromptAdmissionRejection(error)) {
@@ -867,13 +912,7 @@ export class DaemonChannelBridge
         }
         throw error;
       }
-      // Prefer turn_complete for deterministic chunk collection (SSE path).
-      // Fall back to one event-loop tick for non-SSE prompt paths (blocking
-      // HTTP, non-202 responses) where turn_complete never arrives.
-      await Promise.race([
-        turnBarrier,
-        new Promise<void>((resolve) => setTimeout(resolve, 0)),
-      ]);
+      await waitForTurnEvents();
       if (
         options?.outputMode === 'per_task' &&
         result.stopReason === 'cancelled'
@@ -1199,10 +1238,15 @@ export class DaemonChannelBridge
         this.resolveTurnBarrier(session.sessionId);
         break;
       case 'turn_error':
-        this.emitProtocolError(
-          `Daemon turn error for session ${session.sessionId}`,
-          event.data,
-        );
+        if (
+          !isRecord(event.data) ||
+          event.data['code'] !== CHANNEL_TOOL_CALL_CAP_CODE
+        ) {
+          this.emitProtocolError(
+            `Daemon turn error for session ${session.sessionId}`,
+            event.data,
+          );
+        }
         this.resolveTurnBarrier(session.sessionId);
         break;
       default:
@@ -1262,6 +1306,8 @@ export class DaemonChannelBridge
               this.emit('backgroundResponse', sessionId, text ?? '', context);
             }
           } else if (meta['source'] === 'vision_bridge_notice' && text) {
+            this.emit('textChunk', sessionId, text);
+          } else if (meta['source'] === 'chat_compression' && text) {
             this.emit('textChunk', sessionId, text);
           }
           break;

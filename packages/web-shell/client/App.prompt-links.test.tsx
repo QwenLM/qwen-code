@@ -336,6 +336,26 @@ describe('App tracked prompt-link attribution', () => {
     expect(lastCall?.[1]?.promptLinkId).toBeUndefined();
   });
 
+  it('does not reuse armed attribution after a full-width shell command replaces the draft', async () => {
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('！pwd');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith('pwd');
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        'unrelated after full-width command',
+      );
+      await Promise.resolve();
+    });
+    const lastCall = mockSessionActions.sendPrompt.mock.calls.at(-1);
+    expect(lastCall?.[0]).toBe('unrelated after full-width command');
+    expect(lastCall?.[1]?.promptLinkId).toBeUndefined();
+  });
+
   it('keeps attribution for the untouched draft when rerunning a historical shell card', async () => {
     mountAppWithTrackedLink();
     await confirmTrackedPromptDialog();

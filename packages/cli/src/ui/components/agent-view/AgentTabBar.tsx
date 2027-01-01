@@ -39,6 +39,7 @@ import { useKeypress } from '../../hooks/useKeypress.js';
 import { useUIState } from '../../contexts/UIStateContext.js';
 import { useContextMenu } from '../../context-menu/ContextMenuContext.js';
 import { theme } from '../../semantic-colors.js';
+import { themeManager } from '../../themes/theme-manager.js';
 import { isLiveAgentPanelVisibleEntry } from '../background-view/liveAgentPanelVisibility.js';
 
 // ─── Status Indicators ──────────────────────────────────────
@@ -182,21 +183,33 @@ export const AgentTabBar: React.FC = () => {
       {[...agents.entries()].map(([agentId, agent]) => {
         const isActive = activeView === agentId;
         const { symbol, color: indicatorColor } = statusIndicator(agent);
+        const activeTheme = themeManager.getActiveTheme();
+        const activeTabBg =
+          activeTheme.name === 'NoColor'
+            ? undefined
+            : activeTheme.type === 'light'
+              ? '#ECEAF8'
+              : '#252236';
 
         return (
           <Box key={agentId} marginLeft={1}>
-            <Text
-              bold={isActive}
-              dimColor={!isFocused && !isActive}
-              backgroundColor={isActive ? theme.text.accent : undefined}
-              color={
-                isActive
-                  ? theme.background.primary
-                  : agent.color || theme.text.secondary
-              }
-            >
-              {` ${agent.modelId} `}
-            </Text>
+            {isActive ? (
+              <Text
+                bold
+                backgroundColor={activeTabBg}
+                color={theme.text.primary}
+              >
+                <Text color={theme.text.accent}>{'▏'}</Text>
+                {` ${agent.modelId} `}
+              </Text>
+            ) : (
+              <Text
+                dimColor={!isFocused}
+                color={agent.color || theme.text.secondary}
+              >
+                {` ${agent.modelId} `}
+              </Text>
+            )}
             <Text dimColor={!isFocused} color={indicatorColor}>
               {` ${symbol}`}
             </Text>

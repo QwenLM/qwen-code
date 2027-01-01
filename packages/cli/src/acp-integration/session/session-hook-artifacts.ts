@@ -11,6 +11,7 @@ import { backgroundTurnContext } from '@qwen-code/qwen-code-core/utils/backgroun
 import { getInvocationContext } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { notifyDaemon } from '../child-protocol.js';
 
 export async function emitHookArtifactsNotification(
   client: Pick<AgentSideConnection, 'extNotification'>,
@@ -37,7 +38,7 @@ export async function emitHookArtifactsNotification(
   const promptId = promptIdContext.getStore();
 
   try {
-    await client.extNotification(CHILD_NOTIFICATIONS.artifactEvent, {
+    await notifyDaemon(client, CHILD_NOTIFICATIONS.artifactEvent, {
       v: 1,
       sessionId,
       source: 'hook',

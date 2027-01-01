@@ -29,6 +29,44 @@ describe('Session retry-status notifications', () => {
     vi.useRealTimers();
   });
 
+  it('stops on a pre-output quota retry only for the overridden turn', async () => {
+    const prompt = () =>
+      session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+    const stream = async function* () {
+      yield {
+        type: StreamEventType.RETRY,
+        retryInfo: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 5000,
+          statusCode: 429,
+          message: 'quota exceeded',
+          skipDelay: () => {},
+        },
+      };
+      yield {
+        type: StreamEventType.CHUNK,
+        value: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] },
+      };
+    };
+    vi.mocked(mockChat.sendMessageStream)
+      .mockResolvedValueOnce(stream() as never)
+      .mockResolvedValueOnce(stream() as never);
+    await expect(
+      session.runWithTurnModelOverrideFailFast(prompt),
+    ).rejects.toMatchObject({
+      data: { errorKind: 'quota' },
+    });
+    await expect(prompt()).resolves.toMatchObject({ stopReason: 'end_turn' });
+    const [overridden, normal] = vi.mocked(mockChat.sendMessageStream).mock
+      .calls;
+    expect(overridden![4]?.reportAllHttpRetries).toBe(true);
+    expect(normal![4]?.reportAllHttpRetries).toBeUndefined();
+  });
+
   it('announces a retry with a cleaned error summary and clears once after content', async () => {
     vi.mocked(mockClient.extNotification).mockClear();
     vi.mocked(mockChat.sendMessageStream).mockResolvedValueOnce(

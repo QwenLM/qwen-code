@@ -248,6 +248,55 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     ).rejects.toThrow('admission failed');
   });
 
+  it('uses an explicitly configured publication port', async () => {
+    const { worker } = await startWorker(4097);
+    expect(worker.ready.publication?.paths).toContain(
+      '/internal/managed-runtime/v2/publication:begin',
+    );
+  });
+
+  it('discards a begun never-started channel so stop-drained proves drained', async () => {
+    const { worker, headers } = await startWorker();
+    const post = async (route: string, body: unknown) => {
+      const response = await fetch(`${worker.ready.publication!.url}${route}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const began = await post('/internal/managed-runtime/v2/publication:begin', {
+      ...request,
+      protocolVersion: 2,
+      expiresAt: Date.now() + 60_000,
+      captureId,
+    });
+    expect(typeof began.channelId).toBe('string');
+    const publicationDirectory = path.join(
+      root,
+      (await fs.readdir(root)).find((name) => name.startsWith('publication-'))!,
+    );
+    const channels = async () =>
+      (await fs.readdir(publicationDirectory)).filter((name) =>
+        name.startsWith('channel-'),
+      );
+    expect(await channels()).toHaveLength(1);
+    expect(
+      await post('/internal/managed-runtime/v2/publication:discard', {
+        protocolVersion: 2,
+        executionCallId: request.capture.executionCallId,
+      }),
+    ).toEqual({ protocolVersion: 2, discarded: true });
+    expect(await channels()).toHaveLength(0);
+    expect(
+      await post('/internal/managed-runtime/v2/publication:stop-drained', {
+        protocolVersion: 2,
+        channel: 'all',
+      }),
+    ).toMatchObject({ state: 'drained', receipts: [] });
+  });
+
   it('rejects the reserved publication port before opening the external control listener', async () => {
     await descriptor();
     const parsed = await readManagedExternalBoot(
@@ -274,7 +323,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     );
   });
 
-  async function startWorker() {
+  async function startWorker(publicationPort = 43191) {
     const original = Server.prototype.listen;
     const listen = vi
       .spyOn(Server.prototype, 'listen')
@@ -290,12 +339,14 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       undefined,
       undefined,
       4096,
+      undefined,
+      publicationPort === 43191 ? undefined : { publicationPort },
     );
     closers.push(worker.close);
     expect(listen).toHaveBeenNthCalledWith(1, 4096, '0.0.0.0');
     expect(listen).toHaveBeenNthCalledWith(
       2,
-      43191,
+      publicationPort,
       '0.0.0.0',
       expect.any(Function),
     );
@@ -304,6 +355,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       '/internal/managed-runtime/v2/publication:read',
       '/internal/managed-runtime/v2/publication:renew',
       '/internal/managed-runtime/v2/publication:ack',
+      '/internal/managed-runtime/v2/publication:discard',
       '/internal/managed-runtime/v2/publication:stop-drained',
     ]);
     expect(worker.ready.publication?.url).toBeDefined();
@@ -1251,6 +1303,49 @@ describe.skipIf(process.platform === 'win32')(
       ).toEqual([id]);
     });
 
+    it('releases the external channel when a V3 Shell is cancelled during lazy tool loading', async () => {
+      const call = shellCall(0, 'printf never-started');
+      const base = createManagedToolSet(root, 'runtime-session-a');
+      let entered!: () => void;
+      let releaseGate!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const racing = createExecutor(publication, async () => ({
+        ...base,
+        tools: new Map(),
+        resolveTool: async (name) => {
+          entered();
+          await gate;
+          return base.tools.get(name);
+        },
+      }));
+      const expiresAt = Date.now() + 60_000;
+      const id = await publication!.begin(call, expiresAt, captureId);
+      const pending = racing.executeV3(call);
+      pending.catch(() => undefined);
+      await enteredPromise;
+      expect(racing.cancelV3(call.reference)).toEqual({ state: 'unknown' });
+      releaseGate();
+      const result = await pending;
+      expect(result).toMatchObject({
+        state: 'settled',
+        result: { executionStatus: 'not_started', capture: null },
+      });
+      expect(publication!.hasExecution(call.capture.executionCallId)).toBe(
+        false,
+      );
+      const stopped = await publication!.stopDrained(racing);
+      expect(stopped.state).toBe('drained');
+      if (stopped.state === 'drained') {
+        expect(stopped.receipts).toEqual([]);
+      }
+      expect(id).toBeTruthy();
+    });
+
     it('keeps the channel of a started foreground Shell that exits with an error', async () => {
       const call = shellCall(0, "printf 'before-fail'; exit 7");
       const expiresAt = Date.now() + 60_000;
@@ -1323,6 +1418,99 @@ describe.skipIf(process.platform === 'win32')(
         state: 'undrained',
         channels: [id],
       });
+    });
+
+    it('retires never-started channels during stopDrained', async () => {
+      const call = shellCall(0, '');
+      await publication!.begin(call, Date.now() + 60_000, captureId);
+      expect(await publication!.stopDrained(executor)).toMatchObject({
+        state: 'drained',
+        receipts: [],
+      });
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(0);
+    });
+
+    it('leaves a prepared channel intact on broker discard', async () => {
+      const call = shellCall(0, '');
+      const id = await publication!.begin(call, Date.now() + 60_000, captureId);
+      await publication!.prepare(call);
+      await publication!['discardBrokerChannel'](call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(await publication!.stopDrained(executor)).toEqual({
+        state: 'undrained',
+        channels: [id],
+      });
+    });
+
+    it('leaves a started channel intact on broker discard', async () => {
+      const call = shellCall(0, 'printf started');
+      const id = await publication!.begin(call, Date.now() + 60_000, captureId);
+      const { sink } = await publication!.prepare(call);
+      sink.setStarted(1000);
+      await publication!['discardBrokerChannel'](call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(await publication!.read(id, 'stdout', 0, -1)).toEqual({
+        state: 'pending',
+      });
+      expect(await publication!.stopDrained(executor)).toEqual({
+        state: 'undrained',
+        channels: [id],
+      });
+    });
+
+    it('leaves a finalized channel intact on broker discard', async () => {
+      const call = shellCall(0, 'printf finalized');
+      const id = await publication!.begin(call, Date.now() + 60_000, captureId);
+      const { sink, identity } = await publication!.prepare(call);
+      sink.setStarted(1000);
+      await sink.write('stdout', Buffer.from('finalized'));
+      await sink.finish('stdout', true);
+      await sink.finish('stderr', true);
+      sink.setProcessResult({
+        rawOutput: Buffer.from('finalized'),
+        output: 'finalized',
+        exitCode: 0,
+        signal: null,
+        error: null,
+        aborted: false,
+        pid: 1000,
+        executionMethod: 'child_process',
+      });
+      const envelope = await sink.finalize('success', []);
+      await publication!.finish(identity, envelope);
+      await publication!['discardBrokerChannel'](call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(await publication!.read(id, 'stdout', 0, -1)).toMatchObject({
+        state: 'ready',
+      });
+      expect(await publication!.stopDrained(executor)).toEqual({
+        state: 'undrained',
+        channels: [id],
+      });
+    });
+
+    it('refuses discardWorkerRun on a finalized channel', async () => {
+      const call = shellCall(0, '');
+      await publication!.begin(call, Date.now() + 60_000, captureId);
+      const { sink, identity } = await publication!.prepare(call);
+      const envelope = await sink.finalize('success', []);
+      expect(envelope.executionStatus).toBe('not_started');
+      await publication!.finish(identity, envelope);
+      await publication!.discardWorkerRun(call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(publication!.hasExecution(call.capture.executionCallId)).toBe(
+        true,
+      );
     });
 
     it('gates executor discardWorkerRun strictly on executionStatus === not_started', async () => {
@@ -1592,11 +1780,11 @@ it.skipIf(process.platform === 'win32')(
     closers.push(() => undrainedPublication.close());
     vi.restoreAllMocks();
     const shortHorizon = Date.now() + 1_000;
-    await undrainedPublication.begin(
-      { ...request, reference },
-      shortHorizon,
-      captureId,
-    );
+    const undrainedCall = { ...request, reference };
+    await undrainedPublication.begin(undrainedCall, shortHorizon, captureId);
+    const { sink: undrainedSink } =
+      await undrainedPublication.prepare(undrainedCall);
+    undrainedSink.setStarted(1000);
     vi.spyOn(Date, 'now').mockReturnValue(shortHorizon + 60_000);
     await expect(
       undrainedPublication.stopDrained(undrainedExecutor),

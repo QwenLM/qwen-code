@@ -341,6 +341,7 @@ export interface FilterSettingsPageCategoriesArgs {
   modelManagementFilterMatch?: ModelManagementSearchMatch | null;
   t: Translator;
   hasAppearance: boolean;
+  localAppearance?: boolean;
 }
 
 export function filterSettingsPageCategories({
@@ -354,6 +355,7 @@ export function filterSettingsPageCategories({
   modelManagementFilterMatch,
   t,
   hasAppearance,
+  localAppearance = true,
 }: FilterSettingsPageCategoriesArgs): SettingsPageCategory[] {
   if (!isFiltering) return [];
   const matched: SettingsPageCategory[] = [];
@@ -395,7 +397,12 @@ export function filterSettingsPageCategories({
         item.type === 'local' &&
         !modifiedOnly &&
         normalizedQuery &&
-        matchesLocalSettingQuery(item.localKey, normalizedQuery, t)
+        matchesLocalSettingQuery(
+          item.localKey,
+          normalizedQuery,
+          t,
+          localAppearance,
+        )
       ) {
         items.push(item);
       } else if (

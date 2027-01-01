@@ -708,11 +708,15 @@ async function shellFixture(
 }
 
 async function detachedShellFixture(
-  options: { partial?: boolean; recoveredCancellation?: boolean } = {},
+  options: {
+    partial?: boolean;
+    lostOutput?: boolean;
+    executionStatus?: 'success' | 'error' | 'cancelled';
+  } = {},
 ) {
   const f = fixture();
   const partial = options.partial === true;
-  const recoveredCancellation = options.recoveredCancellation === true;
+  const lostOutput = options.lostOutput === true;
   const manifestRef = partial
     ? f.resource('managed-tool-result-manifest', {
         toolResult: 'managed-tool-result/1',
@@ -749,8 +753,8 @@ async function detachedShellFixture(
       })
     : null;
   const envelope = {
-    executionStatus: recoveredCancellation
-      ? ('cancelled' as const)
+    executionStatus: lostOutput
+      ? (options.executionStatus ?? 'cancelled')
       : partial
         ? ('error' as const)
         : ('success' as const),
@@ -766,12 +770,10 @@ async function detachedShellFixture(
           deliveryStatus: 'pending' as const,
         }
       : {
-          captureStatus: recoveredCancellation
+          captureStatus: lostOutput
             ? ('unavailable' as const)
             : ('detached' as const),
-          captureReason: recoveredCancellation
-            ? ('producer_lost' as const)
-            : null,
+          captureReason: lostOutput ? ('producer_lost' as const) : null,
           manifest: null,
           previewTruncated: false,
           deliveryStatus: 'pending' as const,
@@ -816,7 +818,7 @@ async function detachedShellFixture(
     }),
   ]);
   const outcomeRef = f.resource('managed-tool-outcome', {
-    ...(recoveredCancellation
+    ...(lostOutput
       ? {
           version: 1,
           identity: {
@@ -1172,6 +1174,46 @@ describe('verifyRecoverySession', () => {
       'instructions exceed 64 KiB',
     );
   });
+
+  it.each([
+    [{ files: [{ name: '.qwen/rules/a.md', text: 'A' }] }, ['a'], undefined],
+    [{ files: [{ name: '.qwen/rules/a.md' }] }, ['a'], 'rules are invalid'],
+    [{ files: [] }, ['a', 'a'], 'active rules are invalid'],
+    [{ files: [], pad: 'x'.repeat(1024 * 1024) }, ['a'], 'rules exceed 1 MiB'],
+  ])(
+    'verifies the pinned rules and the active ones: %.60j %j',
+    async (rules, active, error) => {
+      const bytes = Buffer.from(JSON.stringify(rules));
+      const workspaceRulesRef: ManagedSessionDurableRef = {
+        resourceId: 'workspace-rules',
+        kind: 'managed-workspace-rules',
+        schemaVersion: 1,
+        byteLength: bytes.length,
+        digest: hash(bytes),
+      };
+      const f = fixture({
+        toolProfile: 'hosted-workspace-files/1',
+        workspaceRulesRef,
+      });
+      f.resources.set(workspaceRulesRef.resourceId, bytes);
+      f.append([
+        f.event('domain.committed', {
+          domain: 'rules_state',
+          version: 1,
+          operationId: 'rules',
+          recordRef: f.resource('managed-rules_state', {
+            operationId: 'rules',
+            revision: 1,
+            previousRecordRef: null,
+            active,
+          }),
+        }),
+      ]);
+      const verified = verifyRecoverySession(f.source, f.io);
+      if (error) await expect(verified).rejects.toThrow(error);
+      else await expect(verified).resolves.toBeDefined();
+    },
+  );
 
   it('refuses agent instructions bytes that are not valid UTF-8 with a self-consistent digest', async () => {
     const bytes = Buffer.from([0xff, 0xfe, 0xfd]);
@@ -1905,15 +1947,21 @@ describe('verifyRecoverySession', () => {
     ).rejects.toThrow();
   });
 
-  it('replays a recovered cancellation without capture as not captured', async () => {
-    const f = await detachedShellFixture({ recoveredCancellation: true });
-    await expect(verifyRecoverySession(f.source, f.io)).resolves.toEqual({
-      fileHistory: 'not_captured',
-    });
-    expect(f.io.publicationReceipt).not.toHaveBeenCalled();
-    expect(f.io.publicationObject).not.toHaveBeenCalled();
-    expect(f.complete.size).toBe(f.refs.size);
-  });
+  it.each(['cancelled', 'success', 'error'] as const)(
+    'replays a recovered %s result without capture as not captured',
+    async (executionStatus) => {
+      const f = await detachedShellFixture({
+        lostOutput: true,
+        executionStatus,
+      });
+      await expect(verifyRecoverySession(f.source, f.io)).resolves.toEqual({
+        fileHistory: 'not_captured',
+      });
+      expect(f.io.publicationReceipt).not.toHaveBeenCalled();
+      expect(f.io.publicationObject).not.toHaveBeenCalled();
+      expect(f.complete.size).toBe(f.refs.size);
+    },
+  );
   it('uses the actual private workspace key and verifies an initial journal', async () => {
     const f = fixture();
     expect(await verifyRecoverySession(f.source, f.io)).toEqual({

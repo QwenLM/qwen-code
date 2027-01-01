@@ -67,7 +67,9 @@ describe('serve fast path parity with the yargs command', () => {
       (name) => name.length > 1 && !options.alias[name]?.length,
     );
     const sampleArgvByOption = new Map<string, string[]>([
+      ['backup-config', ['--backup-config', '/private/schedules.json']],
       ['managed', ['--managed']],
+      ['team', ['--team']],
       ['managed-only', ['--managed-only']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
       ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
@@ -158,6 +160,9 @@ describe('serve fast path parity with the yargs command', () => {
       ['rate-limit-mutation', ['--rate-limit-mutation', '30']],
       ['rate-limit-read', ['--rate-limit-read', '120']],
       ['rate-limit-window-ms', ['--rate-limit-window-ms', '60000']],
+      ['standby-only', ['--standby-only']],
+      ['standby-pool-size', ['--standby-pool-size', '1']],
+      ['standby-replenish', ['--standby-replenish', 'idle']],
       ['experimental-lsp', ['--experimental-lsp']],
       ['profile', ['--profile', 'hosted-harness']],
       [
@@ -226,7 +231,9 @@ describe('serve fast path parity with the yargs command', () => {
       'agent-host-server',
       'agent-host-workspace-id',
       'channel',
+      'backup-config',
       'managed',
+      'team',
       'managed-only',
       'managed-data-dir',
       'managed-approval-mode',
@@ -267,6 +274,31 @@ describe('serve fast path parity with the yargs command', () => {
       } else {
         expect(expectedFallbackOptions.has(optionName)).toBe(false);
       }
+    }
+  });
+
+  it('accepts only an explicit local backup configuration', () => {
+    const flag = '--backup-config=/private/schedules.json';
+    expect(buildParser().parseSync([])['backup-config']).toBeUndefined();
+    for (const args of [[flag], ['--managed', flag]]) {
+      expect(buildParser().parseSync(args)['backup-config']).toBe(
+        '/private/schedules.json',
+      );
+    }
+    for (const args of [
+      ['--backup-config=relative'],
+      [flag, flag],
+      [flag, '--hostname=0.0.0.0'],
+      [flag, '--profile=hosted-harness'],
+      [flag, '--managed', '--managed-only'],
+      [flag, '--local-control'],
+      [flag, '--experimental-managed-runtime-worker'],
+      [flag, '--managed-web-config=/x'],
+      [flag, '--agent-host-server=http://127.0.0.1:1'],
+      [flag, '--experimental-managed-runtime-url=http://127.0.0.1:1'],
+      [flag, '--join=https://example.invalid/join'],
+    ]) {
+      expect(() => buildParser().parseSync(args)).toThrow(/backup-config/);
     }
   });
 

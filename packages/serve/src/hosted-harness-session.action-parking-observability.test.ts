@@ -36,7 +36,10 @@ import {
   statusOf,
 } from './hosted-harness-session-suspension.test-helper.js';
 import { startHostedHarnessWorkPoll } from './hosted-harness-work-poll.js';
-import { HOSTED_TOOL_APPROVAL_POLICY } from './hosted-tool-approval.js';
+import {
+  HOSTED_TOOL_APPROVAL_POLICY,
+  HostedApprovalWaiters,
+} from './hosted-tool-approval.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 const registrationOf = (server: Server) =>
@@ -423,9 +426,10 @@ describe('Action parking observability (#20037)', () => {
   it('restores ordinary idleSuspendMs when an approval resolves before actionParkIdleMs', async () => {
     state.wakeDispatch = true;
     state.actionParking = true;
-    state.actionParkIdleMs = 600;
+    state.actionParkIdleMs = 1500;
     state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
     mockApprovalTurn();
+    const waiting = vi.spyOn(HostedApprovalWaiters.prototype, 'wait');
 
     const server = await app(true, undefined, true, { idleSuspendMs: 60_000 });
     const created = await headers(supertest(server).post('/session'))
@@ -449,31 +453,17 @@ describe('Action parking observability (#20037)', () => {
       })
       .expect(202);
 
-    let actionId: string | undefined;
-    await vi.waitFor(
-      async () => {
-        const journal = await LocalJsonlManagedSessionJournalStore.read({
-          transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
-          runtimeBaseDir: state.root,
-          sessionKey: {
-            tenantId: 'tenant',
-            workspaceId: 'workspace',
-            sessionId: SESSION_ID,
-          },
-        });
-        actionId = journal.events.findLast(
-          (event) =>
-            event.kind === 'action.changed' &&
-            event.payload['state'] === 'requested',
-        )?.payload['requestId'] as string | undefined;
-        expect(actionId).toBeTruthy();
-      },
-      { timeout: 3000 },
-    );
+    // The journal can be readable before the authority can resolve the action.
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce(), {
+      timeout: 3000,
+      interval: 10,
+    });
+    const [actionId] = waiting.mock.calls[0]!;
+    expect(actionId).toBeTruthy();
 
     await headers(
       supertest(server).post(
-        `/session/${SESSION_ID}/actions/${encodeURIComponent(actionId!)}/resolve`,
+        `/session/${SESSION_ID}/actions/${encodeURIComponent(actionId)}/resolve`,
       ),
     )
       .set('X-Qwen-Client-Id', clientId)
@@ -494,7 +484,7 @@ describe('Action parking observability (#20037)', () => {
     );
 
     // Wait past actionParkIdleMs (+10% jitter): the ordinary 60s idle timer must stay in effect.
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await new Promise((resolve) => setTimeout(resolve, 1800));
     expect((await statusOf(server, clientId)).status).toBe(200);
     expect(statsOf(server).cleanSuspensions).toBe(0);
   });

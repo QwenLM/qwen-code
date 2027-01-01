@@ -298,6 +298,46 @@ describe('createChannelWorkerGroup', () => {
     expect(recorded[0]!.opts.tlsCaCertPath).toBeUndefined();
   });
 
+  it('reports accepted messages only to the live session in the worker workspace', async () => {
+    const primary = fakeRuntime(PRIMARY, true);
+    const reportChannelUserMessageAccepted = vi.fn().mockResolvedValue(true);
+    const secondary = {
+      ...fakeRuntime(SECONDARY, false),
+      bridge: { reportChannelUserMessageAccepted },
+    } as unknown as WorkspaceRuntime;
+    const registry = fakeRegistry([primary, secondary]);
+    vi.spyOn(registry, 'resolveLiveSessionOwner').mockImplementation((id) => {
+      if (id === 'draining') return { kind: 'unavailable' };
+      return {
+        kind: 'found',
+        runtime: id === 'secondary' ? secondary : primary,
+      };
+    });
+    const { createSupervisor, recorded } = makeCreateSupervisor(() =>
+      snapshot({}),
+    );
+    createChannelWorkerGroup({
+      groups: [
+        { workspaceCwd: SECONDARY, selection: { mode: 'names', names: ['b'] } },
+      ],
+      registry,
+      createSupervisor,
+      shared,
+    });
+    const report = recorded[0]!.opts.reportUserMessageAccepted!;
+    const keys = ['a'.repeat(64)];
+    await expect(report('primary', 'worker-id', keys)).resolves.toBe(false);
+    await expect(report('draining', 'worker-id', keys)).resolves.toBe(false);
+    await expect(report('secondary', 'registered-id', keys)).resolves.toBe(
+      true,
+    );
+    expect(reportChannelUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
+      'secondary',
+      'registered-id',
+      keys,
+    );
+  });
+
   it('wires loop MCP to the exact workspace session with owner-safe cleanup', async () => {
     expect(
       isWildcardExemptFirstPartyMcpServer(CHANNEL_LOOP_MCP_SERVER_NAME),

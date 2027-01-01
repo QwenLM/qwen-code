@@ -14,9 +14,10 @@ import type {
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { derivePrAttention } from '../../utils/prAttention';
 import {
-  deriveSessionStacks,
+  selectStackMemberDeliveryPr,
   type SessionStackInfo,
 } from '../sidebar/session-stack';
+import { deriveSidebarStacks } from '../sidebar/session-stack-map';
 
 export type SessionCardStatus =
   | 'needsApproval'
@@ -79,6 +80,7 @@ export interface OverviewPrSummary {
   kind: OverviewPrSignalKind;
   prNumber: number;
   prUrl?: string;
+  headSha?: string;
   count?: number;
   needsAction: boolean;
   mergedPendingCleanup: boolean;
@@ -112,7 +114,7 @@ export interface SessionCard {
   stack?: SessionStackInfo;
   /** Stack-wide blocker/downstream counts derived from the full card set. */
   stackImpact?: SessionStackImpact;
-  hasActivePrompt: boolean;
+  hasActivePrompt: boolean | undefined;
   hasRunningBackgroundTasks: boolean;
   pendingPromptCount: number;
   /** True when the session is loaded in daemon memory (holds RAM / ACP slot). */
@@ -182,15 +184,9 @@ export function findSessionCardForMonitorCard(
 export function getStackMemberLabel(
   card: SessionCard | undefined,
   sessionId: string,
+  pr = selectStackMemberDeliveryPr(card?.prs),
 ): string {
-  const prs = card?.prs;
-  if (prs) {
-    for (let i = prs.length - 1; i >= 0; i -= 1) {
-      const pr = prs[i]!;
-      if (pr.source === 'review') continue;
-      return `#${pr.number}`;
-    }
-  }
+  if (pr) return `#${pr.number}`;
   return card?.label || sessionId.slice(0, 8);
 }
 
@@ -279,11 +275,15 @@ export function deriveSessionPrSummary(
 
     hasOpenPr = true;
     const attention = derivePrAttention(sessionId, pr);
+    const prBase = {
+      prNumber: pr.number,
+      prUrl: pr.url,
+      ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+    };
     if (attention.hasConflict) {
       consider({
         kind: 'conflict',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -291,8 +291,7 @@ export function deriveSessionPrSummary(
     if (attention.hasFailingCi) {
       consider({
         kind: 'failingCi',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         count:
           attention.failingChecksCount > 0
             ? attention.failingChecksCount
@@ -304,8 +303,7 @@ export function deriveSessionPrSummary(
     if (attention.hasFailingVerification) {
       consider({
         kind: 'failingVerification',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -313,8 +311,7 @@ export function deriveSessionPrSummary(
     if (attention.reviewDecision === 'changes_requested') {
       consider({
         kind: 'changesRequested',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -322,8 +319,7 @@ export function deriveSessionPrSummary(
     if (attention.unresolvedReviewThreadsCount > 0) {
       consider({
         kind: 'unresolvedThreads',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         count: attention.unresolvedReviewThreadsCount,
         needsAction: true,
         mergedPendingCleanup: false,
@@ -332,8 +328,7 @@ export function deriveSessionPrSummary(
     if (attention.isBehind) {
       consider({
         kind: 'behind',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -341,8 +336,7 @@ export function deriveSessionPrSummary(
     if (attention.isMergeBlocked) {
       consider({
         kind: 'mergeBlocked',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -350,8 +344,7 @@ export function deriveSessionPrSummary(
     if (attention.isMergeReady) {
       consider({
         kind: 'mergeReady',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -359,8 +352,7 @@ export function deriveSessionPrSummary(
     if (attention.hasPendingCi) {
       consider({
         kind: 'pendingCi',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -416,7 +408,7 @@ export function isCancellableCard(
     card.status === 'running' ||
     card.status === 'needsApproval' ||
     card.status === 'askUserQuestion' ||
-    card.hasActivePrompt
+    card.hasActivePrompt === true
   );
 }
 
@@ -585,7 +577,11 @@ export function deriveSessionCards(
   const statusByIdentity = new Map(
     statusSessions.map((session) => [getSessionIdentity(session), session]),
   );
-  const stacks = deriveSessionStacks(sessions);
+  const { stacksByIdentity } = deriveSidebarStacks(
+    sessions,
+    [],
+    getSessionIdentity,
+  );
   const cards = sessions.map((session): SessionCard => {
     const statusSession = statusByIdentity.get(getSessionIdentity(session));
     const needsApproval =
@@ -595,12 +591,11 @@ export function deriveSessionCards(
       !needsApproval && session.isWaitingForUserQuestion === true;
     const hasTurnError =
       !needsApproval && !askUserQuestion && session.hasTurnError === true;
-    // Additive, not `??`: the persisted catalog projection pins an explicit
-    // `hasActivePrompt: false`, so a nullish fallback could never let a fresher
-    // status report upgrade a stale summary (same reason `needsApproval` ORs).
-    const hasActivePrompt =
-      session.hasActivePrompt === true ||
-      statusSession?.hasActivePrompt === true;
+    // Either source can confirm a running prompt. Without a status report,
+    // preserve a missing catalog flag so details don't claim the chat is idle.
+    const hasActivePrompt = statusSession
+      ? session.hasActivePrompt === true || statusSession.hasActivePrompt
+      : session.hasActivePrompt;
     const isRunning =
       !needsApproval &&
       !askUserQuestion &&
@@ -646,9 +641,7 @@ export function deriveSessionCards(
       ...(session.parentSessionId
         ? { parentSessionId: session.parentSessionId }
         : {}),
-      ...(stacks.has(session.sessionId)
-        ? { stack: stacks.get(session.sessionId)! }
-        : {}),
+      stack: stacksByIdentity.get(getSessionIdentity(session)),
       hasActivePrompt,
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
       pendingPromptCount,

@@ -55,7 +55,7 @@ async function expectTimelineVerticallyCentered(
 }
 
 for (const navigation of [true, false]) {
-  test(`transcript matches composer edges with turn navigation ${navigation ? 'enabled' : 'unsupported'} @smoke`, async ({
+  test(`transcript matches composer edges with turn navigation ${navigation ? 'enabled' : 'unsupported'}`, async ({
     page,
     baseURL,
   }, testInfo) => {
@@ -435,7 +435,7 @@ for (const navigation of [true, false]) {
 }
 
 for (const approvalKind of ['tool', 'ask-user', 'hooks']) {
-  test(`global timeline stays centered with a ${approvalKind} request @smoke`, async ({
+  test(`global timeline stays centered with a ${approvalKind} request`, async ({
     page,
     baseURL,
   }, testInfo) => {

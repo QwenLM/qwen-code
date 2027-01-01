@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
 import path from 'node:path';
+import {
+  canonicalizeWorkspace,
+  translateAndCheckAbsoluteWorkspacePath,
+} from '@qwen-code/acp-bridge/workspacePaths';
 import {
   isValidMemoryBudgetMb,
   memoryBudgetRangeError,
@@ -19,6 +24,14 @@ import {
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
+import type { StandbyReplenishMode } from './types.js';
+
+const STANDBY_REPLENISH_MODES: ReadonlySet<string> = new Set([
+  'idle',
+  'always',
+  'never',
+]);
 
 const MAX_EVENT_RING_SIZE = 1_000_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -62,6 +75,8 @@ export interface ServeTuningOptions {
   maxDetachedRetainedSessions?: number;
   maxSessionsPerChild?: number;
   permissionResponseTimeoutMs?: number;
+  standbyPoolSize?: number;
+  standbyReplenish?: StandbyReplenishMode;
 }
 
 function parsePositiveIntegerEnvValue(raw: string): number {
@@ -154,6 +169,33 @@ export function assertServeRateLimitValues(
       values.rateLimitWindowMs < 1000)
   ) {
     throw new Error('--rate-limit-window-ms must be an integer >= 1000.');
+  }
+}
+
+export function validateServeStandbyOptions(
+  standbyPoolSize: number | undefined,
+  standbyReplenish: unknown,
+): void {
+  if (standbyPoolSize !== undefined) {
+    if (
+      !Number.isFinite(standbyPoolSize) ||
+      !Number.isInteger(standbyPoolSize) ||
+      standbyPoolSize <= 0
+    ) {
+      throw new Error('--standby-pool-size must be a positive integer.');
+    }
+    if (standbyPoolSize !== 1) {
+      throw new Error('--standby-pool-size currently supports only 1.');
+    }
+  }
+  if (
+    standbyReplenish !== undefined &&
+    (typeof standbyReplenish !== 'string' ||
+      !STANDBY_REPLENISH_MODES.has(standbyReplenish))
+  ) {
+    throw new Error(
+      '--standby-replenish must be one of "idle", "always", or "never".',
+    );
   }
 }
 
@@ -376,6 +418,10 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
       );
     }
   }
+  validateServeStandbyOptions(
+    options.standbyPoolSize,
+    options.standbyReplenish,
+  );
 }
 
 export type WorkspaceConflict =
@@ -425,4 +471,222 @@ export function validateDistinctNonNestedWorkspaces(
     `Nested --workspace values are not supported: ` +
       `${JSON.stringify(conflict.child)} is inside ${JSON.stringify(conflict.parent)}.`,
   );
+}
+
+export class WorkspaceDirectoryUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkspaceDirectoryUnavailableError';
+  }
+}
+
+export function validateAndCanonicalizeWorkspaceInput(
+  rawWorkspace: string,
+): string {
+  // #7139: inside a Linux container sandbox a Windows host forwards
+  // `--workspace C:\…` in host shape; translate to the bind-mount
+  // location BEFORE the absolute-path guard, which would otherwise
+  // reject it (`path.isAbsolute('C:\…')` is false on POSIX).
+  const workspace = translateAndCheckAbsoluteWorkspacePath(rawWorkspace);
+  if (workspace === null) {
+    throw new Error(
+      `Invalid --workspace "${rawWorkspace}": must be an absolute path.`,
+    );
+  }
+  try {
+    const stats = fs.statSync(workspace);
+    if (!stats.isDirectory()) {
+      throw new WorkspaceDirectoryUnavailableError(
+        `Invalid --workspace "${workspace}": exists but is not a directory.`,
+      );
+    }
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err) {
+      const code = (err as { code?: unknown }).code;
+      if (code === 'ENOENT') {
+        throw new WorkspaceDirectoryUnavailableError(
+          `Invalid --workspace "${workspace}": directory does not exist.`,
+        );
+      }
+      // EACCES / EPERM: the path exists but the current user can't
+      // stat it (typical for SIP-protected paths on macOS, root-owned
+      // dirs the daemon's user can't traverse, etc.). The raw Node
+      // SystemError has the path AND the syscall but no operator-
+      // facing breadcrumb that this came from `--workspace`. Wrap
+      // both codes so the boot failure points at the flag the
+      // operator actually set.
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new Error(
+          `Invalid --workspace "${workspace}": permission denied ` +
+            `(${String(code)}). The path exists but cannot be stat'd ` +
+            `by the current user.`,
+        );
+      }
+    }
+    throw err;
+  }
+  return canonicalizeWorkspace(workspace);
+}
+
+export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
+  if (error instanceof WorkspaceDirectoryUnavailableError) return true;
+  if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+// Kernel symlink resolution gives up around 40 hops on POSIX and 63 on
+// Windows; cap the walker so a crafted chain falls back to the lexical path
+// instead of overflowing the stack.
+const MAX_SYMLINK_HOPS = 64;
+
+function toRawAbsolutePath(candidate: string): string {
+  let absolute = candidate;
+  if (!path.isAbsolute(absolute)) {
+    const cwd = process.cwd();
+    absolute = cwd.endsWith(path.sep)
+      ? `${cwd}${absolute}`
+      : `${cwd}${path.sep}${absolute}`;
+  }
+  const root = path.parse(absolute).root;
+  let end = absolute.length;
+  while (
+    end > root.length &&
+    (absolute[end - 1] === path.sep ||
+      (process.platform === 'win32' && absolute[end - 1] === '/'))
+  ) {
+    end -= 1;
+  }
+  return absolute.slice(0, end);
+}
+
+function splitPathSegments(target: string): {
+  root: string;
+  segments: string[];
+} {
+  const normalized =
+    process.platform === 'win32' ? target.replaceAll('/', '\\') : target;
+  const { root } = path.parse(normalized);
+  return {
+    root,
+    segments: normalized
+      .slice(root.length)
+      .split(path.sep)
+      .filter((segment) => segment.length > 0),
+  };
+}
+
+// Walks components in filesystem order so `..` pops whatever the preceding
+// symlinks resolved to, and missing components stay lexical so a later `..`
+// can still pop them (os.path.realpath(strict=False) semantics).
+function resolveCanonicalPathIfPresent(
+  absoluteCandidate: string,
+): string | undefined {
+  const { root, segments } = splitPathSegments(absoluteCandidate);
+  let current = root;
+  let hops = 0;
+  const pending = [...segments].reverse();
+  const activeSymlinks = new Set<string>();
+  const frames: Array<{ symlink: string; baseHeight: number }> = [];
+  while (pending.length > 0) {
+    while (
+      frames.length > 0 &&
+      pending.length === frames[frames.length - 1]!.baseHeight
+    ) {
+      activeSymlinks.delete(frames.pop()!.symlink);
+    }
+    const segment = pending.pop()!;
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, segment);
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.lstatSync(next);
+    } catch {
+      stat = undefined;
+    }
+    if (stat === undefined) {
+      current = next;
+      continue;
+    }
+    if (!stat.isSymbolicLink()) {
+      try {
+        current = fs.realpathSync.native(next);
+      } catch {
+        current = next;
+      }
+      continue;
+    }
+    if (activeSymlinks.has(next)) {
+      return path.join(next, ...[...pending].reverse());
+    }
+    if (hops >= MAX_SYMLINK_HOPS) return undefined;
+    hops += 1;
+    let link: string;
+    try {
+      link = fs.readlinkSync(next);
+    } catch {
+      current = next;
+      continue;
+    }
+    activeSymlinks.add(next);
+    frames.push({ symlink: next, baseHeight: pending.length });
+    const parts = splitPathSegments(link);
+    if (path.isAbsolute(link)) {
+      current = parts.root;
+    }
+    for (let index = parts.segments.length - 1; index >= 0; index -= 1) {
+      pending.push(parts.segments[index]!);
+    }
+  }
+  return current;
+}
+
+// Resolves symlinked ancestors of paths that do not exist yet, so an
+// unmaterialized reserved root can still be compared with canonical candidates.
+export function canonicalizePathIfPresent(candidate: string): string {
+  const fallback = path.resolve(candidate);
+  const raw = toRawAbsolutePath(candidate);
+  try {
+    return fs.realpathSync.native(raw);
+  } catch {
+    // Not fully materialized (or cyclic); resolve the components that exist.
+  }
+  return resolveCanonicalPathIfPresent(raw) ?? fallback;
+}
+
+export function isReservedConversationWorkspacePath(
+  candidate: string,
+  conversationsRootPath: string,
+): boolean {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedRoot = path.resolve(conversationsRootPath);
+  const canonicalCandidate = canonicalizePathIfPresent(candidate);
+  const canonicalRoot = canonicalizePathIfPresent(conversationsRootPath);
+  // Existing components normalize case via realpath, but a differently-cased
+  // unmaterialized tail on a case-insensitive filesystem still misses.
+  return (
+    resolvedCandidate === resolvedRoot ||
+    isWithinRoot(resolvedCandidate, resolvedRoot) ||
+    canonicalCandidate === canonicalRoot ||
+    isWithinRoot(canonicalCandidate, canonicalRoot)
+  );
+}
+
+export function createRestartWorkspaceValidator(
+  validateWorkspace: (rawWorkspace: string) => string,
+  conversationsRootPath: string,
+): (rawWorkspace: string) => string {
+  return (rawWorkspace) => {
+    const canonical = validateWorkspace(rawWorkspace);
+    if (isReservedConversationWorkspacePath(canonical, conversationsRootPath)) {
+      throw new Error(
+        `Workspace ${JSON.stringify(rawWorkspace)} is reserved for Conversations.`,
+      );
+    }
+    return canonical;
+  };
 }

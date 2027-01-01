@@ -43,7 +43,13 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsApprovalSelection() { return false; }
 
+    public default boolean supportsAskUserQuestionControl() { return false; }
+
     public default boolean supportsLiveApprovalSelection() { return false; }
+
+    public default boolean supportsCrossWorkspaceDelegation() { return false; }
+
+    public default boolean supportsSameWorkspaceWorktreeDelegation() { return false; }
 
     public default boolean supportsAutoApproval() { return false; }
 
@@ -51,15 +57,33 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsAgentDefinitionApprovalSelection() { return false; }
 
+    public default boolean supportsExternalShellApprovalSelection() { return false; }
+
     public default boolean supportsModelSelection() { return false; }
 
+    public default boolean supportsHostModelCatalog() { return false; }
+
     public default boolean supportsReasoningEffort() { return false; }
+
+    public default boolean supportsModelReasoning() { return false; }
+
+    public default boolean supportsShellEnvironment() { return false; }
+
+    public default boolean supportsHostInstructions() { return false; }
+
+    public default boolean supportsDisabledSkills() { return false; }
 
     public default boolean supportsPersonalMemory() { return false; }
 
     public default boolean supportsModelConfiguration() { return false; }
 
     public default boolean supportsUserMessageQueue() { return false; }
+
+    public default boolean supportsUserMessageSendNow() { return false; }
+
+    public default boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return false;
+    }
 
     public default boolean supportsContextCompression() { return false; }
 
@@ -132,8 +156,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     /**
      * The boot of the live work poller that holds the Session, which is reached only through that poller's own
-     * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
-     * is unreachable either way, and its Session waits for a claim.
+     * poll, or null when none does. A lapsed holder is unreachable either way, and its Session waits for a claim.
      */
     public default String pullHolderBoot(String tenantId, String sessionId) {
         return null;
@@ -170,11 +193,6 @@ public interface HarnessConnector extends AutoCloseable {
     }
 
     public default ContextCompressionSubmission prepareContextCompression(String tenantId, String sessionId,
-            Map<String, Object> body) {
-        return () -> runContextCompression(tenantId, sessionId, body);
-    }
-
-    public default Map<String, Object> runContextCompression(String tenantId, String sessionId,
             Map<String, Object> body) {
         throw new UnsupportedOperationException("Context compression is unavailable");
     }
@@ -369,9 +387,17 @@ public interface HarnessConnector extends AutoCloseable {
     public record RecoveryStatus(String state, String reasonCode, String promptId,
             boolean inputSettled, boolean continuationReady, boolean nextTurnAllowed) {}
 
-    /** Inspects an existing attachment without loading or acquiring anything. */
+    /**
+     * Inspects an existing attachment for a Session view, without loading or acquiring anything.
+     * The read fails early when the holder does not answer, so that the view does not hang.
+     */
     public default RecoveryStatus inspectRecovery(String tenantId, String sessionId, String promptId) {
         return null;
+    }
+
+    /** The same inspection for a caller that acts on the answer: the holder gets the full request timeout. */
+    public default RecoveryStatus confirmRecovery(String tenantId, String sessionId, String promptId) {
+        return inspectRecovery(tenantId, sessionId, promptId);
     }
 
     /**
@@ -512,25 +538,6 @@ public interface HarnessConnector extends AutoCloseable {
      */
     public default String writerIdentity() {
         return null;
-    }
-
-    /**
-     * Loads a Session whose committed wake nobody holds, so its wake pump runs
-     * the waiting input (EventTransport wake consumer, phase MQ2c). A wake
-     * drives new work, so this takes the new-work admission the relay verbs
-     * take. The caller must have observed no live writer under the SQL wake
-     * fence: under that fence a cached attachment is stale (a suspended
-     * Session's sealed writer leaves one behind), so this removes exactly the
-     * observed reference and its recovery marker before the recovery load.
-     * The MCP management cache holds its own references (a management-only
-     * load never publishes into the attachment map), so its observed
-     * reference is evicted under the same per-key identity rule.
-     * A concurrent load that published a newer attachment keeps it, and this
-     * returns false, loading nothing, when the Session is already held.
-     */
-    public default boolean activateForWake(String tenantId, String sessionId) {
-        throw new UnsupportedOperationException(
-                "Hosted wake activation is unavailable");
     }
 
     @Override

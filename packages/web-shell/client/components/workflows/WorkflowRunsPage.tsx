@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionSavedWorkflowDetail,
+  DaemonWorkflowActionInput,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionWorkflowTasksStatus,
@@ -14,10 +15,13 @@ import {
   CirclePlayIcon,
   FileCode2Icon,
   HistoryIcon,
-  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
 } from 'lucide-react';
+import {
+  classifyWorkflowStartError,
+  type WorkflowStartError,
+} from '../../daemon/session/workflow-start-error';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { useI18n } from '../../i18n';
 import { formatRuntime } from '../../utils/formatRuntime';
@@ -27,6 +31,8 @@ import { TasksStatusMessage } from '../messages/TasksStatusMessage';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { WorkflowRunPreview } from './WorkflowRunPreview';
+import { WorkflowStartAlert } from './WorkflowStartAlert';
 import styles from './WorkflowRunsPage.module.css';
 
 type WorkflowTab = 'saved' | 'active' | 'history';
@@ -63,12 +69,15 @@ export function WorkflowRunsPage({
   const actions = useActions();
   const connection = useConnection();
   const [tab, setTab] = useState<WorkflowTab>('saved');
+  const savedTabRef = useRef<HTMLButtonElement>(null);
+  const runningTabRef = useRef<HTMLButtonElement>(null);
   const [snapshot, setSnapshot] =
     useState<DaemonSessionWorkflowTasksStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [startingName, setStartingName] = useState<string | null>(null);
-  const [startError, setStartError] = useState(false);
+  const [startError, setStartError] = useState<WorkflowStartError | null>(null);
+  const startGenerationRef = useRef(0);
   const [selectedWorkflow, setSelectedWorkflow] =
     useState<SavedWorkflow | null>(null);
   const [detailState, setDetailState] =
@@ -79,63 +88,76 @@ export function WorkflowRunsPage({
   const detailGenerationRef = useRef(0);
   activeSessionIdRef.current = connection.sessionId;
 
-  const reload = useCallback(async () => {
-    const sessionId = connection.sessionId;
-    const generation = ++reloadGenerationRef.current;
-    if (!sessionId) {
-      setSnapshot(null);
-      setLoadError(false);
-      setLoading(false);
-      return;
-    }
-    setSnapshot((current) =>
-      current?.sessionId === sessionId ? current : null,
-    );
-    setLoading(true);
-    try {
-      // Only the task fetch gates the page. A supported-commands refresh
-      // is auxiliary — in the same Promise.all its rejection discarded an
-      // already-fetched snapshot and hid all three tabs behind the load
-      // banner, and a persistently failing refresh made the page unusable
-      // while task status worked fine. The user still hears about it:
-      // refreshCommands dispatches its own notice before throwing.
-      void actions.refreshCommands().catch(() => {});
-      const nextSnapshot = await actions.getWorkflowTasks();
-      if (
-        reloadGenerationRef.current !== generation ||
-        activeSessionIdRef.current !== sessionId ||
-        nextSnapshot.sessionId !== sessionId
-      ) {
-        return;
-      }
-      setSnapshot(nextSnapshot);
-      setLoadError(false);
-    } catch (error: unknown) {
-      if (
-        reloadGenerationRef.current !== generation ||
-        activeSessionIdRef.current !== sessionId
-      ) {
-        return;
-      }
-      console.warn('[web-shell] failed to load workflow runs:', error);
-      setLoadError(true);
-    } finally {
-      if (
-        reloadGenerationRef.current === generation &&
-        activeSessionIdRef.current === sessionId
-      ) {
+  const reload = useCallback(
+    async (fresh = false) => {
+      const sessionId = connection.sessionId;
+      const generation = ++reloadGenerationRef.current;
+      if (!sessionId) {
+        setSnapshot(null);
+        setLoadError(false);
         setLoading(false);
+        return;
       }
-    }
-  }, [actions, connection.sessionId]);
+      setSnapshot((current) =>
+        current?.sessionId === sessionId ? current : null,
+      );
+      setLoading(true);
+      try {
+        // Only the task fetch gates the page. A supported-commands refresh
+        // is auxiliary — in the same Promise.all its rejection discarded an
+        // already-fetched snapshot and hid all three tabs behind the load
+        // banner, and a persistently failing refresh made the page unusable
+        // while task status worked fine. The user still hears about it:
+        // refreshCommands dispatches its own notice before throwing.
+        void actions.refreshCommands().catch(() => {});
+        const nextSnapshot = await actions.getWorkflowTasks({
+          forceRefresh: fresh,
+          isCurrent: () =>
+            reloadGenerationRef.current === generation &&
+            activeSessionIdRef.current === sessionId,
+        });
+        if (
+          reloadGenerationRef.current !== generation ||
+          activeSessionIdRef.current !== sessionId ||
+          nextSnapshot.sessionId !== sessionId
+        ) {
+          return;
+        }
+        setSnapshot(nextSnapshot);
+        setLoadError(false);
+      } catch (error: unknown) {
+        if (
+          reloadGenerationRef.current !== generation ||
+          activeSessionIdRef.current !== sessionId
+        ) {
+          return;
+        }
+        console.warn('[web-shell] failed to load workflow runs:', error);
+        setLoadError(true);
+      } finally {
+        if (
+          reloadGenerationRef.current === generation &&
+          activeSessionIdRef.current === sessionId
+        ) {
+          setLoading(false);
+        }
+      }
+    },
+    [actions, connection.sessionId],
+  );
 
   useEffect(() => {
     void reload();
+    return () => {
+      reloadGenerationRef.current += 1;
+      startGenerationRef.current += 1;
+    };
   }, [reload]);
 
   useEffect(() => {
+    startGenerationRef.current += 1;
     setStartingName(null);
-    setStartError(false);
+    setStartError(null);
     setSelectedWorkflow(null);
     setDetailState(null);
     setShowSource(false);
@@ -256,24 +278,46 @@ export function WorkflowRunsPage({
     onWorkflowRunStarted?.();
   }, [onWorkflowRunStarted]);
 
+  useEffect(() => {
+    // The dialog cannot restore focus to its disabled Run button.
+    if (startingName !== null) savedTabRef.current?.focus();
+  }, [startingName]);
+
   const runSavedWorkflow = useCallback(
-    async (workflow: SavedWorkflow) => {
-      const sessionId = activeSessionIdRef.current;
+    async (
+      workflow: SavedWorkflow,
+      sessionId: string,
+      args?: unknown,
+      budget?: DaemonWorkflowActionInput['budget'],
+    ) => {
+      if (sessionId !== activeSessionIdRef.current) return;
+      const generation = ++startGenerationRef.current;
+      const isCurrent = () =>
+        activeSessionIdRef.current === sessionId &&
+        startGenerationRef.current === generation;
       setStartingName(workflow.name);
-      setStartError(false);
+      setStartError(null);
       try {
-        const result = await actions.runSavedWorkflow(workflow.name);
-        if (activeSessionIdRef.current !== sessionId) return;
+        const result = await actions.runSavedWorkflow(
+          workflow.name,
+          args,
+          budget,
+          sessionId,
+        );
+        if (!isCurrent()) return;
         if (!result.started) {
-          setStartError(true);
+          setStartError('startFailed');
           return;
         }
         handleWorkflowRunStarted();
-        await reload();
-      } catch {
-        if (activeSessionIdRef.current === sessionId) setStartError(true);
+        if (document.activeElement === savedTabRef.current) {
+          runningTabRef.current?.focus();
+        }
+        await reload(true);
+      } catch (error: unknown) {
+        if (isCurrent()) setStartError(classifyWorkflowStartError(error));
       } finally {
-        if (activeSessionIdRef.current === sessionId) setStartingName(null);
+        if (isCurrent()) setStartingName(null);
       }
     },
     [actions, handleWorkflowRunStarted, reload],
@@ -288,12 +332,12 @@ export function WorkflowRunsPage({
       >
         <div className={styles.toolbar}>
           <TabsList variant="line">
-            <TabsTrigger value="saved">
+            <TabsTrigger ref={savedTabRef} value="saved">
               <FileCode2Icon data-icon="inline-start" />
               {t('workflowRuns.saved')}
               <Badge variant="secondary">{savedWorkflows.length}</Badge>
             </TabsTrigger>
-            <TabsTrigger value="active">
+            <TabsTrigger ref={runningTabRef} value="active">
               <CirclePlayIcon data-icon="inline-start" />
               {t('workflowRuns.active')}
               <Badge variant="secondary">{counts.active}</Badge>
@@ -313,7 +357,7 @@ export function WorkflowRunsPage({
               type="button"
               variant="outline"
               size="icon-sm"
-              onClick={() => void reload()}
+              onClick={() => void reload(true)}
               disabled={loading || !connection.sessionId}
               aria-label={t('workflowRuns.refresh')}
               title={t('workflowRuns.refresh')}
@@ -336,12 +380,10 @@ export function WorkflowRunsPage({
         ) : (
           snapshot && (
             <>
+              {startError && snapshot.sessionId === connection.sessionId && (
+                <WorkflowStartAlert error={startError} />
+              )}
               <TabsContent value="saved" className={styles.content}>
-                {startError && (
-                  <div className={styles.error} role="alert">
-                    {t('workflowRuns.startFailed')}
-                  </div>
-                )}
                 {savedWorkflows.length === 0 ? (
                   <div className={styles.savedEmpty}>
                     <FileCode2Icon aria-hidden="true" />
@@ -403,27 +445,19 @@ export function WorkflowRunsPage({
                                   ? t('workflowRuns.extension')
                                   : t('workflowRuns.user')}
                             </Badge>
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => void runSavedWorkflow(workflow)}
-                              disabled={startingName !== null}
-                              aria-label={t('workflowRuns.runNamed', {
-                                name: workflow.name,
-                              })}
-                            >
-                              {startingName === workflow.name ? (
-                                <RefreshCwIcon
-                                  className={styles.startingIcon}
-                                  data-icon="inline-start"
-                                />
-                              ) : (
-                                <PlayIcon data-icon="inline-start" />
-                              )}
-                              {startingName === workflow.name
-                                ? t('workflowRuns.starting')
-                                : t('workflowRuns.run')}
-                            </Button>
+                            <WorkflowRunPreview
+                              key={connection.sessionId}
+                              workflow={workflow}
+                              startingName={startingName}
+                              onRun={(sessionId, args, budget) =>
+                                void runSavedWorkflow(
+                                  workflow,
+                                  sessionId,
+                                  args,
+                                  budget,
+                                )
+                              }
+                            />
                           </div>
                           {expanded && (
                             <SavedWorkflowDetail
@@ -461,6 +495,7 @@ export function WorkflowRunsPage({
                   keyboardShortcuts={false}
                   manageActiveEvent={false}
                   syncSnapshot
+                  reloadGenerationRef={reloadGenerationRef}
                   taskView="workflow-active"
                   emptyLabel={t('workflowRuns.emptyActive')}
                   onTasksChange={handleTasksChange}
@@ -479,6 +514,7 @@ export function WorkflowRunsPage({
                   keyboardShortcuts={false}
                   manageActiveEvent={false}
                   syncSnapshot
+                  reloadGenerationRef={reloadGenerationRef}
                   taskView="workflow-history"
                   emptyLabel={t('workflowRuns.emptyHistory')}
                   onTasksChange={handleTasksChange}

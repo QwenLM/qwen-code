@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -10,6 +10,7 @@ import type {
 } from './managed-extension-types';
 import { I18nProvider } from '../../i18n';
 import { ManagedExtensionsManagerPage } from './ManagedExtensionsManagerPage';
+import { ExtensionsManagerPage } from '../extensions/ExtensionsManagerPage';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 
 vi.mock('../../daemon-react-sdk', () => ({
@@ -28,6 +29,7 @@ const catalog: ManagedExtensionCatalog = {
   extensions: [
     {
       pin,
+      byteLength: 1024,
       manifest: {
         schemaVersion: 1,
         compilerVersion: 1,
@@ -53,7 +55,9 @@ function provider() {
   const extensions = {
     storageScope: 'test',
     list: vi.fn(async () => catalog),
-    query: vi.fn(async (id: string) => snapshot(id)),
+    query: vi.fn<NonNullable<ManagedAgentProvider['extensions']>['query']>(
+      async (id) => snapshot(id),
+    ),
     apply: vi.fn(),
     resume: vi.fn(),
     publish: vi.fn(),
@@ -68,7 +72,7 @@ function provider() {
 async function render(
   value: ManagedAgentProvider,
   sessionId = 'session-a',
-  view: 'extensions' | 'mcp' | 'skills' = 'extensions',
+  view: 'extensions' | 'skills' = 'extensions',
 ) {
   await act(async () =>
     root.render(
@@ -107,8 +111,7 @@ it('keeps the last good static skills and shows an error when refresh fails', as
       skills: [{ name: 'fixed-skill', description: 'Fixed instructions' }],
     })
     .mockRejectedValueOnce(new Error('request failed'));
-  target.value.skills = { list } as unknown as ManagedAgentProvider['skills'];
-  await render(target.value, 'session-a', 'skills');
+  await render({ ...target.value, skills: { list } }, 'session-a', 'skills');
   await vi.waitFor(() =>
     expect(container.textContent).toContain('fixed-skill'),
   );
@@ -125,6 +128,38 @@ it('keeps the last good static skills and shows an error when refresh fails', as
   expect(container.textContent).toContain('fixed-skill');
   expect(target.extensions.list).toHaveBeenCalledTimes(2);
   expect(target.extensions.query).toHaveBeenCalledTimes(2);
+});
+
+it('says in the package details that its workflows do not run', async () => {
+  const target = provider();
+  const { manifest } = catalog.extensions[0]!;
+  target.extensions.list.mockResolvedValue({
+    ...catalog,
+    selfService: { supported: true, canPublish: true },
+  });
+  Object.assign(target.extensions, {
+    inspect: vi.fn(async () => ({
+      manifest: { ...manifest, components: ['skills', 'workflows'] },
+      fileCount: 1,
+      files: ['workflows/audit.js'],
+      truncated: false,
+      skills: [],
+      mcpServers: [],
+      settings: [],
+    })),
+  });
+  await render(target.value);
+  await ready();
+  await act(async () =>
+    [...container.querySelectorAll('button')]
+      .find((entry) => entry.textContent === 'Inspect package')!
+      .click(),
+  );
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(
+      'This package contains workflows. Managed Agent does not run them.',
+    ),
+  );
 });
 
 it('limits checkbox and saved-settings additions to 32 selected packages', async () => {
@@ -220,10 +255,7 @@ describe('Managed extension selection', () => {
     await render(target.value);
     await render(target.value, 'session-b');
     await ready();
-    const oldSignal = target.extensions.query.mock.calls[0]?.[1] as
-      | { signal?: AbortSignal }
-      | undefined;
-    expect(oldSignal?.signal?.aborted).toBe(true);
+    expect(target.extensions.query.mock.calls[0][1].signal?.aborted).toBe(true);
     await act(async () =>
       resolveOld({ ...snapshot('session-a'), requestedExtensions: [] }),
     );
@@ -390,3 +422,28 @@ it.each([
     );
   },
 );
+
+it('forwards the panel focus ref to the managed heading', async () => {
+  const target = provider();
+  const ref = createRef<HTMLHeadingElement>();
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <ExtensionsManagerPage
+          managed={{
+            provider: target.value,
+            workspaceId: 'workspace',
+            sessionId: 'session-a',
+          }}
+          onClose={vi.fn()}
+          initialFocusRef={ref}
+        />
+      </I18nProvider>,
+    ),
+  );
+  await vi.waitFor(() => expect(ref.current).not.toBeNull());
+  expect(ref.current!.tagName).toBe('H2');
+  expect(ref.current!.tabIndex).toBe(-1);
+  await act(async () => ref.current!.focus());
+  expect(document.activeElement).toBe(ref.current);
+});

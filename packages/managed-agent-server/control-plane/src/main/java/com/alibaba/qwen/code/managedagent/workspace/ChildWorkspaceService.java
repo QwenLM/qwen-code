@@ -28,6 +28,7 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -82,6 +83,8 @@ public class ChildWorkspaceService {
     static final long RESUMABLE_GRACE_MS = 2 * LEASE_MS;
     /** A scan drives no new row after this long; the rest wait for the next tick. */
     static final long SCAN_BUDGET_MS = LEASE_MS / 2;
+    static final int MAX_CONFLICT_PATH_CHARS = 16_384;
+    static final int MAX_CONFLICT_PATHS_BYTES = 4 * 1024 * 1024;
 
     private final SessionQueryStore sessions;
     private final ChildWorkspaceStore store;
@@ -380,12 +383,71 @@ public class ChildWorkspaceService {
             }
             // The child's result stays pinned: a conflict never loses work.
             git.discard(root, claimed.repositoryRelative(), id, true);
-            List<String> conflicts = merge.conflicts().size() > ChildWorktreeOperations.MAX_CONFLICT_PATHS
-                    ? merge.conflicts().subList(0, ChildWorktreeOperations.MAX_CONFLICT_PATHS) : merge.conflicts();
+            List<String> conflicts = boundConflictPaths(merge.conflicts());
             advance(claimed, CONFLICTED, columns("parent_tree", merge.parentTree(),
                     "outcome_code", "conflicted", "conflict_paths", conflicts));
             return null;
         });
+    }
+
+    static List<String> boundConflictPaths(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        List<String> bounded = new ArrayList<>(Math.min(raw.size(), ChildWorktreeOperations.MAX_CONFLICT_PATHS));
+        int bytes = 2; // []
+        for (String path : raw) {
+            if (bounded.size() >= ChildWorktreeOperations.MAX_CONFLICT_PATHS) {
+                break;
+            }
+            if (path == null) {
+                continue;
+            }
+            String trimmed = truncatePath(path, MAX_CONFLICT_PATH_CHARS);
+            int entryBytes = jsonStringUtf8Bytes(trimmed) + (bounded.isEmpty() ? 0 : 1);
+            if (bytes + entryBytes > MAX_CONFLICT_PATHS_BYTES) {
+                break;
+            }
+            bounded.add(trimmed);
+            bytes += entryBytes;
+        }
+        return List.copyOf(bounded);
+    }
+
+    private static String truncatePath(String path, int maxChars) {
+        if (path.length() <= maxChars) {
+            return path;
+        }
+        int end = maxChars;
+        if (end > 0 && Character.isHighSurrogate(path.charAt(end - 1))) {
+            end--;
+        }
+        return path.substring(0, end);
+    }
+
+    private static int jsonStringUtf8Bytes(String text) {
+        int bytes = 2;
+        for (int index = 0; index < text.length(); index++) {
+            char ch = text.charAt(index);
+            if (ch == '"' || ch == '\\' || ch == '\b' || ch == '\f'
+                    || ch == '\n' || ch == '\r' || ch == '\t') {
+                bytes += 2;
+            } else if (ch < 0x20) {
+                bytes += 6;
+            } else if (ch < 0x80) {
+                bytes += 1;
+            } else if (ch < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(ch)
+                    && index + 1 < text.length()
+                    && Character.isLowSurrogate(text.charAt(index + 1))) {
+                index++;
+                bytes += 4;
+            } else {
+                bytes += 3;
+            }
+        }
+        return bytes;
     }
 
     private void applyStep(ChildWorkspaceProvider provider, Row claimed) {

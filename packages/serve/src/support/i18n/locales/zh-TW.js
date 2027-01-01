@@ -9,6 +9,26 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，讀取工作區外的檔案需要手動核准。',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，寫入工作區外的檔案需要手動核准。',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，在工作區外執行命令需要手動核准。',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '在自動模式下，改寫提交需要手動核准。',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '自動模式先前已攔截過此操作。請手動審核。',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '自動模式連續拒絕此操作的次數已達上限{{detail}}。請手動審核。',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '自動模式在本次工作階段中的拒絕次數已達上限{{detail}}。請手動審核。',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '自動模式無法判斷此操作是否安全{{detail}}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自動模式無法判斷此操作是否安全{{detail}}。請手動審核。',
   'Media upload failed. No video generation request was sent.':
     '媒體上傳失敗，未傳送影片生成請求。',
   'Video submission timed out.': '影片提交逾時。',
@@ -223,6 +243,15 @@ export default {
   'Claude plugin marketplace': 'Claude 外掛市場',
   Commands: '命令',
   'Components:': '元件：',
+  'Mod:': 'Mod：',
+  'not running: {{reason}}': '未執行：{{reason}}',
+  'Skipped:': '已略過：',
+  'hooks for {{events}}': '{{events}} 的 hook',
+  'Failures:': '失敗：',
+  '{{count}} in this session, last: {{failure}}':
+    '本工作階段 {{count}} 次，最近一次：{{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '另一個 Mod 已被停用或移除，重新啟動後其餘的才會執行',
   'Could not load this marketplace.': '無法載入此市場來源。',
   'Current: {{scope}}': '目前：{{scope}}',
   Disabled: '已禁用',
@@ -377,6 +406,7 @@ export default {
   'toolDisplayName.ListSubSessions': '列出子會話',
   'toolDisplayName.WaitSubSessions': '等待子會話',
   'toolDisplayName.ListAgents': '列出 Agent',
+  'toolDisplayName.GetContextRemaining': '查詢剩餘上下文',
   'toolDisplayName.TaskCreate': '建立任務',
   'toolDisplayName.TaskUpdate': '更新任務',
   'toolDisplayName.TaskList': '任務列表',
@@ -1154,6 +1184,9 @@ export default {
     '目前工作區沒有啟用的擴充功能。使用 --all 查看所有已安裝的版本。',
   'Removes unreferenced versioned extensions.':
     '清理未被任何工作區引用的版本化擴充功能。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '檢查本機擴充功能中的 Mod，並列出它在 Qwen Code 中能執行的部分。',
+  'The directory of the extension.': '擴充功能所在的目錄。',
   'Show what would be pruned without modifying disk or store state.':
     '僅預覽將被清理的內容，不修改磁碟或儲存狀態。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1475,12 +1508,12 @@ export default {
     '沒有匹配的託管自動記憶條目：{{query}}',
   'Bind a GitHub pull request to this session':
     '將 GitHub 提取請求綁定到本會話',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '本會話尚未綁定 PR。',
   'Bound PRs: {{list}}': '已綁定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '無法透過 gh 解析 PR #{{number}}。請改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2494,6 +2527,9 @@ export default {
   'Background agent needs approval': '背景 agent 等待審批',
   'Approve or deny the request above': '請核准或拒絕上方的請求',
   'from nested agent': '來自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 發起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你審批。送出或清空輸入框後即可處理。',
   Running: '執行中',
   Pausing: '暫停中',
   Paused: '已暫停',
@@ -2999,4 +3035,19 @@ export default {
     '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '僅為建議性上下文；強制規則請使用 /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    '已設定 PR 依賴：{{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': '已清除 PR 依賴：{{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依賴僅支援 GitHub HTTPS 拉取請求 URL。',
+  'A PR cannot depend on itself.': 'PR 不能依賴自身。',
+  'Cannot set a dependency on a review or verify PR.':
+    '不能為審查或驗證 PR 設定依賴。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} 符合多個綁定，無法選擇依賴目標。',
+  'Failed to update PR dependency: {{message}}':
+    '更新 PR 依賴失敗：{{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 依賴衝突。請先用 /pr 重新整理，再重試。',
+  'Failed to update PR dependency.': '更新 PR 依賴失敗。',
 };

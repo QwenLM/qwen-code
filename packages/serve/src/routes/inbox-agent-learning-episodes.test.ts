@@ -189,6 +189,7 @@ describe('inbox-agent-learning-episodes routes', () => {
     for (const q of [
       'limit=0',
       'limit=101',
+      'workspaceId=ws-a&limit=all',
       'eventKind=unknown',
       'cursor=invalid',
       'unknown=1',

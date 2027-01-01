@@ -87,9 +87,11 @@ export function PrUpdateBranchConfirmDialog({
 
 export interface PrPromptEditDialogProps {
   readonly open: boolean;
+  readonly changedPrNumber?: number;
   readonly value: string;
   readonly disabled: boolean;
   readonly saving: boolean;
+  readonly filling?: boolean;
   readonly canSaveTemplate: boolean;
   readonly saveError?: string;
   readonly modeSwitchConfirm?: boolean;
@@ -97,7 +99,7 @@ export interface PrPromptEditDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly onChange: (value: string) => void;
   readonly onFillOnce: () => void;
-  readonly onSaveTemplateAndFill: () => void;
+  readonly onSaveTemplateAndFill?: () => void;
   readonly onCancelModeSwitch?: () => void;
   readonly onConfirmModeSwitch?: () => void;
   readonly onCloseAutoFocus?: (event: Event) => void;
@@ -105,9 +107,11 @@ export interface PrPromptEditDialogProps {
 
 export function PrPromptEditDialog({
   open,
+  changedPrNumber,
   value,
   disabled,
   saving,
+  filling = false,
   canSaveTemplate,
   saveError,
   modeSwitchConfirm = false,
@@ -129,21 +133,27 @@ export function PrPromptEditDialog({
           onClick={(event) => event.stopPropagation()}
           onCloseAutoFocus={onCloseAutoFocus}
         >
-          <DialogTitle className="pe-8">{text.bar.previewAndEdit}</DialogTitle>
+          <DialogTitle className="pe-8">
+            {changedPrNumber === undefined
+              ? text.bar.previewAndEdit
+              : text.bar.unsentRepair(changedPrNumber)}
+          </DialogTitle>
           <Textarea
             aria-label={text.bar.previewAndEdit}
             data-web-shell-pr-suggestion-edit-input=""
             className="max-h-[40dvh] min-h-32 resize-none overflow-y-auto"
-            readOnly={disabled || saving}
+            readOnly={disabled || saving || filling}
             value={value}
             onChange={(event) => onChange(event.target.value)}
           />
-          <p
-            data-web-shell-pr-suggestion-template-vars=""
-            className="font-mono text-[11px] text-muted-foreground"
-          >
-            {text.bar.templateVariablesHint}
-          </p>
+          {changedPrNumber === undefined && (
+            <p
+              data-web-shell-pr-suggestion-template-vars=""
+              className="font-mono text-[11px] text-muted-foreground"
+            >
+              {text.bar.templateVariablesHint}
+            </p>
+          )}
           {saveError && (
             <p
               role="alert"
@@ -166,7 +176,7 @@ export function PrPromptEditDialog({
                   type="button"
                   variant="outline"
                   className="pointer-coarse:min-h-[44px]"
-                  disabled={disabled || saving}
+                  disabled={disabled || saving || filling}
                   data-web-shell-pr-suggestion-mode-confirm-cancel=""
                   onClick={onCancelModeSwitch}
                 >
@@ -175,7 +185,7 @@ export function PrPromptEditDialog({
                 <Button
                   type="button"
                   className="pointer-coarse:min-h-[44px]"
-                  disabled={disabled || saving}
+                  disabled={disabled || saving || filling}
                   data-web-shell-pr-suggestion-mode-confirm-save=""
                   onClick={onConfirmModeSwitch}
                 >
@@ -191,7 +201,7 @@ export function PrPromptEditDialog({
                   variant="outline"
                   className="pointer-coarse:min-h-[44px]"
                   data-web-shell-pr-suggestion-save-template=""
-                  disabled={disabled || saving || !value.trim()}
+                  disabled={disabled || saving || filling || !value.trim()}
                   onClick={onSaveTemplateAndFill}
                 >
                   {saving
@@ -203,7 +213,7 @@ export function PrPromptEditDialog({
                 type="button"
                 className="pointer-coarse:min-h-[44px]"
                 data-web-shell-pr-suggestion-fill-once=""
-                disabled={disabled || saving || !value.trim()}
+                disabled={disabled || saving || filling || !value.trim()}
                 onClick={onFillOnce}
               >
                 {text.bar.fillInputOnce}

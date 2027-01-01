@@ -6,6 +6,7 @@
 
 import {
   BOOT_ID,
+  PROMPT_ID,
   SESSION_ID,
   app,
   headers,
@@ -14,13 +15,17 @@ import {
   store,
   useHostedTextSession,
 } from './hosted-harness-session.test-helper.js';
-import { statusOf } from './hosted-harness-session-suspension.test-helper.js';
-import { randomUUID } from 'node:crypto';
+import {
+  mockPublicShellApproval,
+  statusOf,
+} from './hosted-harness-session-suspension.test-helper.js';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import supertest from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HostedHookSession } from './hosted-hook-session.js';
 import { HostedMcpSession } from './hosted-mcp-session.js';
+import { HostedShellPublisher } from './hosted-shell-publisher.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 const HOOKS = {
@@ -307,27 +312,61 @@ describe('drain release of Hook and MCP Sessions', () => {
     await expectReleased(server, slow);
   });
 
-  // Idle suspension leaves these resident too.
-  it('keeps a public Shell Session with MCP on lifecycle protocol 1', async () => {
+  it('releases an idle Session that ran a Shell after closing its publisher', async () => {
+    const toolProfile = 'hosted-workspace-shell/1';
+    await mockPublicShellApproval(false, true);
+    const order: string[] = [];
+    const register = vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'registerPublisher',
+    );
+    const close = HostedShellPublisher.prototype.close;
+    vi.spyOn(HostedShellPublisher.prototype, 'close').mockImplementation(
+      async function (this: HostedShellPublisher) {
+        order.push('publisher', ...state.ownershipTransitions);
+        return close.call(this);
+      },
+    );
+    const server = await app(true, 'pod-a', true, undefined, undefined, [
+      toolProfile,
+    ]);
+    const clientId = await attach(server, { toolProfile });
+    const prompt = [{ type: 'text', text: 'touch notes' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    await vi.waitFor(async () => {
+      expect(register).toHaveBeenCalled();
+      expect((await statusOf(server, clientId)).body.hasActivePrompt).toBe(
+        false,
+      );
+    });
+
+    await drain(server);
+    await expectReleased(server, clientId);
+
+    expect(order).toEqual(['publisher']);
+    expect(state.ownershipTransitions).toEqual(['quiesce', 'release', 'seal']);
+    expect(instanceState(server)).toBe('DRAINED');
+  });
+
+  it('releases a public Shell Session with MCP on lifecycle protocol 1', async () => {
     const toolProfile = 'hosted-workspace-shell/3';
     const suspendMcp = vi.spyOn(HostedMcpSession.prototype, 'suspend');
     const server = await app(true, 'pod-a', true, undefined, undefined, [
       toolProfile,
     ]);
     const clientId = await attach(server, { ...MCP, toolProfile });
-    const pending = vi.spyOn(
-      HostedMcpSession.prototype,
-      'hasPendingOperations',
-    );
 
     await drain(server);
-    await vi.waitFor(
-      () => expect(pending.mock.calls.length).toBeGreaterThan(1),
-      { timeout: 5000 },
-    );
+    await expectReleased(server, clientId);
 
-    expect((await statusOf(server, clientId)).status).toBe(200);
-    expect(suspendMcp).not.toHaveBeenCalled();
-    expect(state.ownershipTransitions).toEqual([]);
+    expect(suspendMcp).toHaveBeenCalledOnce();
+    expect(state.ownershipTransitions).toEqual(['quiesce', 'release', 'seal']);
   });
 });

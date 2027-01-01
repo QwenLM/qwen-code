@@ -22,6 +22,7 @@ import {
 import type {
   WorkspaceEntry,
   WorkspaceRegistry,
+  WorkspaceRuntime,
 } from '../workspace-registry.js';
 
 interface RegisterWorkspaceLifecycleRoutesDeps {
@@ -38,6 +39,7 @@ interface RegisterWorkspaceLifecycleRoutesDeps {
   ) => string | undefined | null;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
+  beforePrimaryChildReload?: (runtime: WorkspaceRuntime) => Promise<void>;
 }
 
 // Bound the HTTP wait without cancelling a shared monitor drain.
@@ -76,6 +78,7 @@ async function reloadWorkspace(
     | 'sendBridgeError'
     | 'invalidateServeFeaturesCache'
     | 'isWorkspaceTrusted'
+    | 'beforePrimaryChildReload'
   >,
 ): Promise<void> {
   if (parseClientIdHeader(req, res) === null) return;
@@ -108,7 +111,13 @@ async function reloadWorkspace(
     );
     if (clientId === null) return;
     const ctx = createBuildWorkspaceCtx(runtime.workspaceCwd)(route, clientId);
-    const result = await runtime.workspaceService.reload(ctx);
+    const beforeChildReload =
+      runtime.primary && deps.beforePrimaryChildReload
+        ? () => deps.beforePrimaryChildReload!(runtime)
+        : undefined;
+    const result = beforeChildReload
+      ? await runtime.workspaceService.reload(ctx, { beforeChildReload })
+      : await runtime.workspaceService.reload(ctx);
     guard.assertOpen();
     deps.invalidateServeFeaturesCache();
     res.status(200).json(result);
@@ -181,7 +190,11 @@ export function registerWorkspaceQualifiedLifecycleRoutes(
   app: Application,
   deps: Pick<
     RegisterWorkspaceLifecycleRoutesDeps,
-    'mutate' | 'safeBody' | 'sendBridgeError' | 'invalidateServeFeaturesCache'
+    | 'mutate'
+    | 'safeBody'
+    | 'sendBridgeError'
+    | 'invalidateServeFeaturesCache'
+    | 'beforePrimaryChildReload'
   > & {
     workspaceRegistry: WorkspaceRegistry;
   },

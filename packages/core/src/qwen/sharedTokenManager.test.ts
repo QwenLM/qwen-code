@@ -25,6 +25,10 @@ import type {
 } from './qwenOAuth2.js';
 
 // Mock external dependencies
+vi.mock('proper-lockfile', () => ({
+  default: { lock: async () => async () => undefined },
+}));
+
 vi.mock('node:fs', () => ({
   promises: {
     stat: vi.fn(),
@@ -101,7 +105,7 @@ function createMockQwenClient(
 
   return {
     setCredentials: vi.fn((creds: QwenCredentials) => {
-      credentials = { ...credentials, ...creds };
+      credentials = creds;
     }),
     getCredentials: vi.fn(() => credentials),
     getAccessToken: vi.fn(),
@@ -189,6 +193,11 @@ describe('SharedTokenManager', () => {
   const statAt = (mtimeMs: number) =>
     mockFs.stat.mockResolvedValue({ mtimeMs } as Stats);
 
+  const storedCredentials = (creds = createExpiredCredentials()) => {
+    statAt(1000);
+    mockFs.readFile.mockResolvedValue(JSON.stringify(creds));
+  };
+
   /** Each named fs operation resolves to undefined. */
   const resolveFs = (
     ...ops: Array<'writeFile' | 'mkdir' | 'rename' | 'unlink'>
@@ -214,6 +223,7 @@ describe('SharedTokenManager', () => {
 
     // Reset all mocks
     vi.clearAllMocks();
+    mockFs.readFile.mockReset();
 
     // Setup default mock implementations
     mockOs.homedir.mockReturnValue('/home/user');
@@ -279,6 +289,50 @@ describe('SharedTokenManager', () => {
       expect(mockClient.refreshAccessToken).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['unchanged', 1000],
+      ['rotated', 2000],
+      ['rotated', 1000],
+    ] as const)(
+      'refreshes a new client with %s credentials at mtime %i',
+      async (state, mtime) => {
+        const saved = createExpiredCredentials();
+        Object.assign(cacheOf(tokenManager), {
+          credentials: saved,
+          fileModTime: 1000,
+          lastCheck: Date.now(),
+        });
+        const rotated = state === 'rotated';
+        const expected = rotated ? 'rotated-token' : saved.refresh_token;
+        statAt(mtime);
+        const file = JSON.stringify({ ...saved, refresh_token: expected });
+        mockFs.readFile.mockResolvedValue(file);
+        resolveFs('writeFile', 'mkdir');
+        const client = createMockQwenClient({ refresh_token: undefined });
+        vi.mocked(client.refreshAccessToken).mockImplementation(async () => {
+          expect(client.getCredentials().refresh_token).toBe(expected);
+          return createSuccessfulRefreshResponse({ refresh_token: undefined });
+        });
+        const result = await tokenManager.getValidCredentials(client);
+        expect(client.refreshAccessToken).toHaveBeenCalledOnce();
+        expect(result.refresh_token).toBe(expected);
+        expect(result.access_token).toBe('fresh_access_token');
+      },
+    );
+
+    it('does not give a new client a deleted refresh token', async () => {
+      Object.assign(cacheOf(tokenManager), {
+        credentials: createExpiredCredentials(),
+        fileModTime: 1000,
+        lastCheck: Date.now(),
+      });
+      mockFs.stat.mockRejectedValueOnce(enoent());
+      resolveFs('writeFile', 'mkdir');
+      const client = createMockQwenClient({ refresh_token: undefined });
+      await expectRejects(client, 'No refresh token available');
+      expect(client.refreshAccessToken).not.toHaveBeenCalled();
+    });
+
     it('should refresh expired credentials', async () => {
       const refreshResponse = createSuccessfulRefreshResponse();
       const mockClient = refreshingClient(
@@ -287,7 +341,7 @@ describe('SharedTokenManager', () => {
 
       // writeFile is still needed for the wx lock path; the credential
       // save routes through the mocked atomicWriteFile.
-      statAt(1000);
+      storedCredentials();
       resolveFs('writeFile', 'mkdir');
 
       const result = await tokenManager.getValidCredentials(mockClient);
@@ -306,7 +360,7 @@ describe('SharedTokenManager', () => {
       const mockClient = refreshingClient(
         vi.fn().mockResolvedValue(createSuccessfulRefreshResponse()),
       );
-      statAt(1000);
+      storedCredentials();
       resolveFs('writeFile', 'mkdir'); // wx lock path still needed
       vi.mocked(atomicWriteFile).mockRejectedValueOnce(
         Object.assign(new Error('ENOSPC: no space left on device'), {
@@ -330,7 +384,7 @@ describe('SharedTokenManager', () => {
         vi.fn().mockResolvedValue(refreshResponse),
         createValidCredentials(),
       );
-      statAt(1000);
+      storedCredentials(mockClient.getCredentials());
       resolveFs('writeFile', 'mkdir');
 
       const result = await tokenManager.getValidCredentials(mockClient, true);
@@ -340,6 +394,7 @@ describe('SharedTokenManager', () => {
     });
 
     it('should throw TokenManagerError when refresh token is missing', async () => {
+      mockFs.stat.mockRejectedValue(enoent());
       const mockClient = createMockQwenClient({
         access_token: 'expired_token',
         refresh_token: undefined, // No refresh token
@@ -354,7 +409,7 @@ describe('SharedTokenManager', () => {
       const mockClient = refreshingClient(
         vi.fn().mockResolvedValue(createErrorResponse()),
       );
-      statAt(1000);
+      storedCredentials();
 
       await expectRejects(mockClient);
     });
@@ -363,7 +418,7 @@ describe('SharedTokenManager', () => {
       const mockClient = refreshingClient(
         vi.fn().mockRejectedValue(new Error('Network request failed')),
       );
-      statAt(1000);
+      storedCredentials();
 
       await expectRejects(mockClient);
     });
@@ -373,7 +428,7 @@ describe('SharedTokenManager', () => {
       const mockClient = refreshingClient(
         vi.fn().mockReturnValue(refresh.promise),
       );
-      statAt(1000);
+      storedCredentials();
       resolveFs('writeFile', 'mkdir');
 
       // Start two concurrent refresh operations, then resolve the refresh
@@ -446,11 +501,7 @@ describe('SharedTokenManager', () => {
       // Clear cache to ensure refresh is triggered
       tokenManager.clearCache();
 
-      // No file initially: stat fails twice, once for
-      // checkAndReloadIfNeeded and once for forceFileCheck during refresh.
-      mockFs.stat
-        .mockRejectedValueOnce(enoent())
-        .mockRejectedValueOnce(enoent());
+      storedCredentials();
       // Lock and save (the save goes through the atomicWriteFile mock;
       // writeFile is kept for the wx lock).
       resolveFs('writeFile', 'mkdir');
@@ -528,19 +579,24 @@ describe('SharedTokenManager', () => {
       await expectRejects(mockClient);
     });
 
-    it('should handle missing file gracefully', async () => {
-      const mockClient = createMockQwenClient();
-      const validCredentials = createValidCredentials();
-      mockFs.stat.mockRejectedValue(
-        Object.assign(new Error('File not found'), { code: 'ENOENT' }),
+    it('stops serving a valid token after another process signs out', async () => {
+      const client = createMockQwenClient();
+      const saved = createValidCredentials();
+      storedCredentials(saved);
+      await expect(tokenManager.getValidCredentials(client)).resolves.toEqual(
+        saved,
       );
+      cacheOf(tokenManager).lastCheck = 0;
+      mockFs.stat.mockRejectedValue(enoent());
 
-      // Set valid credentials in cache
-      cacheOf(tokenManager).credentials = validCredentials;
-
-      const result = await tokenManager.getValidCredentials(mockClient);
-
-      expect(result).toEqual(validCredentials);
+      await expect(
+        tokenManager.getValidCredentials(client),
+      ).rejects.toMatchObject({
+        type: TokenError.NO_REFRESH_TOKEN,
+      });
+      expect(tokenManager.getCurrentCredentials()).toBeNull();
+      expect(client.getCredentials()).toEqual({});
+      expect(client.refreshAccessToken).not.toHaveBeenCalled();
     });
 
     it('should handle lock timeout scenarios', async () => {
@@ -552,8 +608,7 @@ describe('SharedTokenManager', () => {
         attemptInterval: 50,
       });
 
-      // Mock stat for file check to pass (no file initially)
-      mockFs.stat.mockRejectedValueOnce(enoent());
+      storedCredentials();
 
       // Lock file writes (flag: 'wx') always hit EEXIST; regular writes
       // succeed.
@@ -572,7 +627,7 @@ describe('SharedTokenManager', () => {
       statAt(Date.now());
       resolveFs('unlink');
 
-      await expectRejects(mockClient);
+      await expectRejects(mockClient, 'Failed to acquire file lock');
     }, 500); // 500ms timeout for lock test (3 attempts × 50ms = ~150ms + buffer)
 
     it('should handle refresh response without access token', async () => {
@@ -597,11 +652,7 @@ describe('SharedTokenManager', () => {
       mockFs.rename.mockReset();
       mockFs.unlink.mockReset();
 
-      // No file initially: stat fails twice, once for
-      // checkAndReloadIfNeeded and once for forceFileCheck during refresh.
-      mockFs.stat
-        .mockRejectedValueOnce(enoent())
-        .mockRejectedValueOnce(enoent());
+      storedCredentials();
       resolveFs('writeFile', 'mkdir'); // lock acquisition
 
       // Clear cache to force refresh
@@ -616,48 +667,79 @@ describe('SharedTokenManager', () => {
   });
 
   describe('File System Operations', () => {
-    /** The file (mtime 2000) is newer than the cache (1000), so the manager
-     * reloads it (the test decides how the read goes), then refreshes. */
-    const reloadThenRefresh = () => {
-      const mockClient = refreshingClient(
-        vi.fn().mockResolvedValue(createSuccessfulRefreshResponse()),
-        {},
-      );
-      mockFs.stat
-        .mockResolvedValueOnce({ mtimeMs: 2000 } as Stats) // For checkAndReloadIfNeeded
-        .mockResolvedValue({ mtimeMs: 1000 } as Stats); // For later operations
-      resolveFs('writeFile', 'rename', 'mkdir');
+    it.each(['read failure', 'invalid JSON'])(
+      'retries the file after a %s without overwriting credentials',
+      async (failure) => {
+        const client = refreshingClient(
+          vi.fn().mockResolvedValue(createSuccessfulRefreshResponse()),
+        );
+        statAt(2000);
+        if (failure === 'read failure') {
+          mockFs.readFile.mockRejectedValue(new Error('Read failed'));
+        } else {
+          mockFs.readFile.mockResolvedValue('invalid json content');
+        }
 
-      tokenManager.clearCache();
-      cacheOf(tokenManager).fileModTime = 1000;
-      return tokenManager.getValidCredentials(mockClient);
-    };
+        await expect(
+          tokenManager.getValidCredentials(client),
+        ).rejects.toMatchObject({
+          type: TokenError.FILE_ACCESS_ERROR,
+        });
+        expect(client.refreshAccessToken).not.toHaveBeenCalled();
+        expect(atomicWriteFile).not.toHaveBeenCalled();
 
-    it('should handle file reload failures gracefully', async () => {
-      mockFs.readFile.mockRejectedValue(new Error('Read failed'));
+        const saved = createValidCredentials();
+        mockFs.readFile.mockResolvedValue(JSON.stringify(saved));
+        await expect(tokenManager.getValidCredentials(client)).resolves.toEqual(
+          saved,
+        );
+      },
+    );
 
-      // Should not throw error, should refresh and get new credentials
-      const result = await reloadThenRefresh();
+    it.each(['read error', 'invalid JSON', 'invalid credentials'])(
+      'does not publish a refresh or sign out on a post-refresh %s',
+      async (failure) => {
+        const saved = createExpiredCredentials();
+        storedCredentials(saved);
+        resolveFs('writeFile', 'mkdir');
+        const client = createMockQwenClient(saved);
+        vi.mocked(client.refreshAccessToken).mockImplementation(async () => {
+          if (failure === 'read error') {
+            mockFs.readFile.mockRejectedValueOnce(
+              Object.assign(new Error('Access denied'), { code: 'EACCES' }),
+            );
+          } else {
+            mockFs.readFile.mockResolvedValueOnce(
+              failure === 'invalid JSON' ? '{' : '{}',
+            );
+          }
+          const renewed = createSuccessfulRefreshResponse();
+          client.setCredentials(renewed);
+          return renewed;
+        });
 
-      expect(result).toBeDefined();
-      expect(result.access_token).toBe('fresh_access_token');
-    });
-
-    it('should handle invalid JSON in credentials file', async () => {
-      mockFs.readFile.mockResolvedValue('invalid json content');
-
-      // Should handle the JSON parse error, then refresh
-      const result = await reloadThenRefresh();
-
-      expect(result).toBeDefined();
-      expect(result.access_token).toBe('fresh_access_token');
-    });
+        await expect(
+          tokenManager.getValidCredentials(client),
+        ).rejects.toMatchObject({
+          type: TokenError.FILE_ACCESS_ERROR,
+        });
+        expect(tokenManager.getCurrentCredentials()).toEqual(saved);
+        expect(client.getCredentials()).toEqual(saved);
+        expect(atomicWriteFile).not.toHaveBeenCalled();
+        const next = createValidCredentials();
+        storedCredentials(next);
+        await expect(tokenManager.getValidCredentials(client)).resolves.toEqual(
+          next,
+        );
+        expect(client.refreshAccessToken).toHaveBeenCalledOnce();
+      },
+    );
 
     it('should handle directory creation during save', async () => {
       const mockClient = refreshingClient(
         vi.fn().mockResolvedValue(createSuccessfulRefreshResponse()),
       );
-      statAt(1000);
+      storedCredentials();
       resolveFs('writeFile', 'rename', 'mkdir');
 
       await tokenManager.getValidCredentials(mockClient);
@@ -756,7 +838,7 @@ describe('SharedTokenManager', () => {
         if (String(filePath).endsWith('oauth_creds.lock')) {
           return 'peer-lock';
         }
-        throw enoent();
+        return JSON.stringify(createExpiredCredentials());
       });
 
       await tokenManager.getValidCredentials(mockClient);
@@ -773,7 +855,7 @@ describe('SharedTokenManager', () => {
       const mockClient = refreshingClient(
         vi.fn().mockReturnValue(refresh.promise),
       );
-      statAt(1000);
+      storedCredentials();
       resolveFs('writeFile', 'mkdir', 'rename');
 
       const pending = tokenManager.getValidCredentials(mockClient);
@@ -811,9 +893,10 @@ describe('SharedTokenManager', () => {
         .mockRejectedValueOnce(lockError)
         .mockResolvedValue(undefined);
 
+      storedCredentials();
       mockFs.stat
-        .mockResolvedValueOnce({ mtimeMs: Date.now() - 20000 } as Stats) // Stale lock
-        .mockResolvedValueOnce({ mtimeMs: 1000 } as Stats); // Credentials file
+        .mockResolvedValueOnce({ mtimeMs: 1000 } as Stats) // Credentials file
+        .mockResolvedValueOnce({ mtimeMs: Date.now() - 60000 } as Stats); // Stale lock
 
       // rename and unlink succeed (atomic stale lock removal)
       resolveFs('rename', 'unlink', 'mkdir');
@@ -851,6 +934,7 @@ describe('SharedTokenManager', () => {
           ),
       );
       statAt(12345);
+      mockFs.readFile.mockResolvedValue(JSON.stringify(mockCredentials));
       resolveFs('writeFile', 'mkdir', 'rename', 'unlink');
 
       // Attempt to get valid credentials should fail and clear cache
@@ -858,6 +942,9 @@ describe('SharedTokenManager', () => {
 
       // Verify memory cache was cleared
       expect(tokenManager.getCurrentCredentials()).toBeNull();
+      expect(mockFs.unlink).toHaveBeenCalledWith(
+        expect.stringContaining('oauth_creds.json'),
+      );
       const refreshPromise =
         getPrivateProperty<Promise<QwenCredentials> | null>(
           tokenManager,
@@ -881,7 +968,7 @@ describe('SharedTokenManager', () => {
             new CredentialsClearRequiredError('Test error message'),
           ),
       );
-      statAt(12345);
+      storedCredentials(mockClient.getCredentials());
       resolveFs('writeFile', 'mkdir', 'rename', 'unlink');
 
       try {
@@ -909,7 +996,7 @@ describe('SharedTokenManager', () => {
       const clearTimeoutSpy = vi.spyOn(global, 'clearTimeout');
 
       // Mock file stat to resolve quickly (before timeout)
-      statAt(12345);
+      storedCredentials(createValidCredentials());
 
       // Call checkAndReloadIfNeeded which uses withTimeout internally
       const checkMethod = getPrivateProperty(

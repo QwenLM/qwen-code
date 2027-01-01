@@ -21,7 +21,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   fakeToolCall,
-  isIncrementalMemoryRequest,
+  incrementalMemoryResponseKey,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -83,8 +83,8 @@ describe.skipIf(
 
   async function start() {
     model = await startFakeOpenAIServer(({ body }) => {
-      if (isIncrementalMemoryRequest(body))
-        return { content: '{"changes":[]}' };
+      const memoryKey = incrementalMemoryResponseKey(body);
+      if (memoryKey) return { content: JSON.stringify({ [memoryKey]: [] }) };
       const messages = body['messages'] as Array<{
         role: string;
         content: unknown;

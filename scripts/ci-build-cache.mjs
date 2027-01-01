@@ -82,6 +82,7 @@ export const GLOBAL_ROOT_FILES = new Set([
 ]);
 
 export const GLOBAL_BUILD_SCRIPTS = new Set([
+  'scripts/build-qwen-next-bundle.mjs',
   'scripts/build.js',
   'scripts/build_package.js',
   'scripts/ci-build-cache.mjs',
@@ -90,6 +91,8 @@ export const GLOBAL_BUILD_SCRIPTS = new Set([
   'scripts/esbuild-shims.js',
   'scripts/generate-git-commit-info.js',
   'scripts/generate-settings-schema.ts',
+  'scripts/managed-build.js',
+  'scripts/managed-maven.js',
   'scripts/prepare.js',
   'scripts/sdk-node-exporter-stub.js',
 ]);

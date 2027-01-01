@@ -8,6 +8,7 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { PUBLISH_VIDEO_ARTIFACT_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { resolveVideoAttachment } from '../../runtime/session-attachments-root.js';
+import { requestDaemon } from '../child-protocol.js';
 import type { Session } from './Session.js';
 export function hasLiveVideoTasks(config: Config): boolean {
   return (
@@ -35,14 +36,13 @@ export function attachVideoTasks(
         !config.isTrustedFolder()
       )
         throw new Error('Video session unavailable');
-      const reply = await client.extMethod(PUBLISH_VIDEO_ARTIFACT_METHOD, {
+      const reply = await requestDaemon(client, PUBLISH_VIDEO_ARTIFACT_METHOD, {
         ...input,
         turnId: session.getRewindDaemonPromptId(input.turnId) ?? input.turnId,
       });
-      const id = reply['artifactId'];
-      if (reply['accepted'] !== true || typeof id !== 'string')
+      if (reply.accepted !== true || typeof reply.artifactId !== 'string')
         throw new Error('Video artifact publication deferred');
-      return id;
+      return reply.artifactId;
     },
     notify: async (task, event, message, taskId) => {
       if (task.sessionId !== session.sessionId)

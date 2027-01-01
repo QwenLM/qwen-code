@@ -30,7 +30,10 @@ vi.mock('../contexts/SessionContext.js', () => ({
     },
   }),
 }));
-vi.mock('./StatsSessionTab.js', () => ({ SessionTab: () => null }));
+vi.mock('./StatsSessionTab.js', () => ({
+  SessionTab: () => null,
+  useSessionTabSections: () => [],
+}));
 vi.mock('./StatsActivityTab.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./StatsActivityTab.js')>();
   return {
@@ -101,9 +104,13 @@ describe('Stats dialog review regression', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
-      const handler = keys.mock.calls.at(-1)?.[0] as (key: Key) => void;
+      const handlers = keys.mock.calls.map(
+        (call) => call[0] as (key: Key) => void,
+      );
       await act(async () => {
-        handler({ name: 'tab', shift: false } as Key);
+        for (const handler of handlers) {
+          handler({ name: 'tab', shift: false } as Key);
+        }
       });
       expect(view.lastFrame()).not.toContain('RENDER_ERROR');
       expect(activity).toHaveBeenCalledWith(

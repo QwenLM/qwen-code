@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EditorView } from '@codemirror/view';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -114,6 +115,12 @@ describe('ManagedAgentWebShell default acpTransport="auto"', () => {
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s-auto-ws"
+          assetProvider={{
+            provider: 'host',
+            label: 'Asset catalog',
+            managedText: true,
+            search: vi.fn(),
+          }}
         />,
       );
     });
@@ -121,6 +128,19 @@ describe('ManagedAgentWebShell default acpTransport="auto"', () => {
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Hello over default WS');
     });
+    const view = EditorView.findFromDOM(
+      container.querySelector<HTMLElement>('.cm-content')!,
+    )!;
+    await act(async () => {
+      view.focus();
+      view.dispatch({
+        changes: { from: 0, insert: '@' },
+        selection: { anchor: 1 },
+      });
+    });
+    expect(
+      document.querySelector('[data-at-mention-panel]')?.textContent ?? '',
+    ).not.toContain('Asset catalog');
     expect(wsConnections).toEqual([
       {
         url: 'ws://localhost/acp',

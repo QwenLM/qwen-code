@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -37,12 +38,12 @@ final class AgentSessionQueries {
     private final AgentStoreRows storeRows;
     private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
-    private final List<WebShellModelOption> modelCatalog;
+    private final ManagedModelCatalogStore modelCatalog;
 
     AgentSessionQueries(AgentStoreRows storeRows,
             WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
-            List<WebShellModelOption> modelCatalog) {
+            ManagedModelCatalogStore modelCatalog) {
         this.storeRows = storeRows;
         this.worktreeFiles = worktreeFiles;
         this.jdbc = jdbc;
@@ -72,6 +73,10 @@ final class AgentSessionQueries {
 
     Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
         return JdbcSessionWorktreeStore.descriptors(worktreeFiles, jdbc, tenantId, sessionIds);
+    }
+
+    String projectRelative(String tenantId, String cwdRelative) {
+        return ProjectDirectories.projectRelative(jdbc, tenantId, cwdRelative);
     }
 
     String findChildWorkspaceCwd(String tenantId,
@@ -255,6 +260,7 @@ final class AgentSessionQueries {
     Optional<SessionRecord> findSessionById(String sessionId) {
         List<SessionRecord> rows = jdbc.query(
                 AgentStoreRows.SESSION_WITH_STREAM + " WHERE ma_session.session_kind = 'PUBLIC' AND"
+                        + " ma_session.status <> 'IMPORTING' AND"
                         + " ma_session.session_id = ?",
                 storeRows.sessionMapper, sessionId);
         return rows.stream().findFirst();
@@ -414,7 +420,21 @@ final class AgentSessionQueries {
         return JdbcManagedExtensionRecordStore.findModelContexts(jdbc, tenantId, sessionIds);
     }
 
-    List<WebShellModelOption> modelOptions() { return modelCatalog; }
+    List<WebShellModelOption> modelOptions() { return modelCatalog.staticOptions(); }
+
+    List<WebShellModelOption> modelOptions(String tenantId, String actorId) {
+        return modelCatalog.visibleOptions(tenantId, actorId);
+    }
+
+    List<WebShellModelOption> modelOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return modelCatalog.visibleOptions(tenantId, actorId, hostModelCatalogSupported, modelReasoningSupported);
+    }
+
+    void putCompressionModelSelection(Map<String, Object> request,
+            String tenantId, String actorId, String sessionId) {
+        modelCatalog.putCompressionModelSelection(request, tenantId, actorId, sessionId);
+    }
 
     Map<String, WebShellModelSelection> findModelSelections(String tenantId,
             List<String> sessionIds) {
@@ -438,15 +458,41 @@ final class AgentSessionQueries {
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort FROM ma_turn WHERE tenant_id = ?"
-                + " AND session_id = ? AND prompt_id = ?", (row, index) -> row.getString("model_id") == null
-                        ? null : new WebShellModelSelection(row.getString("model_id"),
-                                row.getLong("model_revision"), row.getString("reasoning_effort")),
+        var snapshot = findTurnModelSnapshot(tenantId, sessionId, promptId);
+        return snapshot == null ? null
+                : new WebShellModelSelection(snapshot.modelId(), snapshot.revision(), snapshot.reasoningEffort());
+    }
+
+    StoreModels.TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
+            String promptId) {
+        return findTurnSelection(tenantId, sessionId, promptId).model();
+    }
+
+    TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
+        record Frozen(StoreModels.TurnModelSelection model, String environment, String instructionsResourceId,
+                String disabledSkills) { }
+        var rows = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS
+                + ", shell_environment_json, host_instructions_resource_id, disabled_skills_json FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
+                (row, index) -> new Frozen(ManagedModelCatalogStore.readSelection(row),
+                        row.getString("shell_environment_json"), row.getString("host_instructions_resource_id"),
+                        row.getString("disabled_skills_json")),
                 tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
         }
-        return rows.getFirst();
+        Frozen frozen = rows.getFirst();
+        return new TurnSelection(frozen.model(), storeRows.readShellEnvironment(frozen.environment()),
+                JdbcHostInstructionsStore.ref(jdbc, tenantId, sessionId, frozen.instructionsResourceId()),
+                storeRows.readDisabledSkills(frozen.disabledSkills()));
+    }
+
+    StoreModels.TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {
+        var rows = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS
+                + " FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ? AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
+                (row, index) -> ManagedModelCatalogStore.readSelection(row), tenantId, sessionId);
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     Map<String, WebShellApprovalSelection> findApprovalSelections(String tenantId,

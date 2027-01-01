@@ -107,7 +107,7 @@ function pickFresherVerification(
   return left;
 }
 
-function copyCommentDerivedPrActivityFields(
+export function copyCommentDerivedPrActivityFields(
   source: MergeablePrActivity,
   target: MergeablePrActivity,
 ): void {

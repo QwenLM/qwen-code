@@ -718,28 +718,64 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     );
   });
 
-  it.each(['/workspaces/target/session-imports'])(
-    'allows an idempotency key on %s from an allowed origin',
-    (path) => {
-      const headers = {
-        origin: 'http://localhost:3000',
-        'access-control-request-method': 'POST',
-        'access-control-request-headers': 'authorization, idempotency-key',
-      };
-      const res = invokeAllowOrigin(middleware, {
-        method: 'OPTIONS',
-        path,
-        headers,
+  it.each([
+    ['primary', false],
+    ['local-control', false],
+    ['remote-access', false],
+    ['primary', true],
+  ] as const)(
+    'scopes the workspace import and move preflight header on %s with extra ACP headers %s',
+    (kind, includeAcpHeaders) => {
+      const primaryOrigin = 'http://localhost:3000';
+      const remoteOrigin = 'https://remote-shell.example';
+      const origin = kind === 'remote-access' ? remoteOrigin : primaryOrigin;
+      const server = createServer();
+      tagListener(server, {
+        kind,
+        allowedOrigins: new MutableOriginAllowlist(
+          parseAllowOriginPatterns([remoteOrigin]),
+        ),
       });
-      expect(res.status).toBe(204);
-      expect(res.headers.get('access-control-allow-headers')).toContain(
-        'Idempotency-Key',
+      const cors = allowOriginCors(parseAllowOriginPatterns([primaryOrigin]), {
+        includeAcpHeaders,
+      });
+      const preflight = (path: string, requestOrigin = origin) =>
+        invokeAllowOrigin(cors, {
+          method: 'OPTIONS',
+          path,
+          headers: {
+            origin: requestOrigin,
+            'access-control-request-method': 'POST',
+            'access-control-request-headers':
+              'authorization, content-type, idempotency-key',
+          },
+          socket: { server },
+        });
+      for (const path of [
+        '/workspaces/target/session-imports',
+        '/workspaces/target/session-transfers',
+        '/workspaces/registered%2Ftarget/session-transfers/',
+      ]) {
+        const allowed = preflight(path);
+        expect(allowed.status).toBe(204);
+        expect(allowed.headers.get('access-control-allow-origin')).toBe(origin);
+        expect(allowed.headers.get('access-control-allow-headers')).toContain(
+          'Idempotency-Key',
+        );
+      }
+      for (const path of [
+        '/workspaces/target/session-transfer-targets',
+        '/workspaces/target/session-transfers/operation',
+        '/daemon-link/session-transfers/target',
+      ]) {
+        expect(
+          preflight(path).headers.get('access-control-allow-headers'),
+        ).not.toContain('Idempotency-Key');
+      }
+      const denied = preflight(
+        '/workspaces/target/session-transfers',
+        kind === 'remote-access' ? primaryOrigin : remoteOrigin,
       );
-      const denied = invokeAllowOrigin(middleware, {
-        method: 'OPTIONS',
-        path,
-        headers: { ...headers, origin: 'https://other.example' },
-      });
       expect(denied.status).toBe(403);
       expect(denied.headers.has('access-control-allow-headers')).toBe(false);
     },
@@ -915,5 +951,34 @@ describe('allowOriginCors (T2.4 #4514)', () => {
       expect(res.status).toBe(403);
       expect(rejected).toEqual([]);
     }
+  });
+});
+
+describe('bearerAuth auth-rejection counting', () => {
+  it('records an auth rejection for the empty bearer credential branch', () => {
+    const credentials = new CredentialStore('daemon-token');
+    const recordRejection = vi.spyOn(credentials, 'recordAuthRejection');
+    let status: number | undefined;
+    const response = {} as Response;
+    response.status = ((code: number): Response => {
+      status = code;
+      return response;
+    }) as Response['status'];
+    response.json = (() => response) as Response['json'];
+
+    bearerAuth(credentials)(
+      {
+        method: 'GET',
+        path: '/protected',
+        headers: { authorization: 'Bearer ' },
+      } as unknown as Request,
+      response,
+      () => {
+        throw new Error('rejected request must not reach next()');
+      },
+    );
+
+    expect(status).toBe(401);
+    expect(recordRejection).toHaveBeenCalledTimes(1);
   });
 });

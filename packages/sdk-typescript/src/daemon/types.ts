@@ -31,6 +31,10 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
 import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
+import type {
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 import type { DaemonWorkspaceNewSessionPolicyPreview } from './workspace-new-session-policy.js';
 
@@ -40,6 +44,17 @@ export type {
   DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceNewSessionPolicyScope,
 } from './workspace-new-session-policy.js';
+
+export type {
+  DaemonUsageFailureReason,
+  DaemonUsageErrorReason,
+  DaemonUsageErrorDay,
+  DaemonUsageErrorModel,
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindowStatus,
+  DaemonUsageQuotaWindowSource,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 
 export type {
   DaemonWorkspaceRemovalActivity,
@@ -249,6 +264,8 @@ export type GoalControlRequest =
 
 export interface GoalStateResponse {
   snapshot: GoalSnapshotV2;
+  /** True when read from persisted disk state because the live engine does not support goal methods. */
+  readOnly?: true;
 }
 
 export type DaemonSessionGoalStageStatus =
@@ -279,6 +296,7 @@ export interface DaemonSessionGoalStagesResponse {
 }
 
 export type * from './session-team-types.js';
+export type * from './session-swarm-types.js';
 
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';
@@ -637,6 +655,14 @@ export interface DaemonGitBranchesResult {
 export type {
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernateBuildOutputs,
+  DaemonGitWorktreeHibernateDependencies,
+  DaemonGitWorktreeHibernateDependencyRootKind,
+  DaemonGitWorktreeHibernatePreviewResult,
+  DaemonGitWorktreeHibernateRestoreRequirements,
+  DaemonGitWorktreeHibernateSnapshot,
   DaemonGitWorktreeRemoveResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
@@ -995,6 +1021,7 @@ export interface DaemonUpdateStatus {
   currentVersion?: string;
   latestVersion?: string;
   canInstall: boolean;
+  canAdoptRuntime?: boolean;
   instructions?: string[];
   message?: string;
 }
@@ -1584,6 +1611,20 @@ export interface DaemonStatusReport {
   /** Present only when requested with `detail=full`. */
   full?: {
     sessions: DaemonStatusReportSession[];
+    processOwnership?: Array<{
+      workspaceCwd: string;
+      pid: number;
+      sampledAt: number;
+      rssBytes?: number;
+      sessionIds: string[];
+      shellRoots?: Array<{
+        sessionId: string;
+        agentId: string | null;
+        callId?: string;
+        pid: number;
+        rssBytes?: number;
+      }>;
+    }>;
     /**
      * Which workspace `full.workspace` diagnostics describe. Present only when
      * requested with `?workspace=`; absent for the default primary read.
@@ -1624,6 +1665,13 @@ export interface DaemonStatusReport {
   };
 }
 
+/** Worktree disposition reported by `POST /session/:id/move` when moving a worktree session. */
+export type DaemonSessionMoveWorktreeOutcome =
+  | 'migrated'
+  | 'detached_cleaned_source'
+  | 'detached_kept_source'
+  | 'detached_missing_source';
+
 /** Result of `POST /session/:id/move`. */
 export interface DaemonSessionMoveResult {
   sessionId: string;
@@ -1631,6 +1679,12 @@ export interface DaemonSessionMoveResult {
   workspaceCwd: string;
   /** The requested session and its moved descendants. Omitted for a single move. */
   movedSessionIds?: string[];
+  /** Present when the requested worktree session was migrated into a new target worktree. */
+  worktree?: DaemonWorktreeInfo;
+  /** Present when the requested session had a worktree binding. */
+  worktreeOutcome?: DaemonSessionMoveWorktreeOutcome;
+  /** Source worktree directory kept on disk because it was dirty, ahead, locked, protected, or changed after capture. */
+  preservedWorktreePath?: string;
 }
 
 /** Branch metadata returned when a session is created with a new branch. */
@@ -1912,6 +1966,8 @@ export interface DaemonForkSessionResult {
  * (`POST /session/:id/sub-sessions`, capability `session_sub_session_send`).
  */
 export interface SendToSubSessionRequest {
+  /** Reuse on retries of one Managed send. 1–256 visible ASCII characters. */
+  idempotencyKey?: string;
   prompt: string;
   /** Configured link name on the caller's daemon. Requires `workspace`. */
   daemon?: string;
@@ -1931,6 +1987,9 @@ export interface DaemonSubSessionSendResult {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
@@ -1960,6 +2019,9 @@ export interface DaemonSessionSummary {
   scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
+  /** A shell or other side request is currently running in the session.
+   * Absent when none is active; never false. Absent on older daemons. */
+  hasActiveSideRequest?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at
    * admission, before the active flag. Absent on older daemons. */
   pendingPromptCount?: number;
@@ -3658,6 +3720,8 @@ export interface DaemonSessionContextStatus {
     canContinue: boolean;
     cancellationConfirmationId?: string;
   };
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
 }
 
 export type DaemonWorkspaceSessionContext =
@@ -3757,6 +3821,7 @@ export interface DaemonSessionContextUsageStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   /**
    * Stable workspace root the session was admitted under. Unlike
    * `workspaceCwd` (the live target dir, which moves when a session enters a
@@ -3781,6 +3846,8 @@ export interface DaemonSessionSupportedCommandsStatus {
   sessionId: string;
   availableCommands: DaemonAvailableCommand[];
   availableSkills: string[];
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
   /** Whether Workflow is available for this session. */
   workflowsEnabled?: boolean;
   workflowToolFeatures?: {
@@ -3789,6 +3856,7 @@ export interface DaemonSessionSupportedCommandsStatus {
     workflowStepId: boolean;
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
+    runSavedBudget?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**
@@ -3830,6 +3898,17 @@ export interface DaemonSessionSavedWorkflowDetail {
   script: string;
   /** Parsed meta block, or null when the script declares none or it is malformed. */
   meta: DaemonSavedWorkflowMeta | null;
+  /** Unvalidated literal meta.inputs for the launch form, never executed. */
+  inputs?: unknown;
+  preview?: {
+    error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
+    fanOut?: boolean;
+    agentCallSites: number;
+    argsMaxDepth: number;
+    warningAgents: number;
+    warningTokens: number;
+    defaultModels?: string[];
+  };
   /** Why `meta` is null although a meta block is present. */
   metaError?: string;
 }
@@ -3865,6 +3944,8 @@ export interface DaemonSessionAgentTaskStatus {
   outputFile?: string;
   subagentType?: string;
   isBackgrounded: boolean;
+  /** A teammate can be waiting for input while its lifecycle is still running. */
+  isIdle?: boolean;
   error?: string;
   resumeBlockedReason?: string;
   stats?: { totalTokens: number; toolUses: number; durationMs: number };
@@ -4011,6 +4092,13 @@ export interface DaemonWorkflowCallTrace {
  * `args` and `sourceRef`. Mirrors the daemon's `ServeWorkflowActionInput`.
  */
 export interface DaemonWorkflowActionInput {
+  /** Only for run-saved with runSavedBudget. In-flight agents can overshoot output limits. */
+  budget?: {
+    maxAgents?: number;
+    concurrency?: number;
+    maxOutputTokens?: number;
+    defaultModel?: string;
+  };
   /** Bound to the script's `args` global; any JSON value. */
   args?: unknown;
   /** The caller's own definition id and revision, recorded on the run. */
@@ -4346,6 +4434,7 @@ export interface DaemonSessionStatsStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   sessionStartTimeMs: number;
   durationMs: number;
   promptCount: number;
@@ -4440,6 +4529,10 @@ export interface DaemonUsageHeatmapDay {
  */
 export interface DaemonUsageDashboard {
   generatedAt: string;
+  /** When the summary sources finished loading, before any cached reaggregation. */
+  dataAsOf?: string;
+  /** Daemon clock at response time, used to compute age without client clock skew. */
+  serverTime?: string;
   /** The window `summary` covers unless a specific date is selected. */
   range: DaemonUsageRange;
   /** Explicitly selected daemon-local day (YYYY-MM-DD), if requested. */
@@ -4472,6 +4565,10 @@ export interface DaemonUsageDashboard {
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, DaemonUsageHeatmapDay>;
   heatmapDays: number;
+  /** Aggregated model failure breakdown for the selected range. */
+  errors?: DaemonUsageErrors;
+  /** Active observed rate-limit / quota windows, omitted when none are active. */
+  quotaWindows?: DaemonUsageQuotaWindow[];
 }
 
 export type DaemonUsageDashboardProgressStage =
@@ -4547,6 +4644,8 @@ export interface ReasoningSelectionOptions {
   persist?: boolean;
   /** Set an initial default for an explicit tier when no default exists. */
   persistIfUnset?: boolean;
+  /** Remember this selection as the active model's default preference (best-effort). */
+  persistModelPreference?: boolean;
 }
 
 export interface DaemonSessionConfigOptionResult {
@@ -4773,6 +4872,19 @@ export interface DaemonSkillMutationResult {
 }
 
 export type {
+  DaemonSkillSourceMetadata,
+  DaemonSkillFileEntry,
+  DaemonSkillFilesResult,
+  DaemonSkillFileContent,
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFileWriteResult,
+  DaemonSkillFileDeleteResult,
+  DaemonSkillRefreshSummary,
+  DaemonSkillSourceRefreshResult,
+} from './skill-files-types.js';
+
+export type {
   DaemonSettingDescriptor,
   DaemonFastModelDiagnostic,
   DaemonFastModelIssue,
@@ -4844,6 +4956,8 @@ export interface DaemonModelPreferenceRow {
 export interface DaemonModelPreferences {
   workspaceWritable: boolean;
   models: DaemonModelPreferenceRow[];
+  /** The write persisted, but live reload was unsupported: restart to apply. */
+  requiresRestart?: boolean;
 }
 
 export interface DaemonModelPreferencesPatch {
@@ -6287,6 +6401,12 @@ export type PermissionOutcome =
 export interface PermissionResponse {
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode chosen by the user on the plan approval card. */
+  planExecutionMode?: string;
+  /** Optional model service id chosen by the user for plan sub-session execution. */
+  subSessionModel?: string;
+  /** Optional reasoning effort chosen by the user for plan sub-session execution. */
+  subSessionReasoningEffort?: ReasoningSelection;
   outcome: PermissionOutcome;
   /** Answers to ask_user_question, keyed by its `answerKey`. */
   answers?: Record<string, string>;

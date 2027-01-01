@@ -29,6 +29,22 @@ export interface CancelledRetryOwner {
   snapshot: DaemonSessionOwnerSnapshot;
 }
 
+export function retryOwnerMatchesCurrent(
+  owner: CancelledRetryOwner,
+  sessionId: string | undefined,
+  workspaceCwd: string | undefined,
+  sourceVersion: number,
+): boolean {
+  const workspaceMatches =
+    (owner.workspaceCwd !== undefined && owner.workspaceCwd === workspaceCwd) ||
+    owner.snapshot.isCurrent();
+  return (
+    owner.sessionId === sessionId &&
+    owner.sourceVersion === sourceVersion &&
+    workspaceMatches
+  );
+}
+
 export interface FailedPrompt {
   sessionId: string;
   messageId: string;
@@ -43,6 +59,8 @@ export interface FailedPrompt {
   promptLink?: PromptLinkSubmissionMeta;
   reason?: 'failed' | 'uncertain';
   owner: CancelledRetryOwner;
+  /** In-memory one-shot PR inbox commit run when a retry is admitted. */
+  prAdmissionCommit?: () => void;
 }
 
 export interface InFlightPrompt {
@@ -74,9 +92,10 @@ export interface CancelledPromptTakeBack {
 }
 
 export function settlesCancelledPrompt(
-  event: { promptId: string; originatorClientId?: string },
+  event: { promptId: string; originatorClientId?: string; queued?: boolean },
   takeBack: CancelledPromptTakeBack,
 ): boolean {
+  if (event.queued) return false;
   if (takeBack.promptId !== undefined) {
     return event.promptId === takeBack.promptId;
   }

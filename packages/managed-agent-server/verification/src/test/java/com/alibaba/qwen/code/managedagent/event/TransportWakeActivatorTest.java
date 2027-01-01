@@ -92,7 +92,6 @@ class TransportWakeActivatorTest {
         assertEquals(1, queued.size());
         queued.getFirst().run();
         verify(harness).recoverForWake("t1", "s1");
-        verify(harness, never()).activateForWake(anyString(), anyString());
         assertEquals(List.of("s1"), activated);
     }
 

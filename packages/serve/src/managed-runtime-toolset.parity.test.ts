@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 describe('ManagedWorkerToolConfig core Config parity', () => {
-  it('matches the eager core Config behavior-shaping defaults', () => {
+  it('matches the eager core Config behavior-shaping defaults', async () => {
     const dir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'managed-worker-parity-')),
     );
@@ -66,5 +66,9 @@ describe('ManagedWorkerToolConfig core Config parity', () => {
     expect(worker.getTruncateToolOutputLines()).toBe(
       core.getTruncateToolOutputLines(),
     );
+    expect(worker.getFileHistoryService().isEnabled()).toBe(false);
+    await expect(
+      worker.getFileHistoryService().trackEdit(path.join(dir, 'sample.txt')),
+    ).resolves.toBeUndefined();
   });
 });

@@ -1508,7 +1508,7 @@ jobs:
           REVIEW_API_KEY_CANARY: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY_CANARY || '' }}"
           REVIEW_OPENAI_POOL_ENABLED: '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_ENABLED }}'
           REVIEW_OPENAI_POOL_JSON: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}"
-          REVIEW_OPENAI_POOL_WEIGHTS: '${{ vars.QWEN_OPENAI_POOL_WEIGHTS }}'
+          REVIEW_OPENAI_POOL_WEIGHTS: '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_WEIGHTS || vars.QWEN_OPENAI_POOL_WEIGHTS }}'
           # Runner class gates the canary endpoint override below: the canary
           # gateway is reachable only from the self-hosted pool, so a
           # GitHub-hosted runner keeps the default cohort. Passed as env (not
@@ -2464,6 +2464,7 @@ jobs:
             proxy_nonce="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             proxy_port_file="$PROXY_STATE/port"
             proxy_info_file="$PROXY_STATE/info"
+            proxy_model_file="$PROXY_STATE/model"
             proxy_script="$PROXY_STATE/review-openai-proxy.cjs"
             if [ -n "${WORKFLOW_SHA:-}" ]; then
               case "$WORKFLOW_SHA" in
@@ -2510,6 +2511,7 @@ jobs:
               OPENAI_PROXY_PORT=0 \
               OPENAI_PROXY_PORT_FILE="$proxy_port_file" \
               OPENAI_PROXY_INFO_FILE="$proxy_info_file" \
+              OPENAI_PROXY_MODEL_FILE="$proxy_model_file" \
               HTTPS_PROXY="${QWEN_CI_HTTPS_PROXY:-${QWEN_CI_https_proxy:-}}" \
               HTTP_PROXY="${QWEN_CI_HTTP_PROXY:-${QWEN_CI_http_proxy:-}}" \
               NO_PROXY="$proxy_no_proxy" no_proxy="$proxy_no_proxy" \
@@ -2526,6 +2528,10 @@ jobs:
               REVIEW_ENDPOINT_HOST="host-pool@${fork_host_proxy_host}"
             elif [ -s "$proxy_info_file" ]; then
               REVIEW_ENDPOINT_HOST="$(cat "$proxy_info_file")"
+            fi
+            if [ -s "$proxy_model_file" ]; then
+              OPENAI_MODEL="$(tr -d '\r\n' < "$proxy_model_file")"
+              export OPENAI_MODEL
             fi
             OPENAI_BASE_URL="http://127.0.0.1:${OPENAI_PROXY_PORT}"
             OPENAI_API_KEY="${PROXY_TOKEN}"

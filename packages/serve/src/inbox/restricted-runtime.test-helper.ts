@@ -10,12 +10,14 @@ import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   DEFAULT_INBOX_AGENT_SETTINGS,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
+import type { InboxModelRoute } from './conversation-model.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import { createRequestedSessionIdAdmission } from '../session-id-admission.js';
 import {
@@ -89,6 +91,8 @@ export async function createRuntimeFixture(
     maxConcurrentThreads?: number;
     idleTimeoutMs?: number;
     connectImpl?: InboxRestrictedRuntimeDeps['connect'];
+    listModelRoutes?: () => readonly InboxModelRoute[];
+    onModelRouteHealth?: InboxRestrictedRuntimeDeps['onModelRouteHealth'];
   } = {},
 ) {
   const sessions: BridgeSessionSummary[] = [];
@@ -213,16 +217,42 @@ export async function createRuntimeFixture(
       exited,
       isBusy: () => rec.busy,
       isClosed: () => rec.closed,
-      run: async (operation) => {
-        rec.busy = true;
+      run: async (operation, onModelRouteHealth) => {
+        if (rec.closed || rec.busy) throw new Error('Restricted thread busy');
+        let entered = false;
         try {
           return await operation({
             extMethod: async (
               _method: string,
               params: Record<string, unknown>,
             ) => {
+              if (entered) throw new Error('Restricted thread busy');
+              entered = true;
+              rec.busy = true;
               const promptId = String(params['promptId']);
               const turnId = `turn-${sessionId.slice(0, 8)}`;
+              const modelRoute = params['modelRoute'] as
+                | { model?: unknown; baseUrl?: unknown }
+                | undefined;
+              if (
+                onModelRouteHealth &&
+                typeof modelRoute?.model === 'string' &&
+                typeof modelRoute.baseUrl === 'string'
+              ) {
+                onModelRouteHealth({
+                  kind: 'success',
+                  routeKey: getModelPreferenceKey(
+                    AuthType.USE_OPENAI,
+                    modelRoute.model,
+                    modelRoute.baseUrl,
+                  ),
+                  authType: AuthType.USE_OPENAI,
+                  modelId: modelRoute.model,
+                  sessionId,
+                  timestamp: Date.now(),
+                  durationMs: 1,
+                });
+              }
               const transcriptPath = runWithWorkspaceRuntimeStorage(
                 runtime,
                 () =>
@@ -272,6 +302,8 @@ export async function createRuntimeFixture(
     readAgentSettings: () => agentSettings,
     readUserSettings: () => userSettings,
     readEnv: () => env,
+    listModelRoutes: opts.listModelRoutes,
+    onModelRouteHealth: opts.onModelRouteHealth,
     isClosing: () => closing,
     turns,
     maxConcurrentThreads: opts.maxConcurrentThreads,

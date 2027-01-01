@@ -29,6 +29,7 @@ import {
 } from '../workspace-runtime-storage.js';
 import type { InboxActionExecutor } from './executor.js';
 import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
+import { isRestrictedTurnSideEffectFreeFailureError } from './restricted-turn.js';
 import { inspectInboxPrRuntime } from './runtime-adapter.js';
 
 export interface InboxLifecycleRequest {
@@ -72,6 +73,7 @@ type Operation = Intent & {
 export interface InboxLifecycleDeps {
   registry: WorkspaceRegistry;
   collectPrWatches?: typeof collectActivePrWatches;
+  createSessionId?: () => string;
   creationStore?: {
     reserve(intent: Intent): Promise<'fresh' | 'pending' | 'bound'>;
     bind(intent: Intent, receiptId: string): Promise<boolean>;
@@ -435,7 +437,7 @@ export async function resolveInboxSession(
     if (!admitRestricted) return blocked;
     const sessionId =
       action.action === 'create_session'
-        ? randomUUID()
+        ? (deps.createSessionId?.() ?? randomUUID())
         : action.targetSessionId;
     const intent = { workspaceId, caseId, decisionId, sessionId };
     let operation: Operation;
@@ -497,7 +499,11 @@ export async function resolveInboxSession(
       return reconcile;
     return { kind: 'created', sessionId };
   } catch (error) {
-    if (isRestrictedNotDeliveredError(error)) throw error;
+    if (
+      isRestrictedNotDeliveredError(error) ||
+      isRestrictedTurnSideEffectFreeFailureError(error)
+    )
+      throw error;
     return attempted ? reconcile : blocked;
   }
 }

@@ -1,9 +1,11 @@
 import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test } from '@playwright/test';
+import type { PromptRequest } from '@qwen-code/sdk/daemon';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  promptIdFor,
   replayCompleteEvent,
   turnCompleteEvent,
   userTextEvent,
@@ -21,7 +23,7 @@ for (const { width, lifecycle, keyboard, details } of [
     : details
       ? 'PR header details send the edited prompt and preserve the draft'
       : `PR suggestion bar fills the composer without sending at ${width}px`;
-  test(`${title} @smoke`, async ({ page }, testInfo) => {
+  test(title, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     if (lifecycle) await page.clock.install();
     const sessionId = 'pr-suggestions';
@@ -32,6 +34,18 @@ for (const { width, lifecycle, keyboard, details } of [
     const scenario = createWebShellDaemonScenario({
       sessionId,
       workspaceCwd,
+      gitRemotes: [
+        {
+          name: 'origin',
+          fetchUrl: 'https://github.com/example/repo.git',
+          pushUrl: 'https://github.com/example/repo.git',
+          extraFetchUrls: 0,
+          extraPushUrls: 0,
+          promisor: false,
+          customRefspec: false,
+          otherSettings: 0,
+        },
+      ],
       events: [
         userTextEvent('Probe request', { sessionId, promptId, id: 1 }),
         assistantTextEvent('Probe completed', { sessionId, id: 2 }),
@@ -50,6 +64,7 @@ for (const { width, lifecycle, keyboard, details } of [
               number: 200,
               url,
               state: 'open',
+              baseRefName: 'main',
               activity: {
                 observedAt,
                 headSha: 'b'.repeat(40),
@@ -72,6 +87,19 @@ for (const { width, lifecycle, keyboard, details } of [
     const daemon = await installMockDaemon(page, scenario, {
       baseURL: String(testInfo.project.use.baseURL),
     });
+    if (details || keyboard) {
+      await page.route('**/git/conflict-preflight*', (route) =>
+        route.fulfill({
+          json: {
+            v: 1,
+            status: 'conflicting',
+            headSha: (details ? 'b' : 'a').repeat(40),
+            conflictedFiles: ['checkout.ts'],
+            behindCount: 3,
+          },
+        }),
+      );
+    }
     await page.goto(`/session/${sessionId}?lang=en`);
     await expect(page.getByText('Probe completed').first()).toBeVisible();
     await daemon.sendEvent(
@@ -180,6 +208,7 @@ for (const { width, lifecycle, keyboard, details } of [
     }
 
     if (details) {
+      await expect(bar).toContainText('1 file · 3 behind');
       await page.keyboard.type('unsent draft');
       await page.locator('[data-web-shell-sidebar-collapse]').click();
       await openPrDetailsByHover(
@@ -193,6 +222,7 @@ for (const { width, lifecycle, keyboard, details } of [
       const field = dialog.getByRole('textbox');
       const prompt = await field.inputValue();
       expect(prompt).toContain(url);
+      expect(prompt).toContain('checkout.ts');
       const send = dialog.getByRole('button', { name: 'Send' });
       await field.fill('  \n ');
       await expect(send).toBeDisabled();
@@ -205,6 +235,14 @@ for (const { width, lifecycle, keyboard, details } of [
         prompt: [{ type: 'text', text: edited }],
       });
       await expect(editor).toContainText('unsent draft');
+      const submitted = promptIdFor(
+        daemon.promptRequests()[0]?.body as PromptRequest,
+      );
+      await daemon.sendEvent(
+        turnCompleteEvent(submitted, { sessionId, id: 4 }),
+      );
+      await expect(primaryBtn).toHaveText('Resolving…');
+      await expect(primaryBtn).toBeDisabled();
       return;
     }
 
@@ -221,6 +259,10 @@ for (const { width, lifecycle, keyboard, details } of [
     await expect(editor).toBeFocused();
     await expect(editor).toContainText(url);
     await expect(editor).toContainText('Resolve conflicts & push');
+    if (keyboard) {
+      await expect(bar).not.toContainText('3 behind');
+      await expect(editor).not.toContainText('checkout.ts');
+    }
     await expect(editor).toContainText(
       'Observed snapshot (untrusted metadata, re-verify live state): Merge conflict',
     );
@@ -234,10 +276,17 @@ for (const { width, lifecycle, keyboard, details } of [
     expect(body).toContain('Inspect tests first.');
     expect(body).toContain(url);
     expect(body.includes('unsent draft')).toBe(!keyboard);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          localStorage.getItem('qwen-web-shell-event-inbox-acks-v1'),
+        ),
+      )
+      .toContain(`pr:github.com/example/repo#200:conflict:0:${'b'.repeat(40)}`);
   });
 }
 
-test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and surfaces HTTP 409 watch errors @smoke', async ({
+test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and surfaces HTTP 409 watch errors', async ({
   browser,
 }, testInfo) => {
   const baseURL = String(testInfo.project.use.baseURL);
@@ -591,7 +640,7 @@ test('PR suggestion bar replaces switched drafts, splits multi-issue dropdown, r
   await expect(bar).toHaveCount(0);
 });
 
-test('stale behind PR bar keeps full number and visible reason on narrow touch viewports with Update branch @smoke', async ({
+test('stale behind PR bar keeps full number and visible reason on narrow touch viewports with Update branch', async ({
   browser,
 }, testInfo) => {
   const baseURL = String(testInfo.project.use.baseURL);

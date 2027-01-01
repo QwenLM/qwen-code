@@ -5,7 +5,7 @@
  */
 
 import type { Application, Response } from 'express';
-import fs from 'node:fs';
+import { statSync } from 'node:fs';
 import { mkdir, stat, statfs } from 'node:fs/promises';
 import { z } from 'zod';
 import type { DaemonLinkGrant } from '../daemon-link-grants.js';
@@ -14,14 +14,17 @@ import {
   type DaemonLinkRouteDeps,
 } from '../routes/daemon-link.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   bundleLimits,
+  directoryIdentity,
   check,
   sessionIdSchema,
   sha,
   type PortableContext,
 } from './bundle.js';
 import {
+  assertDestinationReportStateAbsent,
   importSession,
   operationsDir,
   operationPath,
@@ -29,7 +32,12 @@ import {
   verifyImport,
   type ImportRecord,
 } from './import-session.js';
-import { operationKey, receiveImport, withStaging } from './input.js';
+import {
+  MOVE_VERIFICATION_VERSION,
+  operationKey,
+  receiveImport,
+  withStaging,
+} from './input.js';
 import {
   portableContext,
   portableRoute,
@@ -49,6 +57,10 @@ const transferOptions = z
     protocolVersion: z.literal(1),
     receiverId: z.string().uuid(),
     workspaceGeneration: z.string().min(1),
+    workspaceIdentity: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     sessionId: sessionIdSchema,
     includeArtifacts: z.boolean(),
     sizeBytes: z
@@ -66,22 +78,25 @@ function allowed(grant: DaemonLinkGrant, runtime: WorkspaceRuntime) {
   );
 }
 
-// Session history can outlive its workspace directory.
-function directoryIdentity({ workspaceCwd }: WorkspaceRuntime) {
-  try {
-    if (fs.realpathSync.native(workspaceCwd) !== workspaceCwd) return undefined;
-    const info = fs.statSync(workspaceCwd, { bigint: true });
-    if (info.isDirectory() && info.ino && info.birthtimeNs > 0n)
-      return [info.dev, info.ino, info.birthtimeNs].join(':');
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 // Replacing a directory does not necessarily reload its registered runtime.
 function transferGeneration(runtime: WorkspaceRuntime, directory: string) {
   return sha(JSON.stringify([runtime.generationGuard?.id, directory]));
+}
+
+function workspaceStorageIdentity(
+  runtime: WorkspaceRuntime,
+  directory: string,
+) {
+  try {
+    const storage = statSync(operationsDir(runtime), { bigint: true });
+    if (storage.isDirectory() && storage.ino && storage.birthtimeNs > 0n)
+      return sha(
+        [directory, storage.dev, storage.ino, storage.birthtimeNs].join(':'),
+      );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  return undefined;
 }
 
 function selection(
@@ -104,7 +119,7 @@ function selection(
   return options;
 }
 
-function receipt(record: ImportRecord) {
+function receipt(record: ImportRecord, verifyMove: boolean) {
   const { status, sessionId, operationId, workspaceId, artifacts, error } =
     record.state;
   return {
@@ -114,6 +129,10 @@ function receipt(record: ImportRecord) {
     workspaceId,
     sessionId,
     status,
+    ...(verifyMove &&
+      status === 'succeeded' && {
+        moveVerificationVersion: MOVE_VERIFICATION_VERSION,
+      }),
     artifacts: artifacts.map(({ artifactId, status }) => ({
       artifactId,
       status,
@@ -168,18 +187,18 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         409,
       );
     };
-    const sendReceipt = async (record: ImportRecord) => {
+    const sendReceipt = async (record: ImportRecord, verifyMove = false) => {
       const send = () => {
         ctx.assertCurrent();
         assertGranted();
-        res.json(receipt(record));
+        res.json(receipt(record, verifyMove));
       };
       const { status, sessionId } = record.state;
       if (status !== 'succeeded') return send();
       check(sessionId);
       // Keep the session active while checking the files and sending confirmation.
       await deps.archiveCoordinator.runSharedMany([sessionId], async () => {
-        await verifyImport(ctx, record);
+        await verifyImport(ctx, record, verifyMove);
         send();
       });
     };
@@ -225,6 +244,10 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         directory,
         req.body,
       );
+      assertDestinationReportStateAbsent(
+        createWorkspaceRuntimeSessionService(runtime),
+        sessionId,
+      );
       const staging = operationsDir(runtime);
       await mkdir(staging, { recursive: true, mode: 0o700 });
       const { bavail, bsize } = await statfs(staging);
@@ -247,6 +270,8 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         receiverId: current(res).id,
         workspaceId: runtime.workspaceId,
         sessionId,
+        workspaceIdentity: workspaceStorageIdentity(runtime, directory),
+        moveVerificationVersion: MOVE_VERIFICATION_VERSION,
       });
     }),
   );
@@ -267,7 +292,18 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
           upload.digest === options.digest &&
             (await stat(upload.file)).size === options.sizeBytes,
         );
-        assertGranted();
+        const assertTransferAccess = () => {
+          assertGranted();
+          check(
+            !options.workspaceIdentity ||
+              options.workspaceIdentity ===
+                workspaceStorageIdentity(ctx.runtime, directory),
+            'target_changed',
+            'Destination session storage changed.',
+            409,
+          );
+        };
+        assertTransferAccess();
         await runImportOperation(ctx.runtime, async () => {
           const record = await importSession(deps, ctx, {
             file: upload.file,
@@ -277,7 +313,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
             operationId,
             transfer: {
               directory,
-              assertGranted,
+              assertGranted: assertTransferAccess,
               sessionId: options.sessionId,
               receiverId: options.receiverId,
             },
@@ -314,7 +350,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
           'Unknown transfer.',
           404,
         );
-        await sendReceipt(record);
+        await sendReceipt(record, req.query['verifyMove'] === '1');
       });
     }),
   );

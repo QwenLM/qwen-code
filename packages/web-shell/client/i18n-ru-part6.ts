@@ -23,8 +23,7 @@ export const RU_PART6: Record<
   'tasks.kind.mcpEvents': 'События MCP',
   'tasks.kind.workflow': 'Рабочий процесс',
   'workflow.graph.waiting': 'Ожидание первого запуска агента…',
-  'workflow.graph.notRecorded':
-    'Для этого запуска граф выполнения не сохранён.',
+  'workflow.graph.notRecorded': 'Нет подробностей о запуске агентов.',
   'workflow.inline.loading':
     'Загрузка выполнения рабочего процесса в реальном времени…',
   'workflow.inline.unavailable':
@@ -228,6 +227,8 @@ export const RU_PART6: Record<
   'toolGroup.summary.provideInformation': 'Предоставить сведения',
   'toolGroup.summary.askedQuestions': (v) =>
     `Задано ${v?.count ?? 0} ${ruPlural(v?.count, 'вопрос', 'вопроса', 'вопросов')}`,
+  'toolGroup.summary.waited': (v) =>
+    `Ожидание ${v?.count ?? 0} ${ruPlural(v?.count, 'раз', 'раза', 'раз')}`,
   'toolGroup.summary.otherTools': (v) =>
     `Вызвано ${v?.count ?? 0} ${ruPlural(v?.count, 'другой инструмент', 'других инструмента', 'других инструментов')}`,
   'toolGroup.running': (v) =>
@@ -443,6 +444,15 @@ export const RU_PART6: Record<
     `Настроить ${v?.platform ?? 'канал'}`,
   'channels.status.stopped': 'Остановлен',
   'channels.status.starting': 'Запуск',
+  'channels.health.all': 'Все',
+  'channels.health.filter': 'Фильтр по состоянию',
+  'channels.health.inbound': 'Последнее получение',
+  'channels.health.outbound': 'Последняя отправка',
+  'channels.health.poll': 'Последний опрос',
+  'channels.health.none':
+    'Нет подходящих записей получения, отправки или опроса',
+  'channels.health.noneTruncated':
+    'В последнем окне журнала нет подходящих записей получения, отправки или опроса',
   'channels.status.connected': 'Подключён',
   'channels.status.partial': 'Частично подключён',
   'channels.status.error': 'Ошибка',
@@ -472,6 +482,9 @@ export const RU_PART6: Record<
   'channels.action.start': 'Запустить',
   'channels.action.stop': 'Остановить',
   'channels.action.restart': 'Перезапустить',
+  'channels.action.restartNamed': (v) => `Перезапустить ${v?.name ?? 'канал'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Подключать при запуске Qwen Code: ${v?.name ?? 'канал'}`,
   'channels.action.retry': 'Повторить',
   'channels.action.edit': 'Изменить',
   'channels.action.editNamed': (v) => `Изменить ${v?.name ?? 'канал'}`,
@@ -479,8 +492,6 @@ export const RU_PART6: Record<
     `Другие действия для ${v?.name ?? 'канала'}`,
   'channels.action.delete': 'Удалить',
   'channels.action.deleteNamed': (v) => `Удалить ${v?.name ?? 'канал'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `Запускать ${v?.name ?? ''} вместе с serve`,
   'channels.delete.title': (v) => `Удалить ${v?.name ?? 'канал'}?`,
   'channels.delete.description':
     'Канал будет остановлен и удалён из этой рабочей области. Это действие нельзя отменить.',
@@ -502,6 +513,9 @@ export const RU_PART6: Record<
   'channels.editor.section.access': 'Контроль доступа',
   'channels.editor.section.access.description':
     'Настройте доступ личных сообщений и групп отдельно.',
+  'channels.editor.draftPreview': 'Предпросмотр черновика',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'конфликт с «Именованными задачами»',
   'channels.editor.section.advanced': 'Расширенные настройки',
   'channels.editor.section.advanced.description':
     'Редко меняемые параметры подключения, маршрутизации и поведения сессий.',
@@ -982,6 +996,10 @@ export const RU_PART6: Record<
     `Этот канал хранит запись группы, которая не является объектом: ${v?.repositories ?? ''}. Пока она есть, демон отклоняет любое сохранение, а в форме для неё нет строки. Исправьте или удалите эту запись в settings.json, затем перезагрузите канал.`,
   'channels.editor.validation.invalidOption':
     'Удалите значения, которых нет в списке разрешённых.',
+  'channels.editor.validation.requiresUserScope':
+    'Выберите «По пользователю» для изоляции диалогов или отключите «Именованные задачи».',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Включите «Доставлять в сессии, привязанные к PR» или удалите шаблоны действий.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Включите «Доставлять в сессии, привязанные к PR», чтобы требовать активное наблюдение.',
   'channels.editor.validation.repoFilterRequired':

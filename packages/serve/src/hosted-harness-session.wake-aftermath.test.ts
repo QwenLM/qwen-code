@@ -1499,6 +1499,9 @@ describe('Hosted Harness no-tool session', () => {
         };
       },
     );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockRejectedValue(
+      new TypeError('fetch failed'),
+    );
     vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
     // The wake turn's model asks for a file: the tool turn must not die
     // at the Broker's path-safe Runtime Session id rule.

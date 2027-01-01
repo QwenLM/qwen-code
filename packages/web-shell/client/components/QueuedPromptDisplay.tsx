@@ -32,6 +32,10 @@ import {
   splitComposerTagContentByAnnotations,
 } from '../utils/composerTag';
 import { cssUrlVar } from '../utils/cssUrlVar';
+import {
+  formatReplyQuotePreview,
+  parseReplyQuotesFromMessage,
+} from '../utils/reply-quote';
 import { ReadonlyComposerTag } from './messages/UserMessage';
 import { FileTypeIcon } from './FileTypeIcon';
 import { isSafeImageSrc } from './messages/Markdown';
@@ -55,33 +59,72 @@ function getQueuedPromptParts(
   prompt: QueuedPrompt,
   parser: UserMessageContentParser | undefined,
 ): QueuedPromptPreviewPart[] {
-  if (prompt.inputAnnotations && prompt.inputAnnotations.length > 0) {
-    return splitComposerTagContentByAnnotations(
-      prompt.text,
-      prompt.inputAnnotations,
-    ).map((segment) =>
-      segment.type === 'text'
-        ? segment
-        : {
-            type: 'tag',
-            tag: segment.tag,
-            preserveCustomKindLabel: true,
+  const parsedQuotes = parseReplyQuotesFromMessage(prompt.text);
+  const effectiveText =
+    parsedQuotes.quotes.length > 0
+      ? parsedQuotes.body ||
+        formatReplyQuotePreview(parsedQuotes.quotes[0]!.text, 64)
+      : prompt.text;
+  const effectiveAnnotations =
+    parsedQuotes.quotes.length > 0 && prompt.inputAnnotations?.length
+      ? prompt.inputAnnotations
+          .map((annotation) => ({
+            ...annotation,
+            start: annotation.start - parsedQuotes.bodyStartOffset,
+            end: annotation.end - parsedQuotes.bodyStartOffset,
+          }))
+          .filter(
+            (annotation) =>
+              annotation.start >= 0 &&
+              annotation.end <= parsedQuotes.body.length,
+          )
+      : prompt.inputAnnotations;
+  const quotePrefixPart: QueuedPromptPreviewPart[] =
+    parsedQuotes.quotes.length > 0 && parsedQuotes.body
+      ? [
+          {
+            type: 'text',
+            text: `“${formatReplyQuotePreview(parsedQuotes.quotes[0]!.text, 28)}” `,
           },
-    );
+        ]
+      : [];
+
+  if (effectiveAnnotations && effectiveAnnotations.length > 0) {
+    return [
+      ...quotePrefixPart,
+      ...splitComposerTagContentByAnnotations(
+        effectiveText,
+        effectiveAnnotations,
+      ).map(
+        (segment): QueuedPromptPreviewPart =>
+          segment.type === 'text'
+            ? segment
+            : {
+                type: 'tag',
+                tag: segment.tag,
+                preserveCustomKindLabel: true,
+              },
+      ),
+    ];
   }
 
   const parsed = parseUserMessageContentSafely(
-    prompt.text,
+    effectiveText,
     parser,
     '[WebShell] failed to parse queued prompt content',
     { requireSourcePreservation: true },
   );
-  if (!parsed) return [{ type: 'text', text: prompt.text }];
-  return parsed.map((part) =>
-    part.type === 'text'
-      ? part
-      : { type: 'tag', tag: part.tag, preserveCustomKindLabel: false },
-  );
+  if (!parsed)
+    return [...quotePrefixPart, { type: 'text', text: effectiveText }];
+  return [
+    ...quotePrefixPart,
+    ...parsed.map(
+      (part): QueuedPromptPreviewPart =>
+        part.type === 'text'
+          ? part
+          : { type: 'tag', tag: part.tag, preserveCustomKindLabel: false },
+    ),
+  ];
 }
 
 function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
@@ -132,6 +175,7 @@ function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
 
 export interface QueuedPrompt {
   submittedPrompt?: string;
+  suppressInputHistory?: boolean;
   promptLink?: PromptLinkSubmissionMeta;
   id: number;
   sessionId?: string;
@@ -164,6 +208,7 @@ export interface QueuedPrompt {
   midTurnState?: 'submitting' | 'queued';
   midTurnMessageId?: string;
   midTurnFailedAction?: 'delete' | 'edit';
+  sendNowState?: 'sending' | 'requested';
   isInserting?: boolean;
   isEditing?: boolean;
   isRemoving?: boolean;
@@ -233,10 +278,18 @@ export function QueuedPromptDisplay({
   );
   const first = queued[0];
   const sendAll = queued.length > 1;
+  const sendingNow =
+    canSendMidTurnNow &&
+    queued.some((prompt) => prompt.sendNowState === 'sending');
+  const sendNowPending =
+    canSendMidTurnNow &&
+    !sendingNow &&
+    queued.some((prompt) => prompt.sendNowState === 'requested');
   const queueBusy =
     pendingAction !== null && pendingAction.sessionId === first?.sessionId;
   const actionDisabled =
     queueBusy ||
+    sendingNow ||
     queued.some(
       (prompt) =>
         prompt.isEditing ||
@@ -302,6 +355,9 @@ export function QueuedPromptDisplay({
   const cancelDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (drag?.pointerId === event.pointerId) setDrag(null);
   };
+  const sendButtonLabel = sendingNow
+    ? t('queue.sendingNow')
+    : t(sendAll ? 'queue.sendAll' : 'queue.sendNow');
   const sendButton =
     canMutateMidTurn && canSendMidTurnNow && onSendNow && first ? (
       <button
@@ -309,17 +365,21 @@ export function QueuedPromptDisplay({
         className={styles.queuedPromptAction}
         onClick={() => runAction(first, () => onSendNow(first.id))}
         disabled={actionDisabled}
-        aria-label={t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
+        aria-label={sendButtonLabel}
         title={
           actionDisabled ? t('queue.submittingDisabled') : t('queue.sendNowTip')
         }
       >
-        <span
-          className={styles.queuedPromptActionIcon}
-          style={cssUrlVar('--queued-icon-url', sendNowIconUrl)}
-          aria-hidden="true"
-        />
-        {t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
+        {sendingNow ? (
+          <span className={styles.queuedPromptSpinner} aria-hidden="true" />
+        ) : (
+          <span
+            className={styles.queuedPromptActionIcon}
+            style={cssUrlVar('--queued-icon-url', sendNowIconUrl)}
+            aria-hidden="true"
+          />
+        )}
+        {sendButtonLabel}
       </button>
     ) : null;
   const latestPrompt = prompts[prompts.length - 1];
@@ -645,6 +705,16 @@ export function QueuedPromptDisplay({
           </div>
         );
       })}
+      {sendNowPending && (
+        <div
+          className={styles.queuedPromptNotice}
+          data-web-shell-send-now-pending=""
+          role="status"
+        >
+          <span className={styles.queuedPromptSpinner} aria-hidden="true" />
+          <span>{t('queue.sendNowPending')}</span>
+        </div>
+      )}
       {shellCommands.map((queued) => (
         <div
           key={`shell-${queued.id}`}

@@ -31,6 +31,8 @@ import {
   inventory,
   inventoryEntry,
   cells,
+  hosts,
+  type Artifact,
   type Entry,
 } from './npm-distribution-fixture.js';
 
@@ -85,7 +87,7 @@ let receipt: {
   privateBun: { path: string; sha256: string; mode: string };
   installedMap: { path: string; sha256: string };
 };
-let pack: { tarball: { path: string; sha256: string; bytes: number } };
+let pack: Pick<Artifact, 'tarball' | 'natives'>;
 let installedMap: Record<string, Entry>;
 let preparedMap: Record<string, Entry>;
 let setupEnv: NodeJS.ProcessEnv;
@@ -317,22 +319,39 @@ beforeAll(async () => {
     save(path.join(base, 'prepared-files.json'), preparedMap);
     const tarballs = path.join(base, 'tarballs');
     fs.mkdirSync(tarballs);
-    const packed = await command(
+    async function packDirectory(id: string, dir: string) {
+      const packed = await command(
+        id,
+        node,
+        [npm, 'pack', '--json', '--pack-destination', tarballs],
+        dir,
+        300,
+      );
+      const parsed = JSON.parse(packed);
+      assert.equal(parsed.length, 1);
+      const metadata = parsed[0] as {
+        name: string;
+        version: string;
+        filename: string;
+        unpackedSize: number;
+        files: Array<{ path: string; size: number; mode: number }>;
+      };
+      assert.equal(path.basename(metadata.filename), metadata.filename);
+      const file = path.resolve(tarballs, metadata.filename);
+      return {
+        metadata,
+        receipt: {
+          path: file,
+          sha256: sha(file),
+          bytes: fs.statSync(file).size,
+        },
+      };
+    }
+    const { metadata, receipt: cli } = await packDirectory(
       'pack',
-      node,
-      [npm, 'pack', '--json', '--pack-destination', tarballs],
       path.join(root, 'dist'),
-      300,
     );
-    const parsed = JSON.parse(packed);
-    assert.equal(parsed.length, 1);
-    const metadata = parsed[0] as {
-      filename: string;
-      unpackedSize: number;
-      files: Array<{ path: string; size: number; mode: number }>;
-    };
-    assert.equal(path.basename(metadata.filename), metadata.filename);
-    const tarball = path.join(tarballs, metadata.filename);
+    const tarball = cli.path;
     const members = execFileSync('tar', ['-tzf', tarball], {
       encoding: 'utf8',
       timeout: 30_000,
@@ -377,18 +396,45 @@ beforeAll(async () => {
     }
     assert.equal(unpacked, metadata.unpackedSize);
     // Keep in sync with DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES in scripts/prepare-package.js.
-    assert.ok(unpacked <= 164 * 1024 * 1024);
+    assert.ok(unpacked <= 172 * 1024 * 1024);
+    const isAsset = (file: string) => file.startsWith('opentui-assets/');
+    assert.ok(!Object.keys(tarMap).some(isAsset));
     assert.deepEqual(
-      Object.keys(preparedMap).filter((file) => !(file in tarMap)),
-      ['review-sources.sha256'],
+      Object.keys(preparedMap).filter(
+        (file) => !isAsset(file) && !(file in tarMap),
+      ),
+      // clone.mjs is bundled for the managed-agent sandbox image, not the npm CLI.
+      ['clone.mjs', 'review-sources.sha256'],
     );
-    pack = {
-      tarball: {
-        path: tarball,
-        sha256: sha(tarball),
-        bytes: fs.statSync(tarball).size,
-      },
-    };
+    const common = Object.keys(preparedMap).filter(
+      (file) =>
+        file.startsWith('opentui-assets/@opentui/core/') ||
+        file.startsWith('opentui-assets/web-tree-sitter/'),
+    );
+    const natives: Artifact['natives'] = {};
+    for (const [id, host] of Object.entries(hosts)) {
+      const dir = path.join(root, 'dist-native', id);
+      const native = await packDirectory(`pack-${id}`, dir);
+      assert.equal(native.metadata.name, `@qwen-code/native-${id}`);
+      assert.equal(native.metadata.version, metadata.version);
+      const assets = native.metadata.files
+        .map((file) => file.path)
+        .filter(isAsset);
+      assert.deepEqual(
+        assets.sort(),
+        [...common, `opentui-assets/${host.native}`].sort(),
+      );
+      for (const file of assets) {
+        assert.deepEqual(
+          inventoryEntry(path.join(dir, file)),
+          preparedMap[file],
+          file,
+        );
+      }
+      natives[id] = native.receipt;
+    }
+    const target = `${process.platform}-${process.arch}`;
+    pack = { tarball: cli, natives };
     save(path.join(base, 'packed-artifact.json'), {
       ...pack,
       metadata,
@@ -398,7 +444,7 @@ beforeAll(async () => {
     save(publishedFiles, tarMap);
     save(path.join(base, 'AUDITED-ARTIFACT.json'), {
       source: initialCheckout,
-      tarball: { ...pack.tarball, path: path.resolve(pack.tarball.path) },
+      ...pack,
       files: { path: publishedFiles, sha256: sha(publishedFiles) },
     });
     const prefix = path.join(base, 'install');
@@ -415,6 +461,7 @@ beforeAll(async () => {
         '--prefix',
         prefix,
         tarball,
+        natives[target].path,
       ],
       root,
       600,
@@ -425,10 +472,7 @@ beforeAll(async () => {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'),
     );
-    hostPackage =
-      process.platform === 'darwin'
-        ? '@oven/bun-darwin-aarch64'
-        : '@oven/bun-linux-x64';
+    hostPackage = hosts[target].bun;
     assert.equal(manifest.optionalDependencies[hostPackage], '1.4.4');
     const privateRoot = path.join(prefix, 'node_modules', hostPackage);
     assert.equal(
@@ -439,13 +483,19 @@ beforeAll(async () => {
     );
     bun = path.join(privateRoot, 'bin/bun');
     assert.ok(fs.statSync(bun).mode & 0o111);
-    dylib = path.join(
-      packageRoot,
-      'opentui-assets',
-      process.platform === 'darwin'
-        ? '@opentui/core-darwin-arm64/libopentui.dylib'
-        : '@opentui/core-linux-x64/libopentui.so',
+    const nativeRoot = path.join(
+      prefix,
+      'node_modules',
+      `@qwen-code/native-${target}`,
     );
+    dylib = path.join(nativeRoot, 'opentui-assets', hosts[target].native);
+    for (const file of [...common, `opentui-assets/${hosts[target].native}`]) {
+      assert.deepEqual(
+        inventoryEntry(path.join(nativeRoot, file)),
+        preparedMap[file],
+        file,
+      );
+    }
     assert.ok(fs.statSync(dylib).isFile());
     dylib = fs.realpathSync(dylib);
     assert.equal(
@@ -730,6 +780,7 @@ const conditions = [
     reason: 'QWEN_CODE_NO_RELAUNCH disables runtime handoff',
   },
   { id: 'missing-bun', reason: 'host optional Bun is missing' },
+  { id: 'missing-library', reason: 'missing or incomplete OpenTUI assets' },
   {
     id: 'ffi-flag',
     reason: 'inherited runtime flags prevent Bun handoff',
@@ -782,7 +833,8 @@ for (const condition of conditions)
         const server = await startFakeOpenAIServer(() => ({
           contentChunks: ['UNEXPECTED_MODEL_REQUEST'],
         }));
-        const parked = bun + '.r3-refusal-' + id;
+        const resource = condition.id === 'missing-library' ? dylib : bun;
+        const parked = resource + '.r3-refusal-' + id;
         const privateBunExecutable = fs.realpathSync(bun);
         let renamed = false;
         let session: InteractiveSession | undefined;
@@ -798,12 +850,17 @@ for (const condition of conditions)
             'captured PID/start identities only; absence of a captured child is not proof no spawn occurred',
         };
         try {
-          if (condition.id === 'missing-bun') {
+          if (
+            condition.id === 'missing-bun' ||
+            condition.id === 'missing-library'
+          ) {
             assert.equal(fs.existsSync(parked), false);
-            fs.renameSync(bun, parked);
+            const expected =
+              resource === bun ? receipt.privateBun.sha256 : sha(resource);
+            fs.renameSync(resource, parked);
             renamed = true;
-            assert.equal(fs.existsSync(bun), false);
-            assert.equal(sha(parked), receipt.privateBun.sha256);
+            assert.equal(fs.existsSync(resource), false);
+            assert.equal(sha(parked), expected);
           }
           const args = [
             launcher,
@@ -975,10 +1032,10 @@ for (const condition of conditions)
             save(path.join(out, 'requests.json'), server.requests),
           );
           await cleanup('server', () => server.close());
-          await cleanup('restore owned Bun', () => {
+          await cleanup('restore owned resource', () => {
             if (renamed) {
-              assert.equal(fs.existsSync(bun), false);
-              fs.renameSync(parked, bun);
+              assert.equal(fs.existsSync(resource), false);
+              fs.renameSync(parked, resource);
               renamed = false;
             }
           });

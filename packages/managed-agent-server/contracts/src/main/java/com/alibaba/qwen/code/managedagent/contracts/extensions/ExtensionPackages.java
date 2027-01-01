@@ -25,7 +25,12 @@ public interface ExtensionPackages {
             String tenant, String workspace, String sessionId, Pin pin, String agentName, String declaredMode) {
         return "default";
     }
-    public Selection authorizeSelection(String tenant, String actor, String workspace, List<Pin> pins);
+    /** Whether the deployment adds its own packages to every new Session. */
+    default boolean hasPlatformPackages() { return false; }
+    /** Installs the deployment's packages in the Workspace. The caller needs no right to manage extensions. */
+    default List<Pin> platformPins(String tenant, String workspace, String requestId) { return List.of(); }
+    /** {@code platform} names the members of {@code pins} that the deployment chose; the actor answers for the others. */
+    public Selection authorizeSelection(String tenant, String actor, String workspace, List<Pin> pins, List<Pin> platform);
     public void requireSelection(String tenant, String actor, String workspace, List<Pin> pins);
     public void requireSelection(String tenant, String actor, String workspace, List<Pin> pins, Selection selection);
     public ResolvedPackage resolvePin(String tenant, String workspace, Pin pin) throws IOException;

@@ -834,6 +834,37 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     expect(existsSync(transcript)).toBe(true);
   });
 
+  it('retains a live worker across an explicit retry window past the default idle timeout', async () => {
+    vi.useFakeTimers();
+    const f = await createRuntimeFixture();
+    const op = f.makeOp();
+    await f.admission.admit(op);
+    const handle = f.handles[0]!;
+    expect(f.runtime.retainLiveSession(op.sessionId)).toBe(true);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(handle.close).not.toHaveBeenCalled();
+    expect(f.runtime.hasThread(op.sessionId)).toBe(true);
+    const key = randomUUID();
+    await f.runtime.runReadOnlyTurn(
+      {
+        workspaceId: f.workspaceId,
+        sessionId: op.sessionId,
+        key,
+        caseId: op.caseId,
+        decisionId: op.decisionId,
+        action: 'dispatch_playbook',
+      },
+      'diagnose read-only',
+      () => {},
+    );
+    expect(f.turns.completedTurn(f.workspaceId, key)?.ceiling).toBe(
+      'read-only-workspace',
+    );
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(handle.close).toHaveBeenCalledOnce();
+    expect(f.runtime.hasThread(op.sessionId)).toBe(false);
+  });
+
   it.each([
     'pause',
     'revoke_workspace',

@@ -174,7 +174,7 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     await swipe(detail);
   });
 
-  test('allocates adaptive widths to mixed short and wide columns in portrait @smoke', async ({
+  test('allocates adaptive widths to mixed short and wide columns in portrait', async ({
     page,
   }, testInfo) => {
     await openTableSession(page, testInfo);
@@ -216,7 +216,7 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     expect(scopeCol!.width).toBeGreaterThan(sliceCol!.width * 2);
   });
 
-  test('opens top-left fullscreen in rotated landscape on portrait phones and disengages rotation on physical landscape @smoke', async ({
+  test('opens top-left fullscreen in rotated landscape on portrait phones and disengages rotation on physical landscape', async ({
     page,
   }, testInfo) => {
     await openTableSession(page, testInfo);
@@ -408,7 +408,7 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     await expect(fullscreenButton).toBeVisible();
   });
 
-  test('anchors the first-column context menu at the pointer inside the rotated landscape stage @smoke', async ({
+  test('anchors the first-column context menu at the pointer inside the rotated landscape stage', async ({
     page,
   }, testInfo) => {
     await openTableSession(page, testInfo);
@@ -461,7 +461,7 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     await expect(menu).toHaveCount(0);
   });
 
-  test('locks column widths during streaming and upgrades to adaptive widths once settled @smoke', async ({
+  test('locks column widths during streaming and upgrades to adaptive widths once settled', async ({
     page,
   }, testInfo) => {
     const { daemon, scenario } = await openTableSession(page, testInfo, {
@@ -520,7 +520,7 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     expect(headerWidths[3]!).toBeGreaterThan(headerWidths[0]! * 2);
   });
 
-  test('resolves the dark token set for menus portalled into the rotated landscape stage @smoke', async ({
+  test('resolves the dark token set for menus portalled into the rotated landscape stage', async ({
     page,
   }, testInfo) => {
     await openTableSession(page, testInfo, { theme: 'dark' });
@@ -566,7 +566,7 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     expect(tokens.menuBackground).not.toBe('rgb(255, 255, 255)');
   });
 
-  test('keeps rotated filter popovers and cell dialogs clear of software-keyboard inset @smoke', async ({
+  test('keeps rotated filter popovers and cell dialogs clear of software-keyboard inset', async ({
     page,
   }, testInfo) => {
     await openTableSession(page, testInfo, { theme: 'dark' });

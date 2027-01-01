@@ -75,6 +75,7 @@ const NUMBER_OPTIONS = new Map<
   ['rateLimitMutation', 'rate-limit-mutation'],
   ['rateLimitRead', 'rate-limit-read'],
   ['rateLimitWindowMs', 'rate-limit-window-ms'],
+  ['standbyPoolSize', 'standby-pool-size'],
 ]);
 
 const NUMBER_OPTION_BY_FLAG = invertOptionMap(NUMBER_OPTIONS);
@@ -107,6 +108,7 @@ const BOOLEAN_OPTION_BY_FLAG = new Map<
   ['restore-ask-user-question', 'restoreAskUserQuestion'],
   ['rate-limit', 'rateLimit'],
   ['load-admission', 'loadAdmission'],
+  ['standby-only', 'standbyOnly'],
 ]);
 
 function invertOptionMap<T extends string>(
@@ -266,6 +268,20 @@ function getServeFastPathValidationError(
   const memoryBudgetMb = parsed.options.memoryBudgetMb;
   if (memoryBudgetMb !== undefined && !isValidMemoryBudgetMb(memoryBudgetMb)) {
     return memoryBudgetRangeError();
+  }
+
+  const standbyPoolSize = parsed.options.standbyPoolSize;
+  if (standbyPoolSize !== undefined) {
+    if (
+      !Number.isFinite(standbyPoolSize) ||
+      !Number.isInteger(standbyPoolSize) ||
+      standbyPoolSize <= 0
+    ) {
+      return 'qwen serve: --standby-pool-size must be a positive integer.';
+    }
+    if (standbyPoolSize !== 1) {
+      return 'qwen serve: --standby-pool-size currently supports only 1.';
+    }
   }
 
   return null;
@@ -507,6 +523,21 @@ export function parseServeFastPathArgs(
       continue;
     }
 
+    if (flag === 'standby-replenish') {
+      const read = readOptionValue(argv, i, inlineValue);
+      if (!read) return { kind: 'fallback' };
+      i = read.nextIndex;
+      if (
+        read.value !== 'idle' &&
+        read.value !== 'always' &&
+        read.value !== 'never'
+      ) {
+        return { kind: 'fallback' };
+      }
+      options.standbyReplenish = read.value;
+      continue;
+    }
+
     if (flag === 'allow-origin') {
       const read = readOptionValue(argv, i, inlineValue);
       if (!read) return { kind: 'fallback' };
@@ -674,7 +705,8 @@ export async function tryRunServeFastPath(
       updateRestartArgv: rawArgv,
       ...(settings ? { bootSettings: settings } : {}),
       resolveOnListen: true,
-      deferRuntimeUntilFirstHealth: !parsed.open,
+      deferRuntimeUntilFirstHealth:
+        !parsed.open && parsed.options.standbyOnly !== true,
     });
     try {
       emitHeadlessYoloWarning(settings);

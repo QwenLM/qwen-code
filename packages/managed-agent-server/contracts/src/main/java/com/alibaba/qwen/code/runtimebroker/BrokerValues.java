@@ -452,6 +452,128 @@ public final class BrokerValues {
                 : Math.max(precision, scale + 1);
     }
 
+    /**
+     * Aborts as soon as the serialized UTF-8 JSON size of {@code value} would
+     * exceed {@code maxBytes}, without materializing the full JSON string.
+     */
+    public static void requireJsonUtf8BytesWithinLimit(Object value,
+            int maxBytes, boolean plainBigDecimal, String fieldName) {
+        measureJsonUtf8Bytes(value, 0, maxBytes, plainBigDecimal, fieldName);
+    }
+
+    private static int measureJsonUtf8Bytes(Object value, int current,
+            int maxBytes, boolean plainBigDecimal, String fieldName) {
+        if (value == null) {
+            return addBytes(current, 4L, maxBytes, fieldName);
+        }
+        if (value instanceof Boolean flag) {
+            return addBytes(current, flag ? 4L : 5L, maxBytes, fieldName);
+        }
+        if (value instanceof String text) {
+            return addJsonStringBytes(text, current, maxBytes, fieldName);
+        }
+        if (value instanceof BigDecimal decimal) {
+            long length = plainBigDecimal
+                    ? plainDecimalLength(decimal)
+                    : decimal.toString().length();
+            return addBytes(current, length, maxBytes, fieldName);
+        }
+        if (value instanceof BigInteger integer) {
+            long minDigits = integer.signum() == 0
+                    ? 1L
+                    : (long) integer.bitLength() * 30_102L / 100_000L;
+            if (minDigits > maxBytes - current) {
+                throw new IllegalArgumentException(
+                        fieldName + " exceeds " + maxBytes + " UTF-8 bytes");
+            }
+            return addBytes(current, integer.toString().length(), maxBytes, fieldName);
+        }
+        if (value instanceof Number number) {
+            return addBytes(current, number.toString().length(), maxBytes, fieldName);
+        }
+        if (value instanceof Map<?, ?> map) {
+            int total = addBytes(current, 2L, maxBytes, fieldName);
+            boolean first = true;
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (!first) {
+                    total = addBytes(total, 1L, maxBytes, fieldName);
+                }
+                first = false;
+                total = addJsonStringBytes(String.valueOf(entry.getKey()),
+                        total, maxBytes, fieldName);
+                total = addBytes(total, 1L, maxBytes, fieldName);
+                total = measureJsonUtf8Bytes(entry.getValue(),
+                        total, maxBytes, plainBigDecimal, fieldName);
+            }
+            return total;
+        }
+        if (value instanceof Iterable<?> items) {
+            int total = addBytes(current, 2L, maxBytes, fieldName);
+            boolean first = true;
+            for (Object item : items) {
+                if (!first) {
+                    total = addBytes(total, 1L, maxBytes, fieldName);
+                }
+                first = false;
+                total = measureJsonUtf8Bytes(item, total, maxBytes,
+                        plainBigDecimal, fieldName);
+            }
+            return total;
+        }
+        return addJsonStringBytes(String.valueOf(value), current, maxBytes, fieldName);
+    }
+
+    private static int addJsonStringBytes(String text, int current,
+            int maxBytes, String fieldName) {
+        int total = addBytes(current, 2L, maxBytes, fieldName);
+        for (int index = 0; index < text.length(); index++) {
+            char ch = text.charAt(index);
+            int step;
+            if (ch == '"' || ch == '\\' || ch == '\b' || ch == '\f'
+                    || ch == '\n' || ch == '\r' || ch == '\t') {
+                step = 2;
+            } else if (ch < 0x20) {
+                step = 6;
+            } else if (ch < 0x80) {
+                step = 1;
+            } else if (ch < 0x800) {
+                step = 2;
+            } else if (Character.isHighSurrogate(ch)
+                    && index + 1 < text.length()
+                    && Character.isLowSurrogate(text.charAt(index + 1))) {
+                index++;
+                step = 4;
+            } else if (Character.isSurrogate(ch)) {
+                step = 1;
+            } else {
+                step = 3;
+            }
+            total = addBytes(total, step, maxBytes, fieldName);
+        }
+        return total;
+    }
+
+    private static long plainDecimalLength(BigDecimal decimal) {
+        long scale = decimal.scale();
+        if (decimal.signum() == 0) {
+            return scale <= 0 ? 1L : scale + 2L;
+        }
+        long precision = decimal.precision();
+        long body = scale <= 0
+                ? precision - scale
+                : Math.max(precision, scale + 1L) + 1L;
+        return body + (decimal.signum() < 0 ? 1L : 0L);
+    }
+
+    private static int addBytes(int current, long add, int maxBytes,
+            String fieldName) {
+        if (add > maxBytes - current) {
+            throw new IllegalArgumentException(
+                    fieldName + " exceeds " + maxBytes + " UTF-8 bytes");
+        }
+        return current + (int) add;
+    }
+
     // JSON has a single number type, but a persistence round-trip picks Java
     // numeric subtypes by magnitude (a written 1L can read back as Integer).
     // Identity comparison therefore canonicalizes numbers by value so a

@@ -18,9 +18,14 @@ describe('computePrependSkillTransaction', () => {
     });
   });
 
-  it('is idempotent when the doc already starts with the invocation', () => {
-    expect(computePrependSkillTransaction('/review foo', '/review')).toBeNull();
-  });
+  it.each([' ', '\n', '\t', '\u3000'])(
+    'does not repeat an invocation followed by %j',
+    (separator) => {
+      expect(
+        computePrependSkillTransaction(`/review${separator}foo`, '/review'),
+      ).toBeNull();
+    },
+  );
 
   it('is idempotent when the doc is exactly the invocation', () => {
     expect(computePrependSkillTransaction('/review', '/review')).toBeNull();

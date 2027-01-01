@@ -257,6 +257,194 @@ describe('WebShellSidebar session tree enhancements', () => {
     ).toBeTruthy();
   });
 
+  it('previews a large family, keeps live children and resets full disclosure', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 54 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+          hasActivePrompt: i >= 52,
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const toggle = () => toggleOf('Parent session')!;
+    const more = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-child-preview]',
+      )!;
+    const children = () =>
+      container.querySelectorAll('[data-session-tree-depth="1"]');
+    expect(toggle().textContent).toBe('2/54');
+    act(() => click(toggle()));
+    expect(children()).toHaveLength(5);
+    expect(rowOf('Task 52')).toBeDefined();
+    expect(rowOf('Task 53')).toBeDefined();
+    expect(more().textContent).toContain('49');
+    act(() => more().focus());
+    act(() => click(more()));
+    expect(children()).toHaveLength(54);
+    expect(document.activeElement).toBe(more());
+    act(() => click(more()));
+    expect(children()).toHaveLength(5);
+    expect(document.activeElement).toBe(more());
+    act(() => click(more()));
+    act(() => click(toggle()));
+    act(() => click(toggle()));
+    expect(children()).toHaveLength(5);
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps a focused child mounted when a background update changes preview membership', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const children = () =>
+      container.querySelectorAll('[data-session-tree-depth="1"]');
+    const labels = Array.from({ length: 6 }, (_, i) => `Task ${i}`);
+    const focusedLabel = labels.filter((label) => rowOf(label)).at(-1)!;
+    const hiddenLabel = labels.find((label) => !rowOf(label))!;
+    const focused = rowOf(focusedLabel)!;
+    act(() => focused.focus());
+    expect(document.activeElement).toBe(focused);
+
+    const hiddenId = active.sessions.find(
+      (session) => session.displayName === hiddenLabel,
+    )!.sessionId;
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === hiddenId
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(children()).toHaveLength(5);
+    expect(rowOf(focusedLabel)).toBeDefined();
+    expect(rowOf(hiddenLabel)).toBeDefined();
+    expect(document.activeElement).toBe(focused);
+
+    act(() => focused.blur());
+    renderSidebar();
+    await flushSidebar();
+    expect(children()).toHaveLength(5);
+    expect(rowOf(focusedLabel)).toBeUndefined();
+  });
+
+  it('keeps a mouse-opened row menu anchor mounted across preview updates', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const row = rowOf('Task 4')!;
+    const trigger = row.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+    await act(async () => {
+      click(trigger, true);
+      await flushSidebar();
+    });
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.activeElement).not.toBe(row);
+
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === 'child-4'
+        ? session
+        : { ...session, hasActivePrompt: true },
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(rowOf('Task 4')).toBeDefined();
+  });
+
+  it('keeps a focused selection child when a background update changes preview', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const selectButton = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find(
+      (button) => button.getAttribute('aria-label') === 'Select sessions',
+    )!;
+    act(() => click(selectButton));
+    await flushSidebar();
+    const checkbox = (label: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[role="checkbox"][aria-label="Select ${label}"]`,
+      );
+    const labels = Array.from({ length: 6 }, (_, i) => `Task ${i}`);
+    const focusedLabel = labels.filter((label) => checkbox(label)).at(-1)!;
+    const hiddenLabel = labels.find((label) => !checkbox(label))!;
+    const focused = checkbox(focusedLabel)!;
+    act(() => focused.focus());
+    expect(document.activeElement).toBe(focused);
+
+    const hiddenId = active.sessions.find(
+      (session) => session.displayName === hiddenLabel,
+    )!.sessionId;
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === hiddenId
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(labels.filter((label) => checkbox(label))).toHaveLength(5);
+    expect(checkbox(focusedLabel)).not.toBeNull();
+    expect(checkbox(hiddenLabel)).not.toBeNull();
+    expect(document.activeElement).toBe(focused);
+  });
+
   it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;
@@ -282,10 +470,10 @@ describe('WebShellSidebar session tree enhancements', () => {
       '[data-web-shell-session-tree-count]',
     );
     expect(badge?.tagName).toBe('BUTTON');
-    expect(badge?.textContent).toBe('2');
+    expect(badge?.textContent).toBe('1/2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
-      '2 sub-sessions · Waiting for approval',
+      '2 sub-sessions · Waiting for approval: 1',
     );
     // Parent rows keep ordinary top-level left alignment (no sessionTreeRow)
     // and reserve hover-action width so the inline toggle pill never shifts on hover.
@@ -723,7 +911,126 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     );
     const pill = rows[0]!.querySelector('[data-web-shell-session-stack]');
     expect(pill?.getAttribute('aria-label')).toBe('Stack 1/3');
+    expect(pill?.hasAttribute('title')).toBe(false);
+    expect(pill?.querySelector('[title="Stack 1/3"]')).not.toBeNull();
     expect(pill?.tagName).toBe('SPAN');
+  });
+
+  it('keeps root activity order while showing each stack position', async () => {
+    active.sessions = [
+      makeSession('b', {
+        displayName: 'Top Level B',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        prs: [stackPr(102, 'feat/b', 'feat/a')],
+      }),
+      makeSession('a', {
+        displayName: 'Top Level A',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        prs: [stackPr(101, 'feat/a')],
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+
+    const rows = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-session-tree-depth="0"]',
+      ),
+    ];
+    expect(rows.map(rowTitle)).toEqual(['Top Level B', 'Top Level A']);
+    expect(rows.map(rowStack)).toEqual(['2/2', '1/2']);
+  });
+
+  it('shows stack pills on pinned section rows from the same stack pool as the main tree', async () => {
+    const a = makeSession('a', {
+      displayName: 'Stack A',
+      prs: [stackPr(101, 'feat/a')],
+    });
+    const b = makeSession('b', {
+      displayName: 'Stack B',
+      prs: [stackPr(102, 'feat/b', 'feat/a')],
+    });
+    const pinnedOnly = makeSession('c', {
+      displayName: 'Pinned Only C',
+      isPinned: true,
+      prs: [stackPr(103, 'feat/c', 'feat/b')],
+    });
+    const otherPinned = makeSession('a', {
+      displayName: 'Other Workspace Pinned',
+      workspaceCwd: '/other-workspace',
+      isPinned: true,
+      prs: [stackPr(109, 'feat/other', 'main')],
+    });
+    try {
+      connection.capabilities = organizationCapabilities;
+      workspace.capabilities = organizationCapabilities;
+      active.sessions = [a, b];
+      active.data = active.sessions;
+      (active as unknown as { nextCursor?: string }).nextCursor = 'page-2';
+      pinned.sessions = [pinnedOnly, otherPinned];
+      pinned.data = pinned.sessions;
+
+      renderSidebar();
+      await flushSidebar();
+
+      const rootRows = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-session-tree-depth="0"]',
+        ),
+      ].filter((row) => ['Stack A', 'Stack B'].includes(rowTitle(row) ?? ''));
+      expect(rootRows.map(rowStack)).toEqual(['1/3', '2/3']);
+
+      const pinnedRows = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-pinned-list] [role="button"]',
+        ),
+      ];
+      const pinnedBadges = pinnedRows.map((row) => [
+        rowTitle(row),
+        rowStack(row),
+      ]);
+      expect(pinnedBadges).toContainEqual(['Pinned Only C', '3/3']);
+      expect(pinnedBadges).toContainEqual(['Other Workspace Pinned', null]);
+    } finally {
+      delete (active as unknown as Record<string, unknown>).nextCursor;
+      connection.capabilities = flatCapabilities;
+      workspace.capabilities = flatCapabilities;
+    }
+  });
+
+  it('keeps explicit dependencies local when pins reuse primary IDs', async () => {
+    connection.capabilities = organizationCapabilities;
+    workspace.capabilities = organizationCapabilities;
+    active.sessions = [
+      makeSession('a'),
+      makeSession('b', { dependsOnSessionIds: ['a'] }),
+      makeSession('c'),
+    ];
+    active.data = active.sessions;
+    const other = { workspaceCwd: '/other', isPinned: true };
+    pinned.sessions = [
+      makeSession('a', { ...other, displayName: 'Other A' }),
+      makeSession('c', {
+        ...other,
+        displayName: 'Other C',
+        dependsOnSessionIds: ['a'],
+      }),
+    ];
+    pinned.data = pinned.sessions;
+    try {
+      (active as unknown as { nextCursor?: string }).nextCursor = 'page-2';
+      renderSidebar();
+      await flushSidebar();
+      expect(rowOf('Other A')).toBeDefined();
+      expect(rowOf('Other C')).toBeDefined();
+      expect(rowStack(rowOf('Session a')!)).toBe('1/2');
+      expect(rowStack(rowOf('Session b')!)).toBe('2/2');
+      expect(rowStack(rowOf('Session c')!)).toBeNull();
+    } finally {
+      delete (active as unknown as Record<string, unknown>).nextCursor;
+    }
   });
 
   it('shows no stack pill when no child is stacked', async () => {

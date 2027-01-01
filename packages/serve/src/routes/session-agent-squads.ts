@@ -29,6 +29,7 @@ import {
   updateSquad,
 } from '@qwen-code/qwen-code-core/agents/session-agents/squad-store.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
+import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -98,7 +99,10 @@ export function registerSessionAgentSquadRoutes(
         .json({ error: 'workspace_busy' });
       return;
     }
-    res.status(500).json({ error: message });
+    writeStderrLine(
+      `qwen serve: session agent squads request failed: ${message}`,
+    );
+    res.status(500).json({ error: 'Session agent squads request failed.' });
   };
 
   const changed = (runtime: WorkspaceRuntime) => {

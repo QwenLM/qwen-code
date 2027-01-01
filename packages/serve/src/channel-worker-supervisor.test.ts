@@ -189,6 +189,7 @@ describe('createChannelWorkerSupervisor', () => {
     const child = new FakeChild();
     const registerChannelLoopMcp = vi.fn(async () => {});
     const unregisterChannelLoopMcp = vi.fn(async () => {});
+    const reportUserMessageAccepted = vi.fn().mockResolvedValue(true);
     const supervisor = createChannelWorkerSupervisor({
       cliEntryPath: '/repo/dist/index.js',
       daemonUrl: 'http://127.0.0.1:4170',
@@ -197,6 +198,7 @@ describe('createChannelWorkerSupervisor', () => {
       spawnWorker: vi.fn(() => child),
       registerChannelLoopMcp,
       unregisterChannelLoopMcp,
+      reportUserMessageAccepted,
     });
     const started = supervisor.start();
 
@@ -214,11 +216,14 @@ describe('createChannelWorkerSupervisor', () => {
       }),
     );
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
-        type: 'channel_loop_mcp_control_result',
-        id: 'register-before-ready',
-        ok: true,
-      }),
+      expect(child.send).toHaveBeenCalledWith(
+        {
+          type: 'channel_loop_mcp_control_result',
+          id: 'register-before-ready',
+          ok: true,
+        },
+        expect.any(Function),
+      ),
     );
 
     child.emit('message', {
@@ -226,6 +231,24 @@ describe('createChannelWorkerSupervisor', () => {
       channels: ['telegram'],
     });
     await started;
+    child.emit('message', {
+      type: 'channel_user_message_accepted',
+      id: 'message',
+      sessionId: 'session-early',
+      clientId: 'worker-id',
+      attendanceKeys: ['a'.repeat(64)],
+    });
+    await vi.waitFor(() =>
+      expect(child.send).toHaveBeenCalledWith(
+        { type: 'channel_loop_mcp_control_result', id: 'message', ok: true },
+        expect.any(Function),
+      ),
+    );
+    expect(reportUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
+      'session-early',
+      'worker-id',
+      ['a'.repeat(64)],
+    );
     await supervisor.stop();
   });
 
@@ -272,11 +295,10 @@ describe('createChannelWorkerSupervisor', () => {
       sendMessage: expect.any(Function),
     });
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
-        type: 'channel_loop_mcp_control_result',
-        id: 'register-1',
-        ok: true,
-      }),
+      expect(child.send).toHaveBeenCalledWith(
+        { type: 'channel_loop_mcp_control_result', id: 'register-1', ok: true },
+        expect.any(Function),
+      ),
     );
 
     const response = reverseSender?.({

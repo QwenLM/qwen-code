@@ -9,7 +9,8 @@
  *
  * The rule that keeps a native session from being driven by two processes
  * at once (session-multi-agent design §8-3): per agent in a session, at most ONE executing run
- * (`running` / `awaiting_approval`) and at most ONE queued run. A trigger
+ * (`running` / `awaiting_approval`) and, except for isolated one-shot
+ * requests that must never share prompt context, one queued run. A trigger
  * that arrives while a run is queued is coalesced into it (its record id is
  * appended and the queued run will read it); one that arrives while a run
  * executes and nothing is queued creates the queued run. An executing run
@@ -36,6 +37,7 @@ export interface EnqueueTriggerInput {
   chainDepth: number;
   now: number;
   newRunId: () => string;
+  separateTurn?: boolean;
   /**
    * Run the agent as this squad's leader. Coalesced into a queued run that
    * has no squad yet; a queued run already leading another squad keeps it.
@@ -65,7 +67,7 @@ export function enqueueTrigger(
   );
   if (duplicate) return { kind: 'duplicate', run: duplicate };
   const queued = live.find(isQueuedRun);
-  if (queued) {
+  if (queued && !input.separateTurn) {
     queued.triggerRecordIds.push(input.recordId);
     queued.chainDepth = coalesceChainDepth(queued.chainDepth, input.chainDepth);
     if (input.squadId !== undefined) queued.squadId ??= input.squadId;

@@ -16,6 +16,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const {
   workspaceGitWorktrees,
   workspaceGitWorktreeStatus,
+  workspaceGitRemoveWorktree,
   listWorkspaceSessions,
   workspaceClient,
 } = vi.hoisted(() => {
@@ -169,6 +170,12 @@ describe('GitWorktreesDialog multi-workspace scope & server sessionSummary owner
     expect(container.textContent).toContain('+2 more');
     expect(container.textContent).toContain('2 archived');
     expect(container.textContent).toContain('PR merged');
+    const archived = container
+      .querySelector('[aria-label="Select worktree wt-archived"]')!
+      .closest('[data-testid="git-worktree-row"]')!;
+    expect(archived.textContent).toContain('Sessions: 3');
+    expect(archived.textContent).not.toContain('Pull requests: Unknown');
+    expect(container.textContent).not.toContain('Pull requests: Unknown');
 
     // No-session filter count is 0 (not misclassified as orphan).
     const noSessionChip = container.querySelector<HTMLButtonElement>(
@@ -259,6 +266,7 @@ describe('GitWorktreesDialog multi-workspace scope & server sessionSummary owner
         primarySessionId: 's-b-active',
         primarySessionWorkspaceCwd: '/repo-a/.qwen/worktrees/ws-b',
         primarySessionTitle: 'Sibling idle active session',
+        hasOpenPr: true,
         latestActivityAt: '2026-12-16T00:00:00.000Z',
       },
     };
@@ -353,6 +361,9 @@ describe('GitWorktreesDialog multi-workspace scope & server sessionSummary owner
     )!;
     expect(bActiveBox.disabled).toBe(true);
     expect(bRunningBox.disabled).toBe(true);
+    const sibling = bActiveBox.closest('[data-testid="git-worktree-row"]')!;
+    expect(sibling.textContent).toContain('Open PR');
+    expect(sibling.textContent).not.toContain('Pull requests: Unknown');
 
     // Safe remove trigger in All in repo still only counts own-safe (1), never sibling workspace or foreign active/running sessions.
     const safeTrigger = container.querySelector<HTMLButtonElement>(
@@ -369,5 +380,13 @@ describe('GitWorktreesDialog multi-workspace scope & server sessionSummary owner
       's-b-active',
       '/repo-a/.qwen/worktrees/ws-b',
     );
+
+    act(() => safeTrigger.click());
+    const preview = () =>
+      container.querySelector('[data-testid="worktree-batch-panel"]');
+    expect(preview()?.textContent).toContain('4 protected worktrees excluded');
+    act(() => thisBtn.click());
+    expect(preview()).toBeNull();
+    expect(workspaceGitRemoveWorktree).not.toHaveBeenCalled();
   });
 });

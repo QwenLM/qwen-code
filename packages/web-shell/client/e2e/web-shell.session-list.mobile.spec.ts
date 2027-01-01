@@ -138,7 +138,7 @@ test('Compact drawer truncates long worktree names beside the PR @smoke', async 
   ).not.toBe('rgba(0, 0, 0, 0)');
 });
 
-test('Detailed session rows keep PR actions and time on one metadata line @smoke', async ({
+test('Detailed session rows keep PR actions and time on one metadata line', async ({
   page,
 }, testInfo) => {
   const scenario = createSessionListDensityScenario();
@@ -305,7 +305,7 @@ test.describe('Chromium CDP drawer gestures', () => {
     'These gestures require Chromium CDP.',
   );
 
-  test('Drawer menus scope Escape and allow native touch scrolling @smoke', async ({
+  test('Drawer menus scope Escape and allow native touch scrolling', async ({
     browser,
   }, testInfo) => {
     const baseURL = resolveBaseURL(testInfo);
@@ -500,7 +500,7 @@ test.describe('Chromium CDP drawer gestures', () => {
   });
 });
 
-test('A touch embedded host sizes dense rows by its own width @smoke', async ({
+test('A touch embedded host sizes dense rows by its own width', async ({
   browser,
 }, testInfo) => {
   const baseURL = resolveBaseURL(testInfo);
@@ -1021,7 +1021,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
   }
 });
 
-test('Recent touch rows keep actions reachable and preserve pointer focus @smoke', async ({
+test('Recent touch rows keep actions reachable and preserve pointer focus', async ({
   browser,
 }, testInfo) => {
   // This spec walks every dense row through tap, sheet, Escape and re-open

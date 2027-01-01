@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
@@ -29,6 +30,8 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.BeanFactoryUtils;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -116,22 +119,43 @@ public class RuntimeBrokerConfiguration {
             ObjectProvider<ExternalRuntimeClient> externalRuntime,
             ObjectProvider<WorkspacePhysicalTransport> externalRuntimeTransport,
             ManagedExtensionPackageService extensions,
+            ObjectProvider<ManagedSessionSkills> sessionSkills,
             ManagedExtensionCommandVerifier extensionCommands,
             ObjectProvider<ManagedTracer> tracer,
             ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
-            ObjectProvider<ManagedMetrics> metrics) {
+            ObjectProvider<ManagedMetrics> metrics,
+            ListableBeanFactory beans) {
+        properties.rejectSharedSecurityProfile();
+        // A primary candidate must not hide a second host, nor a null factory result look like opt-out.
+        String[] hosts = BeanFactoryUtils.beanNamesForTypeIncludingAncestors(beans, DeploymentEvidenceHost.class);
+        if (hosts.length > 1 || hosts.length == 1 && !beans.isSingleton(hosts[0])) {
+            throw new IllegalStateException("Expected a single deployment evidence host singleton");
+        }
+        DeploymentEvidenceHost host = hosts.length == 0 ? null : beans.getBean(hosts[0], DeploymentEvidenceHost.class);
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
                 publicationData.getIfAvailable(), jdbc, manager, ssh, externalRuntime.getIfAvailable(),
                 externalRuntimeTransport.getIfAvailable());
-        broker.configureExtensions(extensions);
-        broker.service().configureExtensionCommandVerifier(extensionCommands);
-        broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
-        broker.configureActionParkingMetrics(
-                actionParkingMetrics.getIfAvailable(() -> ActionParkingMetrics.NOOP));
-        broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
-        return broker;
+        try {
+            if (host != null) {
+                host.attach().accept(broker.service().requireDeploymentEvidence(host.scope()));
+            }
+            broker.configureExtensions(extensions, sessionSkills.getIfAvailable());
+            broker.service().configureExtensionCommandVerifier(extensionCommands);
+            broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+            broker.configureActionParkingMetrics(
+                    actionParkingMetrics.getIfAvailable(() -> ActionParkingMetrics.NOOP));
+            broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
+            return broker;
+        } catch (RuntimeException | Error failure) {
+            try {
+                broker.close();
+            } catch (RuntimeException | Error closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
     }
 
     // The child result relay and the close cascade probe bindings across

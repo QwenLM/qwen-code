@@ -38,6 +38,11 @@ test('tablet grip spans the divider without covering session menus @smoke', asyn
     exact: true,
   });
   await expect(more).toHaveCount(12);
+  // During the entrance fade the column stacks below the resize grip.
+  await expect(sidebar.locator('[data-web-shell-home-column]')).toHaveCSS(
+    'opacity',
+    '1',
+  );
   const nearby = await more.evaluateAll(
     (buttons, mid) =>
       buttons.flatMap((button) => {
@@ -60,7 +65,7 @@ test('tablet grip spans the divider without covering session menus @smoke', asyn
   await expect(grip).toBeHidden();
 });
 
-test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu @smoke', async ({
+test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu', async ({
   page,
 }, testInfo) => {
   const renamedRequests: Array<{ sessionId: string; displayName: string }> = [];
@@ -294,7 +299,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await expect(sidebar).not.toHaveAttribute('role', 'dialog');
 });
 
-test('branches the current chat and dismisses the mobile sidebar @smoke', async ({
+test('branches the current chat and dismisses the mobile sidebar', async ({
   page,
 }, testInfo) => {
   const sessionId = 'mobile-branch-source';

@@ -214,7 +214,7 @@ function mount(runtimes: WorkspaceRuntime[]) {
 
 describe('workspace git worktree routes', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     mutateOptions.length = 0;
     // Rebuilt rather than topped up: a test that leaves a `.git` *directory*
     // behind would make every later one fail writing the gitfile.
@@ -684,11 +684,9 @@ describe('workspace git worktree routes', () => {
       prunable: 'gitdir file points to non-existent location',
     };
     fs.rmSync(path.join(LINKED_PATH, '.git'));
-    // The listing the request reads; the one it re-reads when the removal
-    // fails (still there, so this is a real refusal); the one it reads to
-    // find the other stale registrations to shield; and the one after the
-    // prune (gone).
+    // Request, repo-key, locked revalidation, post-removal, shield, post-prune.
     listMock
+      .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
@@ -760,15 +758,10 @@ describe('workspace git worktree routes', () => {
     };
     fs.rmSync(path.join(LINKED_PATH, '.git'));
     listMock
-      // The request's listing; the re-list after git refuses; the first
-      // shield pass, where a second registration has gone stale since; the
-      // second pass, where locking it has taken away its prunable mark; and
-      // the listing after the prune.
+      // Request, repo-key, locked revalidation, first shield pass, latecomer
+      // pass after locking, and post-prune registration check.
       .mockResolvedValueOnce([MAIN, stale])
-      // The request's listing; the re-list after git refuses; the first
-      // shield pass, where a second registration has gone stale since; the
-      // second pass, where locking it has taken away its prunable mark; and
-      // the listing after the prune.
+      .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale, latecomer])
@@ -827,6 +820,7 @@ describe('workspace git worktree routes', () => {
     listMock
       .mockResolvedValueOnce([MAIN, guarded])
       .mockResolvedValueOnce([MAIN, guarded])
+      .mockResolvedValueOnce([MAIN, guarded])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
@@ -854,6 +848,7 @@ describe('workspace git worktree routes', () => {
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN, stale])
+      .mockResolvedValueOnce([MAIN, stale])
       .mockResolvedValueOnce([MAIN]);
     removeMock.mockRejectedValue(new Error('fatal: validation failed'));
     const app = mount([runtime('primary', ROOT, true)]);
@@ -877,6 +872,7 @@ describe('workspace git worktree routes', () => {
       locked: 'qwen-code: held while pruning another worktree',
     };
     listMock
+      .mockResolvedValueOnce([MAIN, guarded])
       .mockResolvedValueOnce([MAIN, guarded])
       .mockResolvedValueOnce([MAIN, guarded])
       .mockResolvedValueOnce([MAIN, LINKED]);
@@ -1605,10 +1601,9 @@ describe('workspace git worktree routes', () => {
     // time the fallback has proven its shield. The prune is repository-wide
     // and deletes an admin directory, so it is the last point at which a
     // replaced workspace can still be spared.
-    let asked = 0;
+    let closed = false;
     const assertOpen = vi.fn(() => {
-      asked += 1;
-      if (asked >= 3) {
+      if (closed) {
         throw Object.assign(new Error('generation closed'), {
           code: 'workspace_generation_closed',
         });
@@ -1617,6 +1612,10 @@ describe('workspace git worktree routes', () => {
     const stale = { ...LINKED, prunable: 'gitdir file does not exist' };
     listMock.mockResolvedValue([MAIN, stale]);
     removeMock.mockRejectedValue(new Error('fatal: validation failed'));
+    dryRunMock.mockImplementationOnce(async () => {
+      closed = true;
+      return [{ id: 'swift-fox', worktreePath: LINKED_PATH }];
+    });
     const guarded = {
       ...runtime('primary', ROOT, true),
       generationGuard: { assertOpen },
@@ -1952,6 +1951,8 @@ describe('workspace git worktree routes', () => {
     // failed deletion does not stop the drop, so a rejection can still leave
     // the registration gone and the directory on disk.
     listMock
+      .mockResolvedValueOnce([MAIN, LINKED])
+      .mockResolvedValueOnce([MAIN, LINKED])
       .mockResolvedValueOnce([MAIN, LINKED])
       .mockResolvedValueOnce([MAIN]);
     removeMock.mockRejectedValue(
@@ -2422,27 +2423,23 @@ describe('workspace git worktree routes', () => {
 
     const first = remove(0);
     await enteredAt.get(ROOT);
-    // Queued behind the first, and — this is the point — still queued when
-    // the first settles. `removeGitWorktree` is the last thing the route
-    // does before taking its turn, so waiting for that call is how the test
-    // knows the second removal has reached the queue rather than merely
-    // been sent.
+    // Queue a second removal behind the first; its listing proves arrival.
     const second = remove(1);
     await waitUntil(() =>
-      removeMock.mock.calls.some((call) => call[1] === stale[1].entry.path),
+      listMock.mock.calls.some((call) => call[0] === SECOND),
     );
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(pruneMock).toHaveBeenCalledTimes(1);
     release.get(ROOT)!();
     expect((await first).status).toBe(200);
     await enteredAt.get(SECOND);
 
-    // Arrives while the second is still pruning: with the row dropped by the
-    // first's settle, this one starts its own prune beside it.
+    // A third removal queued while the second is pruning must also wait; the
+    // shared turn never permits two prune fallbacks to overlap.
     const third = remove(2);
     await waitUntil(() =>
-      removeMock.mock.calls.some((call) => call[1] === stale[2].entry.path),
+      listMock.mock.calls.some((call) => call[0] === THIRD),
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(peak).toBe(1);
     release.get(SECOND)!();
     expect((await second).status).toBe(200);
     await enteredAt.get(THIRD);

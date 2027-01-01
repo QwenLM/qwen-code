@@ -164,6 +164,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 + "   AND r.record_kind = 'ACTION' AND r.state = 'requested') AS pending_approvals"
                 + " FROM ma_session s"
                 + " WHERE s.tenant_id = ? AND s.session_kind = 'PUBLIC'"
+                + " AND s.status NOT IN ('DELETED', 'IMPORTING')"
                 + " AND s.deleted_at IS NULL AND s.retired_at IS NULL"
                 + " AND s.workspace_id IN (" + placeholders(workspaceIds.size()) + ")"
                 + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)"

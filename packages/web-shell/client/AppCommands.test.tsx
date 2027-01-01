@@ -2534,6 +2534,8 @@ describe('App session callbacks', () => {
           undefined,
           '/skills bugfix',
           undefined,
+          undefined,
+          false,
         );
       }
       expect(
