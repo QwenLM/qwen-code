@@ -176,6 +176,27 @@ test('keeps the preview open into the side hover card and applies effort with ze
   expect(reloads()).toBe(0);
 });
 
+test('keeps a dismissed preview closed until the pointer re-enters the trigger', async ({
+  page,
+}, testInfo) => {
+  const { model, popup } = await setup(page, testInfo);
+  await model.hover();
+  await page.clock.runFor(200);
+  await expect(popup).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.clock.runFor(300);
+  await expect(popup).toHaveCount(0);
+
+  const { x, y, width, height } = (await model.boundingBox())!;
+  await page.mouse.move(x + width / 2 + 1, y + height / 2);
+  await page.clock.runFor(300);
+  await expect(popup).toHaveCount(0);
+  await page.mouse.move(1, 1);
+  await model.hover();
+  await page.clock.runFor(200);
+  await expect(popup).toBeVisible();
+});
+
 test('cancels pending hover on Escape and pins preview via keyboard Enter', async ({
   page,
 }, testInfo) => {
@@ -184,6 +205,7 @@ test('cancels pending hover on Escape and pins preview via keyboard Enter', asyn
   await editor.click();
   await model.hover();
   await page.keyboard.press('Escape');
+  await model.hover({ position: { x: 8, y: 8 } });
   await page.clock.runFor(400);
   await expect(popup).toHaveCount(0);
   await page.mouse.move(1, 1);
