@@ -34,6 +34,12 @@ public interface ExternalRuntimeClient {
      */
     public CompletionStage<Map<String, Object>> reattach(Map<String, Object> request);
 
+    /** Lists a registered directory or previews a text file without provisioning a Runtime. */
+    public default CompletionStage<Map<String, Object>> workspaceFiles(Map<String, Object> request) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(
+                409, "workspace_files_unsupported", "External file preview is not supported.", false));
+    }
+
     /**
      * Executes a read-only Workspace Git request against registered {@code EXTERNAL} storage.
      * Providers that do not support Workspace Git fail closed with {@code workspace_files_unsupported}.

@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  compareSemver,
+  formatVersionBadge,
+  isPlaceholderVersion,
+} from '../../client-version-mismatch';
 import type {
   PersonalWorkspaceRecord,
   WorkerGatewayNode,
@@ -13,6 +18,7 @@ import type { WorkerWorkspaceMessages } from './worker-workspace-messages';
 export type PersonalWorkerNodeState =
   | 'ONLINE'
   | 'DRAINING'
+  | 'UNKNOWN'
   | 'OFFLINE'
   | 'REVOKED';
 
@@ -28,6 +34,8 @@ export interface PersonalWorkerWorkspaceMeta {
   readonly nodeId?: string;
   readonly nodeDisplayName?: string;
   readonly nodeState?: PersonalWorkerNodeState;
+  /** Last confirmed node state before a transient status refresh failed. */
+  readonly lastKnownNodeState?: Exclude<PersonalWorkerNodeState, 'UNKNOWN'>;
   readonly canonicalRoot?: string;
   readonly capacity?: PersonalWorkerNodeCapacity;
 }
@@ -45,6 +53,7 @@ export function resolvePersonalWorkerNodeState(
   node: WorkerGatewayNode,
 ): PersonalWorkerNodeState {
   if (node.status === 'REVOKED') return 'REVOKED';
+  if (node.onlineState === 'UNKNOWN') return 'UNKNOWN';
   if (node.draining === true) return 'DRAINING';
   if (node.online || node.onlineState === 'ONLINE') return 'ONLINE';
   return 'OFFLINE';
@@ -57,8 +66,9 @@ export function isPersonalWorkerNodeOnline(node: WorkerGatewayNode): boolean {
 const NODE_STATE_RANK: Record<PersonalWorkerNodeState, number> = {
   ONLINE: 0,
   DRAINING: 1,
-  OFFLINE: 2,
-  REVOKED: 3,
+  UNKNOWN: 2,
+  OFFLINE: 3,
+  REVOKED: 4,
 };
 
 export function sortPersonalWorkerNodes(
@@ -106,6 +116,7 @@ export function resolvePersonalWorkerWorkspaceMeta(
   workspaceId: string | undefined,
   workspaces: readonly PersonalWorkspaceRecord[],
   nodes: readonly WorkerGatewayNode[],
+  stale = false,
 ): PersonalWorkerWorkspaceMeta | undefined {
   if (!workspaceId) return undefined;
   const record = workspaces.find((item) => item.workspaceId === workspaceId);
@@ -113,11 +124,25 @@ export function resolvePersonalWorkerWorkspaceMeta(
     const node = nodes.find((item) => item.nodeId === record.nodeId);
     const nodeDisplayName = node?.displayName?.trim() || record.nodeId;
     const capacity = node ? resolveNodeCapacity(node) : undefined;
+    const resolvedState = node
+      ? resolvePersonalWorkerNodeState(node)
+      : undefined;
+    const unknownState =
+      stale && resolvedState !== undefined && resolvedState !== 'REVOKED';
     return {
       workspaceId,
       nodeId: record.nodeId,
       nodeDisplayName,
-      ...(node ? { nodeState: resolvePersonalWorkerNodeState(node) } : {}),
+      ...(resolvedState
+        ? unknownState
+          ? {
+              nodeState: 'UNKNOWN' as const,
+              ...(resolvedState !== 'UNKNOWN'
+                ? { lastKnownNodeState: resolvedState }
+                : {}),
+            }
+          : { nodeState: resolvedState }
+        : {}),
       canonicalRoot: record.canonicalRoot,
       ...(capacity ? { capacity } : {}),
     };
@@ -150,6 +175,8 @@ export function formatPersonalWorkerNodeStateLabel(
       return copy.statusOnline;
     case 'DRAINING':
       return copy.statusDraining;
+    case 'UNKNOWN':
+      return copy.statusUnknown;
     case 'OFFLINE':
       return copy.statusOffline;
     default:
@@ -259,9 +286,13 @@ export function formatPersonalWorkerTooltip(
   cwdRelative?: string,
 ): string {
   const statusLabel =
-    meta.nodeState && meta.nodeState !== 'ONLINE'
-      ? formatPersonalWorkerNodeStateLabel(meta.nodeState, copy)
-      : undefined;
+    meta.nodeState === 'UNKNOWN' && meta.lastKnownNodeState
+      ? copy.statusUnknownLastKnown(
+          formatPersonalWorkerNodeStateLabel(meta.lastKnownNodeState, copy),
+        )
+      : meta.nodeState && meta.nodeState !== 'ONLINE'
+        ? formatPersonalWorkerNodeStateLabel(meta.nodeState, copy)
+        : undefined;
   const remotePath = formatPersonalWorkerRemotePath(
     meta.canonicalRoot,
     cwdRelative,
@@ -290,4 +321,84 @@ export function subscribePersonalWorkerCatalogRefresh(
   return () => {
     catalogRefreshListeners.delete(listener);
   };
+}
+
+const MAX_WORKER_VERSION_LENGTH = 64;
+const DISALLOWED_VERSION_CHAR_RE =
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/gu;
+
+export function normalizeWorkerDisplayVersion(
+  raw: unknown,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(DISALLOWED_VERSION_CHAR_RE, '')
+    .trim()
+    .slice(0, MAX_WORKER_VERSION_LENGTH);
+  // Reject anything that is not a plain version-like token, so a truncated
+  // ANSI escape (e.g. "0.35.1[31m") cannot masquerade as a version.
+  if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(cleaned)) return undefined;
+  // Strip leading `v`/`V` markers only when a digit follows (`vv0.35.1` →
+  // `0.35.1`), so a word such as `version` is never mangled into `ersion`.
+  const stripped = cleaned.replace(/^[vV]+(?=\d)/, '');
+  if (!stripped || /^[vV]+$/.test(stripped)) return undefined;
+  if (isPlaceholderVersion(stripped)) return undefined;
+  if (/^(?:v|V)?unknown$/i.test(stripped)) return undefined;
+  return stripped;
+}
+
+export function formatWorkerVersionLabel(raw: unknown): string | undefined {
+  const normalized = normalizeWorkerDisplayVersion(raw);
+  if (!normalized) return undefined;
+  return formatVersionBadge(normalized);
+}
+
+export function isWorkerVersionOutdated(
+  clientVersion: unknown,
+  expectedClientVersion?: unknown,
+): boolean {
+  const current = normalizeWorkerDisplayVersion(clientVersion);
+  const expected = normalizeWorkerDisplayVersion(expectedClientVersion);
+  if (!current || !expected) return false;
+  const cmp = compareSemver(current, expected);
+  return cmp !== undefined && cmp < 0;
+}
+
+export interface WorkerVersionDescriptor {
+  readonly versionLabel?: string;
+  readonly outdated: boolean;
+  readonly tooltip?: string;
+  readonly outdatedNotice?: string;
+}
+
+export function describeWorkerNodeVersion(
+  node: Pick<WorkerGatewayNode, 'clientVersion' | 'protocolVersion'>,
+  expectedClientVersion: string | undefined,
+  copy: Pick<
+    WorkerWorkspaceMessages,
+    'versionTooltip' | 'versionOutdatedTooltip'
+  >,
+  isRevoked = false,
+): WorkerVersionDescriptor {
+  const versionLabel = formatWorkerVersionLabel(node.clientVersion);
+  if (!versionLabel) {
+    return { outdated: false };
+  }
+  const expectedLabel = formatWorkerVersionLabel(expectedClientVersion);
+  const outdated =
+    !isRevoked &&
+    Boolean(expectedLabel) &&
+    isWorkerVersionOutdated(node.clientVersion, expectedClientVersion);
+  const protocolVersion = node.protocolVersion ?? 1;
+  const outdatedNotice =
+    outdated && expectedLabel
+      ? copy.versionOutdatedTooltip(
+          versionLabel,
+          expectedLabel,
+          protocolVersion,
+        )
+      : undefined;
+  const tooltip =
+    outdatedNotice ?? copy.versionTooltip(versionLabel, protocolVersion);
+  return { versionLabel, outdated, tooltip, outdatedNotice };
 }
