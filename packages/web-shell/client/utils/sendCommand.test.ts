@@ -1,7 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { getSendWorkspace, parseSendCommand } from './sendCommand';
+import {
+  getSendWorkspace,
+  parseSendCommand,
+  resolveSendWorkspace,
+} from './sendCommand';
 
 describe('parseSendCommand', () => {
+  it('never completes a Managed target as a local workspace', () => {
+    const args = '--workspace " managed:ws " look';
+    expect(getSendWorkspace(args)).toBeNull();
+    const local = {
+      id: 'local',
+      displayName: 'managed:ws',
+      cwd: '/work/local',
+      trusted: true,
+      primary: true,
+    };
+    expect(resolveSendWorkspace([local], 'managed:ws')).toBe('managed:ws');
+    expect(resolveSendWorkspace([local], 'local')).toBe('/work/local');
+    expect(parseSendCommand(args)).toEqual({
+      ok: true,
+      workspace: 'managed:ws',
+      message: 'look',
+    });
+  });
+
   it('takes everything after the options as the message', () => {
     expect(
       parseSendCommand(

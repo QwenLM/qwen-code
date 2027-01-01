@@ -96,10 +96,27 @@ function readSendOptions(args: string): {
   return { values, pos };
 }
 
-/** A linked send has no local workspace to complete, even for the same path. */
+export function isManagedSend(
+  args: string,
+  parsed = readSendOptions(args),
+): boolean {
+  return (
+    parsed.values['--workspace']?.startsWith('managed:') === true ||
+    (parsed.error !== undefined &&
+      /(?:^|\s)--workspace[=\s]\s*(?:['"]\s*)?managed:/.test(args))
+  );
+}
+
+/** Linked and Managed sends have no local workspace to complete. */
 export function getSendWorkspace(args: string): string | undefined | null {
-  const { values, error } = readSendOptions(args);
-  if (values['--daemon'] || error?.option === '--daemon') return null;
+  const parsed = readSendOptions(args);
+  const { values, error } = parsed;
+  if (
+    values['--daemon'] ||
+    error?.option === '--daemon' ||
+    isManagedSend(args, parsed)
+  )
+    return null;
   return values['--workspace'];
 }
 
@@ -131,6 +148,7 @@ export function resolveSendWorkspace(
   workspaces: readonly DaemonWorkspaceCapability[],
   value: string,
 ): string {
+  if (value.trim().startsWith('managed:')) return value;
   const exact = workspaces.find(
     (workspace) => workspace.cwd === value || workspace.id === value,
   );

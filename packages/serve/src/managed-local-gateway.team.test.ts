@@ -200,6 +200,17 @@ describe('managed local team gateway', () => {
       await client.post('/acp').set('Authorization', auth).send({}).expect(401);
     }
     await client.get('/health?token=admin').expect(401);
+    for (const route of ['/managed/boot', '/capabilities']) {
+      const { body } = await client
+        .get(route)
+        .set('Authorization', 'Bearer admin')
+        .expect(200);
+      expect(body.managedOnly).toBe(true);
+      expect(body).not.toHaveProperty('managedSubSessionBinding');
+      expect(body.features ?? []).not.toContain(
+        'session_sub_session_send_managed',
+      );
+    }
     await client
       .get('/managed/local/worker')
       .set('Authorization', 'Bearer member')

@@ -5,6 +5,7 @@ import {
   flush,
   mentionApiSpy,
   mockConnection,
+  mockSessionActions,
   mockWorkspace,
   rawEnqueuePrompt,
   renderApp,
@@ -12,6 +13,88 @@ import {
   testState,
 } from './test/app-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { bindManagedBootProvider } from './daemon/managed-send-binding';
+import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
+
+describe('App /send managed:', () => {
+  it.each([
+    '/SEND --workspace managed:docs review',
+    '/send --workspace "managed:docs review',
+    '/send --workspace local --workspace managed:docs review',
+    '/send --workspace managed:../docs review',
+  ])('keeps reserved drafts on legacy servers: %s', async (draft) => {
+    mockConnection.capabilities.features = [];
+    mockWorkspace.client.sendToSubSession.mockReset();
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = draft;
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(mockWorkspace.client.sendToSubSession).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe(draft);
+  });
+
+  it('preserves legacy model routing for ordinary message text', async () => {
+    mockConnection.capabilities.features = [];
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/send explain --workspace managed:docs';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+  });
+
+  it.each(['bound', 'external', 'old daemon', 'old SDK', 'other instance'])(
+    'only dispatches through the matching boot binding: %s',
+    async (mode) => {
+      const provider = createJavaManagedAgentProvider({
+        baseUrl: window.location.origin,
+        productScope: 'local',
+        agentId: 'qwen-code',
+        enableWorkspaceBinding: true,
+      });
+      if (mode !== 'external') bindManagedBootProvider(provider, 'instance');
+      Object.assign(mockConnection.capabilities, {
+        features:
+          mode === 'old daemon'
+            ? []
+            : ['session_sub_session_send', 'session_sub_session_send_managed'],
+        managedSubSessionBinding:
+          mode === 'other instance' ? 'other' : 'instance',
+      });
+      Object.assign(mockWorkspace.client, {
+        supportsManagedSubSessionSend: mode !== 'old SDK',
+      });
+      const send = mockWorkspace.client.sendToSubSession
+        .mockReset()
+        .mockResolvedValue({ sessionId: 'kid', managedWorkspaceId: 'ws' });
+      const { container } = renderApp({ managedAgentProvider: provider });
+      await flush();
+      testState.prompt = '/send --workspace managed:ws hello';
+      await clickSubmit(container);
+      if (mode === 'bound') {
+        expect(send).toHaveBeenCalledExactlyOnceWith(
+          'session-1',
+          {
+            workspace: 'managed:ws',
+            prompt: 'hello',
+            managedSubSessionBinding: 'instance',
+          },
+          'client-1',
+        );
+        expect(editorCommit).toHaveBeenCalledOnce();
+      } else {
+        expect(send).not.toHaveBeenCalled();
+        expect(editorCommit).not.toHaveBeenCalled();
+      }
+      expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+      expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('App /send --daemon', () => {
   const cwd = '/tmp/project';
