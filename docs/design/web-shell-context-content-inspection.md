@@ -203,7 +203,7 @@ export interface DaemonSessionContextUsageItemOptions {
   itemKey?: string;
   part?: string;
   maxBytes?: number;
-  /** Current message-window revision; mismatches are rejected as 404. */
+  /** Count-based message-window fingerprint; a mismatched fingerprint is rejected as 404. */
   snapshotRevision?: string;
 }
 ```
@@ -461,7 +461,7 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
   - Each card shows `#index`, role badge, kind badge, `estimatedTokens` (plus a subtle _"billed under Skills"_ pill when `messagesBilledTokens !== estimatedTokens`), media placeholder badge when `hasMedia`, and a single-line `previewText` (≤ 240 chars).
 - **On-demand full content drill-down**:
   - Clicking an entry expands an inline read-only detail drawer (or opens a read-only preview tab via a secondary "Open in tab" button) that fetches `GET /session/:id/context-usage/item?category=messages&itemKey=<index>` on demand.
-  - Every message item/part request carries the `snapshotRevision` from the loaded index; if the live window changed since, the server rejects the read as 404 and the panel shows an unavailable/refresh prompt instead of returning a possibly misaligned message.
+  - Every message item/part request carries the `snapshotRevision` from the loaded index; if the fingerprint no longer matches, the server rejects the read as 404 and the panel shows an unavailable/refresh prompt instead of returning a possibly misaligned message. The revision is a count-based fingerprint (window shape and total tokens), so a same-shape substitution that keeps all counted dimensions identical is not detected.
   - For multi-part entries (e.g., a user turn with prepended reminders or a turn with multiple `functionResponse` parts), each part row can be fetched individually via `part=<partIndex>` so one large part does not consume the `256 KiB` budget for sibling parts.
   - Includes a Copy button and truncation notice (`Showing first X KB of Y KB`) when `truncated === true`.
 

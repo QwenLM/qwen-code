@@ -367,6 +367,43 @@ describe('ContextMessagesPanel', () => {
     expect(loadMore!.disabled).toBe(false);
   });
 
+  it('keeps Load more disabled while a first-page reload is in flight', async () => {
+    let resolveReload: (
+      value: DaemonSessionContextUsageMessagesStatus,
+    ) => void = () => {};
+    const reload = new Promise<DaemonSessionContextUsageMessagesStatus>(
+      (resolve) => {
+        resolveReload = resolve;
+      },
+    );
+    const firstPage = status({
+      entries: [entries[0]!],
+      filteredEntries: 2,
+      hasMore: true,
+    });
+    const readMessages = vi
+      .fn()
+      .mockResolvedValueOnce(firstPage)
+      .mockReturnValueOnce(reload);
+    const { container } = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={readMessages}
+        readItem={vi.fn()}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => buttonByText(container, 'Tools')!.click());
+    const loadMore = buttonByText(container, 'Load more') as HTMLButtonElement;
+    expect(loadMore).toBeDefined();
+    expect(loadMore.disabled).toBe(true);
+    loadMore.click();
+    expect(readMessages).toHaveBeenCalledTimes(2);
+    await act(async () => resolveReload(firstPage));
+    const recovered = buttonByText(container, 'Load more') as HTMLButtonElement;
+    expect(recovered.disabled).toBe(false);
+  });
+
   it('shows unavailable states for missing capabilities, failed reads and foreign item responses', async () => {
     const missing = render(<ContextMessagesPanel sessionId="sess" />);
     expect(missing.container.textContent).toContain('Message unavailable');

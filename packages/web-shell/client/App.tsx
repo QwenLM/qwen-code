@@ -9841,6 +9841,7 @@ export function App({
     setActiveArtifactPanelTabId,
     setArtifactPanelOpen,
     closeArtifactPanelTabs,
+    t,
   });
   const handleArtifactPanelResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {

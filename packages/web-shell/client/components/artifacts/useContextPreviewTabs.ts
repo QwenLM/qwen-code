@@ -11,7 +11,6 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
-import { useI18n } from '../../i18n';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { ArtifactPanelTab } from './ArtifactPanel';
 import {
@@ -35,6 +34,7 @@ export function useContextPreviewTabs({
   setActiveArtifactPanelTabId,
   setArtifactPanelOpen,
   closeArtifactPanelTabs,
+  t,
 }: {
   sessionId: string | null | undefined;
   sessionActions?: DaemonSessionActions;
@@ -43,8 +43,8 @@ export function useContextPreviewTabs({
   setActiveArtifactPanelTabId: (id: string) => void;
   setArtifactPanelOpen: (open: boolean) => void;
   closeArtifactPanelTabs: (ids: ReadonlySet<string>) => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
-  const { t } = useI18n();
   const readContextItem = sessionActions?.getContextUsageItem;
   const readContextMessages = sessionActions?.getContextUsageMessages;
   const openContextPreview = useCallback<OpenContextPreview>(

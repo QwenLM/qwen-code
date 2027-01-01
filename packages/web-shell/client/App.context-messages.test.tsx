@@ -5,6 +5,7 @@ import {
   flush,
   mockSessionActions,
   mockWorkspace,
+  paneContextFixture,
   renderApp,
 } from './test/app-fixture';
 
@@ -106,6 +107,54 @@ describe('context messages tab restoration', () => {
       '';
     expect(saved).toContain('context-messages:session-1');
     expect(saved).not.toMatch(/snapshotRevision|hello-pane/);
+  });
+
+  it('translates the tab title when the inspector opens from the context usage panel', async ({
+    onTestFinished,
+  }) => {
+    const readMessages = vi.fn().mockResolvedValue(emptyMessages);
+    Object.assign(mockSessionActions, {
+      getContextUsageMessages: readMessages,
+      getContextUsageItem: vi.fn(),
+    });
+    mockSessionActions.getContextUsage.mockResolvedValue({
+      ...paneContextFixture,
+      sessionId: 'session-1',
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(mockSessionActions, 'getContextUsageMessages');
+      Reflect.deleteProperty(mockSessionActions, 'getContextUsageItem');
+    });
+    persistTabs([
+      {
+        id: 'context-usage:session-1',
+        kind: 'context_usage',
+        title: 'Context Usage',
+        sessionId: 'session-1',
+      },
+    ]);
+    const { container } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[title="Context Usage"]')!
+        .click();
+    });
+    await flush();
+    const inspect = Array.from(document.querySelectorAll('button')).find(
+      (button) =>
+        button.textContent?.trim() === 'Inspect' &&
+        button.parentElement?.textContent?.includes('Messages'),
+    );
+    expect(inspect).toBeDefined();
+    await act(async () => inspect!.click());
+    await flush();
+    expect(
+      container.querySelector<HTMLButtonElement>('button[title="Messages"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('button[title="contextUsage.messages"]'),
+    ).toBeNull();
   });
 
   it('binds a saved secondary owner to that session', async ({

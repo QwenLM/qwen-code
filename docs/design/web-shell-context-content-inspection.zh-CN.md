@@ -203,7 +203,7 @@ export interface DaemonSessionContextUsageItemOptions {
   itemKey?: string;
   part?: string;
   maxBytes?: number;
-  /** 当前消息窗口版本；不匹配按 404 拒绝。 */
+  /** 基于计数的消息窗口指纹；指纹不匹配按 404 拒绝。 */
   snapshotRevision?: string;
 }
 ```
@@ -461,7 +461,7 @@ export interface ContextInspectRequest {
   - 每条卡片展示 `#index`、角色徽章、类型徽章、`estimatedTokens`（当 `messagesBilledTokens !== estimatedTokens` 时附“计入 Skills”小标记）、媒体占位标记（`hasMedia` 时）以及单行 `previewText`（≤ 240 字符）。
 - **按需展开完整内容**：
   - 点击条目展开内联只读详情区（并可提供“在新标签页打开”次级操作），按需调用 `GET /session/:id/context-usage/item?category=messages&itemKey=<index>`。
-  - 每次读取消息条目或单个 part 时都会携带已加载索引的 `snapshotRevision`；若实时上下文窗口已变化，服务端按 404 拒绝读取，界面提示刷新而不是返回可能错位的消息。
+  - 每次读取消息条目或单个 part 时都会携带已加载索引的 `snapshotRevision`；若指纹不再匹配，服务端按 404 拒绝读取，界面提示刷新而不是返回可能错位的消息。该版本是基于计数的指纹（窗口形状与总估算 token），若替换前后所有计数维度完全相同（同形状替换）则不会被察觉。
   - 对于多 part 条目（如前置了 reminder 的用户轮次、或含多个 `functionResponse` 的条目），支持点击单个 part 以 `part=<partIndex>` 单独拉取，避免一个超大 part 挤占同条其他 part 的 `256 KiB` 限额。
   - 提供一键复制按钮，并在 `truncated === true` 时显示明确截断提示（如“仅展示前 X KB，共 Y KB”）。
 
