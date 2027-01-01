@@ -14,7 +14,7 @@
  * terminal-capture/test-cron-interactive-e2e.ts.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, afterEach } from 'vitest';
 import { InteractiveSession } from './interactive-session.js';
 
 const SANDBOX_MODE = process.env['QWEN_SANDBOX']?.toLowerCase().trim();
@@ -66,7 +66,7 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
     });
 
     await session.send(
-      'Call cron_create with expression "*/1 * * * *" and prompt "PONG7742" and recurring true. Confirm briefly.',
+      'Call cron_create with expression "*/1 * * * *" and prompt "Reply with exactly PONG7742 and nothing else." and recurring true. Confirm briefly.',
     );
 
     // Wait for the tool confirmation before budgeting for the fire: the first
@@ -79,44 +79,16 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
       CRON_CREATE_CONFIRMATION_TIMEOUT,
     );
 
+    // PONG7742 must show up three times before the model's cron turn is
+    // proven: once from this typed prompt echo, once from the fired cron
+    // prompt rendering, and once from the model's reply. Counting the token is
+    // what makes a hung turn's spinner row or a rendered error row fail here —
+    // neither contains it, while both are non-empty text above the composer.
+    // Assistant turns no longer render a leading `◆` glyph to key off either.
     await session.waitForScreen(
-      (scr) => scr.includes('Cron: PONG7742'),
-      'cron notification "Cron: PONG7742"',
-      60_000,
+      (scr) => (scr.match(/PONG7742/g) ?? []).length >= 3,
+      'model replying PONG7742 from the fired cron prompt',
     );
-
-    await session.idle(5000);
-    const finalScreen = await session.screen();
-    const cronNotification = 'Cron: PONG7742';
-    const cronIdx = finalScreen.lastIndexOf(cronNotification);
-    expect(cronIdx).toBeGreaterThanOrEqual(0);
-    const afterLines = finalScreen
-      .slice(cronIdx + cronNotification.length)
-      .split('\n');
-    let composerTop = afterLines.length;
-    for (let i = afterLines.length - 3; i >= 0; i--) {
-      if (
-        /^\s*─{20,}/.test(afterLines[i]) &&
-        /^\s*─{20,}/.test(afterLines[i + 2])
-      ) {
-        composerTop = i;
-        break;
-      }
-    }
-    if (composerTop === afterLines.length) {
-      const firstRule = afterLines.findIndex((line) => /^\s*─{20,}/.test(line));
-      if (firstRule >= 0) composerTop = firstRule;
-    }
-    // Assistant turns no longer render a leading `◆` glyph; verify the model
-    // emitted response text between the fired cron prompt and the composer.
-    const replyLines = afterLines
-      .slice(0, composerTop)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0 && !/^[∴∵]/.test(line));
-    expect(
-      replyLines.length,
-      `expected assistant reply after "${cronNotification}". Screen:\n${finalScreen}`,
-    ).toBeGreaterThan(0);
   });
 
   it('user input takes priority over cron', { timeout: 480_000 }, async () => {
