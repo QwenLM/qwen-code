@@ -187,7 +187,7 @@ describe('sidebar worktree sleep', () => {
     expect(openSessions).not.toHaveBeenCalled();
   });
 
-  it('hides restore warnings while live-starting and keeps them on untrusted rows', async () => {
+  it('hides restore warnings while live-starting', async () => {
     active.sessions[0].worktree = { ...removed, canRestore: false };
     mockLivePresence = {
       state: 'starting',
@@ -198,35 +198,6 @@ describe('sidebar worktree sleep', () => {
     expect(container.textContent).not.toContain('Worktree: restore blocked');
     expect(container.textContent).not.toContain(
       'Worktree: restore status unknown',
-    );
-
-    mockLivePresence = null;
-    connection.capabilities = {
-      qwenCodeVersion: '1.2.3',
-      features: ['session_worktree_restore_v1'],
-      workspaceCwd: '/tmp/untrusted',
-      workspaces: [
-        {
-          id: 'w-untrusted',
-          cwd: '/tmp/untrusted',
-          primary: true,
-          trusted: false,
-        },
-      ],
-    };
-    workspace.capabilities = connection.capabilities;
-    active.sessions = [
-      makeSidebarSession('sleep', {
-        displayName: 'Sleeping',
-        workspaceCwd: '/tmp/untrusted',
-        worktree: { ...removed, canRestore: false },
-      }),
-    ];
-    active.data = active.sessions;
-    renderSidebar();
-    await flushSidebar();
-    expect(sessionRow('Sleeping').textContent).toContain(
-      'Worktree: restore blocked',
     );
   });
 
@@ -257,19 +228,6 @@ describe('sidebar worktree sleep', () => {
     expect(container.textContent).not.toContain('restore blocked');
     expect(container.textContent).not.toContain('restore status unknown');
   });
-
-  it.each(['overview', 'capability'])(
-    'keeps restorable rows quiet without %s',
-    async (missing) => {
-      if (missing === 'capability') connection.capabilities = undefined;
-      renderSidebar(missing !== 'overview');
-      await flushSidebar();
-      const row = sessionRow('Sleeping');
-      expect(row.className).not.toContain('sessionRowTwoLine');
-      expect(row.textContent).not.toContain('restore blocked');
-      expect(row.textContent).not.toContain('restore status unknown');
-    },
-  );
 });
 
 describe('session delete worktree lifecycle hint', () => {

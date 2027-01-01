@@ -9,7 +9,7 @@
 ## Decisions
 
 - For `worktreeRemoved` with `canRestore: true`, use normal row layout without a shortcut. Keep blocked and unknown warnings below archived, starting, waiting and running states in priority.
-- Reading history and editing drafts do not restore. Hide the idle composer banner while automatic restore is available. Announce progress during restore. On failure keep the error and manual restore action in place; keep unavailable feedback when restoration is blocked.
+- Reading history and editing drafts do not restore. Hide the idle composer banner while automatic restore is available. Announce progress during restore. On failure keep feedback and the manual restore action in place; keep unavailable feedback when restoration is blocked.
 
 ## Acceptance
 

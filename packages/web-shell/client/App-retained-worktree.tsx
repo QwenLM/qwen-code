@@ -199,6 +199,11 @@ export function RetainedWorktreeBanner({
   if (!retainedWorktree) return null;
   const { busy, canRestore, manualOnly } = retainedWorktree;
   const idle = canRestore && !busy && !manualOnly;
+  const announcement = busy
+    ? t('sessionsOverview.restoringWorktree')
+    : !canRestore
+      ? t('sessionsOverview.restoreWorktreeUnavailable')
+      : '';
   return (
     <>
       <span
@@ -207,7 +212,7 @@ export function RetainedWorktreeBanner({
         aria-atomic="true"
         data-testid="retained-worktree-status"
       >
-        {busy ? t('sessionsOverview.restoringWorktree') : ''}
+        {announcement}
       </span>
       {!idle && (
         <div

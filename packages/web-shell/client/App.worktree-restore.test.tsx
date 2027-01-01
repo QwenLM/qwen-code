@@ -184,7 +184,10 @@ describe('App — retained worktree restore', () => {
       await flush();
       const live = () =>
         container.querySelector('[data-testid="retained-worktree-status"]');
-      expect(live()?.textContent).toBe('');
+      const node = live();
+      expect(node?.textContent).toBe('');
+      expect(node?.getAttribute('aria-live')).toBe('polite');
+      expect(node?.getAttribute('aria-atomic')).toBe('true');
       expect(
         container.querySelector('[data-testid="retained-worktree"]'),
       ).toBeNull();
@@ -207,6 +210,7 @@ describe('App — retained worktree restore', () => {
           )!
           .click();
       });
+      expect(live()).toBe(node);
       expect(live()?.textContent).toBe('恢复中…');
       const banner = container.querySelector(
         '[data-testid="retained-worktree"]',
@@ -218,7 +222,9 @@ describe('App — retained worktree restore', () => {
         await Promise.resolve();
       });
       await flush();
+      expect(live()).toBe(node);
       expect(live()?.textContent).toBe('');
+      expect(onToast).toHaveBeenCalledOnce();
       expect(
         container.querySelector('[data-testid="retained-worktree"] button'),
       ).not.toBeNull();
