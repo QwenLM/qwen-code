@@ -683,6 +683,7 @@ async function migrateLegacyFiles(
   { filePath, legacyPath }: CronPaths,
   write: WriteCronFile,
   assertCanCommit: () => void,
+  mode: 'read' | 'write',
 ): Promise<void> {
   const oldHistory = `${legacyPath}.deletions`;
   const durable = await statIfPresent(filePath);
@@ -702,12 +703,21 @@ async function migrateLegacyFiles(
   const deletions = history?.isFile()
     ? await readRegularFile(oldHistory)
     : undefined;
-  if (!durable && history && !deletions) warnSkippedLegacySource(oldHistory);
+  if (history && !deletions) {
+    if (!durable) warnSkippedLegacySource(oldHistory);
+    // Publishing any schedule would prevent importing the repaired history.
+    // A readable legacy schedule and its deletion records must move together.
+    if (!durable && tasks && mode === 'write') {
+      throw new Error(
+        `Cannot migrate scheduled tasks safely. Repair ${oldHistory} and retry.`,
+      );
+    }
+    return;
+  }
 
   if (durable && legacy) {
     // Only a valid durable schedule supersedes the old pair. Never mix in
     // stale deletion history, even if the published schedule is empty.
-    if (history && !deletions) return;
     const current = await readRegularFile(filePath);
     if (!current) return;
     parseCronTasks(current.toString('utf8'), filePath);
@@ -745,11 +755,11 @@ async function migrateLegacyFiles(
   }
 }
 
-async function withCronUpdateLock<T>(
+async function withCronUpdateLock(
   paths: CronPaths,
-  action: (write: WriteCronFile) => Promise<T>,
+  action?: (write: WriteCronFile) => Promise<void>,
   assertCanCommit?: () => void,
-): Promise<T> {
+): Promise<void> {
   const { filePath, updateLockPath, tempDir } = paths;
   return getUpdateMutex(filePath).runExclusive(async () => {
     // Keep the old lock path so upgrades serialize with in-flight writes.
@@ -776,8 +786,8 @@ async function withCronUpdateLock<T>(
       });
     };
     try {
-      await migrateLegacyFiles(paths, write, check);
-      return await action(write);
+      await migrateLegacyFiles(paths, write, check, action ? 'write' : 'read');
+      await action?.(write);
     } finally {
       if (lock.owned()) await fs.unlink(updateLockPath).catch(() => {});
     }
@@ -793,21 +803,23 @@ export async function readCronTasks(
 
   // Another process may have finished migrating while we checked tmp.
   const reread = async () => (await readCronTasksFile(paths.filePath)) ?? [];
-  const legacy = await statIfPresent(paths.legacyPath);
-  const source = legacy ? paths.legacyPath : `${paths.legacyPath}.deletions`;
-  const stat = legacy ?? (await statIfPresent(source));
-  if (!stat) return reread();
-
   // Skip the write lock for unsafe sources, but pick up a repair on the
-  // next read. Migration rechecks the source under the lock before use.
-  if (
-    !stat.isFile() ||
-    (warnedLegacySources.has(source) && !(await readRegularFile(source)))
-  ) {
-    warnSkippedLegacySource(source);
-    return reread();
+  // next read. Migration rechecks both sources under the lock before use.
+  let foundLegacy = false;
+  for (const source of [paths.legacyPath, `${paths.legacyPath}.deletions`]) {
+    const stat = await statIfPresent(source);
+    if (!stat) continue;
+    if (
+      !stat.isFile() ||
+      (warnedLegacySources.has(source) && !(await readRegularFile(source)))
+    ) {
+      warnSkippedLegacySource(source);
+      return reread();
+    }
+    foundLegacy = true;
   }
-  return withCronUpdateLock(paths, reread);
+  if (foundLegacy) await withCronUpdateLock(paths);
+  return reread();
 }
 
 async function readCronTasksFile(

@@ -55,6 +55,14 @@ describe('collectDaemonStorageInventory', () => {
     writeSizedFile(path.join(qwenHome, 'file-history', 'f1'), 10);
     writeSizedFile(path.join(qwenHome, 'updates', 'u1'), 20);
     writeSizedFile(path.join(qwenHome, 'tmp', 't1'), 5);
+    const schedule = path.join(
+      qwenHome,
+      'cron',
+      'hash',
+      'scheduled_tasks.json',
+    );
+    writeSizedFile(schedule, 100);
+    writeSizedFile(`${schedule}.deletions`, 20);
     writeSizedFile(path.join(qwenHome, 'logs', 'l1'), 7);
     writeSizedFile(path.join(qwenHome, 'session-backups', 's1'), 8);
     writeSizedFile(path.join(qwenHome, 'daemon', 'd1'), 9);
@@ -134,6 +142,7 @@ describe('collectDaemonStorageInventory', () => {
       bytes: 10,
       files: 1,
     });
+    expect(byName.get('cron')).toMatchObject({ bytes: 120, files: 2 });
     expect(byName.get('ignored-top')).toBeUndefined();
 
     expect(inventory.worktrees.map((entry) => entry.path)).toEqual([
@@ -174,7 +183,7 @@ describe('collectDaemonStorageInventory', () => {
       inUseWorktreeBytes: 1075,
       worktreeCount: 3,
       inUseWorktreeCount: 2,
-      topLevelDirsBytes: 1609,
+      topLevelDirsBytes: 1729,
       largeTranscriptsBytes: 200,
       backupBytes: 800,
     });

@@ -60,6 +60,7 @@ describe('durable scheduled task storage', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     Storage.setRuntimeBaseDir(null);
     await fs.rm(tmpDir, { recursive: true, force: true });
@@ -146,6 +147,50 @@ describe('durable scheduled task storage', () => {
     }
     expect(await readCronTasks(tmpDir)).toEqual([scheduled]);
     expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(state);
+  });
+
+  it('releases its own lock on stop after a transient dispatch check failure', async () => {
+    const now = new Date(2026, 0, 1, 10, 0).getTime();
+    vi.useFakeTimers({ now });
+    const due = new Date(2026, 0, 1, 10, 1, 59);
+    await writeCronTasks(tmpDir, [
+      { ...task, cron: '* * * * *', createdAt: now },
+    ]);
+    const lock = getLockFilePath(tmpDir);
+    const previous = new CronScheduler(tmpDir);
+    const fire = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await previous.enableDurable('previous');
+      previous.start(fire);
+      // Make exactly one ownership read fail, then restore the same token.
+      await fs.rename(lock, `${lock}.away`);
+      previous.tick(due);
+      previous.tick(due);
+      await fs.rename(`${lock}.away`, lock);
+      expect(fire).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('scheduler lock'),
+      );
+    } finally {
+      warn.mockRestore();
+      await stopSchedulers(previous);
+    }
+
+    const next = new CronScheduler(tmpDir);
+    try {
+      await next.enableDurable('next');
+      expect(JSON.parse(await fs.readFile(lock, 'utf8')).sessionId).toBe(
+        'next',
+      );
+      next.start(fire);
+      next.tick(due);
+      expect(fire).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: task.id }),
+      );
+    } finally {
+      await stopSchedulers(next);
+    }
   });
 
   it.each([
@@ -407,10 +452,11 @@ describe('durable scheduled task storage', () => {
     },
   );
 
-  it.each(['schedule', 'deletion history'])(
+  it.each(['schedule', 'deletion history', 'paired deletion history'])(
     'skips an unsafe %s without locking or repeating warnings, then picks up a repair',
     async (kind) => {
       const source = kind === 'schedule' ? legacy : `${legacy}.deletions`;
+      if (kind === 'paired deletion history') await fs.writeFile(legacy, raw);
       const target = path.join(tmpDir, 'target');
       await fs.writeFile(target, raw);
       await fs.symlink(target, source);
@@ -430,7 +476,8 @@ describe('durable scheduled task storage', () => {
         warn.mockRestore();
       }
       await fs.unlink(source);
-      await seedLegacy();
+      if (kind === 'paired deletion history') await fs.writeFile(source, state);
+      else await seedLegacy();
       expect(await readCronTasks(tmpDir)).toEqual([task]);
       expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(state);
     },
@@ -448,6 +495,30 @@ describe('durable scheduled task storage', () => {
     expect((await fs.lstat(legacy)).isSymbolicLink()).toBe(true);
     expect(await fs.readFile(outside, 'utf8')).toBe(raw);
     expect(await fs.readFile(`${legacy}.deletions`, 'utf8')).toBe(state);
+  });
+
+  it('blocks writes until a readable legacy schedule can migrate with its history', async () => {
+    const history = `${legacy}.deletions`;
+    const target = path.join(tmpDir, 'history');
+    await fs.writeFile(legacy, raw);
+    await fs.writeFile(target, state);
+    await fs.symlink(target, history);
+    const fresh = { ...task, id: 'fresh' };
+    await expect(addCronTask(tmpDir, fresh)).rejects.toThrow(history);
+    await expect(writeCronTasks(tmpDir, [])).rejects.toThrow(history);
+    expect(await fs.readFile(legacy, 'utf8')).toBe(raw);
+    expect((await fs.lstat(history)).isSymbolicLink()).toBe(true);
+    await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(`${file}.deletions`)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+
+    await fs.unlink(history);
+    await fs.rename(target, history);
+    await addCronTask(tmpDir, fresh);
+    expect(await readCronTasks(tmpDir)).toEqual([task, fresh]);
+    expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(state);
+    expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
   });
 
   it('leaves a symlinked deletion file available for repair', async () => {

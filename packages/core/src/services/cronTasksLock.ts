@@ -219,17 +219,7 @@ export async function releaseLock(
   lockId?: string,
 ): Promise<void> {
   const lockPath = getLockFilePath(projectRoot);
-  try {
-    const raw = await fs.readFile(lockPath, 'utf-8');
-    const existing: LockContent = JSON.parse(raw);
-    if (
-      existing.pid === process.pid &&
-      existing.sessionId === sessionId &&
-      existing.lockId === lockId
-    ) {
-      await fs.unlink(lockPath);
-    }
-  } catch {
-    // Best-effort cleanup
+  if (matchesCronLock(lockPath, schedulerToken(sessionId, lockId))) {
+    await fs.unlink(lockPath).catch(() => {});
   }
 }

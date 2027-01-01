@@ -24,6 +24,7 @@ export const STORAGE_INVENTORY_TOP_LEVEL_DIRS = [
   'file-history',
   'updates',
   'tmp',
+  'cron',
   'logs',
   'session-backups',
   'daemon',

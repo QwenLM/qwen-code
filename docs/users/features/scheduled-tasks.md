@@ -20,7 +20,9 @@ When upgrading, stop older processes and open each project's schedule. Qwen Code
 
 **Keep `tmp/<project-hash>/` in place.** It still holds live scheduler locks, webhook settings and delivery history, input and shell history, and checkpoints.
 
-If you see a migration warning, check the schedule and review the files named in the warning. Qwen Code leaves symbolic links and files it cannot safely identify in place for manual recovery. If the old files may contain a conflicting update, it saves a `scheduled_tasks.json.<id>.superseded` copy and any matching deletion history in the same directory. Remove only legacy `scheduled_tasks.json`, `scheduled_tasks.json.deletions` and recovery copies you have confirmed are redundant.
+If you see a migration warning, review the named files. Qwen Code leaves symbolic links and files it cannot safely identify in place for manual recovery. If the old schedule is readable but its deletion history is unsafe, tasks stay hidden and writes are blocked. Restore `scheduled_tasks.json.deletions` as a regular file alongside the old schedule and reopen the task list to retry.
+
+If the old files may contain a conflicting update, Qwen Code saves a `scheduled_tasks.json.<id>.superseded` copy and any matching deletion history in the same directory. Remove only legacy `scheduled_tasks.json`, `scheduled_tasks.json.deletions` and recovery copies you have confirmed are redundant.
 
 ## Workspace in Web Shell
 

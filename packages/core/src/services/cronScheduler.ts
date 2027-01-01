@@ -909,8 +909,7 @@ export class CronScheduler {
         this.lockId,
       );
       if (generation !== this.durableGeneration) {
-        // stop() ran during the acquire — it saw isOwner=false and couldn't
-        // release this lock, so hand it back here.
+        // stop() may have checked for our token before the acquire finished.
         this.releaseLateAcquisition(acquired, projectRoot, sessionId);
         return;
       }
@@ -2185,10 +2184,10 @@ export class CronScheduler {
     if (this.durableEnabled) {
       // Invalidate in-flight durable continuations (see durableGeneration).
       this.durableGeneration++;
-      if (this.isOwner && this.projectRoot && this.sessionId) {
-        // Release only after in-flight fire persists land (see
-        // pendingPersist); sessionId may be reassigned by a re-enable
-        // before the chain runs, so capture it now.
+      if (this.projectRoot && this.sessionId !== null) {
+        // A transient ownership check can clear isOwner while our token
+        // remains on disk. Check the captured session's token for release
+        // once all pending writes have landed.
         const projectRoot = this.projectRoot;
         const sessionId = this.sessionId;
         this.pendingRelease = this.pendingPersist.then(() =>
@@ -2287,6 +2286,10 @@ export class CronScheduler {
       return true;
     this.isOwner = false;
     this.startLockProbe(this.projectRoot, this.sessionId);
+    // eslint-disable-next-line no-console -- report the transition once, before subsequent ticks skip unbound tasks
+    console.warn(
+      'CronScheduler could not verify the scheduler lock. This session will pause unbound tasks and retry ownership.',
+    );
     return false;
   }
 

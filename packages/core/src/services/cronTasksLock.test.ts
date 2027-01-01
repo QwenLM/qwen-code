@@ -238,6 +238,16 @@ describe('cronTasksLock', () => {
   });
 
   describe('releaseLock', () => {
+    it('leaves a substituted link in place even if it points to our token', async () => {
+      await tryAcquireLock(tmpDir, 'session-1', 'lock-a');
+      const lock = getLockFilePath(tmpDir);
+      const target = path.join(tmpDir, 'original');
+      await fs.rename(lock, target);
+      await fs.symlink(target, lock);
+      await releaseLock(tmpDir, 'session-1', 'lock-a');
+      expect((await fs.lstat(lock)).isSymbolicLink()).toBe(true);
+    });
+
     it('deletes lock file when we own it', async () => {
       await tryAcquireLock(tmpDir, 'session-1');
       await releaseLock(tmpDir, 'session-1');
