@@ -107,7 +107,7 @@ JSON 报告标明 `"verification": "manifests-only"`。请按配置顺序逐项�
 
 - **退出 0**：直接查询时为 `available`（不设时限），或配置中的所有目标均为 `fresh`。距最新快照创建超过 `intervalMinutes` 分钟才为 `stale`。`ageSeconds` 虽向下取整，判断仍精确到毫秒。
 - **退出 1，有报告**：任一目标为 `stale`、`empty`（无快照）、`incomplete`（跳过部分清单，或时间戳在未来，后一种情况显示 `"ageSeconds": null`）或 `unavailable`（例如密钥错误或不可读、OSS 凭据无效或过期、存储出错或清单全部不可读；在 `--backup-config` 模式下，单个目标的失败如 `intervalMinutes` 无效仍各自隔离为 `unavailable`）。`unavailable` 不含计数或错误详情，后续目标仍会检查。
-- **退出 1，无报告**：直接查询时检查是否缺少、为空或重复传入 `--key-file`（密钥文件本身的内容在打开目标时检查），缺少、为空或重复传入 `--oss-credentials-file`（其文件内容同理），传入无效 `--from`、`--repository-id` 或 `--oss-region`，或共享数据根目录检查失败。不要将仓库/OSS 参数与 `--backup-config` 混用，也不要对目录 `--from` 传入 OSS 参数。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
+- **退出 1，无报告**：直接查询时检查是否缺少、为空或重复传入 `--key-file`（密钥文件本身的内容在打开目标时检查），缺少、为空或重复传入 `--oss-credentials-file`（其文件内容同理），传入缺失或无效 `--from`（路径或 URI 形式）、`--repository-id` 或 `--oss-region`，或共享数据根目录检查失败。不要将仓库/OSS 参数与 `--backup-config` 混用，也不要对目录 `--from` 传入 OSS 参数。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
 
 **该恢复哪份快照？** [用 `list`](#恢复到新目录) 比较 `snapshotId`、`createdAt`、`sources` 和 `fileCount`。数组不按日期排序。退出 0 既可能返回空数组 `[]`，也可能只返回部分结果并在 stderr 告警。只有取回清单后解码或校验失败才能跳过。若全部清单都被跳过、已列出的清单消失、存储或分页出错，`list` 退出 1。
 
