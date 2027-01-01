@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.util.Map;
 
 @RestController
 public class WorkspaceFileController {
@@ -71,6 +72,21 @@ public class WorkspaceFileController {
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown Workspace upload query field");
         }
+    }
+
+    public record DiscoveryRequest(@NotBlank @Size(max = 128) String workspaceId,
+            @NotBlank @Size(max = 1024) String cwdRelative) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown Workspace discovery field");
+        }
+    }
+
+    @PostMapping("/api/agent/web-shell/v1/workspaces/discovery/query")
+    public ResponseEntity<Map<String, Integer>> discovery(TenantContext tenant,
+            @Valid @RequestBody DiscoveryRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(files.discovery(tenant.tenantId(),
+                tenant.requireActorId(), request.workspaceId(), request.cwdRelative()));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/files/query")

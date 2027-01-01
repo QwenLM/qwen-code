@@ -601,7 +601,7 @@ function directoryPage(
   };
 }
 
-async function openPinnedDirectory(
+export async function openPinnedDirectory(
   dir: string,
   expectedVersion: string,
   verify: () => Promise<void>,
@@ -632,6 +632,9 @@ export async function readWorkspaceFiles(
     refuse('invalid_request');
   const request = value as Record<string, unknown>;
   if (request['protocolVersion'] !== 1) refuse('unsupported');
+  const discovery = request['operation'] === 'discovery';
+  if (discovery && (sessionScope || Object.keys(request).length !== 2))
+    refuse('invalid_request');
   const editor = request['operation'] === 'read-editor';
   const { base, directory, directoryVersion, verify } =
     await workspaceFileDirectories(
@@ -641,6 +644,18 @@ export async function readWorkspaceFiles(
       sessionScope,
       true,
     );
+  if (discovery) {
+    const { discoverWorkspace } = await import(
+      './managed-workspace-discovery.js'
+    );
+    const counts = await discoverWorkspace(
+      base,
+      directoryVersion(base),
+      verify,
+    );
+    await verify();
+    return { protocolVersion: 1, ...counts };
+  }
   if (request['operation'] === 'read' || editor) {
     const relative = workspaceFilePath(request['path']);
     if (relative === '.') refuse('invalid_path');

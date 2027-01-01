@@ -113,6 +113,7 @@ interface WorkspaceDetailsTooltipProps {
    * `onOpenOverviewItem` is provided. Defaults to all items when omitted.
    */
   manageableItems?: ReadonlySet<WorkspaceOverviewItem>;
+  additionalRows?: ReactElement;
   children: ReactElement;
 }
 
@@ -200,6 +201,7 @@ export function WorkspaceDetailsTooltip({
   onOpenChange,
   onOpenOverviewItem,
   manageableItems,
+  additionalRows,
   children,
 }: WorkspaceDetailsTooltipProps) {
   const { t, isRtl } = useI18n();
@@ -697,6 +699,7 @@ export function WorkspaceDetailsTooltip({
               </div>
             );
           })}
+        {open && additionalRows}
       </PopoverContent>
     </Popover>
   );

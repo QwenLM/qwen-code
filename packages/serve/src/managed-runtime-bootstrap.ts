@@ -1003,6 +1003,8 @@ export async function executeSshBootstrap(
     }
     if (request['files'] !== undefined) {
       const fileOperation = object(request['files'])['operation'];
+      if (fileOperation === 'discovery' && 'identity' in request)
+        refuse('Discovery requires a local Workspace.');
       const uploading = isWorkspaceUploadOperation(fileOperation);
       const identity =
         request['identity'] === undefined

@@ -12,6 +12,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.io.InputStream;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +41,25 @@ class WorkspaceFileControllerTest {
         mvc = MockMvcBuilders.standaloneSetup(new WorkspaceFileController(files, uploads))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .setCustomArgumentResolvers(new TenantContextArgumentResolver()).build();
+    }
+
+    @Test
+    void discoveryAcceptsOnlyAnExplicitWorkspaceAndReturnsUncachedCounts() throws Exception {
+        String path = "/api/agent/web-shell/v1/workspaces/discovery/query";
+        var tenant = new TenantContext("tenant", "actor");
+        mvc.perform(post(path).requestAttr(TenantContextFilter.ATTRIBUTE, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"workspaceId":"ws","cwdRelative":".","sessionId":"session"}
+                        """)).andExpect(status().isBadRequest());
+        verifyNoInteractions(files);
+        when(files.discovery("tenant", "actor", "ws", "src")).thenReturn(Map.of("discoveredSkills", 0, "rules", 1));
+        mvc.perform(post(path).requestAttr(TenantContextFilter.ATTRIBUTE, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"workspaceId":"ws","cwdRelative":"src"}
+                        """))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.discoveredSkills").value(0)).andExpect(jsonPath("$.rules").value(1))
+                .andExpect(jsonPath("$.contextFiles").doesNotHaveJsonPath());
     }
 
     @Test

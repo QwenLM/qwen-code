@@ -75,6 +75,8 @@ class SurfaceRegistryGateTest {
 
     @Test
     void fileReadsDeclareWorkspaceGrantOwnershipRatherThanSessionOrDaemonOwnership() {
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_DISCOVERY_QUERY.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_QUERY.ruleClass())
                 .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_FILES);
         assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_FILES_READ.ruleClass())
