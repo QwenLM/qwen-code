@@ -435,13 +435,13 @@ function respectsImportScope(
   proposal: MemoryImportProposal,
   scope: Scope,
 ): boolean {
-  return (
-    scope !== 'user' ||
-    proposal.documents.every((content) => {
-      const type = parseAutoMemoryTopicDocument('import.md', content)?.type;
-      return type === 'user' || type === 'feedback';
-    })
-  );
+  return proposal.documents.every((content) => {
+    const type = parseAutoMemoryTopicDocument('import.md', content)?.type;
+    if (!type) return false;
+    return scope === 'user'
+      ? type === 'user' || type === 'feedback'
+      : type === 'project' || type === 'feedback' || type === 'reference';
+  });
 }
 
 export class MemoryImportService {
@@ -964,7 +964,9 @@ export class MemoryImportService {
           )
         )
           throw new ImportContextError(
-            'Model returned project knowledge for user memory. Retry to request a scope-valid response; consumed budget is retained.',
+            section.scope === 'user'
+              ? 'Model returned project knowledge for user memory. Retry to request a scope-valid response; consumed budget is retained.'
+              : 'Model returned user-only knowledge for project memory. Retry to request a scope-valid response; consumed budget is retained.',
           );
       } catch (error) {
         if (!signal.aborted)
@@ -1143,7 +1145,42 @@ export class MemoryImportService {
     }
     return Boolean(stat);
   }
+  private async landedIntentOutputs(
+    scopeState: string,
+    root: string,
+    record: LedgerRecord,
+    scope: Scope,
+  ): Promise<Set<string>> {
+    const landed = new Set<string>();
+    if (record.outputs.length === 0) return landed;
+    const stage = record.stage ? path.join(scopeState, record.stage) : '';
+    if (!stage || !(await exists(stage))) {
+      for (const output of record.outputs) {
+        landed.add(output.relativePath);
+      }
+      return landed;
+    }
+    for (const output of record.outputs) {
+      const stagedFile = path.join(stage, path.basename(output.relativePath));
+      if (!(await exists(stagedFile))) {
+        // moveFileAcrossFs removes the staged copy upon landing, so its
+        // absence proves this output landed even if later edited or deleted.
+        landed.add(output.relativePath);
+        continue;
+      }
+      const file = await this.resolveOutputFile(
+        root,
+        output.relativePath,
+        scope,
+      );
+      if (file && digest(await fs.readFile(file, 'utf8')) === output.digest) {
+        landed.add(output.relativePath);
+      }
+    }
+    return landed;
+  }
   private async hasPublishedRecord(
+    scopeState: string,
     root: string,
     sourceId: string,
     record: LedgerRecord,
@@ -1152,18 +1189,9 @@ export class MemoryImportService {
     if (!this.isHarnessTarget()) {
       return exists(path.join(root, 'imported', sourceId));
     }
-    if (record.outputs.length === 0) return false;
-    for (const output of record.outputs) {
-      const file = await this.resolveOutputFile(
-        root,
-        output.relativePath,
-        scope,
-      );
-      if (file && digest(await fs.readFile(file, 'utf8')) === output.digest) {
-        return true;
-      }
-    }
-    return false;
+    return (
+      (await this.landedIntentOutputs(scopeState, root, record, scope)).size > 0
+    );
   }
   private async updateIndexForOutputs(
     root: string,
@@ -1385,6 +1413,7 @@ export class MemoryImportService {
           if (
             (await exists(stage)) &&
             !(await this.hasPublishedRecord(
+              scopeState,
               root,
               key,
               previous,
@@ -1560,40 +1589,48 @@ export class MemoryImportService {
             throw new Error(
               'Project knowledge cannot be imported into user memory.',
             );
+          if (section.scope === 'project' && parsed.type === 'user')
+            throw new Error(
+              'User-only knowledge cannot be imported into project memory.',
+            );
           const bodyDigest = digest(parsed.body.trim());
           for (const [sourceId, record] of Object.entries(ledger)) {
             const matchingOutputs = record.outputs.filter(
               (output) => output.bodyDigest === bodyDigest,
             );
             if (matchingOutputs.length > 0) {
-              // Publication moves the stage into the memory root, so an
-              // intent that never created outputs imported nothing.
-              if (
-                record.phase === 'intent' &&
-                !(await this.hasPublishedRecord(
-                  root,
-                  sourceId,
-                  record,
-                  section.scope,
-                ))
-              )
-                continue;
-              // In harness mode, a partially published intent may have landed
-              // output 0 while output 1 failed mid-publish; only treat a
-              // matching output as conflicting when that output itself landed
-              // and was subsequently modified (never when it never landed).
-              const outputsToCheck =
-                harnessMode && record.phase === 'intent'
-                  ? matchingOutputs
-                  : record.outputs;
-              for (const output of outputsToCheck) {
-                if (
-                  harnessMode &&
-                  record.phase === 'intent' &&
-                  !(await exists(path.join(root, output.relativePath)))
+              let outputsToCheck = record.outputs;
+              if (record.phase === 'intent') {
+                if (harnessMode) {
+                  // In harness mode, a partially published intent may have
+                  // landed output 0 (removing its stage copy) while output 1
+                  // remained staged. Check only matching outputs that actually
+                  // landed, so edited/deleted landed outputs still conflict
+                  // while unpublished outputs do not block unrelated imports.
+                  const landed = await this.landedIntentOutputs(
+                    scopeState,
+                    root,
+                    record,
+                    section.scope,
+                  );
+                  if (landed.size === 0) continue;
+                  outputsToCheck = matchingOutputs.filter((output) =>
+                    landed.has(output.relativePath),
+                  );
+                  if (outputsToCheck.length === 0) continue;
+                } else if (
+                  !(await this.hasPublishedRecord(
+                    scopeState,
+                    root,
+                    sourceId,
+                    record,
+                    section.scope,
+                  ))
                 ) {
                   continue;
                 }
+              }
+              for (const output of outputsToCheck) {
                 const file = await this.resolveOutputFile(
                   root,
                   output.relativePath,

@@ -329,8 +329,10 @@ describe('workspace memory edge cases', () => {
       fs.mkdir(userMem, { recursive: true }),
       fs.mkdir(projectMem, { recursive: true }),
     ]);
-    // Seed 201 newer user-scope entries that ALL match "deploy" equally well,
-    // plus an older project-scope entry matching "deploy" and an unmatched one.
+    // Pad each user-scope description so 200 entries exceed the 32 KiB prompt
+    // budget by ~25 KiB regardless of minor length changes, ensuring both the
+    // equal-score matched query and the unmatched query fail without interleave.
+    const pad = 'x'.repeat(210);
     const older = new Date(Date.now() - 120_000);
     const projectTarget = path.join(projectMem, 'proj-deploy-rule.md');
     await fs.writeFile(
@@ -352,7 +354,7 @@ describe('workspace memory edge cases', () => {
       Array.from({ length: 201 }, (_, i) =>
         fs.writeFile(
           path.join(userMem, `user-deploy-${String(i).padStart(3, '0')}.md`),
-          `---\nname: user-deploy-${i}\ndescription: User deploy preference ${i} with extra details\nmetadata:\n  type: user\n---\n\nUser deploy note ${i}.\n`,
+          `---\nname: user-deploy-${i}\ndescription: User deploy preference ${i} ${pad}\nmetadata:\n  type: user\n---\n\nUser deploy note ${i}.\n`,
           'utf8',
         ),
       ),
@@ -369,19 +371,29 @@ describe('workspace memory edge cases', () => {
       cwd: workspace,
       query: 'deploy',
     });
-    expect(prompts[0]).toContain('project/proj-deploy-rule.md');
+    const matchedProjPos = prompts[0]!.indexOf('project/proj-deploy-rule.md');
+    const matchedUserCountBefore =
+      prompts[0]!.slice(0, matchedProjPos).match(/"id":"user\/user-deploy-/g)
+        ?.length ?? 0;
+    expect(matchedProjPos).toBeGreaterThan(-1);
+    expect(matchedUserCountBefore).toBeLessThanOrEqual(2);
     expect(equalScoreRes).toMatchObject({
       summary: 'Forgot 1 memory.',
       touchedScopes: ['project'],
     });
 
-    // Unmatched query must also interleave project candidates into the 32 KiB window.
+    // Unmatched query must also interleave project candidates early in the 32 KiB window.
     nextIds = [];
     await api.forget({
       cwd: workspace,
       query: 'totally-unmatched-needle',
     });
-    expect(prompts[1]).toContain('project/proj-note-');
+    const unmatchedProjPos = prompts[1]!.indexOf('"id":"project/proj-note-');
+    const unmatchedUserCountBefore =
+      prompts[1]!.slice(0, unmatchedProjPos).match(/"id":"user\/user-deploy-/g)
+        ?.length ?? 0;
+    expect(unmatchedProjPos).toBeGreaterThan(-1);
+    expect(unmatchedUserCountBefore).toBeLessThanOrEqual(2);
   });
 
   it('caps query scoring tokens so beyond-cap tokens do not outrank within-cap matches (R2-4)', async () => {

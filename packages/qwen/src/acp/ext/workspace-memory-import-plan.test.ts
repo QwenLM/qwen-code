@@ -371,6 +371,53 @@ describe('workspace memory import/plan', () => {
     ).resolves.toMatchObject({
       items: [{ id: ID_A, decision: 'new' }],
     });
+
+    // R4-2: cover the remaining allowed combinations (project+project, feedback in both scopes).
+    const projectTypeHost = makeHost({
+      runModel: async () =>
+        JSON.stringify({
+          items: [
+            {
+              id: ID_A,
+              decision: 'new',
+              reason: 'project fact',
+              documents: [VALID_DOC.replace('type: user', 'type: project')],
+            },
+          ],
+        }),
+    });
+    await expect(
+      handleWorkspaceMemoryImportPlan(
+        { ...validParams, scope: 'project' },
+        projectTypeHost,
+      ),
+    ).resolves.toMatchObject({
+      items: [{ id: ID_A, decision: 'new' }],
+    });
+
+    const feedbackHost = makeHost({
+      runModel: async () =>
+        JSON.stringify({
+          items: [
+            {
+              id: ID_A,
+              decision: 'new',
+              reason: 'workflow feedback',
+              documents: [VALID_DOC.replace('type: user', 'type: feedback')],
+            },
+          ],
+        }),
+    });
+    for (const scope of ['user', 'project'] as const) {
+      await expect(
+        handleWorkspaceMemoryImportPlan(
+          { ...validParams, scope },
+          feedbackHost,
+        ),
+      ).resolves.toMatchObject({
+        items: [{ id: ID_A, decision: 'new' }],
+      });
+    }
   });
 
   it('validates structured memory frontmatter rules', () => {

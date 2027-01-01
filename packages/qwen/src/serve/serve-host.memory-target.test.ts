@@ -4,11 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getConfigHomeDir, resolveConfigDirectoryNames } from '@qwen-code/core';
+import {
+  Storage,
+  getAutoMemoryDir,
+  getConfigHomeDir,
+  resolveConfigDirectoryNames,
+} from '@qwen-code/core';
 import { qwenServeHost, resolveHarnessConfigHomeDir } from './serve-host.js';
 
 describe('qwenServeHost.resolveMemoryImportTarget', () => {
@@ -33,6 +39,13 @@ describe('qwenServeHost.resolveMemoryImportTarget', () => {
 
   it('resolves harness target inside runtime QWEN_CONFIG_DIR without mutating process globals', async () => {
     const beforeGlobal = getConfigHomeDir();
+    const expectedStorage = new Storage(projectDir);
+    await expectedStorage.initialize();
+    const expectedRel = path.relative(
+      beforeGlobal,
+      getAutoMemoryDir(expectedStorage),
+    );
+
     const target = await qwenServeHost.resolveMemoryImportTarget!(projectDir, {
       ...process.env,
       QWEN_CONFIG_DIR: workspaceConfigDir,
@@ -43,11 +56,60 @@ describe('qwenServeHost.resolveMemoryImportTarget', () => {
     expect(target.userDir).toBe(
       path.join(workspaceConfigDir.normalize('NFC'), 'memory'),
     );
-    expect(target.projectDir.startsWith(target.anchorDir + path.sep)).toBe(
-      true,
-    );
-    expect(target.projectDir.endsWith(path.sep + 'memory')).toBe(true);
+    expect(target.projectDir).toBe(path.join(target.anchorDir, expectedRel));
     expect(getConfigHomeDir()).toBe(beforeGlobal);
+
+    // R4-3: linked git worktrees must derive the exact same project memory key
+    // as the primary clone via the harness Storage identity.
+    const repoDir = path.join(root, 'repo-main');
+    const worktreeDir = path.join(root, 'repo-worktree');
+    await fs.mkdir(repoDir, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    await fs.writeFile(path.join(repoDir, 'README.md'), 'hi\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['commit', '-m', 'init'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['worktree', 'add', '-b', 'wt', worktreeDir], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    const repoStorage = new Storage(repoDir);
+    await repoStorage.initialize();
+    const expectedRepoRel = path.relative(
+      beforeGlobal,
+      getAutoMemoryDir(repoStorage),
+    );
+    const repoTarget = await qwenServeHost.resolveMemoryImportTarget!(repoDir, {
+      ...process.env,
+      QWEN_CONFIG_DIR: workspaceConfigDir,
+    });
+    const wtTarget = await qwenServeHost.resolveMemoryImportTarget!(
+      worktreeDir,
+      {
+        ...process.env,
+        QWEN_CONFIG_DIR: workspaceConfigDir,
+      },
+    );
+    expect(repoTarget.projectDir).toBe(
+      path.join(workspaceConfigDir.normalize('NFC'), expectedRepoRel),
+    );
+    expect(wtTarget.projectDir).toBe(repoTarget.projectDir);
   });
 
   it('honors QWEN_CLI_HOME and HOME overrides from runtime env', async () => {

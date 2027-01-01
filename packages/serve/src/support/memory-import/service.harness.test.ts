@@ -127,6 +127,15 @@ describe('MemoryImportService with harness layout target', () => {
     return Storage.runWithResolvedRuntimeBaseDir(runtimeDir, fn);
   }
 
+  function harnessTarget() {
+    return {
+      layout: 'harness' as const,
+      userDir: userMemoryDir,
+      projectDir: projectMemoryDir,
+      anchorDir: configHome,
+    };
+  }
+
   it('writes flat files to harness roots, preserves native metadata.type files and MEMORY.md entries, and works when runtimeDir != configHome', () =>
     inRuntime(async () => {
       await fs.mkdir(userMemoryDir, { recursive: true });
@@ -185,12 +194,7 @@ describe('MemoryImportService with harness layout target', () => {
 
       const svc = new MemoryImportService({
         projectRoot: projectDir,
-        target: {
-          layout: 'harness',
-          userDir: userMemoryDir,
-          projectDir: projectMemoryDir,
-          anchorDir: configHome,
-        },
+        target: harnessTarget(),
         assertActive: () => {},
         propose,
       });
@@ -293,12 +297,7 @@ describe('MemoryImportService with harness layout target', () => {
 
       const svc = new MemoryImportService({
         projectRoot: projectDir,
-        target: {
-          layout: 'harness',
-          userDir: userMemoryDir,
-          projectDir: projectMemoryDir,
-          anchorDir: configHome,
-        },
+        target: harnessTarget(),
         assertActive: () => {},
         propose: vi.fn(async (input: MemoryImportModelInput) => ({
           items: input.sources.map((s) => ({
@@ -482,12 +481,7 @@ describe('MemoryImportService with harness layout target', () => {
 
       const svc = new MemoryImportService({
         projectRoot: projectDir,
-        target: {
-          layout: 'harness',
-          userDir: userMemoryDir,
-          projectDir: projectMemoryDir,
-          anchorDir: configHome,
-        },
+        target: harnessTarget(),
         assertActive: () => {},
         propose: vi.fn(async (input: MemoryImportModelInput) => ({
           items: input.sources.map((s) => ({
@@ -573,12 +567,7 @@ describe('MemoryImportService with harness layout target', () => {
       let proposeDocs: string[] = [doc1, doc2];
       const svc = new MemoryImportService({
         projectRoot: projectDir,
-        target: {
-          layout: 'harness',
-          userDir: userMemoryDir,
-          projectDir: projectMemoryDir,
-          anchorDir: configHome,
-        },
+        target: harnessTarget(),
         assertActive: () => {},
         propose: vi.fn(async (input: MemoryImportModelInput) => ({
           items: input.sources.map((s) => ({
@@ -676,12 +665,7 @@ describe('MemoryImportService with harness layout target', () => {
       const makeSvc = () =>
         new MemoryImportService({
           projectRoot: projectDir,
-          target: {
-            layout: 'harness',
-            userDir: userMemoryDir,
-            projectDir: projectMemoryDir,
-            anchorDir: configHome,
-          },
+          target: harnessTarget(),
           assertActive: () => {},
           propose: vi.fn(async (input: MemoryImportModelInput) => ({
             items: input.sources.map((s) => ({
@@ -777,12 +761,7 @@ describe('MemoryImportService with harness layout target', () => {
       try {
         const svc = new MemoryImportService({
           projectRoot: projectDir,
-          target: {
-            layout: 'harness',
-            userDir: userMemoryDir,
-            projectDir: projectMemoryDir,
-            anchorDir: configHome,
-          },
+          target: harnessTarget(),
           assertActive: () => {},
           propose: vi.fn(async (input: MemoryImportModelInput) => ({
             items: input.sources.map((s) => ({
@@ -842,12 +821,7 @@ describe('MemoryImportService with harness layout target', () => {
       try {
         const svc = new MemoryImportService({
           projectRoot: projectDir,
-          target: {
-            layout: 'harness',
-            userDir: userMemoryDir,
-            projectDir: projectMemoryDir,
-            anchorDir: configHome,
-          },
+          target: harnessTarget(),
           assertActive: () => {},
           propose: vi.fn(async (input: MemoryImportModelInput) => ({
             items: input.sources.map((s) => ({
@@ -874,6 +848,148 @@ describe('MemoryImportService with harness layout target', () => {
         expect(files.some((f) => f.endsWith('.tmp'))).toBe(false);
         const stat = await fs.stat(path.join(userMemoryDir, imported));
         expect(stat.mode & 0o777).toBe(0o600);
+      } finally {
+        fsInterceptors.rename = null;
+      }
+    }));
+
+  it('blocks recreating a landed-then-edited or landed-then-deleted partial-intent output and rejects type: user in project scope (R4-1, R3-2)', () =>
+    inRuntime(async () => {
+      await fs.mkdir(userMemoryDir, { recursive: true });
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [{ path: 'MEMORY.md', content: '# Pair\nTwo user facts.' }],
+      };
+      const section = previewSource(source).sections.find((s) => s.selectable)!;
+      const doc1 = USER_DOC;
+      const doc2 = USER_DOC.replace('Prefers pnpm', 'Prefers vitest').replace(
+        'Always use pnpm.',
+        'Always use vitest.',
+      );
+
+      let failSecondOnce = true;
+      fsInterceptors.rename = async (oldPath, newPath, realRename) => {
+        if (failSecondOnce && newPath.endsWith(`imported-${section.id}-1.md`)) {
+          failSecondOnce = false;
+          const err = new Error('ENOSPC') as NodeJS.ErrnoException;
+          err.code = 'ENOSPC';
+          throw err;
+        }
+        return realRename(oldPath, newPath);
+      };
+
+      let proposeDocs = [doc1, doc2];
+      const svc = new MemoryImportService({
+        projectRoot: projectDir,
+        target: harnessTarget(),
+        assertActive: () => {},
+        propose: vi.fn(async (input: MemoryImportModelInput) => ({
+          items: input.sources.map((s) => ({
+            id: s.id,
+            decision: 'new' as const,
+            reason: 'Facts',
+            documents: proposeDocs,
+          })),
+        })),
+      });
+
+      try {
+        const first = await svc.submit(
+          source,
+          [{ id: section.id, scope: 'user' }],
+          'r4-1-mid-crash',
+        );
+        expect((await svc.idle(first.id)).items[0]?.status).toBe('failed');
+        const landedPath = path.join(
+          userMemoryDir,
+          `imported-${section.id}-0.md`,
+        );
+        expect(await fs.readdir(userMemoryDir)).toEqual([
+          `imported-${section.id}-0.md`,
+        ]);
+
+        // User edits landed output: unrelated import and fresh retry must both conflict.
+        await fs.writeFile(
+          landedPath,
+          doc1.replace('Always use pnpm.', 'Edited by user: use yarn.'),
+          'utf8',
+        );
+        const otherSource = {
+          version: 1,
+          source: 'codex',
+          files: [{ path: 'memory_summary.md', content: '# Other\nUse pnpm.' }],
+        };
+        const otherSection = previewSource(otherSource).sections.find(
+          (s) => s.selectable,
+        )!;
+        proposeDocs = [doc1];
+        const editConflict = await svc.idle(
+          (
+            await svc.submit(
+              otherSource,
+              [{ id: otherSection.id, scope: 'user' }],
+              'r4-1-edit-other',
+            )
+          ).id,
+        );
+        expect(editConflict.items[0]?.status).toBe('conflict');
+        expect(editConflict.items[0]?.reason).toContain(
+          'Previously edited or forgotten',
+        );
+        expect(await fs.readdir(userMemoryDir)).toEqual([
+          `imported-${section.id}-0.md`,
+        ]);
+
+        const freshRetry = await svc.idle(
+          (
+            await svc.submit(
+              source,
+              [{ id: section.id, scope: 'user' }],
+              'r4-1-edit-fresh',
+            )
+          ).id,
+        );
+        expect(freshRetry.items[0]?.status).toBe('conflict');
+        expect(freshRetry.items[0]?.reason).toContain(
+          'Previously imported memory was edited or forgotten',
+        );
+
+        // User deletes landed output: unrelated import must still conflict (no resurrection).
+        await fs.unlink(landedPath);
+        const delConflict = await svc.idle(
+          (
+            await svc.submit(
+              otherSource,
+              [{ id: otherSection.id, scope: 'user' }],
+              'r4-1-del-other',
+            )
+          ).id,
+        );
+        expect(delConflict.items[0]?.status).toBe('conflict');
+        expect(await fs.readdir(userMemoryDir)).toEqual([]);
+
+        // R3-2: daemon respectsImportScope rejects type: user in project scope.
+        const projSource = {
+          version: 1,
+          source: 'codex',
+          files: [{ path: 'MEMORY.md', content: '# UserPref\nUse pnpm.' }],
+        };
+        const projSection = previewSource(projSource).sections.find(
+          (s) => s.selectable,
+        )!;
+        proposeDocs = [USER_DOC];
+        const badProj = await svc.idle(
+          (
+            await svc.submit(
+              projSource,
+              [{ id: projSection.id, scope: 'project' }],
+              'r3-2-user-in-proj',
+            )
+          ).id,
+        );
+        expect(badProj.items[0]?.status).toBe('failed');
+        expect(badProj.items[0]?.reason).toContain('user-only knowledge');
       } finally {
         fsInterceptors.rename = null;
       }

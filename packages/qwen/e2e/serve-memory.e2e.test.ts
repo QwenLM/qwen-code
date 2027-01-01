@@ -167,6 +167,22 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       'Always use bun instead of npm.',
       '',
     ].join('\n');
+    const importProjectDoc = [
+      '---',
+      'name: Run typecheck before merging',
+      'description: "IMPORT-MARKER-PROJECT-TYPECHECK always run typecheck"',
+      'type: project',
+      'category: testing_standard',
+      'keywords:',
+      '  - "typecheck"',
+      '  - "merge gate"',
+      'usage_scenarios:',
+      '  - "preparing a pull request"',
+      '---',
+      '',
+      'Always run npm run typecheck before merging changes.',
+      '',
+    ].join('\n');
 
     const script = [
       // 1. remember (project scope, no session)
@@ -193,9 +209,11 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       ),
       // 3. forget (user scope, no session)
       reply(JSON.stringify({ ids: ['user/editor-choice.md'] })),
-      // 4. import/plan (patched once preview returns section id, no session)
-      reply('placeholder'),
-      // 5. new session prompt after remember + import
+      // 4. import/plan user scope (patched once preview returns section ids, no session)
+      reply('placeholder-user'),
+      // 5. import/plan project scope (patched once preview returns section ids, no session)
+      reply('placeholder-project'),
+      // 6. new session prompt after remember + user/project import
       reply('IMPORT-RECALL-OK'),
     ];
     const fake = await startFakeModel(script);
@@ -310,7 +328,7 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       code: 'ENOENT',
     });
 
-    // 4. Full memory import flow with ZERO active sessions.
+    // 4. Full memory import flow (both user and project scopes) with ZERO active sessions.
     const workspaceId = encodeURIComponent(sandbox.project);
     const importSource = {
       version: 1,
@@ -318,7 +336,13 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       files: [
         {
           path: 'MEMORY.md',
-          content: '# Preferences\nI always use bun instead of npm.',
+          content: [
+            '# Preferences',
+            'I always use bun instead of npm.',
+            '',
+            '# Project Convention',
+            'Always run npm run typecheck before merging changes.',
+          ].join('\n'),
         },
       ],
     };
@@ -330,20 +354,33 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     const previewBody = await previewRes.text();
     expect(previewRes.status, previewBody).toBe(200);
     const preview = JSON.parse(previewBody) as {
-      sections: Array<{ id: string; selectable: boolean }>;
+      sections: Array<{ id: string; title?: string; selectable: boolean }>;
     };
-    const selectable = preview.sections.find((s) => s.selectable);
-    expect(selectable).toBeDefined();
-    const importSectionId = selectable!.id;
+    const selectableSections = preview.sections.filter((s) => s.selectable);
+    expect(selectableSections).toHaveLength(2);
+    const userSectionId = selectableSections[0]!.id;
+    const projectSectionId = selectableSections[1]!.id;
 
     script[3] = reply(
       JSON.stringify({
         items: [
           {
-            id: importSectionId,
+            id: userSectionId,
             decision: 'new',
             reason: 'Durable preference',
             documents: [importSourceDoc],
+          },
+        ],
+      }),
+    );
+    script[4] = reply(
+      JSON.stringify({
+        items: [
+          {
+            id: projectSectionId,
+            decision: 'new',
+            reason: 'Durable project convention',
+            documents: [importProjectDoc],
           },
         ],
       }),
@@ -354,7 +391,10 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       'POST',
       {
         source: importSource,
-        selection: [{ id: importSectionId, scope: 'user' }],
+        selection: [
+          { id: userSectionId, scope: 'user' },
+          { id: projectSectionId, scope: 'project' },
+        ],
         idempotencyKey: 'e2e-import-no-session',
       },
     );
@@ -374,12 +414,15 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       }
       return body.status === 'completed' ? body : undefined;
     });
-    expect(imported.items[0]?.status).toBe('added');
+    expect(imported.items.map((item) => item.status)).toEqual([
+      'added',
+      'added',
+    ]);
 
     // Confirm zero session transcripts were created before opening a real session.
     expect(await listTranscriptJsonlFiles(sandbox.home)).toEqual([]);
 
-    // 5. Open a NEW session and verify it injects both remembered project memory and imported user memory.
+    // 5. Open a NEW session and verify it injects remembered project memory and imported user + project memories.
     const created = await createSession(url, SESSION_NEW);
     expect(created.status).toBe(200);
     const { clientId } = (await created.json()) as { clientId: string };
@@ -418,6 +461,7 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     expect(newSessionReq).toBeDefined();
     const serialized = JSON.stringify(newSessionReq!.messages);
     expect(serialized).toContain('IMPORT-MARKER-BUN');
+    expect(serialized).toContain('IMPORT-MARKER-PROJECT-TYPECHECK');
     expect(serialized).toContain('REMEMBER-MARKER-RELEASE');
 
     await stop();
