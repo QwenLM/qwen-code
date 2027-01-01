@@ -3,14 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type MouseEvent,
-  type RefObject,
-} from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { SquareTerminalIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -50,7 +43,6 @@ export interface TerminalScope {
   cwd: string;
   sessionId?: string;
   routeKind?: 'legacy' | 'qualified';
-  addButtonRef?: RefObject<HTMLButtonElement | null>;
   catalog?: {
     client: DaemonClient;
     saved: (sessionId: string) => readonly Tab[];
@@ -63,8 +55,7 @@ export function useTerminalManager(scope?: TerminalScope) {
   const [open, setOpen] = useState(false);
   const focus = useRef<(() => void) | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const internalAddButtonRef = useRef<HTMLButtonElement>(null);
-  const addButtonRef = scope?.addButtonRef ?? internalAddButtonRef;
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const emptyActionFocus = useRef<HTMLButtonElement>(null);
   const pendingMenuOpen = useRef(false);
   useEffect(() => {
@@ -235,8 +226,8 @@ export function createTerminalJump() {
     cancel() {
       pending = undefined;
     },
-    isPending() {
-      return pending !== undefined;
+    isPending(key: string) {
+      return pending?.key === key && pending.current();
     },
     take(key: string, tabs: ArtifactPanelTab[], superseded = false) {
       const jump = pending;
@@ -420,6 +411,7 @@ export function TerminalResources({
                 <Button
                   size="sm"
                   variant="outline"
+                  className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   aria-label={`${t('common.open')}: ${owner} · ${tab.title}`}
                   onClick={() => {
                     afterClose.current = target
@@ -439,6 +431,7 @@ export function TerminalResources({
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                     data-terminal-manager-close=""
                     aria-label={`${t('terminal.tabs.close')}: ${tab.title}`}
                     onClick={(event) => {
@@ -478,7 +471,6 @@ export function createTerminalJumpScope(
     enabled,
     cwd,
     runtime: { workspace, connection, sidebarOptions },
-    addButtonRef,
     panels,
     keyFor,
     load,
@@ -497,7 +489,6 @@ export function createTerminalJumpScope(
       connection: { sessionId?: string };
       sidebarOptions: { enabled: boolean };
     };
-    addButtonRef?: RefObject<HTMLButtonElement | null>;
     panels: { current: Record<string, { tabs: readonly Tab[] }> };
     keyFor: (id: string, cwd: string) => string | undefined;
     load: (id: string, cwd: string) => Promise<void>;
@@ -507,7 +498,7 @@ export function createTerminalJumpScope(
     fallback: string;
   },
 ) {
-  const scope = jump.scope({
+  return jump.scope({
     enabled,
     cwd,
     sessionId: connection.sessionId,
@@ -536,7 +527,6 @@ export function createTerminalJumpScope(
       pushToast('error', fallback);
     },
   });
-  return scope && { ...scope, addButtonRef };
 }
 
 export function isTerminalWorkspaceAvailable(
@@ -552,16 +542,4 @@ export function isTerminalWorkspaceAvailable(
       (workspace) => workspace.trusted && workspace.cwd === panelWorkspaceCwd,
     )
   );
-}
-
-export function useFocus(floating: boolean, open: boolean) {
-  const addButtonRef = useRef<HTMLButtonElement>(null);
-  const previousFloatingRef = useRef(floating);
-  useLayoutEffect(() => {
-    if (previousFloatingRef.current === floating) return;
-    previousFloatingRef.current = floating;
-    if (!open || document.activeElement !== document.body) return;
-    addButtonRef.current?.focus();
-  }, [floating, open]);
-  return addButtonRef;
 }

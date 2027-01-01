@@ -587,6 +587,7 @@ export function TerminalPanel({
               <Button
                 size="sm"
                 variant="outline"
+                className={touch ? 'h-[44px] min-w-[44px]' : undefined}
                 onClick={(event) => onManage(event.currentTarget)}
               >
                 {terminalResources[language].manage}

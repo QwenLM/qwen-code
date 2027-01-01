@@ -766,6 +766,7 @@ interface ArtifactPanelProps {
   deferSubagentMount?: boolean;
   onClose: () => void;
   variant?: 'docked' | 'drawer';
+  handoffFocusRef?: React.RefObject<HTMLButtonElement | null>;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
 }
@@ -989,6 +990,7 @@ export function ArtifactPanel({
   deferSubagentMount = false,
   onClose,
   variant = 'docked',
+  handoffFocusRef,
   fullscreen = false,
   onToggleFullscreen,
 }: ArtifactPanelProps) {
@@ -1588,7 +1590,8 @@ export function ArtifactPanel({
       activeTabId={activeTabId}
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
-      addButtonRef={terminalScope?.addButtonRef ?? manager.addButtonRef}
+      addButtonRef={manager.addButtonRef}
+      handoffFocusRef={handoffFocusRef}
       onAddMenuCloseAutoFocus={manager.onMenuCloseAutoFocus}
       menuEntries={menuEntries}
       menuTriggerRef={rename.menuTriggerRef}

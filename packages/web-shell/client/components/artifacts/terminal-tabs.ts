@@ -64,7 +64,7 @@ export function useTerminalTabs({
   panelStateKey: string | undefined;
   restoredKeyRef: { readonly current: string | undefined };
   restoring?: boolean;
-  terminalJumpPending?: () => boolean;
+  terminalJumpPending?: (panelStateKey: string) => boolean;
   workspaceCwd?: string;
   sessionId?: string;
   setTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>;
@@ -78,7 +78,7 @@ export function useTerminalTabs({
     () =>
       !!panelStateKey &&
       (restoredKeyRef.current === panelStateKey ||
-        (!restoring && !!terminalJumpPending?.())),
+        (!restoring && !!terminalJumpPending?.(panelStateKey))),
     [panelStateKey, restoredKeyRef, restoring, terminalJumpPending],
   );
   const createTerminalTab = useCallback(

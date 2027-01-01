@@ -390,7 +390,7 @@ it('keeps preview focus over search and returns to search when the preview close
   )!;
   expect(document.activeElement).toBe(cancel);
   click('search');
-  const search = host.querySelector('input')!;
+  expect(host.querySelector('input')).not.toBeNull();
   expect(document.activeElement).toBe(cancel);
   // Toggling search closed keeps the preview and Cancel; reopening keeps Cancel.
   click('search');

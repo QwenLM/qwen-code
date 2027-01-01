@@ -163,10 +163,27 @@ async function dismissWithEscape(
 it('returns focus to Add panel when Escape dismisses the terminal manager', async () => {
   renderMenu();
   const dialog = await openManagerFromMenu(document);
-  await dismissWithEscape(
-    dialog,
-    container.querySelector('button[aria-label="Add panel"]'),
+  const add = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  )!;
+  await dismissWithEscape(dialog, add);
+  act(() =>
+    add.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
   );
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+  expect(menu).not.toBeNull();
+  await act(async () =>
+    menu.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    ),
+  );
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(add);
+  });
 });
 
 it('offers the terminal manager from an empty panel and restores focus', async () => {

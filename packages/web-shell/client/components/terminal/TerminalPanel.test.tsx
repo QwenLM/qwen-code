@@ -257,8 +257,10 @@ describe('TerminalPanel', () => {
       const alert = container.querySelector('[role="alert"]');
       if (!notice) return expect(alert).toBeNull();
       expect(alert?.textContent).toContain(notice);
-      act(() => alert?.querySelector('button')?.click());
-      expect(manage).toHaveBeenCalledOnce();
+      const button = alert?.querySelector('button');
+      expect(button).toBeInstanceOf(HTMLButtonElement);
+      act(() => button!.click());
+      expect(manage).toHaveBeenCalledExactlyOnceWith(button);
       expect(FakeWebSocket.instances).toHaveLength(1);
       expect(
         FakeWebSocket.instances.some(

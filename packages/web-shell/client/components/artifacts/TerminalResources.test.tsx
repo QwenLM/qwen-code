@@ -11,7 +11,11 @@ import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import { I18nProvider } from '../../i18n';
 import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
-import { createTerminalJump, TerminalResources } from './TerminalResources';
+import {
+  createTerminalJump,
+  TerminalResources,
+  type TerminalScope,
+} from './TerminalResources';
 
 vi.mock('../../session-catalog/session-catalog-store', () => ({
   loadSessionCatalogOnce: vi.fn(),
@@ -168,29 +172,47 @@ it('returns fallback focus when a remote terminal open closes the manager', asyn
   });
   expect(focusSelected).not.toHaveBeenCalled();
 });
-it('reloads the catalog when the available route changes for the same client', async () => {
-  vi.mocked(loadSessionCatalogOnce)
-    .mockResolvedValueOnce({ sessions: [] })
-    .mockResolvedValueOnce({ sessions: [] });
-  const tree = (routeKind: 'legacy' | 'qualified') => (
-    <I18nProvider language="en">
-      <TerminalResources
-        scope={{ cwd, sessionId: 'current', routeKind, catalog }}
-        tabs={[tab]}
-        onClose={onClose}
-        onSelect={onSelect}
-        dismiss={vi.fn()}
-      />
-    </I18nProvider>
-  );
-  await act(async () => root.render(tree('legacy')));
-  await act(async () => root.render(tree('qualified')));
-  expect(loadSessionCatalogOnce).toHaveBeenLastCalledWith(
-    catalog.client,
-    expect.objectContaining({ routeKind: 'qualified' }),
-    { fresh: true },
-  );
-});
+it.each([
+  { routeKind: 'qualified' },
+  { cwd: '/other' },
+  { catalog: { ...catalog, client: {} as DaemonClient } },
+] satisfies Partial<TerminalScope>[])(
+  'reloads the catalog when its scope changes to %j',
+  async (update) => {
+    vi.mocked(loadSessionCatalogOnce)
+      .mockResolvedValueOnce({ sessions: [] })
+      .mockResolvedValueOnce({ sessions: [] });
+    const initialScope: TerminalScope = {
+      cwd,
+      sessionId: 'current',
+      routeKind: 'legacy',
+      catalog,
+    };
+    const tree = (scope: TerminalScope) => (
+      <I18nProvider language="en">
+        <TerminalResources
+          scope={scope}
+          tabs={[tab]}
+          onClose={onClose}
+          onSelect={onSelect}
+          dismiss={vi.fn()}
+        />
+      </I18nProvider>
+    );
+    const nextScope = { ...initialScope, ...update };
+    await act(async () => root.render(tree(initialScope)));
+    await act(async () => root.render(tree(nextScope)));
+    expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(2);
+    expect(loadSessionCatalogOnce).toHaveBeenLastCalledWith(
+      nextScope.catalog!.client,
+      expect.objectContaining({
+        routeKind: nextScope.routeKind,
+        workspaceCwd: nextScope.cwd,
+      }),
+      { fresh: true },
+    );
+  },
+);
 it('clears displayed remote rows while a changed route is loading', async () => {
   let resolveQualified!: (
     value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
@@ -376,8 +398,8 @@ it('restarts duplicate-title numbering for each owner group', async () => {
     ],
   });
   catalog.saved.mockReturnValueOnce([
-    { ...tab, id: 'terminal:remote-one', title: 'Tests' },
-    { ...tab, id: 'terminal:remote-two', title: 'Tests' },
+    { ...tab, id: 'terminal:remote-one' },
+    { ...tab, id: 'terminal:remote-two' },
   ]);
   const dialog = await render(true, [
     tab,
@@ -395,8 +417,8 @@ it('restarts duplicate-title numbering for each owner group', async () => {
     'Open: Current session · Build · #2',
   ]);
   expect(labels('Open: Project B')).toEqual([
-    'Open: Project B · Tests · #1',
-    'Open: Project B · Tests · #2',
+    'Open: Project B · Build · #1',
+    'Open: Project B · Build · #2',
   ]);
 });
 it('distinguishes local close actions without renaming the saved tabs', async () => {
@@ -552,8 +574,11 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(remote.saved('missing-session')).toEqual([]);
   remote.locate('other', tab.id);
   expect(load).toHaveBeenCalledWith('other', cwd);
+  expect(jump.isPending(key)).toBe(true);
+  expect(jump.isPending('wrong')).toBe(false);
   expect(jump.take('wrong', [tab])).toBeUndefined();
   expect(jump.take(key, [tab])).toBe(tab.id);
+  expect(jump.isPending(key)).toBe(false);
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
   expect(jump.take(key, [tab], true)).toBeUndefined();
@@ -563,6 +588,7 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
   invocation.current++;
+  expect(jump.isPending(key)).toBe(false);
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
   expect(jump.take(key, [{ ...tab, workspaceCwd: '/other' }])).toBeUndefined();
