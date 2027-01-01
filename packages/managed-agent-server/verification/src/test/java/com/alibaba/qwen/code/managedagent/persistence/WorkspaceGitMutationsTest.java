@@ -202,7 +202,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         boolean branch = "switchBranch".equals(operation);
         boolean refs = commit || "createBranch".equals(operation);
         return Map.of("head", (branch || commit) && OTHER.equals(value) ? NEXT : HEAD,
-                "symbolicRef", branch ? branchRef(OTHER.equals(value) ? "topic" : "main") : value, "refs", refs ? value : VERSION,
+                "symbolicRef", branch ? branchRef(OTHER.equals(value) ? "topic" : "main") : VERSION, "refs", refs ? value : VERSION,
                 "index", Set.of("stage", "unstage").contains(operation) ? value : VERSION,
                 "config", operation.toString().endsWith("Remote") ? value : VERSION, "files", VERSION);
     }
@@ -561,7 +561,8 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
 
     @ParameterizedTest
     @ValueSource(strings = {"sameCommit", "differentCommitAndTree", "missingSwitchCapability", "lostSwitchCapability",
-            "planMutatesRefs", "planMutatesConfig", "planMutatesFiles", "planUnchangedSymbolicRef"})
+            "planMutatesRefs", "planMutatesConfig", "planMutatesFiles", "planUnchangedSymbolicRef", "planWrongBranch",
+            "planDetached"})
     void localSwitchBranchDispatchBoundary(String mode) throws Exception {
         var request = request("switchBranch");
         var supervisor = mock(LocalGitSupervisor.class);
@@ -592,7 +593,11 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         }
         var before = snapshot("switchBranch", VERSION);
         var intended = new HashMap<>(before);
-        if (!mode.equals("planUnchangedSymbolicRef")) {
+        if (mode.equals("planWrongBranch")) {
+            intended.put("symbolicRef", branchRef("other"));
+        } else if (mode.equals("planDetached")) {
+            intended.put("symbolicRef", DigestUtils.sha256Hex("HEAD"));
+        } else if (!mode.equals("planUnchangedSymbolicRef")) {
             intended.put("symbolicRef", branchRef("topic"));
         }
         if (mode.equals("differentCommitAndTree")) {
