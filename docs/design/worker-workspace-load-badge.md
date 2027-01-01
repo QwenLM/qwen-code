@@ -42,7 +42,7 @@ In Local Managed Agent, a workspace can execute on a remote Personal Worker node
 ## Constraints and risks
 
 - Gateways without capacity data still report reachability. Do not infer occupancy from reachability.
-- An open workspace picker must not use a cached online binding if the matching catalog loses the node or denies access. Keep the selection unavailable until confirmed again. Hosts without a supported catalog retain their independent binding flow.
+- In both the inline picker and the separate binding dialog, keep the selected worker and directory when a refresh loses the node or fails. Disable probing and creation until the same worker is confirmed again or the user chooses a different target. A manual refresh must never select the local host or a spare worker. Hosts without a supported catalog retain their independent binding flow.
 - Capacity fields are trusted only after integer and range checks in the resolver.
 - Remote workers may share a node; occupancy is per node, not per workspace.
 
@@ -50,7 +50,7 @@ In Local Managed Agent, a workspace can execute on a remote Personal Worker node
 
 - Unit tests cover idle, active, saturated, draining precedence, all six locales, tooltip text, and the header accessible name.
 - A real Chromium harness at 280 px and 360 px confirms a long node name truncates before the busy suffix in light and dark themes.
-- Without capacity, verify that the badge refreshes reachability every 30 seconds while visible and shows no occupancy. With the picker open, remove a node or deny access and check that browsing and creation stop without switching targets.
+- Without capacity, verify that the badge refreshes reachability every 30 seconds while visible and shows no occupancy. Remove a node or deny access with each form open. Check manual refresh and keyboard submission, then restore the node and verify the submitted worker ID and directory.
 - Check the desktop picker and touch drawer with a long name, and a Russian draining node beside the session phase at 320 and 390 px.
 - Change occupancy from full to idle and back without remounting. Verify that hidden tabs, disabled/unsupported catalogs, confirmed-empty catalogs, and initial permanent 4xx failures produce no periodic or visibility requests; gateways without capacity drop from 10-second capacity polling to 30-second reachability checks; transient node lookup failures transition non-revoked nodes to `UNKNOWN` with last-known state instead of freezing on `ONLINE`; and an initial transient `/nodes` failure re-probes boundedly and on visibility return to complete the first `/workspaces` lookup once `/nodes` recovers.
 

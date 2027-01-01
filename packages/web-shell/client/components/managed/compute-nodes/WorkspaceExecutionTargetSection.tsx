@@ -273,7 +273,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
           <p role="status" className="min-w-0 flex-1">
             {copy.nodeLookupFailed}
           </p>
-          {onRefreshNodes && (
+          {onRefreshNodes && target === 'local' && (
             <Button
               type="button"
               variant="ghost"
@@ -334,7 +334,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
               const state = resolvePersonalWorkerNodeState(node);
               const online = state === 'ONLINE';
               const isSelected =
-                online && selectedOnlineNode?.nodeId === node.nodeId;
+                (selectedOnlineNode?.nodeId ?? selectedNodeId) === node.nodeId;
               const nodeName = node.displayName?.trim() || node.nodeId;
               const firstRoot = node.allowedRoots[0];
               const extraRootCount = Math.max(0, node.allowedRoots.length - 1);
@@ -353,10 +353,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                   role="radio"
                   aria-checked={isSelected}
                   tabIndex={
-                    isSelected ||
-                    (!selectedOnlineNode && node === onlineNodes[0])
-                      ? 0
-                      : -1
+                    node === (selectedOnlineNode ?? onlineNodes[0]) ? 0 : -1
                   }
                   disabled={disabled || !online}
                   data-testid="workspace-remote-node-option"
@@ -423,7 +420,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             })}
           </div>
 
-          {onlineNodes.length === 0 && (
+          {!error && onlineNodes.length === 0 && (
             <p
               role="status"
               className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"

@@ -511,6 +511,91 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     await clickButton('app-repo');
   }
 
+  it.each(['local', 'spare', 'failure'])(
+    'keeps the remote draft when refreshing the binding list (%s)',
+    async (scenario) => {
+      const { listNodes, probeDirectory, createPersonalWorkspace } =
+        setupIsolationConflict();
+      const binding = provider.workspaceBinding!;
+      if (scenario === 'spare') {
+        vi.mocked(binding.list).mockResolvedValue({
+          data: [],
+          supported: true,
+          canCreateWorkspace: false,
+        });
+      }
+      await openRepo();
+      await enterName('My project');
+      const spare = {
+        ...makeNode(),
+        nodeId: 'spare',
+        displayName: 'spare',
+        allowedRoots: ['/spare'],
+      };
+      if (scenario === 'failure') {
+        listNodes.mockRejectedValueOnce(new Error('Forbidden'));
+      } else {
+        listNodes.mockResolvedValueOnce({ supported: true, nodes: [spare] });
+      }
+      const path = () =>
+        document.querySelector<HTMLInputElement>(
+          '#managed-personal-worker-path',
+        );
+      const submit = () =>
+        [...document.querySelectorAll('button')].find(
+          (button) => button.textContent?.trim() === 'Create workspace',
+        )!;
+      const refresh = () =>
+        act(async () => {
+          document
+            .querySelector<HTMLButtonElement>(
+              '[data-testid="workspace-remote-nodes-refresh"]',
+            )!
+            .click();
+        });
+      await refresh();
+      expect(
+        [...document.querySelectorAll('button')].filter(
+          (button) => button.textContent?.trim() === 'Refresh nodes',
+        ),
+      ).toHaveLength(1);
+      const selected = document.querySelector<HTMLButtonElement>(
+        '[data-node-id="pwn_mac_1"]',
+      )!;
+      expect(selected.getAttribute('aria-checked')).toBe('true');
+      expect(selected.disabled).toBe(true);
+      expect(selected.tabIndex).toBe(-1);
+      expect(path()?.value).toBe('/Users/alice/Work/app-repo');
+      expect(path()?.disabled).toBe(true);
+      expect(submit().disabled).toBe(true);
+      await act(async () => submit().form!.requestSubmit());
+      expect(binding.createWorkspace).not.toHaveBeenCalled();
+      expect(probeDirectory).not.toHaveBeenCalled();
+      expect(createPersonalWorkspace).not.toHaveBeenCalled();
+
+      if (scenario === 'spare') {
+        const alternative = document.querySelector<HTMLButtonElement>(
+          '[data-node-id="spare"]',
+        )!;
+        expect(alternative.tabIndex).toBe(0);
+        expect(alternative.getAttribute('aria-checked')).toBe('false');
+        await act(async () => alternative.click());
+      } else {
+        await refresh();
+      }
+      expect(submit().disabled).toBe(false);
+      await clickButton('Create workspace');
+      expect(createPersonalWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nodeId: scenario === 'spare' ? 'spare' : 'pwn_mac_1',
+          path: scenario === 'spare' ? '/spare' : '/Users/alice/Work/app-repo',
+          displayName: 'My project',
+        }),
+        expect.anything(),
+      );
+    },
+  );
+
   it('requires an explicit isolation change before reusing a conflicting workspace', async () => {
     const { createPersonalWorkspace } = setupIsolationConflict();
     await openRepo();

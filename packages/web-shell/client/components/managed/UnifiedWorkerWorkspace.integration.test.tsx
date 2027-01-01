@@ -25,6 +25,7 @@ import {
   type PersonalWorkerCatalogValue,
 } from './compute-nodes/PersonalWorkerCatalogProvider';
 import {
+  notifyPersonalWorkerCatalogRefresh,
   resolvePersonalWorkerWorkspaceMeta,
   subscribePersonalWorkerCatalogRefresh,
 } from './compute-nodes/personal-worker-workspace-meta';
@@ -649,6 +650,19 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
           createdRemoteRecord.canonicalRoot,
         );
       });
+      if (scenario === 'directory picker') {
+        request.mockResolvedValueOnce(jsonResponse({ nodes: [] }));
+        await act(async () => notifyPersonalWorkerCatalogRefresh());
+        for (const selector of [
+          '[data-testid="worker-directory-probe"]',
+          'button[type="submit"]',
+        ]) {
+          expect(
+            portal.querySelector<HTMLButtonElement>(selector)?.disabled,
+          ).toBe(true);
+        }
+        await act(async () => notifyPersonalWorkerCatalogRefresh());
+      }
       await click('[data-testid="worker-directory-probe"]');
       expect(
         portal.querySelector('[data-testid="directory-probe-result"]'),

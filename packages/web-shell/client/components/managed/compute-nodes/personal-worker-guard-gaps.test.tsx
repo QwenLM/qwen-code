@@ -10,6 +10,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import {
+  AppPersonalWorkerBindDialog,
+  type AppPersonalWorkerBridge,
+} from './AppPersonalWorkerBridge';
+import {
   directoryProbeReason,
   PersonalWorkerDirectoryBrowser,
 } from './PersonalWorkerDirectoryBrowser';
@@ -20,7 +24,10 @@ import {
 import { makeWorkerNode, setInputValue } from './personal-worker-test-fixtures';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import { WebShellPortalRootContext } from '../../../portalRoot';
-import type { WorkerGatewayClient } from './worker-gateway-client';
+import type {
+  WorkerGatewayClient,
+  WorkerGatewayNode,
+} from './worker-gateway-client';
 
 async function flush() {
   for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -342,6 +349,75 @@ describe('bind dialog retry guards', () => {
       await flush();
     });
   };
+
+  it('blocks stale App bindings and keeps the path until the same worker returns', async () => {
+    const selected = node();
+    const client = {
+      probeDirectory: vi.fn().mockResolvedValue({
+        exists: true,
+        allowed: true,
+        isDirectory: true,
+        canonicalPath: '/root/Work/canonical',
+      }),
+      createWorkspace: vi.fn().mockRejectedValue(new Error('test')),
+    };
+    const show = (nodes: WorkerGatewayNode[]) =>
+      act(async () => {
+        const bridge = {
+          pendingBindWorkerNode: selected,
+          catalog: { client, nodes },
+          closeBindDialog: vi.fn(),
+        } as unknown as AppPersonalWorkerBridge;
+        root.render(
+          <WebShellPortalRootContext.Provider value={portal}>
+            <I18nProvider language="en">
+              <AppPersonalWorkerBindDialog
+                bridge={bridge}
+                showAddWorkspaceDialog={false}
+                onSelectManagedWorkspace={vi.fn()}
+              />
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+    await show([selected]);
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    const probe = portal.querySelector<HTMLButtonElement>(
+      '[data-testid="worker-directory-probe"]',
+    )!;
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    await act(async () => setInputValue(input, '/root/Work/project'));
+    await act(async () => probe.click());
+    expect(client.probeDirectory).toHaveBeenCalledOnce();
+    for (const nodes of [
+      [{ ...selected, online: false, onlineState: 'UNKNOWN' }],
+      [makeWorkerNode({ nodeId: 'other' })],
+      [{ ...selected, draining: true }],
+    ]) {
+      await show(nodes);
+      expect(probe.disabled).toBe(true);
+      expect(submit.disabled).toBe(true);
+      await act(async () => {
+        probe.click();
+        submit.form!.requestSubmit();
+      });
+      expect(client.createWorkspace).not.toHaveBeenCalled();
+      expect(client.probeDirectory).toHaveBeenCalledOnce();
+    }
+    await show([selected]);
+    expect(input.value).toBe('/root/Work/project');
+    expect(probe.disabled).toBe(false);
+    expect(submit.disabled).toBe(false);
+    await act(async () => submit.click());
+    expect(client.createWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ nodeId: selected.nodeId, path: input.value }),
+      expect.anything(),
+    );
+  });
 
   it('recovers after a failed probe request when a later probe succeeds', async () => {
     const client = {

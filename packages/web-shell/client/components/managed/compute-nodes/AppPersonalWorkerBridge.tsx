@@ -293,6 +293,7 @@ export function AppPersonalWorkerBindDialog({
         if (!open) bridge.closeBindDialog();
       }}
       node={bridge.pendingBindWorkerNode}
+      catalogNodes={bridge.catalog.nodes}
       client={bridge.catalog.client}
       managedBinding={
         bridge.managedAgentProvider?.workspaceBinding

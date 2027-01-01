@@ -802,6 +802,24 @@ export function WorkspaceBindingCreator({
       loaded.clientId === clientId;
     if (!workspaceDialogOpen && alreadyLoadedForSource) return;
     const abort = new AbortController();
+    const updateNodes = (nodes: readonly WorkerGatewayNode[]) => {
+      const selectedId =
+        alreadyLoadedForSource &&
+        workspaceDialogOpen &&
+        creationTargetRef.current === 'remote-worker' &&
+        !pendingWorkspaceRef.current &&
+        selectedRemoteNodeIdRef.current;
+      setPersonalWorkerNodes((previous) => {
+        if (!selectedId || nodes.some((node) => node.nodeId === selectedId)) {
+          return nodes;
+        }
+        // Keep the open draft attached to its worker, even on a failed refresh.
+        const selected = previous.find((node) => node.nodeId === selectedId);
+        return selected
+          ? [...nodes, { ...selected, online: false, onlineState: 'UNKNOWN' }]
+          : nodes;
+      });
+    };
     setPersonalWorkerNodesLoading(true);
     void personalWorker
       .listNodes({ clientId, signal: abort.signal })
@@ -814,18 +832,7 @@ export function WorkspaceBindingCreator({
         setPersonalWorkerNodesLoading(false);
         setPersonalWorkerNodesError(undefined);
         setPersonalWorkersSupported(result.supported && activeNodes.length > 0);
-        setPersonalWorkerNodes(activeNodes);
-        if (
-          creationTargetRef.current === 'remote-worker' &&
-          !pendingWorkspaceRef.current?.personalWorkerNodeId &&
-          !activeNodes.some(
-            (node) => node.nodeId === selectedRemoteNodeIdRef.current,
-          )
-        ) {
-          setCreationTarget('local');
-          setSelectedRemoteNodeId('');
-          setPersonalWorkerPath('');
-        }
+        updateNodes(activeNodes);
       })
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
@@ -834,12 +841,7 @@ export function WorkspaceBindingCreator({
           formatWorkerGatewayError(failure, computeCopy),
         );
         setPersonalWorkersSupported(false);
-        setPersonalWorkerNodes([]);
-        if (!pendingWorkspaceRef.current?.personalWorkerNodeId) {
-          setCreationTarget('local');
-          setSelectedRemoteNodeId('');
-          setPersonalWorkerPath('');
-        }
+        updateNodes([]);
       });
     return () => abort.abort();
   }, [
@@ -939,6 +941,7 @@ export function WorkspaceBindingCreator({
 
   const handleCreationTargetChange = useCallback(
     (nextTarget: WorkspaceExecutionTarget) => {
+      if (nextTarget === creationTarget) return;
       setWorkspaceError(undefined);
       setCreationTarget(nextTarget);
       if (nextTarget === 'local') return;
@@ -965,7 +968,12 @@ export function WorkspaceBindingCreator({
         setPersonalWorkerPath('');
       }
     },
-    [handleSelectedRemoteNodeChange, personalWorkerNodes, selectedRemoteNodeId],
+    [
+      creationTarget,
+      handleSelectedRemoteNodeChange,
+      personalWorkerNodes,
+      selectedRemoteNodeId,
+    ],
   );
 
   function openLocalWorkspace() {
