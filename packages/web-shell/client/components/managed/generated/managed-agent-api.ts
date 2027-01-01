@@ -4083,6 +4083,10 @@ export interface components {
                 top_p?: number;
                 top_k?: number;
                 max_tokens?: number;
+                /** @description Output budget under the key OpenAI's GPT-5 and o-series Chat Completions endpoints require instead of max_tokens. Stored and forwarded with this spelling. */
+                max_completion_tokens?: number;
+                /** @description Output budget under the key some self-hosted Chat Completions servers read. Stored and forwarded with this spelling. */
+                max_new_tokens?: number;
                 presence_penalty?: number;
                 frequency_penalty?: number;
                 seed?: number;
