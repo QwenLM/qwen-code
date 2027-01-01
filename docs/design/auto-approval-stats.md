@@ -83,21 +83,23 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - `packages/core/src/telemetry/index.ts` — core telemetry exports.
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — focused aggregation tests.
 - `packages/core/src/core/coreToolScheduler.ts` — supplies the active session ID, falling back to config.
+- `packages/core/src/core/openaiContentGenerator/converter.ts` — preserves absent OpenAI token fields as absent instead of defaulting them to zero (the only generic usage-reporting change).
+- `packages/core/src/core/baseLlmClient.ts` and `packages/core/src/utils/sideQuery.ts` — forward side-query response model/usage to the review callback; generic usage reporting is unchanged.
 - `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` captures ownership at review creation and passes it to `onSnapshot(request, snapshot, sessionId)`.
 - `packages/core/src/permissions/auto-approval.test.ts` — pins that every frame of a review is attributed to the session captured at review start.
-- `packages/core/src/core/coreToolScheduler.test.ts` — scheduler recording across a session switch.
+- `packages/core/src/core/coreToolScheduler.auto-approval.test.ts` — scheduler recording across a session switch.
 - `packages/cli/src/acp-integration/session/Session.ts` — ACP captures its own session ID when creating a review.
 - `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` and `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock and recording test.
 
 ## Constraints and risks
 
 - There is no per-session cap or individual eviction. Each distinct `(toolCallId, snapshot.id)` retains one copied snapshot and its stages until `resetSession`, `removeSession` or `reset`. Updates replace that copy; long-lived sessions grow linearly with distinct reviews. Replay rollback restores the previous bucket.
-- The aggregate deliberately does not claim execution success for an `approved` review; tool execution status is outside the snapshot contract.
+- The aggregate deliberately does not claim execution success for an `approved` review; later permission gates (for example a confirmation-time mode change or one-time human check) and tool execution status are outside the snapshot contract.
 - Unknown token fields can make the aggregate's individual token totals incomparable with ordinary usage totals; this is intentional and documented.
 
 ## Validation plan
 
-- After `npm run build && npm run typecheck` at the root, run `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.test.ts src/permissions/auto-approval.test.ts` from `packages/core`. Verify that repeated frames count once in `getAutoApprovalStatsForSession(sessionId)` and resets clear the expected session.
+- After `npm run build && npm run typecheck` at the root, run `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.auto-approval.test.ts src/permissions/auto-approval.test.ts` from `packages/core`. Verify that repeated frames count once in `getAutoApprovalStatsForSession(sessionId)` and resets clear the expected session.
 - From `packages/cli`, run `npx vitest run src/acp-integration/session/session-todo.test.ts`. Check that ACP records the Auto review with the owning session and call IDs without sending a tool approval update.
 - Inspect the full diff twice after implementation, including the scheduler and ACP recording callbacks.
 
@@ -108,7 +110,7 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - Two sessions with the same tool-call/review IDs remain isolated.
 - Reviewing/running frames are represented as incomplete and later terminal frames replace them.
 - Missing tokens remain missing; explicit zero tokens remain zero.
-- Generic API/model telemetry is unchanged and never contributes to AUTO approval stats.
+- Generic API/model telemetry never contributes to AUTO approval stats. Generic usage reporting changes only in preserving absent OpenAI token fields as absent instead of defaulting them to zero (explicit zeros and placeholder zeros alongside a nonzero total keep their existing semantics).
 - The focused core tests, typecheck, formatting, and build pass; no network reporting or UI is added.
 
 ## Open questions

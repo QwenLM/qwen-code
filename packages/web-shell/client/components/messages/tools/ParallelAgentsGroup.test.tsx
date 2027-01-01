@@ -1333,6 +1333,43 @@ describe('ParallelAgentsGroup activity rendering', () => {
     expect(sibling.hasAttribute('aria-disabled')).toBe(false);
   });
 
+  it('keeps the summary approval badge when a nested sub-tool is pending', () => {
+    const approval: PermissionRequest = {
+      id: 'approval',
+      toolCallId: 'sub-1',
+      content: [],
+      options: [],
+    };
+    const { container } = renderManagedGroup(
+      [
+        agent({
+          callId: 'a1',
+          status: 'in_progress',
+          autoApproval: {
+            id: 'review-approved',
+            source: 'classifier',
+            result: 'approved',
+            stages: [],
+          },
+          subTools: [
+            {
+              callId: 'sub-1',
+              toolName: 'Read',
+              status: 'in_progress',
+            },
+          ],
+        }),
+        agent({ callId: 'a2', status: 'completed' }),
+      ],
+      { autoManageExpansion: true, pendingApproval: approval },
+    );
+
+    const badge = groupSummary(container).querySelector(
+      '[data-testid="auto-approval-status"]',
+    );
+    expect(badge?.textContent).toContain('Approved');
+  });
+
   it('hands focus to the summary when the automatic exit starts under a focused row', () => {
     vi.useFakeTimers();
     try {

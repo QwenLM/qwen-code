@@ -170,6 +170,42 @@ describe('tool lifecycle', () => {
     ]);
   });
 
+  it('drops metadata-only frames without a call id or without a name or snapshot', () => {
+    const autoApproval = {
+      id: '2f000000-0000-4000-8000-000000000004',
+      source: 'classifier',
+      result: 'approved',
+      stages: [],
+    };
+    expect(
+      normalizeDaemonEvent({
+        id: 1,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            _meta: { toolName: 'Bash', autoApproval },
+          },
+        },
+      }),
+    ).toEqual([]);
+    expect(
+      normalizeDaemonEvent({
+        id: 2,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'abc',
+            _meta: { toolLifecycle: { v: 1, kind: 'tool' } },
+          },
+        },
+      }),
+    ).toEqual([]);
+  });
+
   it('names a status-bearing frame from the lifecycle metadata alone', () => {
     const events = normalizeDaemonEvent({
       id: 1,

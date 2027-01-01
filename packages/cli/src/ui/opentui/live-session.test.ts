@@ -361,6 +361,9 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                     __invocationDesc?: string;
                     __resolvedName?: string;
                   };
+                const lateDesc = (
+                  c.args as { __invocationDescOnSecond?: boolean } | undefined
+                )?.__invocationDescOnSecond;
                 return {
                   status: 'awaiting_approval',
                   autoApproval: (c.args as { __review?: unknown })?.__review,
@@ -379,7 +382,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                         },
                       }
                     : {}),
-                  ...(desc
+                  ...(desc && (!lateDesc || i === 1)
                     ? { invocation: { getDescription: () => desc } }
                     : {}),
                   confirmationDetails: {
@@ -3901,7 +3904,7 @@ describe('livePromptEvents', () => {
     });
   });
 
-  it('deduplicates descriptions and reviews, then emits the final review (R1-104)', async () => {
+  it('holds a review until its description arrives and deduplicates the final review (R1-104)', async () => {
     const review = {
       id: 'r',
       source: 'classifier',
@@ -3923,6 +3926,7 @@ describe('livePromptEvents', () => {
             name: 'run_shell_command',
             args: {
               __invocationDesc: 'Running `npm test` in ./pkg',
+              __invocationDescOnSecond: true,
               __review: review,
               __finalReview: final,
             },
@@ -3949,10 +3953,15 @@ describe('livePromptEvents', () => {
         description: 'Running `npm test` in ./pkg',
       },
     ]);
-    expect(events.filter((e) => e.type === 'auto-approval')).toEqual([
+    const approvals = events.filter((e) => e.type === 'auto-approval');
+    expect(approvals).toEqual([
       { type: 'auto-approval', id: 'd1', snapshot: review },
       { type: 'auto-approval', id: 'd1', snapshot: final },
     ]);
+    expect(events.indexOf(descs[0]!)).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf(approvals[0]!)).toBeGreaterThan(
+      events.indexOf(descs[0]!),
+    );
   });
 
   it('relabels a deferred consultation with the scheduler-resolved Advisor', async () => {

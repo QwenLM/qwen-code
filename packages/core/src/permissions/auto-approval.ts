@@ -65,6 +65,13 @@ export class AutoApprovalReviews {
     this.reviews.get(request)?.cancel();
   }
 
+  retarget(previous: ToolCallRequestInfo, next: ToolCallRequestInfo) {
+    const review = this.reviews.get(previous);
+    if (!review) return;
+    this.reviews.delete(previous);
+    this.reviews.set(next, review);
+  }
+
   allow(request: ToolCallRequestInfo, explicit?: boolean) {
     this.start(request).policy('approved', explicit);
   }

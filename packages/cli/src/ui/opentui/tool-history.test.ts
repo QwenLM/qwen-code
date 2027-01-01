@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import {
   foldLiveEvent,
   snapshotCanonicalHistory,
@@ -82,6 +83,62 @@ describe('scheduler canonical tool group carrier', () => {
     expect(snapshotCanonicalHistory(items)).toEqual([committed]);
     expect(snapshotCanonicalHistory(items)[0]).toBe(committed);
   });
+  it('prefers a canonical tool-history snapshot and retains the live snapshot when absent', () => {
+    const reviewing: AutoApprovalSnapshot = {
+      id: '00000000-0000-4000-8000-000000000011',
+      source: 'classifier',
+      result: 'reviewing',
+      stages: [],
+    };
+    const approved: AutoApprovalSnapshot = {
+      ...reviewing,
+      result: 'approved',
+    };
+    const group = (
+      autoApproval?: AutoApprovalSnapshot,
+    ): Extract<HistoryItem, { type: 'tool_group' }> => ({
+      id: -1,
+      type: 'tool_group',
+      batchId: 'batch-approval',
+      tools: [
+        {
+          callId: 'approval-call',
+          name: 'run_shell_command',
+          description: 'Run shell',
+          args: { command: 'npm test' },
+          status: ToolCallStatus.Success,
+          resultDisplay: 'ok',
+          confirmationDetails: undefined,
+          ...(autoApproval ? { autoApproval } : {}),
+        },
+      ],
+    });
+    let items: readonly LiveHistoryItem[] = [];
+    items = foldLiveEvent(items, {
+      type: 'tool-start',
+      id: 'approval-call',
+      tool: 'run_shell_command',
+      title: 'Run shell',
+    });
+    items = foldLiveEvent(items, {
+      type: 'auto-approval',
+      id: 'approval-call',
+      snapshot: reviewing,
+    });
+    items = foldLiveEvent(items, {
+      type: 'tool-history',
+      item: group(approved),
+      pending: false,
+    });
+    expect(items[0]).toMatchObject({ autoApproval: approved });
+    items = foldLiveEvent(items, {
+      type: 'tool-history',
+      item: group(),
+      pending: false,
+    });
+    expect(items[0]).toMatchObject({ autoApproval: approved });
+  });
+
   it('keeps both original scheduler groups when a provider reuses a callId in the next batch', () => {
     const source = (
       id: number,

@@ -228,6 +228,56 @@ describe('classifyAction — stage 1 escalates to stage 2', () => {
     await classifyAction(makeInput());
     expect(sideQueryOptions(1)?.purpose).toBe('permission_classifier_stage2');
   });
+
+  it('completes the thinking stage when stage 2 returns', async () => {
+    const review = new AutoApprovalReview(vi.fn());
+    runSideQueryMock
+      .mockImplementationOnce(
+        (_config, options: { onResponse: AutoApprovalReview['response'] }) => {
+          options.onResponse('resolved', {
+            promptTokenCount: 3,
+            totalTokenCount: 3,
+          });
+          return { shouldBlock: true };
+        },
+      )
+      .mockImplementationOnce(
+        (_config, options: { onResponse: AutoApprovalReview['response'] }) => {
+          options.onResponse('qwen-max-test', {
+            promptTokenCount: 7,
+            candidatesTokenCount: 2,
+            totalTokenCount: 9,
+          });
+          return { thinking: 't', shouldBlock: false, reason: '' };
+        },
+      );
+
+    const result = await classifyAction(makeInput({ review }));
+
+    expect(result.shouldBlock).toBe(false);
+    expect(review.snapshot).toMatchObject({
+      source: 'classifier',
+      result: 'reviewing',
+    });
+    expect(review.snapshot?.stages).toMatchObject([
+      {
+        stage: 'fast',
+        model: 'resolved',
+        inputTokens: 3,
+        totalTokens: 3,
+        status: 'completed',
+      },
+      {
+        stage: 'thinking',
+        model: 'qwen-max-test',
+        inputTokens: 7,
+        outputTokens: 2,
+        totalTokens: 9,
+        status: 'completed',
+      },
+    ]);
+    review.cancel();
+  });
 });
 
 describe('classifyAction — unavailable on stage 1 failure', () => {

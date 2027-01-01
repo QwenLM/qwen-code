@@ -692,6 +692,43 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
       );
     });
 
+    it('bounds parked auto approval snapshots and evicts the oldest call id', () => {
+      const autoApproval = {
+        id: '2f000000-0000-4000-8000-000000000009',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      };
+      let state = createDaemonTranscriptState({ now: 1 });
+      for (let i = 0; i < 300; i += 1) {
+        state = reduceDaemonTranscriptEvents(
+          state,
+          normalizeDaemonEvent({
+            v: 1,
+            id: i + 1,
+            type: 'session_update',
+            data: {
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: `cap-${i}`,
+                _meta: { autoApproval },
+              },
+            },
+          }),
+          { now: i + 1 },
+        );
+      }
+
+      expect(Object.keys(state.pendingAutoApprovalByCallId)).toHaveLength(256);
+      expect(
+        state.pendingAutoApprovalByCallId[JSON.stringify([null, 'cap-0'])],
+      ).toBeUndefined();
+      expect(
+        state.pendingAutoApprovalByCallId[JSON.stringify([null, 'cap-299'])],
+      ).toEqual(autoApproval);
+      expect(Object.keys(state.pendingToolNameByCallId)).toHaveLength(0);
+    });
+
     it('refreshes an already-parked call id in place at capacity without evicting the oldest entry', () => {
       let state = createDaemonTranscriptState({ now: 1 });
       for (let i = 0; i < 256; i += 1) {

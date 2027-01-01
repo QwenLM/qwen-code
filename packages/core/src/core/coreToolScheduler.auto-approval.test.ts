@@ -123,6 +123,9 @@ function createHarness(
     totalUnavailable: 0,
   };
   const toolRegistry = makeToolRegistry(tool);
+  const hookSystem = {
+    firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
+  };
   const config = {
     getSessionId: () => 'test-session-id',
     getUsageStatisticsEnabled: () => false,
@@ -165,9 +168,7 @@ function createHarness(
     getModel: () => 'test-model',
     getFastModel: () => undefined,
     getEffectiveInputModalities: () => ({ image: true }),
-    getHookSystem: () => ({
-      firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
-    }),
+    getHookSystem: () => hookSystem,
     ...overrides,
   } as unknown as Config;
   const onAllToolCallsComplete = vi.fn();
@@ -179,7 +180,13 @@ function createHarness(
     getPreferredEditor: () => 'vscode',
     onEditorClose: vi.fn(),
   });
-  return { scheduler, config, onAllToolCallsComplete, onToolCallsUpdate };
+  return {
+    scheduler,
+    config,
+    hookSystem,
+    onAllToolCallsComplete,
+    onToolCallsUpdate,
+  };
 }
 
 async function scheduleAndSettle(
@@ -293,6 +300,67 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
       stages: [],
     });
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('records the destructive_command reason code for guard blocks', async () => {
+    const execute = vi.fn().mockResolvedValue(textResult('unexpected'));
+    const harness = createHarness(askingTool({ execute }));
+
+    await scheduleAndSettle(
+      harness,
+      shellRequest('auto-destructive', 'git reset --hard'),
+    );
+
+    const blocked = reportedCalls(harness.onToolCallsUpdate).find(
+      (call) =>
+        call.request.callId === 'auto-destructive' && call.status === 'error',
+    );
+    expect(blocked?.autoApproval).toMatchObject({
+      source: 'blocked:destructive-command',
+      result: 'blocked',
+      reasonCode: 'destructive_command',
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('keeps the AUTO snapshot after rewriting a call request in place', async () => {
+    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
+    let releaseExecute!: () => void;
+    const execute = vi.fn(
+      () =>
+        new Promise<ToolResult>((resolve) => {
+          releaseExecute = () => resolve(textResult('ok'));
+        }),
+    );
+    const harness = createHarness(askingTool({ execute }));
+    const pending = harness.scheduler.schedule(
+      [shellRequest('auto-rewritten', 'npm test')],
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+
+    const internal = harness.scheduler as unknown as {
+      setArgsInternal(callId: string, args: unknown): boolean;
+      notifyToolCallsUpdate(): void;
+    };
+    expect(
+      internal.setArgsInternal('auto-rewritten', {
+        command: 'npm test -- --run',
+      }),
+    ).toBe(true);
+    internal.notifyToolCallsUpdate();
+    expect(lastBatch(harness.onToolCallsUpdate)[0]?.autoApproval).toMatchObject(
+      {
+        source: 'classifier',
+        result: 'approved',
+      },
+    );
+
+    releaseExecute();
+    await pending;
+    await vi.waitFor(() =>
+      expect(harness.onAllToolCallsComplete).toHaveBeenCalled(),
+    );
   });
 
   it('retains autoApproval when PostToolBatch stops the batch', async () => {
@@ -421,12 +489,11 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
   );
 
   it('ignores a superseded denial after its hook returns', async () => {
-    const { recheck, onToolCallsUpdate, config } = pendingHarness('npm test');
-    const hooks = config.getHookSystem()!;
-    vi.spyOn(config, 'getHookSystem').mockReturnValue(hooks);
+    const { recheck, onToolCallsUpdate, config, hookSystem } =
+      pendingHarness('npm test');
     vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(false);
     let finishHook!: () => void;
-    vi.mocked(hooks.firePermissionDeniedEvent).mockReturnValueOnce(
+    hookSystem.firePermissionDeniedEvent.mockReturnValueOnce(
       new Promise((resolve) => {
         finishHook = () => resolve(undefined);
       }),
@@ -441,7 +508,7 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
 
     const older = recheck('sibling-a');
     await vi.waitFor(() =>
-      expect(hooks.firePermissionDeniedEvent).toHaveBeenCalledOnce(),
+      expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledOnce(),
     );
     await recheck('sibling-b');
     const retry = lastBatch(onToolCallsUpdate)[0].autoApproval;

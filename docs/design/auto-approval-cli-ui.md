@@ -47,11 +47,11 @@ AUTO approval decisions are already published as explicit snapshots, but the Ope
 
 Add an optional UI-only `autoApproval` field using the existing core `AutoApprovalSnapshot` type. The live scheduler callback emits an `auto-approval` neutral event whenever a call carries a snapshot. The event includes only the existing safe snapshot fields; no request arguments, user prompt, reasoning, or raw error is attached.
 
-Ink's `useReactToolScheduler` passes the optional snapshot to `IndividualToolCallDisplay`. OpenTUI receives it from live scheduler updates, not canonical history projection. Older history and non-Auto calls remain unchanged.
+Ink's `useReactToolScheduler` passes the optional snapshot to `IndividualToolCallDisplay`; that display item is also the canonical `tool-history` snapshot ingress for OpenTUI, reusing Ink's `mapToDisplay` behavior. OpenTUI therefore receives snapshots from two ingresses: live scheduler updates (`auto-approval` events) and canonical `tool-history` republishes. On a republish, a canonical snapshot replaces the retained snapshot when present; otherwise the retained snapshot survives. Older history and non-Auto calls remain unchanged.
 
 ### Incremental folding
 
-`LiveToolItem` stores the latest snapshot. Folding an `auto-approval` event finds the last tool card for the same call id and replaces the snapshot with the newest value. Unknown call ids are ignored. Repeated snapshots are idempotent at the rendered state level and do not create extra cards or notifications. A missing snapshot never changes the approval or execution state.
+`LiveToolItem` stores the latest snapshot. Folding an `auto-approval` event finds the last tool card for the same call id and replaces the snapshot with the newest value. Unknown call ids are ignored. Repeated snapshots are idempotent at the rendered state level and do not create extra cards or notifications. A missing snapshot in an `auto-approval` event never changes the approval or execution state; a canonical `tool-history` item without a snapshot keeps the retained snapshot.
 
 ### Display mapping
 
@@ -94,6 +94,7 @@ Keep the current `Auto mode` user-facing wording and the existing mount/transiti
 
 - The core snapshot type may gain new source or stage values. The UI must degrade to neutral labels and continue rendering without exposing raw internals.
 - A live snapshot can arrive before the corresponding tool card. The event must be safely ignored or applied when the card exists; later tool-start/description events must not lose a retained snapshot for the same id.
+- The two snapshot ingresses can arrive in either order: a live `auto-approval` event can arrive before the card and be retained, then a canonical `tool-history` republish can arrive after it. On republish, a canonical snapshot replaces the retained snapshot when present; a republish whose calls carry no snapshot leaves the retained snapshot in place.
 - A tool call id can be reused across separate history batches. Existing render ids and canonical-history boundaries must continue to keep those cards separate.
 - The 500 ms decision is UI presentation only; it must not delay approval or execution.
 - OpenTUI rendering tests require the existing native surface mocks and must preserve current terminal width measurements.
@@ -103,7 +104,7 @@ Keep the current `Auto mode` user-facing wording and the existing mount/transiti
 Production files and shared catalog dependency:
 
 - `packages/cli/src/ui/types.ts`
-- `packages/cli/src/ui/hooks/useReactToolScheduler.ts`
+- `packages/cli/src/ui/hooks/useReactToolScheduler.ts` — Ink scheduler projection, and the canonical `tool-history` snapshot ingress for OpenTUI.
 - `packages/cli/src/ui/opentui/event-adapter.ts`
 - `packages/cli/src/ui/opentui/live-session.ts`
 - `packages/cli/src/ui/opentui/live-session-model.ts`
@@ -119,7 +120,7 @@ Affected tests (run from `packages/cli`):
 
 ```bash
 npx vitest run src/ui/hooks/useReactToolScheduler.test.tsx \
-  src/ui/opentui/{auto-approval-ui,live-session,live-session-model}.test.ts \
+  src/ui/opentui/{auto-approval-ui,live-session,live-session-model,tool-history}.test.ts \
   src/ui/opentui/transcript-view.auto-approval.test.tsx \
   src/ui/components/messages/{ToolMessage.auto-approval,CompactToolGroupDisplay,ToolGroupMessage.heightBudget}.test.tsx
 ```

@@ -83,21 +83,23 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 - `packages/core/src/telemetry/index.ts` — core telemetry 导出。
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — 聚焦聚合测试。
 - `packages/core/src/core/coreToolScheduler.ts` — 提供活跃会话 ID，缺失时从配置读取。
+- `packages/core/src/core/openaiContentGenerator/converter.ts` — 缺失的 OpenAI token 字段保持缺失，不再默认为零（通用 usage 上报的唯一变化）。
+- `packages/core/src/core/baseLlmClient.ts` 和 `packages/core/src/utils/sideQuery.ts` — 向审查回调传递 side query 响应的模型/用量；通用 usage 上报不变。
 - `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` 在创建审查时确定归属，传给 `onSnapshot(request, snapshot, sessionId)`。
 - `packages/core/src/permissions/auto-approval.test.ts` — 验证同一审查的所有帧都归属于创建审查时捕获的会话。
-- `packages/core/src/core/coreToolScheduler.test.ts` — 验证调度器在会话切换时的记录归属。
+- `packages/core/src/core/coreToolScheduler.auto-approval.test.ts` — 验证调度器在会话切换时的记录归属。
 - `packages/cli/src/acp-integration/session/Session.ts` — ACP 在创建审查时独立捕获会话 ID。
 - `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` 和 `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock 与记录测试。
 
 ## 约束与风险
 
 - 会话内没有条数上限或单条淘汰。每个不同的 `(toolCallId, snapshot.id)` 保留一份快照及阶段数组副本，直到 `resetSession`、`removeSession` 或 `reset`。更新会替换该副本；长会话内存占用随不同审查数线性增长。回放回滚时恢复原会话桶。
-- 聚合不会把 `approved` 解释为执行成功；工具执行状态不属于快照契约。
+- 聚合不会把 `approved` 解释为执行成功；之后的权限门禁（例如确认时的模式切换或一次性人工确认）和工具执行状态都不属于快照契约。
 - unknown token 可能使聚合中的单个 token 总计不能与普通 usage 总计直接比较；这是有意的语义，并已在文档中说明。
 
 ## 验证计划
 
-- 在根目录运行 `npm run build && npm run typecheck` 后，在 `packages/core` 运行 `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.test.ts src/permissions/auto-approval.test.ts`。确认 `getAutoApprovalStatsForSession(sessionId)` 对重复帧只计一次，重置会清除目标会话的统计。
+- 在根目录运行 `npm run build && npm run typecheck` 后，在 `packages/core` 运行 `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.auto-approval.test.ts src/permissions/auto-approval.test.ts`。确认 `getAutoApprovalStatsForSession(sessionId)` 对重复帧只计一次，重置会清除目标会话的统计。
 - 在 `packages/cli` 运行 `npx vitest run src/acp-integration/session/session-todo.test.ts`。确认 ACP 按归属会话和调用 ID 记录这次 Auto 审查，且不发送工具审批更新。
 - 实现后完整检查 diff 两遍，包括 scheduler 和 ACP 记录回调。
 
@@ -108,7 +110,7 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 - 两个会话即使 tool-call/review ID 相同也保持隔离。
 - reviewing/running 帧会标记为 incomplete，之后的终态帧会覆盖它们。
 - 缺失 token 仍然缺失；显式零 token 仍然为零。
-- 通用 API/model telemetry 保持不变，且永远不会贡献到 AUTO 审批统计。
+- 通用 API/model telemetry 永远不会贡献到 AUTO 审批统计。通用 usage 上报仅有一处变化：缺失的 OpenAI token 字段保持缺失，不再默认为零（显式零值及与非零 total 并存的占位零值保持原有语义）。
 - 聚焦 core 测试、typecheck、格式化和 build 通过；不增加网络上报或 UI。
 
 ## 待决问题

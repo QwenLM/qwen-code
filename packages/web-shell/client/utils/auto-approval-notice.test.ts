@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import { getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
-import { shouldShowAutoApprovalNotice } from './auto-approval-notice';
+import {
+  buildAutoApprovalNoticeEvent,
+  shouldShowAutoApprovalNotice,
+} from './auto-approval-notice';
 
 it.each(WEB_SHELL_LANGUAGES)(
   'does not recommend cycling modes or a fixed exit command in the Auto notice in %s',
@@ -19,6 +22,15 @@ it.each(WEB_SHELL_LANGUAGES)(
     expect(notice).not.toMatch(/Shift\+Tab|\/approval-mode/i);
   },
 );
+
+it('builds the Auto notice as a local-command status event', () => {
+  const event = buildAutoApprovalNoticeEvent('Auto mode is on');
+  expect(event).toEqual({
+    type: 'status',
+    promptId: expect.stringMatching(/^local-command:/),
+    text: 'Auto mode is on',
+  });
+});
 
 describe('shouldShowAutoApprovalNotice', () => {
   it.each([

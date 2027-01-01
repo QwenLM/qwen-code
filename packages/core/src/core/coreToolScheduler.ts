@@ -2577,7 +2577,10 @@ export class CoreToolScheduler {
         return call;
       }
 
-      this.autoReviews.cancel(call.request);
+      const nextRequest = {
+        ...call.request,
+        args: args as Record<string, unknown>,
+      };
       const invocationOrError = runInRequestGoalContext(call.request, () =>
         this.buildInvocation(
           call.tool,
@@ -2590,6 +2593,7 @@ export class CoreToolScheduler {
       // The call drops this invocation whether or not the new input builds.
       releaseInvocation(this.invocationReleases, targetCallId, call.invocation);
       if (invocationOrError instanceof Error) {
+        this.autoReviews.cancel(call.request);
         invocationError = invocationOrError;
         const response = createErrorResponse(
           call.request,
@@ -2598,7 +2602,7 @@ export class CoreToolScheduler {
           'not_started',
         );
         return {
-          request: { ...call.request, args: args as Record<string, unknown> },
+          request: nextRequest,
           status: 'error',
           tool: call.tool,
           response,
@@ -2606,9 +2610,10 @@ export class CoreToolScheduler {
       }
 
       argsUpdated = true;
+      this.autoReviews.retarget(call.request, nextRequest);
       return {
         ...call,
-        request: { ...call.request, args: args as Record<string, unknown> },
+        request: nextRequest,
         invocation: invocationOrError,
       };
     });

@@ -47,11 +47,11 @@ AUTO 审批决策已经以显式快照发布，但 OpenTUI CLI 工具 transcript
 
 使用已有 core `AutoApprovalSnapshot` 类型增加可选的 UI-only `autoApproval` 字段。live scheduler 回调在调用带有快照时发出 `auto-approval` 中性事件。事件只包含已有的安全快照字段，不附带请求参数、用户 prompt、推理或原始错误。
 
-Ink 的 `useReactToolScheduler` 将可选快照传给 `IndividualToolCallDisplay`。OpenTUI 从实时调度器更新接收快照，而非通过 canonical history 投影。旧历史和非 Auto 调用保持不变。
+Ink 的 `useReactToolScheduler` 将可选快照传给 `IndividualToolCallDisplay`；该显示项也是 OpenTUI 的 canonical `tool-history` 快照入口，复用 Ink 的 `mapToDisplay` 行为。因此 OpenTUI 从两条路径接收快照：实时调度器更新（`auto-approval` 事件）和 canonical `tool-history` 重发布。重发布时，canonical 快照存在则替换已保留的快照，不存在则保留原快照。旧历史和非 Auto 调用保持不变。
 
 ### 增量折叠
 
-`LiveToolItem` 保存最新快照。折叠 `auto-approval` 事件时按相同 call id 找到最后一个工具卡并用新快照替换旧快照。未知 call id 忽略。重复快照在渲染状态层面保持幂等，不创建额外卡片或通知。缺少快照时不改变审批或执行状态。
+`LiveToolItem` 保存最新快照。折叠 `auto-approval` 事件时按相同 call id 找到最后一个工具卡并用新快照替换旧快照。未知 call id 忽略。重复快照在渲染状态层面保持幂等，不创建额外卡片或通知。`auto-approval` 事件缺少快照时不改变审批或执行状态；不含快照的 canonical `tool-history` 项会保留已保留的快照。
 
 ### 显示映射
 
@@ -94,6 +94,7 @@ Auto 详情在可用时作为工具标题下、工具输出前的一行紧凑状
 
 - Core 快照未来可能增加新的 source 或 stage。UI 应降级为中性标签并继续渲染，不暴露原始内部值。
 - live 快照可能在工具卡出现前到达。事件必须安全忽略，或在卡出现后应用；后续 tool-start/description 事件不能丢失同 id 已保留的快照。
+- 两条快照入口可按任意顺序到达：live `auto-approval` 事件可先于卡片到达并被保留，随后 canonical `tool-history` 重发布再到达。重发布时，canonical 快照存在则替换已保留的快照；不含快照的调用重发布则保留原快照。
 - 不同 history batch 可能复用 tool call id。现有 render id 与 canonical-history 边界必须继续保证卡片分离。
 - 500ms 判断仅用于 UI 展示，不得延迟审批或执行。
 - OpenTUI 渲染测试需要现有 native surface mock，并保持当前终端宽度测量。
@@ -103,7 +104,7 @@ Auto 详情在可用时作为工具标题下、工具输出前的一行紧凑状
 生产文件及共享词典依赖：
 
 - `packages/cli/src/ui/types.ts`
-- `packages/cli/src/ui/hooks/useReactToolScheduler.ts`
+- `packages/cli/src/ui/hooks/useReactToolScheduler.ts` — Ink 调度器投影，也是 OpenTUI 的 canonical `tool-history` 快照入口。
 - `packages/cli/src/ui/opentui/event-adapter.ts`
 - `packages/cli/src/ui/opentui/live-session.ts`
 - `packages/cli/src/ui/opentui/live-session-model.ts`
@@ -119,7 +120,7 @@ Auto 详情在可用时作为工具标题下、工具输出前的一行紧凑状
 
 ```bash
 npx vitest run src/ui/hooks/useReactToolScheduler.test.tsx \
-  src/ui/opentui/{auto-approval-ui,live-session,live-session-model}.test.ts \
+  src/ui/opentui/{auto-approval-ui,live-session,live-session-model,tool-history}.test.ts \
   src/ui/opentui/transcript-view.auto-approval.test.tsx \
   src/ui/components/messages/{ToolMessage.auto-approval,CompactToolGroupDisplay,ToolGroupMessage.heightBudget}.test.tsx
 ```

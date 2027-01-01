@@ -115,11 +115,18 @@ describe('Session AUTO policy snapshots', () => {
             ? [update._meta['autoApproval']]
             : [],
         );
-      expect(approvals.at(-1)).toMatchObject({
-        source: 'policy',
-        result,
-        stages: [],
-      });
+      expect(approvals).toEqual([
+        expect.objectContaining({
+          source: 'fallback',
+          result: 'fallback',
+          reasonCode: 'total_denial',
+        }),
+        expect.objectContaining({
+          source: 'policy',
+          result,
+          stages: [],
+        }),
+      ]);
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       if (allowed) {
         expect(executeSpy).toHaveBeenCalled();
@@ -205,6 +212,7 @@ describe('Session AUTO policy snapshots', () => {
           ? [update._meta['autoApproval']]
           : [],
       );
+    expect(approvals).toHaveLength(1);
     expect(approvals.at(-1)).toMatchObject({
       source: 'policy',
       result: 'approved',
@@ -279,6 +287,7 @@ describe('Session AUTO policy snapshots', () => {
           ? [update._meta['autoApproval']]
           : [],
       );
+    expect(approvals).toHaveLength(1);
     expect(approvals.at(-1)).toMatchObject({
       source: 'policy',
       result: 'blocked',
@@ -361,6 +370,7 @@ describe('Session AUTO policy snapshots', () => {
           ? [update._meta['autoApproval']]
           : [],
       );
+    expect(approvals).toHaveLength(1);
     expect(approvals.at(-1)).toMatchObject({
       source: 'allow-rule',
       result: 'approved',
@@ -462,11 +472,18 @@ describe('Session AUTO policy snapshots', () => {
           ? [update._meta['autoApproval']]
           : [],
       );
-    expect(approvals.at(-1)).toMatchObject({
-      source: 'allow-rule',
-      result: 'approved',
-      stages: [],
-    });
+    expect(approvals).toEqual([
+      expect.objectContaining({
+        source: 'fallback',
+        result: 'fallback',
+        reasonCode: 'total_denial',
+      }),
+      expect.objectContaining({
+        source: 'allow-rule',
+        result: 'approved',
+        stages: [],
+      }),
+    ]);
     expect(mockClient.requestPermission).not.toHaveBeenCalled();
     expect(executeSpy).toHaveBeenCalled();
   });

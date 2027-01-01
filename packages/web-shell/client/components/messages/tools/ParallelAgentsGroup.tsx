@@ -28,6 +28,7 @@ import { SubAgentPanel } from './SubAgentPanel';
 import {
   AutoApprovalBadge,
   AutoApprovalDisclosure,
+  visibleToolApproval,
 } from '../AutoApprovalDetails';
 import styles from './ParallelAgentsGroup.module.css';
 
@@ -174,6 +175,7 @@ export function ParallelAgentsGroup({
   );
   const summaryAgent =
     foregroundActiveAgents.length === 1 ? foregroundActiveAgents[0] : undefined;
+  const summaryAgentApproval = visibleToolApproval(summaryAgent);
   const approvalAgentRef = useRef(approvalAgent);
   approvalAgentRef.current = approvalAgent;
   const deferAutomaticCollapseRef = useRef(deferAutomaticCollapse);
@@ -439,11 +441,11 @@ export function ParallelAgentsGroup({
           {t('parallelAgents.done', { done: doneCount, total })}
         </span>
         {import.meta.env.MODE !== 'transcript' &&
-          !hasApprovalAgent &&
-          summaryAgent?.autoApproval && (
+          summaryAgentApproval &&
+          pendingApproval?.toolCallId !== summaryAgent?.callId && (
             <AutoApprovalBadge
-              key={summaryAgent.autoApproval.id}
-              snapshot={summaryAgent.autoApproval}
+              key={summaryAgentApproval.id}
+              snapshot={summaryAgentApproval}
             />
           )}
         <span
@@ -474,6 +476,7 @@ export function ParallelAgentsGroup({
                     getSubagentDetailsUnavailableReason(agent);
                   const toolHint = getAgentCurrentToolHint(agent, t);
                   const stats = getAgentStats(agent, now);
+                  const agentApproval = visibleToolApproval(agent);
                   const activity = toolHint || stats.cancellationReason;
                   const status = getAgentDisplayStatus(agent);
                   const rowStatus =
@@ -543,10 +546,10 @@ export function ParallelAgentsGroup({
                       </span>
                       {import.meta.env.MODE !== 'transcript' &&
                         approvalPending &&
-                        agent.autoApproval && (
+                        agentApproval && (
                           <AutoApprovalBadge
-                            key={agent.autoApproval.id}
-                            snapshot={agent.autoApproval}
+                            key={agentApproval.id}
+                            snapshot={agentApproval}
                           />
                         )}
                       {(stats.duration || stats.tokens) && (
@@ -613,10 +616,8 @@ export function ParallelAgentsGroup({
                       )}
                       {import.meta.env.MODE !== 'transcript' &&
                         !approvalPending &&
-                        agent.autoApproval && (
-                          <AutoApprovalDisclosure
-                            snapshot={agent.autoApproval}
-                          />
+                        agentApproval && (
+                          <AutoApprovalDisclosure snapshot={agentApproval} />
                         )}
                       {!approvalPending &&
                         (!subagentDetails || documentMode) &&

@@ -144,6 +144,7 @@ describe('createQwenAcpAdapter', () => {
     });
     for (const meta of [
       { toolLifecycle: { v: 1, phase: 'ended' } },
+      { toolName: 'Shell', subagentSessionReady: true },
       {
         toolName: 'Shell',
         autoApproval: {

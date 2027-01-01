@@ -4,6 +4,7 @@ import {
   AutoApprovalBadge,
   AutoApprovalDetails,
   AutoApprovalDisclosure,
+  visibleToolApproval,
 } from './AutoApprovalDetails';
 import {
   memo,
@@ -1721,14 +1722,6 @@ function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
   )
     return null;
   return <AutoApprovalDisclosure snapshot={snapshot} />;
-}
-
-function visibleToolApproval(tool: ACPToolCall | undefined) {
-  const snapshot = tool?.autoApproval;
-  return snapshot &&
-    (snapshot.result !== 'reviewing' || isActiveToolStatus(tool.status))
-    ? snapshot
-    : undefined;
 }
 
 export const ToolLine = memo(function ToolLine({

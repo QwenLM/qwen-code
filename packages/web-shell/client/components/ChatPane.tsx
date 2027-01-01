@@ -120,7 +120,10 @@ import type {
 } from '../unavailableModels';
 import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
-import { shouldShowAutoApprovalNotice } from '../utils/auto-approval-notice';
+import {
+  buildAutoApprovalNoticeEvent,
+  shouldShowAutoApprovalNotice,
+} from '../utils/auto-approval-notice';
 import { isVisibleComposerModel } from '../utils/composerModels';
 import {
   modelRouteKeys,
@@ -1369,13 +1372,7 @@ export function ChatPane({
             enabled,
           )
         ) {
-          store.dispatch([
-            {
-              type: 'status',
-              promptId: `local-command:${randomUUID()}`,
-              text: t('mode.auto.notice'),
-            },
-          ]);
+          store.dispatch([buildAutoApprovalNoticeEvent(t('mode.auto.notice'))]);
         }
         const approval = pendingToolApprovalRef.current;
         if (
