@@ -55,6 +55,27 @@ export function shouldAdjustVirtualScrollPosition(
   return itemEnd <= scrollOffset;
 }
 
+// scrollIntoView on a sticky header also moves the table vertically.
+function revealTableColumn(
+  table: HTMLElement,
+  cell: HTMLTableCellElement,
+  rect: DOMRect,
+) {
+  const frozen = table.querySelector<HTMLTableCellElement>(
+    'thead th[data-frozen-column]',
+  );
+  if (frozen?.cellIndex === cell.cellIndex) return;
+  let { left, right } = table.getBoundingClientRect();
+  if (frozen) {
+    const edge = frozen.getBoundingClientRect();
+    if (getComputedStyle(table).direction === 'rtl') right = edge.left;
+    else left = edge.right;
+  }
+  if (rect.left < left || rect.right > right) {
+    table.scrollLeft += rect.left + rect.width / 2 - (left + right) / 2;
+  }
+}
+
 export function useMessageLocate({
   containerRef,
   frozenViewportRef,
@@ -211,8 +232,8 @@ export function useMessageLocate({
       if (!target) return;
       const start = target.startContainer.parentElement;
       const table = start?.closest<HTMLElement>('[data-row-window]');
-      const cell = table && start?.closest('td');
-      if (cell && cell !== alignedCell) {
+      const cell = table && start?.closest<HTMLTableCellElement>('td, th');
+      if (cell?.tagName === 'TD' && cell !== alignedCell) {
         alignedCell = cell;
         cell.scrollIntoView?.({ block: 'center', inline: 'center' });
         return retry();
@@ -222,14 +243,8 @@ export function useMessageLocate({
         target.getBoundingClientRect();
       if (rect && rect.height > 0) {
         let center = rect.top + rect.height / 2;
-        if (table && start?.closest('thead')) {
-          // scrollIntoView also moves sticky headers on the block axis.
-          const box = table.getBoundingClientRect();
-          if (rect.left < box.left || rect.right > box.right) {
-            table.scrollLeft +=
-              rect.left + rect.width / 2 - box.left - box.width / 2;
-          }
-        } else if (table && cell) {
+        if (table && cell) revealTableColumn(table, cell, rect);
+        if (table && cell?.tagName === 'TD') {
           const clamp = start?.closest('[data-overflow-tooltip="cell"]');
           if (clamp && rect.bottom > clamp.getBoundingClientRect().bottom) {
             tableWindows.get(table)?.expand();

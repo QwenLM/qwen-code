@@ -190,6 +190,34 @@ describe('useMessageLocate', () => {
     expect(box.scrollTop).toBe(500);
   });
 
+  it.each(['ltr', 'rtl'])(
+    'reveals a header match behind a frozen column in %s',
+    (dir) => {
+      const h = mountHarness();
+      h.renderRow();
+      const body = host.querySelector<HTMLElement>('[data-markdown-source]')!;
+      body.innerHTML =
+        '<div data-row-window><table><thead><tr><th data-frozen-column></th><th></th></tr></thead></table></div>';
+      const box = body.firstElementChild as HTMLElement;
+      box.style.direction = dir;
+      const rtl = dir === 'rtl';
+      box.scrollLeft = rtl ? -400 : 400;
+      box.scrollTop = 500;
+      box.getBoundingClientRect = () => new DOMRect(0, 100, 500, 700);
+      const [frozen, header] = box.querySelectorAll('th');
+      frozen!.getBoundingClientRect = () =>
+        new DOMRect(rtl ? 300 : 0, 100, 200, 40);
+      header!.textContent = TARGET.searchMatch!.snippet;
+      vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+        new DOMRect(rtl ? 395 : 45, 110, 60, 20),
+      ] as unknown as DOMRectList);
+      h.flash();
+      tick(60);
+      expect(box.scrollLeft).toBe(rtl ? -125 : 125);
+      expect(box.scrollTop).toBe(500);
+    },
+  );
+
   it('waits for the logical match across repeated window shifts', () => {
     const h = mountHarness();
     h.renderRow();

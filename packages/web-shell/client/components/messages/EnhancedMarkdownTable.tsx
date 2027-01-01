@@ -4491,6 +4491,7 @@ export function EnhancedTable({
                     <th
                       key={header.key}
                       ref={isFrozenColumn ? frozenHeaderCellRef : undefined}
+                      data-frozen-column={isFrozenColumn || undefined}
                       className={`${styles.headerCell} ${
                         isAutoNumericHeader ? styles.numericHeaderCell : ''
                       } ${isFrozenColumn ? styles.frozenHeaderCell : ''} ${
