@@ -22,6 +22,7 @@ afterEach(async () => {
 
 async function setupBoundWorkspace(options?: {
   capabilities?: readonly string[];
+  markerId?: string | null;
   duringRead?: () => void;
   onWorkspaceGit?: (request: Record<string, unknown>) => {
     status: number;
@@ -69,7 +70,9 @@ async function setupBoundWorkspace(options?: {
           body: JSON.stringify({
             allowed: true,
             canonicalRoot: '/Users/alice/qwen-code',
-            markerId: 'bound-directory',
+            ...(options?.markerId === null
+              ? {}
+              : { markerId: options?.markerId ?? 'bound-directory' }),
             displayName: 'qwen-code',
           }),
         };
@@ -211,13 +214,21 @@ describe('Worker Gateway Provider POST /workspace-files', () => {
     for (const scope of [
       { actorId: 'other' },
       { tenantId: 'other' },
-      { cwdRelative: '../secret' },
       { workspaceId: 'missing' },
     ]) {
-      expect(
-        (await send({ scope: { ...body.scope, ...scope } })).status,
-      ).toBeGreaterThanOrEqual(400);
+      const denied = await send({ scope: { ...body.scope, ...scope } });
+      expect(denied.status).toBe(404);
+      expect(denied.json['error']).toMatchObject({
+        code: 'external_storage_registration_not_found',
+      });
     }
+    const badCwd = await send({
+      scope: { ...body.scope, cwdRelative: '../secret' },
+    });
+    expect(badCwd.status).toBe(400);
+    expect(badCwd.json['error']).toMatchObject({
+      code: 'invalid_request',
+    });
     for (const storage of [
       { registrationRevision: 2 },
       { mountRoot: '/x' },
@@ -268,6 +279,39 @@ describe('Worker Gateway Provider POST /workspace-files', () => {
 });
 
 describe('Worker Gateway Provider POST /workspace-git', () => {
+  it('keeps legacy marker-less git registrations working without relaying markerId', async () => {
+    const { gateway, workspace, gitRequests, providerHeaders } =
+      await setupBoundWorkspace({ markerId: null });
+    const response = await postJson(
+      `${gateway.providerUrl}/workspace-git`,
+      {
+        protocolVersion: 1,
+        scope: {
+          tenantId: 'tenant-git',
+          workspaceId: String(workspace['workspaceId']),
+          cwdRelative: '.',
+        },
+        storage: {
+          providerId: String(workspace['providerId']),
+          physicalKey: String(workspace['physicalKey']),
+          registrationRevision: Number(workspace['registrationRevision']),
+          mountRoot: String(workspace['virtualMountRoot']),
+        },
+        git: { protocolVersion: 1, operation: 'capabilities' },
+      },
+      providerHeaders,
+    );
+    expect(response.status).toBe(200);
+    expect(response.json).toEqual({ workspaceGit: 1 });
+    expect(gitRequests).toHaveLength(1);
+    expect(JSON.parse(String(gitRequests[0]!['body']))).toEqual({
+      protocolVersion: 1,
+      canonicalRoot: '/Users/alice/qwen-code',
+      cwdRelative: '.',
+      git: { protocolVersion: 1, operation: 'capabilities' },
+    });
+  });
+
   it('relays capabilities and read operations when storage registration and worker capability match', async () => {
     const { gateway, workspace, gitRequests, providerHeaders } =
       await setupBoundWorkspace();
