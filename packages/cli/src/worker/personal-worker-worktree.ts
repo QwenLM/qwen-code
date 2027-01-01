@@ -101,7 +101,13 @@ function mkPre(
   branch: string | null = null,
   [dirtyCount, untrackedCount, unpushedCount, ignoredCount] = [0, 0, 0, 0],
   linked = false,
-  alreadyRemoved?: true,
+  {
+    alreadyRemoved,
+    scanComplete = false,
+  }: {
+    alreadyRemoved?: true;
+    scanComplete?: boolean;
+  } = {},
 ) {
   const ov = blockers.length > 0 && blockers.every((b) => b.overridable);
   const a = { isLinkedWorktree: linked, canonicalRoot: root, branch };
@@ -112,6 +118,7 @@ function mkPre(
     untrackedCount,
     unpushedCount,
     ignoredCount,
+    scanComplete,
   };
   return { ...a, ...b, ...c, ...(alreadyRemoved ? { alreadyRemoved } : {}) };
 }
@@ -313,13 +320,18 @@ type NestedScan = 'none' | 'found' | 'incomplete';
 // hand-written code is found even when `node_modules` alone would eat the budget.
 async function scanNestedRepo(root: string, dl: number): Promise<NestedScan> {
   let seen = 0;
+  let incomplete = false;
   const src: Array<[string, number]> = [[root, 0]];
   const dep: Array<[string, number]> = [];
   while (src.length || dep.length) {
     if (Date.now() > dl) return 'incomplete';
     const intoDep = src.length === 0;
     const [dir, d] = (intoDep ? dep : src).pop()!;
-    const es = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const es = await readdir(dir, { withFileTypes: true }).catch(() => null);
+    if (!es) {
+      incomplete = true;
+      continue;
+    }
     for (const e of es) {
       // git discovers its directory through lstat, so a `.GIT` spelling is a
       // real repository on a case-insensitive volume and a symlinked `.git`
@@ -335,7 +347,7 @@ async function scanNestedRepo(root: string, dl: number): Promise<NestedScan> {
       (intoDep || e.name === 'node_modules' ? dep : src).push(next);
     }
   }
-  return 'none';
+  return incomplete ? 'incomplete' : 'none';
 }
 async function isAbsentInRoots(t: string, rs: Roots) {
   const norm = path.isAbsolute(t) && path.normalize(t) === t;
@@ -354,7 +366,10 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   if (stId === 'path_not_found') {
     if (!(await isAbsentInRoots(t, rs)))
       return fail(403, 'local_policy_denied');
-    return { pre: mkPre(t, [], null, undefined, true, true), layout: L0 };
+    return {
+      pre: mkPre(t, [], null, undefined, true, { alreadyRemoved: true }),
+      layout: L0,
+    };
   }
   if (stId !== 'ok') return fail(403, 'local_policy_denied');
   const blocked = (c: string) => ({ pre: mkPre(t, [blk(c)]), layout: L0 });
@@ -453,7 +468,21 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   }
   if (isReply(await loadLayout(t, rs, dl, l.identity)))
     bs.push(blk('worktree_scope_invalid'));
-  const pre = mkPre(t, bs, branch, [dirty, untracked, unpushed, ignored], true);
+  const pre = mkPre(
+    t,
+    bs,
+    branch,
+    [dirty, untracked, unpushed, ignored],
+    true,
+    {
+      scanComplete:
+        nestedScan === 'none' &&
+        ig !== null &&
+        status !== null &&
+        flags !== null &&
+        stage !== null,
+    },
+  );
   return { pre, layout: l };
 }
 
@@ -468,8 +497,7 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
     const src = okS ? await loadLayout(sr!, rs, dl) : null;
     if (src && !isReply(src))
       await okGit(rGit(src, dl).m(false, 'worktree', 'prune'));
-    const done = { ok: true, worktreeRemoved: true, branchDeleted: false };
-    return ok({ ...done, alreadyRemoved: true });
+    return ok({ ok: true, alreadyRemoved: true, branchDeleted: false });
   }
   const ov = p.force === true ? undefined : pre.blockers[0];
   const b = pre.blockers.find((x) => !x.overridable) ?? ov;
@@ -481,6 +509,7 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
       untrackedCount,
       unpushedCount,
       ignoredCount,
+      scanComplete,
     } = pre;
     const det = {
       blockers,
@@ -488,6 +517,7 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
       untrackedCount,
       unpushedCount,
       ignoredCount,
+      scanComplete,
     };
     return fail(409, e.code, det, e.message);
   }

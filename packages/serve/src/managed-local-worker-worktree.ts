@@ -52,6 +52,7 @@ const p4 = {
   untrackedCount: cnt,
   unpushedCount: cnt,
   ignoredCount: cnt,
+  scanComplete: oB,
 };
 const PreflightRes = z.object({ ...p1, ...p2, ...p3, ...p4 });
 const i1 = { isGitRepo: b, isLinkedWorktree: b, canCreate: b };
@@ -87,6 +88,8 @@ function safeError(raw: unknown, tok?: string) {
   if (host.safeParse(d['parentDir']).success) det['parentDir'] = d['parentDir'];
   if (okS(d['hint'], 1200)) det['hint'] = d['hint'];
   if (d['workspaceBound'] === true) det['workspaceBound'] = true;
+  if (typeof d['scanComplete'] === 'boolean')
+    det['scanComplete'] = d['scanComplete'];
   for (const k of [
     'dirtyCount',
     'untrackedCount',
@@ -107,6 +110,7 @@ type WtIo = {
   rev: number;
   token?: string;
   read: (r: Response, err?: boolean) => Promise<unknown>;
+  removal: { workspaceUnbound?: true };
   javaRemove: () => Promise<void>;
   confirmCreate: (rawWs: unknown) => Promise<unknown>;
 };
@@ -124,7 +128,11 @@ export async function handleWt(
     if (r.ok) return (await io.read(r)) as Obj;
     const raw = await io.read(r, true).catch(() => undefined);
     const st = r.status >= 400 ? r.status : 502;
-    res.status(st).json({ error: safeError(raw, io.token) });
+    const error = safeError(raw, io.token);
+    if (io.removal.workspaceUnbound) {
+      error.details = { ...error.details, ...io.removal };
+    }
+    res.status(st).json({ error });
     return null;
   };
   if (payload.operation === 'remove') {
@@ -136,36 +144,37 @@ export async function handleWt(
     const ov = !payload.force ? pre.blockers[0] : undefined;
     const hit = pre.blockers.find((b) => !b.overridable) ?? (hard ? null : ov);
     if (hit !== undefined || (!pre.canRemove && !payload.force)) {
-      const {
-        blockers,
-        dirtyCount,
-        untrackedCount,
-        unpushedCount,
-        ignoredCount,
-      } = pre;
       const fb = pre.isLinkedWorktree
         ? 'worktree_remove_blocked'
         : 'worktree_not_linked';
       const details = {
-        blockers,
-        dirtyCount,
-        untrackedCount,
-        unpushedCount,
-        ignoredCount,
+        blockers: pre.blockers,
+        ...z.object(p4).parse(pre),
+        ...io.removal,
       };
       const message = hit?.message ?? 'Worktree removal blocked.';
       const error = { code: hit?.code ?? fb, message, details };
       res.status(409).json({ error });
       return;
     }
-    await io.javaRemove();
+    if (!io.removal.workspaceUnbound) {
+      await io.javaRemove();
+      io.removal.workspaceUnbound = true;
+    }
     const rm = await call(body, { 'X-Qwen-Workspace-Revision': `${io.rev}` });
     if (!rm) return;
     const bd = rm['branchDeleted'];
-    const okRm = rm['ok'] === true && rm['worktreeRemoved'] === true;
-    if (!okRm || typeof bd !== 'boolean') throw new Error('Invalid remove');
-    const out: Obj = { ok: true, worktreeRemoved: true, branchDeleted: bd };
-    if (rm['alreadyRemoved'] === true) out['alreadyRemoved'] = true;
+    const absent = rm['alreadyRemoved'] === true;
+    if (
+      rm['ok'] !== true ||
+      typeof bd !== 'boolean' ||
+      (absent ? bd : rm['worktreeRemoved'] !== true)
+    )
+      throw new Error('Invalid remove');
+    const outcome = absent
+      ? { alreadyRemoved: true }
+      : { worktreeRemoved: true };
+    const out: Obj = { ok: true, ...outcome, branchDeleted: bd, ...io.removal };
     const rsn = code.safeParse(rm['branchDeleteReason']).data;
     if (rsn) out['branchDeleteReason'] = rsn;
     res.json(out);
@@ -175,7 +184,8 @@ export async function handleWt(
   if (!j) return;
   const op = payload.operation;
   if (op === 'preflightRemove' || op === 'inspect') {
-    res.json((op === 'inspect' ? InspectRes : PreflightRes).parse(j));
+    const parsed = (op === 'inspect' ? InspectRes : PreflightRes).parse(j);
+    res.json({ ...parsed, ...io.removal });
     return;
   }
   const { branch, baseCommit, sourceWorkspaceId } = j;

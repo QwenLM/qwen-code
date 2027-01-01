@@ -869,6 +869,7 @@ export function mountManagedLocalWorkerManagement(
         }
         managing.add(mutation);
       }
+      const removal: { workspaceUnbound?: true } = {};
       try {
         const headers: Record<string, string> = { ...gatewayHeaders };
         if (body) headers['Content-Type'] = 'application/json';
@@ -896,7 +897,7 @@ export function mountManagedLocalWorkerManagement(
                   actorId,
                 );
                 if (state === 'removed') {
-                  const a = { ok: true, worktreeRemoved: true };
+                  const a = { ok: true, workspaceUnbound: true };
                   const b = { branchDeleted: false, alreadyRemoved: true };
                   res.json(isWorktree ? { ...a, ...b } : { ok: true });
                   return;
@@ -959,7 +960,9 @@ export function mountManagedLocalWorkerManagement(
               throw new Error('Java workspace management failed');
           };
           if (isWorktree) {
+            if (summary['state'] === 'removed') removal.workspaceUnbound = true;
             await handleWt(res, payload, body!, {
+              removal,
               url: `${gateway.origin}${base}${req.path}`,
               headers,
               workspaceId,
@@ -1221,7 +1224,11 @@ export function mountManagedLocalWorkerManagement(
           ? 'worker_gateway_timeout'
           : 'worker_gateway_request_failed';
         res.status(timedOut ? 504 : 502).json({
-          error: { code, message: 'Worker Gateway request failed' },
+          error: {
+            code,
+            message: 'Worker Gateway request failed',
+            ...(removal.workspaceUnbound ? { details: removal } : {}),
+          },
         });
       } finally {
         if (mutation) managing.delete(mutation);

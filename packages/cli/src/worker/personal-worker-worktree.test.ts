@@ -18,9 +18,23 @@ import {
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
 import { workspaceIdentity } from './personal-worker-git-legacy.js';
+
+let wideRoot: string | undefined;
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    async readdir(dir: string, options: { withFileTypes: true }) {
+      const entries = await fs.readdir(dir, options);
+      if (dir !== wideRoot) return entries;
+      const child = entries.find((entry) => entry.name === 'child');
+      return Array(20_001).fill(child);
+    },
+  };
+});
 
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync(
@@ -116,6 +130,7 @@ describe('personal worker workspace worktree', () => {
   });
 
   afterEach(async () => {
+    wideRoot = undefined;
     await agent.stop();
     await rm(tempRoot, { recursive: true, force: true });
   });
@@ -213,6 +228,7 @@ describe('personal worker workspace worktree', () => {
       untrackedCount: 0,
       unpushedCount: 0,
       ignoredCount: 0,
+      scanComplete: true,
     });
 
     // D2 default: remove deletes worktree directory and keeps local branch.
@@ -660,6 +676,34 @@ describe('personal worker workspace worktree', () => {
     gitIn(mainRepo, 'checkout', '-q', 'main');
   }, 30000);
 
+  it('distinguishes a complete zero from a bounded walk with zero counts', async () => {
+    const root = path.join(tempRoot, 'wide');
+    gitIn(mainRepo, 'worktree', 'add', '-q', '-b', 'wide', root);
+    const { markerId } = await workspaceIdentity(root);
+    const run = (operation: string) =>
+      worktreeReq(agent, { operation, path: root, markerId });
+    const clean = await run('preflightRemove');
+    await mkdir(path.join(root, 'child'));
+    wideRoot = root;
+    const pre = await run('preflightRemove');
+    const denied = await run('remove');
+    expect(denied.status).toBe(409);
+    expect(denied.errorCode).toBe('worktree_dirty');
+    expect(existsSync(root)).toBe(true);
+    for (const reply of [pre, denied]) {
+      expect(JSON.parse(reply.body!)).toMatchObject({
+        ignoredCount: 0,
+        scanComplete: false,
+        blockers: [{ code: 'worktree_dirty', overridable: true }],
+      });
+    }
+    expect(JSON.parse(clean.body!)).toMatchObject({
+      ignoredCount: 0,
+      scanComplete: true,
+      canRemove: true,
+    });
+  }, 30000);
+
   it('treats gitignored-only worktrees as dirty so removal cannot silently drop them', async () => {
     const c = await worktreeReq(agent, {
       operation: 'create',
@@ -671,7 +715,8 @@ describe('personal worker workspace worktree', () => {
       canonicalPath: string;
       markerId: string;
     };
-    await writeFile(path.join(wt.canonicalPath, '.gitignore'), '.env\n');
+    await mkdir(path.join(mainRepo, '.git', 'info'), { recursive: true });
+    await writeFile(path.join(mainRepo, '.git', 'info', 'exclude'), '.env\n');
     await writeFile(path.join(wt.canonicalPath, '.env'), 'SECRET=1\n');
 
     const pre = await worktreeReq(agent, {
@@ -684,9 +729,10 @@ describe('personal worker workspace worktree', () => {
       canRemove: false,
       forceOverridable: true,
       dirtyCount: 0,
-      untrackedCount: 1,
+      untrackedCount: 0,
       unpushedCount: 0,
       ignoredCount: 1,
+      scanComplete: true,
       blockers: [
         expect.objectContaining({ code: 'worktree_dirty', overridable: true }),
       ],
@@ -757,6 +803,8 @@ describe('personal worker workspace worktree', () => {
     });
     expect(forced.status).toBe(409);
     expect(forced.errorCode).toBe('worktree_nested_repository');
+    expect(JSON.parse(pre.body!).scanComplete).toBe(false);
+    expect(JSON.parse(forced.body!).scanComplete).toBe(false);
     expect(existsSync(path.join(vendored, 'keep.txt'))).toBe(true);
   }, 30000);
 
@@ -908,7 +956,6 @@ describe('personal worker workspace worktree', () => {
     expect(removed.status).toBe(200);
     expect(JSON.parse(removed.body!)).toEqual({
       ok: true,
-      worktreeRemoved: true,
       branchDeleted: false,
       alreadyRemoved: true,
     });

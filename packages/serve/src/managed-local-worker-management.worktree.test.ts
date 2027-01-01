@@ -267,6 +267,140 @@ it('projects D1 error details on create failure while scrubbing managementToken'
   });
 });
 
+const cleanPre = {
+  isLinkedWorktree: true,
+  canonicalRoot: worktreeWs.canonicalRoot,
+  branch: 'feat/wt',
+  canRemove: true,
+  forceOverridable: false,
+  blockers: [],
+  dirtyCount: 0,
+  untrackedCount: 0,
+  unpushedCount: 0,
+  ignoredCount: 0,
+};
+
+it('marks only confirmed unbinding across dirty errors and retries', async () => {
+  const code = 'worktree_dirty';
+  const details = {
+    blockers: [{ code, overridable: true, message: 'Dirty' }],
+    scanComplete: false,
+    ignoredCount: 0,
+  };
+  const dirty = {
+    ...cleanPre,
+    ...details,
+    canRemove: false,
+    forceOverridable: true,
+  };
+  const route = `${wtPath}/worktree`;
+  mockOwnedAndVisible(worktreeWs);
+  upstream.mockResolvedValueOnce(Response.json(dirty));
+  const pre = await post(route, { operation: 'preflightRemove' }).expect(200);
+  expect(pre.body).toEqual(dirty);
+  for (const state of ['active', 'removed'] as const) {
+    mockOwnedAndVisible(worktreeWs, state);
+    upstream.mockResolvedValueOnce(Response.json(dirty));
+    const blocked = await post(route, { operation: 'remove' }).expect(409);
+    expect(blocked.body.error.details).toMatchObject(details);
+    expect(blocked.body.error.details.workspaceUnbound).toBe(
+      state === 'removed' ? true : undefined,
+    );
+  }
+  mockOwnedAndVisible(worktreeWs);
+  upstream
+    .mockResolvedValueOnce(Response.json(cleanPre))
+    .mockResolvedValueOnce(Response.json({ operation: 'remove' }))
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            code,
+            message: mgmtToken,
+            details: { ...details, extra: 'drop' },
+          },
+        },
+        { status: 409 },
+      ),
+    );
+  const late = await post(route, { operation: 'remove' }).expect(409);
+  expect(late.body.error.code).toBe(code);
+  expect(late.body.error.details).toEqual({
+    ...details,
+    workspaceUnbound: true,
+  });
+  expect(late.text).not.toContain(mgmtToken);
+});
+
+it('does not trust upstream unbinding claims or infer success from a timeout', async () => {
+  const route = `${wtPath}/worktree`;
+  mockOwnedAndVisible(worktreeWs);
+  upstream.mockResolvedValueOnce(
+    Response.json(
+      {
+        error: {
+          code: 'worktree_dirty',
+          details: { workspaceUnbound: true },
+        },
+      },
+      { status: 409 },
+    ),
+  );
+  const early = await post(route, { operation: 'remove' }).expect(409);
+  expect(early.body.error).not.toHaveProperty('details');
+  for (const confirmed of [false, true]) {
+    mockOwnedAndVisible(worktreeWs);
+    upstream.mockResolvedValueOnce(Response.json(cleanPre));
+    if (confirmed) upstream.mockResolvedValueOnce(Response.json({}));
+    upstream.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    const failed = await post(route, { operation: 'remove' }).expect(504);
+    expect(failed.body.error.details).toEqual(
+      confirmed ? { workspaceUnbound: true } : undefined,
+    );
+  }
+});
+
+it('never turns an ordinary unbind into evidence of a disk removal', async () => {
+  mockOwnedAndVisible(worktreeWs);
+  upstream
+    .mockResolvedValueOnce(Response.json({ operation: 'remove' }))
+    .mockResolvedValueOnce(Response.json({ ok: true, worktreeRemoved: true }));
+  await post(`${wtPath}/manage`, { operation: 'remove' }).expect(200, {
+    ok: true,
+  });
+  for (const state of ['active', 'removed'] as const) {
+    upstream
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        Response.json({ workspaceId: worktreeWs.workspaceId, state }),
+      );
+    const retry = await post(`${wtPath}/worktree`, {
+      operation: 'remove',
+      force: true,
+    }).expect(state === 'active' ? 404 : 200);
+    expect(retry.body).not.toHaveProperty('worktreeRemoved');
+    expect(retry.body.workspaceUnbound).toBe(
+      state === 'removed' ? true : undefined,
+    );
+  }
+});
+
+it('rechecks a removed binding without repeating Java or claiming a deletion on absence', async () => {
+  mockOwnedAndVisible(worktreeWs, 'removed');
+  upstream
+    .mockResolvedValueOnce(Response.json({ ...cleanPre, alreadyRemoved: true }))
+    .mockResolvedValueOnce(
+      Response.json({ ok: true, alreadyRemoved: true, branchDeleted: false }),
+    );
+  await post(`${wtPath}/worktree`, { operation: 'remove' }).expect(200, {
+    ok: true,
+    alreadyRemoved: true,
+    workspaceUnbound: true,
+    branchDeleted: false,
+  });
+  expect(upstream.mock.calls[3]?.[0]).toBe(`${gateway}${wtPath}/worktree`);
+});
+
 it('executes the four-step remove fence in Serve: aborts on dirty preflight, aborts on Java 409, and forwards revision on remove', async () => {
   // 1. Dirty preflight blocks BEFORE Java manage-external or Gateway remove.
   mockOwnedAndVisible(worktreeWs);
@@ -296,20 +430,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
   upstream.mockReset();
   mockOwnedAndVisible(worktreeWs);
   upstream
-    .mockResolvedValueOnce(
-      Response.json({
-        isLinkedWorktree: true,
-        canonicalRoot: worktreeWs.canonicalRoot,
-        branch: 'feat/wt',
-        canRemove: true,
-        forceOverridable: false,
-        blockers: [],
-        dirtyCount: 0,
-        untrackedCount: 0,
-        unpushedCount: 0,
-        ignoredCount: 0,
-      }),
-    )
+    .mockResolvedValueOnce(Response.json(cleanPre))
     .mockResolvedValueOnce(
       Response.json(
         { error: { code: 'external_workspace_conflict' } },
@@ -326,20 +447,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
   upstream.mockReset();
   mockOwnedAndVisible(worktreeWs);
   upstream
-    .mockResolvedValueOnce(
-      Response.json({
-        isLinkedWorktree: true,
-        canonicalRoot: worktreeWs.canonicalRoot,
-        branch: 'feat/wt',
-        canRemove: true,
-        forceOverridable: false,
-        blockers: [],
-        dirtyCount: 0,
-        untrackedCount: 0,
-        unpushedCount: 0,
-        ignoredCount: 0,
-      }),
-    )
+    .mockResolvedValueOnce(Response.json(cleanPre))
     .mockResolvedValueOnce(
       Response.json({
         workspaceId: worktreeWs.workspaceId,
@@ -359,6 +467,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
     forceDeleteBranch: false,
   }).expect(200, {
     ok: true,
+    workspaceUnbound: true,
     worktreeRemoved: true,
     branchDeleted: true,
   });
@@ -386,7 +495,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
     );
   await post(`${wtPath}/worktree`, { operation: 'remove' }).expect(200, {
     ok: true,
-    worktreeRemoved: true,
+    workspaceUnbound: true,
     branchDeleted: false,
     alreadyRemoved: true,
   });

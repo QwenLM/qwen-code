@@ -466,6 +466,14 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     const events: string[] = [];
     let javaBlockRemove = false;
     let workerFailRemove = false;
+    let dirtyAt: string | undefined;
+    const dirty = {
+      scanComplete: false,
+      ignoredCount: 0,
+      blockers: [
+        { code: 'worktree_dirty', overridable: true, message: 'Dirty' },
+      ],
+    };
     let workerAlreadyRemoved = false;
 
     const { gateway, sourceWorkspaceId, javaRequests } =
@@ -534,11 +542,24 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
                 untrackedCount: 0,
                 unpushedCount: 0,
                 ignoredCount: 0,
+                ...(dirtyAt === op
+                  ? { ...dirty, canRemove: false, forceOverridable: true }
+                  : {}),
                 ...(workerAlreadyRemoved ? { alreadyRemoved: true } : {}),
               }),
             };
           }
           if (op === 'remove') {
+            if (dirtyAt === op) {
+              return {
+                status: 409,
+                body: JSON.stringify({
+                  ...dirty,
+                  code: 'worktree_dirty',
+                  workspaceUnbound: true,
+                }),
+              };
+            }
             if (workerFailRemove) {
               return {
                 status: 503,
@@ -640,9 +661,33 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     expect(events).toEqual(['worker:preflightRemove', 'java:remove']);
     expect(gateway.store.findWorkspaceById(TENANT, wtId)).not.toBeNull();
 
+    javaBlockRemove = false;
+    for (dirtyAt of ['preflightRemove', 'remove']) {
+      const blocked = await postJson(
+        wtUrl,
+        { operation: 'remove' },
+        ownerHeaders(),
+      );
+      expect(blocked.status).toBe(409);
+      expect(blocked.json).toMatchObject({
+        error: { code: 'worktree_dirty', details: dirty },
+      });
+      expect(blocked.json).toHaveProperty('error.details.scanComplete', false);
+      if (dirtyAt === 'remove') {
+        expect(blocked.json).toHaveProperty(
+          'error.details.workspaceUnbound',
+          true,
+        );
+      } else {
+        expect(blocked.json).not.toHaveProperty(
+          'error.details.workspaceUnbound',
+        );
+      }
+    }
+    dirtyAt = undefined;
+
     // 3. Worker Step 3 failure retains Gateway row so caller can retry idempotently.
     events.length = 0;
-    javaBlockRemove = false;
     workerFailRemove = true;
     const step3Fail = await postJson(
       wtUrl,
@@ -669,7 +714,6 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     expect(retryOk.status).toBe(200);
     expect(retryOk.json).toEqual({
       ok: true,
-      worktreeRemoved: true,
       branchDeleted: false,
       alreadyRemoved: true,
     });

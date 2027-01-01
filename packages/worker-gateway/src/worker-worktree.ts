@@ -44,6 +44,7 @@ const ZERO = {
   untrackedCount: 0,
   unpushedCount: 0,
   ignoredCount: 0,
+  scanComplete: false,
 };
 const L_BLK = {
   code: 'worktree_active_lease',
@@ -125,6 +126,7 @@ function parsePre(b: Obj) {
   const blockers = parseBlockers(b['blockers'], true);
   const ks = `${bks} canonicalRoot branch ${CNTS.join(' ')}`;
   const out: Obj = { ...pick(b, ks), blockers };
+  if (isB(b['scanComplete'])) out['scanComplete'] = b['scanComplete'];
   if (b['alreadyRemoved'] === true) out['alreadyRemoved'] = true;
   const lk = b['isLinkedWorktree'] as boolean;
   const rm = b['canRemove'] as boolean;
@@ -139,6 +141,7 @@ function errDetails(b: Obj): Obj | undefined {
     d['suggestedParents'] = list(b['suggestedParents'], 64, 1024);
   if (isS(b['parentDir'], 1024)) d['parentDir'] = b['parentDir'];
   if (isS(b['hint'], 1200)) d['hint'] = b['hint'];
+  if (isB(b['scanComplete'])) d['scanComplete'] = b['scanComplete'];
   for (const k of CNTS) if (isCnt(b[k])) d[k] = b[k];
   return Object.keys(d).length ? d : undefined;
 }
@@ -286,6 +289,7 @@ export async function executeWorkspaceWorktree(
   }
   const locks = locksMap.get(ctx.service) ?? new Set<string>();
   locksMap.set(ctx.service, locks);
+  let workspaceUnbound = false;
   const lockKey = `${tenantId}\0${wid}`;
   if (locks.has(lockKey)) fail(409, 'worktree_operation_in_progress');
   locks.add(lockKey);
@@ -302,12 +306,15 @@ export async function executeWorkspaceWorktree(
     const hit = pre.blockers.find((x) => !x.overridable) ?? (hard ? null : fb0);
     if (hit !== undefined || (!pre.rm && !force)) {
       const fb = pre.lk ? 'worktree_remove_blocked' : 'worktree_not_linked';
-      const det = pick(pre.out, `blockers ${CNTS.join(' ')}`);
+      const det = pick(pre.out, `blockers scanComplete ${CNTS.join(' ')}`);
       fail(409, hit?.code ?? fb, hit?.message, det);
     }
     const j1 = { tenantId, workspaceId: wid, ownerActorId: actorId };
     const j2 = { operation: 'remove' as const, requestId: newRequestId() };
-    await ctx.java?.manageExternalWorkspace?.({ ...j1, ...j2 });
+    if (ctx.java?.manageExternalWorkspace) {
+      await ctx.java.manageExternalWorkspace({ ...j1, ...j2 });
+      workspaceUnbound = true;
+    }
     if (hasLease()) fail(409, 'worktree_active_lease');
     same();
     const sId = ws.sourceWorkspaceId;
@@ -319,16 +326,33 @@ export async function executeWorkspaceWorktree(
     const rmb = { force, deleteBranch: db, forceDeleteBranch: fdb, ...srcOpt };
     const rm = await call('remove', rmb);
     const bd = rm['branchDeleted'];
-    if (rm['ok'] !== true || rm['worktreeRemoved'] !== true || !isB(bd)) bad();
+    const absent = rm['alreadyRemoved'] === true;
+    if (
+      rm['ok'] !== true ||
+      !isB(bd) ||
+      (absent ? bd : rm['worktreeRemoved'] !== true)
+    )
+      bad();
     ctx.store.runInTransaction(() => {
       const c = ctx.store.findWorkspaceById(tenantId, wid);
       if (c && snap(c) === key) ctx.store.removeWorkspace(c);
     });
-    const out: Obj = { ok: true, worktreeRemoved: true, branchDeleted: bd };
-    if (rm['alreadyRemoved'] === true) out['alreadyRemoved'] = true;
+    const outcome = absent
+      ? { alreadyRemoved: true }
+      : { worktreeRemoved: true };
+    const out: Obj = { ok: true, ...outcome, branchDeleted: bd };
     if (optC(rm['branchDeleteReason']))
       out['branchDeleteReason'] = rm['branchDeleteReason'];
     return out;
+  } catch (error) {
+    if (!workspaceUnbound) throw error;
+    if (isGatewayError(error)) {
+      fail(error.status, error.code, error.message, {
+        ...error.details,
+        workspaceUnbound,
+      });
+    }
+    fail(502, 'worktree_remove_failed', undefined, { workspaceUnbound });
   } finally {
     locks.delete(lockKey);
   }
