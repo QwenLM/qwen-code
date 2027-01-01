@@ -1239,7 +1239,10 @@ export class SessionCatalogStore {
         this.ensureScheduled(entry, PRIORITY.interactive, false);
       }
     } else {
-      request = this.requestFresh(entry, options.bypassRetry === true);
+      request = this.requestFresh(
+        entry,
+        options.bypassRetry === true ? 'bypass' : undefined,
+      );
     }
     try {
       return await request;
