@@ -796,6 +796,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSameWorkspaceWorktreeDelegation() {
+        return feature(HarnessFeature.SAME_WORKSPACE_WORKTREE_DELEGATION);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return feature(HarnessFeature.AUTO_APPROVAL);
     }
