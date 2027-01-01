@@ -49,6 +49,9 @@ export interface SideTaskDraftState {
   childUnavailable?: boolean;
   recovered?: SideTaskPendingPayload;
   pending?: SideTaskPendingPayload;
+  restore?: SideTaskPendingPayload;
+  restoreOwner?: object;
+  listeners?: Set<() => void>;
 }
 
 export function useSideTaskFirstSubmit(options: {
@@ -69,6 +72,10 @@ export function useSideTaskFirstSubmit(options: {
   latest.current = options;
   const [preparing, setPreparing] = useState(false);
   const mounted = useRef(false);
+  const instanceToken = useRef<object>({});
+  const restoreRef = useRef<
+    { draft: SideTaskDraftState; pending: SideTaskPendingPayload } | undefined
+  >(undefined);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -76,39 +83,66 @@ export function useSideTaskFirstSubmit(options: {
     };
   }, []);
   useEffect(() => {
+    return () => {
+      const restore = restoreRef.current;
+      if (!restore) return;
+      restore.draft.restore = restore.pending;
+      restore.draft.restoreOwner = instanceToken.current;
+      queueMicrotask(() => {
+        if (mounted.current) return;
+        if (restore.draft.restore !== restore.pending) return;
+        restore.draft.preparing = false;
+        for (const listener of restore.draft.listeners ?? []) listener();
+      });
+    };
+  }, []);
+  useEffect(() => {
     const { draft, sessionId, actions, editorRef } = options;
     const pending = draft?.pending;
+    if (!draft || !editorRef.current) return;
+    const editor = editorRef.current;
+    const restorePayload = (payload: SideTaskPendingPayload) => {
+      const shellCommand = payload.metadata?.shellMode
+        ? payload.text.startsWith('!')
+          ? payload.text.slice(1)
+          : payload.text
+        : undefined;
+      if (shellCommand !== undefined) {
+        editor.editShellCommand(shellCommand, { focus: false });
+      } else {
+        editor.setText(payload.text, { focus: false });
+      }
+      if (payload.images) editor.restoreImages(payload.images);
+      if (payload.files) editor.restoreFiles(payload.files);
+      if (payload.metadata?.inputAnnotations)
+        editor.restoreInputAnnotations?.(payload.metadata.inputAnnotations);
+    };
+    if (draft.restore) {
+      const restore = draft.restore;
+      const sameInstance = draft.restoreOwner === instanceToken.current;
+      draft.restore = undefined;
+      draft.restoreOwner = undefined;
+      if (!sameInstance) {
+        draft.preparing = false;
+        restorePayload(restore);
+      }
+    }
     if (
-      !draft ||
       !pending ||
       pending.sessionId !== sessionId ||
-      (options.blocked && !pending.editOnly) ||
-      !editorRef.current
+      (options.blocked && !pending.editOnly)
     )
       return;
     // Claim before any await. Tab remounts and connection updates cannot replay a failed send.
     draft.pending = undefined;
+    restoreRef.current = pending.editOnly ? undefined : { draft, pending };
     const { choices, text, images, files, metadata } = pending;
     const current = () =>
       mounted.current &&
       latest.current.draft === draft &&
       latest.current.sessionId === sessionId &&
       !latest.current.blocked;
-    const editor = editorRef.current;
-    const shellCommand = metadata?.shellMode
-      ? text.startsWith('!')
-        ? text.slice(1)
-        : text
-      : undefined;
-    if (shellCommand !== undefined) {
-      editor.editShellCommand(shellCommand, { focus: false });
-    } else {
-      editor.setText(text, { focus: false });
-    }
-    if (images) editor.restoreImages(images);
-    if (files) editor.restoreFiles(files);
-    if (metadata?.inputAnnotations)
-      editor.restoreInputAnnotations?.(metadata.inputAnnotations);
+    restorePayload(pending);
     if (pending.editOnly) return;
     draft.preparing = true;
     const snapshot = <T>(items: readonly T[] | undefined) => [...(items ?? [])];
@@ -167,11 +201,13 @@ export function useSideTaskFirstSubmit(options: {
         )
           throw new Error(t('sideTask.promptFailed'));
       }
-      if (
-        current() &&
-        latest.current.submit(text, images, files, commit, metadata) !== false
-      )
-        commit();
+      if (current()) {
+        restoreRef.current = undefined;
+        if (
+          latest.current.submit(text, images, files, commit, metadata) !== false
+        )
+          commit();
+      }
     };
     setPreparing(true);
     void prepare()
@@ -181,6 +217,7 @@ export function useSideTaskFirstSubmit(options: {
       })
       .finally(() => {
         draft.preparing = false;
+        if (mounted.current) restoreRef.current = undefined;
         setPreparing(false);
       });
   }, [options, t]);

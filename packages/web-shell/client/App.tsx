@@ -8552,7 +8552,9 @@ export function App({
         (tab) =>
           savedState?.pendingRestore ||
           (tab.kind === 'side_task' &&
-            (!tab.sessionId || tab.draft?.pending !== undefined)),
+            (!tab.sessionId ||
+              tab.draft?.pending !== undefined ||
+              tab.draft?.restore !== undefined)),
       ) ?? [];
     let persisted =
       artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;

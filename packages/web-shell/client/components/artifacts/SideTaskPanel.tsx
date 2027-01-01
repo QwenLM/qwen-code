@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from 'react';
@@ -518,20 +519,31 @@ function SideTaskSession({
   ]);
 
   const pending = draft?.pending;
+  const restore = draft?.restore;
+  const recoverable = pending ?? restore;
   const [editing, setEditing] = useState(Boolean(pending?.editOnly));
+  const [, forceDraftUpdate] = useReducer((value: number) => value + 1, 0);
   const [recoverBlocked, setRecoverBlocked] = useState(false);
   const childUnavailable = Boolean(
-    pending &&
+    recoverable &&
       !connection.sessionId &&
       (connection.status === 'error' ||
         connection.status === 'disconnected' ||
         draft?.childUnavailable),
   );
   useEffect(() => {
+    if (!draft) return;
+    const listeners = (draft.listeners ??= new Set());
+    listeners.add(forceDraftUpdate);
+    return () => {
+      listeners.delete(forceDraftUpdate);
+    };
+  }, [draft]);
+  useEffect(() => {
     if (draft) draft.childUnavailable = childUnavailable;
   }, [draft, childUnavailable]);
   if (!connection.sessionId) {
-    if (childUnavailable && pending) {
+    if (childUnavailable && recoverable) {
       return (
         <div
           className="flex h-full flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground"
@@ -539,16 +551,16 @@ function SideTaskSession({
         >
           <span>{t('sideTask.promptFailed')}</span>
           <pre className="max-h-64 max-w-full select-text overflow-auto whitespace-pre-wrap text-foreground">
-            {pending.text}
+            {recoverable.text}
           </pre>
-          {pending.images?.length ? (
+          {recoverable.images?.length ? (
             <span className="max-w-full truncate text-xs text-foreground">
-              {t('queue.imageCount', { count: pending.images.length })}
+              {t('queue.imageCount', { count: recoverable.images.length })}
             </span>
           ) : null}
-          {pending.files?.length ? (
+          {recoverable.files?.length ? (
             <span className="max-w-full truncate text-xs text-foreground">
-              {pending.files.map((file) => file.name).join(', ')}
+              {recoverable.files.map((file) => file.name).join(', ')}
             </span>
           ) : null}
           {recoverBlocked ? (
@@ -559,7 +571,7 @@ function SideTaskSession({
               type="button"
               variant="outline"
               onClick={() =>
-                setRecoverBlocked(onRecoverDraft(tabId, pending) === false)
+                setRecoverBlocked(onRecoverDraft(tabId, recoverable) === false)
               }
             >
               {t('userMessage.edit')}
@@ -618,7 +630,9 @@ function SideTaskSession({
       onError={onError}
       onImageIngestionNotice={onImageIngestionNotice}
       embedded
-      sideTaskDraft={restoredEmptySession || editing ? draft : undefined}
+      sideTaskDraft={
+        restoredEmptySession || editing || draft?.restore ? draft : undefined
+      }
       onFirstPromptAdmitted={
         canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
       }

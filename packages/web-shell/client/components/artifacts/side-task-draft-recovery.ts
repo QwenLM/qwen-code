@@ -64,7 +64,8 @@ export function getBlockedSideTaskCloseMessage(
   draft: SideTaskDraftState,
   removed: boolean,
 ): 'sideTask.creating' | 'sideTask.closeBlocked' | undefined {
-  const { creating, pending, preparing } = draft;
+  const { creating, pending, preparing: draftPreparing } = draft;
+  const preparing = draftPreparing && !draft.restore;
   if (
     removed ||
     draft.childUnavailable ||

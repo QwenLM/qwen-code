@@ -255,6 +255,49 @@ it('recovers an unavailable child handoff as an editable draft with attachments'
   expect(panel().tabs.some((tab) => tab.id === id)).toBe(true);
 });
 
+it('routes recovery archival to the tab workspace instead of the connection workspace', async () => {
+  const { draft, id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  const tab = panel().tabs.find((item) => item.id === id);
+  if (tab?.kind !== 'side_task') throw Error('missing side-task tab');
+  tab.workspaceCwd = '/tmp/other-workspace';
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'recover in another workspace',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  const scopedArchive = vi.fn().mockResolvedValueOnce({
+    archived: [],
+    alreadyArchived: ['gone'],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/other-workspace'),
+    archiveSessionsData: scopedArchive,
+  });
+  mockWorkspace.client.workspaceByCwd.mockClear();
+  let recovered = false;
+  act(() => {
+    recovered = panel().onRecoverSideTaskDraft!(id, draft.pending!);
+  });
+  await flush();
+  expect(recovered).toBe(true);
+  expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(
+    '/tmp/other-workspace',
+  );
+  expect(scopedArchive).toHaveBeenCalledExactlyOnceWith(['gone'], {
+    requireIdle: true,
+  });
+  expect(mockWorkspace.client.archiveSessionsData).not.toHaveBeenCalled();
+});
+
 it('keeps the catalog entry when per-session archiving fails', async () => {
   const { draft, id } = await openDraft();
   act(() => panel().onSideTaskCreated!(id, 'gone'));

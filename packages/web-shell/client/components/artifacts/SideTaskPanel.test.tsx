@@ -253,6 +253,41 @@ it('shows pending text when the child connection is unavailable', async () => {
   connection.status = previousStatus;
 });
 
+it('offers recovery for an unmounted preparation restore when the child is unavailable', async () => {
+  const previousSessionId = connection.sessionId;
+  const previousStatus = connection.status;
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  const onRecoverDraft = vi.fn();
+  const restore = {
+    sessionId: 'side-session-1',
+    text: 'Restored interrupted handoff',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  const draft = { restore };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft, onRecoverDraft });
+  });
+  expect(container.textContent).toContain('Restored interrupted handoff');
+  const edit = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Edit message',
+  );
+  expect(edit).toBeTruthy();
+  act(() => edit!.click());
+  expect(onRecoverDraft).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    restore,
+  );
+  connection.sessionId = previousSessionId;
+  connection.status = previousStatus;
+});
+
 it.each([false, true])(
   'hands off the draft only to a settled empty child (has user message: %s)',
   async (hasUserMessage) => {

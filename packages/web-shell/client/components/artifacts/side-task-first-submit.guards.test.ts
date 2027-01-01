@@ -11,6 +11,7 @@ import {
   parseReplyQuotesFromMessage,
   type ReplyQuote,
 } from '../../utils/reply-quote';
+import { getBlockedSideTaskCloseMessage } from './side-task-draft-recovery';
 import {
   useSideTaskFirstSubmit,
   type SideTaskDraftState,
@@ -203,6 +204,74 @@ it.each([
     expect(editor.clearAttachments).not.toHaveBeenCalled();
   },
 );
+
+it('restores an unmounted preparation handoff without resending', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  options.draft.pending!.text = 'echo first';
+  options.draft.pending!.metadata = {
+    shellMode: true,
+    inputAnnotations: [],
+  };
+  let view: ReturnType<typeof run>;
+  await act(async () => {
+    view = run();
+  });
+  expect(editor.editShellCommand).toHaveBeenCalledWith('echo first', {
+    focus: false,
+  });
+  expect(options.draft.preparing).toBe(true);
+  view!.unmount();
+  expect(options.draft.restore).toMatchObject({
+    text: 'echo first',
+    metadata: { shellMode: true, inputAnnotations: [] },
+  });
+  expect(options.draft.pending).toBeUndefined();
+  expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBeUndefined();
+  await act(async () => {
+    run();
+  });
+  expect(editor.editShellCommand).toHaveBeenNthCalledWith(2, 'echo first', {
+    focus: false,
+  });
+  expect(editor.restoreInputAnnotations).toHaveBeenCalledWith([]);
+  expect(options.draft.restore).toBeUndefined();
+  expect(options.draft.pending).toBeUndefined();
+  expect(options.draft.preparing).toBe(false);
+  expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBeUndefined();
+  expect(options.submit).not.toHaveBeenCalled();
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+  expect(options.draft.preparing).toBe(false);
+});
+
+it('notifies listeners and clears preparing when the restore stays unconsumed', async () => {
+  const { options, run } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  const listener = vi.fn();
+  options.draft.listeners = new Set([listener]);
+  let view: ReturnType<typeof run>;
+  await act(async () => {
+    view = run();
+  });
+  view!.unmount();
+  expect(options.draft.restore).toBeDefined();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(listener).toHaveBeenCalledOnce();
+  expect(options.draft.preparing).toBe(false);
+  expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBeUndefined();
+  setting.resolve();
+  await act(async () => {
+    await Promise.resolve();
+  });
+});
 
 it('does not clear the detached editor when commit fires after unmount', async () => {
   const { options, run, editor } = handoff();
