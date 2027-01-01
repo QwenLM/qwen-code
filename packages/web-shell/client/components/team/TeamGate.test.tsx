@@ -113,6 +113,18 @@ vi.mock('./TeamMembers', () => ({
   ),
 }));
 
+vi.mock('./TeamModels', () => ({
+  TeamModels: ({ token }: { token: string }) => <div>models:{token}</div>,
+}));
+
+vi.mock('./TeamUsage', () => ({
+  TeamUsage: ({ admin, token }: { admin: boolean; token: string }) => (
+    <div>
+      usage:{admin ? 'admin' : 'member'}:{token}
+    </div>
+  ),
+}));
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -138,8 +150,10 @@ it('shows assigned workspaces but not the administrator shell or directory to me
   const children = renderGate();
   fireEvent.click(screen.getByRole('button', { name: 'Member' }));
   expect(screen.getByText('Discover:member-token')).toBeTruthy();
+  expect(screen.getByText('usage:member:member-token')).toBeTruthy();
   expect(screen.queryByRole('navigation')).toBeNull();
   expect(screen.queryByText('members')).toBeNull();
+  expect(screen.queryByText('models:member-token')).toBeNull();
   expect(children).not.toHaveBeenCalled();
   expect(getDaemonToken()).toBe('member-token');
   expect(getDaemonAuthHeaders()).toEqual({
@@ -157,6 +171,8 @@ it('lets an administrator switch between workspaces and account management witho
   expect(children).not.toHaveBeenCalled();
   expect(screen.queryByText('workspace:admin-token')).toBeNull();
   expect(screen.getByText('Manage:admin-token')).toBeTruthy();
+  expect(screen.getByText('models:admin-token')).toBeTruthy();
+  expect(screen.getByText('usage:admin:admin-token')).toBeTruthy();
   const draft = screen.getByLabelText<HTMLInputElement>('member draft');
   fireEvent.change(draft, { target: { value: 'draft_user' } });
   fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));

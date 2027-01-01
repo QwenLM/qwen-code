@@ -9,7 +9,13 @@ import type { Duplex } from 'node:stream';
 import express, { type Request, type Response } from 'express';
 import { createTeamAudit } from './managed-team-audit.js';
 import { createTeamChat } from './managed-team-chat.js';
-import type { TeamTextModel } from './managed-team-text-model.js';
+import { z } from 'zod';
+import { createTeamTextModel } from './managed-team-text-model.js';
+import {
+  openTeamCatalog,
+  type parseTeamModels,
+} from './managed-team-catalog.js';
+import { openTeamUsage } from './managed-team-usage.js';
 import {
   reachesPasswordComparison,
   type TeamUser,
@@ -51,11 +57,39 @@ export function createTeamAuth(
   users: TeamUsers,
   bootstrapToken: string,
   workspace?: TeamWorkspaceConfig,
-  model?: TeamTextModel,
+  settings?: { directory: string; models: ReturnType<typeof parseTeamModels> },
 ) {
   const router: express.Router = express.Router();
+  const catalog =
+    settings && openTeamCatalog(settings.directory, settings.models);
+  const usage = settings && openTeamUsage(settings.directory);
+  const available = (actorId: string) => {
+    const ids = catalog?.allowed(actorId) ?? [];
+    return (settings?.models ?? [])
+      .filter((m) => ids.includes(m.id))
+      .map(({ id, model }) => ({ id, model }));
+  };
   const chat =
-    workspace && model ? createTeamChat(model, resolve, workspace) : undefined;
+    workspace && settings?.models.length && usage && catalog
+      ? createTeamChat(
+          (actorId, workspaceId, requested) => {
+            const allowed = catalog.allowed(actorId);
+            const id = requested ?? allowed[0];
+            const entry = settings.models.find((m) => m.id === id);
+            if (!entry || !allowed.includes(id)) return undefined;
+            const model = createTeamTextModel(String(entry.port), entry.model)!;
+            return {
+              id,
+              run: (messages, signal) =>
+                model(messages, signal, (tokens) =>
+                  usage.record(actorId, workspaceId, id, tokens),
+                ),
+            };
+          },
+          resolve,
+          workspace,
+        )
+      : undefined;
   const sessions = new Map<
     string,
     {
@@ -372,8 +406,71 @@ export function createTeamAuth(
       res.json({ records: audit.recent() });
     }, true),
   );
+  if (catalog && usage) {
+    router.get(
+      '/models',
+      authenticated(async (_req, res) => {
+        res.json({ models: catalog.list() });
+      }, true),
+    );
+    router.put(
+      '/models',
+      authenticated(async (req, res) => {
+        const input = z
+          .strictObject({ actorId: z.uuid(), modelIds: z.array(z.string()) })
+          .safeParse(req.body);
+        if (!input.success || users.get(input.data.actorId)?.role !== 'MEMBER')
+          throw new Error('invalid_input');
+        const { actorId, modelIds } = input.data;
+        res.locals['teamTargetActorId'] = actorId;
+        const previous = catalog.allowed(actorId);
+        catalog.set(actorId, modelIds);
+        if (previous.some((id) => !modelIds.includes(id)))
+          chat?.revokeModels(actorId, modelIds);
+        res.sendStatus(204);
+      }, true),
+    );
+    router.get(
+      '/usage',
+      authenticated(async (req, res, user) => {
+        const month = req.query['month'];
+        if (month !== undefined && typeof month !== 'string')
+          throw new Error('invalid_input');
+        res.json(
+          usage.summary(user.role === 'ADMIN' ? null : user.actorId, month),
+        );
+      }),
+    );
+    router.put(
+      '/usage/budget',
+      authenticated(async (req, res) => {
+        const input = z
+          .strictObject({
+            actorId: z.uuid().nullable(),
+            tokens: z.int().positive().nullable(),
+          })
+          .safeParse(req.body);
+        if (!input.success) throw new Error('invalid_input');
+        const { actorId, tokens } = input.data;
+        if (actorId !== null) {
+          if (users.get(actorId)?.role !== 'MEMBER')
+            throw new Error('invalid_input');
+          res.locals['teamTargetActorId'] = actorId;
+        }
+        usage.setBudget(actorId, tokens);
+        res.sendStatus(204);
+      }, true),
+    );
+  }
   if (workspace)
-    mountTeamWorkspaces(router, users, resolve, workspace, chat?.revoke);
+    mountTeamWorkspaces(
+      router,
+      users,
+      resolve,
+      workspace,
+      chat?.revoke,
+      available,
+    );
   if (chat) router.use(chat.router);
   router.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });

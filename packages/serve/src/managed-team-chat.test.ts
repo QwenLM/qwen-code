@@ -53,7 +53,7 @@ function setup() {
           : { saved: true, extra: 'private' },
       ),
     );
-  const chat = createTeamChat(model, resolve, {
+  const chat = createTeamChat(() => ({ id: 'default', run: model }), resolve, {
     javaUrl: 'http://127.0.0.1:1234',
     signingKey: 'test',
     tenantId: 'tenant',
@@ -189,6 +189,22 @@ it('drops the oldest complete pairs when long replies exceed the wire budget', a
     ...messages.slice(2),
     { role: 'user', content: input.text },
   ]);
+});
+
+it('cancels only a removed model for the affected member', async () => {
+  const { post, model, revokeModels, fetch } = setup();
+  const pending = deferred<string>();
+  model.mockReturnValue(pending.promise);
+  const running = post('chat', input).then((r) => r.status);
+  await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+  revokeModels('other', []);
+  revokeModels(member.actorId, ['default']);
+  expect(model.mock.calls[0][1].aborted).toBe(false);
+  revokeModels(member.actorId, []);
+  expect(model.mock.calls[0][1].aborted).toBe(true);
+  pending.resolve('late');
+  expect(await running).toBe(409);
+  expect(fetch).toHaveBeenCalledOnce();
 });
 
 it('only cancels the specific login on logout', async () => {

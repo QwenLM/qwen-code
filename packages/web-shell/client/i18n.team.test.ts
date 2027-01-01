@@ -58,11 +58,25 @@ describe('team account copy catalog parity', () => {
     expect(Object.keys(en).length).toBeGreaterThan(60);
     for (const key of [
       'sessions.chatHint',
+      'sessions.modelLabel',
       'sessions.messageLabel',
       'sessions.cancelled',
       'sessions.cancelConflict',
       'sessions.refreshSession',
       'sessions.send',
+      'models.heading',
+      'models.saved',
+      'models.legacyFixed',
+      'models.emptyCatalog',
+      'usage.teamHeading',
+      'usage.myHeading',
+      'usage.knownTokens',
+      'usage.unknownUsage',
+      'usage.monthlyBudget',
+      'usage.limitReached',
+      'usage.rowScope',
+      'usage.budgetHint',
+      'usage.removeBudget',
     ]) {
       expect(en[key]).toBeTruthy();
     }

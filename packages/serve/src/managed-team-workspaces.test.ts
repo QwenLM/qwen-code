@@ -5,14 +5,19 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createTeamAuth } from './managed-team-auth.js';
-import type { TeamTextModel } from './managed-team-text-model.js';
+import type { parseTeamModels } from './managed-team-catalog.js';
 import type { TeamUser, TeamUsers } from './managed-team-users.js';
 
-function setup(model?: TeamTextModel) {
+function setup(models?: ReturnType<typeof parseTeamModels>) {
   const admin: TeamUser = {
     actorId: randomUUID(),
     username: 'admin',
@@ -36,6 +41,14 @@ function setup(model?: TeamTextModel) {
     resetPassword: vi.fn(),
     setEnabled: vi.fn(),
   };
+  let settings:
+    | { directory: string; models: ReturnType<typeof parseTeamModels> }
+    | undefined;
+  if (models) {
+    const directory = mkdtempSync(path.join(tmpdir(), 'team-ws-models-'));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    settings = { directory, models };
+  }
   const { router } = createTeamAuth(
     users,
     'setup',
@@ -46,7 +59,7 @@ function setup(model?: TeamTextModel) {
       javaUrl: 'http://127.0.0.1:12345',
       agentId: 'qwen-code',
     },
-    model,
+    settings,
   );
   const api = request(express().use('/team', router));
   const post = (route: string, token: string, body: object) =>
@@ -247,17 +260,32 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
   }
 });
 
-it.each([true, false])(
-  'filters chat capability on query and share when enabled=%s',
-  async (enabled) => {
-    const { login, post } = setup(enabled ? vi.fn<TeamTextModel>() : undefined);
+it.each(['granted', 'ungranted', 'disabled'] as const)(
+  'filters chat capability and models on query and share when mode=%s',
+  async (mode) => {
+    const catalog =
+      mode === 'disabled'
+        ? undefined
+        : [{ id: 'small', model: 'Fast', port: 11434, legacy: false }];
+    const { member, login, post, api } = setup(catalog);
+    const adminToken = await login('admin');
+    const aliceToken = await login('alice');
+    if (mode === 'granted') {
+      await api
+        .put('/team/models')
+        .auth(adminToken, { type: 'bearer' })
+        .send({ actorId: member.actorId, modelIds: ['small'] })
+        .expect(204);
+    }
     const fetch = vi.spyOn(globalThis, 'fetch');
     onTestFinished(() => {
       fetch.mockRestore();
     });
-    for (const user of ['alice', 'admin']) {
-      const token = await login(user);
-      const show = enabled && user === 'alice';
+    const exposed = [{ id: 'small', model: 'Fast' }];
+    for (const [user, token] of [
+      ['alice', aliceToken],
+      ['admin', adminToken],
+    ] as const) {
       const active = {
         sessionId: randomUUID(),
         mine: true,
@@ -270,21 +298,36 @@ it.each([true, false])(
         { ...closed, canChat: false },
       ];
       fetch.mockResolvedValueOnce(Response.json({ data }));
+      const expectedQuery =
+        mode === 'disabled' || user === 'admin'
+          ? [active, closed]
+          : mode === 'granted'
+            ? [
+                { ...active, canChat: true, models: exposed },
+                { ...closed, canChat: false },
+              ]
+            : [
+                { ...active, canChat: false },
+                { ...closed, canChat: false },
+              ];
       await post('sessions/query', token, {
         workspaceId: 'w',
         limit: 50,
-      }).expect(200, { data: show ? data : [active, closed] });
+      }).expect(200, { data: expectedQuery });
       fetch.mockResolvedValueOnce(
         Response.json({ shared: false, canChat: true }),
       );
+      const expectedShare =
+        mode === 'disabled' || user === 'admin'
+          ? { shared: false }
+          : mode === 'granted'
+            ? { shared: false, canChat: true, models: exposed }
+            : { shared: false, canChat: false };
       await post('sessions/share', token, {
         workspaceId: 'w',
         sessionId: active.sessionId,
         shared: false,
-      }).expect(
-        200,
-        show ? { shared: false, canChat: true } : { shared: false },
-      );
+      }).expect(200, expectedShare);
     }
   },
 );
@@ -292,13 +335,28 @@ it.each([true, false])(
 it.each(['READER', 'NONE'])(
   'stops a pending chat when an operator grant changes to %s',
   async (role) => {
-    const model = vi.fn<TeamTextModel>(
-      (_, signal) =>
-        new Promise((_, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('aborted')));
+    let seen = false;
+    let aborted = false;
+    const server = createServer((req, res) => {
+      seen = true;
+      req.on('close', () => {
+        if (!res.writableEnded) aborted = true;
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    onTestFinished(
+      () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections?.();
+          server.close(() => resolve());
         }),
     );
-    const { member, login, post } = setup(model);
+    const { port } = server.address() as AddressInfo;
+    const { member, login, post } = setup([
+      { id: 'default', model: 'm', port, legacy: true },
+    ]);
     const admin = await login('admin');
     const alice = await login('alice');
     const fetch = vi
@@ -314,14 +372,14 @@ it.each(['READER', 'NONE'])(
       requestId: randomUUID(),
       text: 'Hello',
     }).then((response) => response.status);
-    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(seen).toBe(true));
     const grant = { workspaceId: 'w', actorId: member.actorId };
     await post('members/set', admin, { ...grant, role: 'OPERATOR' }).expect(
       200,
     );
-    expect(model.mock.calls[0][1].aborted).toBe(false);
+    expect(aborted).toBe(false);
     await post('members/set', admin, { ...grant, role }).expect(200);
     expect(await running).toBe(409);
-    expect(model.mock.calls[0][1].aborted).toBe(true);
+    await vi.waitFor(() => expect(aborted).toBe(true));
   },
 );

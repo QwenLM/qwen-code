@@ -18,6 +18,7 @@ const cancel = z.strictObject({
   requestId: z.uuid(),
 });
 const chat = cancel.extend({
+  modelId: z.string().min(1).max(128).optional(),
   text: z
     .string()
     .min(1)
@@ -35,6 +36,7 @@ const context = z.object({
 const saved = z.object({ saved: z.literal(true) });
 
 type Job = {
+  modelId: string;
   token: string;
   actorId: string;
   workspaceId: string;
@@ -44,7 +46,11 @@ type Job = {
 };
 
 export function createTeamChat(
-  model: TeamTextModel,
+  select: (
+    actorId: string,
+    workspaceId: string,
+    modelId?: string,
+  ) => { id: string; run: TeamTextModel } | undefined,
   resolve: (token: string) => TeamUser | undefined,
   config: TeamWorkspaceConfig,
 ) {
@@ -101,6 +107,17 @@ export function createTeamChat(
         res.json({ cancelled: true });
         return;
       }
+      const selected = select(
+        actorId,
+        workspaceId,
+        'modelId' in input.data && typeof input.data.modelId === 'string'
+          ? input.data.modelId
+          : undefined,
+      );
+      if (!selected) {
+        res.status(403).json({ error: 'forbidden' });
+        return;
+      }
       if (closed) {
         res.status(503).json({ error: 'unavailable' });
         return;
@@ -117,6 +134,7 @@ export function createTeamChat(
       const controller = new AbortController();
       const { signal } = controller;
       const job: Job = {
+        modelId: selected.id,
         token,
         actorId,
         workspaceId,
@@ -163,7 +181,8 @@ export function createTeamChat(
         return (
           current?.enabled &&
           current.role === 'MEMBER' &&
-          current.actorId === actorId
+          current.actorId === actorId &&
+          !!select(actorId, workspaceId, selected.id)
         );
       };
       try {
@@ -191,7 +210,10 @@ export function createTeamChat(
           if (remaining < 0) break;
           start -= 2;
         }
-        const reply = await model([...messages.slice(start), prompt], signal);
+        const reply = await selected.run(
+          [...messages.slice(start), prompt],
+          signal,
+        );
         signal.throwIfAborted();
         if (!stillMember()) {
           res.status(401).json({ error: 'invalid_credentials' });
@@ -222,6 +244,11 @@ export function createTeamChat(
   router.post('/workspaces/sessions/cancel', handler(cancel));
   return {
     router,
+    revokeModels(actorId: string, allowed: string[]) {
+      for (const job of jobs.values())
+        if (job.actorId === actorId && !allowed.includes(job.modelId))
+          abort(job);
+    },
     logout(token: string) {
       for (const job of jobs.values()) if (job.token === token) abort(job);
     },

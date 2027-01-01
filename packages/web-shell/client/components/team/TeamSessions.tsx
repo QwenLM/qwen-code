@@ -29,6 +29,7 @@ interface Session {
   shared: boolean;
   canShare: boolean;
   canChat?: boolean;
+  models?: { id: string; model: string }[];
 }
 
 interface Page {
@@ -69,6 +70,7 @@ export function TeamSessions({
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
   const [text, setText] = useState('');
+  const [modelId, setModelId] = useState<string>();
   const [sending, setSending] = useState<string>();
   const [notice, setNotice] = useState<'cancelled' | 'conflict'>();
   const canChat =
@@ -131,6 +133,8 @@ export function TeamSessions({
       } catch {
         if (request.current === controller && !signal.aborted) setFailed(true);
       } finally {
+        if (action === 'chat')
+          window.dispatchEvent(new Event('qwen-team-usage'));
         if (action === 'cancel') previous?.abort();
         if (request.current === controller && !signal.aborted) {
           setBusy(false);
@@ -146,6 +150,7 @@ export function TeamSessions({
       if (!next) {
         setText('');
         setSelected(undefined);
+        setModelId(undefined);
         setMessages([]);
         setSessions([]);
         setCursor(undefined);
@@ -214,7 +219,12 @@ export function TeamSessions({
     setSending(requestId);
     void run<{ saved: boolean }>(
       'chat',
-      { sessionId: session.sessionId, requestId, text },
+      {
+        sessionId: session.sessionId,
+        requestId,
+        text,
+        modelId: modelId ?? session.models?.[0]?.id,
+      },
       ({ saved }) => {
         if (saved !== true) throw new Error();
         setText('');
@@ -243,21 +253,28 @@ export function TeamSessions({
       ? copy.confirmStop(title(session), workspace)
       : copy.confirmShare(title(session), workspace);
     if (!window.confirm(question)) return;
-    void run<{ shared: boolean; canChat?: boolean }>(
-      'share',
-      { sessionId, shared: !shared },
-      (result) => {
-        if (typeof result.shared !== 'boolean') throw new Error();
-        setSessions((previous) =>
-          previous.flatMap((s) => {
-            if (s.sessionId !== sessionId) return [s];
-            return s.mine || result.shared
-              ? [{ ...s, shared: result.shared, canChat: result.canChat }]
-              : [];
-          }),
-        );
-      },
-    );
+    void run<{
+      shared: boolean;
+      canChat?: boolean;
+      models?: { id: string; model: string }[];
+    }>('share', { sessionId, shared: !shared }, (result) => {
+      if (typeof result.shared !== 'boolean') throw new Error();
+      setSessions((previous) =>
+        previous.flatMap((s) => {
+          if (s.sessionId !== sessionId) return [s];
+          return s.mine || result.shared
+            ? [
+                {
+                  ...s,
+                  shared: result.shared,
+                  canChat: result.canChat,
+                  models: result.canChat ? result.models : undefined,
+                },
+              ]
+            : [];
+        }),
+      );
+    });
   }
 
   return (
@@ -308,6 +325,24 @@ export function TeamSessions({
           ))}
           {canChat && (
             <div className={styles.composer}>
+              {!!selected.models?.length && (
+                <label className="mb-2 block">
+                  {copy.modelLabel}
+                  <select
+                    className="block min-h-10 w-full min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-foreground focus-visible:outline-ring"
+                    aria-label={copy.modelLabel}
+                    value={modelId ?? selected.models[0]?.id}
+                    disabled={busy}
+                    onChange={(event) => setModelId(event.target.value)}
+                  >
+                    {selected.models.map(({ id, model }) => (
+                      <option key={id} value={id}>
+                        {model} ({id})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label>
                 {copy.chatHint}
                 <Textarea

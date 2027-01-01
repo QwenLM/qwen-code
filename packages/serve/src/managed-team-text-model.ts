@@ -9,13 +9,17 @@ import { request } from 'node:http';
 export type TeamTextModel = (
   messages: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
   signal: AbortSignal,
+  onUsage?: (tokens: number | null) => void,
 ) => Promise<string>;
 
 const MAX_BYTES = 128 * 1024;
 const MAX_TEXT = 16_000;
 const FAILURE = 'Team text model request failed';
 
-function parseReply(bytes: Buffer): string {
+function parseReply(
+  bytes: Buffer,
+  onUsage?: (tokens: number | null) => void,
+): string {
   const reply = JSON.parse(
     new TextDecoder('utf-8', { fatal: true }).decode(bytes),
   );
@@ -39,6 +43,15 @@ function parseReply(bytes: Buffer): string {
   ) {
     throw new Error(FAILURE);
   }
+  const total: unknown = reply.usage?.total_tokens;
+  const prompt: unknown = reply.usage?.prompt_tokens;
+  const completion: unknown = reply.usage?.completion_tokens;
+  const valid = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  const sum = valid(prompt) && valid(completion) ? prompt + completion : null;
+  onUsage?.(
+    total === undefined && valid(sum) ? sum : valid(total) ? total : null,
+  );
   return message.content;
 }
 
@@ -58,7 +71,7 @@ export function createTeamTextModel(
     throw new Error('Invalid team text model configuration');
   }
 
-  return async (messages, signal) => {
+  return async (messages, signal, onUsage) => {
     try {
       signal.throwIfAborted();
       if (!messages.length) throw new Error(FAILURE);
@@ -113,7 +126,7 @@ export function createTeamTextModel(
         req.on('error', reject);
         req.end(body);
       });
-      return parseReply(bytes);
+      return parseReply(bytes, onUsage);
     } catch {
       throw new Error(FAILURE);
     }

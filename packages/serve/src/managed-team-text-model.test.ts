@@ -28,6 +28,27 @@ async function localModel(handle: RequestListener) {
   return createTeamTextModel(String(address.port), 'team/model:1')!;
 }
 
+it.each([
+  [{ total_tokens: 0 }, 0],
+  [{ total_tokens: 42 }, 42],
+  [{ prompt_tokens: 5, completion_tokens: 6 }, 11],
+  [undefined, null],
+  [{ total_tokens: -1 }, null],
+  [{ total_tokens: 1.5 }, null],
+  [{ total_tokens: '42' }, null],
+  [{ prompt_tokens: 5 }, null],
+] as const)(
+  'reports known and missing usage separately %#',
+  async (usage, expected) => {
+    const model = await localModel((_, res) =>
+      res.end(JSON.stringify({ choices: [{ message: assistant }], usage })),
+    );
+    const record = vi.fn();
+    await model(prompt, signal, record);
+    expect(record).toHaveBeenCalledExactlyOnceWith(expected);
+  },
+);
+
 it('only enables a complete fixed configuration', () => {
   expect(createTeamTextModel(undefined, undefined)).toBeUndefined();
   for (const port of ['1024', '65535']) {

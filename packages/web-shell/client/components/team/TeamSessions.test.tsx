@@ -229,19 +229,29 @@ it('confirms workspace scope in both directions and trusts only the returned sta
   );
 });
 
+const models = [
+  { id: 'a', model: 'Fast' },
+  { id: 'b', model: 'Large' },
+];
+
 it.each([true, false, undefined])(
   'uses the current chat capability after stopping sharing (%s)',
   async (canChat) => {
     vi.stubGlobal('confirm', () => true);
     reply({ data: [{ ...mine, shared: true, canChat: false }] });
     open(true);
-    reply({ shared: false, canChat });
+    reply({
+      shared: false,
+      canChat,
+      ...(canChat ? { models } : {}),
+    });
     fireEvent.click(await screen.findByText('Stop sharing'));
     await screen.findByText('Mine · Private');
     reply({ items: [] });
     fireEvent.click(screen.getByText('Read'));
     await screen.findByText('No text messages');
     expect(!!screen.queryByRole('textbox')).toBe(canChat === true);
+    expect(!!screen.queryByLabelText('Model')).toBe(canChat === true);
   },
 );
 
@@ -257,6 +267,85 @@ it('renders localized text chat controls only when private session chat is allow
   ).toBeTruthy();
   expect(screen.getByLabelText('消息')).toBeTruthy();
   expect(screen.getByRole('button', { name: '发送' })).toBeTruthy();
+});
+
+async function openChat(catalog?: typeof models) {
+  reply({ data: [{ ...mine, canChat: true, models: catalog }] });
+  open(true);
+  reply({ items: [] });
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('No text messages');
+  fireEvent.change(screen.getByLabelText('Message'), {
+    target: { value: 'Hello' },
+  });
+}
+
+it('defaults to the first model, sends the chosen id and refreshes usage even after a failed save', async () => {
+  await openChat(models);
+  const usage = vi.fn();
+  window.addEventListener('qwen-team-usage', usage, { once: true });
+  const select = screen.getByLabelText<HTMLSelectElement>('Model');
+  expect(select.value).toBe('a');
+  reply({ saved: false });
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByRole('alert');
+  expect(JSON.parse(String(request.mock.calls[2]![1]?.body)).modelId).toBe('a');
+  expect(usage).toHaveBeenCalledOnce();
+  usage.mockClear();
+  window.addEventListener('qwen-team-usage', usage, { once: true });
+  fireEvent.change(select, { target: { value: 'b' } });
+  reply({ saved: true });
+  reply({ items: [] });
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByText('No text messages');
+  expect(request.mock.calls[3]![0]).toBe('/team/workspaces/sessions/chat');
+  expect(JSON.parse(String(request.mock.calls[3]![1]?.body))).toEqual({
+    workspaceId: 'a',
+    sessionId: 's1',
+    requestId: expect.any(String),
+    text: 'Hello',
+    modelId: 'b',
+  });
+  expect(select.value).toBe('b');
+  expect(usage).toHaveBeenCalledOnce();
+});
+
+it('omits modelId on cancellation even for a model-specific chat', async () => {
+  await openChat(models);
+  request.mockImplementationOnce(() => new Promise(() => {}));
+  fireEvent.click(screen.getByText('Send'));
+  const { requestId } = JSON.parse(String(request.mock.calls[2]![1]?.body));
+  reply({ cancelled: true });
+  fireEvent.click(screen.getByText('Cancel'));
+  await screen.findByText('Cancelled.');
+  expect(request).toHaveBeenLastCalledWith(
+    '/team/workspaces/sessions/cancel',
+    expect.objectContaining({
+      body: JSON.stringify({ workspaceId: 'a', sessionId: 's1', requestId }),
+    }),
+  );
+});
+
+it('preserves the legacy chat body when models are absent', async () => {
+  await openChat();
+  expect(screen.queryByRole('combobox')).toBeNull();
+  reply({ saved: true });
+  reply({ items: [] });
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByText('No text messages');
+  expect(
+    JSON.parse(String(request.mock.calls[2]![1]?.body)),
+  ).not.toHaveProperty('modelId');
+});
+
+it('does not enable chat for shared sessions with models', async () => {
+  reply({ data: [{ ...mine, shared: true, canChat: true, models }] });
+  open(true);
+  reply({ items: [] });
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('No text messages');
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
 });
 
 it.each([401, 403, 404])(
