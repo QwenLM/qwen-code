@@ -12,6 +12,8 @@ import {
   type TestInfo,
 } from './utils/test';
 import {
+  createPrAttentionActivity,
+  createPrBinding,
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
@@ -32,19 +34,7 @@ async function openBackgroundSession(
   const session = scenario.sessions[0]!;
   session.hasRunningBackgroundTasks = true;
   session.hasActivePrompt = options.hasActivePrompt ?? false;
-  session.prs = [
-    {
-      number: 23377,
-      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
-      state: 'open',
-      activity: {
-        observedAt: new Date().toISOString(),
-        checks: 'failing',
-        failingChecks: ['CI'],
-        reviewDecision: 'changes_requested',
-      },
-    },
-  ];
+  session.prs = [createPrBinding(23377, createPrAttentionActivity())];
   if (options.detailed) {
     await page.addInitScript(() => {
       window.localStorage.setItem('web-shell:session-layout', 'detailed');
@@ -228,7 +218,7 @@ for (const [width, lang, dir, theme] of [
   [360, 'en', 'ltr', 'light'],
   [420, 'en', 'ltr', 'dark'],
 ] as const) {
-  test(`Tab from background PR to session menu at ${width}px (${lang}, ${dir}, ${theme})`, async ({
+  test(`Tab from background PR to session menu at ${width}px (${lang}, ${dir}, ${theme})${width === 360 ? ' @smoke' : ''}`, async ({
     page,
   }, info) => {
     const { sidebar, row, badge } = await openBackgroundSession(
@@ -332,7 +322,7 @@ test('detailed row keeps its title beside the concurrent background tag', async 
 
 test.describe('touch drawer', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 900 } });
-  test('tapping the PR shows both blockers and background activity without hover', async ({
+  test('tapping the PR shows both blockers and background activity without hover @smoke', async ({
     page,
   }, info) => {
     const { row, badge } = await openBackgroundSession(page, info, 'light');
@@ -352,7 +342,7 @@ test.describe('touch drawer', () => {
     }
   });
 
-  test('tapping the PR shows concurrent background activity without hover', async ({
+  test('tapping the PR shows concurrent background activity without hover @smoke', async ({
     page,
   }, info) => {
     const { row, badge } = await openBackgroundSession(

@@ -6,6 +6,8 @@
 
 import { expect, test } from './utils/test';
 import {
+  createDensePrActivity,
+  createPrBinding,
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
@@ -16,26 +18,16 @@ import {
 } from './visuals/harness';
 
 for (const background of [true, false]) {
-  test(`compact PR signals stay reachable with long counts (background: ${background})`, async ({
+  test(`compact PR signals stay reachable with long counts (background: ${background})${background ? ' @smoke' : ''}`, async ({
     page,
   }, testInfo) => {
     const scenario = createSessionListDensityScenario();
     const session = scenario.sessions[0]!;
     session.hasRunningBackgroundTasks = background;
     if (background) session.activeWorkState = 'active';
-    const pr = session.prs![0]!;
     const now = new Date().toISOString();
-    pr.activity = {
-      observedAt: now,
-      commentsObservedAt: now,
-      mergeable: 'conflicting',
-      checks: 'failing',
-      failingChecks: ['CI'],
-      failingChecksTotal: 1234,
-      reviewDecision: 'changes_requested',
-      unresolvedReviewThreads: 10_000,
-      unresolvedReviewThreadsTruncated: true,
-    };
+    const pr = createPrBinding(52484, createDensePrActivity(now));
+    session.prs = [pr];
     const daemon = await installScenario(
       page,
       scenario,
@@ -95,7 +87,7 @@ for (const background of [true, false]) {
 }
 
 for (const variant of ['background', 'approval'] as const) {
-  test(`compact tree PR rows keep the title beside in-flow controls (${variant})`, async ({
+  test(`compact tree PR rows keep the title beside in-flow controls (${variant})${variant === 'approval' ? ' @smoke' : ''}`, async ({
     page,
   }, testInfo) => {
     const scenario = createSessionListDensityScenario();
@@ -107,18 +99,8 @@ for (const variant of ['background', 'approval'] as const) {
     } else {
       session.isWaitingForPermission = true;
     }
-    const pr = session.prs![0]!;
-    pr.activity = {
-      observedAt: now,
-      commentsObservedAt: now,
-      mergeable: 'conflicting',
-      checks: 'failing',
-      failingChecks: ['CI'],
-      failingChecksTotal: 1234,
-      reviewDecision: 'changes_requested',
-      unresolvedReviewThreads: 10_000,
-      unresolvedReviewThreadsTruncated: true,
-    };
+    const pr = createPrBinding(52484, createDensePrActivity(now));
+    session.prs = [pr];
     const childSpecs =
       variant === 'approval'
         ? [
@@ -172,9 +154,7 @@ for (const variant of ['background', 'approval'] as const) {
           el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
         }, width);
         await expect(sidebar).toHaveCSS('width', `${width}px`);
-        expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(
-          width >= 360 ? 48 : 1,
-        );
+        expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
         await title.hover();
         await toggle.click({ trial: true });
         const more = row.getByRole('button', { name: 'More actions' });

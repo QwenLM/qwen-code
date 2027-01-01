@@ -1,6 +1,8 @@
 import { expect, test, type Locator } from './utils/test';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
+  createPrAttentionActivity,
+  createPrBinding,
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
@@ -184,19 +186,7 @@ function createCompactBackgroundPrScenario() {
   const session = scenario.sessions[0]!;
   scenario.sessions = [session];
   session.displayName = LONG_SESSION_TITLE;
-  session.prs = [
-    {
-      number: 23377,
-      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
-      state: 'open',
-      activity: {
-        observedAt: new Date().toISOString(),
-        checks: 'failing',
-        failingChecks: ['CI'],
-        reviewDecision: 'changes_requested',
-      },
-    },
-  ];
+  session.prs = [createPrBinding(23377, createPrAttentionActivity())];
   return scenario;
 }
 

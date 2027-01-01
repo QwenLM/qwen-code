@@ -1,7 +1,50 @@
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { createWebShellDaemonScenario } from './mockDaemon';
 
 export const LONG_SESSION_TITLE = '优化 iPhone 会话列表标题与拉取请求审阅流程';
+
+export function createPrAttentionActivity(
+  observedAt = new Date().toISOString(),
+  overrides: Partial<DaemonSessionPrActivity> = {},
+): DaemonSessionPrActivity {
+  return {
+    observedAt,
+    checks: 'failing',
+    failingChecks: ['CI'],
+    reviewDecision: 'changes_requested',
+    ...overrides,
+  };
+}
+
+export function createDensePrActivity(
+  observedAt = new Date().toISOString(),
+  overrides: Partial<DaemonSessionPrActivity> = {},
+): DaemonSessionPrActivity {
+  return createPrAttentionActivity(observedAt, {
+    commentsObservedAt: observedAt,
+    mergeable: 'conflicting',
+    failingChecksTotal: 1234,
+    unresolvedReviewThreads: 10_000,
+    unresolvedReviewThreadsTruncated: true,
+    ...overrides,
+  });
+}
+
+export function createPrBinding(
+  number: number,
+  activity: DaemonSessionPrActivity = createPrAttentionActivity(),
+): DaemonSessionPrInfo & { activity: DaemonSessionPrActivity } {
+  return {
+    number,
+    url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+    state: 'open',
+    activity,
+  };
+}
 
 export function createSessionListDensityScenario() {
   const workspaceCwd = '/tmp/qwen-web-shell-mobile-sidebar';
