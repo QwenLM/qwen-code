@@ -24,7 +24,7 @@ import {
   WebhookIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { BranchPickerPopover } from '../BranchPickerPopover';
+import type { BranchPickerPopover } from '../BranchPickerPopover';
 import {
   deriveStatus,
   gitBranchAriaLabel,
@@ -89,6 +89,8 @@ interface WorkspaceDetailsTooltipProps {
    * plain-text summary the demand-loading pass left behind.
    */
   gitActions?: {
+    // Only the local sidebar can import the daemon-backed picker at runtime.
+    BranchPickerPopover: typeof BranchPickerPopover;
     workspaceCwd: string;
     onOpenDiff: () => void;
     onOpenCommit?: () => void;
@@ -528,7 +530,7 @@ export function WorkspaceDetailsTooltip({
             // and rely on portal mount order; on narrow/touch viewports the branch
             // picker opens as a Drawer whose z-index explicitly exceeds
             // --web-shell-popover-z-index so it still paints above this card.
-            <BranchPickerPopover
+            <gitActions.BranchPickerPopover
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}
               workspaceCwd={gitActions.workspaceCwd}
@@ -562,7 +564,7 @@ export function WorkspaceDetailsTooltip({
                   aria-hidden="true"
                 />
               </button>
-            </BranchPickerPopover>
+            </gitActions.BranchPickerPopover>
           ) : onOpenGit ? (
             <button
               type="button"

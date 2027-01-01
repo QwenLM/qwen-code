@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { BranchPickerPopover } from '../BranchPickerPopover';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import type { WorkspaceOverviewSnapshot } from './workspaceOverviewModel';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
@@ -614,6 +615,7 @@ function gitStatus(
 }
 
 const gitActions = {
+  BranchPickerPopover,
   workspaceCwd: '/work/qwen-code',
   onOpenDiff: () => {},
   onOpenCommit: () => {},
@@ -1147,6 +1149,7 @@ describe('WorkspaceDetailsTooltip interactive overview facets', () => {
         overview={snapshot}
         items={[]}
         gitActions={{
+          BranchPickerPopover,
           workspaceCwd: '/work/api',
           onOpenDiff: vi.fn(),
           onOpenPrs,
