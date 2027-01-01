@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,13 +128,14 @@ async function installAndActivate(
   boot: ManagedContextBoot,
   headers: Record<string, string>,
   sessionId: string,
+  cwdRelative = '.',
 ) {
   const binding = {
     tenantId: boot.tenantId,
     workspaceId: boot.workspaceId,
     workspaceGeneration: boot.workspaceGeneration,
     storageId: boot.storageId,
-    cwdRelative: '.',
+    cwdRelative,
     contextRevision: '1',
     contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
   };
@@ -404,6 +405,14 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
         { externalStorage: makeExternalStorage() },
       );
       handles.push(extWorker);
+      await fs.mkdir(path.join(ws, 'project'));
+      await installAndActivate(
+        extWorker.ready.url,
+        extBoot,
+        authHeaders(extBoot),
+        `terminal-${createHash('sha256').update('sess-ext-term:term-ext-1').digest('hex')}`,
+        'project',
+      );
       const extWs = await openTerminalWs(
         extWorker.ready.url,
         extBoot,
@@ -418,14 +427,14 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
         );
         extWs.on('message', (data) => {
           buf += data.toString();
-          if (buf.includes('ext-pty-marker')) {
+          if (buf.includes(`ext-pty-marker=${ws}/project;`)) {
             clearTimeout(timer);
             resolve(buf);
           }
         });
       });
-      extWs.send('echo ext-pty-marker\r');
-      expect(await echoed).toContain('ext-pty-marker');
+      extWs.send(`printf 'ext-pty-marker=%s;\\n' "$(pwd -P)"\r`);
+      expect(await echoed).toContain(`ext-pty-marker=${ws}/project;`);
       extWs.close();
 
       // 2. DEVELOPER_CAPABILITY_DIGEST admits interactive terminal WS.
@@ -447,6 +456,12 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
         { externalStorage: makeExternalStorage() },
       );
       handles.push(devWorker);
+      await installAndActivate(
+        devWorker.ready.url,
+        devBoot,
+        authHeaders(devBoot),
+        `terminal-${createHash('sha256').update('sess-dev-term:term-dev-1').digest('hex')}`,
+      );
       const devWs = await openTerminalWs(
         devWorker.ready.url,
         devBoot,

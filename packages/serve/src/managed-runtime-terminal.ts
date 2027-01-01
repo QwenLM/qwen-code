@@ -18,11 +18,8 @@ import type {
   ManagedTerminalOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-terminal-protocol.js';
 import { WebSocketServer } from 'ws';
-import type { WebSocket } from 'ws';
-import {
-  createTerminalWsHandler,
-  type WebTerminalWorkspaceContext,
-} from './routes/terminal.js';
+import { createTerminalWsHandler } from './routes/terminal.js';
+import type { ManagedToolExecutor } from './managed-runtime-tool-executor.js';
 import type { ManagedRuntimeRequestIdentity } from './managed-runtime-attestation-contract.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import { ManagedContextMount } from './managed-context-worker.js';
@@ -65,7 +62,15 @@ export class UserShellNotStartedError extends Error {
   }
 }
 
+export interface UserShellEnvironment {
+  readonly env: Readonly<NodeJS.ProcessEnv>;
+  dispose(): Promise<void>;
+}
+
+export type UserShellEnvironmentFactory = () => Promise<UserShellEnvironment>;
+
 const MAX_SELECTOR_LENGTH = 256;
+const RELAY_ID = /^[A-Za-z0-9._-]+$/;
 const COMMAND_START_WINDOW_MS = 60_000;
 const COMMAND_CLOCK_SKEW_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 45_000;
@@ -148,36 +153,48 @@ function parseTerminalOperation(value: unknown): ManagedTerminalLook {
   };
 }
 
+type TerminalOwner = { selector: string } & (
+  | { resolving: Set<(directory?: string) => void> }
+  | { exitCode: number }
+  | { workspaceCwd: string }
+);
+
 /**
  * Hosts the worker's interactive terminals. Terminals are tagged with the
- * Runtime Session selector the relay supplies; an attach may only address a
+ * Harness Session selector the relay supplies; an attach may only address a
  * terminal of the same Session, and each Session holds at most
  * MAX_MANAGED_SESSION_TERMINALS live terminals. The frame protocol is the
  * daemon Web Terminal's, delegated to the shared connection handler.
  */
 export class ManagedRuntimeTerminals {
   private readonly registry = new WebTerminalRegistry();
-  private readonly owners = new Map<string, string>();
+  private readonly owners = new Map<string, TerminalOwner>();
   private readonly commands = new Map<
     string,
     { owner: string; exitCode?: number; output?: string }
   >();
   private readonly mount: ManagedContextMount;
   private readonly wss = new WebSocketServer({ noServer: true });
-  private readonly connection: (ws: WebSocket, req: IncomingMessage) => void;
   private disposed = false;
 
   constructor(
     private readonly identity: ManagedRuntimeRequestIdentity & {
       readonly tenantId: string;
     },
-    private readonly workspaceCwd: string,
+    private readonly workspace:
+      | string
+      | {
+          readonly mountRoot: string;
+          readonly executor: Pick<
+            ManagedToolExecutor,
+            'resolveSessionDirectory'
+          >;
+        },
     private readonly env: Readonly<NodeJS.ProcessEnv>,
   ) {
-    this.mount = new ManagedContextMount(workspaceCwd);
-    this.connection = createTerminalWsHandler(this.registry, (selector) =>
-      this.resolveWorkspace(selector),
-    ).onConnection;
+    this.mount = new ManagedContextMount(
+      typeof workspace === 'string' ? workspace : workspace.mountRoot,
+    );
   }
 
   async runCommand(
@@ -186,6 +203,7 @@ export class ManagedRuntimeTerminals {
     cwdRelative: string,
     command: string,
     cancellation: AbortSignal,
+    createEnvironment?: UserShellEnvironmentFactory,
   ) {
     const deadline = commandDeadline(id);
     if (this.commands.has(id)) {
@@ -226,16 +244,32 @@ export class ManagedRuntimeTerminals {
     const timeout = AbortSignal.timeout(COMMAND_TIMEOUT_MS);
     const signal = AbortSignal.any([cancellation, timeout]);
     signal.addEventListener('abort', abort, { once: true });
+    let environment: UserShellEnvironment | undefined;
     try {
+      let env: Readonly<NodeJS.ProcessEnv>;
+      if (createEnvironment === undefined) {
+        env = this.env;
+      } else {
+        environment = await createEnvironment();
+        if (!environment?.env?.['HOME']) {
+          throw new Error('User Shell environment unavailable');
+        }
+        env = environment.env;
+      }
       const cwd = await this.mount.resolve(cwdRelative);
-      if (!cwd || this.disposed || state.exitCode !== undefined) {
+      if (
+        !cwd ||
+        this.disposed ||
+        state.exitCode !== undefined ||
+        (environment && deadline <= Date.now())
+      ) {
         throw new Error('User Shell workspace unavailable');
       }
       const shell = getShellConfiguration();
       const result = await this.registry.create({
         terminalId: id,
         workspaceCwd: cwd,
-        env: this.env,
+        env,
         command: {
           file: shell.executable,
           args: [...shell.argsPrefix, command],
@@ -288,6 +322,7 @@ export class ManagedRuntimeTerminals {
         () => this.commands.delete(id),
         Math.max(0, deadline - Date.now()),
       ).unref();
+      if (environment) await environment.dispose();
     }
   }
 
@@ -296,13 +331,6 @@ export class ManagedRuntimeTerminals {
     server.on('upgrade', (req, socket, head) => {
       this.handleUpgrade(req, socket as Duplex, head);
     });
-  }
-
-  private resolveWorkspace(
-    selector: string,
-  ): WebTerminalWorkspaceContext | undefined {
-    if (!selector || selector.length > MAX_SELECTOR_LENGTH) return undefined;
-    return { workspaceCwd: this.workspaceCwd, env: this.env };
   }
 
   private authorize(
@@ -331,10 +359,10 @@ export class ManagedRuntimeTerminals {
   private liveCount(selector: string): number {
     let live = 0;
     for (const [terminalId, owner] of this.owners) {
-      if (owner !== selector) continue;
+      if (owner.selector !== selector) continue;
       // A terminal mid-creation already charges the Session's budget; the
       // registry counts in-flight creations against its own ceiling too.
-      if (this.registry.isCreating(terminalId)) {
+      if ('resolving' in owner || this.registry.isCreating(terminalId)) {
         live += 1;
         continue;
       }
@@ -388,7 +416,9 @@ export class ManagedRuntimeTerminals {
       terminalId.startsWith('cmd-') ||
       terminalId.length > MAX_SELECTOR_LENGTH ||
       !selector ||
-      selector.length > MAX_SELECTOR_LENGTH
+      selector.length > MAX_SELECTOR_LENGTH ||
+      (typeof this.workspace !== 'string' &&
+        (!RELAY_ID.test(selector) || !RELAY_ID.test(terminalId)))
     ) {
       refuseUpgrade(
         socket,
@@ -407,7 +437,7 @@ export class ManagedRuntimeTerminals {
     // retained after the terminal ends, so the guard must not depend on a live
     // snapshot: otherwise a second Session could claim the id mid-create (or
     // after a release) and take over the first Session's terminal.
-    if (owner !== undefined && owner !== selector) {
+    if (owner && owner.selector !== selector) {
       refuseUpgrade(
         socket,
         409,
@@ -416,7 +446,50 @@ export class ManagedRuntimeTerminals {
       );
       return;
     }
-    if (!state && this.liveCount(selector) >= MAX_MANAGED_SESSION_TERMINALS) {
+    const disconnect = () => socket.destroy();
+    const upgrade = (workspaceCwd?: string) => {
+      if (socket.destroyed) return;
+      if (this.disposed) {
+        socket.destroy();
+        return;
+      }
+      if (!workspaceCwd) {
+        refuseUpgrade(
+          socket,
+          409,
+          'managed_context_unavailable',
+          'Terminal workspace unavailable.',
+        );
+        return;
+      }
+      socket.off('error', disconnect);
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        const workspace = { workspaceCwd, env: this.env };
+        const handler = createTerminalWsHandler(this.registry, () => workspace);
+        Promise.resolve(handler.onConnection(ws, req)).catch(() =>
+          ws.terminate(),
+        );
+      });
+    };
+    if (
+      owner &&
+      'workspaceCwd' in owner &&
+      (state ||
+        this.registry.isCreating(terminalId) ||
+        url.searchParams.get('release') === '1')
+    ) {
+      upgrade(owner.workspaceCwd);
+      return;
+    }
+    // Node detaches the HTTP error listener on upgrade, before ws takes over.
+    socket.once('error', disconnect);
+    if (owner && 'resolving' in owner) {
+      const { resolving } = owner;
+      resolving.add(upgrade);
+      socket.once('close', () => resolving.delete(upgrade));
+      return;
+    }
+    if (this.liveCount(selector) >= MAX_MANAGED_SESSION_TERMINALS) {
       refuseUpgrade(
         socket,
         429,
@@ -425,16 +498,34 @@ export class ManagedRuntimeTerminals {
       );
       return;
     }
-    this.owners.set(terminalId, selector);
-    this.wss.handleUpgrade(req, socket, head, (ws) => {
-      Promise.resolve(this.connection(ws, req)).catch(() => {
-        try {
-          ws.terminate();
-        } catch {
-          // Socket is already gone.
-        }
+    if (typeof this.workspace === 'string') {
+      this.owners.set(terminalId, { selector, workspaceCwd: this.workspace });
+      upgrade(this.workspace);
+      return;
+    }
+    // TerminalHolds.admit installs this dedicated Runtime Session before the
+    // relay connects. The selector is a Harness id, never a directory.
+    const key = createHash('sha256')
+      .update(`${selector}:${terminalId}`)
+      .digest('hex');
+    const pending = { selector, resolving: new Set([upgrade]) };
+    this.owners.set(terminalId, pending);
+    void this.workspace.executor
+      .resolveSessionDirectory(`terminal-${key}`)
+      .catch(() => undefined)
+      .then((workspaceCwd) => {
+        if (this.owners.get(terminalId) !== pending) return;
+        // A proxy may already have accepted the outer upgrade. Its hold
+        // needs failed-start evidence even when the inner upgrade is refused.
+        this.owners.set(
+          terminalId,
+          workspaceCwd
+            ? { selector, workspaceCwd }
+            : { selector, exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE },
+        );
+        for (const attach of pending.resolving) attach(workspaceCwd);
+        pending.resolving.clear();
       });
-    });
   }
 
   /**
@@ -497,8 +588,29 @@ export class ManagedRuntimeTerminals {
         : { operationId: terminalId, state: 'unknown' };
     }
     const owner = this.owners.get(terminalId);
-    if (owner !== undefined && owner !== selector) {
+    if (!owner || owner.selector !== selector) {
       return { operationId: terminalId, state: 'unknown' };
+    }
+    if (!('workspaceCwd' in owner)) {
+      if ('resolving' in owner) {
+        if (operation.kind === 'terminal-status') {
+          return { operationId: terminalId, state: 'unknown' };
+        }
+        this.owners.set(terminalId, {
+          selector,
+          exitCode: TERMINAL_RELEASE_EXIT_CODE,
+        });
+        for (const attach of owner.resolving) attach();
+      }
+      return {
+        operationId: terminalId,
+        state: 'exited',
+        evidence: {
+          exitCode:
+            'exitCode' in owner ? owner.exitCode : TERMINAL_RELEASE_EXIT_CODE,
+          exitSignal: null,
+        },
+      };
     }
     // Only the lifecycle state is needed here; reading the full snapshot would
     // join the whole scrollback on every maintenance poll.
@@ -511,7 +623,7 @@ export class ManagedRuntimeTerminals {
           unitName: terminalId,
         };
       }
-      this.registry.release(terminalId, this.workspaceCwd);
+      this.registry.release(terminalId, owner.workspaceCwd);
       return {
         operationId: terminalId,
         state: 'exited',
@@ -536,7 +648,7 @@ export class ManagedRuntimeTerminals {
       if (operation.kind === 'terminal-status') {
         return { operationId: terminalId, state: 'unknown' };
       }
-      this.registry.release(terminalId, this.workspaceCwd);
+      this.registry.release(terminalId, owner.workspaceCwd);
       return {
         operationId: terminalId,
         state: 'exited',
@@ -545,7 +657,7 @@ export class ManagedRuntimeTerminals {
     }
     // A released terminal has a proven release receipt. A failed spawn also
     // leaves no state but was never released, so it must not claim a clean end.
-    if (owner !== undefined && !state && this.registry.isReleased(terminalId)) {
+    if (!state && this.registry.isReleased(terminalId)) {
       return {
         operationId: terminalId,
         state: 'exited',
@@ -554,11 +666,7 @@ export class ManagedRuntimeTerminals {
     }
     // A failed load/spawn left a failure end receipt: settle the hold with the
     // failure code — never the clean release code — instead of unknown forever.
-    if (
-      owner !== undefined &&
-      !state &&
-      this.registry.isFailedCreation(terminalId)
-    ) {
+    if (!state && this.registry.isFailedCreation(terminalId)) {
       return {
         operationId: terminalId,
         state: 'exited',
@@ -584,6 +692,11 @@ export class ManagedRuntimeTerminals {
         state.output ??= this.registry.readSnapshot(id)?.output;
     }
     this.registry.dispose();
+    for (const owner of this.owners.values()) {
+      if ('resolving' in owner) {
+        for (const attach of owner.resolving) attach();
+      }
+    }
     this.owners.clear();
     this.commands.clear();
     for (const client of this.wss.clients) client.terminate();

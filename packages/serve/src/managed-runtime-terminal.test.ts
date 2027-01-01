@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { connect as netConnect, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -95,8 +96,14 @@ afterEach(async () => {
   unansweredUpgrade = undefined;
 });
 
-async function start(): Promise<number> {
-  terminals = new ManagedRuntimeTerminals(IDENTITY, WORKSPACE_CWD, process.env);
+async function start(context?: {
+  resolveSessionDirectory(id: string): Promise<string | undefined>;
+}): Promise<number> {
+  terminals = new ManagedRuntimeTerminals(
+    IDENTITY,
+    context ? { mountRoot: WORKSPACE_CWD, executor: context } : WORKSPACE_CWD,
+    process.env,
+  );
   server = createServer((_req, res) => {
     res.writeHead(404);
     res.end();
@@ -442,13 +449,16 @@ describe('ManagedRuntimeTerminals', { timeout: TEST_CEILING }, () => {
     const port = await start();
     const internals = terminals as unknown as {
       registry: WebTerminalRegistry;
-      owners: Map<string, string>;
+      owners: Map<string, { selector: string; workspaceCwd: string }>;
     };
     // Seed the Session's budget with in-flight creations (no snapshot yet).
     const pending: Array<Promise<unknown>> = [];
     for (let i = 0; i < MAX_MANAGED_SESSION_TERMINALS; i += 1) {
       const id = `creating-${i}`;
-      internals.owners.set(id, 'session-a');
+      internals.owners.set(id, {
+        selector: 'session-a',
+        workspaceCwd: WORKSPACE_CWD,
+      });
       pending.push(
         internals.registry.create({
           terminalId: id,
@@ -531,6 +541,59 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
     ws.terminate();
   });
 
+  it('uses the original directory for reconnect and terminate, then resolves again on reopen', async () => {
+    const resolveSessionDirectory = vi
+      .fn<() => Promise<string | undefined>>()
+      .mockResolvedValueOnce(tmpdir())
+      .mockResolvedValue(undefined);
+    const port = await start({ resolveSessionDirectory });
+    const first = await attachAndEcho(port, 'nested', 'session-a');
+    first.terminate();
+    const { ws, opened } = open(port, 'nested', 'session-a');
+    await Promise.all([opened, waitForOutput(ws, 'mwt-echo-ok')]);
+    expect(resolveSessionDirectory).toHaveBeenCalledOnce();
+    const closed = waitForClose(ws);
+    const terminated = terminals!.control(
+      op('terminal-terminate', 'nested', 'session-a'),
+    );
+    expect(terminated.state).toBe('exited');
+    expect(
+      terminals!.control(op('terminal-status', 'nested', 'session-a')),
+    ).toEqual(terminated);
+    await closed;
+    await expect(connect(port, 'nested', 'session-a')).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(resolveSessionDirectory).toHaveBeenCalledTimes(2);
+    expect(
+      terminals!.control(op('terminal-status', 'nested', 'session-a')),
+    ).toMatchObject({
+      state: 'exited',
+      evidence: { exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE },
+    });
+  });
+
+  it('keeps a failure receipt for a refused lookup behind a connected relay', async () => {
+    const resolveSessionDirectory = vi
+      .fn<() => Promise<string | undefined>>()
+      .mockRejectedValueOnce(new Error('mount unavailable'))
+      .mockResolvedValue(tmpdir());
+    const port = await start({ resolveSessionDirectory });
+    await expect(connect(port, 'nested', 'session-a')).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(
+      terminals!.control(op('terminal-status', 'nested', 'session-b')).state,
+    ).toBe('unknown');
+    const status = op('terminal-status', 'nested', 'session-a');
+    expect(terminals!.control(status)).toMatchObject({
+      state: 'exited',
+      evidence: { exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE },
+    });
+    await attachAndEcho(port, 'nested', 'session-a');
+    expect(terminals!.control(status).state).toBe('running');
+  });
+
   it('settles a natively exited terminal with its own exit code', async () => {
     const port = await start();
     const ws = await attachAndEcho(port, 'native-exit', 'session-a');
@@ -572,10 +635,13 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
     await start();
     const internals = terminals as unknown as {
       registry: WebTerminalRegistry;
-      owners: Map<string, string>;
+      owners: Map<string, { selector: string; workspaceCwd: string }>;
     };
     // The upgrade admits ownership before the asynchronous create completes.
-    internals.owners.set('pending-1', 'session-a');
+    internals.owners.set('pending-1', {
+      selector: 'session-a',
+      workspaceCwd: WORKSPACE_CWD,
+    });
     const pending = internals.registry.create({
       terminalId: 'pending-1',
       workspaceCwd: WORKSPACE_CWD,
@@ -610,6 +676,71 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
       state: 'exited',
       evidence: { exitCode: TERMINAL_RELEASE_EXIT_CODE, exitSignal: null },
     });
+  });
+
+  it('reserves an upgrade during context lookup and cannot spawn after termination', async () => {
+    let finish!: (directory: string) => void;
+    const resolveSessionDirectory = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const port = await start({ resolveSessionDirectory });
+    const upgrades = vi.fn();
+    server!.on('upgrade', upgrades);
+    const first = connect(port, 'term-1', 'harness');
+    const second = connect(port, 'term-1', 'harness');
+    const refused = Promise.all(
+      [first, second].map((request) =>
+        expect(request).rejects.toMatchObject({ status: 409 }),
+      ),
+    );
+    await vi.waitFor(() => expect(upgrades).toHaveBeenCalledTimes(2), {
+      timeout: WAIT_TIMEOUT_MS,
+    });
+    await expect(connect(port, 'term-1', 'other')).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(resolveSessionDirectory).toHaveBeenCalledOnce();
+    const status = op('terminal-status', 'term-1', 'harness');
+    expect(terminals!.control(status).state).toBe('unknown');
+    const stopped = terminals!.control(
+      op('terminal-terminate', 'term-1', 'harness'),
+    );
+    expect(stopped).toMatchObject({
+      state: 'exited',
+      evidence: { exitCode: TERMINAL_RELEASE_EXIT_CODE },
+    });
+    finish(WORKSPACE_CWD);
+    await refused;
+    expect(terminals!.control(status)).toEqual(stopped);
+  });
+
+  it('drops pending upgrades on shutdown without waiting for the mount', async () => {
+    const resolveSessionDirectory = vi.fn(() => new Promise<string>(() => {}));
+    const port = await start({ resolveSessionDirectory });
+    const pending = Array.from(
+      { length: MAX_MANAGED_SESSION_TERMINALS },
+      (_, i) => connect(port, `closing-${i}`, 'session-a'),
+    );
+    await vi.waitFor(
+      () =>
+        expect(resolveSessionDirectory).toHaveBeenCalledTimes(
+          MAX_MANAGED_SESSION_TERMINALS,
+        ),
+      { timeout: WAIT_TIMEOUT_MS },
+    );
+    await expect(
+      connect(port, 'closing-over', 'session-a'),
+    ).rejects.toMatchObject({ status: 429 });
+    const failed = Promise.all(
+      pending.map((p) =>
+        expect(p).rejects.toMatchObject({ code: 'ECONNRESET' }),
+      ),
+    );
+    terminals!.dispose();
+    await failed;
   });
 
   it('answers unknown for a terminal it never admitted', async () => {
@@ -660,12 +791,15 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
   it('settles a failed spawn with a failure end, never a clean exit', async () => {
     await start();
     const internals = terminals as unknown as {
-      owners: Map<string, string>;
+      owners: Map<string, { selector: string; workspaceCwd: string }>;
       registry: WebTerminalRegistry;
     };
     // A failed load/spawn leaves an owner but no session and was never released;
     // finishCreating records a failure end receipt for it.
-    internals.owners.set('failed-spawn', 'session-a');
+    internals.owners.set('failed-spawn', {
+      selector: 'session-a',
+      workspaceCwd: WORKSPACE_CWD,
+    });
     (
       internals.registry as unknown as { failedCreations: Set<string> }
     ).failedCreations.add('failed-spawn');

@@ -932,6 +932,17 @@ export class ManagedToolExecutor {
     }
   }
 
+  async resolveSessionDirectory(
+    sessionId: string,
+  ): Promise<string | undefined> {
+    const context = await this.options.directoryForSession?.(sessionId);
+    return this.isAdmissionOpen &&
+      !this.closedSessions.has(sessionId) &&
+      context?.isActive?.()
+      ? context.directory
+      : undefined;
+  }
+
   async admitsProjectSkillPath(
     sessionId: string,
     realPath: string,

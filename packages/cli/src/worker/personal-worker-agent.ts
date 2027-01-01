@@ -14,6 +14,7 @@ import {
   parseManagedContextBoot,
   type ManagedContextBoot,
 } from '@qwen-code/serve/managed-context-envelope.js';
+import { managedExtensionEnvironment } from '@qwen-code/serve/managed-extension-environment.js';
 import {
   startManagedRuntimeAttestationWorker,
   type ManagedRuntimeAttestationWorkerHandle,
@@ -44,6 +45,7 @@ import {
 } from './personal-worker-resources.js';
 import {
   RuntimePresenceLease,
+  isSafePresenceBaseDirectory,
   probeRuntimePresence,
   retireDrainedRuntimePresence,
   stopRuntimePresence,
@@ -232,6 +234,64 @@ export interface PersonalWorkerAgentOptions {
   drainedRuntimeRetireMs?: number;
   replacedDrainTimeoutMs?: number;
   preferLongPoll?: boolean;
+}
+
+async function createPersonalCommandEnvironment(
+  canonicalRoot: string,
+  allowedRoots: readonly string[],
+) {
+  const tmp = os.tmpdir();
+  if (!path.isAbsolute(tmp)) throw new Error('Invalid temporary directory');
+  const parent = await fs.realpath(tmp);
+  const roots = await Promise.all(
+    allowedRoots.map((root) => fs.realpath(root)),
+  );
+  const uid = process.getuid?.();
+  if (
+    isPathWithinRoots(parent, [canonicalRoot, ...roots]) ||
+    (process.platform !== 'win32' &&
+      (uid === undefined || !isSafePresenceBaseDirectory(parent, uid)))
+  ) {
+    throw new Error('Unsafe user command temporary directory');
+  }
+  const home = await fs.mkdtemp(path.join(parent, 'qwen-pw-command-'));
+  try {
+    const created = await fs.lstat(home, { bigint: true });
+    if (!created.isDirectory() || (await fs.realpath(home)) !== home) {
+      throw new Error('Invalid user command home');
+    }
+    const env = managedExtensionEnvironment(process.env, home, {
+      TMPDIR: home,
+      TEMP: home,
+      TMP: home,
+    });
+    if (process.platform === 'win32' && process.env['SystemRoot']) {
+      env['SystemRoot'] = process.env['SystemRoot'];
+    }
+    return {
+      env,
+      async dispose() {
+        // The command can move its HOME. Never recurse into a replacement.
+        const current = await fs
+          .lstat(home, { bigint: true })
+          .catch((error) => {
+            if (error.code === 'ENOENT') return undefined;
+            throw error;
+          });
+        if (
+          current?.isDirectory() &&
+          current.dev === created.dev &&
+          current.ino === created.ino &&
+          current.birthtimeNs === created.birthtimeNs
+        ) {
+          await fs.rm(home, { recursive: true, force: true });
+        }
+      },
+    };
+  } catch (error) {
+    await fs.rmdir(home);
+    throw error;
+  }
 }
 
 interface PendingProvisionEntry {
@@ -1086,6 +1146,11 @@ export class PersonalWorkerAgent {
         undefined,
         {
           disableShell: !this.#config.allowShell,
+          createUserShellEnvironment: () =>
+            createPersonalCommandEnvironment(
+              canonicalRoot,
+              this.#config.allowedRoots,
+            ),
           ...(externalStorage ? { externalStorage } : {}),
         },
       );

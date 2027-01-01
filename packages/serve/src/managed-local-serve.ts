@@ -263,10 +263,12 @@ export function managedLocalJavaEnvironment(
       // `MANAGEMENT_SERVER_PORT` would otherwise override the loopback and
       // approval-mode pins or move actuator off the probed main port.
       const normalized = name.replace(/\./g, '_').toUpperCase();
+      const canonical = normalized.replace(/[-_]/g, '');
       return (
         !JVM_LAUNCH_ENV_KEYS.has(normalized) &&
-        normalized.replace(/[-_]/g, '') !==
-          'QWENMANAGEDLOCALLOOPBACKADMISSION' &&
+        canonical !== 'QWENMANAGEDLOCALLOOPBACKADMISSION' &&
+        canonical !== 'QWENMANAGEDAGENTRUNTIMEBROKEREXTERNALUSERSHELL' &&
+        canonical !== 'QWENMANAGEDAGENTRUNTIMEBROKEREXTERNALWEBTERMINAL' &&
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
@@ -314,6 +316,8 @@ export function managedLocalJavaEnvironment(
       'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
+      'qwen.managed-agent.runtime-broker.external-user-shell': false,
+      'qwen.managed-agent.runtime-broker.external-web-terminal': false,
       ...(hasExplicitComponentTimingsEnv
         ? {}
         : {
