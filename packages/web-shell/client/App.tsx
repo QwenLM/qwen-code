@@ -323,10 +323,9 @@ import { useHeaderParentSession } from './components/sidebar/SessionTreeControls
 import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
 import {
   canDispatchStackSync,
-  dispatchRetarget,
-  SessionRetargetBar,
   useStackSyncFollowUp,
 } from './components/sidebar/SessionStackSyncCard';
+import { SessionRetargetBarHost } from './components/sidebar/SessionRetargetBarHost';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -30858,42 +30857,15 @@ export function App({
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
                   <>
                     <DaemonConnectionBanner />
-                    {retargetSession && !sessionWriteBlocked && !sidebarSwitchingSessionId &&
-                      !showMissingSessionState && connection.sessionContext?.kind !== 'standalone' &&
-                      connection.status === 'connected' && !connection.runtimeStopped && (
-                      <SessionRetargetBar
-                        client={workspace.client} session={retargetSession}
-                        connectionCapabilities={connection.capabilities}
-                        connectionWorkspaceCwd={connection.workspaceCwd}
-                        queuedPrompts={queuedPrompts}
-                        sentKeys={retargetSentKeys}
-                        onSentChange={(key, sent) =>
-                          setRetargetSentKeys((previous) => {
-                            if (previous.has(key) === sent) return previous;
-                            const next = new Set(previous);
-                            if (sent) next.add(key);
-                            else next.delete(key);
-                            return next;
-                          })
-                        }
-                        onSendSyncFollowUp={(id, prompt, onAdmitted, onRemoved) =>
-                          dispatchRetarget({
-                            t, id, workspaceCwd: connection.workspaceCwd, current: connectionRef.current,
-                            blocked: !canSync(),
-                            busy: streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current,
-                            queueBlocked: Boolean(onSubmitBeforeRef.current),
-                            enqueue: () => rawEnqueuePrompt(prompt, undefined, undefined, undefined,
-                              undefined, onAdmitted, prompt, undefined, undefined, onRemoved,
-                              { restoreOnFailure: false }),
-                            send: (admit) => sendPrompt(prompt, undefined, undefined, {
-                              ownerRef: { current: sessionOwnerGuard.capture() },
-                              suppressInputHistory: true,
-                              skipPrepareSubmit: true,
-                              onAdmitted: admit,
-                            }),
-                          })}
-                      />
-                    )}
+                    <SessionRetargetBarHost
+                      client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
+                      sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
+                      showMissingSessionState={showMissingSessionState} connection={connection}
+                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
+                      enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
+                      sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}
+                    />
                     <ClientVersionBanner
                       managedMode={managedMode}
                       fallbackDaemonVersion={
