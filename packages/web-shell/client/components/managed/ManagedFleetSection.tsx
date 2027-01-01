@@ -28,6 +28,7 @@ import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { RunningRingIcon } from '../ui/running-ring';
 import {
   Tooltip,
   TooltipContent,
@@ -447,7 +448,7 @@ function ManagedStatusIndicator({
       title={label}
     >
       {status === 'running' && (
-        <span className={panelStyles.loading} aria-hidden="true" />
+        <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
       )}
       {status === 'needsApproval' && (
         <ShieldAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
