@@ -877,8 +877,8 @@ describe('WorkflowRunsPage', () => {
     expect(third.querySelector('[data-workflow-detail] textarea')).toBeNull();
   });
 
-  it('retires a saved draft across remount', async () => {
-    const { container } = await editSavedWorkflow();
+  it('focuses the copy confirmation and retires the draft across remount', async () => {
+    const { container, button } = await editSavedWorkflow();
     await fill(
       container.querySelector<HTMLInputElement>(
         '[data-workflow-detail] input',
@@ -886,11 +886,13 @@ describe('WorkflowRunsPage', () => {
       'copy',
     );
     actionsMock.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
-    await act(async () =>
-      Array.from(container.querySelectorAll('button'))
-        .find((item) => item.textContent === 'Save a copy')!
-        .click(),
+    await act(async () => button('Save a copy')!.click());
+    const confirmation = container.querySelector(
+      '[data-workflow-detail] [role="status"]',
     );
+    expect(confirmation?.textContent).toBe('Created .qwen/workflows/copy.js');
+    expect(document.activeElement).toBe(confirmation);
+
     const index = mounted.findIndex((entry) => entry.container === container);
     const [entry] = mounted.splice(index, 1);
     act(() => entry.root.unmount());

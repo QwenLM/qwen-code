@@ -324,6 +324,8 @@ export function WorkflowScriptEditor({
       }
       const result = await actions.saveWorkflowCopy(name, script, sessionId);
       if (result.changed) {
+        // Only a remounted editor should close when this draft is cleared.
+        previousDraft.current = undefined;
         onDraftChange?.(undefined);
         setState('saved');
       } else {
