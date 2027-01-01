@@ -8236,10 +8236,9 @@ export function WebShellSidebar({
         liveStateWorkspaceCwds={liveStateWorkspaceCwds}
         currentSessionId={connection.sessionId}
         refreshKey={
-          standaloneRefreshKey +
-          standaloneSessionsReloadToken +
-          workspaceSessionsReloadToken
+          standaloneSessionsReloadToken + workspaceSessionsReloadToken
         }
+        standaloneMutationKey={standaloneRefreshKey}
         liveStateChangeToken={catalogChangeToken}
         consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
         selectionMode={selectionMode}

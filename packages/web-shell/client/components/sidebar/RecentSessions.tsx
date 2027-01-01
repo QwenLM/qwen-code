@@ -611,6 +611,7 @@ interface RecentSessionsProps {
   liveStateWorkspaceCwds?: readonly string[];
   currentSessionId?: string;
   refreshKey: number;
+  standaloneMutationKey?: number;
   /**
    * Live-state wake counter. Deliberately kept out of `refreshKey`: summing it
    * in would make every volatile tick a dependency change of the load effect,
@@ -672,6 +673,7 @@ export function RecentSessions({
   liveStateWorkspaceCwds = NO_LIVE_STATE_WORKSPACES,
   currentSessionId,
   refreshKey,
+  standaloneMutationKey,
   liveStateChangeToken = 0,
   consumeLiveStateDirtyWorkspaces,
   refreshPaused = false,
@@ -1265,6 +1267,7 @@ export function RecentSessions({
     daemonAvailable,
     currentSessionId,
     refreshKey,
+    standaloneMutationKey,
     retry,
   ]);
 
