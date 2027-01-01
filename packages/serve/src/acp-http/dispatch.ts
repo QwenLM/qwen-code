@@ -132,7 +132,10 @@ import {
   parseOptionalPositiveInteger,
   parseOptionalSafeIntegerInRange,
 } from './parse-optional-integer.js';
-import { sessionNotFoundErrorData } from './session-error-data.js';
+import {
+  clientIdRequiredRpcError,
+  sessionNotFoundErrorData,
+} from './session-error-data.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   MAX_READ_BYTES,
@@ -950,18 +953,8 @@ export function toRpcError(err: unknown): {
       },
     };
   }
-  if (
-    isObject(err) &&
-    isObject(err['data']) &&
-    err['data']['errorKind'] === 'client_id_required' &&
-    typeof err['message'] === 'string'
-  ) {
-    return {
-      code: RPC.INVALID_PARAMS,
-      message: err['message'],
-      data: { errorKind: 'client_id_required', httpStatus: 403 },
-    };
-  }
+  const clientIdError = clientIdRequiredRpcError(err);
+  if (clientIdError) return clientIdError;
   const workflowStatus =
     isObject(err) && isObject(err['data'])
       ? workflowRequestErrorStatus(err['data']['errorKind'])
