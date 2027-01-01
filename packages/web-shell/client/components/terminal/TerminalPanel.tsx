@@ -548,6 +548,7 @@ export function TerminalPanel({
       )}
       <div
         data-terminal-viewport
+        data-vaul-no-drag=""
         style={{
           flex: 1,
           position: 'relative',

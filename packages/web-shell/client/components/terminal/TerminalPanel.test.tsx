@@ -1246,6 +1246,7 @@ describe('TerminalPanel', () => {
     const rootElement = container.querySelector('[data-web-terminal]');
     expect(section).not.toBeNull();
     expect(section?.closest('[data-terminal-viewport]')).toBe(viewport);
+    expect(viewport?.hasAttribute('data-vaul-no-drag')).toBe(true);
     expect(viewport).not.toBe(rootElement);
     expect(
       viewport?.contains(container.querySelector('[data-terminal-status]')),
