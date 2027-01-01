@@ -8,11 +8,8 @@ import { useEffect, useState } from 'react';
 
 type TerminalRuntime = typeof import('./terminal-runtime');
 
-export function useTerminalRuntime(enabled = true, attempt = 0) {
+export function useTerminalRuntime(enabled = true) {
   const [runtime, setRuntime] = useState<TerminalRuntime | 'failed'>();
-  useEffect(() => {
-    if (attempt) setRuntime(undefined);
-  }, [attempt]);
   useEffect(() => {
     if (!enabled || runtime) return;
     let cancelled = false;

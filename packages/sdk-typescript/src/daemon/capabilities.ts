@@ -327,6 +327,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Native archive sources also support owner-scoped installation receipts.
   skill_archive_install: { since: 'v1' },
   skill_zip_file_source: { since: 'v1' },
+  // Inline multi-file Skill browsing/editing, creation from template, and
+  // GitHub source refresh on /workspace/config/skills and
+  // /workspaces/:workspace/config/skills.
+  workspace_skill_files: { since: 'v1' },
   // `GET /brand` — the Web Shell's product name and logo, resolved from the
   // operator settings scopes. Unconditional because the route is registered
   // unconditionally. Advertised so a host can preflight rather than issue the

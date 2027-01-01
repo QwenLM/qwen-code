@@ -13,6 +13,7 @@ import {
 } from './http-utils.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
 import type { AuthenticatedWorkerNode, RelayedWorkerRequest } from './types.js';
+import { DEFAULT_OFFLINE_GRACE_MS } from './worker-service.js';
 
 export const TERMINAL_LOST_CLOSE_CODE = 4003;
 export const CONNECTION_REPLACED_CLOSE_CODE = 4409;
@@ -53,7 +54,7 @@ export interface StreamWorkerAuthAdapter {
       allowedRoots: readonly string[];
       resources?: unknown;
     },
-  ): void;
+  ): number;
   markConnectionOffline(
     tenantId: string,
     nodeId: string,
@@ -64,14 +65,17 @@ export interface StreamWorkerAuthAdapter {
 interface ActiveStreamConnection {
   readonly worker: AuthenticatedWorkerNode;
   readonly connectionId: string;
+  readonly ownerToken: symbol;
   readonly ws: WebSocket;
+  lastHeartbeatAt: number;
   draining: boolean;
+  pollPaused: boolean;
 }
 
 interface TerminalChannel {
   readonly channelId: string;
   readonly key: string;
-  readonly connectionId: string;
+  readonly ownerToken: symbol;
   readonly listener: TerminalChannelListener;
   opened: boolean;
 }
@@ -160,6 +164,7 @@ export class WorkerStreamRegistry {
   readonly #auth: StreamWorkerAuthAdapter;
   readonly #now: () => number;
   readonly #helloTimeoutMs: number;
+  readonly #offlineGraceMs: number;
   readonly #maxTerminalChannelsPerNode: number;
   readonly #active = new Map<string, ActiveStreamConnection>();
   readonly #channels = new Map<string, TerminalChannel>();
@@ -171,6 +176,7 @@ export class WorkerStreamRegistry {
     options?: {
       now?: () => number;
       helloTimeoutMs?: number;
+      offlineGraceMs?: number;
       maxTerminalChannelsPerNode?: number;
     },
   ) {
@@ -178,6 +184,7 @@ export class WorkerStreamRegistry {
     this.#auth = auth;
     this.#now = options?.now ?? (() => Date.now());
     this.#helloTimeoutMs = options?.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
+    this.#offlineGraceMs = options?.offlineGraceMs ?? DEFAULT_OFFLINE_GRACE_MS;
     this.#maxTerminalChannelsPerNode = Math.max(
       1,
       options?.maxTerminalChannelsPerNode ??
@@ -195,7 +202,7 @@ export class WorkerStreamRegistry {
       safeCloseWs(conn.ws, 1001, 'gateway_shutdown');
       this.#closeTerminalChannelsFor(
         key,
-        conn.connectionId,
+        conn.ownerToken,
         TERMINAL_LOST_CLOSE_CODE,
         'gateway_shutdown',
       );
@@ -204,18 +211,30 @@ export class WorkerStreamRegistry {
         conn.worker.nodeId,
         conn.connectionId,
         'gateway_shutting_down',
+        conn.ownerToken,
       );
     }
   }
 
+  #hasFreshHeartbeat(conn: ActiveStreamConnection): boolean {
+    return (
+      conn.ws.readyState === WebSocket.OPEN &&
+      this.#now() - conn.lastHeartbeatAt <= this.#offlineGraceMs
+    );
+  }
+
+  #isLiveConnection(conn: ActiveStreamConnection): boolean {
+    return !conn.pollPaused && this.#hasFreshHeartbeat(conn);
+  }
+
   hasActiveStream(tenantId: string, nodeId: string): boolean {
     const conn = this.#active.get(nodeKey(tenantId, nodeId));
-    return conn !== undefined && conn.ws.readyState === WebSocket.OPEN;
+    return conn !== undefined && this.#isLiveConnection(conn);
   }
 
   scheduleDrain(tenantId: string, nodeId: string): void {
     const conn = this.#active.get(nodeKey(tenantId, nodeId));
-    if (conn) {
+    if (conn && this.#isLiveConnection(conn)) {
       this.#drainOnce(conn);
     }
   }
@@ -228,7 +247,7 @@ export class WorkerStreamRegistry {
       safeCloseWs(removed.ws, TOKEN_REVOKED_CLOSE_CODE, 'worker_token_revoked');
       this.#closeTerminalChannelsFor(
         key,
-        removed.connectionId,
+        removed.ownerToken,
         TERMINAL_LOST_CLOSE_CODE,
         'worker_revoked',
       );
@@ -237,9 +256,45 @@ export class WorkerStreamRegistry {
         nodeId,
         removed.connectionId,
         'worker_token_revoked',
+        removed.ownerToken,
       );
     }
     this.#relay.failAllForNode(tenantId, nodeId, 'worker_token_revoked', 401);
+  }
+
+  evictStreamForPoll(
+    tenantId: string,
+    nodeId: string,
+    connectionId: string,
+  ): void {
+    const key = nodeKey(tenantId, nodeId);
+    const conn = this.#active.get(key);
+    if (!conn) {
+      return;
+    }
+    if (this.#hasFreshHeartbeat(conn) && conn.connectionId !== connectionId) {
+      conn.pollPaused = true;
+      return;
+    }
+    this.#active.delete(key);
+    safeCloseWs(
+      conn.ws,
+      CONNECTION_REPLACED_CLOSE_CODE,
+      'worker_connection_replaced',
+    );
+    this.#closeTerminalChannelsFor(
+      key,
+      conn.ownerToken,
+      TERMINAL_LOST_CLOSE_CODE,
+      'superseded',
+    );
+    this.#relay.failInFlightForConnection(
+      conn.worker.tenantId,
+      conn.worker.nodeId,
+      conn.connectionId,
+      'personal_worker_stream_replaced',
+      conn.ownerToken,
+    );
   }
 
   handleConnection(ws: WebSocket, worker: AuthenticatedWorkerNode): void {
@@ -292,8 +347,25 @@ export class WorkerStreamRegistry {
             safeCloseWs(ws, 4400, 'invalid_connection_id');
             return;
           }
+          if (registered && registered.connectionId !== connectionId) {
+            safeCloseWs(ws, 4400, 'connection_id_mismatch');
+            return;
+          }
+          if (
+            registered &&
+            this.#active.get(nodeKey(worker.tenantId, worker.nodeId)) !==
+              registered
+          ) {
+            safeCloseWs(
+              ws,
+              CONNECTION_REPLACED_CLOSE_CODE,
+              'worker_connection_replaced',
+            );
+            return;
+          }
+          let heartbeatNow: number;
           try {
-            this.#auth.recordHeartbeat(worker, {
+            heartbeatNow = this.#auth.recordHeartbeat(worker, {
               connectionId,
               agentBootId: asString(frame['agentBootId']),
               hostBootId: asString(frame['hostBootId']),
@@ -325,13 +397,12 @@ export class WorkerStreamRegistry {
             return;
           }
 
-          if (registered && registered.connectionId !== connectionId) {
-            safeCloseWs(ws, 4400, 'connection_id_mismatch');
-            return;
-          }
           if (!registered) {
-            registered = this.#register(worker, connectionId, ws);
+            registered = this.#register(worker, connectionId, ws, heartbeatNow);
             clearHelloTimer();
+          } else {
+            registered.lastHeartbeatAt = heartbeatNow;
+            registered.pollPaused = false;
           }
 
           if (type === 'hello') {
@@ -344,7 +415,7 @@ export class WorkerStreamRegistry {
           } else {
             this.#sendJson(registered, {
               type: 'heartbeat.ack',
-              now: this.#now(),
+              now: heartbeatNow,
             });
           }
           this.#drainOnce(registered);
@@ -383,6 +454,7 @@ export class WorkerStreamRegistry {
                 ? { errorCode: frame['errorCode'] }
                 : {}),
             },
+            registered.ownerToken,
           );
           break;
         }
@@ -500,7 +572,7 @@ export class WorkerStreamRegistry {
     }
     let count = 0;
     for (const channel of this.#channels.values()) {
-      if (channel.key === key && channel.connectionId === conn.connectionId) {
+      if (channel.key === key && channel.ownerToken === conn.ownerToken) {
         count++;
       }
     }
@@ -510,7 +582,7 @@ export class WorkerStreamRegistry {
   openTerminalChannel(params: OpenTerminalParams): string | null {
     const key = nodeKey(params.tenantId, params.nodeId);
     const conn = this.#active.get(key);
-    if (!conn || conn.ws.readyState !== WebSocket.OPEN) {
+    if (!conn || !this.#isLiveConnection(conn)) {
       return null;
     }
     if (
@@ -534,7 +606,7 @@ export class WorkerStreamRegistry {
     const channel: TerminalChannel = {
       channelId,
       key,
-      connectionId: conn.connectionId,
+      ownerToken: conn.ownerToken,
       listener: params.listener,
       opened: false,
     };
@@ -566,7 +638,7 @@ export class WorkerStreamRegistry {
       return false;
     }
     const conn = this.#active.get(channel.key);
-    if (!conn || conn.connectionId !== channel.connectionId) {
+    if (!conn || conn.ownerToken !== channel.ownerToken) {
       return false;
     }
     if (conn.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
@@ -586,7 +658,7 @@ export class WorkerStreamRegistry {
       return false;
     }
     const conn = this.#active.get(channel.key);
-    if (!conn || conn.connectionId !== channel.connectionId) {
+    if (!conn || conn.ownerToken !== channel.ownerToken) {
       return false;
     }
     if (conn.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
@@ -607,7 +679,7 @@ export class WorkerStreamRegistry {
     }
     this.#channels.delete(channelId);
     const conn = this.#active.get(channel.key);
-    if (conn && conn.connectionId === channel.connectionId) {
+    if (conn && conn.ownerToken === channel.ownerToken) {
       this.#sendJson(conn, {
         type: 'terminal.close',
         channelId,
@@ -621,13 +693,17 @@ export class WorkerStreamRegistry {
     worker: AuthenticatedWorkerNode,
     connectionId: string,
     ws: WebSocket,
+    lastHeartbeatAt: number,
   ): ActiveStreamConnection {
     const key = nodeKey(worker.tenantId, worker.nodeId);
     const conn: ActiveStreamConnection = {
       worker,
       connectionId,
+      ownerToken: Symbol('stream'),
       ws,
+      lastHeartbeatAt,
       draining: false,
+      pollPaused: false,
     };
     const previous = this.#active.get(key);
     this.#active.set(key, conn);
@@ -639,7 +715,7 @@ export class WorkerStreamRegistry {
       );
       this.#closeTerminalChannelsFor(
         key,
-        previous.connectionId,
+        previous.ownerToken,
         TERMINAL_LOST_CLOSE_CODE,
         'superseded',
       );
@@ -648,6 +724,7 @@ export class WorkerStreamRegistry {
         previous.worker.nodeId,
         previous.connectionId,
         'personal_worker_stream_replaced',
+        previous.ownerToken,
       );
     }
     return conn;
@@ -666,7 +743,7 @@ export class WorkerStreamRegistry {
     );
     this.#closeTerminalChannelsFor(
       key,
-      conn.connectionId,
+      conn.ownerToken,
       TERMINAL_LOST_CLOSE_CODE,
       'worker_stream_closed',
     );
@@ -675,6 +752,7 @@ export class WorkerStreamRegistry {
       conn.worker.nodeId,
       conn.connectionId,
       'personal_worker_stream_disconnected',
+      conn.ownerToken,
     );
   }
 
@@ -687,7 +765,7 @@ export class WorkerStreamRegistry {
     safeCloseWs(conn.ws, TOKEN_REVOKED_CLOSE_CODE, 'worker_token_revoked');
     this.#closeTerminalChannelsFor(
       key,
-      conn.connectionId,
+      conn.ownerToken,
       TERMINAL_LOST_CLOSE_CODE,
       'worker_revoked',
     );
@@ -696,18 +774,19 @@ export class WorkerStreamRegistry {
       conn.worker.nodeId,
       conn.connectionId,
       'worker_token_revoked',
+      conn.ownerToken,
     );
   }
 
   #drainOnce(conn: ActiveStreamConnection): void {
-    if (conn.ws.readyState !== WebSocket.OPEN || conn.draining) {
+    if (!this.#isLiveConnection(conn) || conn.draining) {
       return;
     }
     conn.draining = true;
     try {
       let dispatched = 0;
       while (
-        conn.ws.readyState === WebSocket.OPEN &&
+        this.#isLiveConnection(conn) &&
         conn.ws.bufferedAmount <= MAX_WS_BUFFERED_BYTES &&
         dispatched < MAX_DRAIN_ITEMS_PER_PASS
       ) {
@@ -726,6 +805,7 @@ export class WorkerStreamRegistry {
           conn.worker.nodeId,
           conn.connectionId,
           DRAIN_BATCH_SIZE,
+          conn.ownerToken,
         );
         if (claimed.length === 0) {
           break;
@@ -740,6 +820,7 @@ export class WorkerStreamRegistry {
               conn.worker.nodeId,
               conn.connectionId,
               'personal_worker_stream_disconnected',
+              conn.ownerToken,
             );
             return;
           }
@@ -763,7 +844,7 @@ export class WorkerStreamRegistry {
       return null;
     }
     const key = nodeKey(conn.worker.tenantId, conn.worker.nodeId);
-    if (channel.key !== key || channel.connectionId !== conn.connectionId) {
+    if (channel.key !== key || channel.ownerToken !== conn.ownerToken) {
       return null;
     }
     return channel;
@@ -771,12 +852,12 @@ export class WorkerStreamRegistry {
 
   #closeTerminalChannelsFor(
     key: string,
-    connectionId: string,
+    ownerToken: symbol,
     code: number,
     reason: string,
   ): void {
     for (const [channelId, channel] of [...this.#channels.entries()]) {
-      if (channel.key === key && channel.connectionId === connectionId) {
+      if (channel.key === key && channel.ownerToken === ownerToken) {
         this.#channels.delete(channelId);
         try {
           channel.listener.onClosed(code, reason);
