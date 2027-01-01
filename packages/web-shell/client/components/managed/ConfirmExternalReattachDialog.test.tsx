@@ -419,6 +419,76 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     expect(host.innerHTML).toBe('');
   });
 
+  it('reuses the idempotency key after closing and reopening an unconfirmed confirmation', async () => {
+    const onConfirmReattach = vi
+      .fn<
+        (
+          req: ConfirmExternalReattachRequest,
+        ) => Promise<ManagedExternalReattachResult>
+      >()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          503,
+          'runtime_broker_busy',
+          'Scan still running',
+          'req-busy-1',
+        ),
+      )
+      .mockResolvedValueOnce({
+        operationId: 'op-final',
+        sessionId: 'sess-1',
+        workspaceId: 'ws-1',
+        clearedBindingIds: ['b-1'],
+        state: 'reattached',
+        replayed: false,
+      });
+    await renderBanner({ recovery: makeRecovery(), onConfirmReattach });
+
+    const openAndConfirm = async () => {
+      await act(async () => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-trigger]',
+          )!
+          .click();
+      });
+      const input = portalContainer.querySelector<HTMLInputElement>(
+        '[data-web-shell-external-reattach-reason]',
+      )!;
+      await act(async () => {
+        setInputValue(input, 'laptop rebooted');
+      });
+      await act(async () => {
+        portalContainer
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-confirm]',
+          )!
+          .click();
+      });
+    };
+
+    await openAndConfirm();
+    expect(onConfirmReattach).toHaveBeenCalledTimes(1);
+    const first = onConfirmReattach.mock.calls[0]![0];
+
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).toBeNull();
+
+    await openAndConfirm();
+    expect(onConfirmReattach).toHaveBeenCalledTimes(2);
+    const second = onConfirmReattach.mock.calls[1]![0];
+    expect(second.idempotencyKey).toBe(first.idempotencyKey);
+    expect(second.requestId).not.toBe(first.requestId);
+  });
+
   it('guards against double-click and blocks Escape while a submission is in flight', async () => {
     let resolveRequest!: (value: ManagedExternalReattachResult) => void;
     const onConfirmReattach = vi.fn(

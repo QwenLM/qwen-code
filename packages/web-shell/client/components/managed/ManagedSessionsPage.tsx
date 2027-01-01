@@ -1632,7 +1632,7 @@ function ManagedSessionsContent({
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
     !replayBlocked &&
-    failureCodes.every((kind) => isRetryableTurnErrorKind(kind)) &&
+    failureCodes.every((kind) => isRetryableTurnErrorKind(kind, kind)) &&
     !pendingHere &&
     !pendingElsewhere &&
     !requestFailure &&

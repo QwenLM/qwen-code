@@ -33,6 +33,10 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     'You do not have permission for this action. Check your session access.',
   'managed.recovery.turnActive':
     'A turn is still active. Wait for it to finish, then refresh the session.',
+  'managed.recovery.loopDetected':
+    'The turn was stopped because it kept repeating. Review the output and change the request before sending again.',
+  'managed.recovery.goalQuota':
+    'The Goal quota for this session is exhausted. Manage the Goal or wait for quota to recover before retrying.',
   'managed.recovery.workspaceBusy':
     'The workspace is in use. Wait for it to become available, then refresh the session.',
   'managed.recovery.bindingChanged':
@@ -149,6 +153,10 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
     'この操作の権限がありません。セッションのアクセス権を確認してください。',
   'managed.recovery.turnActive':
     'ターンが進行中です。終了を待ってセッションを更新してください。',
+  'managed.recovery.loopDetected':
+    'ターンが繰り返し続けたため停止しました。出力を確認し、リクエストを変更してから再送してください。',
+  'managed.recovery.goalQuota':
+    'このセッションの Goal クォータを使い切りました。Goal を管理するか、クォータの回復を待ってから再試行してください。',
   'managed.recovery.workspaceBusy':
     'ワークスペースは使用中です。空いてからセッションを更新してください。',
   'managed.recovery.bindingChanged':
@@ -258,6 +266,10 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
     'Worker 已离线。请检查其连接，然后刷新会话。',
   'managed.recovery.accessDenied': '没有执行此操作的权限。请检查会话访问权限。',
   'managed.recovery.turnActive': '当前轮次仍在进行中。请等待结束后刷新会话。',
+  'managed.recovery.loopDetected':
+    '该轮次因持续重复而被停止。请先检查输出并修改请求，再重新发送。',
+  'managed.recovery.goalQuota':
+    '当前会话的 Goal 配额已用尽。请先管理 Goal 或等待配额恢复后再重试。',
   'managed.recovery.workspaceBusy':
     '工作区正被占用。请等待工作区空闲后刷新会话。',
   'managed.recovery.bindingChanged':
@@ -363,6 +375,10 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
     'Worker 已離線。請檢查其連線，然後重新整理會話。',
   'managed.recovery.accessDenied': '沒有執行此操作的權限。請檢查會話存取權限。',
   'managed.recovery.turnActive': '目前回合仍在進行。請等待結束後重新整理會話。',
+  'managed.recovery.loopDetected':
+    '該回合因持續重複而停止。請先檢查輸出並修改請求，再重新傳送。',
+  'managed.recovery.goalQuota':
+    '目前會話的 Goal 配額已用盡。請先管理 Goal 或等待配額恢復後再重試。',
   'managed.recovery.workspaceBusy':
     '工作區正在使用中。請等待工作區可用後重新整理會話。',
   'managed.recovery.bindingChanged':
@@ -474,6 +490,10 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Недостаточно прав для этого действия. Проверьте доступ к сеансу.',
   'managed.recovery.turnActive':
     'Ход ещё выполняется. Дождитесь завершения и обновите сеанс.',
+  'managed.recovery.loopDetected':
+    'Ход остановлен из‑за повторений. Проверьте результат и измените запрос перед повторной отправкой.',
+  'managed.recovery.goalQuota':
+    'Квота Goal для этого сеанса исчерпана. Управляйте Goal или дождитесь восстановления квоты, прежде чем повторить.',
   'managed.recovery.workspaceBusy':
     'Рабочая область занята. Дождитесь освобождения и обновите сеанс.',
   'managed.recovery.bindingChanged':
@@ -590,6 +610,10 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     'ليس لديك إذن بهذا الإجراء. تحقّق من صلاحية الوصول إلى الجلسة.',
   'managed.recovery.turnActive':
     'الدور لا يزال جاريًا. انتظر حتى ينتهي ثم حدّث الجلسة.',
+  'managed.recovery.loopDetected':
+    'أُوقِف الدور لأنه تكرّر. راجع النتيجة وعدّل الطلب قبل الإرسال مجددًا.',
+  'managed.recovery.goalQuota':
+    'نفدت حصة Goal لهذه الجلسة. أدر Goal أو انتظر استعادة الحصة قبل إعادة المحاولة.',
   'managed.recovery.workspaceBusy':
     'مساحة العمل قيد الاستخدام. انتظر حتى تتاح ثم حدّث الجلسة.',
   'managed.recovery.bindingChanged':
@@ -805,6 +829,10 @@ export function sessionFailureKey(
       return 'managed.recovery.workspaceBusy';
     case 'runtime_binding_changed':
       return 'managed.recovery.bindingChanged';
+    case 'loop_detected':
+      return 'managed.recovery.loopDetected';
+    case 'goal_subscription_quota':
+      return 'managed.recovery.goalQuota';
     case 'session_not_found':
       return 'managed.recovery.externalReattach.error.notFound';
     case 'session_operation_forbidden':

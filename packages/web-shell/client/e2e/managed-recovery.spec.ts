@@ -434,14 +434,30 @@ async function checkReadFailure(page: Page, state?: 'operator_required') {
   expect(scenario.errors).toEqual([]);
 }
 
-for (const failedTurn of [
-  { code: 'loop_detected', summaryCode: 'loop_detected' },
-  { code: 'ssh_runtime_outcome_unknown' },
+for (const { failedTurn, expected } of [
   {
-    code: 'runtime_broker_execution_unknown',
-    summaryCode: 'hosted_turn_failed',
+    failedTurn: { code: 'loop_detected', summaryCode: 'loop_detected' },
+    expected: 'kept repeating',
   },
-]) {
+  {
+    failedTurn: {
+      code: 'goal_subscription_quota',
+      summaryCode: 'goal_subscription_quota',
+    },
+    expected: 'Goal quota',
+  },
+  {
+    failedTurn: { code: 'ssh_runtime_outcome_unknown' },
+    expected: 'Do not submit it again',
+  },
+  {
+    failedTurn: {
+      code: 'runtime_broker_execution_unknown',
+      summaryCode: 'hosted_turn_failed',
+    },
+    expected: 'Do not submit it again',
+  },
+] as const) {
   test(`Ctrl+Y cannot replay a turn stopped by ${failedTurn.code} @smoke`, async ({
     page,
   }) => {
@@ -451,15 +467,14 @@ for (const failedTurn of [
     });
     const stream = page.locator('[data-web-shell-message-list]');
     await expect(stream).toContainText('Apply the checked change');
-    await expect(stream).toContainText(
-      failedTurn.code === 'loop_detected'
-        ? 'Stopped'
-        : 'Do not submit it again',
-    );
+    await expect(stream).toContainText(expected);
+    await expect(stream).not.toContainText('The cause is unknown');
     await expect(stream.getByRole('button', { name: /Ctrl\+Y/ })).toHaveCount(
       0,
     );
     await page.keyboard.press('Control+y');
+    // Give a wrongly dispatched replay time to reach the intercepted route.
+    await page.waitForTimeout(300);
     await expect(
       page.locator('[data-web-shell-composer-editor] .cm-content'),
     ).toBeEditable();
@@ -1150,6 +1165,8 @@ async function checkBlockedReplay(page: Page, submitCode: string) {
       0,
     );
     await page.keyboard.press('Control+y');
+    // Give a wrongly dispatched replay time to reach the intercepted route.
+    await page.waitForTimeout(300);
     await expect(stream.getByText('Discard this request')).toBeVisible();
   }
   expect(scenario.writes).toHaveLength(1);

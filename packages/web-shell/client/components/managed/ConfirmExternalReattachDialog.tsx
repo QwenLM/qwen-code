@@ -128,7 +128,6 @@ export function ConfirmExternalReattachDialog({
       abortRef.current = null;
       clearConfirmTimeout();
       submittingRef.current = false;
-      pendingKeyRef.current = undefined;
       setSubmitting(false);
       setReason('');
       setSubmitError(undefined);
