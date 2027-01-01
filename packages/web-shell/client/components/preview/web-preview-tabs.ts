@@ -9,7 +9,9 @@ import { isWebPreviewViewport, type WebPreviewState } from './web-preview';
 
 type PreviewTab = Extract<ArtifactPanelTab, { kind: 'web_preview' }>;
 
-export function isTabViewport(value: unknown): boolean {
+export function isTabViewport(
+  value: unknown,
+): value is WebPreviewState['viewport'] {
   return isWebPreviewViewport(value);
 }
 
