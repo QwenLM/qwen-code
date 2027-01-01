@@ -1221,9 +1221,7 @@ export class WorkerService {
       current.markerId !== ws.markerId ||
       active.nodeId !== node.nodeId ||
       active.tokenGeneration !== node.tokenGeneration ||
-      // Offline sweeps clear activeConnectionId without replacing the stream.
-      (active.activeConnectionId !== null &&
-        active.activeConnectionId !== node.activeConnectionId)
+      active.activeConnectionId !== node.activeConnectionId
     ) {
       throw new GatewayError(
         409,

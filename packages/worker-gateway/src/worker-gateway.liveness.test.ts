@@ -622,12 +622,15 @@ it('uses the persisted heartbeat timestamp for stream liveness, terminal admissi
 });
 
 it.each([
-  { operation: 'status' as const, sweep: false },
-  { operation: 'diff' as const, sweep: true },
-])(
-  'completes a claimed workspace Git $operation across heartbeat expiry (sweep: $sweep) while rejecting new work',
-  async ({ operation, sweep }) => {
-    const { gateway, nodeId, connect, node, probe, advance } = await setup();
+  { operation: 'status', sweep: false, takeover: false },
+  { operation: 'diff', sweep: true, takeover: false },
+  { operation: 'status', sweep: false, takeover: true },
+  { operation: 'diff', sweep: true, takeover: true },
+] as const)(
+  'checks the Git $operation owner after expiry (sweep=$sweep, takeover=$takeover)',
+  async ({ operation, sweep, takeover }) => {
+    const { gateway, nodeId, connect, node, probe, advance, auth } =
+      await setup(100);
     const { workerService } = gateway;
     let releaseGit!: (reply: Record<string, unknown>) => void;
     const gitGate = new Promise<Record<string, unknown>>((resolve) => {
@@ -674,12 +677,19 @@ it.each([
         ),
       ).toHaveLength(1),
     );
-    advance(45_001);
+    if (takeover) {
+      const poll = await postJson(
+        `${gateway.publicUrl}/v1/worker/v1/poll`,
+        { connectionId: 'other', waitMillis: 0 },
+        auth,
+      );
+      expect(poll.status).toBe(200);
+      expect(node().activeConnectionId).toBe('other');
+    }
+    advance(101);
     if (sweep) {
       expect(workerService.sweepStaleState()).toBe(1);
-      expect(node().activeConnectionId).toBeNull();
-    } else {
-      expect(node().activeConnectionId).toBe(connectionId);
+      expect(node().onlineState).toBe('OFFLINE');
     }
     releaseGit({
       status: 200,
@@ -690,11 +700,18 @@ it.each([
         ...(operation === 'diff' ? { diff: 'patch' } : {}),
       }),
     });
-    expect(await gitRequest).toEqual(
-      operation === 'diff'
-        ? { branch: 'main', changed: 2, diff: 'patch' }
-        : { branch: 'main', changed: 2 },
-    );
+    if (takeover) {
+      await expect(gitRequest).rejects.toMatchObject({
+        status: 409,
+        code: 'workspace_changed',
+      });
+    } else {
+      expect(await gitRequest).toEqual(
+        operation === 'diff'
+          ? { branch: 'main', changed: 2, diff: 'patch' }
+          : { branch: 'main', changed: 2 },
+      );
+    }
     expect(await probe()).toMatchObject(offline);
     await expect(
       workerService.workspaceGit(
