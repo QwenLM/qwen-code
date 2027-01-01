@@ -88,9 +88,9 @@ describe.skipIf(process.platform === 'win32')(
       rmSync(root, { recursive: true, force: true });
     });
 
-    function stash(text: string) {
+    function stash(text: string, name = 'T') {
       writeFileSync(join(root, 'base.txt'), text);
-      git('-c', 'user.name=T', '-c', 'user.email=t@t', 'stash', 'push', '-q');
+      git('-c', `user.name=${name}`, '-c', 'user.email=t@t', 'stash', 'push');
     }
 
     it('shares only the selected repository stash across subdirectories and linked sessions', async () => {
@@ -153,8 +153,18 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
+    it('counts stashes with a tab in the committer name', async () => {
+      stash('one', 'A\tB');
+      stash('two');
+      expect(
+        await runManaged({ protocolVersion: 1, operation: 'status' }),
+      ).toMatchObject({ data: { branch: 'main', stashCount: 2 } });
+    });
+
     it('omits unknown stash counts without losing status', async () => {
       stash('one');
+      stash('two');
+      writeFileSync(join(root, 'base.txt'), 'unstaged change');
       const log = join(root, '.git/logs/refs/stash');
       const valid = readFileSync(log);
       const unknown = async () => {
@@ -162,9 +172,13 @@ describe.skipIf(process.platform === 'win32')(
           protocolVersion: 1,
           operation: 'status',
         });
-        expect(response).toMatchObject({ data: { branch: 'main' } });
+        expect(response).toMatchObject({
+          data: { branch: 'main', unstaged: 1 },
+        });
         expect(response['data']).not.toHaveProperty('stashCount');
       };
+      writeFileSync(log, valid.toString().replace('<t@t>', '<t@t>>'));
+      await unknown();
       writeFileSync(
         log,
         valid
