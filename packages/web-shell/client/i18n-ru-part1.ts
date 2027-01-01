@@ -258,8 +258,12 @@ export const RU_PART1: Record<
     'Показаны первые совпадения. Уточните запрос, чтобы увидеть больше.',
   'managed.prompt': 'Сообщение управляемому агенту',
   'managed.queue.title': 'Сообщения в очереди',
+  'managed.queue.pausedTitle': 'Очередь сообщений · Пауза',
+  'managed.queue.emptyPausedNotice':
+    'В очереди нет сообщений. Новые сообщения будут оставаться на паузе в очереди, пока вы не возобновите её.',
   'managed.queue.paused': 'Пауза',
   'managed.queue.resume': 'Продолжить отправку',
+  'managed.queue.resumeEmpty': 'Возобновить очередь',
   'managed.queue.edit': 'Изменить',
   'managed.queue.withdraw': 'Отозвать',
   'managed.queue.discard': 'Убрать из очереди',

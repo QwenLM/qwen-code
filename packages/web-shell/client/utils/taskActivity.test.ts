@@ -153,6 +153,27 @@ describe('hasActiveTimedWait', () => {
       hasActiveTimedWait([
         group(
           sleepTool({
+            args: {
+              command: 'sleep 6 # intentional-sleep: wait for rate limit reset',
+              description: 'Wait',
+            },
+          }),
+        ),
+      ]),
+    ).toBe(true);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
+            args: { command: 'sleep 6 && echo ok', description: 'Wait' },
+          }),
+        ),
+      ]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
             args: { command: 'sleep 6', description: `x${'y'.repeat(120)}` },
           }),
         ),
