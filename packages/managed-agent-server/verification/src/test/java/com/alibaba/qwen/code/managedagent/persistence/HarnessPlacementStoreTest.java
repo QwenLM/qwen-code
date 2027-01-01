@@ -728,6 +728,8 @@ public class HarnessPlacementStoreTest {
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));
         var first = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), "pod-b", "boot-b"));
         assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b", 1))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, SESSION)).isZero();
         assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
         assertThat(placements.findClaimCandidates(10))
                 .containsExactly(new Candidate(first.placement(), false));

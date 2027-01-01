@@ -243,8 +243,9 @@ public class JdbcHarnessPlacementStore
 
     @Transactional
     public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch) {
-        // The reservation lapses now rather than clearing, since NULL means consumed; the demand keeps its age.
-        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = " + ManagedSchemaTime.SQL_NOW
+        // A queued MySQL locking read compares against its pre-wait statement time.
+        // Zero predates that read; NULL would mean a writer consumed the reservation.
+        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 0"
                 + " WHERE tenant_id = ? AND session_id = ? AND harness_instance_id = ? AND harness_owner_boot_id = ?"
                 + " AND harness_placement_epoch = ? AND harness_placement_state = 'ACTIVE'"
                 + " AND harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW,
@@ -428,7 +429,7 @@ public class JdbcHarnessPlacementStore
     static void expireLifecycleClaim(JdbcTemplate jdbc, String tenant, String session) {
         var epochs = jdbc.queryForList("SELECT harness_placement_epoch FROM ma_session"
                 + " WHERE tenant_id = ? AND session_id = ? AND harness_placement_state = 'ACTIVE'"
-                + " AND harness_claim_reserved_until IS NOT NULL FOR UPDATE", Long.class, tenant, session);
+                + " FOR UPDATE", Long.class, tenant, session);
         if (!epochs.isEmpty()) {
             long epoch = epochs.getFirst();
             jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL,"

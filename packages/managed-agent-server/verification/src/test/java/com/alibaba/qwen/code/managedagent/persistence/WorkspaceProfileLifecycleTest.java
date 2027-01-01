@@ -220,6 +220,29 @@ class WorkspaceProfileLifecycleTest {
     }
 
     @Test
+    void aConsumedReservationIsExpiredWhenLifecycleCompletes() {
+        var f = fixture();
+        var close = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.recoverEffects(close));
+        var placements = new JdbcHarnessPlacementStore(f.jdbc);
+        placements.recordDemand("tenant", f.session);
+        var c = placements.findClaimCandidates(1).getFirst();
+        var claim = f.transactions.execute(ignored -> placements.claimForLifecycle(c.placement(), c.lifecycle(), "pod", "boot"));
+        f.jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", f.session);
+        var requests = new JdbcHarnessRequestStore(f.jdbc);
+        var exchange = new HarnessRequestStore.Exchange("POST", "/session/" + f.session + "/detach", Map.of(), null);
+        f.transactions.executeWithoutResult(ignored -> requests.enqueue(claim.placement(), "pending", exchange, 60_000));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                close.operationId(), close.leaseOwner(), close.claimGeneration(), true))).isTrue();
+        assertThat(f.jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, f.session)).isZero();
+        assertThat(requests.find("tenant", "pending").state()).isEqualTo(HarnessRequestStore.State.EXPIRED);
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> requests.enqueue(claim.placement(), "late", exchange, 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+    }
+
+    @Test
     void drainingTakeoverAllowsOnlyTheCurrentCleanupWriterAndBrokerClaim() {
         var f = fixture();
         var first = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
