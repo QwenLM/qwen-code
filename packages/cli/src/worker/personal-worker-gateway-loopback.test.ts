@@ -448,13 +448,14 @@ async function installAndActivate(
   boot: ReturnType<typeof makeBootDocument>,
   rtHeaders: Record<string, string>,
   sessionId: string,
+  cwdRelative = '.',
 ): Promise<void> {
   const binding = {
     tenantId: boot.tenantId,
     workspaceId: boot.workspaceId,
     workspaceGeneration: boot.workspaceGeneration,
     storageId: boot.storageId,
-    cwdRelative: '.',
+    cwdRelative,
     contextRevision: '1',
     contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
   };
@@ -799,7 +800,10 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     // 3. File write/read + acknowledge over RUNTIME_HTTP
     const rtHeaders = makeRuntimeHeaders(boot);
     const sessionId = 'sess-e2e-1';
-    await installAndActivate(gateway, boot, rtHeaders, sessionId);
+    const subdir = 'project';
+    const project = path.join(workspace, subdir);
+    await fs.mkdir(project);
+    await installAndActivate(gateway, boot, rtHeaders, sessionId, subdir);
 
     const { reference: writeRef, reply: writeReply } = await execTool(
       gateway,
@@ -810,7 +814,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       { file_path: 'demo.txt', content: 'hello-through-gateway' },
     );
     expect(writeReply.status).toBe(200);
-    expect(await fs.readFile(path.join(workspace, 'demo.txt'), 'utf8')).toBe(
+    expect(await fs.readFile(path.join(project, 'demo.txt'), 'utf8')).toBe(
       'hello-through-gateway',
     );
 
@@ -856,8 +860,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
         reason: 'cwd_out_of_scope',
       });
 
-      const term = gateway.openTerminalOverWs({
-        channelId: 'ch-live-1',
+      const terminal = {
         runtimeInstanceId: boot.runtimeInstanceId,
         leaseToken: boot.token,
         leaseId: boot.leaseId,
@@ -865,12 +868,28 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
         sessionId,
         terminalId: 'term-live-1',
         cwd: workspace,
+      };
+      const unbound = gateway.openTerminalOverWs({
+        ...terminal,
+        channelId: 'ch-unbound',
+      });
+      expect(await unbound.waitForClosed()).toEqual({
+        code: 4003,
+        reason: 'local_terminal_http_409',
+      });
+
+      // TerminalHolds.admit: terminal- + SHA-256('sess-e2e-1:term-live-1').
+      const ttySessionId =
+        'terminal-3060646d1d1329376e46061575c351ab6ea690d2a1f1a9fb8f1f3206e4f0d6fd';
+      await installAndActivate(gateway, boot, rtHeaders, ttySessionId, subdir);
+      const term = gateway.openTerminalOverWs({
+        ...terminal,
+        channelId: 'ch-live-1',
       });
       await term.waitForOpened();
-      term.sendText("printf 'personal-pty-%s\\n' ok\r");
-      expect(await term.waitForOutput('personal-pty-ok')).toContain(
-        'personal-pty-ok',
-      );
+      const marker = `personal-pty-ok=${project};`;
+      term.sendText(`printf 'personal-pty-ok=%s;\\n' "$(pwd -P)"\r`);
+      expect(await term.waitForOutput(marker)).toContain(marker);
       term.closeChannel();
     }
 

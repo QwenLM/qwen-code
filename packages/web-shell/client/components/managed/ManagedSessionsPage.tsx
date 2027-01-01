@@ -3984,6 +3984,11 @@ function ManagedSessionsContent({
                 })}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={environmentAvailable}
+                environmentLabel={
+                  tasksAvailable && !workerEnvironment
+                    ? t('managed.tasks.title')
+                    : undefined
+                }
                 onToggleEnvironment={() => {
                   if (!taskPanelOpen) {
                     setDeliverablePanelState(undefined);

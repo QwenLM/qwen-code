@@ -183,10 +183,13 @@ async function prepare(
       return;
     case 'failed-spawn-status': {
       const internals = terminals as unknown as {
-        owners: Map<string, string>;
+        owners: Map<string, { selector: string; workspaceCwd: string }>;
         registry: WebTerminalRegistry;
       };
-      internals.owners.set(terminalId, SESSION_ID);
+      internals.owners.set(terminalId, {
+        selector: SESSION_ID,
+        workspaceCwd: process.cwd(),
+      });
       (
         internals.registry as unknown as { failedCreations: Set<string> }
       ).failedCreations.add(terminalId);

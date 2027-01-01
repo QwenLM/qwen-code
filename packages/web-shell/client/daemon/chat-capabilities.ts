@@ -145,6 +145,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_skill_manage: [],
   skill_archive_install: [],
   skill_zip_file_source: [],
+  workspace_skill_files: [],
   web_shell_brand: [],
   workspace_model_preferences: [],
   workspace_settings: [],
