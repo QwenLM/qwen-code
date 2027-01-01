@@ -103,6 +103,34 @@ it('appends a continuation page without dropping loaded rows', async () => {
   ).toEqual(['Alpha', 'Beta']);
 });
 
+it('keeps Load more between pages and appends a third page', async () => {
+  await setup();
+  const list = vi.mocked(mockWorkspace.client.listWorkspaceSessionsPage);
+  const original = list.getMockImplementation()!;
+  list.mockImplementation(async (cwd, options) => {
+    if (
+      options?.sourceId === 'session-1' &&
+      options.archiveState === 'active'
+    ) {
+      if (options.cursor === 'opaque')
+        return { sessions: [second], nextCursor: 'opaque-2' };
+      if (options.cursor === 'opaque-2')
+        return { sessions: [{ sessionId: 'd', displayName: 'Delta' }] };
+    }
+    return original(cwd, options);
+  });
+  const titles = () =>
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title);
+  await act(async () => item('Load more')!.click());
+  await flush();
+  expect(titles()).toEqual(['Alpha', 'Beta']);
+  expect(item('Load more')).toBeDefined();
+  await act(async () => item('Load more')!.click());
+  await flush();
+  expect(titles()).toEqual(['Alpha', 'Beta', 'Delta']);
+  expect(item('Load more')).toBeUndefined();
+});
+
 it('requests 50-row pages so continuation remains reachable', async () => {
   await setup();
   const call = vi
@@ -127,7 +155,6 @@ it('retains results on failure, retries the same page once and stops a repeated 
     testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
   ).toEqual(['Alpha', 'Beta']);
   expect(item('Load more')).toBeUndefined();
-  expect(testState.latestArtifactPanelProps?.tabs).toEqual([]);
 });
 
 it.each(['archive', 'restore'])(

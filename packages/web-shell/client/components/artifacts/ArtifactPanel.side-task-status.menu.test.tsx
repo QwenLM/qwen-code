@@ -107,7 +107,7 @@ it('bridges Tab between filter fields and leaves the menu from a row or input', 
   const rowForward = pressKey(nextRow, 'Tab');
   expect(rowForward.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(trigger);
-  expect(trigger.closest('[role="menu"]')).toBeNull();
+  expect(document.querySelector('[role="menu"]')).toBeNull();
 });
 
 it('moves focus from a menu row to the next visible control outside', () => {
@@ -158,13 +158,17 @@ it('moves focus to the control before the trigger on Shift+Tab from filter', () 
     const event = pressKey(search, 'Tab', true);
     expect(event.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(prev);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
   } finally {
     prev.remove();
   }
 });
 
-it('enters the filter when the menu container receives Tab', () => {
+it('enters the filter forward and leaves backward when the menu container receives Tab', () => {
   const root = mountReact(panel(false));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
   openSideTaskMenu(root);
   const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
   const search = document.querySelector<HTMLInputElement>(
@@ -175,6 +179,20 @@ it('enters the filter when the menu container receives Tab', () => {
   const event = pressKey(menu, 'Tab');
   expect(event.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(search);
+  const prev = document.createElement('button');
+  prev.textContent = 'Before menu';
+  Object.defineProperty(prev, 'getClientRects', {
+    value: () => [{}],
+  });
+  trigger.before(prev);
+  try {
+    act(() => menu.focus());
+    const backward = pressKey(menu, 'Tab', true);
+    expect(backward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(prev);
+  } finally {
+    prev.remove();
+  }
 });
 
 it('keeps filter focus while hover opens a task submenu and leaves the row', async () => {
@@ -311,6 +329,10 @@ it('closes the previous submenu when hovering another row', async () => {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
   });
+  expect(build.getAttribute('aria-expanded')).toBe('true');
+  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
+  act(() => build.dispatchEvent(pointerEvent('pointermove')));
+  expect(document.activeElement).toBe(search);
   expect(build.getAttribute('aria-expanded')).toBe('true');
   expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
   const buildOpen = Array.from(
@@ -872,6 +894,32 @@ it('combines title and live status without archiving hidden rows', () => {
   expect(archiveTasks).toHaveBeenCalledExactlyOnceWith([
     { ...child, archivable: true },
   ]);
+});
+
+it('disables bulk archive when matching rows have no archivable task', () => {
+  const root = mountReact(panel(false, 'parent', true));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() =>
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+  );
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, 'Foreign');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const bulk = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((row) => row.textContent?.includes('Archive completed'))!;
+  expect(bulk.hasAttribute('data-disabled')).toBe(true);
+  act(() => bulk.click());
+  expect(archiveTasks).not.toHaveBeenCalled();
 });
 
 it.each([true, false])(

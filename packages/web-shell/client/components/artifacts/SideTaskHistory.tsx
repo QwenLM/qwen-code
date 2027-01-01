@@ -243,14 +243,19 @@ export function SideTaskHistory({
         (target.matches('[role="menu"]') || item)
       ) {
         const sourceMenu = target.closest('[role="menu"]');
-        if (sourceMenu && sourceMenu !== filterMenu) {
+        const ownsOpenSubmenu =
+          sourceMenu === filterMenu &&
+          target.matches('[role="menuitem"][aria-expanded="true"]');
+        if ((sourceMenu && sourceMenu !== filterMenu) || ownsOpenSubmenu) {
           const token = ++submenuFocusRestoreToken;
           queueMicrotask(() => {
             if (submenuFocusRestoreToken === token) {
               submenuFocusRestoreToken = 0;
             }
           });
-          event.stopPropagation();
+          if (sourceMenu && sourceMenu !== filterMenu) {
+            event.stopPropagation();
+          }
         } else {
           submenuFocusRestoreToken = 0;
         }
