@@ -203,10 +203,10 @@ function headerLabel(raw: string): string {
     .replace(/^[A-Z]+ ·(?: |$)/, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const colon = name.indexOf(':');
-  if (colon < 0) return name;
-  const label = name.slice(0, colon).trim();
-  return isPolicyLine(name.slice(colon + 1), label) ? label : name;
+  const separator = name.search(/[:,;]/);
+  if (separator < 0) return name;
+  const label = name.slice(0, separator).trim();
+  return isPolicyLine(name.slice(separator + 1), label) ? label : name;
 }
 
 function isMetadataLabel(name: string): boolean {
@@ -452,49 +452,6 @@ function tagAttributes(tag: string): Array<{ name: string; value: string }> {
   return attributes;
 }
 
-function tokenContinuation(value: string, start: number): string {
-  let result = '';
-  let offset = start;
-  while (offset < value.length && result.length < 192) {
-    if (value.startsWith('<!--', offset)) {
-      const close = value.indexOf('-->', offset + 4);
-      if (close >= 0) {
-        result += value.slice(offset + 4, close).replace(/\s+/g, '');
-        offset = close + 3;
-        continue;
-      }
-    }
-    if (value[offset] === '<') {
-      const nested = value
-        .slice(offset)
-        .match(/^<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/i);
-      if (nested) {
-        result += nested[1];
-        for (const { name: attrName, value: attrValue } of tagAttributes(
-          nested[0],
-        )) {
-          result += attrName.replace(/\s+/g, '');
-          result += attrValue.replace(/\s+/g, '');
-        }
-        offset += nested[0].length;
-        continue;
-      }
-    }
-    const character = value[offset];
-    if (
-      character === undefined ||
-      /\s/.test(character) ||
-      character === '<' ||
-      character === '>'
-    ) {
-      break;
-    }
-    result += character;
-    offset++;
-  }
-  return result;
-}
-
 function neutralizeMarkup(value: string): {
   text: string;
   commentSpans: CommentSpan[];
@@ -504,6 +461,8 @@ function neutralizeMarkup(value: string): {
 } {
   let text = '';
   let joined = '';
+  let inline = '';
+  const tags: Array<{ head: string; nameLength: number; end: number }> = [];
   let tokenPrefix = '';
   const commentSpans: CommentSpan[] = [];
   const fragments: string[] = [];
@@ -514,6 +473,7 @@ function neutralizeMarkup(value: string): {
       const close = value.indexOf('-->', offset + 4);
       if (close >= 0) {
         const body = value.slice(offset + 4, close);
+        inline += body.replace(/\s+/g, '');
         const nextCharacter = value[close + 3] ?? '';
         const embedded =
           (offset > 0 && !/\s/.test(value[offset - 1] ?? '')) ||
@@ -545,26 +505,18 @@ function neutralizeMarkup(value: string): {
       if (tag) {
         const attributes = tagAttributes(tag[0]);
         text += ' ';
+        let head = tag[1];
+        inline += head;
         for (const { name, value: attrValue } of attributes) {
           fragments.push(attrValue ? `${name}=${attrValue}` : name);
+          const compact = attrValue.replace(/\s+/g, '');
+          head += compact;
+          inline += name + compact;
         }
+        tags.push({ head, nameLength: tag[1].length, end: inline.length });
         const after = offset + tag[0].length;
-        const suffix = value.slice(after, after + 64).split(/[\s<]/, 1)[0];
-        // A visible token can start inside the tag name and end in adjacent text.
-        const ownAttributes = attributes
-          .map(({ value: attrValue }) => attrValue.replace(/\s+/g, ''))
-          .join('');
-        const continuation =
-          tag[1] + ownAttributes + tokenContinuation(value, after);
-        const token = issuedToken.exec(continuation);
-        if (
-          token &&
-          token.index < tag[1].length &&
-          token.index + token[0].length > tag[1].length
-        ) {
-          throw new Error('report-credential');
-        }
-        if (tokenPrefix) {
+        if (tokenPrefix && attributes.length) {
+          const suffix = value.slice(after, after + 64).split(/[\s<]/, 1)[0];
           const prefix = tokenPrefix.slice(-64);
           for (const { value: attrValue } of attributes) {
             if (attrValue) {
@@ -579,9 +531,21 @@ function neutralizeMarkup(value: string): {
     const character = value[offset];
     text += character === '<' || character === '>' ? ' ' : character;
     joined += character;
+    if (tags.length) inline += character;
     if (/\s/.test(character)) tokenPrefix = '';
     else tokenPrefix += character;
     offset++;
+  }
+  // Reuse the flattened suffix so adjacent tags are parsed only once.
+  for (const { head, nameLength, end } of tags) {
+    const token = issuedToken.exec(head + inline.slice(end, end + 192));
+    if (
+      token &&
+      token.index < nameLength &&
+      token.index + token[0].length > nameLength
+    ) {
+      throw new Error('report-credential');
+    }
   }
   return { text, commentSpans, joined, fragments, splitCandidates };
 }
@@ -681,7 +645,6 @@ function headerCandidates(prepared: TextVariants): string[] {
       values.push(name);
       if (!value) continue;
       if (HEADER_URL_ATTRIBUTE.test(name)) {
-        if (hasAlt) continue;
         const queryIndex = value.indexOf('?');
         const hashIndex = value.indexOf('#');
         const pathEnd =
@@ -703,7 +666,14 @@ function headerCandidates(prepared: TextVariants): string[] {
           }
         }
         for (const piece of pieces) {
-          if (!visible || explicitCredential.test(piece)) values.push(piece);
+          // With a caption, distinguish field names from help slugs and filenames.
+          if (
+            (!visible && !hasAlt) ||
+            /^[\p{L}\p{N}_ ]+$/u.test(piece) ||
+            explicitCredential.test(piece)
+          ) {
+            values.push(piece);
+          }
         }
         continue;
       }
