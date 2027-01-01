@@ -66,7 +66,7 @@ const metadataLabel = new RegExp(
   'iu',
 );
 const tokenColumn =
-  /^(?:(?:total|总|總)[ _-]?)?(?:(?:input|output|prompt|completion|cached|reasoning|(?:cost|price) per(?: \d+[kmb]?)?|输入|輸入|输出|輸出|缓存|快取|推理)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
+  /^(?:(?:total|总|總)[ _-]?)?(?:(?:input|output|prompt|completion|cached|reasoning|(?:cost|price) per(?: \d+[kmb]?)?|输入|輸入|输出|輸出|缓存|快取|推理|发送|傳送|生成)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
 const tokenUnit =
   /^(?:usd|eur|gbp|cny|rmb|jpy|hkd|aud|cad|sgd|chf|inr|krw|nzd|[$¥€£%]|thousands?|millions?|billions?|per (?:token|tokens|day|month|year|call|request)|\d+[kmb]?|[kmb])$/i;
 const amount =
@@ -76,6 +76,7 @@ const metricValue = new RegExp(
   'iu',
 );
 const numericCell = new RegExp(String.raw`^(?:${amount.source}|n/a)$`, 'iu');
+const listMarker = /^(?:[-*+•]|\d+[.)])[ \t]+/;
 // Keep the identifier intact, including compound keys and multi-word labels.
 const assignment =
   /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.\-—–]+(?:[ \t]+[\p{L}\p{N}_.\-—–]+){0,3}(?:[ \t]*\([^()\n]*\))?)[*~]{0,3}(["']?\s*[:=]\s*["']?)(?=\s*\S)/gu;
@@ -176,7 +177,7 @@ function isPolicyLine(line: string, name: string) {
   const sentence = line
     .trim()
     .toLowerCase()
-    .replace(/^(?:[-*+•]|\d+[.)])[ \t]+/, '')
+    .replace(listMarker, '')
     .replace(/^please[ \t]+/, '')
     .replace(/[.!?]$/, '')
     .replace(/[ \t]+/g, ' ');
@@ -277,9 +278,8 @@ function reportAssignments(value: string) {
   const fields = [];
   for (const match of value.matchAll(assignment)) {
     const [prefix, rawLabel, separator] = match;
-    const listMarker = rawLabel.match(/^\d+[.)][ \t]+/);
-    const label = listMarker ? rawLabel.slice(listMarker[0].length) : rawLabel;
-    const labelOffset = match.index + (listMarker?.[0].length ?? 0);
+    const markerLength = rawLabel.match(listMarker)?.[0].length ?? 0;
+    const label = rawLabel.slice(markerLength);
     // Prefer the longest known label, e.g. "cost per token" over "token".
     // Check compound identifiers without treating surrounding prose as a key.
     for (const word of label.matchAll(/\S+/g)) {
@@ -288,7 +288,7 @@ function reportAssignments(value: string) {
       const metadata = isMetadataLabel(name);
       if (metric || metadata || isReportCredential(name)) {
         fields.push({
-          start: labelOffset + word.index,
+          start: match.index + markerLength + word.index,
           end: match.index + prefix.length,
           name,
           separator,
@@ -678,8 +678,9 @@ function inspectBlock(block: ReportBlock) {
           credentials.every((name) => isTokenColumn(name));
         const descriptiveHeader =
           candidates.find((name) => isMetadataLabel(name)) ?? '';
-        let flagged =
-          credentials.length > 0 || preparedHeaders.some(inspectPrepared);
+        // Inspect both headers even when the first already warrants a warning.
+        const headerFlags = preparedHeaders.map(inspectPrepared);
+        let flagged = credentials.length > 0 || headerFlags.includes(true);
         for (const row of block.rows) {
           const cell = String(row[index] ?? '').trim();
           const preparedCell = cell ? textVariants(cell) : null;

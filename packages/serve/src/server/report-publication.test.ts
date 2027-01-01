@@ -188,6 +188,9 @@ describe('report publication preflight', () => {
     'pass_count: 3',
     '输出 Token：128',
     '输出 Token 数：128',
+    '发送 Token：128',
+    '傳送 Token：128',
+    '生成 Token：64',
     'Cost per 1K tokens: $0.10',
     'input_tokens: 1920',
     '输出 Token：128，输入 Token：256。',
@@ -325,6 +328,8 @@ describe('report publication preflight', () => {
   it.each([
     '- Total input tokens: 12345\n- Total output tokens: 678',
     '1. Total input tokens: 12345\n2. Total output tokens: 678',
+    '- 输出 Token：128\n- Cost per token: $0.0001',
+    '- 缓存 token：128\n- 推理 token：64',
   ])('warns on consecutive list-item metrics in text blocks: %s', (value) => {
     const doc = {
       ...report,
@@ -336,16 +341,21 @@ describe('report publication preflight', () => {
     expect(preview.html).toBe(renderReportHtml(doc));
   });
 
-  it.each(['Token (value)', 'Token (raw)'])(
-    'blocks numeric cells in credential column %s',
-    (label) => {
+  it.each([
+    ['A', 'Token (value)'],
+    ['A', 'Token (raw)'],
+    ['email', 'password=fixture'],
+    ['token', 'password=fixture'],
+  ])(
+    'rejects credential headers %s / %s even for numeric cells',
+    (key, label) => {
       expect(() =>
         new ReportPublicationPreflight().prepare(local, {
           ...report,
           blocks: [
             {
               ...table,
-              columns: [{ key: 'A', label }, table.columns[1]],
+              columns: [{ key, label }, table.columns[1]],
               rows: [['123456', 0]],
             },
           ],
@@ -414,6 +424,8 @@ describe('report publication preflight', () => {
     { description: 'password1: fixture' },
     { description: 'DB_PASSWORD_NEW: hunter two' },
     { description: 'input_token: 1920abc' },
+    { description: '- 输出 Token：128 extra' },
+    { description: '生成 Token：fixture' },
     { description: 'output token: 128.5.6' },
     { description: 'Password: never reuse Token: rotate monthly' },
     { description: 'SESSION_KEY=fixture' },
