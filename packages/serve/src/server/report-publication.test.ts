@@ -171,6 +171,8 @@ describe('report publication preflight', () => {
     'Cost per token: $0.0001',
     'input_token: 1920',
     'Output token: 1.2M',
+    'Output token: 1.2M tokens',
+    'Output token: 1.2M tokens<!-- estimate -->',
     'token_count: 128',
     'Token usage: 128',
     'Output token: 128.',
@@ -255,6 +257,7 @@ describe('report publication preflight', () => {
     ['token', 'Token count', 0],
     ['tokens', 'Token count', 0],
     ['input_token', 'Input Token', '128'],
+    ['input_token', 'Input Token', 'N/A'],
     ['B', 'B · Cost per token', '$0.0001'],
     ['B', 'B · Cost per token', '1.2e-4'],
   ] as const)('warns on token counts in %s / %s', (key, label, count) => {
@@ -324,6 +327,7 @@ describe('report publication preflight', () => {
   it.each([
     { description: 'password=fixture' },
     { description: 'password<b>:</b> fixture' },
+    { description: 'pass<!-- note -->word<!-- unit -->: fixture' },
     { description: '**password**: fixture' },
     { blocks: [{ ...text, text: 'secret_key: hunter two' }] },
     { description: 'token_value: fixture' },
@@ -555,6 +559,9 @@ describe('report publication preflight', () => {
     ['password_hash', 'Value'],
     ['private_key_id', 'Value'],
     ['DB_PASSWORD_NEW', 'Value'],
+    ['api_key_rotation', 'Value'],
+    ['B', 'B · Secret Key'],
+    ['B', 'Token Value'],
     ['auth_key', 'Value'],
     ['password1', 'Value'],
     ['c', 'C · 用户密码'],
@@ -659,19 +666,61 @@ describe('report publication preflight', () => {
     );
   });
 
-  function chartReportWithChunk(metadata: Buffer) {
-    const png = Buffer.from(chart.image.dataUri.split(',')[1], 'base64');
+  function chartReportWithChunk(
+    metadata: Buffer,
+    base64 = chart.image.dataUri.split(',')[1],
+  ) {
+    const png = Buffer.from(base64, 'base64');
+    const offset = png.indexOf('IDAT') - 4;
     const chunk = Buffer.alloc(metadata.length + 8);
     chunk.writeUInt32BE(metadata.length - 4);
     metadata.copy(chunk, 4);
     chunk.writeUInt32BE(crc32(metadata), chunk.length - 4);
-    const data = Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)]);
+    const data = Buffer.concat([
+      png.subarray(0, offset),
+      chunk,
+      png.subarray(offset),
+    ]);
     const dataUri = 'data:image/png;base64,' + data.toString('base64');
     return {
       ...report,
       blocks: [{ ...chart, image: { ...chart.image, dataUri } }],
     };
   }
+
+  const twoColorPng =
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAMAAADD/I+4AAAABlBMVEX///8Ad6oDv3a5AAAAC0lEQVR4nGNgYAQAAAQAAr96P0oAAAAASUVORK5CYII=';
+  const rgbaPng =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgKF/1HwADvQIhA4EOVwAAAABJRU5ErkJggg==';
+
+  it.each([1, 2])(
+    'preserves %i transparency entries for a two-color PNG',
+    (length) => {
+      const doc = chartReportWithChunk(
+        Buffer.from('tRNS' + '\0'.repeat(length)),
+        twoColorPng,
+      );
+      expect(new ReportPublicationPreflight().prepare(local, doc).html).toBe(
+        renderReportHtml(doc),
+      );
+    },
+  );
+
+  it.each([
+    [twoColorPng, 3],
+    [rgbaPng, 6],
+  ] as const)(
+    'rejects excess or incompatible PNG transparency #%#',
+    (png, length) => {
+      const doc = chartReportWithChunk(
+        Buffer.from('tRNS' + '\0'.repeat(length)),
+        png,
+      );
+      expect(() =>
+        new ReportPublicationPreflight().prepare(local, doc),
+      ).toThrow(new ReportValidationError('invalid-image', 'PNG metadata'));
+    },
+  );
 
   it('preserves a chart with a PNG rendering intent', () => {
     const doc = chartReportWithChunk(Buffer.from('sRGB\0'));

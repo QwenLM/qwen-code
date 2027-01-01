@@ -59,15 +59,12 @@ const credentialName = new RegExp(REPORT_CREDENTIAL_NAME_SOURCE, 'iu');
 const tokenColumn =
   /^(?:(?:input|output|total|总|prompt|completion|(?:cost|price) per(?: \d+[kmb]?)?|输入|输出)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
 const amount =
-  /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?:[kKmMbB%])?/;
+  /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?:[kKmMbB%])?(?:\s*(?:\/|per)\s*token|\s+tokens?)?/;
 const metricValue = new RegExp(
-  String.raw`^${amount.source}(?:\s*(?:\/|per)\s*token)?[.\s,;，。；]*$`,
+  String.raw`^${amount.source}[.\s,;，。；]*$`,
   'iu',
 );
-const numericCell = new RegExp(
-  String.raw`^(?:${amount.source}(?:\s*(?:\/|per)\s*token)?|n/a)$`,
-  'iu',
-);
+const numericCell = new RegExp(String.raw`^(?:${amount.source}|n/a)$`, 'iu');
 // Keep the identifier intact, including compound keys and multi-word labels.
 const assignment =
   /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+(?:[ \t]+[\p{L}\p{N}_.-]+){0,3})[*~]{0,3}(["']?\s*[:=]\s*["']?)(?=\s*\S)/gu;
@@ -102,11 +99,25 @@ const credentialValue =
 const sensitive =
   /e[ _-]?mail|phone|mobile|address|ssn|passport|credit[ _-]?card|identity|\b(?:full|first|last)[ _-]?name\b|邮箱|电话|手机|地址|身份证|银行卡|姓名|\S@\S|\b(?:1[3-9]\d{9}|\d{3}-\d{2}-\d{4}|(?:\d{4}[ -]?){3}\d{4}|\d{17}[\dX])\b/i;
 
+function stripComments(value: string): string {
+  let result = '';
+  let offset = 0;
+  for (;;) {
+    const open = value.indexOf('<!--', offset);
+    if (open < 0) break;
+    const close = value.indexOf('-->', open + 4);
+    if (close < 0) break;
+    result += value.slice(offset, open);
+    offset = close + 3;
+  }
+  return result + value.slice(offset);
+}
+
 // Bound decoding of nested log and HTML escapes. Render and bind the original.
 function matchingText(value: string): string {
   // One extra comparison verifies that the eighth pass finished decoding.
   for (let pass = 0; pass <= 8; pass++) {
-    const decoded = decodeHTML(value)
+    const normalized = decodeHTML(value)
       .replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
         try {
           return decodeURIComponent(run);
@@ -125,8 +136,8 @@ function matchingText(value: string): string {
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
       .replace(/[\u2236\uA789\u02D0\u05C3\uFE13\uFE55]/g, ':')
-      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '');
+    const decoded = stripComments(normalized)
       .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi, '')
       .replace(/(?<!\\)\\+(['":=])/g, '$1');
     if (decoded === value) return value;
@@ -149,12 +160,10 @@ function isPolicyLine(line: string, name: string) {
   );
 }
 
-function isReportKey(name: string): boolean {
-  return isReportCredentialName(name.replace(/\s+/g, ''));
-}
-
 function isReportCredential(name: string): boolean {
-  return isReportKey(name) || isCredentialName(name);
+  return (
+    isReportCredentialName(name.replace(/\s+/g, '')) || isCredentialName(name)
+  );
 }
 
 function reportAssignments(value: string) {
@@ -225,7 +234,7 @@ function inspectText(input: string): boolean {
 function rejectChartMetadata(dataUri: string) {
   // The renderer has already validated PNG chunk boundaries and CRCs.
   const png = Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64');
-  const colorType = png.length > 25 ? png[25] : -1;
+  const colorType = png[25];
   let paletteEntries = 0;
   for (
     let offset = 8;
@@ -250,14 +259,12 @@ function rejectChartMetadata(dataUri: string) {
         paletteEntries = length / 3;
         break;
       case 'tRNS':
-        expected =
-          colorType === 0 || colorType === 4
-            ? 2
-            : colorType === 2 || colorType === 6
-              ? 6
-              : colorType === 3
-                ? paletteEntries
-                : undefined;
+        // Omitted trailing palette entries are fully opaque.
+        if (colorType === 3 && paletteEntries && length <= paletteEntries)
+          break;
+        if (colorType !== 0 && colorType !== 2)
+          throw new ReportValidationError('invalid-image', 'PNG metadata');
+        expected = colorType === 0 ? 2 : 6;
         break;
       case 'hIST':
         expected = 2 * paletteEntries;
@@ -328,9 +335,9 @@ function inspectBlock(block: ReportBlock) {
         const metric =
           credentials.length > 0 &&
           credentials.every((name) => tokenColumn.test(name));
-        // Keep identifiers like token_value strict but allow prose such as Password Policy.
+        // Exempt descriptive labels, never identifiers such as api_key_rotation.
         const hardCredential = credentials.some(
-          (name) => !/\s/.test(name) || isReportKey(name),
+          (name) => !/\s(?:policy|rotation|usage|budget|status)$/i.test(name),
         );
         const headers = [key, label].map(inspectText);
         let flagged = credentials.length > 0 || headers.includes(true);
