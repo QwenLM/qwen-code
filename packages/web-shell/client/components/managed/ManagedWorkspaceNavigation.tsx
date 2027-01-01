@@ -89,6 +89,7 @@ import {
 import { sameRelativeCwd } from './managed-git-session';
 import type { Locator } from './managed-workspace-git';
 import { useManagedGitMenu } from './use-managed-git-menu';
+import { useManagedExtensionCount } from './use-managed-extension-count';
 
 export type ManagedGitTarget = Locator | { credentialsFor: string };
 
@@ -677,8 +678,17 @@ export function ManagedWorkspaceNavigation({
           (!remote || workerMeta)
             ? provider
             : undefined;
+        // Extension reads depend on the data source and an active workspace,
+        // not on whether the workspace can be removed right now.
+        const extensionProvider =
+          currentDataScope &&
+          supported &&
+          group.workspace?.state === 'active' &&
+          (!remote || workerMeta)
+            ? provider
+            : undefined;
         const openExtensions =
-          detailsProvider?.extensions &&
+          extensionProvider?.extensions &&
           !remote &&
           active &&
           id &&
@@ -743,6 +753,8 @@ export function ManagedWorkspaceNavigation({
                       label={label}
                       cwdRelative={cwdRelative}
                       onOpenExtensions={openExtensions}
+                      sessionId={openExtensions ? sessionId : undefined}
+                      extensionProvider={extensionProvider}
                       onOpenGit={
                         detailsProvider &&
                         !remote &&
@@ -877,6 +889,8 @@ export function ManagedWorkspaceNavigation({
                 : undefined
             }
             gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
+            extensionProvider={openExtensions ? extensionProvider : undefined}
+            clientId={clientId}
             onOpenExtensions={openExtensions}
             onOpenGit={group.workspace && !remote ? onOpenGit : undefined}
             onOpenGitHubPrs={
@@ -997,6 +1011,8 @@ function ManagedWorkspaceGroup({
   showExecutionBadge,
   gitScope,
   gitDiscoveryEnabled,
+  extensionProvider,
+  clientId,
   cwdRelative,
   sessions,
   sessionId,
@@ -1031,6 +1047,8 @@ function ManagedWorkspaceGroup({
   showExecutionBadge: boolean;
   gitScope?: { workspaceId: string; cwdRelative: string };
   gitDiscoveryEnabled: boolean;
+  extensionProvider?: ManagedAgentProvider;
+  clientId: string;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -1064,6 +1082,12 @@ function ManagedWorkspaceGroup({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useManagedGitMenu();
   const [openMenu, setOpenMenu] = useState(false);
+  const extensions = useManagedExtensionCount(
+    openMenu ? extensionProvider : undefined,
+    clientId,
+    workspaceId ?? '',
+    sessionId,
+  );
   const [action, setAction] = useState<WorkspaceAction>();
   const [copyStatus, setCopyStatus] = useState<string>();
   useEffect(() => {
@@ -1301,7 +1325,7 @@ function ManagedWorkspaceGroup({
                   </DropdownMenuItem>
                 )}
                 {gitItems(menu, trigger)}
-                {onOpenExtensions && (
+                {extensions && onOpenExtensions && (
                   <DropdownMenuItem
                     onSelect={() => {
                       menu.beginHandoff();
@@ -1351,7 +1375,7 @@ function ManagedWorkspaceGroup({
                   </DropdownMenuItem>
                 )}
                 {(showGitMenu ||
-                  onOpenExtensions ||
+                  extensions ||
                   onOpenGitHubPrs ||
                   onOpenArtifactLibrary) && <DropdownMenuSeparator />}
                 <DropdownMenuItem onSelect={() => showDialog('details')}>

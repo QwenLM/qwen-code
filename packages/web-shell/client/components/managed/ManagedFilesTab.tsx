@@ -25,11 +25,13 @@ export function ManagedFilesTab({
   sessionId,
   clientId,
   draftKey,
+  readOnly,
 }: {
   api: NonNullable<ManagedAgentProvider['workspaceFiles']>;
   sessionId: string;
   clientId: string;
   draftKey?: string;
+  readOnly?: boolean;
 }) {
   const { t, language } = useI18n();
   const messages = {
@@ -63,10 +65,11 @@ export function ManagedFilesTab({
         (kind) => messagesRef.current[kind],
         draftKey,
         setScopeRevision,
+        readOnly,
       ),
     );
     return () => controller.abort();
-  }, [api, sessionId, clientId, draftKey]);
+  }, [api, sessionId, clientId, draftKey, readOnly]);
   if (
     files?.api !== api ||
     files.sessionId !== sessionId ||
@@ -77,10 +80,14 @@ export function ManagedFilesTab({
     <ErrorBoundary fallback={<p role="alert">{t('files.loadFailed')}</p>}>
       <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
         <WorkspaceFileBrowser
-          workspaceCwd={t('managed.workspaceLabel')}
+          workspaceCwd={
+            readOnly
+              ? t('sidebar.workspaceReadOnly')
+              : t('managed.workspaceLabel')
+          }
           actions={files.actions}
           {...(draftKey && { draftKey })}
-          {...(editable && { edit: files.edit })}
+          {...(!readOnly && editable && { edit: files.edit })}
           renderPreview={(path, source, version) => (
             <ManagedFilePreview
               key={`${path}:${source}:${version}:${scopeRevision ?? ''}`}

@@ -6,9 +6,15 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useI18n } from '../../i18n';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
+import {
+  formatWorkerVersionLabel,
+  normalizeWorkerDisplayVersion,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { compareSemver } from '../client-version-mismatch';
 
 interface WorkerStatus {
   paired: boolean;
@@ -24,6 +30,8 @@ interface WorkerStatus {
   lastGatewayAckAt?: number;
   allowedRoots?: string[];
   allowShell?: boolean;
+  cliVersion?: string;
+  runningVersion?: string;
 }
 
 type PairDraft = Pick<WorkerStatus, 'serverUrl' | 'allowedRoots'>;
@@ -225,6 +233,24 @@ export function ManagedLocalWorkerCard({
 
   if (!status && !busy && !error) return null;
   const title = t('managedLocalOps.worker.title');
+  const cliVersion = normalizeWorkerDisplayVersion(status?.cliVersion);
+  const runningVersion = normalizeWorkerDisplayVersion(status?.runningVersion);
+  const displayVersion = status?.running
+    ? (runningVersion ?? cliVersion)
+    : cliVersion;
+  const displayLabel = formatWorkerVersionLabel(displayVersion);
+  // Compare semantics, not raw strings, so `0.36.0+build` vs `0.36.0` (or a
+  // leading `v`) does not demand a restart that can never clear the hint.
+  const versionsDiffer =
+    runningVersion && cliVersion
+      ? runningVersion !== cliVersion
+        ? compareSemver(runningVersion, cliVersion) !== 0
+        : false
+      : false;
+  const restartTargetLabel =
+    status?.running && versionsDiffer
+      ? formatWorkerVersionLabel(cliVersion)
+      : undefined;
   return (
     <section
       aria-label={title}
@@ -232,7 +258,19 @@ export function ManagedLocalWorkerCard({
       className="grid min-w-0 gap-2 rounded-lg border border-border p-3 text-sm [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>{title}</strong>
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <strong>{title}</strong>
+          {displayVersion && displayLabel && (
+            <Badge
+              variant="outline"
+              title={displayLabel}
+              className="h-auto min-h-5 max-w-full whitespace-normal font-mono tabular-nums [overflow-wrap:anywhere]"
+              data-managed-local-worker-version={displayVersion}
+            >
+              <bdi dir="ltr">{displayLabel}</bdi>
+            </Badge>
+          )}
+        </div>
         <Button
           type="button"
           variant="ghost"
@@ -263,6 +301,16 @@ export function ManagedLocalWorkerCard({
             {status.enabled && !status.running && (
               <span className="block">
                 {t('managedLocalOps.worker.exitedHint')}
+              </span>
+            )}
+            {restartTargetLabel && (
+              <span
+                className="block text-[var(--warning-color)]"
+                data-managed-local-worker-restart-required="true"
+              >
+                {t('managedLocalOps.worker.restartToApplyVersion', {
+                  version: restartTargetLabel,
+                })}
               </span>
             )}
           </p>

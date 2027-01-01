@@ -23,6 +23,10 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods
 import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
+  formatManagedSessionTarget,
+  managedWorkspaceError,
+  pickSubSessionStrings,
+  parseManagedSubSessionWorkspace,
 } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import type { AppPlugin } from '@qwen-code/cli';
 import {
@@ -398,6 +402,10 @@ function resolveCallerSessionId(ctx?: ToolUseContext): string | undefined {
   return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
 }
 
+// The permission checker receives the original tool input, but no session ID.
+// Keep the daemon binding out of model-controlled parameters and hook payloads.
+const managedBindings = new WeakMap<object, SubSessionWorkspaceBinding>();
+
 class CreateSubSessionInvocation extends BaseToolInvocation<
   CreateSubSessionParams,
   ToolResult
@@ -448,6 +456,21 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
         error: { message, type: ToolErrorType.PERMISSION_DENIED },
       };
     }
+    if (parseManagedSubSessionWorkspace(this.params.workspace.trim())) {
+      const binding = await raceCancellation(
+        () =>
+          this.plugin.resolveSubSessionWorkspace(
+            callerSessionId,
+            this.params.workspace!,
+            this.params.daemon,
+            this.params.sessionId,
+          ),
+        ctx.signal,
+      );
+      if (binding === CANCELLED)
+        return cancelledCreateResult(!!this.params.sessionId, false);
+      managedBindings.set(this.params, binding);
+    }
     return undefined;
   }
 
@@ -490,15 +513,18 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             error: { message, type: ToolErrorType.PERMISSION_DENIED },
           };
         }
-        const resolved = await raceCancellation(
-          () =>
-            this.plugin.resolveSubSessionWorkspace(
-              callerSessionId,
-              this.params.workspace!,
-              this.params.daemon,
-            ),
-          signal,
-        );
+        const resolved =
+          managedBindings.get(this.params) ??
+          (await raceCancellation(
+            () =>
+              this.plugin.resolveSubSessionWorkspace(
+                callerSessionId,
+                this.params.workspace!,
+                this.params.daemon,
+                this.params.sessionId,
+              ),
+            signal,
+          ));
         if (resolved === CANCELLED) {
           return cancelledCreateResult(followUp, false);
         }
@@ -538,6 +564,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             ? {
                 workspace: this.params.workspace,
                 workspaceGeneration: destination.workspaceGeneration,
+                ...(destination.managedWorkspaceId && ctx?.callId
+                  ? { idempotencyKey: ctx.callId }
+                  : {}),
                 ...(this.params.daemon ? { daemon: this.params.daemon } : {}),
                 ...(requiresYolo ? { requiresYolo: true } : {}),
                 ...(requiresAutoMode ? { requiresAutoMode: true } : {}),
@@ -560,18 +589,21 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       const location = response.worktreePath
         ? ` (workspace: ${JSON.stringify(response.workspaceCwd)}, worktree: ${JSON.stringify(response.worktreePath)})`
         : '';
-      const sessionLink = !daemon
-        ? `[${response.sessionId.slice(0, 8)}](qwen-session://${response.sessionId}${workspaceQuery})${location}`
-        : `${
-            destination
-              ? remoteSessionMarkdownLink({
-                  daemon,
-                  sessionId: response.sessionId,
-                  workspaceId: destination.workspaceId,
-                  workspaceGeneration: destination.workspaceGeneration,
-                })
-              : response.sessionId
-          } on daemon ${JSON.stringify(daemon)}`;
+      const managedTarget = formatManagedSessionTarget(response);
+      const sessionLink = managedTarget
+        ? managedTarget
+        : !daemon
+          ? `[${response.sessionId.slice(0, 8)}](qwen-session://${response.sessionId}${workspaceQuery})${location}`
+          : `${
+              destination
+                ? remoteSessionMarkdownLink({
+                    daemon,
+                    sessionId: response.sessionId,
+                    workspaceId: destination.workspaceId,
+                    workspaceGeneration: destination.workspaceGeneration,
+                  })
+                : response.sessionId
+            } on daemon ${JSON.stringify(daemon)}`;
 
       const parentWarning =
         response.parentSessionPersisted === false
@@ -744,7 +776,7 @@ class CreateSubSessionTool extends BaseDeclarativeTool<
           workspace: {
             type: 'string',
             description:
-              'Absolute path or ID of the registered workspace where the delegated task should run. Omit to use the current workspace.',
+              'Absolute path or ID of the registered workspace where the delegated task should run, or "managed:<workspaceId>" to delegate to a Managed Agent workspace on the same `qwen serve --managed` instance. Omit to use the current workspace.',
           },
           daemon: {
             type: 'string',
@@ -867,6 +899,10 @@ class CreateSubSessionTool extends BaseDeclarativeTool<
       !isValidWorkspaceSelector(params.workspace)
     ) {
       return `Parameter "workspace" must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters.`;
+    }
+    if (params.workspace !== undefined) {
+      const error = managedWorkspaceError(params.workspace, params.daemon);
+      if (error) return error;
     }
     if (params.daemon !== undefined) {
       if (!DAEMON_LINK_NAME_RE.test(params.daemon)) {
@@ -1251,9 +1287,17 @@ function createCreateSubSessionChecker(): HostToolChecker {
         input['workspace'].trim().length > 0;
       const mode =
         input['completion'] === 'sent' ? 'sent' : ('first-turn' as const);
-      const workspaceNote = hasWorkspace
-        ? ` in workspace ${JSON.stringify(input['workspace'])}`
-        : '';
+      const managedWorkspaceId = hasWorkspace
+        ? parseManagedSubSessionWorkspace((input['workspace'] as string).trim())
+        : undefined;
+      const binding = managedBindings.get(input);
+      const name = binding?.managedWorkspaceDisplayName;
+      const approval = binding?.managedApprovalMode;
+      const workspaceNote = managedWorkspaceId
+        ? ` in Managed workspace ${JSON.stringify(managedWorkspaceId)}${name ? ' (' + JSON.stringify(name) + ')' : ''}${approval ? ', approval mode ' + approval : ''}`
+        : hasWorkspace
+          ? ` in workspace ${JSON.stringify(input['workspace'])}`
+          : '';
       const daemonNote =
         typeof input['daemon'] === 'string' && input['daemon'].length > 0
           ? ` on daemon ${JSON.stringify(input['daemon'])}`
@@ -1381,11 +1425,18 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
     callerSessionId: string,
     workspace: string,
     daemon?: string,
+    sessionId?: string,
   ): Promise<SubSessionWorkspaceBinding> {
     const resp = await this.request(
       SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace,
       callerSessionId,
-      { workspace, ...(daemon ? { daemon } : {}) },
+      {
+        workspace,
+        ...(daemon ? { daemon } : {}),
+        ...(sessionId && parseManagedSubSessionWorkspace(workspace.trim())
+          ? { sessionId }
+          : {}),
+      },
     );
     const { workspaceId, workspaceCwd, workspaceGeneration, sameWorkspace } =
       resp;
@@ -1405,6 +1456,11 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
       workspaceCwd,
       workspaceGeneration,
       sameWorkspace,
+      ...pickSubSessionStrings(resp, [
+        'managedWorkspaceId',
+        'managedWorkspaceDisplayName',
+        'managedApprovalMode',
+      ]),
     };
   }
 
@@ -1440,6 +1496,11 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
       ...(typeof resp.parentSessionPersisted === 'boolean'
         ? { parentSessionPersisted: resp.parentSessionPersisted }
         : {}),
+      ...pickSubSessionStrings(resp, [
+        'managedWorkspaceId',
+        'managedWorkspaceDisplayName',
+        'managedTurnId',
+      ]),
     };
   }
 

@@ -52,6 +52,11 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import {
+  markSessionCatalogArchived,
+  markSessionCatalogDeleted,
+  markStandaloneSessionCatalogDeleted,
+} from '../session-catalog/session-catalog-store';
+import {
   type ColumnDef,
   type PaginationState,
   type RowSelectionState,
@@ -549,11 +554,20 @@ function SessionOverviewPanelInner({
       : {}),
   });
   const [actionFailure, setActionFailure] = useState<
-    | string
-    | { restoreCwd: string; previousError?: Error; retrying: boolean }
-    | null
+    string | { restoreCwd: string; previousError?: Error } | null
   >(null);
+  const [restoreRetrying, setRestoreRetrying] = useState<{
+    restoreCwd: string;
+    previousError?: Error;
+  } | null>(null);
   const restoreRetry = typeof actionFailure === 'string' ? null : actionFailure;
+  const reportedCwds = useMemo(
+    () =>
+      [restoreRetry, restoreRetrying].flatMap((retry) =>
+        retry ? [retry.restoreCwd] : [],
+      ),
+    [restoreRetry, restoreRetrying],
+  );
   const actionError =
     typeof actionFailure === 'string'
       ? actionFailure
@@ -577,7 +591,7 @@ function SessionOverviewPanelInner({
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
     undefined,
-    restoreRetry?.restoreCwd,
+    reportedCwds,
   );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -706,7 +720,7 @@ function SessionOverviewPanelInner({
   } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
-  const refreshing = (restoreRetry?.retrying ?? false) || refreshingAll;
+  const refreshing = restoreRetrying !== null || refreshingAll;
   const [searchQuery, setSearchQuery] = useState('');
   const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
@@ -765,9 +779,12 @@ function SessionOverviewPanelInner({
   // The catalog publishes its error before the restore promise rejects.
   const visibleError =
     restoringIds.size > 0 ||
-    (restoreRetry &&
-      restoreRetry.restoreCwd === scopedWorkspaceCwd &&
-      error !== restoreRetry.previousError)
+    [restoreRetry, restoreRetrying].some(
+      (retry) =>
+        retry &&
+        retry.restoreCwd === scopedWorkspaceCwd &&
+        error !== retry.previousError,
+    )
       ? undefined
       : error;
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
@@ -1315,15 +1332,21 @@ function SessionOverviewPanelInner({
       if (refreshing) return false;
       setOverviewRefreshVersion((version) => version + 1);
       if (restoreRetry && interactive) {
-        const pending = { ...restoreRetry, retrying: true };
-        setActionFailure(pending);
-        // A later action may own the alert by the time this request settles.
-        const finish = (next: typeof restoreRetry | null) =>
-          setActionFailure((current) => (current === pending ? next : current));
-        void reloadData({ interactive, restoreCwd: pending.restoreCwd }).then(
-          () => finish(null),
-          () => finish(restoreRetry),
-        );
+        setRestoreRetrying(restoreRetry);
+        const finish = () =>
+          setRestoreRetrying((current) =>
+            current === restoreRetry ? null : current,
+          );
+        void reloadData({
+          interactive,
+          restoreCwd: restoreRetry.restoreCwd,
+        }).then(() => {
+          // Another action may have replaced the alert while retrying.
+          setActionFailure((current) =>
+            current === restoreRetry ? null : current,
+          );
+          finish();
+        }, finish);
         return true;
       }
       const managedRefresh = managedEnabled ? reloadManaged() : undefined;
@@ -1394,11 +1417,19 @@ function SessionOverviewPanelInner({
               const result = await client.archiveSessionsData(
                 ids.slice(offset, offset + SESSION_ARCHIVE_BATCH_SIZE),
               );
-              for (const id of [
+              const archivedIds = [
                 ...result.archived,
                 ...result.alreadyArchived,
                 ...result.notFound,
-              ]) {
+              ];
+              if (ownerCwd && archivedIds.length > 0) {
+                markSessionCatalogArchived(
+                  workspace.client,
+                  archivedIds,
+                  ownerCwd,
+                );
+              }
+              for (const id of archivedIds) {
                 const card = cardsById.get(id);
                 if (card) succeededIdentities.add(getSessionIdentity(card));
               }
@@ -1417,8 +1448,16 @@ function SessionOverviewPanelInner({
               const result = await client.deleteSessionsData(
                 ids.slice(offset, offset + SESSION_ARCHIVE_BATCH_SIZE),
               );
-              invalidateDeleted?.([...result.removed, ...result.notFound]);
-              for (const id of [...result.removed, ...result.notFound]) {
+              const removedIds = [...result.removed, ...result.notFound];
+              invalidateDeleted?.(removedIds);
+              if (ownerCwd && removedIds.length > 0) {
+                markSessionCatalogDeleted(
+                  workspace.client,
+                  removedIds,
+                  ownerCwd,
+                );
+              }
+              for (const id of removedIds) {
                 const card = cardsById.get(id);
                 if (card) succeededIdentities.add(getSessionIdentity(card));
               }
@@ -1468,11 +1507,15 @@ function SessionOverviewPanelInner({
             }
             const result =
               await workspace.client.archiveStandaloneSessions(ids);
-            for (const id of [
+            const archivedIds = [
               ...result.archived,
               ...result.alreadyArchived,
               ...result.notFound,
-            ]) {
+            ];
+            if (archivedIds.length > 0) {
+              markSessionCatalogArchived(workspace.client, archivedIds);
+            }
+            for (const id of archivedIds) {
               const card = batch.find((entry) => entry.sessionId === id);
               if (card) succeededIdentities.add(getSessionIdentity(card));
             }
@@ -1481,7 +1524,11 @@ function SessionOverviewPanelInner({
               : undefined;
           } else {
             const result = await workspace.client.deleteStandaloneSessions(ids);
-            for (const id of [...result.removed, ...result.notFound]) {
+            const removedIds = [...result.removed, ...result.notFound];
+            if (removedIds.length > 0) {
+              markStandaloneSessionCatalogDeleted(workspace.client, removedIds);
+            }
+            for (const id of removedIds) {
               const card = batch.find((entry) => entry.sessionId === id);
               if (card) succeededIdentities.add(getSessionIdentity(card));
             }
@@ -1573,7 +1620,6 @@ function SessionOverviewPanelInner({
             setActionFailure({
               restoreCwd: card.workspaceCwd,
               previousError: error,
-              retrying: false,
             });
             return;
           }

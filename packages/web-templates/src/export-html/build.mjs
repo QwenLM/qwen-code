@@ -1020,6 +1020,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
+// PR #23156/#23157 (session artifact list plus workspace artifact library
+// filters) adds transcript-reachable file-type extension lists in
+// FileTypeIcon, empty artifact-list message stubs spread into the eager
+// EN/ZH-CN/AR catalogs, and the shared local-command classifier. On this
+// workspace (Linux, Node 22.23.4) the merged tree with main 28f7ef82d0af
+// measures 2,198,190 injected JS bytes against 2,198,020 on that main alone
+// (+170), component CSS at 2,076,447 bytes, forbidden-input guard passing,
+// and third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
 // Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
 // in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
 // no transcript component code or third-party input is added and the
@@ -1038,7 +1047,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,202,989 injected JS bytes (+5,102) and 2,082,746 component CSS bytes
 // (+1,753), with third-party top inputs unchanged and the forbidden-input
 // guard passing. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_989;
+// Merging #23156 with main 4945a222710 on macOS (Node 22.22.2) measures
+// 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
+// 2,082,381 component CSS bytes. The forbidden-input guard passes and the
+// top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_617;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

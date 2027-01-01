@@ -313,6 +313,7 @@ import {
   goalTurnContext,
   sessionIdContext,
   promptIdContext,
+  toolCallIdContext,
   backgroundTurnContext,
   type BackgroundNotificationTurn,
   todoWorkChainContext,
@@ -704,6 +705,7 @@ import {
   createSubSessionRequester,
   subSessionCreateParams,
 } from './sub-session-request.js';
+import { pickSubSessionStrings } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import { createSubSessionQuerier } from './session-sub-session-querier.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
@@ -3653,6 +3655,11 @@ export class Session implements SessionContext {
         }
         return {
           sessionId: resp['sessionId'],
+          ...pickSubSessionStrings(resp, [
+            'managedWorkspaceId',
+            'managedWorkspaceDisplayName',
+            'managedTurnId',
+          ]),
           ...(typeof resp['taskId'] === 'string' && resp['taskId']
             ? { taskId: resp['taskId'] }
             : {}),
@@ -3673,10 +3680,14 @@ export class Session implements SessionContext {
             : {}),
         };
       },
-      async (workspace, daemon) => {
+      async (workspace, daemon, sessionId) => {
         const resp = await request(
           SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace,
-          { workspace, ...(daemon ? { daemon } : {}) },
+          {
+            workspace,
+            ...(daemon ? { daemon } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          },
         );
         const {
           workspaceId,
@@ -3700,6 +3711,11 @@ export class Session implements SessionContext {
           workspaceCwd,
           workspaceGeneration,
           sameWorkspace,
+          ...pickSubSessionStrings(resp, [
+            'managedWorkspaceId',
+            'managedWorkspaceDisplayName',
+            'managedApprovalMode',
+          ]),
         };
       },
     );
@@ -17120,7 +17136,12 @@ export class Session implements SessionContext {
                         undefined,
                         { originalCommand: originalShellCommand },
                       )
-                    : invocation.execute(...executionArgs));
+                    : canonicalToolName(toolName) ===
+                        ToolNames.CREATE_SUB_SESSION
+                      ? toolCallIdContext.run(callId, () =>
+                          invocation.execute(...executionArgs),
+                        )
+                      : invocation.execute(...executionArgs));
                   settle(result);
                   return result;
                 } catch (error) {

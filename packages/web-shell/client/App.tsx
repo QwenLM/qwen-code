@@ -86,7 +86,11 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
-import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
+import {
+  countUserTurns,
+  getLatestPromptId,
+  getLatestUserBlock,
+} from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
 import {
   useFillFollowup,
@@ -322,7 +326,11 @@ import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
-import { useStackSyncFollowUp } from './components/sidebar/SessionStackSyncCard';
+import {
+  StackSyncContextProviders,
+  useAppStackSyncFollowUp,
+  type StackSyncSubmitOutcome,
+} from './components/sidebar/stack-sync-context-providers';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -13358,7 +13366,6 @@ export function App({
       workspace.client,
     ],
   );
-  const sendStackSyncFollowUp = useStackSyncFollowUp(runSendCommand, t);
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -16487,6 +16494,7 @@ export function App({
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
       onPromptAdmitted?: () => void,
+      onSync?: (outcome: StackSyncSubmitOutcome) => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16526,7 +16534,8 @@ export function App({
           onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
-          ...(link ? [link] : []),
+          link,
+          onSync !== undefined,
         );
         if (result !== false) {
           clearFollowup();
@@ -16583,6 +16592,7 @@ export function App({
           sessionWriteBlockGenerationRef.current === writeBlockGeneration &&
           composerSourceVersionRef.current === sourceVersion;
         void (async () => {
+          let queued = false;
           let preparedPrompt = text;
           let preparedInputAnnotations = normalizedInputAnnotations;
           let preparedExtraBlocks: PromptContentBlock[] | undefined;
@@ -16613,7 +16623,7 @@ export function App({
               });
             }
             if (!submissionOwnerIsCurrent()) return;
-            enqueuePreparedPrompt(
+            queued = enqueuePreparedPrompt(
               {
                 prompt: preparedPrompt,
                 inputAnnotations: preparedInputAnnotations,
@@ -16637,6 +16647,8 @@ export function App({
             if (submissionSessionIsCurrent()) {
               reportError(err, 'Message could not be submitted');
             }
+          } finally {
+            onSync?.(queued ? 'accepted' : 'refused');
           }
         })();
         lastSubmitDeferredRef.current = true;
@@ -23545,6 +23557,7 @@ export function App({
       files?: PromptFile[],
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
+      onSync?: (outcome: StackSyncSubmitOutcome) => void,
     ) => {
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
@@ -23677,6 +23690,7 @@ export function App({
         let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
+        let syncUncertain = false;
         let earlyAllocatedSessionId: string | undefined;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
         const link = promptLinkAttribution.resolve(promptText, admissionOwner);
@@ -23697,7 +23711,7 @@ export function App({
           files: promptFiles,
           getText: () => submittedPromptText,
           getInputAnnotations: () => submittedInputAnnotations,
-          getEditor: () => editorRef.current,
+          getEditor: () => (onSync ? null : editorRef.current),
           owner: admissionOwner,
           getCurrentSessionId: () => connectionRef.current.sessionId,
           getCurrentSourceVersion: () => composerSourceVersionRef.current,
@@ -23769,6 +23783,7 @@ export function App({
               },
               onAdmitted: () => {
                 admitted = true;
+                onSync?.('accepted');
                 acknowledgeReminder?.();
                 commitPr?.();
                 if (recovering && !earlyCommit.committed)
@@ -23851,6 +23866,7 @@ export function App({
               });
             }
             if (admissionUncertain) {
+              syncUncertain = true;
               pushToast(
                 'warning',
                 formatDeliveryUncertainToast(
@@ -23874,8 +23890,12 @@ export function App({
           });
         if (!clearComposerOnPromptStart)
           markPastedImagesSubmitted(promptImages);
-        void attempt().finally(releaseUnusedImages);
-        lastSubmitDeferredRef.current = clearComposerOnPromptStart;
+        void attempt().finally(() => {
+          releaseUnusedImages();
+          if (!admitted) onSync?.(syncUncertain ? 'uncertain' : 'refused');
+        });
+        lastSubmitDeferredRef.current =
+          clearComposerOnPromptStart || onSync !== undefined;
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -25251,6 +25271,7 @@ export function App({
             metadata?.inputAnnotations,
             text,
             prFill.prepareQueue(text),
+            onSync,
           );
         }
         return submitPromptFromEditor(
@@ -25260,7 +25281,9 @@ export function App({
           'Failed to send message',
           {
             trackSendFailure: !metadata?.assetReference,
-            ...(metadata?.assetReference ? { suppressInputHistory: true } : {}),
+            ...(metadata?.assetReference || metadata?.suppressInputHistory
+              ? { suppressInputHistory: true }
+              : {}),
           },
         );
       }
@@ -25358,6 +25381,14 @@ export function App({
 
   const handleSubmitRef = useRef(handleSubmit);
   handleSubmitRef.current = handleSubmit;
+  const sendStackSyncFollowUp = useAppStackSyncFollowUp({
+    enabled: projectFeaturesAvailable,
+    runSendCommand,
+    t,
+    connectionRef,
+    lastSubmitDeferredRef,
+    handleSubmitRef,
+  });
   const handleEditorSubmit = useCallback(
     (
       text: string,
@@ -28683,6 +28714,20 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const needsArtifactTurnId = Boolean(
+    connection.sessionId &&
+      activeArtifactPanelTabId === `artifacts:${connection.sessionId}` &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+  );
+  const artifactTurnId = useSyncExternalStore(
+    subscribeStore,
+    () =>
+      needsArtifactTurnId
+        ? getLatestPromptId(store.getSnapshot().blocks)
+        : undefined,
+    () => undefined,
+  );
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -28701,6 +28746,7 @@ export function App({
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
+    artifactTurnId,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
@@ -29586,6 +29632,7 @@ export function App({
           <PrConsoleOpenerContext.Provider
             value={projectFeaturesAvailable ? openPrDecisionConsole : undefined}
           >
+          <StackSyncContextProviders stackSyncFollowUp={sendStackSyncFollowUp}>
         <div
           ref={appRootRef}
           className={appClassName}
@@ -33145,7 +33192,7 @@ export function App({
                     if (
                       target instanceof HTMLInputElement &&
                       target.hasAttribute('data-workspace-file-filter') &&
-                      target.value
+                      target.value.trim()
                     ) {
                       event.preventDefault();
                       return;
@@ -33253,6 +33300,7 @@ export function App({
           </PromptLinkFeature>
           </GeneratedUiRuntimeProvider>
         </div>
+          </StackSyncContextProviders>
           </PrConsoleOpenerContext.Provider>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
         </FontScaleProvider>
