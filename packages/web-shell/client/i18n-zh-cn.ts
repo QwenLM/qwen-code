@@ -3103,6 +3103,13 @@ export const ZH: Messages = {
   'sidebar.filterAll': '全部',
   'sidebar.restoreDefaults': '恢复默认',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '查看方式',
+        'sidebar.recentlyVisited': '最近访问',
+        'sidebar.recentActivity': '最近活动',
+      }),
   'sidebar.standalonePinUnavailable': '暂不支持置顶无工作区会话。',
   'sidebar.workspaceSelectLabel': '工作区',
   'sidebar.noWorkspace': '无工作区',
