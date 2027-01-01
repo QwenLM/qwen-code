@@ -102,6 +102,7 @@ export function ManagedWorkspaceNavigation({
   clientId,
   sessionsTruncated = false,
   sessions,
+  overviewSessions = sessions,
   sessionId,
   workspaceId,
   workspaceFilterId,
@@ -135,6 +136,7 @@ export function ManagedWorkspaceNavigation({
   clientId: string;
   sessionsTruncated?: boolean;
   sessions: ManagedAgentSessionSummary[];
+  overviewSessions?: ManagedAgentSessionSummary[];
   sessionId?: string;
   workspaceId?: string;
   /** Optional filter: `'__none__'` hides all managed groups; a workspace id shows only that group. */
@@ -768,7 +770,7 @@ export function ManagedWorkspaceNavigation({
                           ? personalWorkerCatalog.readWorkspaceGit
                           : undefined
                       }
-                      sessions={group.sessions}
+                      sessions={overviewSessions}
                       truncated={sessionsTruncated}
                     >
                       {row}
