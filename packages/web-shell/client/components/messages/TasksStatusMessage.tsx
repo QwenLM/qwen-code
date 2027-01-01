@@ -440,6 +440,8 @@ export function TasksStatusMessage({
   const supportsTasks =
     resolveWebShellBackendCapabilities(backendCapabilities).tasks;
   const actions = useActions();
+  const connection = useConnection();
+  const sessionCurrent = connection.sessionId === message.snapshot.sessionId;
   const shouldIncludeWorkflows =
     taskView !== 'all' ||
     includeWorkflows ||
@@ -644,7 +646,7 @@ export function TasksStatusMessage({
 
   const handleCancel = useCallback(
     async (task: DaemonSessionTaskStatus) => {
-      if (documentMode || busy) return;
+      if (documentMode || busy || !sessionCurrent) return;
       const sessionId = expectedSessionIdRef.current;
       const isRunning = task.status === 'running';
       const isAbandonable = task.kind === 'agent' && task.status === 'paused';
@@ -694,6 +696,7 @@ export function TasksStatusMessage({
       documentMode,
       loadTasks,
       pendingCancelId,
+      sessionCurrent,
       t,
       taskView,
     ],
@@ -891,9 +894,13 @@ export function TasksStatusMessage({
   } else {
     listHints.push(t('tasks.shortcut.select'));
     listHints.push(t('tasks.shortcut.view'));
-    if (selectedTask?.kind === 'agent' && selectedTask?.status === 'paused') {
+    if (
+      sessionCurrent &&
+      selectedTask?.kind === 'agent' &&
+      selectedTask?.status === 'paused'
+    ) {
       listHints.push(t('tasks.shortcut.abandon'));
-    } else if (selectedTask && isActive(selectedTask)) {
+    } else if (sessionCurrent && selectedTask && isActive(selectedTask)) {
       listHints.push(t('tasks.shortcut.stop'));
     }
     listHints.push(t('tasks.shortcut.listClose'));
@@ -906,9 +913,13 @@ export function TasksStatusMessage({
   } else {
     detailHints.push(t('tasks.shortcut.detailBack'));
     detailHints.push(t('tasks.shortcut.detailClose'));
-    if (selectedTask?.kind === 'agent' && selectedTask?.status === 'paused') {
+    if (
+      sessionCurrent &&
+      selectedTask?.kind === 'agent' &&
+      selectedTask?.status === 'paused'
+    ) {
       detailHints.push(t('tasks.shortcut.abandon'));
-    } else if (selectedTask && isActive(selectedTask)) {
+    } else if (sessionCurrent && selectedTask && isActive(selectedTask)) {
       detailHints.push(t('tasks.shortcut.stop'));
     }
   }

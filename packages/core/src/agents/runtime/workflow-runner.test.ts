@@ -39,6 +39,7 @@ import {
   readWorkflowCheckpoint,
 } from '../workflow-checkpoint.js';
 import { compileWorkflowScript } from './workflow-sandbox.js';
+import { MAX_TOKENS_PER_WORKFLOW_ENV } from './workflow-budget.js';
 import {
   WORKFLOW_SIZE_GUIDELINE_AGENTS,
   WORKFLOW_SIZE_WARNING_AGENTS_ENV,
@@ -868,11 +869,7 @@ describe('WorkflowRunner', () => {
     });
     expect(await first.completion).toMatchObject({ ok: false });
     expect(calls).toEqual([['first', 'small']]);
-    await runOk(config, {
-      script,
-      dispatch,
-      resumeFromRunId: first.runId,
-    });
+    await runOk(config, { script, dispatch, resumeFromRunId: first.runId });
     expect(calls).toEqual([
       ['first', 'small'],
       ['second', undefined],
@@ -2660,9 +2657,10 @@ describe('WorkflowRunner', () => {
     });
   });
   // A `+250k` turn target belongs to the turn, not to this run: the run's
-  // budget measures the turn, while the registry — what `/workflows` and the
-  // snapshot show — keeps this run's own figures and records no cap for it.
+  // budget measures the turn, while the registry (what `/workflows` and the
+  // snapshot show) records no cap here; an operator env cap still bounds it.
   it('builds a directive budget from the turn and registers no per-run cap', async () => {
+    vi.stubEnv(MAX_TOKENS_PER_WORKFLOW_ENV, '');
     const { config, registry } = configWithRegistry();
     const turns = new TurnBudget();
     turns.beginTurn({

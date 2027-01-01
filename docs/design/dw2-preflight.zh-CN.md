@@ -9,7 +9,7 @@
 ## 设计
 
 - Core：复用 `compileWorkflowScript` 和 `assertNoDynamicImport` 的 Acorn 树（遮盖元数据、严格异步包装），不求值，不改变运行准入。只诊断顶层首条可执行语句中未被遮蔽的直接调用（裸调用、等待或返回）中，`agent`、`parallel` 或 `pipeline` 缺少参数或字面量类型明确错误的情况。跳过不确定控制流、展开和动态值，宁可漏报也不误拦。
-- CLI `acpAgent.ts`：保留字面量提取与形状扫描。用常量替代元数据异常原文。仅失败时在 ACP 与 SDK 定义中增加可选 `preview.error` 代码；诊断不包含源码帧、参数或路径。原有源码详情字段不变。复用现有扫描，将启动门禁禁止的时间和随机调用标记为 `determinism`。并行或循环仅提示。超过 8 KB 同步预览上限的正文会省略 `preview`（跳过形状扫描、预检与预览内的 `defaultModels`），同时保留 `meta` 和 `inputs`。
+- CLI `acpAgent.ts`：保留字面量提取与形状扫描。用常量替代元数据异常原文。仅失败时在 ACP 与 SDK 定义中增加可选 `preview.error` 代码；诊断不包含源码帧、参数或路径。原有源码详情字段不变。复用现有扫描，将启动门禁禁止的时间和随机调用标记为 `determinism`。并行或循环仅提示。超过 8 KB 同步预览上限的脚本（含元数据）会省略 `preview`（跳过形状扫描、预检与预览内的 `defaultModels`），同时保留 `meta` 和 `inputs`。
 - Web Shell `WorkflowRunPreview` 和本地化诊断组件：已知错误替代确认操作，未知或缺失的代码不阻断。保留输入校验和旧能力回退。调用点与告警阈值不是预测。
 
 ## 风险与验收

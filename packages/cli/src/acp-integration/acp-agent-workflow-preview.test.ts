@@ -88,11 +88,31 @@ it.each(['Date.now()', 'Math.random()'])(
   },
 );
 
+it('omits the preview when the metadata block alone exceeds 8 KB', async () => {
+  const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+  const check = vi.spyOn(preflight, 'workflowPreflightError');
+  const script =
+    `export const meta = {\n  name: 'audit',\n  description: 'Review ${'x'.repeat(9000)}',\n  inputs: [{ name: 'topic', type: 'string' }],\n}\n` +
+    'return 1';
+  const workflow = await readWorkflow(script);
+  expect(scan).not.toHaveBeenCalled();
+  expect(check).not.toHaveBeenCalled();
+  expect(workflow).toMatchObject({
+    script,
+    meta: { name: 'audit' },
+    inputs: [{ name: 'topic', type: 'string' }],
+  });
+  expect(workflow).not.toHaveProperty('metaError');
+  expect(workflow).not.toHaveProperty('preview');
+});
+
 it.each([
   ['return ( ;', 'syntax'],
   ['await agent()', 'agent'],
+  ['await agent`write code`', 'agent'],
   ['await parallel({})', 'parallel'],
   ['await pipeline(null)', 'pipeline'],
+  ['await pipeline`x${42}`', 'pipeline'],
 ] as const)(
   'reports preflight failure %s as preview.error %s',
   async (body, code) => {

@@ -36,6 +36,7 @@ describe('WorkflowTool per-run limit banner and trailer', () => {
   });
 
   it('shows both the turn target and the saved run limit', async () => {
+    vi.stubEnv(MAX_TOKENS_PER_WORKFLOW_ENV, '');
     const turns = new TurnBudget();
     turns.beginTurn({
       promptId: 'turn',

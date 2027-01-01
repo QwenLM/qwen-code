@@ -1023,6 +1023,37 @@ describe('TasksStatusMessage workflow details', () => {
     expect(runningLabels).not.toContain('Stop');
   });
 
+  it('ignores the x shortcut on a stale session without reporting already stopped', async () => {
+    const live = renderPanel([agentTask('bg-live')], {
+      keyboardShortcuts: true,
+    });
+    expect(live.textContent).toContain('x stop');
+    // Unmount the live panel before mounting the stale one so its global
+    // keydown listener cannot handle the stale-session key press.
+    act(() => {
+      mounted.pop()!.root.unmount();
+    });
+    live.remove();
+
+    connectionSessionId = 'session-2';
+    const container = renderPanel([agentTask('bg-stale')], {
+      keyboardShortcuts: true,
+    });
+    expect(container.textContent).not.toContain('x stop');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    });
+    expect(cancelTaskMock).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Task already stopped');
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    });
+    expect(container.textContent).not.toContain('x stop');
+  });
+
   it('closes an open recovery dialog when the same task updates to another session in place', async () => {
     const task = workflowTask({ status: 'failed', isHistorical: true });
     const container = renderPanel([task], {
