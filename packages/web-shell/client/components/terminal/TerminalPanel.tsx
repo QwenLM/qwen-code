@@ -164,6 +164,7 @@ export function TerminalPanel({
   const { t } = useI18n();
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled, runtimeAttempt);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -455,6 +456,7 @@ export function TerminalPanel({
 
   return (
     <div
+      ref={panelRef}
       data-web-terminal
       style={{
         display: 'flex',
@@ -471,17 +473,13 @@ export function TerminalPanel({
           cwd={cwd}
           active={active}
           status={status}
+          scopeRef={panelRef}
         >
           <span role="status" data-terminal-status={status}>
             {status === 'exited'
               ? t('terminal.notice.exited', { exitCode })
               : t(`terminal.surface.${status}`)}
           </span>
-          {unavailableSeenRef.current && onRestart && (
-            <Button size="xs" onClick={() => onRestart(terminalId)}>
-              {t('terminal.surface.restart')}
-            </Button>
-          )}
           {!unavailableSeenRef.current &&
             (status === 'failed' || status === 'reconnecting') && (
               <Button
@@ -508,8 +506,20 @@ export function TerminalPanel({
           {t('common.retry')}
         </Button>
       )}
+      {unavailableSeenRef.current && onRestart && (
+        <div className="flex items-center gap-1 border-b border-border bg-background px-2 py-1 text-xs text-foreground">
+          <Button
+            size="xs"
+            aria-label={t('terminal.surface.restart')}
+            onClick={() => onRestart(terminalId)}
+          >
+            {t('terminal.surface.restart')}
+          </Button>
+        </div>
+      )}
       <div
         ref={containerRef}
+        data-terminal-container
         style={{
           flex: 1,
           overflow: 'hidden',

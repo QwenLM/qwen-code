@@ -502,9 +502,7 @@ describe('TerminalPanel', () => {
       );
     });
     expect(FakeWebSocket.instances).toHaveLength(1);
-    const pane = container.querySelector(
-      '[data-web-terminal] > div:last-child',
-    )!;
+    const pane = container.querySelector('[data-terminal-container]')!;
     expect(pane.children).toHaveLength(1);
     expect(pane.firstElementChild?.getAttribute('role')).toBe('status');
     expect(container.textContent).toContain(
@@ -976,8 +974,37 @@ describe('TerminalPanel', () => {
       container.querySelector('[data-terminal-status="exited"]')?.textContent,
     ).toContain('code 7');
     expect(restart).not.toHaveBeenCalled();
-    act(() => container.querySelector('button')!.click());
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="terminal.surface.restart"]',
+        )!
+        .click(),
+    );
     expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
+  });
+
+  it('offers restart when mounting unavailable without opening a socket', async () => {
+    const restart = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+          onRestart={restart}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="terminal.surface.restart"]',
+    );
+    expect(button).not.toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    act(() => button!.click());
+    expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
   it('does not reconnect after an exit control frame', async () => {
