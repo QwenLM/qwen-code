@@ -136,12 +136,70 @@ function ReviewForm({
     },
     [lockedCwd, workspaces],
   );
+  const mergeRows = useCallback(
+    (previousValue: Settings, incomingValue: Settings, currentRows: Row[]) => {
+      const previous = new Map(
+        Object.entries(previousValue.repositories).map(([repo, workspace]) => [
+          repo.trim().toLowerCase(),
+          { repo, workspace },
+        ]),
+      );
+      const incoming = new Map(
+        Object.entries(incomingValue.repositories).map(([repo, workspace]) => [
+          repo.trim().toLowerCase(),
+          { repo, workspace },
+        ]),
+      );
+      const currentKeys = new Set(
+        currentRows.map((row) => row.repo.trim().toLowerCase()),
+      );
+      const editableFor = (workspace: string) =>
+        !lockedCwd ||
+        workspaces.some((w) => w.cwd === lockedCwd && w.id === workspace);
+      const merged: Row[] = [];
+      for (const row of currentRows) {
+        const key = row.repo.trim().toLowerCase();
+        const previousEntry = previous.get(key);
+        const incomingEntry = incoming.get(key);
+        if (!previousEntry || previousEntry.workspace !== row.workspace) {
+          merged.push(row);
+          continue;
+        }
+        if (!incomingEntry) continue;
+        if (
+          incomingEntry.workspace === row.workspace &&
+          incomingEntry.repo === row.repo
+        ) {
+          merged.push(row);
+        } else {
+          merged.push({
+            ...row,
+            repo: incomingEntry.repo,
+            workspace: incomingEntry.workspace,
+            editable: editableFor(incomingEntry.workspace),
+          });
+        }
+      }
+      for (const [key, entry] of incoming) {
+        if (previous.has(key) || currentKeys.has(key)) continue;
+        merged.push({
+          key: ++nextRowKey.current,
+          repo: entry.repo,
+          workspace: entry.workspace,
+          editable: editableFor(entry.workspace),
+        });
+      }
+      return merged;
+    },
+    [lockedCwd, workspaces],
+  );
   const [draft, setDraft] = useState(initial);
   const [rows, setRows] = useState<Row[]>(() => rowsFrom(initial));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const dirty = useRef(false);
   const lastInitial = useRef(initial);
+  const baseRef = useRef(initial);
   const focusTargets = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
@@ -262,17 +320,33 @@ function ReviewForm({
     if (lastInitial.current === initial) return;
     lastInitial.current = initial;
     setStatus('');
+    const previousValue = baseRef.current;
+    baseRef.current = initial;
     if (dirty.current) {
       setDraft((previous) => ({
         ...previous,
         revision: initial.revision,
         models: initial.models,
+        enabled:
+          previous.enabled === previousValue.enabled
+            ? initial.enabled
+            : previous.enabled,
+        modelServiceId:
+          previous.modelServiceId === previousValue.modelServiceId
+            ? initial.modelServiceId
+            : previous.modelServiceId,
+        maxConcurrentTasks:
+          previous.maxConcurrentTasks === previousValue.maxConcurrentTasks
+            ? initial.maxConcurrentTasks
+            : previous.maxConcurrentTasks,
+        repositories: initial.repositories,
       }));
+      setRows((previous) => mergeRows(previousValue, initial, previous));
       return;
     }
     setDraft(initial);
     setRows((previous) => reconcileRows(initial, previous));
-  }, [initial, reconcileRows]);
+  }, [initial, reconcileRows, mergeRows]);
 
   function editDraft(next: Settings) {
     dirty.current = true;
@@ -326,6 +400,7 @@ function ReviewForm({
             });
             setDraft(value);
             setRows(reconcileRows(value, rows));
+            baseRef.current = value;
             dirty.current = false;
             setStatus(t('eventInbox.prSettings.saved'));
           } catch {

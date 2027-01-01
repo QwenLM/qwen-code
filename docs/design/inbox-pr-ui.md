@@ -6,7 +6,7 @@
 
 Expose the review API in the unfiltered Inbox list, not numbered history. Keep existing model settings, attention and recovery intact. The collapsible operator form saves public review fields for restart; inputs are disabled while saving and Save stays focusable. Show task status and fetch plain-text reports and per-request usage only on demand. No publication or verify action.
 
-In a locked workspace only its mappings are editable. Preserve other trusted local mappings on save and reject repository name collisions. Explicitly refreshing the Inbox re-fetches settings; a clean form adopts the new values and revision while an unsaved draft and disclosure stay intact. Background updates in the same scope keep the draft.
+In a locked workspace only its mappings are editable. Preserve other trusted local mappings on save and reject repository name collisions. Explicitly refreshing the Inbox re-fetches settings; a clean form adopts the new values and revision, while a dirty form merges server-side updates with the user's edits and keeps the disclosure open. Background updates in the same scope keep the draft.
 
 ## Identity and acceptance
 

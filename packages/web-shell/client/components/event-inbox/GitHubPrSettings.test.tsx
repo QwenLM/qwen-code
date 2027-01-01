@@ -756,6 +756,51 @@ it('rebases the draft revision on refresh after a dirty 409 save', async () => {
   );
 });
 
+it('merges new server mappings into a dirty draft on refresh', async () => {
+  const value = settings({
+    modelServiceId: 'test-flash(openai)',
+    repositories: { 'github.com/team/a': 'ws' },
+  });
+  const latest = {
+    ...value,
+    revision: 'two',
+    repositories: {
+      'github.com/team/a': 'ws',
+      'github.com/team/b': 'ws-b',
+    },
+  };
+  const inboxPrSettings = vi
+    .fn()
+    .mockResolvedValueOnce(value)
+    .mockResolvedValueOnce(latest)
+    .mockResolvedValueOnce(latest);
+  const client = { inboxPrSettings };
+  const view = (revision: number) => mount(client, { revision });
+  const { rerender } = render(view(0));
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
+    target: { value: '5' },
+  });
+  rerender(view(1));
+  await waitFor(() => expect(inboxPrSettings).toHaveBeenCalledTimes(2));
+  expect(await screen.findByDisplayValue('github.com/team/b')).toBeTruthy();
+  expect(screen.getByDisplayValue('5')).toBeTruthy();
+  fireEvent.click(
+    screen.getByText('Save for next daemon start').closest('button')!,
+  );
+  await screen.findByText('Saved. Restart the daemon to apply.');
+  expect(inboxPrSettings).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      revision: 'two',
+      maxConcurrentTasks: 5,
+      repositories: {
+        'github.com/team/a': 'ws',
+        'github.com/team/b': 'ws-b',
+      },
+    }),
+  );
+});
+
 it('clears the saved notice when the checkbox, model, or limit changes', async () => {
   const value = settings({
     modelServiceId: 'test-flash(openai)',
