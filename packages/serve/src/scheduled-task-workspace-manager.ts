@@ -37,6 +37,64 @@ export interface WorkspaceScheduledTaskManager {
   stop(): Promise<void> | undefined;
 }
 
+export interface KeepaliveStopTracker {
+  has(workspaceCwd: string): boolean;
+  set(workspaceCwd: string, stop: () => Promise<void> | void): void;
+  stopWorkspace(workspaceCwd: string): Promise<void> | undefined;
+  stopAll(): Promise<void> | undefined;
+}
+
+/**
+ * Tracks per-workspace keepalive/scheduler stop callbacks and retains in-flight
+ * async releases so repeated drain/cleanup calls share and await the same
+ * Promise rather than losing track after the first call.
+ */
+export function createKeepaliveStopTracker(): KeepaliveStopTracker {
+  const stops = new Map<string, () => Promise<void> | void>();
+  const inFlight = new Map<string, Promise<void>>();
+
+  const stopWorkspace = (workspaceCwd: string): Promise<void> | undefined => {
+    const existing = inFlight.get(workspaceCwd);
+    const stop = stops.get(workspaceCwd);
+    stops.delete(workspaceCwd);
+    if (!stop) return existing;
+    const result = stop();
+    if (!result) return existing;
+    const tracked = (
+      existing
+        ? Promise.allSettled([existing, result]).then(() => undefined)
+        : result
+    ).finally(() => {
+      if (inFlight.get(workspaceCwd) === tracked) {
+        inFlight.delete(workspaceCwd);
+      }
+    });
+    inFlight.set(workspaceCwd, tracked);
+    return tracked;
+  };
+
+  return {
+    has: (workspaceCwd) => stops.has(workspaceCwd),
+    set: (workspaceCwd, stop) => {
+      stops.set(workspaceCwd, stop);
+    },
+    stopWorkspace,
+    stopAll() {
+      const pending: Array<Promise<void>> = [];
+      for (const workspaceCwd of [...stops.keys()]) {
+        const result = stopWorkspace(workspaceCwd);
+        if (result) pending.push(result);
+      }
+      for (const active of inFlight.values()) {
+        if (!pending.includes(active)) pending.push(active);
+      }
+      return pending.length > 0
+        ? Promise.allSettled(pending).then(() => undefined)
+        : undefined;
+    },
+  };
+}
+
 export function startWorkspaceScheduledTaskManager(
   opts: StartWorkspaceScheduledTaskManagerOptions,
 ): WorkspaceScheduledTaskManager {

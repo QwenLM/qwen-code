@@ -265,7 +265,10 @@ import {
   rehydrateScheduledTaskSessions,
   type KeepaliveSessionResumeRequest,
 } from './scheduled-task-keepalive.js';
-import { startWorkspaceScheduledTaskManager } from './scheduled-task-workspace-manager.js';
+import {
+  createKeepaliveStopTracker,
+  startWorkspaceScheduledTaskManager,
+} from './scheduled-task-workspace-manager.js';
 import {
   startWorktreeRetention,
   type WorktreeRetentionController,
@@ -5118,7 +5121,7 @@ export function createServeApp(
 
     // Every trusted workspace gets its own keepalive + scheduler/rehydration
     // against its own cron file + bridge.
-    const keepaliveStops = new Map<string, () => Promise<void> | void>();
+    const keepaliveStops = createKeepaliveStopTracker();
     const retentions = new Map<string, WorktreeRetentionController>();
     const stopRetentionForWorkspace = createRetentionStopTracker(
       retentions,
@@ -5183,15 +5186,7 @@ export function createServeApp(
       for (const workspaceCwd of retentions.keys()) {
         void stopRetentionForWorkspace(workspaceCwd);
       }
-      const pending: Array<Promise<void>> = [];
-      for (const stop of keepaliveStops.values()) {
-        const result = stop();
-        if (result) pending.push(result);
-      }
-      keepaliveStops.clear();
-      return pending.length > 0
-        ? Promise.allSettled(pending).then(() => undefined)
-        : undefined;
+      return keepaliveStops.stopAll();
     };
     (
       app.locals as {
@@ -5201,8 +5196,7 @@ export function createServeApp(
       }
     ).stopScheduledTaskKeepaliveForWorkspace = (workspaceCwd) => {
       const stopped = stopRetentionForWorkspace(workspaceCwd);
-      const schedulerStopped = keepaliveStops.get(workspaceCwd)?.();
-      keepaliveStops.delete(workspaceCwd);
+      const schedulerStopped = keepaliveStops.stopWorkspace(workspaceCwd);
       if (!stopped && !schedulerStopped) return undefined;
       return Promise.all([stopped, schedulerStopped]).then(() => undefined);
     };
@@ -5594,8 +5588,10 @@ export function createServeApp(
     if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
   }
   serveAppLifecycle.addAppDrain(async () => {
-    (
-      app.locals as { stopScheduledTaskKeepalive?: () => void }
+    await (
+      app.locals as {
+        stopScheduledTaskKeepalive?: () => Promise<void> | void;
+      }
     ).stopScheduledTaskKeepalive?.();
     const drains = await Promise.allSettled([...retentionStops]);
     const errors = [

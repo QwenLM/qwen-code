@@ -226,6 +226,17 @@ describe('DaemonCronPlugin', () => {
         recurring: true,
       },
     );
+
+    const notReady = setupPlugin({ daemonScheduledTasksEnabled: false });
+    const notReadyRes = await notReady.tools.get(CRON_CREATE_TOOL_NAME)!.build({
+      cron: '0 9 * * *',
+      prompt: 'Morning check',
+      recurring: true,
+      durable: true,
+      sessionMode: 'current',
+    }).executeWithContext!(notReady.ctx);
+    expect(notReadyRes.error).toBeDefined();
+    expect(notReady.extMethod).not.toHaveBeenCalled();
   });
 
   it('rejects unsupported parameters for durable tasks instead of ignoring them', async () => {

@@ -268,7 +268,9 @@ export function startDaemonScheduledTaskScheduler(
     const onDisk = await runInRuntime(() => readCronTasks(workspaceCwd)).catch(
       () => [] as DurableCronTask[],
     );
-    const existing = onDisk.find((t) => t.id === job.id);
+    const existing =
+      onDisk.find((t) => t.id === job.id && !t.sessionId) ??
+      onDisk.find((t) => t.id === job.id);
     if (existing) {
       if (existing.sessionId) {
         return { sessionId: existing.sessionId, boundNow: false };
@@ -329,6 +331,9 @@ export function startDaemonScheduledTaskScheduler(
     const firedAt = job.lastFiredAt;
     const runId = job.runId;
     const triggeredAt = firedAt ?? Date.now();
+    const recordOwnerSessionId = job.recurring
+      ? ownerSessionId
+      : originalBoundSessionId;
     const record = async (outcome: {
       sessionId?: string;
       dispatchFailed?: boolean;
@@ -339,7 +344,7 @@ export function startDaemonScheduledTaskScheduler(
           job.id,
           firedAt,
           outcome,
-          originalBoundSessionId,
+          recordOwnerSessionId,
           runId,
         ),
       ).catch((error) => {
@@ -497,11 +502,11 @@ export function startDaemonScheduledTaskScheduler(
     try {
       const bound = await resolveOrBindSession(job, signal);
       if (!bound || isCancelled(signal)) return;
-      const { sessionId, boundNow } = bound;
+      const { sessionId } = bound;
       resolvedSessionId = sessionId;
 
       if (
-        boundNow &&
+        originalBoundSessionId === null &&
         job.recurring &&
         job.sessionMode !== 'per_run' &&
         job.lastFiredAt !== undefined
@@ -610,6 +615,7 @@ export function startDaemonScheduledTaskScheduler(
         stopped = true;
         stopController.abort();
       }
+      await ready;
       await runInRuntime(() => scheduler.stopAndRelease());
     },
   };

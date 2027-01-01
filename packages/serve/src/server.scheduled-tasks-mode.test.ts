@@ -15,6 +15,8 @@ import {
   startScheduledTaskKeepalive,
 } from './scheduled-task-keepalive.js';
 import { startDaemonScheduledTaskScheduler } from './scheduled-task-scheduler.js';
+import { createScheduledTaskToolHandlersFactory } from './scheduled-task-tool-handlers.js';
+import { createKeepaliveStopTracker } from './scheduled-task-workspace-manager.js';
 import { createServeApp } from './server.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { makeBridge } from './server-default-bridge-wiring.test-helpers.js';
@@ -179,5 +181,105 @@ describe('createServeApp scheduled-task mode gating', () => {
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('shares in-flight keepalive/scheduler stop promise across repeated workspace drains and stopAll', async () => {
+    let release!: () => void;
+    const stopPromise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tracker = createKeepaliveStopTracker();
+    tracker.set('/tmp/ws-drain', () => stopPromise);
+
+    const first = tracker.stopWorkspace('/tmp/ws-drain');
+    const second = tracker.stopWorkspace('/tmp/ws-drain');
+    const all = tracker.stopAll();
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+    expect(all).toBeDefined();
+
+    let settled = false;
+    void Promise.all([first, second, all]).then(() => {
+      settled = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+
+    release();
+    await Promise.all([first, second, all]);
+    expect(settled).toBe(true);
+  });
+
+  it('rejects untrusted workspaces and live-conversation unbound creates in scheduled-task tool handlers', async () => {
+    const mockRoutes = {
+      createUnboundScheduledTaskFromTool: vi.fn(),
+      listScheduledTasksForTool: vi.fn(async () => []),
+      deleteScheduledTaskFromTool: vi.fn(async () => ({ deleted: true })),
+    };
+    const makeRegistry = (runtime: { trusted: boolean; provenance?: string }) =>
+      ({
+        getManagedEntryByWorkspaceCwd: () => ({
+          state: 'active',
+          current: { runtime },
+        }),
+        resolveLiveSessionOwner: () => ({ kind: 'unavailable' as const }),
+      }) as never;
+
+    const untrustedHandlers = createScheduledTaskToolHandlersFactory(
+      mockRoutes,
+      () => makeRegistry({ trusted: false }),
+      {} as never,
+    )(
+      '/tmp/untrusted',
+      '/tmp/rt',
+      () => undefined,
+      () => {},
+    );
+    await expect(
+      untrustedHandlers.list({ callerSessionId: 's1' }),
+    ).rejects.toMatchObject({ code: 'untrusted_workspace', status: 403 });
+    await expect(
+      untrustedHandlers.delete({ callerSessionId: 's1', id: 't1' }),
+    ).rejects.toMatchObject({ code: 'untrusted_workspace', status: 403 });
+    await expect(
+      untrustedHandlers.create({
+        callerSessionId: 's1',
+        promptId: 'p1',
+        cron: '* * * * *',
+        prompt: 'hi',
+        recurring: true,
+        assertCallerPromptActive: () => {},
+      }),
+    ).rejects.toMatchObject({ code: 'untrusted_workspace', status: 403 });
+
+    const liveConvHandlers = createScheduledTaskToolHandlersFactory(
+      mockRoutes,
+      () => makeRegistry({ trusted: true, provenance: 'live-conversation' }),
+      {} as never,
+    )(
+      '/tmp/live-conv',
+      '/tmp/rt',
+      () => undefined,
+      () => {},
+    );
+    await expect(
+      liveConvHandlers.create({
+        callerSessionId: 's1',
+        promptId: 'p1',
+        cron: '* * * * *',
+        prompt: 'hi',
+        recurring: true,
+        assertCallerPromptActive: () => {},
+      }),
+    ).rejects.toMatchObject({
+      code: 'live_session_creation_reserved',
+      status: 400,
+    });
+    await expect(
+      liveConvHandlers.list({ callerSessionId: 's1' }),
+    ).resolves.toEqual({ tasks: [] });
+    expect(
+      mockRoutes.createUnboundScheduledTaskFromTool,
+    ).not.toHaveBeenCalled();
   });
 });

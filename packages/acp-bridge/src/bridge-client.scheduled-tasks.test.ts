@@ -112,7 +112,7 @@ describe('BridgeClient scheduled-task RPCs', () => {
     );
     expect(deleted).toEqual({ deleted: true });
 
-    // Standalone session rejected on create.
+    // Standalone session rejected across create, list, and delete.
     const standaloneClient = createClient(
       { sessionId: 'sess-standalone', sourceType: 'standalone' },
       handlers,
@@ -126,6 +126,20 @@ describe('BridgeClient scheduled-task RPCs', () => {
           cron: '*/5 * * * *',
           prompt: 'ping',
           recurring: true,
+        },
+      ),
+    ).rejects.toThrow(/standalone/);
+    await expect(
+      standaloneClient.extMethod(SERVE_CONTROL_EXT_METHODS.listScheduledTasks, {
+        callerSessionId: 'sess-standalone',
+      }),
+    ).rejects.toThrow(/standalone/);
+    await expect(
+      standaloneClient.extMethod(
+        SERVE_CONTROL_EXT_METHODS.deleteScheduledTask,
+        {
+          callerSessionId: 'sess-standalone',
+          id: 't1234567',
         },
       ),
     ).rejects.toThrow(/standalone/);

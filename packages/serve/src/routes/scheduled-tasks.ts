@@ -3072,8 +3072,7 @@ function registerScheduledTaskCrudRoutes(
         }
       }
       const view = toView(updated, {
-        daemonScheduledTasks:
-          target.bridge?.supportsDaemonScheduledTasks?.() === true,
+        daemonScheduledTasks: await resolveDaemonScheduledTasks(target),
       });
       // A consumed one-shot was removed from the store — its manual run WAS its
       // single fire, so the returned view must not advertise a future nextRunAt on

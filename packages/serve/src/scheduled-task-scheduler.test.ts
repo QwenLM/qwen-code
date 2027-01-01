@@ -308,6 +308,48 @@ describe('startDaemonScheduledTaskScheduler', () => {
     expect(after[0]!.runs?.at(-1)?.sessionId).toBe(fake.spawned[0]!.sessionId);
   });
 
+  it('annotates run session for unbound recurring per_run tasks after binding', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'unbprun1',
+          name: 'Unbound per-run',
+          cron: '* * * * *',
+          prompt: 'Audit unbound',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionMode: 'per_run',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(() => fake.sentPrompts.length === 1);
+    await new Promise((r) => setTimeout(r, 80));
+    await controller.stopAndRelease();
+
+    expect(fake.spawned).toHaveLength(2);
+    const ownerSessionId = fake.spawned[0]!.sessionId;
+    const childSessionId = fake.spawned[1]!.sessionId;
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    expect(after[0]!.sessionId).toBe(ownerSessionId);
+    expect(after[0]!.runs?.at(-1)?.sessionId).toBe(childSessionId);
+  });
+
   it('binds unbound tasks and skips disabled or gated tasks without advancing lastFiredAt', async () => {
     const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
     await inRuntime(() =>

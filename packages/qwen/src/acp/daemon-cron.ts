@@ -198,17 +198,7 @@ class DaemonCronCreateInvocation extends BaseToolInvocation<
           error: { message, type: ToolErrorType.EXECUTION_FAILED },
         };
       }
-      if (sessionMode === 'current') {
-        if (!this.plugin.isTrustedSession(callerSessionId)) {
-          const message =
-            'Current-session scheduling requires a trusted qwen serve connection.';
-          return {
-            llmContent: `Error: ${message}`,
-            returnDisplay: message,
-            error: { message, type: ToolErrorType.EXECUTION_FAILED },
-          };
-        }
-      } else if (!this.plugin.isDaemonScheduledTasksReady(callerSessionId)) {
+      if (!this.plugin.isDaemonScheduledTasksReady(callerSessionId)) {
         const message =
           'Durable scheduled tasks require qwen serve with daemon-managed scheduling.';
         return {

@@ -13,8 +13,61 @@ import {
   type ScheduledTaskListResult,
 } from '@qwen-code/acp-protocol/child/families/tasks.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
-import type { ScheduledTaskHandlers } from './bridgeOptions.js';
+import type {
+  BridgeExecutionEngine,
+  ScheduledTaskHandlers,
+} from './bridgeOptions.js';
 import type { BridgeClientSessionEntry } from './bridgeClient.js';
+
+export interface DaemonScheduledTasksCapabilityChannel {
+  readonly handshakeComplete?: boolean;
+  readonly daemonScheduledTasks?: boolean;
+  readonly executionEngine?: BridgeExecutionEngine;
+}
+
+export function createDaemonScheduledTasksCapabilityTracker(
+  pairedEngines: boolean,
+) {
+  let lastNegotiated: boolean | undefined;
+  const listeners = new Set<
+    (capabilities: { daemonScheduledTasks: boolean }) => void
+  >();
+  const governsWorkspace = (
+    channel: DaemonScheduledTasksCapabilityChannel | undefined,
+  ): boolean =>
+    channel !== undefined &&
+    (!pairedEngines || channel.executionEngine === 'legacy');
+  return {
+    onChannelCapabilities(channel: DaemonScheduledTasksCapabilityChannel) {
+      if (!governsWorkspace(channel)) return;
+      const daemonScheduledTasks = channel.daemonScheduledTasks === true;
+      lastNegotiated = daemonScheduledTasks;
+      for (const listener of listeners) {
+        try {
+          listener({ daemonScheduledTasks });
+        } catch {
+          // A failing observer must not disrupt channel startup.
+        }
+      }
+    },
+    supportsDaemonScheduledTasks(
+      current: DaemonScheduledTasksCapabilityChannel | undefined,
+    ): boolean | undefined {
+      if (current?.handshakeComplete && governsWorkspace(current)) {
+        return current.daemonScheduledTasks === true;
+      }
+      return lastNegotiated;
+    },
+    subscribe(
+      listener: (capabilities: { daemonScheduledTasks: boolean }) => void,
+    ): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
 
 export interface BridgeClientScheduledTaskContext {
   readonly handlers: ScheduledTaskHandlers | undefined;
@@ -149,6 +202,27 @@ async function handleCreateScheduledTask(
   } satisfies ScheduledTaskCreateResult;
 }
 
+function requireNonStandaloneCaller(
+  params: Record<string, unknown>,
+  ctx: BridgeClientScheduledTaskContext,
+): string {
+  const callerSessionId = ctx.requireCallerSessionId(params);
+  const entry = ctx.resolveEntry(callerSessionId);
+  if (!entry || entry.sessionId !== callerSessionId) {
+    throw RequestError.invalidParams(
+      undefined,
+      'The caller session is not active on this channel',
+    );
+  }
+  if (entry.sourceType === 'standalone') {
+    throw RequestError.invalidParams(
+      undefined,
+      'Durable cron jobs are not supported in standalone sessions.',
+    );
+  }
+  return callerSessionId;
+}
+
 async function handleListScheduledTasks(
   params: Record<string, unknown>,
   ctx: BridgeClientScheduledTaskContext,
@@ -158,7 +232,7 @@ async function handleListScheduledTasks(
       SERVE_CONTROL_EXT_METHODS.listScheduledTasks,
     );
   }
-  const callerSessionId = ctx.requireCallerSessionId(params);
+  const callerSessionId = requireNonStandaloneCaller(params, ctx);
   const result = await ctx.handlers
     .list({ callerSessionId })
     .catch((error: unknown) => ctx.preserveError(error));
@@ -182,7 +256,7 @@ async function handleDeleteScheduledTask(
       SERVE_CONTROL_EXT_METHODS.deleteScheduledTask,
     );
   }
-  const callerSessionId = ctx.requireCallerSessionId(params);
+  const callerSessionId = requireNonStandaloneCaller(params, ctx);
   const { id } = params;
   if (typeof id !== 'string' || id.trim().length === 0 || id.length > 256) {
     throw RequestError.invalidParams(

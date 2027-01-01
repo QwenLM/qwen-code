@@ -231,7 +231,9 @@ export function bindUnboundScheduledTask(opts: {
       let matched = false;
       let existingSessionId: string | undefined;
       await updateCronTasks(boundWorkspace, (list) => {
-        const current = list.find((t) => t.id === task.id);
+        const current =
+          list.find((t) => t.id === task.id && !t.sessionId) ??
+          list.find((t) => t.id === task.id);
         if (current?.sessionId) {
           existingSessionId = current.sessionId;
           return list;
