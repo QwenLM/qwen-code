@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
@@ -109,6 +110,36 @@ public class SignatureAuthFilterTest {
                             assertThat(actor.tenantId()).isEqualTo("tenant-a");
                             assertThat(actor.actorId()).isEqualTo("actor-a");
                         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/internal/managed-workspaces/v1/members/query", "/internal/managed-workspaces/v1/members/set",
+            "/internal/managed-workspaces/v1/sessions/query", "/internal/managed-workspaces/v1/sessions/read",
+            "/internal/managed-workspaces/v1/sessions/share"})
+    void authenticatesLocalWorkspaceRequestsAndBindsTheBody(String path) throws Exception {
+        var filter = filter(signed());
+        byte[] body = "{\"workspaceId\":\"w\"}".getBytes(StandardCharsets.UTF_8);
+        String timestamp = now();
+        String signature = sign("POST", path, "tenant-a", "actor-a", timestamp, body, null);
+        for (boolean tampered : new boolean[] {false, true}) {
+            var request = request("POST", path);
+            request.setContent(tampered ? new byte[0] : body);
+            request.addHeader(SignatureAuthFilter.ACTOR_HEADER, "actor-a");
+            request.addHeader(SignatureAuthFilter.TIMESTAMP_HEADER, timestamp);
+            request.addHeader(SignatureAuthFilter.SIGNATURE_HEADER, signature);
+            var response = new MockHttpServletResponse();
+            var chain = new MockFilterChain();
+            filter.doFilter(request, response, (wrapped, result) ->
+                    new TenantContextFilter(JSON).doFilter(wrapped, result, chain));
+            if (tampered) {
+                assertThat(response.getStatus()).isEqualTo(401);
+                assertThat(chain.getRequest()).isNull();
+            } else {
+                assertThat(chain.getRequest().getAttribute(TenantContextFilter.ATTRIBUTE))
+                        .isEqualTo(new TenantContext("tenant-a", "actor-a"));
+                assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+            }
+        }
     }
 
     @Test
