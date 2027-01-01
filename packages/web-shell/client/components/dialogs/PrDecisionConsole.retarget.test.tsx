@@ -18,6 +18,7 @@ import {
   makeStackedPrSessions,
 } from '../../test/pr-panel-fixtures';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import { resetSessionPrStackContextMemoryForTests } from '../sidebar/session-pr-stack-context';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const HEAD_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
 const { workspaceJsonRequest, workspaceMockState } = vi.hoisted(() => {
@@ -147,6 +148,7 @@ describe('PrDecisionConsole retarget support', () => {
     host?.remove();
     portal?.remove();
     workspaceJsonRequest.mockReset();
+    resetSessionPrStackContextMemoryForTests();
     workspaceMockState.features = [
       'workspace_github_pr_decision',
       'workspace_github_pr_actions',

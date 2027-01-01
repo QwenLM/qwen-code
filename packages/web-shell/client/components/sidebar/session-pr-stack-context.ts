@@ -595,6 +595,10 @@ const rememberedSessionsByWorkspace = new Map<
   Map<string, DaemonSessionSummary>
 >();
 
+export function resetSessionPrStackContextMemoryForTests(): void {
+  rememberedSessionsByWorkspace.clear();
+}
+
 function mergeRememberedSessions(
   sessions: readonly DaemonSessionSummary[],
 ): readonly DaemonSessionSummary[] {
