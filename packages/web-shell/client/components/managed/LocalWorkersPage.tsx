@@ -6,6 +6,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
+import { isPlaceholderVersion } from '../client-version-mismatch';
 import { Button } from '../ui/button';
 import {
   formatWorkerGatewayError,
@@ -13,6 +14,7 @@ import {
 } from './compute-nodes/compute-nodes-messages';
 import { withWorkerTimeout } from './compute-nodes/personal-worker-binding';
 import {
+  describeWorkerNodeVersion,
   formatPersonalWorkerNodeStateLabel,
   formatWorkerPlatform,
   resolvePersonalWorkerNodeState,
@@ -21,6 +23,11 @@ import { NodeCapabilities } from './compute-nodes/NodeCapabilities';
 import { nodeStatusDotClass } from './compute-nodes/PersonalWorkerWorkspaceBadge';
 import { WorkerResourceSummary } from './compute-nodes/PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
+import {
+  WorkerOutdatedBadge,
+  WorkerVersionNotice,
+  WorkerVersionText,
+} from './compute-nodes/worker-version-badges';
 import {
   createWorkerGatewayClient,
   type ListNodesResult,
@@ -339,6 +346,14 @@ function Workers({
     if (group) group.push(item);
     else live.set(item.pid, [item]);
   }
+  const formatRecordVersion = (version: number) =>
+    version === 2
+      ? t('managedLocalOps.workers.recordFormatCgroupV2')
+      : t('managedLocalOps.workers.recordFormatV1', { version });
+  const expectedClientVersion = [
+    status?.runtime?.hostCliVersion,
+    status?.runtime?.cliVersion,
+  ].find((candidate) => !isPlaceholderVersion(candidate));
   const renderRecords = (group: typeof items, showPid: boolean) => (
     <ul className={`divide-y divide-border ${showPid ? 'px-3' : ''}`}>
       {group.map((item, index) => (
@@ -353,7 +368,7 @@ function Workers({
               </span>
               <span>
                 {item.sameBoot === false ? `${L.previous} · ` : ''}
-                {item.state} · v{item.version}
+                {item.state} · {formatRecordVersion(item.version)}
               </span>
             </>
           ) : (
@@ -365,7 +380,8 @@ function Workers({
               </summary>
               <p className="mt-1 text-xs text-muted-foreground">
                 ID: <bdi>{item.id}</bdi> ·{' '}
-                {item.pid > 0 ? `PID ${item.pid} · ` : ''}v{item.version}
+                {item.pid > 0 ? `PID ${item.pid} · ` : ''}
+                {formatRecordVersion(item.version)}
               </p>
             </details>
           )}
@@ -415,6 +431,12 @@ function Workers({
             <ul className="divide-y divide-border rounded-lg border border-border px-4">
               {nodes.map((node) => {
                 const state = resolvePersonalWorkerNodeState(node);
+                const nodeVersion = describeWorkerNodeVersion(
+                  node,
+                  expectedClientVersion,
+                  workspaceCopy,
+                  state === 'REVOKED',
+                );
                 return (
                   <li key={node.nodeId} className="space-y-1 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -430,10 +452,21 @@ function Workers({
                         )}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-baseline gap-x-3 text-xs text-muted-foreground [&>span]:w-auto">
+                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground [&>span]:w-auto">
                       {node.platform && (
                         <bdi>{formatWorkerPlatform(node.platform)}</bdi>
                       )}
+                      <WorkerVersionText
+                        nodeId={node.nodeId}
+                        testIdPrefix="local-worker-node"
+                        version={nodeVersion}
+                      />
+                      <WorkerOutdatedBadge
+                        nodeId={node.nodeId}
+                        testIdPrefix="local-worker-node"
+                        version={nodeVersion}
+                        label={workspaceCopy.versionOutdatedBadge}
+                      />
                       {state !== 'REVOKED' && (
                         <WorkerResourceSummary node={node} showRoot />
                       )}
@@ -443,6 +476,11 @@ function Workers({
                         state={state}
                       />
                     </div>
+                    <WorkerVersionNotice
+                      nodeId={node.nodeId}
+                      testIdPrefix="local-worker-node"
+                      version={nodeVersion}
+                    />
                   </li>
                 );
               })}

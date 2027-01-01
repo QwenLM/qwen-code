@@ -168,6 +168,50 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
   ]);
 });
 
+it.each([
+  'hosted-workspace-external-files/1',
+  'hosted-workspace-external-shell/1',
+  'hosted-workspace-files/4',
+  'hosted-workspace-shell/4',
+])('keeps grep_search closed despite glob on %s', async (profile) => {
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    profile === 'hosted-workspace-external-shell/1'
+      ? { owner: {} as HttpToolPublicationOwner, captureBytes: 4096 }
+      : profile === 'hosted-workspace-shell/4'
+        ? { resources: session.resources, assertWritable: async () => {} }
+        : undefined,
+    undefined,
+    undefined,
+    { profile },
+  );
+  const signal = new AbortController().signal;
+  const names = (await turn.declarations(signal)).map((tool) => tool.name);
+  expect(names).toContain('glob');
+  expect(names).not.toContain('grep_search');
+  const name = 'grep_search';
+  const args = { pattern: 'needle' };
+  const call = { ...calls[0], name, args };
+  await expect(
+    turn.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name, args } }],
+      'model',
+      signal,
+    ),
+  ).rejects.toThrow('Hosted Workspace profile refused a tool call.');
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(broker.prepare).not.toHaveBeenCalled();
+  expect(broker.execute).not.toHaveBeenCalled();
+  expect(broker.prepareV3).not.toHaveBeenCalled();
+  expect(broker.executeV3).not.toHaveBeenCalled();
+});
+
 it('admits the skill catalog on the external files lane as turn content', async () => {
   broker.warm.mockClear();
   const skills = publishedSkills();

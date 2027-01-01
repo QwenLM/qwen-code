@@ -30,6 +30,7 @@ import { READ_ALOUD_MESSAGES_ZH } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_ZH } from './components/artifacts/artifact-list-messages.js';
 import { WORKSPACE_TOOL_SCOPE_MESSAGES_ZH } from './components/workspace-tool-scope-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
@@ -379,6 +380,7 @@ export const ZH: Messages = {
   'managed.queue.claimed': '正在准备投递',
   'managed.queue.blocked': '投递需要恢复',
   'managed.queue.imagesIdleOnly': '请等待当前 Turn 结束后再发送图片。',
+  'managed.queue.attachmentsIdleOnly': '请等待当前 Turn 结束后再发送附件。',
   'managed.acp.attachments.imageUnsupported': '当前会话不支持图片附件。',
   'managed.acp.attachments.fileUnsupported': '当前会话不支持文件附件。',
   'managed.acp.attachments.fileNotUtf8': (v) =>
@@ -6269,6 +6271,7 @@ export const ZH: Messages = {
   ...WORKSPACE_REGISTRATION_MESSAGES_ZH,
   ...ARTIFACT_LIBRARY_MESSAGES_ZH,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH,
+  ...ARTIFACT_LIST_MESSAGES_ZH,
   ...WORKSPACE_TOOL_SCOPE_MESSAGES_ZH,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH,
   ...MANAGED_DELIVERABLES_MESSAGES_ZH,

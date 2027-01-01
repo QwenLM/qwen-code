@@ -665,15 +665,15 @@ export interface SessionStackDetails {
 }
 
 /**
- * A stack member's short label: its latest delivered PR number, else its name.
+ * A stack member's short label: its selected delivery PR number, else its name.
  * Review and verification bindings belong to somebody else's PR, so naming them
  * here would misattribute that work to this member.
  */
 export function sessionStackEntryLabel(
   session: DaemonSessionSummary,
   untitledLabel: string,
+  pr = selectStackMemberDeliveryPr(session.prs),
 ): string {
-  const pr = selectStackMemberDeliveryPr(session.prs);
   if (pr) return `#${pr.number}`;
   return (
     session.displayName?.trim() ||
@@ -706,11 +706,7 @@ export function buildSessionStackDetails(options: {
     const { sessionId } = member;
     const current = sessionId === session.sessionId;
     const pr = selectStackMemberDeliveryPr(member.prs);
-    const label = pr
-      ? `#${pr.number}`
-      : member.displayName?.trim() ||
-        options.untitledLabel ||
-        member.sessionId.slice(0, 8);
+    const label = sessionStackEntryLabel(member, options.untitledLabel, pr);
     const targetCwd = member.workspaceCwd || options.workspaceCwd;
     const openable =
       !options.readOnly &&

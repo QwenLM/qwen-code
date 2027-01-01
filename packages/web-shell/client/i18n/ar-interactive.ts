@@ -277,6 +277,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.queue.attachmentsIdleOnly':
+    'انتظر انتهاء الدور الحالي قبل إرسال المرفقات.',
   'managed.acp.attachments.imageUnsupported':
     'مرفقات الصور غير مدعومة في هذه الجلسة.',
   'managed.acp.attachments.fileUnsupported':
@@ -1021,6 +1023,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.field.turn': 'الدور',
   'artifact.field.revision': 'الإصدار',
   'artifact.field.content': 'المحتوى',
+  'artifact.field.updated': 'آخر تحديث',
+  'artifact.value.status.changed': 'تم التعديل',
+  'artifact.value.status.missing': 'مفقود',
   'common.na': 'غير متاح',
   'common.auto': 'تلقائي',
   'common.runtime': 'بيئة التشغيل',

@@ -58,7 +58,16 @@ import { FleetActivity, FleetResources } from './FleetResources';
 import { NodeCapabilities } from './NodeCapabilities';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
-import { notifyPersonalWorkerCatalogRefresh } from './personal-worker-workspace-meta';
+import {
+  describeWorkerNodeVersion,
+  notifyPersonalWorkerCatalogRefresh,
+} from './personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
+import {
+  WorkerOutdatedBadge,
+  WorkerVersionNotice,
+  WorkerVersionText,
+} from './worker-version-badges';
 
 export interface RemoteComputeNodesCardProps {
   readonly client?: WorkerGatewayClient;
@@ -69,6 +78,7 @@ export interface RemoteComputeNodesCardProps {
   readonly alwaysVisible?: boolean;
   readonly fleetOnly?: boolean;
   readonly pollingPaused?: boolean;
+  readonly expectedClientVersion?: string;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
 
@@ -226,6 +236,7 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
     alwaysVisible = false,
     fleetOnly,
     pollingPaused = false,
+    expectedClientVersion,
     onWorkspaceCreated,
   },
   ref,
@@ -252,6 +263,7 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
       alwaysVisible={alwaysVisible}
       fleetOnly={fleetOnly}
       pollingPaused={pollingPaused}
+      expectedClientVersion={expectedClientVersion}
       onWorkspaceCreated={onWorkspaceCreated}
     />
   );
@@ -267,6 +279,7 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
     alwaysVisible = false,
     fleetOnly,
     pollingPaused = false,
+    expectedClientVersion,
     onWorkspaceCreated,
   },
   ref,
@@ -300,6 +313,7 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
       alwaysVisible={alwaysVisible}
       fleetOnly={fleetOnly}
       pollingPaused={pollingPaused}
+      expectedClientVersion={expectedClientVersion}
       onWorkspaceCreated={onWorkspaceCreated}
     />
   );
@@ -312,6 +326,7 @@ interface RemoteComputeNodesCardBodyProps {
   readonly alwaysVisible: boolean;
   readonly fleetOnly?: boolean;
   readonly pollingPaused: boolean;
+  readonly expectedClientVersion?: string;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
 
@@ -326,11 +341,13 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     alwaysVisible,
     fleetOnly,
     pollingPaused,
+    expectedClientVersion,
     onWorkspaceCreated,
   },
   ref,
 ) {
   const copy = useComputeNodesMessages();
+  const workspaceCopy = useWorkerWorkspaceMessages();
   const fleetHostId = useId();
   const hostLabelId = (nodeId: string) =>
     `${fleetHostId}-${encodeHostLabel(nodeId)}`;
@@ -949,14 +966,43 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           <CardContent className="space-y-3">
             {alert && <CardAlert>{alert}</CardAlert>}
             {summary}
-            {hosts.map((node) => (
-              <div key={node.nodeId}>
-                <p id={hostLabelId(node.nodeId)} className="text-sm break-all">
-                  {node.displayName} · {node.nodeId}
-                </p>
-                {renderFleet(node)}
-              </div>
-            ))}
+            {hosts.map((node) => {
+              const nodeVersion = describeWorkerNodeVersion(
+                node,
+                expectedClientVersion,
+                workspaceCopy,
+              );
+              return (
+                <div key={node.nodeId} className="space-y-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <p
+                      id={hostLabelId(node.nodeId)}
+                      className="text-sm break-all"
+                    >
+                      {node.displayName} · {node.nodeId}
+                    </p>
+                    <WorkerVersionText
+                      nodeId={node.nodeId}
+                      testIdPrefix="compute-node"
+                      version={nodeVersion}
+                      className="max-w-full text-xs font-mono tabular-nums text-muted-foreground [overflow-wrap:anywhere]"
+                    />
+                    <WorkerOutdatedBadge
+                      nodeId={node.nodeId}
+                      testIdPrefix="compute-node"
+                      version={nodeVersion}
+                      label={workspaceCopy.versionOutdatedBadge}
+                    />
+                  </div>
+                  <WorkerVersionNotice
+                    nodeId={node.nodeId}
+                    testIdPrefix="compute-node"
+                    version={nodeVersion}
+                  />
+                  {renderFleet(node)}
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
       </div>
@@ -1047,10 +1093,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   node.capabilities,
                   externalShellEnabled,
                 );
-                const metaParts = [
-                  node.platform || null,
-                  node.clientVersion ? `v${node.clientVersion}` : null,
-                ].filter((value): value is string => Boolean(value));
+                const nodeVersion = describeWorkerNodeVersion(
+                  node,
+                  expectedClientVersion,
+                  workspaceCopy,
+                  isRevoked,
+                );
 
                 return (
                   <div
@@ -1077,12 +1125,32 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           copy,
                           'data-node-execution-mode',
                         )}
-                        {metaParts.length > 0 && (
-                          <span className="text-xs text-muted-foreground">
-                            {metaParts.join(' · ')}
+                        {(node.platform || nodeVersion.versionLabel) && (
+                          <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                            {node.platform && <span>{node.platform}</span>}
+                            {node.platform && nodeVersion.versionLabel && (
+                              <span aria-hidden="true">·</span>
+                            )}
+                            <WorkerVersionText
+                              nodeId={node.nodeId}
+                              testIdPrefix="compute-node"
+                              version={nodeVersion}
+                            />
                           </span>
                         )}
+                        <WorkerOutdatedBadge
+                          nodeId={node.nodeId}
+                          testIdPrefix="compute-node"
+                          version={nodeVersion}
+                          label={workspaceCopy.versionOutdatedBadge}
+                        />
                       </div>
+
+                      <WorkerVersionNotice
+                        nodeId={node.nodeId}
+                        testIdPrefix="compute-node"
+                        version={nodeVersion}
+                      />
 
                       {capacityParts.length > 0 ? (
                         <div
