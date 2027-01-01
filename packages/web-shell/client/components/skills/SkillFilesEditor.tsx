@@ -225,6 +225,8 @@ export function SkillFilesEditor({
   const pendingRefreshRef = useRef(false);
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedPath;
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const loadedContextRef = useRef<{
     skillKey: string;
     listFiles: SkillFilesEditorProps['listFiles'];
@@ -705,16 +707,18 @@ export function SkillFilesEditor({
       return;
     }
     const contextSeq = listSeqRef.current;
+    const deletingPath = deleteTargetPath;
     setDeletingFile(true);
     setSaveError(null);
     try {
-      const deletedPath = deleteTargetPath;
-      await deleteFile(skill.name, deletedPath, scope);
+      await deleteFile(skill.name, deletingPath, scope);
       if (contextSeq !== listSeqRef.current) return;
-      const nextFiles = files.filter((entry) => entry.path !== deletedPath);
+      const nextFiles = filesRef.current.filter(
+        (entry) => entry.path !== deletingPath,
+      );
       setFiles(nextFiles);
       setDeleteTargetPath(null);
-      if (selectedPath === deletedPath) {
+      if (selectedPathRef.current === deletingPath) {
         setSavedContent('');
         setDraftContent('');
         const fallback =
@@ -737,11 +741,9 @@ export function SkillFilesEditor({
     deleteFile,
     deleteTargetPath,
     deletingFile,
-    files,
     loadFileContent,
     saving,
     scope,
-    selectedPath,
     skill.name,
     t,
     writable,

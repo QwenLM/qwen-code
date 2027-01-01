@@ -681,21 +681,25 @@ export function SkillsManagerPage({
 
   async function deleteSkill(): Promise<void> {
     if (!selectedSkill) return;
-    const scope = selectedSkill.level === 'project' ? 'workspace' : 'global';
+    const skill = selectedSkill;
+    const scope = skill.level === 'project' ? 'workspace' : 'global';
+    const skillKey = `${skill.level}:${skill.name}`;
     const deleteScope = archiveScope;
-    setBusySkill(selectedSkill.name);
+    setBusySkill(skill.name);
     try {
-      await remove(selectedSkill.name, scope);
+      await remove(skill.name, scope);
       if (!deleteScope.active) return;
       setDeleteOpen(false);
-      setSelectedName(null);
-      setListNotice(t('skills.delete.succeeded', { name: selectedSkill.name }));
+      if (selectedSkillKeyRef.current === skillKey) {
+        setSelectedName(null);
+      }
+      setListNotice(t('skills.delete.succeeded', { name: skill.name }));
       await reloadConfig().catch(() => undefined);
     } catch (deleteError) {
       if (!deleteScope.active) return;
       setDeleteOpen(false);
       setNotice({
-        skillName: selectedSkill.name,
+        skillName: skill.name,
         text:
           deleteError instanceof Error
             ? deleteError.message

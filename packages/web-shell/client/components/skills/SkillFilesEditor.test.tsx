@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act, useState, type ComponentProps } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -36,40 +36,6 @@ function setInputValue(
 function findButton(label: string, scope: ParentNode = document.body) {
   return Array.from(scope.querySelectorAll('button')).find(
     (button) => button.textContent?.trim() === label,
-  );
-}
-function SkillRefreshDialogHarness({
-  onRefresh,
-}: {
-  onRefresh: () => Promise<DaemonSkillSourceRefreshResult>;
-}) {
-  const [state, setState] = useState<{
-    refreshing: boolean;
-    error: string | null;
-    result: DaemonSkillSourceRefreshResult | null;
-  }>({ refreshing: false, error: null, result: null });
-  return (
-    <I18nProvider language="en">
-      <SkillRefreshDialog
-        open
-        onOpenChange={() => {}}
-        source={{
-          type: 'github',
-          url: 'https://github.com/org/repo/blob/main/skills/remote/SKILL.md',
-          installedAt: '2026-12-20T00:00:00.000Z',
-        }}
-        hasUnsavedChanges
-        refreshing={state.refreshing}
-        error={state.error}
-        result={state.result}
-        onRefresh={async () => {
-          setState({ refreshing: true, error: null, result: null });
-          const result = await onRefresh();
-          setState({ refreshing: false, error: null, result });
-          return result;
-        }}
-      />
-    </I18nProvider>
   );
 }
 function pressKey(
@@ -143,6 +109,20 @@ const editorTextarea = () =>
   container.querySelector<HTMLTextAreaElement>(
     '[data-testid="skill-file-editor-textarea"]',
   );
+const fileButton = (path: string) =>
+  container.querySelector<HTMLButtonElement>(
+    `[data-skill-file-path="${path}"]`,
+  )!;
+const deleteFileButton = (path: string) =>
+  container.querySelector<HTMLButtonElement>(
+    `button[aria-label="Delete file: ${path}"]`,
+  )!;
+const deleteResult = (path: string) => ({
+  skillName: 'demo-skill',
+  scope: 'workspace' as const,
+  path,
+  deleted: true as const,
+});
 const newFileInput = () =>
   container.querySelector<HTMLInputElement>('input[aria-label="New file"]')!;
 function lastButton(label: string): HTMLButtonElement {
@@ -198,12 +178,9 @@ describe('SkillFilesEditor', () => {
           created: req.path === 'scripts/run.sh',
         }),
       );
-    const deleteFile = vi.fn().mockResolvedValue({
-      skillName: 'demo-skill',
-      scope: 'workspace' as const,
-      path: 'references/guide.md',
-      deleted: true as const,
-    });
+    const deleteFile = vi
+      .fn()
+      .mockResolvedValue(deleteResult('references/guide.md'));
     const onDirtyChange = vi.fn();
     const onManifestSaved = vi.fn();
     await renderEditor({
@@ -221,9 +198,7 @@ describe('SkillFilesEditor', () => {
       );
     });
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-    const guideBtn = container.querySelector<HTMLButtonElement>(
-      '[data-skill-file-path="references/guide.md"]',
-    )!;
+    const guideBtn = fileButton('references/guide.md');
     await act(async () => guideBtn.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     await act(async () => findButton('Keep editing')!.click());
@@ -251,9 +226,7 @@ describe('SkillFilesEditor', () => {
       content: '',
       createOnly: true,
     });
-    const deleteGuideBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Delete file: references/guide.md"]',
-    )!;
+    const deleteGuideBtn = deleteFileButton('references/guide.md');
     await act(async () => deleteGuideBtn.click());
     expect(document.body.textContent).toContain('Delete file?');
     await act(async () => lastButton('Delete file').click());
@@ -296,13 +269,7 @@ describe('SkillFilesEditor', () => {
       );
       findButton('Save', container)!.click();
     });
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-skill-file-path="references/guide.md"]',
-        )!
-        .click();
-    });
+    await act(async () => fileButton('references/guide.md').click());
     await act(async () => lastButton('Discard changes').click());
     await flush();
     expect(editorTextarea()!.value).toBe('# Guide\n');
@@ -348,9 +315,36 @@ describe('SkillFilesEditor', () => {
       'A file with this path already exists.',
     );
     expect(listFiles).toHaveBeenCalledTimes(2);
-    expect(
-      container.querySelector('[data-skill-file-path="notes.md"]'),
-    ).not.toBeNull();
+    expect(fileButton('notes.md')).not.toBeNull();
+  });
+  it('keeps a newly typed file draft when a delayed delete resolves', async () => {
+    const listFiles = vi.fn().mockResolvedValue(
+      filesResult([
+        { path: 'SKILL.md', size: 20 },
+        { path: 'notes.md', size: 5 },
+      ]),
+    );
+    const readFile = vi.fn(async (_n: string, p: string) => fileContent(p, p));
+    const pending = Promise.withResolvers<ReturnType<typeof deleteResult>>();
+    const props = {
+      listFiles,
+      readFile,
+      deleteFile: vi.fn(() => pending.promise),
+    };
+    await renderEditor(props);
+    await act(async () => fileButton('notes.md').click());
+    await act(async () => {
+      setInputValue(editorTextarea()!, 'notes draft');
+      deleteFileButton('notes.md').click();
+    });
+    await act(async () => lastButton('Delete file').click());
+    await act(async () => fileButton('SKILL.md').click());
+    await act(async () => lastButton('Discard changes').click());
+    await flush();
+    await act(async () => setInputValue(editorTextarea()!, 'new skill draft'));
+    await act(async () => pending.resolve(deleteResult('notes.md')));
+    await flush();
+    expect(editorTextarea()!.value).toBe('new skill draft');
   });
   it('replaces the draft when a failed refresh reload is retried', async () => {
     const listFiles = vi
@@ -606,13 +600,32 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       },
     };
     const onRefresh = vi.fn().mockResolvedValue(refreshResult);
-    await act(async () => {
-      root.render(<SkillRefreshDialogHarness onRefresh={onRefresh} />);
-    });
+    const renderDialog = async (
+      result: DaemonSkillSourceRefreshResult | null = null,
+    ) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <SkillRefreshDialog
+              open
+              onOpenChange={() => {}}
+              source={refreshResult.source}
+              hasUnsavedChanges
+              refreshing={false}
+              error={null}
+              result={result}
+              onRefresh={onRefresh}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    await renderDialog();
     expect(document.body.textContent).toContain('unsaved edits');
     await act(async () => findButton('Refresh now')!.click());
     await flush();
     expect(onRefresh).toHaveBeenCalledTimes(1);
+    await renderDialog(refreshResult);
     expect(document.body.textContent).toContain(
       '1 added, 1 updated, 1 removed, 2 unchanged',
     );
