@@ -34,6 +34,7 @@ it('recognizes direct, wrapped and filtered builds but not chained commands', ()
     'pnpm -r build',
     'corepack pnpm --recursive run build',
     'timeout 900 npm run build',
+    'CI=1 timeout 900 npm run build',
     'CI=1 npm run build',
     'cd packages/app && npm run build',
     'pnpm -r --filter web-shell build',
