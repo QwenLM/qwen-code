@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { isUnusableScriptEntry } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import { getCliVersion } from '../utils/version.js';
+import { PERSONAL_WORKER_PROTOCOL_VERSION } from './personal-worker-agent.js';
 import {
   assertPersonalWorkerShellTransportSecure,
   defaultPersonalWorkerConfigPath,
@@ -932,6 +934,8 @@ export interface PersonalWorkerServiceStatus extends ServiceIdentity {
     nodeId: string;
     displayName: string;
     serverUrl: string;
+    clientVersion: string;
+    protocolVersion: number;
     allowedRoots: string[];
     allowShell: boolean;
   };
@@ -960,11 +964,16 @@ export async function getPersonalWorkerServiceStatus(options?: {
         return null;
       })
     : null;
+  const clientVersion = cfg
+    ? await getCliVersion().catch(() => 'unknown')
+    : undefined;
   const worker = cfg
     ? {
         nodeId: cfg.nodeId,
         displayName: cfg.displayName,
         serverUrl: cfg.serverUrl,
+        clientVersion: clientVersion ?? 'unknown',
+        protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
         allowedRoots: cfg.allowedRoots,
         allowShell: cfg.allowShell,
       }

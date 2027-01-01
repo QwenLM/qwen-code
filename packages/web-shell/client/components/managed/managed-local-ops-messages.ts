@@ -268,7 +268,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.exitedHint':
     'Process exited. Select Start to resume manually.',
   'managedLocalOps.worker.restartToApplyVersion': (v) =>
-    `Restart worker to apply v${v?.['version'] ?? ''}.`,
+    `Restart worker to apply ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Read/write directories',
   'managedLocalOps.worker.shell': 'Shell',
   'managedLocalOps.worker.shellAllowed': 'allowed',
@@ -556,7 +556,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managedLocalOps.worker.exitedHint':
     'プロセスが終了しました。「開始」を選択して手動で再開してください。',
   'managedLocalOps.worker.restartToApplyVersion': (v) =>
-    `v${v?.['version'] ?? ''} を適用するにはワーカーを再起動してください。`,
+    `${v?.['version'] ?? ''} を適用するにはワーカーを再起動してください。`,
   'managedLocalOps.worker.allowedRoots': '読み書き可能なディレクトリ',
   'managedLocalOps.worker.shell': 'シェル',
   'managedLocalOps.worker.shellAllowed': '許可',
@@ -831,7 +831,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': '自动启动已关闭',
   'managedLocalOps.worker.exitedHint': '进程已退出，请点击“启动”手动恢复。',
   'managedLocalOps.worker.restartToApplyVersion': (v) =>
-    `重启 Worker 以应用 v${v?.['version'] ?? ''}。`,
+    `重启 Worker 以应用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可读写目录',
   'managedLocalOps.worker.shell': 'Shell 命令',
   'managedLocalOps.worker.shellAllowed': '允许',
@@ -1105,7 +1105,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': '自動啟動已關閉',
   'managedLocalOps.worker.exitedHint': '程序已結束，請點擊「啟動」手動恢復。',
   'managedLocalOps.worker.restartToApplyVersion': (v) =>
-    `重啟 Worker 以套用 v${v?.['version'] ?? ''}。`,
+    `重啟 Worker 以套用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可讀寫目錄',
   'managedLocalOps.worker.shell': 'Shell 指令',
   'managedLocalOps.worker.shellAllowed': '允許',
@@ -1392,7 +1392,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.worker.exitedHint':
     'Процесс завершён. Нажмите «Запустить», чтобы возобновить вручную.',
   'managedLocalOps.worker.restartToApplyVersion': (v) =>
-    `Перезапустите воркер, чтобы применить v${v?.['version'] ?? ''}.`,
+    `Перезапустите воркер, чтобы применить ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Каталоги для чтения и записи',
   'managedLocalOps.worker.shell': 'Оболочка',
   'managedLocalOps.worker.shellAllowed': 'Разрешено',
@@ -1561,7 +1561,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.workers.aliveTag': 'نشط',
   'managedLocalOps.workers.staleTag': 'قديم',
   'managedLocalOps.workers.recordFormatV1': (v) =>
-    `تنسيق السجل v${v?.['version'] ?? 1}`,
+    `تنسيق السجل \u2066v${v?.['version'] ?? 1}\u2069`,
   'managedLocalOps.workers.recordFormatCgroupV2': 'تنسيق cgroup v2',
   'managedLocalOps.takeover.phase': 'عقد إيجار كاتب SQL',
   'managedLocalOps.takeover.steady': (v) =>
@@ -1674,7 +1674,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.worker.exitedHint':
     'توقفت العملية. اختر «تشغيل» للاستئناف يدوياً.',
   'managedLocalOps.worker.restartToApplyVersion': (v) =>
-    `أعد تشغيل العامل لتطبيق v${v?.['version'] ?? ''}.`,
+    `أعد تشغيل العامل لتطبيق \u2066${v?.['version'] ?? ''}\u2069.`,
   'managedLocalOps.worker.allowedRoots': 'الدلائل القابلة للقراءة والكتابة',
   'managedLocalOps.worker.shell': 'أوامر Shell',
   'managedLocalOps.worker.shellAllowed': 'مسموح',

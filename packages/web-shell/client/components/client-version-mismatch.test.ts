@@ -68,6 +68,8 @@ describe('compareSemver', () => {
       ),
     ).toBe(1);
     expect(compareSemver('0.30.3-alpha.10', '0.30.3-alpha.2')).toBe(1);
+    expect(compareSemver('0.35.1-01', '0.35.1-1')).toBe(0);
+    expect(compareSemver('0.35.1-1', '0.35.1-01')).toBe(0);
     expect(compareSemver('0.0.0-e2e', '0.30.3')).toBe(-1);
     expect(compareSemver('0.24.4', '0.30.3')).toBe(-1);
     expect(compareSemver('not-a-version', '0.30.3')).toBeUndefined();

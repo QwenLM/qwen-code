@@ -15,7 +15,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { WebSocketServer } from 'ws';
 import { parseArguments } from '../config/parse-arguments.js';
-import { getCliVersion } from '../utils/version.js';
 import {
   PERSONAL_WORKER_PROTOCOL_VERSION,
   PersonalWorkerAgent,
@@ -559,7 +558,9 @@ describe('managed worker parent IPC disconnect', () => {
     expect(start).toHaveBeenCalledTimes(1);
     expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
   });
+});
 
+describe('worker status', () => {
   it('prints clientVersion and protocolVersion in worker status JSON output', async () => {
     const root = await makeTempDir('qwen-pw-status-');
     const config = path.join(root, 'worker.json');
@@ -580,18 +581,27 @@ describe('managed worker parent IPC disconnect', () => {
       output += String(chunk);
       return true;
     }) as typeof process.stdout.write);
-
-    await yargs(['worker', 'status', `--config=${config}`])
-      .command(workerCommand)
-      .exitProcess(false)
-      .fail((message, error) => {
-        throw error ?? new Error(message);
-      })
-      .parseAsync();
+    const previousCliVersion = process.env['CLI_VERSION'];
+    process.env['CLI_VERSION'] = '0.99.1-test';
+    try {
+      await yargs(['worker', 'status', `--config=${config}`])
+        .command(workerCommand)
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync();
+    } finally {
+      if (previousCliVersion === undefined) {
+        delete process.env['CLI_VERSION'];
+      } else {
+        process.env['CLI_VERSION'] = previousCliVersion;
+      }
+    }
 
     const parsed = JSON.parse(output) as Record<string, unknown>;
     expect(parsed['nodeId']).toBe('pw_node_status');
-    expect(parsed['clientVersion']).toBe(await getCliVersion());
+    expect(parsed['clientVersion']).toBe('0.99.1-test');
     expect(parsed['protocolVersion']).toBe(PERSONAL_WORKER_PROTOCOL_VERSION);
     expect(parsed['deviceToken']).toBeUndefined();
   });

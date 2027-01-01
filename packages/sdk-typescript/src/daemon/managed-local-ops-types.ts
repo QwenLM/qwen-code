@@ -27,6 +27,7 @@ export interface ManagedLocalOpsBackupMeta {
 
 export interface ManagedLocalOpsRuntimeConfig {
   cliVersion?: string;
+  hostCliVersion?: string;
   javaVersion?: string;
   javaSource?: 'bundled' | 'system';
   serverSha256Prefix?: string;

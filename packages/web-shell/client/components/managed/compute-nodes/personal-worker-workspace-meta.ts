@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { compareSemver } from '../../client-version-mismatch';
+import {
+  compareSemver,
+  formatVersionBadge,
+} from '../../client-version-mismatch';
 import type {
   PersonalWorkspaceRecord,
   WorkerGatewayNode,
@@ -293,13 +296,76 @@ export function subscribePersonalWorkerCatalogRefresh(
   };
 }
 
+const DISALLOWED_VERSION_CHAR_RE =
+  /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+
+export function normalizeWorkerDisplayVersion(
+  raw: unknown,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(DISALLOWED_VERSION_CHAR_RE, '').trim();
+  if (!cleaned) return undefined;
+  const stripped = /^[vV]\d/.test(cleaned) ? cleaned.slice(1) : cleaned;
+  if (stripped.toLowerCase() === 'unknown') return undefined;
+  return stripped;
+}
+
+export function formatWorkerVersionLabel(raw: unknown): string | undefined {
+  const normalized = normalizeWorkerDisplayVersion(raw);
+  if (!normalized) return undefined;
+  return formatVersionBadge(normalized);
+}
+
 export function isWorkerVersionOutdated(
-  clientVersion: string,
-  expectedClientVersion?: string,
+  clientVersion: unknown,
+  expectedClientVersion?: unknown,
 ): boolean {
-  const current = clientVersion.trim();
-  const expected = expectedClientVersion?.trim();
+  const current = normalizeWorkerDisplayVersion(clientVersion);
+  const expected = normalizeWorkerDisplayVersion(expectedClientVersion);
   if (!current || !expected) return false;
   const cmp = compareSemver(current, expected);
   return cmp !== undefined && cmp < 0;
+}
+
+export interface WorkerVersionDescriptor {
+  readonly versionLabel?: string;
+  readonly outdated: boolean;
+  readonly tooltip?: string;
+  readonly outdatedNotice?: string;
+}
+
+export function describeWorkerNodeVersion(
+  node: Pick<WorkerGatewayNode, 'clientVersion' | 'protocolVersion'>,
+  expectedClientVersion: string | undefined,
+  copy: Pick<
+    WorkerWorkspaceMessages,
+    'versionTooltip' | 'versionOutdatedTooltip'
+  >,
+  isRevoked = false,
+): WorkerVersionDescriptor {
+  const versionLabel = formatWorkerVersionLabel(node.clientVersion);
+  if (!versionLabel) {
+    return { outdated: false };
+  }
+  const expectedLabel = formatWorkerVersionLabel(expectedClientVersion);
+  const outdated =
+    !isRevoked &&
+    Boolean(expectedLabel) &&
+    isWorkerVersionOutdated(node.clientVersion, expectedClientVersion);
+  const protocolVersion =
+    typeof node.protocolVersion === 'number' &&
+    Number.isFinite(node.protocolVersion)
+      ? node.protocolVersion
+      : 1;
+  const outdatedNotice =
+    outdated && expectedLabel
+      ? copy.versionOutdatedTooltip(
+          versionLabel,
+          expectedLabel,
+          protocolVersion,
+        )
+      : undefined;
+  const tooltip =
+    outdatedNotice ?? copy.versionTooltip(versionLabel, protocolVersion);
+  return { versionLabel, outdated, tooltip, outdatedNotice };
 }

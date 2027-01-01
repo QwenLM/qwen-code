@@ -1648,11 +1648,14 @@ export async function runManagedLocalServe(
     const hostCliVersion = await getServeHost()
       .getVersion()
       .catch(() => undefined);
-    const fallbackCliVersion =
-      runtimeMetadata.cliVersion ||
-      (hostCliVersion && hostCliVersion !== 'unknown'
-        ? hostCliVersion
-        : undefined);
+    const normalizedHostCliVersion =
+      hostCliVersion && hostCliVersion.trim().toLowerCase() !== 'unknown'
+        ? hostCliVersion.trim()
+        : undefined;
+    const resolveHostCliVersion = () =>
+      readCliEntryPackageVersion(runtime.cliEntry) ??
+      normalizedHostCliVersion ??
+      runtimeMetadata.cliVersion;
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
@@ -1666,7 +1669,7 @@ export async function runManagedLocalServe(
               serverEntry.process.signalCode === null,
           }
         : undefined,
-      () => readCliEntryPackageVersion(runtime.cliEntry) ?? fallbackCliVersion,
+      resolveHostCliVersion,
     );
     const management =
       workerGatewayConfig.mode === 'external'
@@ -1753,6 +1756,10 @@ export async function runManagedLocalServe(
           : {}),
         runtimeInfo: {
           ...runtimeMetadata,
+          ...(normalizedHostCliVersion
+            ? { hostCliVersion: normalizedHostCliVersion }
+            : {}),
+          resolveHostCliVersion,
           approvalMode,
           modelCount: models.length,
           ...(defaultModelId ? { defaultModelId } : {}),

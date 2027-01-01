@@ -19,24 +19,34 @@ import path from 'node:path';
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
 const MAX_VERSION_LENGTH = 64;
+const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
+const DISALLOWED_VERSION_CHAR_RE =
+  /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/u;
+const ALLOWED_CLI_PACKAGE_NAMES = new Set([
+  '@qwen-code/qwen-code',
+  '@qwen-code/cli',
+  '@qwen-code/qwen-code-next',
+]);
 
 function normalizeWorkerVersion(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (
     !trimmed ||
-    trimmed === 'unknown' ||
     trimmed.length > MAX_VERSION_LENGTH ||
-    /[\r\n]/.test(trimmed)
+    DISALLOWED_VERSION_CHAR_RE.test(trimmed)
   ) {
     return undefined;
   }
-  return trimmed;
+  const stripped = /^[vV]\d/.test(trimmed) ? trimmed.slice(1) : trimmed;
+  if (stripped.toLowerCase() === 'unknown') return undefined;
+  return stripped;
 }
 
 export function readCliEntryPackageVersion(
   cliEntry: string,
 ): string | undefined {
+  if (!cliEntry.trim()) return undefined;
   let resolvedEntry = cliEntry;
   try {
     resolvedEntry = realpathSync(cliEntry);
@@ -49,11 +59,25 @@ export function readCliEntryPackageVersion(
     path.join(entryDir, '..', 'package.json'),
   ]) {
     try {
+      const stat = lstatSync(candidate, { throwIfNoEntry: false });
+      if (
+        !stat ||
+        stat.isSymbolicLink() ||
+        !stat.isFile() ||
+        stat.size > MAX_PACKAGE_JSON_BYTES
+      ) {
+        continue;
+      }
       const parsed: unknown = JSON.parse(readFileSync(candidate, 'utf8'));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const version = normalizeWorkerVersion(
-          (parsed as Record<string, unknown>)['version'],
-        );
+        const record = parsed as Record<string, unknown>;
+        if (
+          typeof record['name'] !== 'string' ||
+          !ALLOWED_CLI_PACKAGE_NAMES.has(record['name'])
+        ) {
+          continue;
+        }
+        const version = normalizeWorkerVersion(record['version']);
         if (version) return version;
       }
     } catch {
@@ -345,17 +369,17 @@ export class ManagedLocalPersonalWorker {
           type !== 'worker.gateway' ||
           typeof at !== 'number' ||
           !Number.isSafeInteger(at) ||
-          at < this.gatewayEventAt ||
           at > Date.now()
         )
           return;
-        if (event === 'ack') this.gatewayState = 'online';
-        else if (event === 'reconnecting' || event === 'offline')
-          this.gatewayState = event;
-        else return;
-        this.gatewayEventAt = at;
+        const validEvent =
+          event === 'ack' || event === 'reconnecting' || event === 'offline';
+        if (!validEvent) return;
         const reportedVersion = normalizeWorkerVersion(clientVersion);
         if (reportedVersion) this.runningVersion = reportedVersion;
+        if (at < this.gatewayEventAt) return;
+        this.gatewayState = event === 'ack' ? 'online' : event;
+        this.gatewayEventAt = at;
       });
       child.once('disconnect', () => {
         if (this.child === child) this.gatewayState = 'unknown';

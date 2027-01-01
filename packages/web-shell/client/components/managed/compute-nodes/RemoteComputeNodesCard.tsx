@@ -58,9 +58,10 @@ import { FleetActivity, FleetResources } from './FleetResources';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import {
-  isWorkerVersionOutdated,
+  describeWorkerNodeVersion,
   notifyPersonalWorkerCatalogRefresh,
 } from './personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export interface RemoteComputeNodesCardProps {
   readonly client?: WorkerGatewayClient;
@@ -340,6 +341,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   ref,
 ) {
   const copy = useComputeNodesMessages();
+  const workspaceCopy = useWorkerWorkspaceMessages();
   const fleetHostId = useId();
   const hostLabelId = (nodeId: string) =>
     `${fleetHostId}-${encodeHostLabel(nodeId)}`;
@@ -935,25 +937,6 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     );
   }
 
-  const describeNodeVersion = (node: WorkerGatewayNode) => {
-    const clientVersion = node.clientVersion.trim();
-    const versionText = clientVersion ? `v${clientVersion}` : null;
-    const versionOutdated = isWorkerVersionOutdated(
-      clientVersion,
-      expectedClientVersion,
-    );
-    const versionTitle = versionText
-      ? versionOutdated && expectedClientVersion
-        ? copy.versionOutdatedTooltip(
-            clientVersion,
-            expectedClientVersion.trim(),
-            node.protocolVersion,
-          )
-        : copy.versionTooltip(clientVersion, node.protocolVersion)
-      : undefined;
-    return { versionText, versionOutdated, versionTitle };
-  };
-
   const hosts = nodes.filter((node) => node.fleet && node.status !== 'REVOKED');
   const alert = error ?? loadError;
   const summary = hosts.length > 0 && <FleetResources hosts={hosts} summary />;
@@ -978,37 +961,49 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             {alert && <CardAlert>{alert}</CardAlert>}
             {summary}
             {hosts.map((node) => {
-              const { versionText, versionOutdated, versionTitle } =
-                describeNodeVersion(node);
+              const { versionLabel, outdated, tooltip, outdatedNotice } =
+                describeWorkerNodeVersion(
+                  node,
+                  expectedClientVersion,
+                  workspaceCopy,
+                );
               return (
-                <div key={node.nodeId}>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <div key={node.nodeId} className="space-y-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <p
                       id={hostLabelId(node.nodeId)}
                       className="text-sm break-all"
                     >
                       {node.displayName} · {node.nodeId}
                     </p>
-                    {versionText && (
+                    {versionLabel && (
                       <span
                         data-testid={`compute-node-version-${node.nodeId}`}
-                        title={versionTitle}
-                        className="text-xs font-mono tabular-nums text-muted-foreground"
+                        title={tooltip}
+                        className="max-w-full truncate text-xs font-mono tabular-nums text-muted-foreground"
                       >
-                        {versionText}
+                        <bdi dir="ltr">{versionLabel}</bdi>
                       </span>
                     )}
-                    {versionOutdated && (
+                    {outdated && (
                       <Badge
                         variant="outline"
                         data-testid={`compute-node-outdated-${node.nodeId}`}
-                        title={versionTitle}
+                        title={tooltip}
                         className="border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
                       >
-                        {copy.versionOutdatedBadge}
+                        {workspaceCopy.versionOutdatedBadge}
                       </Badge>
                     )}
                   </div>
+                  {outdatedNotice && (
+                    <p
+                      data-testid={`compute-node-outdated-hint-${node.nodeId}`}
+                      className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                    >
+                      {outdatedNotice}
+                    </p>
+                  )}
                   {renderFleet(node)}
                 </div>
               );
@@ -1103,8 +1098,13 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   node.capabilities,
                   externalShellEnabled,
                 );
-                const { versionText, versionOutdated, versionTitle } =
-                  describeNodeVersion(node);
+                const { versionLabel, outdated, tooltip, outdatedNotice } =
+                  describeWorkerNodeVersion(
+                    node,
+                    expectedClientVersion,
+                    workspaceCopy,
+                    isRevoked,
+                  );
 
                 return (
                   <div
@@ -1131,34 +1131,43 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           copy,
                           'data-node-execution-mode',
                         )}
-                        {(node.platform || versionText) && (
-                          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                        {(node.platform || versionLabel) && (
+                          <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 text-xs text-muted-foreground">
                             {node.platform && <span>{node.platform}</span>}
-                            {node.platform && versionText && (
+                            {node.platform && versionLabel && (
                               <span aria-hidden="true">·</span>
                             )}
-                            {versionText && (
+                            {versionLabel && (
                               <span
                                 data-testid={`compute-node-version-${node.nodeId}`}
-                                title={versionTitle}
-                                className="font-mono tabular-nums"
+                                title={tooltip}
+                                className="max-w-full truncate font-mono tabular-nums"
                               >
-                                {versionText}
+                                <bdi dir="ltr">{versionLabel}</bdi>
                               </span>
                             )}
                           </span>
                         )}
-                        {versionOutdated && (
+                        {outdated && (
                           <Badge
                             variant="outline"
                             data-testid={`compute-node-outdated-${node.nodeId}`}
-                            title={versionTitle}
+                            title={tooltip}
                             className="border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
                           >
-                            {copy.versionOutdatedBadge}
+                            {workspaceCopy.versionOutdatedBadge}
                           </Badge>
                         )}
                       </div>
+
+                      {outdatedNotice && (
+                        <p
+                          data-testid={`compute-node-outdated-hint-${node.nodeId}`}
+                          className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                        >
+                          {outdatedNotice}
+                        </p>
+                      )}
 
                       {capacityParts.length > 0 ? (
                         <div

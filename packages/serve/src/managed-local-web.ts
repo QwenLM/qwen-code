@@ -23,6 +23,8 @@ export { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 export interface ManagedLocalOpsRuntimeInfo {
   cliVersion?: string;
+  hostCliVersion?: string;
+  resolveHostCliVersion?: () => string | undefined;
   javaVersion?: string;
   javaSource?: 'bundled' | 'system';
   serverSha256Prefix?: string;

@@ -1730,11 +1730,17 @@ function sanitizeWorkspaceDisplayName(
   return (base.trim() || 'Local Workspace').slice(0, MAX_DISPLAY_NAME_LENGTH);
 }
 
+const DISALLOWED_DISPLAY_CONTROL_RE =
+  /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+
 function sanitizeShort(value: string | undefined, maxLength: number): string {
   if (!value) {
     return '';
   }
-  return value.trim().slice(0, maxLength);
+  return value
+    .replace(DISALLOWED_DISPLAY_CONTROL_RE, '')
+    .trim()
+    .slice(0, maxLength);
 }
 
 function sanitizeStringList(

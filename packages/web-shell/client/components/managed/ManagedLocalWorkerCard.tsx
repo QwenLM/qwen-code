@@ -10,6 +10,10 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
+import {
+  formatWorkerVersionLabel,
+  normalizeWorkerDisplayVersion,
+} from './compute-nodes/personal-worker-workspace-meta';
 
 interface WorkerStatus {
   paired: boolean;
@@ -228,17 +232,18 @@ export function ManagedLocalWorkerCard({
 
   if (!status && !busy && !error) return null;
   const title = t('managedLocalOps.worker.title');
-  const cliVersion = status?.cliVersion?.trim() || undefined;
-  const runningVersion = status?.runningVersion?.trim() || undefined;
+  const cliVersion = normalizeWorkerDisplayVersion(status?.cliVersion);
+  const runningVersion = normalizeWorkerDisplayVersion(status?.runningVersion);
   const displayVersion = status?.running
     ? (runningVersion ?? cliVersion)
     : cliVersion;
-  const restartTargetVersion =
+  const displayLabel = formatWorkerVersionLabel(displayVersion);
+  const restartTargetLabel =
     status?.running &&
     runningVersion &&
     cliVersion &&
     runningVersion !== cliVersion
-      ? cliVersion
+      ? formatWorkerVersionLabel(cliVersion)
       : undefined;
   return (
     <section
@@ -247,15 +252,16 @@ export function ManagedLocalWorkerCard({
       className="grid min-w-0 gap-2 rounded-lg border border-border p-3 text-sm [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <strong>{title}</strong>
-          {displayVersion && (
+          {displayVersion && displayLabel && (
             <Badge
               variant="outline"
-              className="font-mono tabular-nums"
+              title={displayLabel}
+              className="max-w-full truncate font-mono tabular-nums"
               data-managed-local-worker-version={displayVersion}
             >
-              {`v${displayVersion}`}
+              <bdi dir="ltr">{displayLabel}</bdi>
             </Badge>
           )}
         </div>
@@ -291,13 +297,13 @@ export function ManagedLocalWorkerCard({
                 {t('managedLocalOps.worker.exitedHint')}
               </span>
             )}
-            {restartTargetVersion && (
+            {restartTargetLabel && (
               <span
                 className="block text-[var(--warning-color)]"
                 data-managed-local-worker-restart-required="true"
               >
                 {t('managedLocalOps.worker.restartToApplyVersion', {
-                  version: restartTargetVersion,
+                  version: restartTargetLabel,
                 })}
               </span>
             )}

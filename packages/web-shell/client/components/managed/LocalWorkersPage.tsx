@@ -14,9 +14,9 @@ import {
 } from './compute-nodes/compute-nodes-messages';
 import { withWorkerTimeout } from './compute-nodes/personal-worker-binding';
 import {
+  describeWorkerNodeVersion,
   formatPersonalWorkerNodeStateLabel,
   formatWorkerPlatform,
-  isWorkerVersionOutdated,
   resolvePersonalWorkerNodeState,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { nodeStatusDotClass } from './compute-nodes/PersonalWorkerWorkspaceBadge';
@@ -344,7 +344,8 @@ function Workers({
     version === 2
       ? t('managedLocalOps.workers.recordFormatCgroupV2')
       : t('managedLocalOps.workers.recordFormatV1', { version });
-  const expectedClientVersion = status?.runtime?.cliVersion;
+  const expectedClientVersion =
+    status?.runtime?.hostCliVersion ?? status?.runtime?.cliVersion;
   const renderRecords = (group: typeof items, showPid: boolean) => (
     <ul className={`divide-y divide-border ${showPid ? 'px-3' : ''}`}>
       {group.map((item, index) => (
@@ -422,24 +423,13 @@ function Workers({
             <ul className="divide-y divide-border rounded-lg border border-border px-4">
               {nodes.map((node) => {
                 const state = resolvePersonalWorkerNodeState(node);
-                const clientVersion = node.clientVersion.trim();
-                const versionText = clientVersion ? `v${clientVersion}` : null;
-                const versionOutdated = isWorkerVersionOutdated(
-                  clientVersion,
-                  expectedClientVersion,
-                );
-                const versionTitle = versionText
-                  ? versionOutdated && expectedClientVersion
-                    ? computeCopy.versionOutdatedTooltip(
-                        clientVersion,
-                        expectedClientVersion.trim(),
-                        node.protocolVersion,
-                      )
-                    : computeCopy.versionTooltip(
-                        clientVersion,
-                        node.protocolVersion,
-                      )
-                  : undefined;
+                const { versionLabel, outdated, tooltip, outdatedNotice } =
+                  describeWorkerNodeVersion(
+                    node,
+                    expectedClientVersion,
+                    workspaceCopy,
+                    state === 'REVOKED',
+                  );
                 return (
                   <li key={node.nodeId} className="space-y-1 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -459,29 +449,37 @@ function Workers({
                       {node.platform && (
                         <bdi>{formatWorkerPlatform(node.platform)}</bdi>
                       )}
-                      {versionText && (
+                      {versionLabel && (
                         <span
                           data-testid={`local-worker-node-version-${node.nodeId}`}
-                          title={versionTitle}
-                          className="font-mono tabular-nums"
+                          title={tooltip}
+                          className="max-w-full truncate font-mono tabular-nums"
                         >
-                          {versionText}
+                          <bdi dir="ltr">{versionLabel}</bdi>
                         </span>
                       )}
-                      {versionOutdated && (
+                      {outdated && (
                         <Badge
                           variant="outline"
                           data-testid={`local-worker-node-outdated-${node.nodeId}`}
-                          title={versionTitle}
+                          title={tooltip}
                           className="border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
                         >
-                          {computeCopy.versionOutdatedBadge}
+                          {workspaceCopy.versionOutdatedBadge}
                         </Badge>
                       )}
                       {state !== 'REVOKED' && (
                         <WorkerResourceSummary node={node} showRoot />
                       )}
                     </div>
+                    {outdatedNotice && (
+                      <p
+                        data-testid={`local-worker-node-outdated-hint-${node.nodeId}`}
+                        className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                      >
+                        {outdatedNotice}
+                      </p>
+                    )}
                   </li>
                 );
               })}

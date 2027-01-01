@@ -87,7 +87,9 @@ export function compareSemver(a: string, b: string): number | undefined {
     const numA = NUMERIC_ID_RE.test(segA);
     const numB = NUMERIC_ID_RE.test(segB);
     if (numA && numB) {
-      return Number(segA) > Number(segB) ? 1 : -1;
+      const diff = Number(segA) - Number(segB);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+      continue;
     }
     if (numA !== numB) {
       return numA ? -1 : 1;

@@ -6,7 +6,7 @@
 
 import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -554,13 +554,26 @@ if (action === 'connect') {
       runningVersion: '0.35.0',
     });
 
-    worker['child']!.send({ event: 'ack', clientVersion: '0.35.0-ipc' });
+    worker['child']!.send({ event: 'ack', clientVersion: 'v0.35.0-ipc' });
     await vi.waitFor(async () => {
       expect(await worker.status()).toMatchObject({
         gatewayState: 'online',
         runningVersion: '0.35.0-ipc',
       });
     });
+
+    // Reject control/BiDi chars and future timestamps without mutating runningVersion.
+    worker['child']!.send({
+      event: 'ack',
+      clientVersion: '0.99.0\u202e\x1b[31m',
+    });
+    worker['child']!.send({
+      event: 'ack',
+      at: Date.now() + 60_000,
+      clientVersion: '0.99.9',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect((await worker.status()).runningVersion).toBe('0.35.0-ipc');
 
     currentCliVersion = '0.36.0';
     expect(await worker.status()).toMatchObject({
@@ -576,27 +589,51 @@ if (action === 'connect') {
     expect(stopped.runningVersion).toBeUndefined();
   });
 
-  it('reads package version next to or above cliEntry and ignores unknown', async () => {
+  it('reads qwen package version next to, above, or behind a symlinked cliEntry and rejects unrelated/invalid manifests', async () => {
+    expect(readCliEntryPackageVersion('')).toBeUndefined();
+    expect(readCliEntryPackageVersion('   ')).toBeUndefined();
+
     const pkgRoot = path.join(directory, 'pkg');
     const distDir = path.join(pkgRoot, 'dist');
+    const binDir = path.join(directory, 'bin');
     await mkdir(distDir, { recursive: true });
+    await mkdir(binDir, { recursive: true });
     const distEntry = path.join(distDir, 'cli.js');
+    const symlinkEntry = path.join(binDir, 'qwen');
     await writeFile(distEntry, '');
+    await symlink(distEntry, symlinkEntry);
+
+    // Unrelated package name must be ignored.
     await writeFile(
       path.join(pkgRoot, 'package.json'),
-      JSON.stringify({ version: '0.35.1' }),
+      JSON.stringify({ name: 'other-app', version: '9.9.9' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
+
+    await writeFile(
+      path.join(pkgRoot, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: 'v0.35.1' }),
     );
     expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
+    expect(readCliEntryPackageVersion(symlinkEntry)).toBe('0.35.1');
 
+    // Sibling package.json takes precedence over parent when valid.
     await writeFile(
       path.join(distDir, 'package.json'),
-      JSON.stringify({ version: 'unknown' }),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.36.2' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBe('0.36.2');
+
+    // Invalid/unknown sibling falls back to parent.
+    await writeFile(
+      path.join(distDir, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: 'UNKNOWN' }),
     );
     expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
 
     await writeFile(
       path.join(pkgRoot, 'package.json'),
-      JSON.stringify({ version: 'unknown' }),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: 'unknown' }),
     );
     expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
   });

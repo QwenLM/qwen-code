@@ -350,8 +350,8 @@ it('displays the worker version badge and restart hint when running an older ver
   request.mockResolvedValueOnce(
     Response.json({
       ...running,
-      cliVersion: '0.36.0',
-      runningVersion: '0.35.0',
+      cliVersion: 'v0.36.0',
+      runningVersion: 'v0.35.0',
     }),
   );
   await render('en');
@@ -360,18 +360,22 @@ it('displays the worker version badge and restart hint when running an older ver
       .querySelector('[data-managed-local-worker-version]')
       ?.getAttribute('data-managed-local-worker-version'),
   ).toBe('0.35.0');
-  expect(host.textContent).toContain('v0.35.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-version]')?.textContent,
+  ).toBe('v0.35.0');
   expect(
     host.querySelector('[data-managed-local-worker-restart-required="true"]')
       ?.textContent,
-  ).toContain('Restart worker to apply v0.36.0.');
+  ).toBe('Restart worker to apply v0.36.0.');
 });
 
-it('displays the CLI version without a restart hint when stopped or up to date', async () => {
+it('omits the restart hint when paired and stopped or when running matches cliVersion after normalization', async () => {
   request.mockResolvedValueOnce(
     Response.json({
-      ...unpaired,
+      ...running,
+      running: false,
       cliVersion: '0.36.0',
+      runningVersion: '0.35.0',
     }),
   );
   await render('zh-CN');
@@ -381,4 +385,32 @@ it('displays the CLI version without a restart hint when stopped or up to date',
   expect(
     host.querySelector('[data-managed-local-worker-restart-required="true"]'),
   ).toBeNull();
+
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...running,
+      cliVersion: '0.36.0',
+      runningVersion: 'v0.36.0',
+    }),
+  );
+  await render('zh-CN');
+  expect(
+    host.querySelector('[data-managed-local-worker-version]')?.textContent,
+  ).toBe('v0.36.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-restart-required="true"]'),
+  ).toBeNull();
+});
+
+it('handles non-string or unknown version payloads without crashing or rendering vunknown', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...running,
+      cliVersion: 123,
+      runningVersion: 'unknown',
+    }),
+  );
+  await render('en');
+  expect(host.querySelector('[data-managed-local-worker-version]')).toBeNull();
+  expect(host.textContent).not.toContain('vunknown');
 });
