@@ -113,6 +113,8 @@ interface ChatContextHeaderProps {
   hideWorkspaceIcon?: boolean;
   environmentOpen: boolean;
   environmentAvailable: boolean;
+  /** Tooltip and accessible name for the environment toggle; defaults to the environment label. */
+  environmentLabel?: string;
   /** Whether the panel holds an in-progress subagent or background task. */
   environmentRunning?: boolean;
   rightPanelOpen: boolean;
@@ -167,6 +169,7 @@ export function ChatContextHeader({
   hideWorkspaceIcon,
   environmentOpen,
   environmentAvailable,
+  environmentLabel,
   environmentRunning,
   rightPanelOpen,
   rightPanelAvailable,
@@ -269,6 +272,8 @@ export function ChatContextHeader({
       aria-hidden="true"
     />
   );
+  const environmentToggleLabel =
+    environmentLabel ?? t('chatHeader.toggleEnvironment');
   const workspaceLabel = workspaceName ?? t('sidebar.noWorkspace');
   const WorkspaceIcon = onOpenFiles ? 'button' : 'span';
   const workspaceAriaLabel = workspaceName
@@ -425,9 +430,9 @@ export function ChatContextHeader({
             type="button"
             className={styles.action}
             data-web-shell-environment-toggle
-            aria-label={t('chatHeader.toggleEnvironment')}
+            aria-label={environmentToggleLabel}
             aria-pressed={environmentOpen}
-            title={t('chatHeader.toggleEnvironment')}
+            title={environmentToggleLabel}
             onClick={onToggleEnvironment}
           >
             <LayoutListIcon />
@@ -480,7 +485,7 @@ export function ChatContextHeader({
                   onSelect={onToggleEnvironment}
                 >
                   <LayoutListIcon />
-                  {t('chatHeader.toggleEnvironment')}
+                  {environmentToggleLabel}
                 </DropdownMenuItem>
               )}
               {showTasks && (

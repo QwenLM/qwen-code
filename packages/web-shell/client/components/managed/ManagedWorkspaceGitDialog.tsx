@@ -19,7 +19,12 @@ import {
 } from '../overlays/overlay-stack';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
-import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '../ui/dialog';
 import { SessionChanges } from './git/changes/SessionChanges';
 import {
   CommitChanges,
@@ -50,6 +55,7 @@ interface Props {
   worktree?: ManagedSessionWorktree;
   inspectTree?: ManagedSessionWorktree;
   locator: Locator;
+  targetLabel?: string;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
@@ -59,6 +65,7 @@ type ReadGit = (query: Query, signal: AbortSignal) => Promise<Result>;
 export function ManagedWorkspaceGitDialog({
   client,
   locator,
+  targetLabel,
   inspectTree,
   worktree,
   gitOperations,
@@ -108,7 +115,7 @@ export function ManagedWorkspaceGitDialog({
       }}
     >
       <DialogContent
-        aria-describedby={undefined}
+        {...(targetLabel ? {} : { 'aria-describedby': undefined })}
         onEscapeKeyDown={(event) => {
           if (event.defaultPrevented) return;
           if (isImeComposingEscape(event)) {
@@ -134,12 +141,22 @@ export function ManagedWorkspaceGitDialog({
             !target.matches(':disabled') &&
             isFocusUnclaimed(target.getRootNode())
           ) {
-            target.focus({ preventScroll: true });
+            target.dataset.webShellSuppressTooltipFocus = '1';
+            try {
+              target.focus({ preventScroll: true });
+            } finally {
+              delete target.dataset.webShellSuppressTooltipFocus;
+            }
           }
         }}
         className="flex flex-col overflow-hidden sm:max-w-3xl"
       >
         <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
+        {targetLabel && (
+          <DialogDescription className="[overflow-wrap:anywhere]">
+            {sanitizeControlChars(targetLabel)}
+          </DialogDescription>
+        )}
         {open && (
           <Repository
             key={JSON.stringify([target, lastTreeKey])}

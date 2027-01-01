@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySql
 import com.alibaba.qwen.code.managedagent.persistence.JdbcAutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.DueCursor;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -326,8 +327,8 @@ class ManagedAutomationCapacityMySqlIT {
         // Suspend one node between the shared backlog read and candidate discovery.
         var delayed = new JdbcAutomationLedgerStore(jdbc) {
             @Override
-            public DeliveryBacklog deliveryBacklog(long now, long capacity) {
-                var snapshot = super.deliveryBacklog(now, capacity);
+            public DeliveryBacklog deliveryBacklog(long now, long capacity, AutomationShards shards) {
+                var snapshot = super.deliveryBacklog(now, capacity, shards);
                 sampled.countDown();
                 try {
                     assertThat(resume.await(60, TimeUnit.SECONDS)).isTrue();

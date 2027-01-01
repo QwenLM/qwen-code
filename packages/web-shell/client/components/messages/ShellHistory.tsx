@@ -3,7 +3,7 @@ import type { ACPToolCall, ToolGroupMessage } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import { useToolRevealFollowPause } from '../../toolRevealContext';
 import { isShellResultDisplay } from '../../utils/shell-result-display';
-import { isShellToolName } from './toolFormatting';
+import { getTimedWait, isShellToolName } from './toolFormatting';
 import styles from './ShellHistory.module.css';
 
 function outcome(tool: ACPToolCall) {
@@ -32,7 +32,6 @@ function outcome(tool: ACPToolCall) {
   return 'succeeded';
 }
 
-const waitCommand = /^sleep[ \t]+\d+(?:\.\d+)?[smhd]?$/;
 const probeCommand =
   /^(?:tail(?: -n \d+)? (?!-)[\w./-]+|git status(?: --short| --porcelain)?|ps -p \d+(?: -o [\w,=]+)?|gh (?:pr checks|run view) \d+(?: --json [\w,]+)?)$/;
 
@@ -62,8 +61,8 @@ function poll(tool: ACPToolCall) {
     )
   )
     return;
-  const command = args.command.trim();
-  const wait = waitCommand.test(command);
+  const wait = getTimedWait(tool) !== undefined;
+  const command = wait ? '' : args.command.trim();
   if (!wait && !probeCommand.test(command)) return;
   return {
     probe: wait ? undefined : command,

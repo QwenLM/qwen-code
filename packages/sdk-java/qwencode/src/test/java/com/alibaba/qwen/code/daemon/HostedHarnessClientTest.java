@@ -1919,11 +1919,16 @@ class HostedHarnessClientTest {
                 create.crossWorkspaceDelegation(true).build().toJson().get("crossWorkspaceDelegation"));
         assertFalse(new LoadHarnessSession(SESSION_ID).withCrossWorkspaceDelegation(false).toJson()
                 .containsKey("crossWorkspaceDelegation"));
-        var allowed = new LoadHarnessSession(SESSION_ID).withCrossWorkspaceDelegation(true);
+        assertFalse(create.build().toJson().containsKey("sameWorkspaceWorktreeDelegation"));
+        assertEquals(Boolean.TRUE, create.sameWorkspaceWorktreeDelegation(true).build().toJson()
+                .get("sameWorkspaceWorktreeDelegation"));
+        var allowed = new LoadHarnessSession(SESSION_ID).withCrossWorkspaceDelegation(true)
+                .withSameWorkspaceWorktreeDelegation(true);
         for (var load : List.of(allowed, allowed.withChildWorkspaces(true), allowed.withForegroundOnly(false),
                 allowed.withAskUserQuestionEnabled(false), allowed.forLifecycle("op-1", 3),
                 allowed.withStoppedMessages())) {
             assertEquals(Boolean.TRUE, load.toJson().get("crossWorkspaceDelegation"));
+            assertEquals(Boolean.TRUE, load.toJson().get("sameWorkspaceWorktreeDelegation"));
         }
     }
 

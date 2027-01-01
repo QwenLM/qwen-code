@@ -33,12 +33,18 @@ export const ExternalWorkspaceExecutionBadge = React.forwardRef<
       : mode === 'external-shell-disabled'
         ? copy.sessionModeExternalShellDisabled
         : copy.sessionModeExternalFiles;
-  const tooltip =
+  const agentTooltip =
     mode === 'external-shell'
       ? copy.sessionModeExternalShellTooltip
       : mode === 'external-shell-disabled'
         ? copy.sessionModeExternalShellDisabledReason
         : copy.sessionModeExternalFilesTooltip;
+  const userControlsTooltip = copy.sessionModeExternalUserControls({
+    terminal: summary.capabilities.terminal === true,
+    userShell: summary.capabilities.userShell === true,
+  });
+  const separator = language === 'zh-CN' || language === 'zh-TW' ? '' : ' ';
+  const tooltip = `${agentTooltip}${separator}${userControlsTooltip}`;
   const variant =
     mode === 'external-shell'
       ? 'secondary'
