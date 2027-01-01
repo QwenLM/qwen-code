@@ -83,6 +83,46 @@ qwen backup create --to "$target" "${opts[@]}" --managed-data-dir /srv/managed
 
 这份独立的 `managed` 快照包含 `database/managed.mv.db`、私有 `state.json`、`storage-meta.json` 和备份清单。不包含普通数据、工作区内容或 MySQL。导入的项目和其他文件系统状态需另行保存；MySQL 请使用数据库原生备份工具，并保留配套的 Managed 目录。为 `backups/` 下的临时私有数据库副本预留空间。不要用系统生成的 `portable-*` 命名方式存放自己的副本，后续导出可能清理遗留副本。
 
+## 选择只读检查方式
+
+查询单个仓库时，沿用[准备仓库](#准备仓库)中的 `target` 和 `opts`：传入 `--from`、`--repository-id` 和 `--key-file`，仅 OSS 还需传入 `--oss-region` 和 `--oss-credentials-file`。在 POSIX 上，密钥文件不能给组或其他用户授予任何权限。使用 OSS 或 `status --backup-config` 时，还必须通过上文所述的 POSIX 属主和各级父目录检查。
+
+只读查询 OSS 时，给 STS 凭据授予列举仓库前缀下 `snapshots/`、读取 `repository.json` 和清单的权限。只有 `doctor` 还需读取 `objects/` 下被引用的数据块。这些查询均不需要写入、删除或 `GetBucketVersioning` 权限。
+
+**清单可读不代表快照可恢复。** `status`、`list` 和 `list --stats` 只认证可见清单，不读取数据块，无法发现数据块缺失或未发布的对象。列举也不是原子操作。
+
+**最近一次备份是什么时候？** 用 `status` 查询单个仓库：
+
+```bash
+qwen backup status --from "$target" "${opts[@]}"
+```
+
+也可以在 POSIX 上用[私有调度配置](#定时备份普通数据)替代**全部**仓库参数，配置可包含目录目标、OSS 目标或两者：
+
+```bash
+qwen backup status --backup-config /srv/private/schedule.json
+```
+
+JSON 报告标明 `"verification": "manifests-only"`。请按配置顺序逐项对应 `targets`，报告不含名称或目标 ID。`snapshotCount` 只统计通过认证的清单。`latest` 给出最新一份的 `snapshotId`、`createdAt` 和 `ageSeconds`。比较的是创建时间而非完成时间，手动快照和 Managed 快照也算在内。结果不反映守护进程运行状态、下次执行时间或历史失败记录。
+
+- **退出 0**：直接查询时为 `available`（不设时限），或配置中的所有目标均为 `fresh`。距最新快照创建超过 `intervalMinutes` 分钟才为 `stale`。`ageSeconds` 虽向下取整，判断仍精确到毫秒。
+- **退出 1，有报告**：任一目标为 `stale`、`empty`（无快照）、`incomplete`（跳过部分清单，或时间戳在未来，后一种情况显示 `"ageSeconds": null`）或 `unavailable`（例如密钥错误、缺少 OSS 参数、OSS 凭据无效或过期、`intervalMinutes` 无效、存储出错或清单全部不可读）。`unavailable` 不含计数或错误详情，后续目标仍会检查。
+- **退出 1，无报告**：直接查询时检查是否缺少 `--from`、`--repository-id` 或 `--key-file`。这些参数及 OSS 参数均不能与 `--backup-config` 混用。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
+
+**该恢复哪份快照？** [用 `list`](#恢复到新目录) 比较 `snapshotId`、`createdAt`、`sources` 和 `fileCount`。数组不按日期排序。退出 0 既可能返回空数组 `[]`，也可能只返回部分结果并在 stderr 告警。只有取回清单后解码或校验失败才能跳过。若全部清单都被跳过、已列出的清单消失、存储或分页出错，`list` 退出 1。
+
+**快照大小如何变化？**
+
+```bash
+qwen backup list --stats --from "$target" "${opts[@]}"
+```
+
+报告标明 `"dataBlocksVerified": false`，`snapshots` 按 `createdAt` 从早到晚排序（按 UTC 毫秒），同一毫秒内按小写十六进制 `snapshotId` 的码位升序排列（与区域设置无关）。每行增加 `logicalBytes`（明文文件大小之和）和 `growthBytes`（本次减去上次，可为负，首行为 `null`）。`totalLogicalBytes` 在每份快照中重复计算相同内容。**不要用这些数值估算磁盘占用或 OSS 费用。**
+
+完整报告退出 0，空仓库也一样（`snapshotCount` 和 `totalLogicalBytes` 均为零）。与普通 `list` 不同，哪怕只有一份清单无效，统计也会退出 1，不返回部分报告。已列出的清单缺失、读取或列举失败、总数超过 `Number.MAX_SAFE_INTEGER` 时也一样。
+
+**数据块是否完好？** [运行 `doctor`](#只校验仓库而不恢复) 校验可见快照及其数据块。在 Linux 上可加 `--restore-parent DIR` 检查中断的恢复暂存。只有 `"ok": true` 才退出 0；退出 1 也可能是仓库为空、发现残留、扫描起点被拒或检查未完成。即使校验通过，也无法发现历史缺失，不能替代恢复演练。
+
 ## 恢复到新目录
 
 在可信恢复主机上重新指定原仓库和密钥。若设置损坏导致无法列举或恢复，请将 `QWEN_RUNTIME_DIR` 显式设为运行时目录的绝对路径。同时检查标准输出和标准错误：
@@ -117,7 +157,9 @@ qwen backup restore 22222222222222222222222222222222 --from "$target" "${opts[@]
 qwen backup doctor --from "$target" "${opts[@]}"
 ```
 
-它把仓库暴露的每个快照（包括清单不可读、被 `list` 跳过的那些）所引用的每一块数据，按恢复校验流程完整读一遍，且不写任何东西：不修复、不删除、不落盘恢复。退出 0 且 `"ok": true` 表示所有快照都端到端通过认证。退出 1 有多种成因，其中与快照有关的那一类由 `integrity` 说明；`failedSnapshotIds` 只在确有快照失败时列出损坏的快照——空仓库与仅有残留发现时它是空数组，列举提前停止时它只含停止前已看过且确实失败的那些。空仓库、清单不可读、摘要不符或列举不完整，绝不会报告健康。`verified` 是通过认证的快照数；`applicationRestart` 始终是 `"not-checked"`，所以校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。`scope` 随每次报告一同输出，说明本次运行覆盖与未覆盖什么。不可用的 `--restore-parent` 同样退出 1，但只给消息、完全没有报告——见下文。
+`doctor` 先检查每份列出的清单，再按恢复校验流程逐块读取其引用的数据。遇到 `list` 会跳过的不可读清单时，对应快照直接判为失败，无法检查它的数据块。整个过程不修复、不删除、不恢复文件。
+
+退出 0 且 `"ok": true` 表示所有可见快照都端到端通过认证。退出 1 且有报告时，先看 `integrity`：`empty` 表示无快照，`failed` 表示至少一份快照校验失败，`incomplete` 表示列举提前停止。`failedSnapshotIds` 只列出实际检查过且校验失败的快照，空仓库或仅因残留导致失败时为空数组。即使 `integrity: "verified"`，发现残留、扫描被拒或未完成也会退出 1。`verified` 是通过认证的快照数；`applicationRestart` 始终是 `"not-checked"`，所以校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。`scope` 随每次报告一同输出，说明本次运行覆盖与未覆盖什么。不可用的 `--restore-parent` 同样退出 1，但只给消息、完全没有报告——见下文。
 
 再加 `--restore-parent DIR`——承载恢复目标的目录，也就是 `--to` 或 `--managed-data-dir` 的父目录——可同时报告**该目录下**中断的恢复暂存。恢复目标不可能位于仓库之内，所以仓库那一侧只报告发布残留。该父目录必须已存在且是规范目录：相对路径、含 `..`、不存在或不是目录、或是符号链接，都会在读取任何东西之前被拒绝，只给消息、不产生报告——与密钥错误或运行时根未配置（`QWEN_RUNTIME_DIR`，见上文 `list` 一节）形态相同，请读 stderr。文件系统根与你家目录本身则在报告之内被拒绝：`restoreResidue: "unsafe"`，附一行 stderr，退出 1。
 

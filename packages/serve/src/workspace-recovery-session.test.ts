@@ -1175,6 +1175,46 @@ describe('verifyRecoverySession', () => {
     );
   });
 
+  it.each([
+    [{ files: [{ name: '.qwen/rules/a.md', text: 'A' }] }, ['a'], undefined],
+    [{ files: [{ name: '.qwen/rules/a.md' }] }, ['a'], 'rules are invalid'],
+    [{ files: [] }, ['a', 'a'], 'active rules are invalid'],
+    [{ files: [], pad: 'x'.repeat(1024 * 1024) }, ['a'], 'rules exceed 1 MiB'],
+  ])(
+    'verifies the pinned rules and the active ones: %.60j %j',
+    async (rules, active, error) => {
+      const bytes = Buffer.from(JSON.stringify(rules));
+      const workspaceRulesRef: ManagedSessionDurableRef = {
+        resourceId: 'workspace-rules',
+        kind: 'managed-workspace-rules',
+        schemaVersion: 1,
+        byteLength: bytes.length,
+        digest: hash(bytes),
+      };
+      const f = fixture({
+        toolProfile: 'hosted-workspace-files/1',
+        workspaceRulesRef,
+      });
+      f.resources.set(workspaceRulesRef.resourceId, bytes);
+      f.append([
+        f.event('domain.committed', {
+          domain: 'rules_state',
+          version: 1,
+          operationId: 'rules',
+          recordRef: f.resource('managed-rules_state', {
+            operationId: 'rules',
+            revision: 1,
+            previousRecordRef: null,
+            active,
+          }),
+        }),
+      ]);
+      const verified = verifyRecoverySession(f.source, f.io);
+      if (error) await expect(verified).rejects.toThrow(error);
+      else await expect(verified).resolves.toBeDefined();
+    },
+  );
+
   it('refuses agent instructions bytes that are not valid UTF-8 with a self-consistent digest', async () => {
     const bytes = Buffer.from([0xff, 0xfe, 0xfd]);
     const instructionsRef: ManagedSessionDurableRef = {

@@ -416,6 +416,10 @@ public class SurfaceAdmissionAcceptanceTest {
                 }
             }
             case INTERNAL_SIDE_QUERY -> expect(entry, null, 404, "side_query_not_found");
+            case INTERNAL_SESSION_IMPORT -> {
+                expect(entry, null, 403, "import_credential_invalid");
+                expect(entry, WRONG_TOKEN, 403, "import_credential_invalid");
+            }
             case CLIENT_FILES_OPERATOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
@@ -1895,6 +1899,7 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("sessionId", session);
         variables.put("messageId", "umsg_00000000-0000-4000-8000-000000000000");
         variables.put("queryId", "11111111-1111-4111-8111-111111111111");
+        variables.put("importId", "imp_0000000000000000");
         variables.put("operationId", (entry.capabilities().contains(Capability.MCP_MANAGEMENT) || entry.capabilities().contains(Capability.EXTENSION_CONFIG_GET)
                 || entry.capabilities().contains(Capability.EXTENSION_CONFIG_APPLY))
                 ? "11111111-1111-4111-8111-111111111111" : "op_0000000000000000");
@@ -2022,6 +2027,9 @@ public class SurfaceAdmissionAcceptanceTest {
         if (entry == SurfaceRegistry.PUBLIC_EXTENSION_SOURCE_LOOKUP) {
             request.header("Idempotency-Key", nextKey());
         }
+        if (entry == SurfaceRegistry.INTERNAL_SESSION_IMPORT_SOURCE) {
+            request.header("X-Qwen-Import-Claim-Generation", "1");
+        }
         if ("POST".equals(entry.method()) || "PATCH".equals(entry.method()) || "PUT".equals(entry.method())) {
             boolean octets = entry.capabilities().contains(
                     Capability.PUB_SEGMENT) || entry.capabilities().contains(
@@ -2043,6 +2051,9 @@ public class SurfaceAdmissionAcceptanceTest {
                     Capability.PUB_ADMISSION_PREPARE)) {
                 request.header("X-Qwen-Managed-Writer-Id", "writer-probe");
                 request.header("X-Qwen-Managed-Writer-Generation", "1");
+            }
+            if (entry.ruleClass() == RuleClass.INTERNAL_SESSION_IMPORT) {
+                return request.header("Authorization", "Bearer " + WRONG_TOKEN);
             }
             return request.header(WRITER_TOKEN, WRONG_TOKEN);
         }
@@ -2105,10 +2116,24 @@ public class SurfaceAdmissionAcceptanceTest {
                         : path.endsWith("/transactions") ? ",\"afterRevision\":0,\"limit\":1"
                         : path.endsWith("/resources/read") ? ",\"resourceId\":\"missing\"" : "") + "}";
             }
+            case STORE_SESSION_IMPORT -> {
+                String base = "\"workspaceId\":\"ws\",\"claimGeneration\":1";
+                String path = entry.template();
+                yield "{" + base + (path.endsWith("/heartbeat")
+                        ? ",\"phase\":\"INDEXING\",\"processedBytes\":0,\"totalBytes\":1"
+                        : path.endsWith("/public-batches")
+                                ? ",\"batchIndex\":0,\"totalBatches\":1"
+                        : path.endsWith(":complete")
+                                ? ",\"totalBytes\":1,\"totalTurns\":0,\"hotStartTurnIndex\":0,"
+                                        + "\"hotBoundaryKind\":\"empty\",\"committedSequence\":0"
+                        : path.endsWith(":fail")
+                                ? ",\"failureCode\":\"probe\",\"retryable\":false" : "") + "}";
+            }
             case MEMORY_STORE_CREATE, MEMORY_STORE_LIST -> "{}";
             case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
                     "{\"text\":\"probe\"}";
             case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";
+            case WORKSPACE_RULES_SYNC -> "{\"ruleFiles\":[]}";
             case MODEL_CATALOG_PUT -> "{\"models\":[]}";
             case STORE_MEMORY_QUERY -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"operation\":\"binding\"}";
             case SESSION_WORKTREE -> "{\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"worktreeId\":\"worktree-probe\",\"idempotencyKey\":\"cleanup-probe\"}";
