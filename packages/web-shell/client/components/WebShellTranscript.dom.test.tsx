@@ -10,6 +10,7 @@ import type {
   DaemonSessionArtifact,
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
+import { daemonToolBlockToToolCall } from '../adapters/transcriptToMessages';
 import type { ArtifactActionsRenderInfo } from '../customization';
 import { WebShellTranscript } from './WebShellTranscript';
 import { formatTimestamp } from './MessageTimestamp';
@@ -750,6 +751,27 @@ describe('WebShellTranscript DOM integration', () => {
     );
     expect(container.querySelector('pre')?.textContent).toBe('review');
   });
+
+  it.each(['skill manifest loader', 'Skills', 'review skill usage'])(
+    'does not reclassify ordinary tool %s as Skill',
+    (toolName) => {
+      const tool = daemonToolBlockToToolCall(
+        block({
+          id: 'ordinary-tool',
+          kind: 'tool',
+          toolCallId: 'call',
+          toolName,
+          title: toolName,
+          status: 'completed',
+          preview: { kind: 'generic', summary: 'tool' },
+          resultPreview: { kind: 'text', text: 'ordinary result' },
+        }) as DaemonToolTranscriptBlock,
+        true,
+      );
+      expect(tool.toolName).toBe(toolName);
+      expect(tool.rawOutput).toBe('ordinary result');
+    },
+  );
 
   it('hides an unproven native Skill identifier when query input and a Query preview row are present', () => {
     const { container } = render(

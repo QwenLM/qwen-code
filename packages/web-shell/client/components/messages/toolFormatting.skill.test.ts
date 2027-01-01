@@ -51,6 +51,11 @@ it.each([
   'ｐａｓｓｗｏｒｄ: hunter2',
   'secret value',
   'token value',
+  'access_token: abcdef123456',
+  'api_token: abcdef123456',
+  'id_token: abcdef',
+  'TOKEN_abc123def456',
+  'tokenizer benchmark notes',
   'Bearer abc',
   'authorization Basic YWJjZGVm',
   'Authorization: Basic YWJjZGVm',
@@ -224,6 +229,8 @@ it.each([
   'SSN 123456789',
   'SSN 123 45 6789',
   'OTP for the corporate account is 481920',
+  'access_token: abcdef123456',
+  'TOKEN_abc123def456',
 ])('screens credential-shaped Skill identifiers: %s', (value) => {
   expect(getToolDescription({ ...call, args: { skill: value } })).toBe('');
 });
