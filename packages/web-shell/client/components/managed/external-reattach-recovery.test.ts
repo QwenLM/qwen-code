@@ -366,12 +366,29 @@ describe('external reattach reason validation and error classification', () => {
     ],
     [
       409,
-      'unknown_conflict',
-      'managed.recovery.externalReattach.error.failed',
+      'runtime_binding_changed',
+      'managed.recovery.bindingChanged',
       false,
       true,
       false,
     ],
+    [
+      409,
+      'workspace_busy',
+      'managed.recovery.workspaceBusy',
+      false,
+      true,
+      false,
+    ],
+    [
+      503,
+      'personal_worker_offline',
+      'managed.recovery.workerOffline',
+      true,
+      false,
+      false,
+    ],
+    [409, 'unknown_conflict', 'managed.recovery.unknown', false, true, false],
   ] as const)(
     'classifies HTTP %i (%s) accurately',
     (

@@ -1,5 +1,8 @@
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
-import type { ManagedRecoveryMessageKey } from './managed-recovery-messages';
+import {
+  sessionFailureKey,
+  type ManagedRecoveryMessageKey,
+} from './managed-recovery-messages';
 
 export const EXTERNAL_REATTACH_REASON_MAX_LENGTH = 256;
 
@@ -171,7 +174,9 @@ export function classifyExternalReattachError(
     if (error.status === 503 || error.status === 429 || error.status >= 500) {
       return {
         ...base,
-        messageKey: 'managed.recovery.externalReattach.error.retryable',
+        messageKey:
+          sessionFailureKey(error.code) ??
+          'managed.recovery.externalReattach.error.retryable',
         retryable: true,
         shouldRefreshRecovery: false,
         clearIdempotencyKey: false,
@@ -179,7 +184,7 @@ export function classifyExternalReattachError(
     }
     return {
       ...base,
-      messageKey: 'managed.recovery.externalReattach.error.failed',
+      messageKey: sessionFailureKey(error.code) ?? 'managed.recovery.unknown',
       retryable: false,
       shouldRefreshRecovery: error.status === 409,
       clearIdempotencyKey: false,

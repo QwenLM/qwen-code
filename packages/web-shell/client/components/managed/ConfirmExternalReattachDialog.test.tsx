@@ -346,7 +346,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     expect(
       portalContainer.querySelector('[data-web-shell-external-reattach-error]')
         ?.textContent,
-    ).toContain('runtime_broker_busy');
+    ).toContain('retry this confirmation');
 
     // Editing away and back to the submitted reason keeps the same idempotencyKey.
     await act(async () => {
@@ -586,10 +586,9 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     );
     expect(alert?.getAttribute('role')).toBe('alert');
     expect(alert?.textContent).toContain('不要盲目重试');
-    expect(alert?.textContent).toContain(
-      'external_owner_recovery_active_execution',
+    expect(alert?.outerHTML).not.toMatch(
+      /external_owner_recovery_active_execution|req-active-1|Active execution exists/,
     );
-    expect(alert?.textContent).toContain('req-active-1');
     expect(
       portalContainer.querySelector<HTMLButtonElement>(
         '[data-web-shell-external-reattach-confirm]',

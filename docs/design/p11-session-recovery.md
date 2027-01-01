@@ -1,0 +1,15 @@
+# P11: Managed session failure guidance
+
+[English](p11-session-recovery.md) | [简体中文](p11-session-recovery.zh-CN.md)
+
+## Problem and scope
+
+`use-managed-recovery.ts` already scopes verdicts and polls. External reattachment already requires server permission and explicit confirmation. `ManagedSessionsPage.tsx` instead shows some opaque failure codes and submit diagnostics. Explain them in the existing message stream and reuse the same translations in `external-reattach-recovery.ts` and `ConfirmExternalReattachDialog.tsx` instead of rendering diagnostic identifiers, without changing requests, actions, permissions, retry policy or storage.
+
+## Decisions
+
+Use six local translations in `managed-recovery-messages.ts`. Match exact structured codes from the current summary, submission or recovery verdict: `personal_worker_offline` → check the Worker connection; `workspace_busy` → wait and refresh; `runtime_binding_changed` → refresh and reconnect when available; `runtime_broker_execution_unknown` or `ssh_runtime_outcome_unknown` → verify effects, never resubmit blindly. Keep the existing state guidance, including the uncertainty warning for `awaiting_evidence`. A failed recovery query means the control plane state could not be read, not that a Worker failed. Preserve known model guidance; never infer a cause from HTTP status, capability or free text.
+
+## Risks and acceptance
+
+A gateway code may be hidden by the provider. In that case show neutral guidance, not a guessed cause or raw diagnostics. Exercise the Managed browser fixture with intercepted HTTP, including narrow layout, failed read then recovery, switching sessions and no extra writes. Verify the smoke filter and focused tests. No backend or device changes. Open question: which deployments propagate specific Worker codes unchanged?

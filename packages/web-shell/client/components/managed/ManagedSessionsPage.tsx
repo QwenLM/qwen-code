@@ -22,7 +22,10 @@ import {
 import { createPortal } from 'react-dom';
 import { languageDirection, useI18n } from '../../i18n';
 import { modelShortcutKey, recordModelSwitch } from '../model-shortcuts';
-import { useManagedRecoveryText } from './managed-recovery-messages';
+import {
+  sessionFailureKey,
+  useManagedRecoveryText,
+} from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
@@ -1400,8 +1403,13 @@ function ManagedSessionsContent({
     () => messageProjector(detail.events, truncatedLabel),
     [messageProjector, detail.events, truncatedLabel],
   );
-  const failureMessage = summary?.failure
-    ? ((language === 'ar'
+  const failureMessage = !summary?.failure
+    ? undefined
+    : !Object.hasOwn(FAILURE_MESSAGES, summary.failure.code)
+      ? recoveryText(
+          sessionFailureKey(summary.failure.code) ?? 'managed.recovery.unknown',
+        )
+      : language === 'ar'
         ? FAILURE_AR_MESSAGES[
             summary.failure.code as keyof typeof FAILURE_MESSAGES
           ]
@@ -1419,8 +1427,7 @@ function ManagedSessionsContent({
                   : language === 'ru'
                     ? 3
                     : 0
-            ]) ?? summary.failure.message)
-    : undefined;
+            ];
   const currentLifecycleState =
     (sessionId ? lifecycle.states[sessionId] : undefined) ??
     fallbackLifecycleStateFromSummary(summary);
@@ -1428,6 +1435,11 @@ function ManagedSessionsContent({
     summary,
     currentLifecycleState,
   );
+  const reasonKey =
+    recovery.value?.state !== 'ready' && !recovery.error
+      ? sessionFailureKey(recovery.value?.reasonCode)
+      : undefined;
+  const recoveryReason = reasonKey && recoveryText(reasonKey);
   const recoveryError =
     recovery.value &&
     recovery.value.state !== 'ready' &&
@@ -1480,23 +1492,9 @@ function ManagedSessionsContent({
   const httpError =
     submitError instanceof JavaManagedAgentHttpError ? submitError : undefined;
   const submitMessage = submitError
-    ? [
-        t('chat.failedToSend'),
-        httpError ? httpError.serverMessage : submitError.message,
-        httpError &&
-          [
-            t('managed.errorDetails', {
-              status: httpError.status,
-              code: httpError.code,
-              requestId: httpError.requestId ?? '',
-            }),
-            httpError.traceId ? `Trace ID: ${httpError.traceId}` : undefined,
-          ]
-            .filter(Boolean)
-            .join(' · '),
-      ]
-        .filter(Boolean)
-        .join('\n')
+    ? `${t('chat.failedToSend')}\n${recoveryText(
+        sessionFailureKey(httpError?.code) ?? 'managed.recovery.unknown',
+      )}`
     : undefined;
   const requestFailure =
     requestError ?? (pendingHere && !busy ? t('managed.uncertain') : undefined);
@@ -1512,6 +1510,7 @@ function ManagedSessionsContent({
           detail.error,
           requestFailure,
           failureMessage,
+          recoveryReason,
           recoveryError,
           recoveryNotice,
         ].filter((message): message is string => Boolean(message)),
@@ -1542,7 +1541,7 @@ function ManagedSessionsContent({
           const isTurnError =
             summary?.phase === 'failed' && content === failureMessage;
           return {
-            id: `managed-error:${sessionId ?? 'new'}:${content}`,
+            id: `managed-error:${sessionId ?? 'new'}:${content === requestFailure && submitMessage ? 'submit' : content}`,
             role: 'system',
             variant: 'error',
             ...(isTurnError ? { source: 'turn_error' as const } : {}),
@@ -1564,6 +1563,7 @@ function ManagedSessionsContent({
     requestFailure,
     submitMessage,
     failureMessage,
+    recoveryReason,
     summary?.phase,
     recoveryError,
     recoveryNotice,

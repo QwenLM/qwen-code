@@ -360,11 +360,67 @@ async function installRecovery(
   return { errors, writes, summary, operation, operationReads };
 }
 
+test('recovery read failure clears without replay on a narrow screen @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  let unavailable = true;
+  let reading = false;
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const scenario = await installRecovery(page, false, {
+    async onSummaryGet() {
+      if (reading) await paused;
+      return false;
+    },
+    async onRecoveryQuery(route) {
+      if (!unavailable) return false;
+      reading = true;
+      await route.fulfill({
+        status: 503,
+        json: {
+          error: {
+            code: 'runtime_external_unavailable',
+            message: 'private-diagnostic',
+          },
+        },
+      });
+      return true;
+    },
+  });
+  const stream = page.locator('[data-web-shell-message-list]');
+  const notice = stream.getByText(/Could not read recovery status/);
+  await expect(notice).toBeInViewport();
+  await expect(stream).toContainText('Do not submit it again');
+  await expect(stream).not.toContainText(
+    /private-diagnostic|Worker is offline/,
+  );
+  expect(await notice.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await capture(page, 'p11-read-failed');
+  const healed = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/session-recovery/query') && response.ok(),
+  );
+  unavailable = false;
+  await healed;
+  resume();
+  await expect(notice).toHaveCount(0);
+  await expect(stream).toContainText('Do not submit it again');
+  expect(scenario.writes).toEqual([]);
+  expect(scenario.errors).toEqual([]);
+});
+
 test('recovery evidence controls sending even after Java failure @smoke', async ({
   page,
 }) => {
   const scenario = await installRecovery(page);
   const send = page.getByRole('button', { name: 'Send message', exact: true });
+  const warning = page.getByText(/Do not submit it again/);
+  await expect(warning).toBeVisible();
   await expect(send).toBeHidden();
   await expect(
     page.locator('[data-web-shell-composer-submit]'),
@@ -386,6 +442,7 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
     .locator('[data-web-shell-composer-editor] .cm-content')
     .fill('Verify effects before continuing');
   await expect(send).toBeEnabled();
+  await expect(warning).toHaveCount(0);
   expect(scenario.writes).toEqual([]);
   expect(scenario.errors).toEqual([]);
 });
@@ -902,7 +959,7 @@ async function retryInMessage(
   });
   await expect(
     page.locator('[data-web-shell-message-list] pre').filter({
-      hasText: 'No real execution in browser fixture',
+      hasText: /The cause is unknown|原因尚不明确/,
     }),
   ).toBeInViewport();
   await expectNoExtraErrors(page);
@@ -963,7 +1020,7 @@ for (const theme of ['light', 'dark'] as const) {
           expect(scenario.writes[0].path).toMatch(/\/turns\/submit$/);
           const error = stream
             .locator('pre')
-            .filter({ hasText: 'No real execution in browser fixture' });
+            .filter({ hasText: /The cause is unknown|原因尚不明确/ });
           await expect(error).toBeVisible();
           await expect(error).toHaveCount(1);
           await expect(error.locator('../..')).toHaveClass(/error/);
@@ -971,7 +1028,7 @@ for (const theme of ['light', 'dark'] as const) {
             page.getByText('No real execution in browser fixture', {
               exact: false,
             }),
-          ).toHaveCount(1);
+          ).toHaveCount(0);
           await retryInMessage(page, scenario, theme === 'light');
         } else {
           await expect(stream.locator('pre')).toHaveCount(0);
@@ -1006,7 +1063,7 @@ test('request failure stays in the message stream on a narrow English screen', a
   await send.click();
   const error = page
     .locator('[data-web-shell-message-list] pre')
-    .filter({ hasText: 'No real execution in browser fixture' });
+    .filter({ hasText: /The cause is unknown|原因尚不明确/ });
   await expect(error).toBeVisible();
   await expect(error).toHaveCount(1);
   await expect(error.locator('../..')).toHaveClass(/error/);
@@ -1165,6 +1222,41 @@ test.describe('reattach portrait layout at the compact breakpoint boundary', () 
     await assertLayout(761);
     expect(scenario.errors).toEqual([]);
   });
+});
+
+test('binding change explains reconnect without replaying confirmation @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    theme: 'light',
+    async onConfirm(route) {
+      await route.fulfill({
+        status: 409,
+        json: {
+          error: {
+            code: 'runtime_binding_changed',
+            message: 'private-diagnostic',
+            request_id: 'private-id',
+          },
+        },
+      });
+      return true;
+    },
+  });
+  await page.locator('[data-web-shell-external-reattach-trigger]').click();
+  const confirm = page.locator('[data-web-shell-external-reattach-confirm]');
+  await confirm.click();
+  const alert = page.locator('[data-web-shell-external-reattach-error]');
+  await expect(alert).toContainText('The runtime binding changed');
+  await expect(alert).toContainText('reconnect when available');
+  await expect(alert).not.toContainText(/private-|runtime_binding_changed/);
+  await expect(confirm).toBeDisabled();
+  await capture(page, 'p11-binding-changed');
+  await page.keyboard.press('Escape');
+  await expect(alert).toHaveCount(0);
+  expect(scenario.writes).toHaveLength(1);
+  expect(scenario.errors).toEqual([]);
 });
 
 test('keeps a refused confirmation entry hidden after the dialog closes when refresh fails @smoke', async ({

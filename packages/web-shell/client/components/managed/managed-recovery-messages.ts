@@ -10,7 +10,7 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.explanation.recovering':
     'The original Turn is being reconciled. New input will be available after its outcome is confirmed.',
   'managed.recovery.explanation.awaiting_evidence':
-    'The original command may have run. Checking its outcome will not run it again.',
+    'The command may have run. Do not submit it again. Check the result first.',
   'managed.recovery.explanation.cleanup_pending':
     'Confirmed results are retained. New input is waiting for the original execution resources to finish cleanup.',
   'managed.recovery.explanation.ready':
@@ -24,7 +24,15 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.handoff': 'Continue in a new Session',
   'managed.recovery.diagnostics': 'Recovery details',
   'managed.recovery.requestFailed':
-    'The latest recovery state could not be confirmed. Existing restrictions remain in effect.',
+    'Could not read recovery status from the control plane. Existing restrictions remain in effect. Refresh the session later.',
+  'managed.recovery.workerOffline':
+    'The Worker is offline. Check its connection, then refresh the session.',
+  'managed.recovery.workspaceBusy':
+    'The workspace is in use. Wait for it to become available, then refresh the session.',
+  'managed.recovery.bindingChanged':
+    'The runtime binding changed. Refresh the session and reconnect when available.',
+  'managed.recovery.unknown':
+    'The cause is unknown. Refresh the session and check its status before continuing.',
   'managed.recovery.cancel.stopping':
     'Stop requested; waiting for confirmation.',
   'managed.recovery.cancel.unconfirmed':
@@ -86,15 +94,13 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.externalReattach.error.sessionEnded':
     'This Session is no longer active and cannot be reattached.',
   'managed.recovery.externalReattach.error.retryable':
-    'The server is busy or still scanning recovery state. You can safely retry this confirmation.',
+    'Confirmation could not be verified. Check the session before you retry this confirmation.',
   'managed.recovery.externalReattach.error.forbidden':
     'You do not have permission to confirm recovery for this Session. Only the private workspace owner can perform this action.',
   'managed.recovery.externalReattach.error.notFound':
     'This Session was not found or is no longer accessible.',
   'managed.recovery.externalReattach.error.invalidRequest':
     'The confirmation request was rejected because the input is invalid. Check the reason text and try again.',
-  'managed.recovery.externalReattach.error.failed':
-    'Could not confirm device restart and reattach. Check the details below before retrying.',
   'managed.recovery.externalReattach.error.unconfirmed':
     'Confirmation was not acknowledged in time. Check the Session state before retrying; retrying is safe and reuses the same idempotency key.',
   'managed.recovery.externalReattach.error.unconfirmedChanged':
@@ -116,7 +122,7 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
   'managed.recovery.explanation.recovering':
     '元のターンを照合中です。結果が確定すると、新しい入力ができるようになります。',
   'managed.recovery.explanation.awaiting_evidence':
-    '元のコマンドは実行された可能性があります。結果を確認しても再実行されることはありません。',
+    'コマンドは実行された可能性があります。再送せず、まず結果を確認してください。',
   'managed.recovery.explanation.cleanup_pending':
     '確定した結果は保持されます。新しい入力は、元の実行リソースがクリーンアップを完了するまで待機しています。',
   'managed.recovery.explanation.ready':
@@ -130,7 +136,15 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
   'managed.recovery.handoff': '新しいセッションで続行',
   'managed.recovery.diagnostics': '復旧の詳細',
   'managed.recovery.requestFailed':
-    '最新の復旧状態を確認できませんでした。既存の制限は引き続き有効です。',
+    'コントロールプレーンから復旧状態を読み取れませんでした。制限は継続します。後でセッションを更新してください。',
+  'managed.recovery.workerOffline':
+    'Worker はオフラインです。接続を確認してセッションを更新してください。',
+  'managed.recovery.workspaceBusy':
+    'ワークスペースは使用中です。空いてからセッションを更新してください。',
+  'managed.recovery.bindingChanged':
+    'ランタイムの紐付けが変わりました。セッションを更新し、可能になったら再接続してください。',
+  'managed.recovery.unknown':
+    '原因は不明です。セッションを更新し、状態を確認してから続けてください。',
   'managed.recovery.cancel.stopping':
     '停止を要求しました。確認を待っています。',
   'managed.recovery.cancel.unconfirmed': '停止の結果はまだ確認されていません。',
@@ -190,15 +204,13 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
   'managed.recovery.externalReattach.error.sessionEnded':
     'このセッションはすでに終了しているため、再接続できません。',
   'managed.recovery.externalReattach.error.retryable':
-    'サーバーが混雑しているか、復旧状態の確認が進行中です。この確定操作は安全に再試行できます。',
+    '確定結果が不明です。再試行の前にセッションの状態を確認してください。',
   'managed.recovery.externalReattach.error.forbidden':
     'このセッションの復旧を確定する権限がありません。プライベートワークスペースの所有者のみが実行できます。',
   'managed.recovery.externalReattach.error.notFound':
     'このセッションが見つからないか、アクセスできなくなっています。',
   'managed.recovery.externalReattach.error.invalidRequest':
     '入力内容が無効なため確定リクエストが拒否されました。理由の内容を確認して再試行してください。',
-  'managed.recovery.externalReattach.error.failed':
-    'デバイス再起動と再接続の確定に失敗しました。下の詳細を確認してください。',
   'managed.recovery.externalReattach.error.unconfirmed':
     '確認結果を時間内に受け取れませんでした。再試行する前にセッションの状態を確認してください。再試行は安全で、同じ冪等キーを再利用します。',
   'managed.recovery.externalReattach.error.unconfirmedChanged':
@@ -218,7 +230,7 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.explanation.recovering':
     '正在核对原轮次；确认结果后才能接收下一条消息。',
   'managed.recovery.explanation.awaiting_evidence':
-    '原命令可能已经执行，重新检查只核对结果，不会重跑命令。',
+    '原命令可能已经执行，结果尚未确认。请勿重复提交，先核对执行结果。',
   'managed.recovery.explanation.cleanup_pending':
     '已确认的结果会保留；原执行资源清理完成后，才能继续发送。',
   'managed.recovery.explanation.ready': '现在可以在原会话发送下一条消息。',
@@ -231,7 +243,14 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.handoff': '在新会话继续',
   'managed.recovery.diagnostics': '恢复详情',
   'managed.recovery.requestFailed':
-    '未能确认最新恢复状态，现有执行限制仍然生效。',
+    '无法从控制面读取恢复状态。现有限制仍然生效，请稍后刷新会话。',
+  'managed.recovery.workerOffline':
+    'Worker 已离线。请检查其连接，然后刷新会话。',
+  'managed.recovery.workspaceBusy':
+    '工作区正被占用。请等待工作区空闲后刷新会话。',
+  'managed.recovery.bindingChanged':
+    '运行环境绑定已变更。请刷新会话，在可以重连时重新连接。',
+  'managed.recovery.unknown': '原因尚不明确。请刷新会话，核对状态后再继续。',
   'managed.recovery.cancel.stopping': '停止请求已提交，正在等待确认。',
   'managed.recovery.cancel.unconfirmed': '尚未确认原执行已经停止。',
   'managed.recovery.cancel.failed': '取消未完成，请先核对当前轮次状态。',
@@ -288,15 +307,13 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.externalReattach.error.sessionEnded':
     '原会话已结束，无法再执行重新挂载。',
   'managed.recovery.externalReattach.error.retryable':
-    '服务端繁忙或恢复扫描尚未完成，您可以安全地重试本次确认。',
+    '尚未核实确认结果。请先检查会话状态，再决定是否重试本次确认。',
   'managed.recovery.externalReattach.error.forbidden':
     '您没有权限确认此会话的恢复，仅私有工作区归属者可执行该操作。',
   'managed.recovery.externalReattach.error.notFound':
     '未找到此会话，或当前无法访问。',
   'managed.recovery.externalReattach.error.invalidRequest':
     '确认请求参数无效，请检查原因内容后重试。',
-  'managed.recovery.externalReattach.error.failed':
-    '确认设备重启并重新挂载失败，请先查看下方错误信息。',
   'managed.recovery.externalReattach.error.unconfirmed':
     '确认结果未及时收到。请先查看会话状态再重试；重试是安全的，并会复用同一个幂等键。',
   'managed.recovery.externalReattach.error.unconfirmedChanged':
@@ -316,7 +333,7 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.explanation.recovering':
     '正在核對原輪次；確認結果後才能接收下一條訊息。',
   'managed.recovery.explanation.awaiting_evidence':
-    '原命令可能已經執行，重新檢查只核對結果，不會重跑命令。',
+    '原命令可能已經執行，結果尚未確認。請勿重複提交，先核對執行結果。',
   'managed.recovery.explanation.cleanup_pending':
     '已確認的結果會保留；原執行資源清理完成後，才能繼續傳送。',
   'managed.recovery.explanation.ready': '現在可以在原會話傳送下一條訊息。',
@@ -329,7 +346,15 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.handoff': '在新會話繼續',
   'managed.recovery.diagnostics': '恢復詳情',
   'managed.recovery.requestFailed':
-    '未能確認最新恢復狀態，現有執行限制仍然生效。',
+    '無法從控制平面讀取恢復狀態。現有限制仍然生效，請稍後重新整理會話。',
+  'managed.recovery.workerOffline':
+    'Worker 已離線。請檢查其連線，然後重新整理會話。',
+  'managed.recovery.workspaceBusy':
+    '工作區正在使用中。請等待工作區可用後重新整理會話。',
+  'managed.recovery.bindingChanged':
+    '執行環境繫結已變更。請重新整理會話，待可用時重新連線。',
+  'managed.recovery.unknown':
+    '原因尚不明確。請重新整理會話，確認狀態後再繼續。',
   'managed.recovery.cancel.stopping': '停止請求已提交，正在等待確認。',
   'managed.recovery.cancel.unconfirmed': '尚未確認原執行已經停止。',
   'managed.recovery.cancel.failed': '取消未完成，請先核對當前輪次狀態。',
@@ -386,15 +411,13 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.externalReattach.error.sessionEnded':
     '原會話已結束，無法再執行重新掛載。',
   'managed.recovery.externalReattach.error.retryable':
-    '服務端繁忙或恢復掃描尚未完成，您可以安全地重試本次確認。',
+    '尚未核實確認結果。請先檢查會話狀態，再決定是否重試本次確認。',
   'managed.recovery.externalReattach.error.forbidden':
     '您沒有權限確認此會話的恢復，僅私有工作區歸屬者可執行該操作。',
   'managed.recovery.externalReattach.error.notFound':
     '找不到此會話，或目前無法存取。',
   'managed.recovery.externalReattach.error.invalidRequest':
     '確認請求參數無效，請檢查原因內容後重試。',
-  'managed.recovery.externalReattach.error.failed':
-    '確認裝置重啟並重新掛載失敗，請先檢視下方錯誤訊息。',
   'managed.recovery.externalReattach.error.unconfirmed':
     '確認結果未及時收到。請先查看會話狀態再重試；重試是安全的，並會重用同一個冪等鍵。',
   'managed.recovery.externalReattach.error.unconfirmedChanged':
@@ -416,7 +439,7 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
   'managed.recovery.explanation.recovering':
     'Исходный ход сверяется. Новый ввод станет доступен после подтверждения результата.',
   'managed.recovery.explanation.awaiting_evidence':
-    'Исходная команда могла уже выполниться. Проверка результата не запустит её снова.',
+    'Команда могла выполниться. Не отправляйте её повторно. Сначала проверьте результат.',
   'managed.recovery.explanation.cleanup_pending':
     'Подтверждённые результаты сохранены. Новый ввод ждёт завершения очистки исходных ресурсов выполнения.',
   'managed.recovery.explanation.ready':
@@ -430,7 +453,15 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
   'managed.recovery.handoff': 'Продолжить в новой сессии',
   'managed.recovery.diagnostics': 'Сведения о восстановлении',
   'managed.recovery.requestFailed':
-    'Не удалось подтвердить последнее состояние восстановления. Текущие ограничения остаются в силе.',
+    'Не удалось получить статус восстановления от службы управления. Ограничения сохраняются. Обновите сеанс позже.',
+  'managed.recovery.workerOffline':
+    'Worker не в сети. Проверьте подключение и обновите сеанс.',
+  'managed.recovery.workspaceBusy':
+    'Рабочая область занята. Дождитесь освобождения и обновите сеанс.',
+  'managed.recovery.bindingChanged':
+    'Привязка среды выполнения изменилась. Обновите сеанс и подключитесь заново, когда это станет возможно.',
+  'managed.recovery.unknown':
+    'Причина неизвестна. Обновите сеанс и проверьте его состояние, прежде чем продолжить.',
   'managed.recovery.cancel.stopping':
     'Остановка запрошена; ожидается подтверждение.',
   'managed.recovery.cancel.unconfirmed':
@@ -494,15 +525,13 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
   'managed.recovery.externalReattach.error.sessionEnded':
     'Эта сессия больше не активна и не может быть переподключена.',
   'managed.recovery.externalReattach.error.retryable':
-    'Сервер занят или проверка состояния восстановления ещё не завершена. Можно безопасно повторить подтверждение.',
+    'Результат подтверждения неизвестен. Проверьте состояние сеанса перед повторным подтверждением.',
   'managed.recovery.externalReattach.error.forbidden':
     'У вас нет прав на подтверждение восстановления этой сессии. Это действие доступно только владельцу приватного рабочего пространства.',
   'managed.recovery.externalReattach.error.notFound':
     'Эта сессия не найдена или больше недоступна.',
   'managed.recovery.externalReattach.error.invalidRequest':
     'Запрос подтверждения отклонён из-за некорректных параметров. Проверьте текст причины и повторите.',
-  'managed.recovery.externalReattach.error.failed':
-    'Не удалось подтвердить перезапуск устройства и переподключение. Проверьте сведения ниже.',
   'managed.recovery.externalReattach.error.unconfirmed':
     'Подтверждение не получено вовремя. Проверьте состояние сессии перед повтором; повтор безопасен и использует тот же ключ идемпотентности.',
   'managed.recovery.externalReattach.error.unconfirmedChanged':
@@ -522,7 +551,7 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.explanation.recovering':
     'يجري التوفيق بين الدور الأصلي والسجل. سيتاح الإدخال الجديد بعد تأكيد النتيجة.',
   'managed.recovery.explanation.awaiting_evidence':
-    'ربما يكون الأمر الأصلي قد نُفّذ بالفعل. لن يعيد التحقق من نتيجته تشغيله مرة أخرى.',
+    'ربما نُفّذ الأمر بالفعل. لا تعِد إرساله. تحقّق من النتيجة أولًا.',
   'managed.recovery.explanation.cleanup_pending':
     'تم الاحتفاظ بالنتائج المؤكدة. ينتظر الإدخال الجديد انتهاء تنظيف موارد التنفيذ الأصلية.',
   'managed.recovery.explanation.ready':
@@ -536,7 +565,15 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.handoff': 'المتابعة في جلسة جديدة',
   'managed.recovery.diagnostics': 'تفاصيل الاسترداد',
   'managed.recovery.requestFailed':
-    'تعذر تأكيد أحدث حالة استرداد. وتبقى القيود الحالية سارية.',
+    'تعذّرت قراءة حالة الاسترداد من مستوى التحكم. تبقى القيود سارية. حدّث الجلسة لاحقًا.',
+  'managed.recovery.workerOffline':
+    'العامل غير متصل. تحقّق من اتصاله ثم حدّث الجلسة.',
+  'managed.recovery.workspaceBusy':
+    'مساحة العمل قيد الاستخدام. انتظر حتى تتاح ثم حدّث الجلسة.',
+  'managed.recovery.bindingChanged':
+    'تغيّر ارتباط بيئة التشغيل. حدّث الجلسة وأعد الاتصال عندما يصبح ذلك متاحًا.',
+  'managed.recovery.unknown':
+    'السبب غير معروف. حدّث الجلسة وتحقّق من حالتها قبل المتابعة.',
   'managed.recovery.cancel.stopping': 'تم طلب الإيقاف؛ في انتظار التأكيد.',
   'managed.recovery.cancel.unconfirmed': 'لم يتم تأكيد نتيجة الإيقاف بعد.',
   'managed.recovery.cancel.failed':
@@ -596,15 +633,13 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.externalReattach.error.sessionEnded':
     'لم تعد هذه الجلسة نشطة ولا يمكن إعادة ربطها.',
   'managed.recovery.externalReattach.error.retryable':
-    'الخادم مشغول أو لا يزال يفحص حالة الاسترداد. يمكنك إعادة محاولة هذا التأكيد بأمان.',
+    'تعذّر التحقّق من نتيجة التأكيد. تحقّق من حالة الجلسة قبل إعادة التأكيد.',
   'managed.recovery.externalReattach.error.forbidden':
     'ليس لديك صلاحية تأكيد استرداد هذه الجلسة. لا يمكن تنفيذ هذا الإجراء إلا من قِبل مالك مساحة العمل الخاصة.',
   'managed.recovery.externalReattach.error.notFound':
     'لم يتم العثور على هذه الجلسة أو لم تعد متاحة.',
   'managed.recovery.externalReattach.error.invalidRequest':
     'تم رفض طلب التأكيد لأن المدخلات غير صالحة. تحقق من نص السبب وحاول مجدداً.',
-  'managed.recovery.externalReattach.error.failed':
-    'تعذّر تأكيد إعادة تشغيل الجهاز وإعادة الربط. راجع التفاصيل أدناه قبل المحاولة مجدداً.',
   'managed.recovery.externalReattach.error.unconfirmed':
     'لم يتم تأكيد النتيجة في الوقت المحدد. تحقق من حالة الجلسة قبل إعادة المحاولة؛ إعادة المحاولة آمنة وتعيد استخدام نفس مفتاح عدم التكرار.',
   'managed.recovery.externalReattach.error.unconfirmedChanged':
@@ -614,6 +649,24 @@ import { useI18n } from '../../i18n';
 
 export type ManagedRecoveryMessageKey =
   keyof typeof MANAGED_RECOVERY_MESSAGES_EN;
+
+export function sessionFailureKey(
+  code: string | undefined,
+): ManagedRecoveryMessageKey | undefined {
+  switch (code) {
+    case 'personal_worker_offline':
+      return 'managed.recovery.workerOffline';
+    case 'workspace_busy':
+      return 'managed.recovery.workspaceBusy';
+    case 'runtime_binding_changed':
+      return 'managed.recovery.bindingChanged';
+    case 'runtime_broker_execution_unknown':
+    case 'ssh_runtime_outcome_unknown':
+      return 'managed.recovery.explanation.awaiting_evidence';
+    default:
+      return undefined;
+  }
+}
 
 export function useManagedRecoveryText() {
   const { language } = useI18n();
