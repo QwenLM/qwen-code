@@ -47,7 +47,23 @@ on:
         default: false
 
 concurrency:
-  group: '${{ github.workflow }}'
+  # `build` auto-computes the next `@qwen-code/sdk` patch from npm before
+  # `publish` runs, so concurrent stable runs would pick the same version and
+  # collide. Keep real publishes serialized per channel while isolating skipped
+  # release events (per tag) and dry runs (per run).
+  group: >-
+    ${{
+      github.event_name == 'release' && (
+        github.repository != 'QwenLM/qwen-code' ||
+        vars.RELEASE_SDK_SYNC_PUBLISH == 'false' ||
+        !startsWith(github.event.release.tag_name, 'v') ||
+        github.event.release.prerelease != false
+      ) && format('release-sdk-skip-{0}', github.event.release.tag_name) ||
+      inputs.dry_run && format('release-sdk-dry-{0}', github.run_id) ||
+      inputs.create_nightly_release && 'release-sdk-nightly' ||
+      inputs.create_preview_release && 'release-sdk-preview' ||
+      'release-sdk-stable'
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -366,6 +382,7 @@ jobs:
           OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
           OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
           OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
+          QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
       - name: 'Restore CLI into SDK (from npm)'
         if: "${{ steps.cli_source.outputs.mode == 'npm_latest' }}"

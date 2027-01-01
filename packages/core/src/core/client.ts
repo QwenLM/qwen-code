@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import {
   subscriptionQuotaFromError,
   type SubscriptionQuotaDisplay,
@@ -43,6 +44,7 @@ import type {
   Tool,
 } from '@google/genai';
 import { ImageGenerationReminder } from './image-generation-reminder.js';
+import * as fastStart from './session-start-hook-fast-path.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import {
   hasDeferredToolBridge,
@@ -155,13 +157,14 @@ import type {
 
 // Tools
 import type { RelevantAutoMemoryPromptResult } from '../memory/manager.js';
-import { AUTO_SKILL_THRESHOLD } from '../memory/manager.js';
+import { AUTO_SKILL_THRESHOLD } from '../memory/types.js';
 import {
   renderAutoMemoryFocusedSubtree,
   toAutoMemoryRef,
 } from '../memory/tree.js';
 import { isManagedMemoryPath } from '../memory/paths.js';
 import { isProjectSkillPath } from '../skills/skill-paths.js';
+import { resolveProjectSkillsAnchorRoot } from '../skills/skill-manager.js';
 import {
   ToolNames,
   canonicalToolName,
@@ -210,7 +213,7 @@ import type { UiTelemetryReplaySnapshot } from '../telemetry/uiTelemetry.js';
 import {
   saveCacheSafeParams,
   clearCacheSafeParams,
-} from '../agents/forkedAgent.js';
+} from '../agents/cache-safe-params.js';
 
 // Utilities
 import {
@@ -295,27 +298,8 @@ const MAX_RECENT_TOOL_NAMES_FOR_MEMORY = 20;
 const INITIAL_MEMORY_RECALL_WAIT_MS = 100;
 const MEMORY_RECALL_ABORT_WAIT_MS = 100;
 
-export enum SendMessageType {
-  UserQuery = 'userQuery',
-  ToolResult = 'toolResult',
-  /** User input appended at a sampling boundary within the active turn. */
-  Steer = 'steer',
-  Retry = 'retry',
-  Hook = 'hook',
-  /** Cron-fired prompt. Behaves like UserQuery but skips UserPromptSubmit hook. */
-  Cron = 'cron',
-  /** Background agent notification. Display item is added by the drain loop. */
-  Notification = 'notification',
-  /**
-   * A message delivered to the leader from a teammate. Behaves like a
-   * fresh top-level interaction (loop-detector reset + interaction span)
-   * but is not a user prompt — it does not bump commit attribution or get
-   * recorded as a user message.
-   */
-  Teammate = 'teammate',
-  /** Runtime-owned continuation for an active Goal. */
-  Goal = 'goal',
-}
+import { SendMessageType } from './send-message-type.js';
+export { SendMessageType };
 
 /** A host's reason to continue a turn whose response stopped. */
 export interface StopPolicy {
@@ -333,6 +317,7 @@ function hostContinuationOptions(
   options: SendMessageOptions | undefined,
 ): Partial<SendMessageOptions> {
   return {
+    ...(options?.toolCallCap && { toolCallCap: options.toolCallCap }),
     ...(options?.toolCallPreparations && { toolCallPreparations: true }),
     ...(options?.retractToolCallsOnRetry && { retractToolCallsOnRetry: true }),
     ...(options?.onChannelSample && {
@@ -479,6 +464,7 @@ export interface SendMessageOptions {
   type: SendMessageType;
   /** The caller already checked this UserQuery or dispatched it internally. */
   skipUserPromptSubmit?: true;
+  skillInvocation?: import('../services/user-input-record-payloads.js').SkillInvocation;
   /** User-submitted text captured before prompt expansion. */
   submittedPrompt?: string;
   /**
@@ -494,6 +480,8 @@ export interface SendMessageOptions {
    * model request; a blocked or failed admission never calls it.
    */
   onPromptAdmitted?: () => void;
+  /** Called when this send passes the client's session-turn limit. */
+  onSessionTurnAdmitted?: () => void;
   /**
    * {@link LlmClient.admitUserPrompt}'s verdict on this prompt, applied in
    * place of running UserPromptSubmit again. It is spent by the UserQuery
@@ -527,6 +515,8 @@ export interface SendMessageOptions {
    * attempt it replaces. Spent by the first request.
    */
   historyPromptId?: string;
+  /** A counter owned by a host that tracks its own turn boundaries. */
+  toolCallCap?: TurnToolCallCap;
   /** Also yield `ToolCallPreparation` for calls the model starts streaming. */
   toolCallPreparations?: boolean;
   /**
@@ -599,6 +589,7 @@ export interface SendMessageOptions {
    */
   retractToolCallsOnRetry?: boolean;
   onChannelSample?: LlmChatSendOptions['onChannelSample'];
+  reportAllHttpRetries?: boolean;
   /**
    * Stable model-availability ledger turn key for this send, when it differs
    * from the send's `prompt_id`. A headless runtime Goal run keeps the
@@ -734,6 +725,7 @@ type MainSessionPromptConfig = Pick<
       | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
+      | 'getPromptLocalSubSessionReachable'
       | 'getShellExecutionSandbox'
     >
   >;
@@ -762,6 +754,8 @@ export function getMainSessionBaseSystemPrompt(
           mainSession: true,
           declaredTools: config.getPromptToolSnapshot?.(),
           agentReachable: config.getPromptAgentReachable?.(),
+          localSubSessionReachable:
+            config.getPromptLocalSubSessionReachable?.(),
           executionSandboxFilesystem:
             config.getShellExecutionSandbox?.()?.filesystem,
           executionSandboxBackend:
@@ -827,6 +821,7 @@ export class LlmClient {
   );
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
+  private toolsInitialized = false;
   private readonly settledSteerInputs = new WeakSet<SteerInput>();
   private readonly interactionStartTypes = new Map<string, SendMessageType>();
   private readonly userPromptAdmissions = new WeakMap<
@@ -834,7 +829,7 @@ export class LlmClient {
     IssuedUserPromptAdmission
   >();
 
-  private readonly toolCallCap: TurnToolCallCap;
+  private readonly toolCallCaps = new Map<string, TurnToolCallCap>();
   // Prompt ids claimed by background interactions: concurrent `/btw` side
   // queries, Notification and Teammate sends. The CLI advances the prompt
   // counter for each, so their ids are unique (R6-1/R7-1 root fix). Their
@@ -919,17 +914,42 @@ export class LlmClient {
     this.skillRemindersInitialized = true;
   }
 
-  private agentReachable(declared: ReadonlySet<string | undefined>): boolean {
-    // Agent is direct-only in Code Mode; registration alone does not imply visibility.
+  private toolReachable(
+    name: string,
+    declared: ReadonlySet<string | undefined>,
+  ): boolean {
     return (
-      declared.has(ToolNames.AGENT) ||
+      declared.has(name) ||
       (this.config.getToolMode?.() !== ToolMode.CodeModeOnly &&
         hasDeferredToolBridge(declared) &&
         this.config
           .getToolRegistry()
           .getDeferredToolSummary()
-          .some((tool) => tool.name === ToolNames.AGENT))
+          .some((tool) => tool.name === name))
     );
+  }
+
+  private agentReachable(declared: ReadonlySet<string | undefined>): boolean {
+    // Agent is direct-only in Code Mode; registration alone does not imply visibility.
+    return this.toolReachable(ToolNames.AGENT, declared);
+  }
+
+  private syncLocalSubSessionReachable(
+    declared?: ReadonlySet<string | undefined>,
+  ): void {
+    const reachable =
+      Boolean(this.config.getSubSessionSpawner?.()) &&
+      this.toolReachable(
+        ToolNames.CREATE_SUB_SESSION,
+        declared ??
+          new Set(
+            this.config
+              .getToolRegistry()
+              .getFunctionDeclarations()
+              .map((d) => d.name),
+          ),
+      );
+    this.config.setPromptLocalSubSessionReachable?.(reachable);
   }
 
   private async visibleAgents(
@@ -985,9 +1005,7 @@ export class LlmClient {
   /** Cleanup checkpoint for long-running Hook continuations such as /goal. */
   private lastHookMicrocompactionTimestamp: number | null = null;
 
-  constructor(private readonly config: Config) {
-    this.toolCallCap = new TurnToolCallCap(config);
-  }
+  constructor(private readonly config: Config) {}
 
   private compressionObserver?: ChatCompressionObserver;
   private compressionObserverOptions?: ChatCompressionObserverOptions;
@@ -1011,6 +1029,10 @@ export class LlmClient {
     this.backgroundInteractionPromptIds.clear();
   }
 
+  clearToolCallCap(promptId: string): void {
+    this.toolCallCaps.delete(promptId);
+  }
+
   async initialize(
     sessionStartSource?: SessionStartSource,
     signal?: AbortSignal,
@@ -1031,6 +1053,7 @@ export class LlmClient {
       return;
     }
     this.interactionStartTypes.clear();
+    this.toolCallCaps.clear();
 
     // Check if we're resuming from a previous session
     if (restoreRuntime) {
@@ -1039,6 +1062,7 @@ export class LlmClient {
       for (const event of restoreRuntime.uiTelemetryEvents) {
         uiTelemetryService.addReplayedEvent(event, sessionId);
       }
+      await this.config.restoreSessionImages?.(restoreRuntime.apiHistory);
       this.seedRecentCompletedToolNamesFromHistory(restoreRuntime.apiHistory);
       await this.startChat(
         restoreRuntime.apiHistory,
@@ -1069,6 +1093,7 @@ export class LlmClient {
         resumedSessionData.conversation,
       );
       const resumedHistory = restored.apiHistory;
+      await this.config.restoreSessionImages?.(resumedHistory);
       this.seedRecentCompletedToolNamesFromHistory(resumedHistory);
       await this.startChat(
         resumedHistory,
@@ -1729,6 +1754,10 @@ export class LlmClient {
     this.forceFullIdeContext = true;
   }
 
+  hasSetTools(): boolean {
+    return this.toolsInitialized;
+  }
+
   async setTools(options: { skipHistoryReveal?: boolean } = {}): Promise<void> {
     if (!this.isInitialized()) {
       return;
@@ -1764,6 +1793,7 @@ export class LlmClient {
       ? [{ functionDeclarations: toolDeclarations }]
       : [];
     this.getChat().setTools(tools);
+    this.toolsInitialized = true;
     this.config.refreshWorkflowMode();
     this.queueAddedMcpToolsReminder(deferredTools ?? []);
     this.queueMcpServerInstructionsReminder(
@@ -2393,6 +2423,7 @@ export class LlmClient {
     this.lastHookMicrocompactionTimestamp = null;
     this.recentCompletedToolNames = [];
     this.interactionStartTypes.clear();
+    this.toolCallCaps.clear();
     // startChat() rewrites the chat to its initial state. Any prior
     // read_file tool results the FileReadCache still tracks are no
     // longer in history, so a follow-up Read would serve a placeholder
@@ -2484,7 +2515,9 @@ export class LlmClient {
           markApiHistoryDirectoryContext(context),
           markApiHistoryDirectoryContext(directoryContext),
         );
-        chat.setHistory(history, chat.getCompletedToolCallIds());
+        chat.setHistory(history, chat.getCompletedToolCallIds(), {
+          preserveCountedPrompt: true,
+        });
       } else {
         chat.addHistory(markApiHistoryDirectoryContext(context));
         chat.addHistory(markApiHistoryDirectoryContext(directoryContext));
@@ -2598,6 +2631,7 @@ export class LlmClient {
     this.getChat().setHistory(
       startupContext ? [startupContext, ...remaining] : remaining,
       this.getChat().getCompletedToolCallIds(),
+      { preserveCountedPrompt: true },
     );
   }
 
@@ -2659,6 +2693,7 @@ export class LlmClient {
       return;
     }
     await this.config.getToolRegistry().warmAll();
+    this.syncLocalSubSessionReachable();
     this.coreSystemPromptSource = undefined;
     this.chat.setSystemInstruction(this.getMainSessionSystemInstruction());
     if (this.lastSessionStartContext && this.lastSessionStartSource) {
@@ -3280,6 +3315,7 @@ export class LlmClient {
       this.config.setPromptToolSnapshot?.(declaredTools);
       const agentReachable = this.agentReachable(declaredTools);
       this.config.setPromptAgentReachable?.(agentReachable);
+      this.syncLocalSubSessionReachable(declaredTools);
       const agents = await profiler.time('agent_reminder_seed', () =>
         this.visibleAgents(agentReachable),
       );
@@ -3329,6 +3365,7 @@ export class LlmClient {
         this.compressionObserverOptions,
       );
       this.chat = chat;
+      this.toolsInitialized = false;
       const hasPrelude = history.length > (extraHistory?.length ?? 0);
       this.startupGitStatus.bindChat(chat, startupGitProbe, hasPrelude);
 
@@ -3359,7 +3396,13 @@ export class LlmClient {
 
       const sessionStartAdditionalContext = await profiler.time(
         'session_start_hook',
-        () => this.fireSessionStartHook(sessionStartSource, signal),
+        () =>
+          fastStart.runOrDeferSessionStartHooks(
+            this.config,
+            sessionStartSource,
+            () => this.fireSessionStartHook(sessionStartSource),
+            () => this.fireSessionStartHook(sessionStartSource, signal),
+          ),
       );
       this.lastSessionStartContext = sessionStartAdditionalContext;
       this.lastSessionStartSource = sessionStartAdditionalContext
@@ -3619,7 +3662,7 @@ export class LlmClient {
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.ToolResult
     ) {
-      const projectRoot = this.config.getProjectRoot();
+      const projectRoot = resolveProjectSkillsAnchorRoot(this.config);
       const sessionId = this.config.getSessionId();
       const mgr = this.config.getMemoryManager();
       const autoSkillEnabled = this.config.getAutoSkillEnabled();
@@ -3805,11 +3848,14 @@ export class LlmClient {
 
     if (args && SKILL_WRITE_TOOL_NAMES.has(toolName)) {
       const filePath = args['file_path'] ?? args['path'] ?? args['target_file'];
-      if (
-        typeof filePath === 'string' &&
-        isProjectSkillPath(filePath, this.config.getProjectRoot())
-      ) {
-        this.skillsModifiedInSession = true;
+      if (typeof filePath === 'string') {
+        const anchorRoot = resolveProjectSkillsAnchorRoot(this.config);
+        const resolvedPath = path.isAbsolute(filePath)
+          ? filePath
+          : path.resolve(this.config.getProjectRoot(), filePath);
+        if (isProjectSkillPath(resolvedPath, anchorRoot)) {
+          this.skillsModifiedInSession = true;
+        }
       }
     }
     this.toolCallCount += 1;
@@ -4099,6 +4145,7 @@ export class LlmClient {
       SendMessageType.UserQuery,
   ): AsyncGenerator<ServerLlmStreamEvent, Turn> {
     const messageType = options?.type ?? SendMessageType.UserQuery;
+    fastStart.armFirstTurnYield(this.config, options?.isConcurrentSideQuery);
     const retainedAsyncHookParts = this.retainedAsyncHookParts;
     const humanInput =
       messageType === SendMessageType.UserQuery &&
@@ -4551,7 +4598,6 @@ export class LlmClient {
         ? partToString(request)
         : undefined;
     if (startsInteraction) {
-      this.toolCallCap.reset(prompt_id);
       this.lastPromptId = prompt_id;
       // A side question asked while a turn is running is not a new turn: it
       // must not move the running turn's starting point or drop its target —
@@ -4992,7 +5038,6 @@ export class LlmClient {
       this.activeAutomaticTodoWorkChainPromptIds.add(prompt_id);
     }
     if (messageType === SendMessageType.Goal) {
-      this.toolCallCap.reset(prompt_id);
       this.lastPromptId = prompt_id;
     }
     if (startsInteraction && !hostInteractionSpan) {
@@ -5045,6 +5090,17 @@ export class LlmClient {
     // uncaught-exception exits too; created (when the hook is registered)
     // right before the turn's streaming loop below.
     let messageDisplay: MessageDisplayDispatcher | null = null;
+    const existingToolCallCap = startsInteraction
+      ? undefined
+      : this.toolCallCaps.get(prompt_id);
+    const toolCallCap =
+      options?.toolCallCap ??
+      existingToolCallCap ??
+      new TurnToolCallCap(this.config);
+    if (!options?.toolCallCap && !existingToolCallCap) {
+      toolCallCap.reset(prompt_id);
+      this.toolCallCaps.set(prompt_id, toolCallCap);
+    }
     try {
       if (messageType === SendMessageType.Goal) {
         if (!hasUserTurnRecord) {
@@ -5096,6 +5152,17 @@ export class LlmClient {
           }
         } else if (!hasUserTurnRecord) {
           const recorder = this.config.getChatRecordingService();
+          if (
+            messageType === SendMessageType.UserQuery &&
+            options?.skillInvocation
+          ) {
+            userPromptRecordPayload = {
+              ...userPromptRecordPayload,
+              hookContext: userPromptRecordPayload?.hookContext ?? '',
+              displayText: options.skillInvocation.displayText,
+              skillActivation: options.skillInvocation.skillActivation,
+            };
+          }
           recorder?.recordUserMessage(
             request,
             goalPermit,
@@ -5190,6 +5257,7 @@ export class LlmClient {
           return new Turn(this.getChat(), prompt_id);
         }
       }
+      options?.onSessionTurnAdmitted?.();
 
       // Ensure turns never exceeds MAX_TURNS to prevent infinite loops. A
       // runtime Goal turn honours the caller's budget like every other
@@ -5282,7 +5350,11 @@ export class LlmClient {
       }
 
       if (!options?.isConcurrentSideQuery) {
-        await this.startupGitStatus.ensureApplied(this.getChat(), signal);
+        await this.startupGitStatus.ensureApplied(
+          this.getChat(),
+          signal,
+          fastStart.firstTurnGitWaitOptions(this.sessionTurnCount),
+        );
       }
 
       // Prevent context updates from being sent while a tool call is
@@ -5415,6 +5487,7 @@ export class LlmClient {
         messageType === SendMessageType.Notification ||
           messageType === SendMessageType.Teammate,
         options?.onChannelSample,
+        options?.reportAllHttpRetries,
       );
 
       // Assemble the outgoing request. IDE context is merged into the
@@ -6003,14 +6076,14 @@ export class LlmClient {
           }
           if (
             event.type === LlmEventType.LoopDetected ||
-            (!duplicateCapRequest && this.toolCallCap.check(event))
+            (!duplicateCapRequest && toolCallCap.check(event))
           ) {
             const stop =
               event.type === LlmEventType.LoopDetected
                 ? (event.value ?? { loopType: LoopType.STALLED_TOOL_CALLS })
                 : {
                     loopType: LoopType.TURN_TOOL_CALL_CAP,
-                    ...this.toolCallCap.getStop(),
+                    ...toolCallCap.getStop(),
                   };
             if (event.type === LlmEventType.LoopDetected) {
               logLoopDetected(
@@ -6320,7 +6393,7 @@ export class LlmClient {
               },
             };
 
-            this.toolCallCap.reset(prompt_id);
+            toolCallCap.reset(prompt_id);
             const hookTurnBudget = boundedTurns - 1;
             const pendingSteer = await takeSteerInput(hookTurnBudget);
             for (const goalEvent of takePendingGoalEvents()) {
@@ -6429,7 +6502,7 @@ export class LlmClient {
           // semantics (fresh DaemonToolLoopState per continuation). Runaway
           // protection is preserved: the cap still bounds each iteration, and
           // the chain itself is bounded by stopHookBlockingCap.
-          this.toolCallCap.reset(prompt_id);
+          toolCallCap.reset(prompt_id);
 
           const hookTurnBudget = boundedTurns - 1;
           const pendingSteer = await takeSteerInput(hookTurnBudget);
@@ -6513,7 +6586,7 @@ export class LlmClient {
           }
           if (!continueRequest?.length) continue;
           // Like a Stop hook's continuation, each gets its own tool budget.
-          this.toolCallCap.reset(prompt_id);
+          toolCallCap.reset(prompt_id);
           const policyTurn = yield* this.sendMessageStream(
             continueRequest,
             signal,
@@ -6730,6 +6803,16 @@ export class LlmClient {
       }
       throw error;
     } finally {
+      if (
+        (!normalCompletion || !hasToolCalls || signal.aborted) &&
+        this.toolCallCaps.get(prompt_id) === toolCallCap
+      ) {
+        this.clearToolCallCap(prompt_id);
+      }
+      await fastStart.finishFirstTurnYield(
+        this.config,
+        options?.isConcurrentSideQuery,
+      );
       settleMemoryDelivery();
       if (messageType === SendMessageType.ToolResult && !modelRequestAccepted) {
         this.restoreMemoryBodyStateFromHistory();
@@ -6818,6 +6901,7 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
+    singleAttempt = false,
   ): Promise<
     GenerateContentResponse & { providerCompletion?: ProviderCompletion }
   > {
@@ -6876,6 +6960,7 @@ export class LlmClient {
         );
       };
       const result = await retryWithBackoff(apiCall, {
+        singleAttempt,
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: isUnattendedMode(),
@@ -6906,7 +6991,7 @@ export class LlmClient {
       });
       return result;
     } catch (error: unknown) {
-      if (abortSignal.aborted) {
+      if (abortSignal.aborted || singleAttempt) {
         throw error;
       }
       await reportError(

@@ -16,11 +16,26 @@ on:
       - 'main'
       - 'release/**'
     paths:
+      - 'packages/acp-protocol/**'
       - 'packages/harness/**'
       - 'packages/qwen/**'
       - 'packages/serve/**'
       - 'packages/settings/**'
       - '.github/workflows/harness-ci.yml'
+      # Only packages/serve and packages/settings exclude tests and Markdown:
+      # ci.yml covers those packages on the full profile, while harness-ci.yml
+      # is the sole test/typecheck gate for packages/qwen and packages/harness
+      # (and packages/harness ships runtime SKILL.md files).
+      - '!packages/serve/**/*.md'
+      - '!packages/serve/**/*.test.*'
+      - '!packages/serve/**/*.spec.*'
+      - '!packages/serve/**/__tests__/**'
+      - '!packages/serve/**/__snapshots__/**'
+      - '!packages/settings/**/*.md'
+      - '!packages/settings/**/*.test.*'
+      - '!packages/settings/**/*.spec.*'
+      - '!packages/settings/**/__tests__/**'
+      - '!packages/settings/**/__snapshots__/**'
   workflow_dispatch:
 
 concurrency:
@@ -110,6 +125,9 @@ jobs:
       # proxy; needs no network or API keys.
       - name: 'E2E'
         run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:e2e'
+
+      - name: 'ACP conformance'
+        run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:conformance'
 
       - name: 'Clean isolated HOME (self-hosted)'
         if: "${{ always() && runner.environment == 'self-hosted' }}"

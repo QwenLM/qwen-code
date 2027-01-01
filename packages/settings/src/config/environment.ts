@@ -122,10 +122,19 @@ const inheritedDotEnvKeys = new Set<string>();
 const inheritedSettingsEnvKeys = new Set<string>();
 const inheritedWorkspaceKeys = new Set<string>();
 
-// Validate inherited metadata before loading files, then preserve it for child CLIs.
-const inheritedProvenance = process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
-delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
-if (inheritedProvenance) {
+/**
+ * Parses inherited env provenance metadata from `env`, merges it into the
+ * process's provenance sets, removes the raw variable, and preserves the
+ * normalized provenance payload on `env` for child CLIs.
+ */
+export function applyInheritedEnvProvenanceFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const inheritedProvenance = env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+  delete env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+  if (!inheritedProvenance) {
+    return;
+  }
   const sources: unknown = JSON.parse(inheritedProvenance);
   const workspaceRaw = (sources as Record<string, unknown> | null)?.[
     'workspace'
@@ -151,8 +160,11 @@ if (inheritedProvenance) {
   if (Array.isArray(workspaceRaw)) {
     for (const key of workspaceRaw) inheritedWorkspaceKeys.add(key);
   }
-  Object.assign(process.env, getRelaunchEnvProvenance());
+  Object.assign(env, getRelaunchEnvProvenance());
 }
+
+// Validate inherited metadata before loading files, then preserve it for child CLIs.
+applyInheritedEnvProvenanceFromEnv(process.env);
 
 // Model credentials and endpoints that the docs name for each auth type
 // (docs/users/configuration/auth.md). Providers read them when a request is

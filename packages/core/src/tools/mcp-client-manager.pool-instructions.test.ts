@@ -491,6 +491,7 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       promptsSnapshot: [],
       resourcesSnapshot: [],
       updateConfig: vi.fn(),
+      project: vi.fn(),
       on: vi.fn(),
       off: vi.fn(),
       release: vi.fn(),

@@ -290,6 +290,12 @@ export interface InlineApprovalNotice {
   at: number;
 }
 
+/** `entry` is the foreground agent that waits. */
+export type InlineApprovalListener = (
+  event: AgentApprovalRequestEvent,
+  entry: AgentTask,
+) => void;
+
 /**
  * Agent kind of `TaskState`. Tracks one running subagent — either a
  * synchronous foreground run (`isBackgrounded: false`, awaited by the
@@ -610,7 +616,7 @@ export class BackgroundTaskRegistry {
   private statusChangeCallback?: BackgroundStatusChangeCallback;
   private activityChangeCallback?: BackgroundActivityChangeCallback;
   private approvalChangeCallback?: BackgroundApprovalChangeCallback;
-  private inlineApprovalCallback?: (event: AgentApprovalRequestEvent) => void;
+  private readonly inlineApprovalListeners = new Set<InlineApprovalListener>();
 
   constructor(options: BackgroundTaskRegistryOptions = {}) {
     const configured =
@@ -1501,7 +1507,9 @@ export class BackgroundTaskRegistry {
         },
       ];
       this.emitApprovalChange(entry);
-      this.inlineApprovalCallback?.(event);
+      for (const listener of this.inlineApprovalListeners) {
+        listener(event, entry);
+      }
     };
     const onSettled = (event: AgentApprovalResolvedEvent) =>
       this.clearInlineApproval(agentId, event.callId);
@@ -2016,10 +2024,9 @@ export class BackgroundTaskRegistry {
    * Receives each approval that a foreground agent waits for, at any depth,
    * once. For sessions that have a host to ask instead of an inline prompt.
    */
-  setInlineApprovalCallback(
-    cb: ((event: AgentApprovalRequestEvent) => void) | undefined,
-  ): void {
-    this.inlineApprovalCallback = cb;
+  onInlineApproval(listener: InlineApprovalListener): () => void {
+    this.inlineApprovalListeners.add(listener);
+    return () => this.inlineApprovalListeners.delete(listener);
   }
 
   abortAll(options: BackgroundTaskCancelOptions = {}): void {

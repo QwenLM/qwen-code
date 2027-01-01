@@ -41,7 +41,9 @@ final class WorkspaceLocalDirectories {
                     throw invalid();
                 }
             }
-            requirePublic(path, false);
+            if (!isPublic(path, false)) {
+                throw invalid();
+            }
             return path;
         } catch (IOException | InvalidPathException error) {
             throw invalid();
@@ -50,20 +52,33 @@ final class WorkspaceLocalDirectories {
 
     Path root(Path project) {
         Path root = project.getParent();
+        boolean inWorktree = false;
         for (Path ancestor = project; ancestor != null; ancestor = ancestor.getParent()) {
             if (Files.exists(ancestor.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) {
+                inWorktree = true;
                 root = ancestor.getParent();
             }
         }
-        if (root == null || root.getParent() == null || !Files.isWritable(root)) {
+        if (root == null || root.getParent() == null) {
             throw invalid();
         }
-        requireStorageRoot(root);
-        return root;
+        if (isPublic(root, true)) {
+            if (!Files.isWritable(root)) {
+                throw invalid();
+            }
+            return root;
+        }
+        if (inWorktree || !Files.isWritable(project)) {
+            throw invalid();
+        }
+        requireStorageRoot(project);
+        return project;
     }
 
     void requireStorageRoot(Path root) {
-        requirePublic(root, true);
+        if (!isPublic(root, true)) {
+            throw invalid();
+        }
     }
 
     WorkspaceCreationStore.DirectoryPage directories(String value) {
@@ -98,17 +113,18 @@ final class WorkspaceLocalDirectories {
         return new WorkspaceCreationStore.DirectoryPage(directory.toString(), ".", children, truncated);
     }
 
-    private void requirePublic(Path path, boolean importing) {
+    private boolean isPublic(Path path, boolean importing) {
         for (Path configured : privateRoots) {
             try {
                 Path root = Files.exists(configured) ? configured.toRealPath() : configured;
                 if (path.startsWith(root) || importing && root.startsWith(path)) {
-                    throw invalid();
+                    return false;
                 }
             } catch (IOException error) {
                 throw invalid();
             }
         }
+        return true;
     }
 
     private static boolean reserved(String name) {

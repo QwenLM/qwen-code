@@ -281,6 +281,18 @@ describe('ChatPane shell capability gating', () => {
     expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('ls');
     expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
   });
+  it('dispatches full-width bang submissions through sendShellCommand when enabled', async () => {
+    connectFeatures(['session_shell_command']);
+    render();
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = latestChatEditorProps.onSubmit('！ls');
+      await Promise.resolve();
+    });
+    expect(accepted).toBe(true);
+    expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('ls');
+    expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
+  });
   it('keeps bang-prefixed text on the ordinary prompt path when the capability is absent', async () => {
     connectFeatures([]);
     render();

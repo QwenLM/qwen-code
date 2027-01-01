@@ -7,6 +7,16 @@
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import {
+  attachHarnessPreScanStamp,
+  clearHarnessDirStampsForTest,
+  commitHarnessSnapshotStamp,
+  deleteHarnessDirStampForScope,
+  isHarnessScopeStampFresh,
+  prepareHarnessListLookup,
+  propagateHarnessStamp,
+  readHarnessProjectDirStamp,
+} from './session-list-harness.js';
+import {
   GitWorktreeService,
   readWorktreeSessionMarker,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
@@ -63,10 +73,12 @@ export type {
 };
 import {
   SESSION_PR_LIST_LIMIT,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { mergeSummaryPrOverLive } from './session-list-pr-merge.js';
 import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   readCatalogSnapshot,
@@ -479,11 +491,13 @@ export function invalidateWorkspaceSessionListCache(
   options: InvalidateWorkspaceSessionListCacheOptions,
 ): void {
   for (const archiveState of options.archiveStates) {
-    persistedSessionListCache.invalidate({
+    const scope = {
       runtimeBaseDir: options.runtimeBaseDir,
       workspaceCwd: options.workspaceCwd,
       archiveState,
-    });
+    };
+    deleteHarnessDirStampForScope(scope);
+    persistedSessionListCache.invalidate(scope);
   }
 }
 
@@ -519,6 +533,7 @@ export function getSessionListCacheClearEpoch(): number {
 
 export function clearPersistedSessionListCacheForTest(): void {
   sessionListCacheClearEpoch += 1;
+  clearHarnessDirStampsForTest();
   persistedSessionListCache.clear();
   clearOrganizationSnapshotCache();
   invalidatePromptTimeFlights();
@@ -530,12 +545,17 @@ export function getPersistedSessionListCacheVersions(
   return persistedSessionListCache.getCurrentVersions(scope);
 }
 
-export function peekFreshPersistedSessionListVersions(
+export async function peekFreshPersistedSessionListVersions(
   scope: PersistedSessionListScope,
   watchDir: string | undefined,
   signal?: AbortSignal,
   focusSessionIds?: readonly string[],
 ): Promise<PersistedSessionListFreshVersion | undefined> {
+  if (
+    !(await isHarnessScopeStampFresh(persistedSessionListCache, scope, signal))
+  ) {
+    return undefined;
+  }
   return persistedSessionListCache.peekFreshVersion(
     scope,
     watchDir,
@@ -1391,8 +1411,10 @@ function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
  * a shell-hook write lands after a GitDialog bind. For `state`, `issues` and
  * `activity` the persisted sidecar wins: the refresh timer rewrites them there, while
  * the live entry is frozen at bind-time — and only for the same PR (same
- * canonical url), whose live spelling (a query, a trailing slash) is kept.
- * A same-numbered entry at a DIFFERENT canonical url is another PR: the
+ * canonical url), whose live spelling (a query, a trailing slash) is kept
+ * unless an explicit dependency edge is published: the wire guard rejects a
+ * non-canonical URL beside an edge, so the sidecar's canonical URL replaces
+ * it in that case. A same-numbered entry at a DIFFERENT canonical url is another PR: the
  * sidecar-only writers (the shell hook, backfill) re-bind without touching
  * the live entry, so the persisted binding wins wholesale and no stale live
  * field survives; when a hand-edited sidecar holds two same-numbered
@@ -1419,34 +1441,25 @@ function mergeSummaryPrs(
       ordered.push(p);
       continue;
     }
+    const liveIdentity =
+      canonicalDependencyBindingUrl(liveEntry.url) ??
+      canonicalSessionPrUrl(liveEntry.url);
     const samePr =
-      canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(liveEntry.url);
+      (canonicalDependencyBindingUrl(p.url) ?? canonicalSessionPrUrl(p.url)) ===
+      liveIdentity;
     // Matched by url, not a number-keyed map: a hand-edited sidecar can
     // hold two same-numbered entries, and the live binding must attach to
     // its own entry, not whichever one comes last.
     const matchedTwinExists = persisted.some(
       (q) =>
         q.number === p.number &&
-        canonicalSessionPrUrl(q.url) === canonicalSessionPrUrl(liveEntry.url),
+        (canonicalDependencyBindingUrl(q.url) ??
+          canonicalSessionPrUrl(q.url)) === liveIdentity,
     );
     if (!samePr && matchedTwinExists) continue;
     if (consumedLive.has(p.number)) continue;
     consumedLive.add(p.number);
-    ordered.push(
-      samePr
-        ? {
-            ...liveEntry,
-            ...(p.state ? { state: p.state } : {}),
-            ...(p.activity ? { activity: p.activity } : {}),
-            ...(p.issues ? { issues: p.issues } : {}),
-            // Daemon-derived like activity and issues: the sweep writes them
-            // to the sidecar only, so a live binding that never carried them
-            // must still publish what the sweep learned.
-            ...(p.headRefName ? { headRefName: p.headRefName } : {}),
-            ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
-          }
-        : p,
-    );
+    ordered.push(samePr ? mergeSummaryPrOverLive(liveEntry, p) : p);
   }
   for (const liveEntry of live) {
     // Gate on the PERSISTED size: eviction only happens at the cap, so
@@ -2453,6 +2466,7 @@ async function refreshPersistedCatalogFiles(
     recencyInFlight: nextRecencyInFlight,
   };
   snapshotNonCanonicalFileNameToId.set(nextSnapshot, nextNonCanonical);
+  propagateHarnessStamp(current, nextSnapshot);
   return retryFilenames.size > 0
     ? { snapshot: nextSnapshot, retryFilenames }
     : nextSnapshot;
@@ -2465,6 +2479,11 @@ async function loadAllPersistedSummaries(
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
   const scanStartedAt = performance.now();
+  signal.throwIfAborted();
+  const preScanHarnessStamp = await readHarnessProjectDirStamp(
+    sessionService.getHarnessDirForArchiveState(archiveState),
+    signal,
+  );
   signal.throwIfAborted();
   // Organized view needs global pin/group ordering before pagination; v1 keeps
   // the storage API unchanged and performs that merge in memory.
@@ -2567,6 +2586,7 @@ async function loadAllPersistedSummaries(
     ...(retryFilenames.size > 0 ? { retryFilenames } : {}),
   };
   snapshotNonCanonicalFileNameToId.set(snapshot, nonCanonicalByFileName);
+  attachHarnessPreScanStamp(snapshot, preScanHarnessStamp);
   return snapshot;
 }
 
@@ -2583,6 +2603,12 @@ async function listAllPersistedSummaries(
     workspaceCwd,
     archiveState,
   };
+  const harnessStamp = await prepareHarnessListLookup(
+    persistedSessionListCache,
+    scope,
+    sessionService.getHarnessDirForArchiveState(archiveState),
+    readOptions.signal,
+  );
   const lookup = await persistedSessionListCache.lookup(
     scope,
     (loadSignal) =>
@@ -2607,13 +2633,15 @@ async function listAllPersistedSummaries(
         ),
     },
   );
-  return readCatalogSnapshot(
+  const snapshot = await readCatalogSnapshot(
     persistedSessionListCache,
     scope,
     lookup,
     queryKind,
     readOptions,
   );
+  commitHarnessSnapshotStamp(scope, snapshot.snapshotRef, harnessStamp);
+  return snapshot;
 }
 
 const cachedSummaryActivityTimes = new WeakMap<

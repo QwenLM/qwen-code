@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { TodoDetail, TodoSnapshotDiff } from './utils/todos';
+import { writeUiPreference } from './config/desktop-ui-preferences';
 
 export const CompactModeContext = createContext(false);
 
@@ -41,7 +42,7 @@ export function ArrowKeyHistoryProvider({
   const updateEnabled = useCallback((next: boolean) => {
     setEnabled(next);
     try {
-      window.localStorage.setItem(ARROW_KEY_HISTORY_STORAGE_KEY, String(next));
+      writeUiPreference(ARROW_KEY_HISTORY_STORAGE_KEY, String(next));
     } catch {
       // The active Web Shell still gets the new preference if storage is unavailable.
     }

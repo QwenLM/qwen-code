@@ -112,7 +112,7 @@ test.afterAll(async () => {
 });
 
 for (const scenarioCase of cases) {
-  test(`live daemon settings honor host inclusion and exclusion lists: ${scenarioCase.name} @smoke`, async ({
+  test(`live daemon settings honor host inclusion and exclusion lists: ${scenarioCase.name}`, async ({
     page,
   }, testInfo) => {
     // Use live descriptors with the existing browser harness: no copied schema

@@ -22,36 +22,61 @@ import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../right-panel/RightPanelShell
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import type { ChartSample } from './chart-data';
+import { useAnalysisReport } from './AnalysisReport';
+import type { TableSelection } from '../table-selection/selection';
 import { ColumnProfile } from './ColumnProfile';
 import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.tagName === 'TEXTAREA') return true;
+  if (target.tagName !== 'INPUT') return target.tagName === 'SELECT';
+  return !['checkbox', 'radio'].includes((target as HTMLInputElement).type);
+}
 
 export function TableAnalysisPanel({
   destination,
   preview,
   closeRef,
   sample,
+  source,
+  canReport,
+  snapshot,
   valid,
   onInvalidate,
   onClose,
   onCloseAutoFocus,
   children,
+  scope,
 }: {
   destination: HTMLElement | 'drawer';
   preview: boolean;
   closeRef: Ref<HTMLButtonElement>;
   sample: ChartSample;
+  source: TableSelection['source'];
+  canReport: (recheck?: boolean) => boolean;
+  snapshot?: () => string;
   valid: boolean;
   onInvalidate: () => void;
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
   children: ReactNode;
+  scope?: ReactNode;
 }) {
   const { language, isRtl, t } = useI18n();
   const title = chartMessages[language].panel;
   const drawer = destination === 'drawer';
   const insideDrawer =
     !drawer && preview && !!destination.closest('[data-slot="drawer-content"]');
+  // Keep the draft on the panel when resizing replaces the dock portal with a drawer.
+  const report = useAnalysisReport({
+    sample,
+    source,
+    snapshot,
+    canReport,
+    onInvalidate,
+  });
   const sectionRef = useRef<HTMLElement>(null);
   const closeHandlerRef = useRef(onClose);
   closeHandlerRef.current = onClose;
@@ -68,8 +93,10 @@ export function TableAnalysisPanel({
         !event.composedPath().includes(section)
       )
         return;
-      event.preventDefault();
       event.stopPropagation();
+      // Stop the drawer's document capture even when the shadow host is the target.
+      if (isEditableTarget(event.composedPath()[0])) return;
+      event.preventDefault();
       closeHandlerRef.current();
     };
     window.addEventListener('keydown', onKeyDownCapture, true);
@@ -117,6 +144,7 @@ export function TableAnalysisPanel({
       onKeyDown={(event) => {
         if (event.key === 'Tab' && (insideDrawer || drawer)) return;
         event.stopPropagation();
+        if (isEditableTarget(event.target)) return;
         if (
           event.key === 'Escape' &&
           !event.defaultPrevented &&
@@ -149,8 +177,14 @@ export function TableAnalysisPanel({
         className="min-h-0 flex-1 overflow-auto overscroll-contain p-3"
         data-vaul-no-drag=""
       >
-        <ColumnProfile sample={sample} />
+        {scope && (
+          <div className="mb-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            {scope}
+          </div>
+        )}
+        <ColumnProfile sample={sample} defaultOpen={!!scope} />
         {children}
+        {report}
       </div>
     </section>
   );

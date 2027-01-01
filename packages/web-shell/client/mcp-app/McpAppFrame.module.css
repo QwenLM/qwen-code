@@ -1,0 +1,43 @@
+.card {
+  position: relative;
+  margin: 6px 0 2px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+}
+
+.frame {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  border: 0;
+  background: transparent;
+  transition: height 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame {
+    transition: none;
+  }
+}
+
+.fallback {
+  padding: 12px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.loading {
+  padding: 16px 12px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+}

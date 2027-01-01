@@ -53,6 +53,18 @@ export const MAX_MANAGED_SESSION_TERMINALS = 4;
  */
 export const TERMINAL_RELEASE_EXIT_CODE = 143;
 
+/**
+ * Thrown when a user-shell command is rejected before admission into
+ * `commands` and before any process is spawned, so the control plane can
+ * safely abandon and release its terminal hold.
+ */
+export class UserShellNotStartedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserShellNotStartedError';
+  }
+}
+
 const MAX_SELECTOR_LENGTH = 256;
 const COMMAND_START_WINDOW_MS = 60_000;
 const COMMAND_CLOCK_SKEW_MS = 60_000;
@@ -153,6 +165,7 @@ export class ManagedRuntimeTerminals {
   private readonly mount: ManagedContextMount;
   private readonly wss = new WebSocketServer({ noServer: true });
   private readonly connection: (ws: WebSocket, req: IncomingMessage) => void;
+  private sealed = false;
   private disposed = false;
 
   constructor(
@@ -176,13 +189,16 @@ export class ManagedRuntimeTerminals {
     cancellation: AbortSignal,
   ) {
     const deadline = commandDeadline(id);
+    if (this.commands.has(id)) {
+      throw new Error('User Shell command already admitted');
+    }
     if (
       this.disposed ||
+      this.sealed ||
       cancellation.aborted ||
       deadline === undefined ||
       deadline <= Date.now() ||
       deadline > Date.now() + COMMAND_START_WINDOW_MS + COMMAND_CLOCK_SKEW_MS ||
-      this.commands.has(id) ||
       [...this.commands.values()].some(
         (state) => state.owner === owner && state.exitCode === undefined,
       ) ||
@@ -194,7 +210,7 @@ export class ManagedRuntimeTerminals {
               !part || part === '.' || part === '..' || /[\\\0:]/.test(part),
           ))
     ) {
-      throw new Error('User Shell admission refused');
+      throw new UserShellNotStartedError('User Shell admission refused');
     }
     const state: { owner: string; exitCode?: number; output?: string } = {
       owner,
@@ -314,10 +330,10 @@ export class ManagedRuntimeTerminals {
     return undefined;
   }
 
-  private liveCount(selector: string): number {
+  private liveCount(selector?: string): number {
     let live = 0;
     for (const [terminalId, owner] of this.owners) {
-      if (owner !== selector) continue;
+      if (selector !== undefined && owner !== selector) continue;
       // A terminal mid-creation already charges the Session's budget; the
       // registry counts in-flight creations against its own ceiling too.
       if (this.registry.isCreating(terminalId)) {
@@ -330,11 +346,19 @@ export class ManagedRuntimeTerminals {
     return live;
   }
 
-  private handleUpgrade(
-    req: IncomingMessage,
-    socket: Duplex,
-    head: Buffer,
-  ): void {
+  hasActiveTerminals(): boolean {
+    if (this.liveCount() > 0) return true;
+    for (const state of this.commands.values()) {
+      if (state.exitCode === undefined) return true;
+    }
+    return false;
+  }
+
+  sealAdmission(): void {
+    this.sealed = true;
+  }
+
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     // A malformed target (e.g. "//[") makes the WHATWG parser throw; refuse it
     // instead of letting the error escape the bare 'upgrade' listener and kill
     // the whole worker before authentication.
@@ -362,7 +386,7 @@ export class ManagedRuntimeTerminals {
       );
       return;
     }
-    if (this.disposed) {
+    if (this.disposed || this.sealed) {
       refuseUpgrade(
         socket,
         503,
@@ -576,6 +600,7 @@ export class ManagedRuntimeTerminals {
     this.registry.dispose();
     this.owners.clear();
     this.commands.clear();
+    for (const client of this.wss.clients) client.terminate();
     this.wss.close();
   }
 }

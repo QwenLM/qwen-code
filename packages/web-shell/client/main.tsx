@@ -1,7 +1,14 @@
 // Load resets before any component can import CSS modules.
 import './styles/globals.css';
 import React from 'react';
+import { ServerIcon } from 'lucide-react';
+import {
+  LocalWorkersContext,
+  LocalWorkersPage,
+  workerLabels,
+} from './components/managed/LocalWorkersPage';
 import { isDesktopShell } from './utils/externalOpen';
+import { restoreDesktopUiPreferences } from './config/desktop-ui-preferences';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { PromptLinkContext, StandaloneContext } from './config/standalone';
 import {
@@ -44,11 +51,15 @@ import {
 import {
   getDaemonBaseUrl,
   getDaemonToken,
+  getTeamSetupToken,
   hasReloadSurvivableDaemonToken,
+  persistTeamSetupToken,
+  readTokenFromLocation,
   removeDaemonTokenFromUrl,
   waitForDaemonTokenMessage,
 } from './config/daemon';
 import {
+  browserLanguage,
   languageDirection,
   loadLanguage,
   normalizeLanguage,
@@ -160,11 +171,12 @@ function readStoredLanguage(): WebShellLanguage | undefined {
   }
 }
 
-function storeLanguage(language: WebShellLanguage): void {
+function storeLanguage(language: WebShellLanguage): boolean {
   try {
     window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+    return true;
   } catch {
-    // Ignore storage failures in private browsing or locked-down browsers.
+    return false;
   }
 }
 
@@ -254,22 +266,41 @@ export function StandaloneApp({
   managedAgentProvider: providedManagedAgentProvider,
   enableDeploymentUpgrade,
   canForkLocalToManaged,
+  initialLanguage,
 }: {
   enableDeploymentUpgrade?: boolean;
   canForkLocalToManaged?: boolean;
   daemonToken?: string;
   managedAgentProvider?: ManagedAgentProvider;
+  initialLanguage?: WebShellLanguage;
 }) {
   const macosOverlayTitlebar = hasMacOSOverlayTitlebar();
   const defaultFooterItems = useMemo(() => resolveDefaultFooterItems(), []);
   const browser = useBrowserAppearance();
   const { enabled: careMode } = useCareMode();
   const { theme, appearance, chooseMode: handleThemeChange } = browser;
-  const [language, setLanguage] = useState<WebShellLanguage | undefined>(() =>
-    getInitialLanguage(),
+  const [language, setLanguage] = useState<WebShellLanguage | undefined>(
+    () => initialLanguage ?? getInitialLanguage(),
   );
   const [documentLanguage, setDocumentLanguage] = useState<WebShellLanguage>(
-    () => language ?? normalizeLanguage(navigator.language),
+    () => language ?? browserLanguage(),
+  );
+  const workersAvailable = Boolean(React.useContext(LocalWorkersContext));
+  const workerItems = useMemo(
+    () =>
+      workersAvailable
+        ? [
+            {
+              id: 'local-workers',
+              label: workerLabels(documentLanguage).title,
+              icon: <ServerIcon aria-hidden="true" />,
+              renderContent: ({ close }: { close: () => void }) => (
+                <LocalWorkersPage close={close} />
+              ),
+            },
+          ]
+        : undefined,
+    [documentLanguage, workersAvailable],
   );
   const [navigationBasePath] = useState(() =>
     inferStandaloneBasePath(window.location.pathname),
@@ -403,6 +434,7 @@ export function StandaloneApp({
                       // shell.
                       primaryNav: {
                         items: DEFAULT_PRIMARY_NAV_ITEMS,
+                        customItems: workerItems,
                       },
                       footer: {
                         items: defaultFooterItems,
@@ -487,10 +519,12 @@ export function LocalStandaloneApp({
   token,
   initialPromptLink,
   promptLinksEnabled,
+  initialLanguage,
 }: {
   token?: string;
   initialPromptLink?: ParsedPromptLink;
   promptLinksEnabled: boolean;
+  initialLanguage?: WebShellLanguage;
 }) {
   const [link, setLink] = useState(initialPromptLink);
   useEffect(
@@ -507,7 +541,7 @@ export function LocalStandaloneApp({
   );
   return (
     <PromptLinkContext.Provider value={pendingLink}>
-      <StandaloneApp daemonToken={token} />
+      <StandaloneApp daemonToken={token} initialLanguage={initialLanguage} />
     </PromptLinkContext.Provider>
   );
 }
@@ -524,9 +558,14 @@ async function main() {
     managedApp: MANAGED_APP,
     requestedDaemonTarget: REQUESTED_DAEMON_TARGET,
   });
-  const storedToken = INVALID_DAEMON_TARGET
-    ? undefined
-    : getDaemonToken(baseUrl);
+  const team =
+    MANAGED_APP &&
+    Boolean(
+      document.querySelector('meta[name="qwen-local-team"][content="true"]'),
+    );
+  const setupToken = team ? readTokenFromLocation() : undefined;
+  const storedToken =
+    INVALID_DAEMON_TARGET || team ? undefined : getDaemonToken(baseUrl);
   if (INVALID_DAEMON_TARGET) {
     // Keep a fragment token for recovery, but never leave a server-visible
     // query token in the address bar or history.
@@ -545,8 +584,10 @@ async function main() {
     document.documentElement.hasAttribute('data-web-shell-unsupported-browser')
   )
     return;
-  const bootLanguage =
-    getInitialLanguage() ?? normalizeLanguage(navigator.language);
+  if (team && setupToken) persistTeamSetupToken(setupToken);
+  if (!MANAGED_APP && isDesktopShell()) await restoreDesktopUiPreferences();
+  let explicitLanguage = getInitialLanguage();
+  const bootLanguage = explicitLanguage ?? browserLanguage();
   const localeReady = loadLanguage(bootLanguage);
   const pairing = MANAGED_APP
     ? undefined
@@ -554,7 +595,7 @@ async function main() {
   const daemonToken =
     pairing?.token ??
     storedToken ??
-    (!INVALID_DAEMON_TARGET && baseUrl === window.location.origin
+    (!team && !INVALID_DAEMON_TARGET && baseUrl === window.location.origin
       ? await waitForDaemonTokenMessage()
       : undefined);
   if (localeReady) await localeReady;
@@ -567,45 +608,76 @@ async function main() {
   // the recovered app renders below a full-viewport "failed to load" screen.
   container?.querySelector('[data-boot-fallback]')?.remove();
 
-  ReactDOM.createRoot(container!).render(
-    <React.StrictMode>
-      <StandaloneAuth
-        baseUrl={baseUrl}
-        initialToken={daemonToken}
-        pairingFailed={Boolean(pairing?.failed)}
-        // The auth gate renders before settings are reachable, so it keeps
-        // the browser-locale default; the app itself now receives "no
-        // opinion" (undefined) and lets the daemon's settings win.
-        language={bootLanguage}
-        initialAddress={REQUESTED_DAEMON_TARGET || baseUrl}
-        theme={resolveMode(readMode())}
-        appearance={readAppearance()}
-        invalidTarget={INVALID_DAEMON_TARGET}
-        unconfirmedTarget={UNCONFIRMED_DAEMON_TARGET}
-      >
-        {(token) =>
-          MANAGED_APP ? (
-            <ManagedStandaloneApp daemonToken={token} language={bootLanguage}>
-              {(managedAgentProvider, enableDeploymentUpgrade) => (
-                <StandaloneApp
-                  enableDeploymentUpgrade={enableDeploymentUpgrade}
-                  canForkLocalToManaged
-                  daemonToken={token}
-                  managedAgentProvider={managedAgentProvider}
-                />
-              )}
-            </ManagedStandaloneApp>
-          ) : (
-            <LocalStandaloneApp
-              token={token}
-              initialPromptLink={promptLinkBoot.initialPromptLink}
-              promptLinksEnabled={promptLinkBoot.promptLinksEnabled}
-            />
-          )
-        }
-      </StandaloneAuth>
-    </React.StrictMode>,
-  );
+  const root = ReactDOM.createRoot(container!);
+  function managedShell(token: string | undefined, language: WebShellLanguage) {
+    return (
+      <ManagedStandaloneApp daemonToken={token} language={language}>
+        {(managedAgentProvider, enableDeploymentUpgrade) => (
+          <StandaloneApp
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+            canForkLocalToManaged
+            daemonToken={token}
+            managedAgentProvider={managedAgentProvider}
+            initialLanguage={explicitLanguage}
+          />
+        )}
+      </ManagedStandaloneApp>
+    );
+  }
+  if (team) {
+    const bootstrapToken = setupToken ?? getTeamSetupToken();
+    const { TeamGate } = await import('./components/team/TeamGate');
+    root.render(
+      <TeamGate language={bootLanguage} bootstrapToken={bootstrapToken}>
+        {(token) => managedShell(token, bootLanguage)}
+      </TeamGate>,
+    );
+    return;
+  }
+  function renderGate(language: WebShellLanguage) {
+    root.render(
+      <React.StrictMode>
+        <StandaloneAuth
+          baseUrl={baseUrl}
+          initialToken={daemonToken}
+          pairingFailed={Boolean(pairing?.failed)}
+          language={language}
+          onLanguageChange={(next) => {
+            explicitLanguage = next;
+            void loadLanguage(next);
+            const stored = storeLanguage(next);
+            const url = new URL(window.location.href);
+            url.searchParams.delete('language');
+            url.searchParams.delete('lang');
+            // Only the standalone daemon uses OAuth, which reloads this URL
+            // before StandaloneApp consumes the one-shot language override.
+            if (!stored && !MANAGED_APP) url.searchParams.set('language', next);
+            window.history.replaceState(window.history.state, '', url);
+            renderGate(next);
+          }}
+          initialAddress={REQUESTED_DAEMON_TARGET || baseUrl}
+          theme={resolveMode(readMode())}
+          appearance={readAppearance()}
+          invalidTarget={INVALID_DAEMON_TARGET}
+          unconfirmedTarget={UNCONFIRMED_DAEMON_TARGET}
+        >
+          {(token) =>
+            MANAGED_APP ? (
+              managedShell(token, language)
+            ) : (
+              <LocalStandaloneApp
+                token={token}
+                initialPromptLink={promptLinkBoot.initialPromptLink}
+                promptLinksEnabled={promptLinkBoot.promptLinksEnabled}
+                initialLanguage={explicitLanguage}
+              />
+            )
+          }
+        </StandaloneAuth>
+      </React.StrictMode>,
+    );
+  }
+  renderGate(bootLanguage);
 }
 
 void main();

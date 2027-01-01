@@ -23,15 +23,25 @@ export function resolveSettingsCrossLinkGates({
   managedLocalOpsEnabled = hasManagedAppMarker(),
   hostFooter,
   settingsPresentation,
+  allowAddModel = true,
 }: {
   settingsAvailable: boolean;
   managedMode: boolean;
   managedLocalOpsEnabled?: boolean;
   hostFooter: false | { items?: readonly string[] } | undefined;
   settingsPresentation: WebShellSettingsOptions | undefined;
-}): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
+  allowAddModel?: boolean;
+}): {
+  canOpenLocalControlSettings: boolean;
+  canOpenDaemonStatus: boolean;
+  canAddModelInSettings: boolean;
+  canOpenModelManagement: boolean;
+} {
   const footerAllowed = (item: string) =>
     hostFooter !== false && (hostFooter?.items?.includes(item) ?? true);
+  const canAddModelInSettings =
+    allowAddModel &&
+    isItemVisible('builtin:model-management', settingsPresentation);
   return {
     canOpenLocalControlSettings:
       settingsAvailable &&
@@ -39,6 +49,12 @@ export function resolveSettingsCrossLinkGates({
       isItemVisible('builtin:local-control', settingsPresentation),
     canOpenDaemonStatus:
       (!managedMode || managedLocalOpsEnabled) && footerAllowed('daemonStatus'),
+    canAddModelInSettings,
+    canOpenModelManagement:
+      settingsAvailable &&
+      !managedMode &&
+      footerAllowed('settings') &&
+      canAddModelInSettings,
   };
 }
 
@@ -163,6 +179,17 @@ export function dispatchSettingsSubDialog(
   }
 }
 
+export interface SettingsFocusTarget {
+  category: string;
+  targetId: string;
+  scope?: SettingsScope;
+}
+
+export interface SettingsFocusRequest {
+  targetId: string;
+  nonce: number;
+}
+
 export function useSettingsPanelNavigation({
   activePanel,
   initialConnectionsSettingsCategory,
@@ -179,7 +206,7 @@ export function useSettingsPanelNavigation({
   openPanel: (
     panel: 'settings' | 'status',
     options?: WebShellSettingsRouteOptions,
-  ) => void;
+  ) => boolean;
   closeMobileDrawer: () => void;
   setDaemonStatusTabRequest: Dispatch<
     SetStateAction<{ tab: 'overview' | 'metrics'; key: number }>
@@ -199,6 +226,9 @@ export function useSettingsPanelNavigation({
   >(() =>
     navigation?.route.page === 'settings' ? navigation.route.scope : undefined,
   );
+  const [settingsFocusRequest, setSettingsFocusRequest] = useState<
+    SettingsFocusRequest | undefined
+  >(undefined);
 
   useEffect(() => {
     if (initialConnectionsSettingsCategory) {
@@ -221,6 +251,7 @@ export function useSettingsPanelNavigation({
         activePanel === 'status' ? settingsInitialScope : undefined;
       setSettingsInitialCategory(undefined);
       setSettingsInitialScope(undefined);
+      setSettingsFocusRequest(undefined);
     } else if (activePanel !== 'status') {
       lastSettingsScopeRef.current = undefined;
     }
@@ -257,32 +288,64 @@ export function useSettingsPanelNavigation({
     // scope the user actually had; otherwise the round trip would drop a
     // deliberate User choice back onto the default Workspace tab.
     const scope = settingsInitialScope ?? lastSettingsScopeRef.current;
+    if (
+      !openPanel('settings', {
+        category: 'Daemon',
+        ...(scope ? { scope } : {}),
+      })
+    )
+      return;
     setSettingsInitialCategory('Daemon');
     setSettingsInitialScope(scope);
-    openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
+  const handleOpenSettingTarget = useCallback(
+    (target: SettingsFocusTarget) => {
+      const scope =
+        target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
+      if (
+        !openPanel('settings', {
+          category: target.category,
+          ...(scope ? { scope } : {}),
+        })
+      )
+        return;
+      closeMobileDrawer();
+      setSettingsInitialCategory(target.category);
+      setSettingsInitialScope(scope);
+      setSettingsFocusRequest((prev) => ({
+        targetId: target.targetId,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    },
+    [closeMobileDrawer, openPanel, settingsInitialScope],
+  );
+
   const handleOpenModelSettings = useCallback(() => {
+    if (!openPanel('settings', { category: 'Model' })) return false;
     setSettingsInitialCategory('Model');
-    openPanel('settings', { category: 'Model' });
+    return true;
   }, [openPanel]);
 
   const handleOpenDaemonStatus = useCallback(() => {
+    if (!openPanel('status')) return false;
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
       tab: 'overview',
       key: prev.key + 1,
     }));
-    openPanel('status');
+    return true;
   }, [closeMobileDrawer, openPanel, setDaemonStatusTabRequest]);
 
   return {
     settingsInitialCategory,
     settingsInitialScope,
+    settingsFocusRequest,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
     handleOpenModelSettings,
+    handleOpenSettingTarget,
     handleOpenDaemonStatus,
   };
 }

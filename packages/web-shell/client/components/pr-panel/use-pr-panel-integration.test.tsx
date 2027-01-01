@@ -19,6 +19,7 @@ import {
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   type DaemonSessionSummary,
@@ -183,6 +184,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
         WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
         WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
         WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+        WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY,
         WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
       ],
       workspaces: [{ id: 'ws-1', cwd: '/repo/main' }],
@@ -337,7 +339,6 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       workspaceCwd: '/repo',
       prNumber: 108,
       prUrl: SAMPLE_PR_URL,
-      repo: 'org/repo',
     };
     mockWorkspaceJsonRequest.mockImplementation(
       async (_ws: string, _p: string, route: string) => {
@@ -392,7 +393,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       (c) =>
         c[2] === 'GET /workspaces/:workspace/github/prs/:number/discussion',
     );
-    expect(discCall?.[1]).toBe('/github/prs/108/discussion?repo=org%2Frepo');
+    expect(discCall?.[1]).toBe('/github/prs/108/discussion');
 
     fireEvent.click(
       screen.getByTestId('pr-panel-report-add-to-chat-rule:verifier'),
@@ -410,7 +411,9 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     const commentCall = mockWorkspaceJsonRequest.mock.calls.find(
       (c) => c[2] === 'POST /workspaces/:workspace/github/prs/:number/comments',
     );
-    expect(commentCall?.[1]).toBe('/github/prs/108/comments?repo=org%2Frepo');
+    expect(commentCall?.[1]).toBe(
+      '/github/prs/108/comments?repo=github.com%2Forg%2Frepo',
+    );
 
     fireEvent.click(screen.getByTestId('pr-panel-tab-changes'));
     await waitFor(() =>
@@ -418,7 +421,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
         108,
         undefined,
         undefined,
-        'org/repo',
+        undefined,
       ),
     );
     fireEvent.click(screen.getAllByTestId('pr-panel-file-add-to-chat')[0]!);
@@ -434,7 +437,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
         c[2] === 'GET /workspaces/:workspace/github/prs/:number/files/diff',
     );
     expect(diffCall?.[1]).toContain('path=packages%2Fweb-shell%2Fnew-file.ts');
-    expect(diffCall?.[1]).toContain('repo=org%2Frepo');
+    expect(diffCall?.[1]).not.toContain('repo=');
     expect(diffCall?.[1]).not.toContain('cwd=');
     expect(diffCall?.[1]).not.toContain('sessionId=');
     expect(diffCall?.[1]).toContain(`headSha=${SAMPLE_HEAD_SHA}`);

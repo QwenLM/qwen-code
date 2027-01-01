@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,6 +45,7 @@ class HarnessCoordinatorPullHeldTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     private final AgentStateStore store = mock(AgentStateStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
+    private final RuntimeWarmer warmer = mock(RuntimeWarmer.class);
     private final TurnRecord claimed = turn("ACCEPTED", null, null, "previous-owner", null);
     private HarnessCoordinator coordinator;
 
@@ -60,7 +62,7 @@ class HarnessCoordinatorPullHeldTest {
         when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), eq(INPUT), eq(DIGEST), eq("turn"), any()))
                 .thenReturn(new Admission(4, "epoch-1"));
         when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-1");
-        coordinator = new HarnessCoordinator(store, harness, mock(RuntimeWarmer.class),
+        coordinator = new HarnessCoordinator(store, harness, warmer,
                 CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
     }
 
@@ -145,63 +147,70 @@ class HarnessCoordinatorPullHeldTest {
     }
 
     @Test
-    void parksARecoveryBlockedTurnAgainWhenItsHolderRefusesThePush() {
+    void rechecksARecoveryBlockedTurnWithTheTakeoverLoadOfItsHolder() {
         blocked();
-        refusesThePush(true);
-
-        dispatch();
-
-        verify(store).markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"), anyString(),
-                eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), anyString());
-        verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(),
-                anyBoolean());
-        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString());
-    }
-
-    @Test
-    void lendsARecoveryBlockedTurnToItsHolderInsteadOfObservingAStream() {
-        blocked();
+        reloads();
         when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
 
         dispatch();
 
-        verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
-                eq(7L), anyLong());
-        verify(store, never()).markTurnRecoveryBlocked(anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyString());
+        // A cached attachment would answer the load without asking the Harness.
+        InOrder order = inOrder(store, harness);
+        order.verify(harness).discardManagedRecovery("tenant", "session");
+        order.verify(harness).recoverManagedRuntime("tenant", "session", false);
+        order.verify(store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                eq("epoch-1"), eq("harness:boot-1"), any(Duration.class));
+        order.verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"),
+                eq("epoch-1"), eq(7L), anyLong());
+        verify(store, never()).recordRecoveryAdmission(anyString(), anyString(), anyString(), anyString(), any(),
+                any(), anyString(), anyLong());
+        verify(warmer, never()).warm(anyString());
+    }
+
+    @Test
+    void retriesARecoveryBlockedTurnWhenItsHolderRefusesThePush() {
+        blocked();
+        reloads();
+        refusesThePush(true);
+
+        dispatch();
+
+        verifyBlockedTurnWaits();
     }
 
     @Test
     void loadsARecoveryBlockedTurnWhenItsHarnessIsGone() {
         blocked();
-        when(harness.pullHolderBoot("tenant", "session")).thenReturn(null);
         when(harness.recoverManagedRuntime("tenant", "session", false)).thenThrow(new HarnessClaimWait(0));
 
         dispatch();
 
-        verify(harness).recoverManagedRuntime("tenant", "session", false);
-        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(), anyLong(), eq(true));
-        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString());
+        verifyBlockedTurnWaits();
     }
 
     @Test
-    void loadsARecoveryBlockedTurnWhenAnotherHarnessHoldsTheSession() {
+    void keepsARecoveryBlockedTurnWhoseLoadIsRefused() {
         blocked();
-        when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-2");
         when(harness.recoverManagedRuntime("tenant", "session", false))
                 .thenThrow(new HarnessHttpFailure("refused", null, 409, "{}",
                         Map.of("code", "hosted_turn_recovery_required")));
 
         dispatch();
 
-        verify(harness).recoverManagedRuntime("tenant", "session", false);
         verify(harness, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyLong());
-        // A refused load proves nothing about the Turn, so it spends no budget.
-        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(), anyLong(), eq(true));
+        verifyBlockedTurnWaits();
+    }
+
+    @Test
+    void rechecksARecoveryBlockedTurnOnRequest() {
+        blocked();
+        when(store.requestRecoveryRecheck("tenant", "session", "turn")).thenReturn(true);
+
+        assertThat(coordinator.recheckRecovery("tenant", "session", "turn")).isTrue();
+
+        verify(harness).recoverManagedRuntime("tenant", "session", false);
     }
 
     @Test
@@ -273,12 +282,30 @@ class HarnessCoordinatorPullHeldTest {
     }
 
     private void blocked() {
+        var turn = Optional.of(new TurnRecord("tenant", "session", "turn", "prompt", INPUT, DIGEST, "RUNNING", true,
+                "epoch-1", 7L, "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
+                AgentStateStore.HARNESS_RECOVERY_BLOCKED, null, 1, 1, null, 1));
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
-                .thenReturn(Optional.of(new TurnRecord("tenant", "session", "turn", "prompt", INPUT, DIGEST,
-                        "RUNNING", true, "epoch-1", 7L, "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
-                        AgentStateStore.HARNESS_RECOVERY_BLOCKED, null, 1, 1, null, 1)));
+                .thenReturn(turn);
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(turn);
         when(store.requireSession("tenant", "session")).thenReturn(new SessionRecord("tenant", "session",
-                "qwen-code", null, "ACTIVE", "boot-1", "epoch-1", 7, 0, 0, 0, null, 1));
+                "qwen-code", null, null, "ACTIVE", "boot-1", "epoch-1", 7, 0, 0, 0, 0, null, 1,
+                new ContextBinding("tenant", "workspace", 1, "storage", ".", "config", 1),
+                "yolo", "hosted-workspace-files/1"));
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(warmer.isEnabled()).thenReturn(true);
+    }
+
+    private void reloads() {
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenReturn(new Attachment("boot-1", null, 7L, "epoch-1"));
+    }
+
+    // A failed recheck proves nothing about the Turn, so it spends no budget.
+    private void verifyBlockedTurnWaits() {
+        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(), anyLong(), eq(true));
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString());
     }
 
     private void refusesThePush(boolean leaseReturns) {

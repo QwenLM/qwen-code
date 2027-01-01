@@ -192,7 +192,7 @@ test('a notice that disappears on blur cannot swallow the first click on the vie
   await expect(app().locator('#notice')).toBeHidden();
 });
 
-test('sends what the view wrote as an ordinary message @smoke', async ({
+test('sends what the view wrote as an ordinary message', async ({
   page,
 }, testInfo) => {
   const { app, daemon, scenario } = await openCards(page, testInfo);
@@ -308,7 +308,7 @@ test('reviews the current values from a manually installed card with no send but
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
 
-test('keeps identical cards independent and explains a busy session @smoke', async ({
+test('keeps identical cards independent and explains a busy session', async ({
   page,
 }, testInfo) => {
   const { app, daemon, cards } = await openCards(page, testInfo, 2);

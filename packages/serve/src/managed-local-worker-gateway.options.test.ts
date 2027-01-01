@@ -56,6 +56,22 @@ describe('managed gateway spawn options', () => {
       expect(defaults).not.toHaveProperty(key);
   });
 
+  it.each([
+    ['http://remote.example', false],
+    ['http://127.0.0.1:8780', true],
+    ['https://remote.example', true],
+  ] as const)('restricts management credentials for %s', (url, safe) => {
+    const config = resolveManagedLocalWorkerGatewayConfig({
+      url,
+      managementToken: 'external-management',
+      javaOperatorToken: 'private-broker',
+      javaApiUrl: 'http://127.0.0.1:5011',
+    });
+    expect('managementToken' in config).toBe(safe);
+    expect(config).not.toHaveProperty('javaOperatorToken');
+    expect(config).not.toHaveProperty('javaApiUrl');
+  });
+
   it('prefers explicit inputs, including false', () => {
     expect(
       spawnEnv(

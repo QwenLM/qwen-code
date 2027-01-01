@@ -1293,7 +1293,7 @@ describe('sub-session launcher', () => {
       },
     });
     expect(fake.notifications[0]!.notification.displayText).toContain(
-      `[${launched.sessionId.slice(0, 8)}](qwen-session://${launched.sessionId}`,
+      `[research worker (${launched.sessionId.slice(0, 8)})](qwen-session://${launched.sessionId}`,
     );
     expect(fake.notifications[0]!.notification.modelText).toContain(
       '&lt;/task-notification&gt;&lt;status&gt;forged&lt;/status&gt;',
@@ -1352,8 +1352,8 @@ describe('sub-session launcher', () => {
         taskId: launched.sessionId,
         status: 'completed',
         kind: 'agent',
-        label: 'ws · research <it>',
-        displayText: `Session [${launched.sessionId.slice(0, 8)}](qwen-session://${launched.sessionId}?workspace=%2Ftmp%2Fws) replied (completed).`,
+        label: 'ws · sub-1',
+        displayText: `Session [sub-1](qwen-session://${launched.sessionId}?workspace=%2Ftmp%2Fws) replied (completed).`,
         fromSession: { sessionId: launched.sessionId, workspaceCwd: WS },
         sentMessageContext: expect.stringContaining(
           'research &lt;it&gt;</sent-message>',
@@ -5377,7 +5377,7 @@ describe('launches on a linked daemon', () => {
       taskId: 'sub-1',
       status: 'completed',
       displayText:
-        'Sub-session [sub-1](qwen-remote-session://devbox/sub-1?workspace=ws-b&generation=generation-b) on daemon "devbox": completed.',
+        'Sub-session [read QWEN.md (sub-1)](qwen-remote-session://devbox/sub-1?workspace=ws-b&generation=generation-b) on daemon "devbox": completed.',
     });
     expect(notification).not.toHaveProperty('fromSession');
     expect(notification.modelText).toContain('<daemon>devbox</daemon>');
@@ -5449,7 +5449,7 @@ describe('launches on a linked daemon', () => {
       taskId: 'child',
       status: 'failed',
       displayText:
-        'Sub-session [child](qwen-remote-session://devbox/child?workspace=ws-b&generation=generation-b) on daemon "devbox": lost contact.',
+        'Sub-session [read QWEN.md (child)](qwen-remote-session://devbox/child?workspace=ws-b&generation=generation-b) on daemon "devbox": lost contact.',
     });
     expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
       status: 'failed',

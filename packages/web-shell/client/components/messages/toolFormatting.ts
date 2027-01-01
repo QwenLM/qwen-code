@@ -26,6 +26,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   run_shell_command: 'Shell',
   todo_write: 'TodoList',
   get_goal: 'Goal',
+  get_worker_info: 'WorkerInfo',
   update_goal: 'UpdateGoal',
   propose_goal: 'ProposeGoal',
   save_memory: 'SaveMemory',
@@ -53,6 +54,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
+  get_context_remaining: 'GetContextRemaining',
   send_message: 'SendMessage',
   structured_output: 'StructuredOutput',
   monitor: 'Monitor',
@@ -118,7 +120,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
 // reorder or spoof its extension (bidi/"trojan source" style attacks).
 /* eslint-disable no-control-regex */
 const CONTROL_CHARS_REGEX =
-  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
+  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 /* eslint-enable no-control-regex */
 
 export function sanitizeControlChars(text: string): string {
@@ -753,6 +755,130 @@ export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   return getStringArg(tool.args, 'description');
 }
 
+export interface ParsedTimedWait {
+  core: string;
+  seconds: number;
+}
+
+const TIMED_WAIT_COMMAND_RE =
+  /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/;
+
+export function parseTimedWaitCommand(
+  command: unknown,
+): ParsedTimedWait | undefined {
+  if (typeof command !== 'string') return undefined;
+  const match = TIMED_WAIT_COMMAND_RE.exec(command);
+  if (!match) return undefined;
+  const [, value, unit] = match;
+  if (value.length > 16) return undefined;
+  const seconds =
+    Number(value) *
+    (unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
+  if (!Number.isSafeInteger(Math.ceil(seconds))) return undefined;
+  return { core: `sleep ${value}${unit}`, seconds };
+}
+
+const timedWaitCache = new WeakMap<object, ParsedTimedWait | null>();
+
+export function getTimedWait(tool: ACPToolCall): ParsedTimedWait | undefined {
+  if (
+    !isShellToolName(tool.toolName) ||
+    tool.executionMode === 'background' ||
+    tool.args?.is_background ||
+    tool.args?.run_in_background
+  ) {
+    return undefined;
+  }
+  const args = tool.args;
+  if (!args || typeof args !== 'object') return undefined;
+  const cached = timedWaitCache.get(args);
+  if (cached !== undefined) return cached ?? undefined;
+  // Cache by args identity so repeated MessageList renders do not re-read
+  // raw args.command for every tool call.
+  const parsed = parseTimedWaitCommand(args.command);
+  timedWaitCache.set(args, parsed ?? null);
+  return parsed;
+}
+
+export function formatTimedWaitDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds === 0) return '0s';
+  if (seconds < 1) {
+    const rounded = Number(seconds.toFixed(2));
+    return rounded === 0 ? '<0.01s' : `${rounded}s`;
+  }
+  if (seconds < 60 && !Number.isInteger(seconds)) {
+    const rounded = Number(seconds.toFixed(2));
+    if (rounded < 60) return `${rounded}s`;
+  }
+  const total = Math.round(seconds);
+  if (total < 60) return `${total}s`;
+  if (total < 3600) {
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  if (total < 86400) {
+    const hours = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  }
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+}
+
+export function formatTimedWaitElapsed(tool: ACPToolCall): string {
+  const ms =
+    typeof tool.durationMs === 'number' &&
+    Number.isFinite(tool.durationMs) &&
+    tool.durationMs > 0
+      ? tool.durationMs
+      : typeof tool.startTime === 'number' &&
+          typeof tool.endTime === 'number' &&
+          Number.isFinite(tool.startTime) &&
+          Number.isFinite(tool.endTime) &&
+          tool.endTime > tool.startTime
+        ? tool.endTime - tool.startTime
+        : undefined;
+  if (ms === undefined) return '';
+  if (ms < 1000) {
+    const rounded = Math.round(ms);
+    if (rounded < 1000) return `${rounded}ms`;
+  }
+  return formatTimedWaitDuration(Math.round(ms / 1000));
+}
+
+// Callers pass tools already matched by parseTimedWaitCommand.
+export function getWaitReason(tool: ACPToolCall): string | undefined {
+  const description = getShellToolSemanticDescription(tool).replace(
+    /\s+/g,
+    ' ',
+  );
+  const command = getStringArg(tool.args, 'command').replace(/\s+/g, ' ');
+  if (!command || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(description))
+    return undefined;
+  const core = command.split(' #', 1)[0];
+  const normalizeEcho = (text: string) =>
+    text.replaceAll('`', '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const candidate = normalizeEcho(description).replace(
+    /^(?:shell(?: command| 命令)?|bash|run_shell_command|execute_command|运行命令|執行命令)(?: ?[:：] ?| )/,
+    '',
+  );
+  if (!candidate.startsWith(core)) return description;
+  let suffix = candidate.slice(core.length);
+  const directory = getStringArg(tool.args, 'directory');
+  const marker = ` ${normalizeEcho(`[in ${directory}]`)}`;
+  if (directory && suffix.startsWith(marker)) {
+    suffix = suffix.slice(marker.length);
+  } else {
+    suffix = suffix.replace(/^ \[in (?:[a-z]:|\.{1,2}|~)?[/\\][^\]]*\]/, '');
+  }
+  return /^(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(suffix)
+    ? undefined
+    : description;
+}
+
 /**
  * The exec tool's JavaScript source, kept verbatim: it is the call's whole
  * payload, so newlines and indentation must survive (getStringArg would
@@ -765,10 +891,7 @@ export function getExecSource(tool: ACPToolCall): string | undefined {
 }
 
 export function extractText(tool: ACPToolCall): string | null {
-  if (!tool.content) {
-    return extractRawOutputText(tool.rawOutput);
-  }
-  for (const b of tool.content) {
+  for (const b of tool.content ?? []) {
     if (b.type === 'content' && b.content?.text) return b.content.text;
   }
   return extractRawOutputText(tool.rawOutput);
@@ -798,6 +921,13 @@ export function getToolResultSummary(tool: ACPToolCall): string {
       (extractRawOutputText(tool.rawOutput) ?? '').trim(),
     );
     if (rawSummary) return rawSummary;
+
+    const text = extractText(tool);
+    if (!text) return '';
+    return (
+      parseGrepSummary(text.trim()) ??
+      `${text.split('\n').filter((line) => line.trim()).length} result(s)`
+    );
   }
 
   if (isAdvisorToolName(name)) {
@@ -831,14 +961,6 @@ export function getToolResultSummary(tool: ACPToolCall): string {
     if (lineCount > 3) return `${lineCount} lines of output`;
     const firstLine = lines[0] || '';
     return truncateText(firstLine, 80);
-  }
-
-  if (name === 'grep_search' || name === 'grep' || name === 'search') {
-    const summary = parseGrepSummary(text.trim());
-    if (summary) return summary;
-
-    const matchCount = lines.filter((l) => l.trim()).length;
-    return `${matchCount} result(s)`;
   }
 
   if (
@@ -928,6 +1050,12 @@ function stableToolNameHash(name: string): string {
   return (hash >>> 0).toString(36).padStart(7, '0');
 }
 
+export function isPlanTitlePlaceholder(toolName?: string, title?: string) {
+  return (
+    toolName === 'exit_plan_mode' && (title === 'Plan:' || title === toolName)
+  );
+}
+
 function getDescriptionFromTitle(
   tool: ACPToolCall,
   workspaceCwd?: string,
@@ -948,10 +1076,9 @@ function getDescriptionFromTitle(
   }
   if (title === tool.toolName || title === displayName) return null;
 
-  return formatDescriptionPaths(
-    stripToolTitlePrefix(tool.toolName, title) ?? title,
-    workspaceCwd,
-  );
+  const description = stripToolTitlePrefix(tool.toolName, title) ?? title;
+  if (isPlanTitlePlaceholder(tool.toolName, description)) return null;
+  return formatDescriptionPaths(description, workspaceCwd);
 }
 
 function stripToolTitlePrefix(toolName: string, title: string): string | null {
@@ -967,9 +1094,11 @@ function stripToolTitlePrefix(toolName: string, title: string): string | null {
 }
 
 function parseGrepSummary(text: string): string | null {
-  if (text === 'No matches found') return text;
-  if (/^Found \d+ match(?:es)?(?: \(truncated\))?$/.test(text)) return text;
-  return null;
+  return /^(?:No matches found|(?:Error: )?Search incomplete|Found \d+ match(?:es)?(?: \((?:truncated(?:, incomplete)?|incomplete)\))?)$/.test(
+    text,
+  )
+    ? text
+    : null;
 }
 
 function getDescriptionFromArgs(

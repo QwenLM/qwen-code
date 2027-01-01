@@ -63,8 +63,7 @@ it('shows the video protocol and saves the video selector independently', async 
     </SettingsContext.Provider>,
   );
   expect(resolveVideoGenerationModel).not.toHaveBeenCalled();
-  expect(getByText('Video API:')).toBeDefined();
-  expect(getByText('dashscope-video')).toBeDefined();
+  expect(getByText(/Video API · dashscope-video/)).toBeDefined();
   const select = vi.mocked(DescriptiveRadioButtonSelect).mock.calls[0][0];
   expect(select.items[0].description).toBe('');
   await select.onSelect(select.items[0].value);

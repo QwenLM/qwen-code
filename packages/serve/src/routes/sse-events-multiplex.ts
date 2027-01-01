@@ -44,6 +44,7 @@ import {
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
+import { markAccessAuditClose } from '../server/access-audit.js';
 import { requireSessionRuntime } from './session-runtime.js';
 import {
   boundedDiagnosticString,
@@ -632,21 +633,22 @@ export function registerSseMultiplexRoutes(
         if (evictionFramesQueued && !res.destroyed && !res.writableEnded) {
           try {
             const forceCloseTimer = setTimeout(() => {
-              forceCloseSseResponse(res);
+              forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
             }, WRITER_IDLE_FORCE_CLOSE_GRACE_MS);
             forceCloseTimer.unref();
             const cancelForceClose = () => clearTimeout(forceCloseTimer);
             res.once('close', cancelForceClose);
             res.once('finish', cancelForceClose);
+            markAccessAuditClose(res, closeReason ?? 'writer_idle_timeout');
             res.end();
             if (res.destroyed || res.writableFinished) {
               clearTimeout(forceCloseTimer);
             }
           } catch {
-            forceCloseSseResponse(res);
+            forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
           }
         } else {
-          forceCloseSseResponse(res);
+          forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
         }
       }, checkIntervalMs);
       idleTimer.unref();

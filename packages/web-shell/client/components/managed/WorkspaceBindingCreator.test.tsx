@@ -1454,13 +1454,37 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession).not.toHaveBeenCalled();
   });
 
+  it('drops a local-only approval mode when switching Workspaces', async () => {
+    const { getSessionOptions } = approvalSelection();
+    const other = { ...workspace, workspaceId: 'ws-b', displayName: 'B' };
+    vi.mocked(provider.workspaceBinding!.list).mockResolvedValue({
+      data: [workspace, other],
+      defaultWorkspace: workspace,
+      supported: true,
+      supportsApprovalModeSelection: true,
+    });
+    getSessionOptions.mockImplementation(async (_, { workspaceId }) => ({
+      approvalMode: 'default',
+      availableApprovalModes:
+        workspaceId === 'ws-a'
+          ? ['default', 'auto-edit', 'yolo']
+          : ['default', 'auto-edit'],
+    }));
+    await render();
+    await act(async () => editorMocks.props!.onSelectMode!('yolo'));
+    expect(editorMocks.props?.currentMode).toBe('yolo');
+    await act(async () => editorMocks.props!.onSelectWorkspace!('ws-b'));
+    expect(editorMocks.props?.availableModes).toEqual(['default', 'auto-edit']);
+    expect(editorMocks.props?.currentMode).toBe('default');
+  });
+
   it('loads actual policy options and selects a mode without changing model, Workspace or draft', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     await render();
     const scope = editorMocks.props?.composerScopeKey;
     expect(getSessionOptions).toHaveBeenCalledWith(
       'agent-a',
-      expect.objectContaining({ clientId: 'client-a' }),
+      expect.objectContaining({ clientId: 'client-a', workspaceId: 'ws-a' }),
     );
     expect(editorMocks.props?.availableModes).toEqual(['default', 'auto-edit']);
     expect(editorMocks.props?.currentMode).toBe('default');
@@ -2532,10 +2556,13 @@ describe('WorkspaceBindingCreator', () => {
     provider.workspaceBinding = {
       ...provider.workspaceBinding!,
       directories,
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+      restoreWorkspace: vi.fn(),
       list: vi.fn().mockResolvedValue({
         data: [],
         supported: true,
         canImportLocalDirectory: true,
+        canRestoreWorkspace: true,
       }),
     };
     await render();
@@ -2653,6 +2680,33 @@ describe('WorkspaceBindingCreator', () => {
       localPath: '/Users/local/project',
       idempotencyKey: 'local-import-pending',
     });
+  });
+
+  it('does not refocus the opener when closing into the directory picker', async () => {
+    workspaceCreation();
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const focusSpy = vi.spyOn(opener, 'focus');
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      directories: vi.fn().mockResolvedValue({
+        root: '/linux/projects',
+        cwdRelative: '.',
+        entries: [],
+      }),
+      list: vi.fn().mockResolvedValue({
+        data: [],
+        supported: true,
+        canImportLocalDirectory: true,
+      }),
+    };
+    await render(true, false, undefined, { workspaceCreationOpen: true });
+    await click('Choose existing directory');
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(document.querySelector('#add-workspace-path')).not.toBeNull();
+    expect(focusSpy).not.toHaveBeenCalled();
+    opener.remove();
   });
 
   it('selects an existing Linux project and restores its directory after reload', async () => {

@@ -66,6 +66,24 @@ function makeSettings(
 }
 
 describe('policy-replay', () => {
+  it('requires every PR signal to support read-only diagnosis on a reusable session', () => {
+    const report = replayInboxPolicies({
+      baselineSettings: makeSettings({ policies: [] }),
+      candidateSettings: makeSettings(),
+      episodes: [
+        makeEpisode({ id: 'active', prSignals: ['failingCi', 'conflict'] }),
+        makeEpisode({ id: 'merged', prSignals: ['failingCi', 'merged'] }),
+        makeEpisode({ id: 'cold', proposedAction: 'resume_session' }),
+        makeEpisode({ id: 'developer', sessionOwnership: 'developer' }),
+      ],
+      authorizedWorkspaceIds: ['ws-a'],
+    });
+    expect(report.eligibleCount).toBe(1);
+    expect(report.exactActionMatchCount).toBe(1);
+    expect(
+      report.samples.filter((s) => s.candidateAllowed).map((s) => s.episodeId),
+    ).toEqual(['active']);
+  });
   it('produces identical corpusDigest, id, and metrics regardless of input order or mutation', () => {
     const ep1 = makeEpisode({
       id: 'ep-b',
@@ -899,5 +917,77 @@ describe('policy-replay', () => {
     });
     expect(existingOnly.samples[0]?.candidateAllowed).toBe(false);
     expect(existingOnly.samples[0]?.verdict).toBe('disagree');
+  });
+
+  it('counts one human choice when a matching outcome milestone shares case and decision', () => {
+    const decision = makeEpisode({
+      id: 'ep-decision',
+      humanAction: 'accept',
+      outcome: 'completed',
+      caseId: 'case-1',
+      decisionId: 'dec-1',
+      recordedAt: 1,
+    });
+    const milestone = makeEpisode({
+      id: 'ep-outcome',
+      humanAction: 'none',
+      outcome: 'readonly_diagnosis_ready',
+      caseId: 'case-1',
+      decisionId: 'dec-1',
+      recordedAt: 2,
+    });
+    const standalone = makeEpisode({
+      id: 'ep-none',
+      humanAction: 'none',
+      recordedAt: 3,
+    });
+    const input = {
+      baselineSettings: makeSettings({ policies: [] }),
+      candidateSettings: makeSettings(),
+      authorizedWorkspaceIds: ['ws-a'],
+      now: 100,
+    };
+    const decisionOnly = replayInboxPolicies({
+      ...input,
+      episodes: [decision],
+    });
+    const report = replayInboxPolicies({
+      ...input,
+      episodes: [milestone, decision],
+    });
+    expect(report.sampleCount).toBe(1);
+    expect(report.falsePositiveCount).toBe(0);
+    expect(report.agreementRate).toBe(1);
+    expect(report.corpusDigest).toBe(decisionOnly.corpusDigest);
+    expect(computeInboxReplayCorpusDigest([milestone, decision])).toBe(
+      report.corpusDigest,
+    );
+    expect(report.samples.map((s) => [s.episodeId, s.verdict])).toEqual([
+      ['ep-decision', 'agree'],
+    ]);
+
+    const mixed = replayInboxPolicies({
+      ...input,
+      episodes: [decision, milestone, standalone],
+    });
+    expect(mixed.sampleCount).toBe(2);
+    expect(mixed.falsePositiveCount).toBe(1);
+    expect(mixed.samples.map((s) => s.episodeId)).toEqual([
+      'ep-decision',
+      'ep-none',
+    ]);
+
+    const windowed = replayInboxPolicies({
+      ...input,
+      episodes: [milestone, decision, standalone],
+      sinceDays: 1,
+      now: 86_400_000 + milestone.recordedAt,
+    });
+    expect(windowed.sampleCount).toBe(1);
+    expect(windowed.falsePositiveCount).toBe(1);
+    expect(windowed.samples.map((s) => s.episodeId)).toEqual(['ep-none']);
+    expect(windowed.corpusDigest).toBe(
+      computeInboxReplayCorpusDigest([standalone]),
+    );
   });
 });

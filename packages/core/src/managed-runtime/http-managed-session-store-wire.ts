@@ -26,6 +26,12 @@ export interface WriterGrant {
   readonly backgroundActionParking: boolean;
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
+  readonly stepHandOver: boolean;
+  readonly shellEnvironment: boolean;
+  /** The Store answers `turn-settings:query`. */
+  readonly turnSettings: boolean;
+  /** `turn-settings:query` also answers the Session's model. */
+  readonly wakeModelSelection: boolean;
   readonly ephemeralTextDeltas: boolean;
   /** The Store binds recovery images published at seal. */
   readonly recoveryImages: boolean;
@@ -33,6 +39,8 @@ export interface WriterGrant {
   readonly bootLease: boolean;
   /** The Store applies `transactions:commit-batch`. */
   readonly commitBatches?: boolean;
+  /** The Store accepts pre-model hook, MCP and extension commits in `transactions:commit-batch`. */
+  readonly extendedCommitBatches?: boolean;
   /** The Store externalizes oversized private Session resources to OSS. */
   readonly sessionResourceObjects: boolean;
   readonly actionParkIdleMs?: number;
@@ -69,10 +77,17 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     backgroundActionParking: record['backgroundActionParking'] === true,
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
+    stepHandOver: record['stepHandOver'] === true,
+    shellEnvironment: record['shellEnvironment'] === true,
+    turnSettings: record['turnSettings'] === true,
+    wakeModelSelection: record['wakeModelSelection'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
     ...(record['commitBatches'] === true ? { commitBatches: true } : {}),
+    ...(record['extendedCommitBatches'] === true
+      ? { extendedCommitBatches: true }
+      : {}),
     sessionResourceObjects: record['sessionResourceObjects'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&
@@ -272,6 +287,39 @@ export function sha256(value: Buffer): string {
 
 export function corrupt(message: string): ManagedSessionRecordError {
   return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
+}
+
+/** What became of a dispatched delegation; asking again answers the same. */
+export type ManagedDelegationAnswer =
+  | {
+      readonly state: 'dispatched';
+      readonly targetSessionId: string;
+      readonly targetTurnId: string;
+    }
+  | {
+      readonly state: 'refused' | 'cancelled';
+      readonly code: string;
+      readonly message: string;
+    };
+
+export function parseDelegationAnswer(value: unknown): ManagedDelegationAnswer {
+  const record = asRecord(value, 'delegation answer');
+  const { state, targetSessionId, targetTurnId, code, message } = record;
+  if (state === 'dispatched')
+    return {
+      state,
+      targetSessionId: string(targetSessionId, 'targetSessionId'),
+      targetTurnId: string(targetTurnId, 'targetTurnId'),
+    };
+  if (state === 'refused' || state === 'cancelled') {
+    const reason = string(code, 'code');
+    return {
+      state,
+      code: reason,
+      message: typeof message === 'string' ? message : reason,
+    };
+  }
+  throw corrupt('invalid delegation answer.');
 }
 
 export class ManagedSessionStoreHttpError extends ManagedSessionRecordError {

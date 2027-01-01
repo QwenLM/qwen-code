@@ -11,11 +11,12 @@ import {
   type ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  REASONING_EFFORT_TIERS,
+  isSessionReasoningEffort,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { CreateSubSessionInfo } from '@qwen-code/acp-bridge/bridgeOptions';
+import { isSessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { parseCallerSuppliedSessionId } from '../support/config/session-id.js';
 import {
   SubSessionLaunchRefusal,
@@ -127,13 +128,13 @@ const LAUNCH_FIELDS: Record<
   },
   name: { required: false, valid: (v) => text(v, 200) },
   model: { required: false, valid: (v) => text(v, 256) },
+  reasoningEffort: {
+    required: false,
+    valid: isSessionReasoningEffort,
+  },
   callerReasoningEffort: {
     required: false,
-    valid: (v) =>
-      v === 'default' ||
-      v === 'none' ||
-      (typeof v === 'string' &&
-        REASONING_EFFORT_TIERS.includes(v as ReasoningEffort)),
+    valid: isSessionReasoningEffort,
   },
 };
 
@@ -150,6 +151,7 @@ interface LaunchRequest {
   sessionId?: string;
   name?: string;
   model?: string;
+  reasoningEffort?: ReasoningEffort | 'default' | 'none';
   callerReasoningEffort?: ReasoningEffort | 'default' | 'none';
 }
 
@@ -360,6 +362,7 @@ export function registerDaemonLinkRoutes(
         protocolVersion: DAEMON_LINK_PROTOCOL_VERSION,
         supportsSessionFollowUp: true,
         supportsCallerReasoningEffort: true,
+        supportsRequestedReasoningEffort: true,
         workspaceId: resolution.workspaceId,
         workspaceCwd: resolution.workspaceCwd,
         workspaceGeneration: resolution.workspaceGeneration,
@@ -397,12 +400,15 @@ export function registerDaemonLinkRoutes(
         return;
       }
       const launch = input as unknown as LaunchRequest;
-      if (launch.sessionId !== undefined && (launch.model || launch.name)) {
+      if (
+        launch.sessionId !== undefined &&
+        (launch.model || launch.name || launch.reasoningEffort)
+      ) {
         refuse(
           res,
           400,
           'invalid_launch_request',
-          'A follow-up cannot set a model or name.',
+          'A follow-up cannot set a model, name or reasoningEffort.',
         );
         return;
       }
@@ -454,6 +460,7 @@ export function registerDaemonLinkRoutes(
       let settledStatus:
         | Exclude<OutgoingSubSessionStatus, 'running'>
         | undefined;
+      let settledLostContact = false;
       let keepalive: ReturnType<typeof setInterval> | undefined;
       let releasedStream = false;
       const releaseStream = () => {
@@ -507,7 +514,10 @@ export function registerDaemonLinkRoutes(
       };
       const finishIfDone = () => {
         if (!accepted || !resultWritten || !sentDone || !settledStatus) return;
-        emit('settled', { status: settledStatus });
+        emit('settled', {
+          status: settledStatus,
+          ...(settledLostContact ? { lostContact: true } : {}),
+        });
         end();
       };
       const caller = {
@@ -574,8 +584,13 @@ export function registerDaemonLinkRoutes(
           waiting(waitingForInput: boolean) {
             emit('waiting', { waitingForInput });
           },
-          settled(status: Exclude<OutgoingSubSessionStatus, 'running'>) {
+          settled(
+            status: Exclude<OutgoingSubSessionStatus, 'running'>,
+            _result?: string,
+            lostContact?: boolean,
+          ) {
             settledStatus = status;
+            if (lostContact) settledLostContact = true;
             finishIfDone();
           },
         },
@@ -602,6 +617,9 @@ export function registerDaemonLinkRoutes(
           : {}),
         ...(launch.name ? { name: launch.name } : {}),
         ...(launch.model ? { model: launch.model } : {}),
+        ...(launch.reasoningEffort
+          ? { reasoningEffort: launch.reasoningEffort }
+          : {}),
       };
       target.launcher.launchForRemoteCaller(info, caller).then(
         (result) => {
@@ -642,6 +660,8 @@ export function registerDaemonLinkRoutes(
               error.code,
               message,
             );
+          } else if (isSessionStartupConfigError(error)) {
+            refuse(res, 400, error.code, error.message);
           } else {
             refuse(res, 500, 'launch_failed', message);
           }

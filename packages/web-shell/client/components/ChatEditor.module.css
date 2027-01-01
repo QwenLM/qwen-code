@@ -183,9 +183,7 @@
   min-height: 44px;
 }
 
-.editorShell
-  [data-web-shell-simple-idle]:has([data-web-shell-simple-voice] button)
-  [data-web-shell-composer-submit] {
+.sendBtn[hidden] {
   display: none;
 }
 
@@ -1948,6 +1946,30 @@
   margin-inline-end: -5px;
 }
 
+/* Only idle Live Voice gives up its slot when Send appears. */
+.sendSlot {
+  display: none;
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden])
+  .sendSlot {
+  display: block;
+  flex: 0 0 var(--toolbar-submit-placeholder-width, 32px);
+  width: var(--toolbar-submit-placeholder-width, 32px);
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden]):has(
+    [data-web-shell-live-inline-trigger][data-active='false']
+  )
+  .sendSlot {
+  display: none;
+}
+
+:global([data-web-shell-care-mode='true']) .toolbarRight {
+  /* Care Mode uses a 44px submit button plus its 4px start margin. */
+  --toolbar-submit-placeholder-width: 48px;
+}
+
 .editorShell[data-web-shell-compact-composer] .toolbarRight {
   gap: 0;
   margin-inline-end: 0;
@@ -2787,6 +2809,16 @@
   min-width: 0;
 }
 
+.modelName {
+  max-width: min(25cqi, 240px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelEffort {
+  white-space: pre;
+}
+
 .toolBtn:not(:disabled):not([data-disabled]):hover {
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);
@@ -2981,6 +3013,7 @@
 .gitBranchChipCompact .gitBranchText,
 .workspaceChipCompact .workspaceChipText,
 .workspaceSelectTriggerCompact [data-slot='select-value'],
+.workspaceSelectTriggerCompact [data-slot='execution-badge'],
 .workspaceSelectTriggerCompact > svg:last-child,
 .workspaceSelectTriggerCompact .toolBtnText,
 .workspaceSelectTriggerCompact .toolBtnArrow,
@@ -3174,6 +3207,50 @@
   height: 16px;
 }
 
+.editorShell
+  .toolbarRight
+  button[data-web-shell-live-inline-trigger][data-active='false'] {
+  width: 28px;
+  height: 28px;
+  margin-inline-start: 4px;
+  border-radius: 50%;
+  background-color: var(--foreground);
+  color: var(--background);
+}
+
+.editorShell
+  .toolbarRight
+  button[data-web-shell-live-inline-trigger][data-available='false'] {
+  background-color: var(--muted);
+  color: var(--destructive);
+}
+
+.editorShell
+  .toolbarRight
+  button[data-web-shell-live-inline-trigger][data-active='false']:hover {
+  background-color: var(--muted);
+}
+
+.editorShell
+  .toolbarRight
+  button[data-web-shell-live-inline-trigger][data-active='false'][data-available='true']:hover {
+  color: var(--foreground);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toolbarRight [data-web-shell-live-inline-trigger][data-active='false'] > svg,
+  .sendBtn:not(.sendBtnRunning) > svg {
+    animation: primaryActionEnter 120ms ease-out;
+  }
+}
+
+@keyframes primaryActionEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
 .sendBtn {
   flex-shrink: 0;
   width: 28px;
@@ -3213,7 +3290,7 @@
 }
 
 .editorShell[data-web-shell-composer-variant='default']
-  .modelToolBtn
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
   .toolBtnText,
 .editorShell[data-web-shell-composer-variant='default']
   :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact {
@@ -3228,7 +3305,7 @@
 }
 
 .editorShell[data-web-shell-composer-variant='default']
-  .sendBtn:not(.sendBtnRunning) {
+  .sendBtn:not(.sendBtnArmed) {
   border-radius: 50%;
   background-color: var(--foreground);
   color: var(--background);
@@ -3242,13 +3319,19 @@
 }
 
 .editorShell[data-web-shell-composer-variant='default'][data-web-shell-mobile-composer]
-  .sendBtn:not(.sendBtnRunning) {
+  :is(
+    .sendBtn,
+    button[data-web-shell-live-inline-trigger][data-active='false']
+  ) {
+  height: 44px;
+  margin-inline-start: 2px;
   border: 4px solid transparent;
   background-clip: padding-box;
 }
 
 .sendBtnRunning,
 .sendBtnRunning:not(:disabled) {
+  position: relative;
   border: none;
   background: var(--agent-gray-800);
   box-shadow: none;
@@ -3271,6 +3354,46 @@
   height: 10px;
   border-radius: 3px;
   background: currentColor;
+}
+
+.sendBtnRunning .stopIconRing {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  pointer-events: none;
+  stroke-width: 1.5px;
+  animation: sendBtnLoadingSpin 2.2s linear infinite;
+}
+
+.sendBtnRunning .stopIconRing > * {
+  vector-effect: non-scaling-stroke;
+}
+
+.editorShell[data-web-shell-compact-composer]
+  .toolbarRight
+  .sendBtnRunning
+  .stopIconRing {
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+}
+
+.sendBtnArmed .stopIconRing,
+.editorShell[data-web-shell-cancel-armed] .stopIconRing {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sendBtnRunning .stopIconRing {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sendBtnRunning .stopIcon {
+    forced-color-adjust: none;
+    color: ButtonText;
+  }
 }
 
 .loadingIcon {
@@ -3919,7 +4042,7 @@
 .editorShell[data-web-shell-mobile-composer]
   .dropdownWrapper:not(.dropdownWrapperCompact),
 .editorShell[data-web-shell-mobile-composer]
-  .modelToolBtn:not(.toolBtnCompact) {
+  :is(.modeToolBtn, .modelToolBtn):not(.toolBtnCompact) {
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
@@ -3986,7 +4109,11 @@
 .welcome
   .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']
-  [data-slot='select-value'] {
+  [data-slot='select-value'],
+.welcome
+  .content[data-mobile-editing-active='true']
+  .mobileEditingActions[data-mobile-layout='medium']
+  [data-slot='execution-badge'] {
   display: none;
 }
 
@@ -4348,6 +4475,9 @@
     .editorShell[data-web-shell-mobile-composer]
       .contextRow
       [data-slot='select-value'],
+    .editorShell[data-web-shell-mobile-composer]
+      .contextRow
+      [data-slot='execution-badge'],
     .editorShell[data-web-shell-mobile-composer]
       .contextRow
       [data-web-shell-git-branch-label],

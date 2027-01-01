@@ -3,7 +3,7 @@
 import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { I18nProvider, getTranslator } from '../../i18n';
+import { I18nProvider, getTranslator, loadLanguage } from '../../i18n';
 
 const {
   connection,
@@ -202,6 +202,29 @@ it('keeps the derived clientId within the daemon limit for a details tab', async
   const clientId = providerProps.current?.['clientId'];
   expect(typeof clientId).toBe('string');
   expect((clientId as string).length).toBeLessThanOrEqual(128);
+});
+
+it('bounds and sanitizes the derived clientId for long or special-character async toolCallIds', async () => {
+  const parentId = 'da424824-c6a7-4ce5-a5fd-9b12c9255bef';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  for (const toolCallId of ['call_' + 'x'.repeat(80), 'call/foo+bar=1|2']) {
+    await act(async () => {
+      renderSideTask({
+        tabId: `side-task:details:${toolCallId}`,
+        parentSessionId: parentId,
+        sessionId: '7f4e9d38-2b1a-4c6e-9a8d-1f2e3d4c5b6a',
+      });
+      await Promise.resolve();
+    });
+
+    const clientId = providerProps.current?.['clientId'];
+    expect(typeof clientId).toBe('string');
+    expect((clientId as string).length).toBeLessThanOrEqual(128);
+    expect(clientId).toMatch(/^[A-Za-z0-9._:-]+$/);
+  }
 });
 
 it('does not report a failed creation after the draft unmounts', async () => {
@@ -785,6 +808,82 @@ it.each([
     expect(prompt.startsWith('1. Which cache backend?')).toBe(true);
     expect(prompt).toContain('ASD-STE100');
     expect(prompt).toContain('.qwen/tmp/');
+  },
+);
+
+it.each([
+  [
+    'en',
+    'Files under .qwen/tmp/ are not registered as session artifacts automatically',
+    'call the record_artifact tool with a short title, kind html, and workspacePath set to the saved file',
+    'Finally reply with the file path',
+  ],
+  [
+    'zh-CN',
+    '.qwen/tmp/ 下的文件不会自动登记为会话产物',
+    '调用 record_artifact 工具（title 为简短标题，kind 为 html，workspacePath 为已保存的文件）',
+    '最后回复文件路径',
+  ],
+  [
+    'ru',
+    'Файлы в .qwen/tmp/ не регистрируются автоматически',
+    'вызови инструмент record_artifact',
+    'Затем укажи в ответе путь',
+  ],
+  [
+    'zh-TW',
+    '.qwen/tmp/ 下的檔案不會自動登錄',
+    '呼叫 record_artifact 工具',
+    '最後回覆檔案路徑',
+  ],
+  [
+    'ar',
+    'لا تُسجّل الملفات ضمن .qwen/tmp/ تلقائيًا',
+    'استدعِ أداة record_artifact',
+    'أخيرًا ردّ بمساره',
+  ],
+  [
+    'ja',
+    '.qwen/tmp/ 配下のファイルは自動的にセッション成果物として登録されないため',
+    'record_artifact ツールを呼び出してください（title は短い見出し、kind は html、workspacePath は保存したファイル）',
+    '最後にファイルパスと 1 文の要約を返信してください',
+  ],
+] as const)(
+  'details prompt tells the child to record the saved file as an artifact (%s)',
+  async (language, autoRecordNote, recordStep, replyStep) => {
+    // #16962: the mandated output location .qwen/tmp/ is skipped by the
+    // write_file auto artifact recording (dot directory), so the page never
+    // surfaces as a turn-output card with a Preview action unless the child
+    // records it explicitly. Pin the note plus the record step before the
+    // final reply in every locale.
+    await loadLanguage(language);
+    const prompt = getTranslator(language)('askUser.detailsPrompt', {
+      questions: '1. Which cache backend?',
+    });
+    expect(prompt).toContain(autoRecordNote);
+    expect(prompt).toContain(recordStep);
+    const instruction = prompt.slice(
+      prompt.indexOf(recordStep),
+      prompt.indexOf(replyStep),
+    );
+    for (const field of ['title', 'kind', 'html', 'workspacePath']) {
+      expect(instruction).toContain(field);
+    }
+    expect(prompt.indexOf(recordStep)).toBeLessThan(prompt.indexOf(replyStep));
+  },
+);
+
+it.each(['en', 'zh-CN', 'ru', 'zh-TW', 'ar', 'ja'])(
+  'emits no details prompt in transcript mode: %s',
+  async (language) => {
+    vi.stubEnv('MODE', 'transcript');
+    await loadLanguage(language);
+    expect(
+      getTranslator(language)('askUser.detailsPrompt', {
+        questions: '1. Which cache backend?',
+      }),
+    ).toBe('');
+    vi.unstubAllEnvs();
   },
 );
 
