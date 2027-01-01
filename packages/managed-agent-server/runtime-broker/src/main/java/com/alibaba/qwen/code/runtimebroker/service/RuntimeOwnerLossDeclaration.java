@@ -81,7 +81,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         if (tenantId == null || sessionId == null || workspaceId == null || storageId == null) {
             return false;
         }
-        CandidateScan scan = findCandidates(tenantId, sessionId, workspaceId, storageId);
+        CandidateScan scan = findCandidates(tenantId, workspaceId, storageId);
         if (!scan.complete()) {
             // Cannot prove absence while the bounded scan is capped: advertise
             // the recovery action and let confirm re-run the enumeration.
@@ -111,7 +111,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         if (tenantId == null || sessionId == null || workspaceId == null || storageId == null) {
             return List.of();
         }
-        CandidateScan scan = findCandidates(tenantId, sessionId, workspaceId, storageId);
+        CandidateScan scan = findCandidates(tenantId, workspaceId, storageId);
         if (!scan.complete()) {
             // Never persist an empty "already_clear" result for an enumeration
             // that could not prove it saw every active binding.
@@ -142,7 +142,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
                 continue;
             }
             ClearedBinding result = fenceAndMarkLost(
-                    target, tenantId, sessionId, workspaceId, storageId, operationId);
+                    target, tenantId, workspaceId, storageId, operationId);
             if (result != null) {
                 cleared.add(result);
             }
@@ -151,14 +151,14 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
     }
 
     private ClearedBinding fenceAndMarkLost(BindingTarget target, String tenantId,
-            String sessionId, String workspaceId, String storageId, String operationId) {
+            String workspaceId, String storageId, String operationId) {
         String expectedLossEvidenceId = evidenceId("owner-loss-", operationId, target.generation());
         RuntimeBindingRecord claimed = bindingRepository.claimOperation(
                 target.bindingId(), brokerOwnerId, operationLeaseDuration);
         if (claimed == null) {
             RuntimeBindingRecord observed = bindingRepository.findById(target.bindingId());
             if (observed == null || observed.getGeneration() != target.generation()
-                    || !matchesScope(observed, tenantId, sessionId, workspaceId, storageId)) {
+                    || !matchesScope(observed, tenantId, workspaceId, storageId)) {
                 return null;
             }
             if (observed.getState() == RuntimeBindingRecord.State.RELEASED) {
@@ -171,7 +171,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         }
         try {
             if (claimed.getGeneration() != target.generation()
-                    || !matchesScope(claimed, tenantId, sessionId, workspaceId, storageId)) {
+                    || !matchesScope(claimed, tenantId, workspaceId, storageId)) {
                 return null;
             }
             RuntimeBindingRecord.State state = claimed.getState();
@@ -283,8 +283,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         return current;
     }
 
-    private CandidateScan findCandidates(String tenantId, String sessionId,
-            String workspaceId, String storageId) {
+    private CandidateScan findCandidates(String tenantId, String workspaceId, String storageId) {
         Map<String, RuntimeBindingRecord> matched = new LinkedHashMap<>();
         String cursor = null;
         boolean complete = false;
@@ -295,7 +294,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
                 complete = true;
                 break;
             }
-            collectMatching(matched, batch, tenantId, sessionId, workspaceId, storageId);
+            collectMatching(matched, batch, tenantId, workspaceId, storageId);
             if (batch.size() < PAGE_SIZE) {
                 complete = true;
                 break;
@@ -317,20 +316,20 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
     }
 
     private static void collectMatching(Map<String, RuntimeBindingRecord> target,
-            List<RuntimeBindingRecord> batch, String tenantId, String sessionId,
+            List<RuntimeBindingRecord> batch, String tenantId,
             String workspaceId, String storageId) {
         if (batch == null) {
             return;
         }
         for (RuntimeBindingRecord binding : batch) {
-            if (binding != null && matchesScope(binding, tenantId, sessionId, workspaceId, storageId)) {
+            if (binding != null && matchesScope(binding, tenantId, workspaceId, storageId)) {
                 target.putIfAbsent(binding.getBindingId(), binding);
             }
         }
     }
 
     private static boolean matchesScope(RuntimeBindingRecord binding, String tenantId,
-            String sessionId, String workspaceId, String storageId) {
+            String workspaceId, String storageId) {
         RuntimeProvisionRequest request = binding.getRequest();
         if (request == null || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(request.getProvisionerKind())) {
             return false;
@@ -344,7 +343,10 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         if ("workspace".equals(scope.getIsolationClass()) && request.getIsolationKey() == null) {
             return true;
         }
-        return "session".equals(scope.getIsolationClass()) && sessionId.equals(request.getIsolationKey());
+        // Placement recovery and physical storage ownership block across all
+        // sessions sharing the same private external storage, so owner-confirmed
+        // reattach must clear any session-isolated binding on that storage.
+        return "session".equals(scope.getIsolationClass()) && request.getIsolationKey() != null;
     }
 
     private static RuntimeRecoveryEvidence buildEvidence(RuntimeBindingRecord binding,

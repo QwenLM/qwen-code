@@ -1325,7 +1325,10 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
         }
       : {}),
     ...(externalProviderReady
-      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      ? {
+          QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
+        }
       : {}),
     ...externalShellEnv,
   };

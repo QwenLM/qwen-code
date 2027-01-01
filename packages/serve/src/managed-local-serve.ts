@@ -336,6 +336,7 @@ export function managedLocalJavaEnvironment(
       ...(externalWorkspaceCompanionEnabled
         ? {
             'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+            'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
           }
         : {}),
       ...(externalWorkspaceShellEnabled
@@ -384,7 +385,10 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: state.brokerToken,
     QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER: 'local-process',
     ...(externalWorkspaceCompanionEnabled
-      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      ? {
+          QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
+        }
       : {}),
     QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
