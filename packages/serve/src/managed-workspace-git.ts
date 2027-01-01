@@ -419,21 +419,24 @@ export async function runGitProbe(
   }
   const deadline = Date.now() + WORKER_DEADLINE_MS;
   const signal = AbortSignal.timeout(WORKER_DEADLINE_MS);
+  // Session linked worktrees cannot switch branches; refuse before probing the
+  // checkout so an expired worktree keeps the same error code.
+  if (scope && mutation.operation === 'switchBranch')
+    return failure('workspace_git_unsupported');
   try {
     const dirs = await workspaceFileDirectories(
       root,
       cwd,
       { device: expected.device, inode: expected.inode },
       scope,
-      !(key === 'gitRefs' && mutation.operation === 'switchBranch' && !scope),
+      !(key === 'gitRefs' && mutation.operation === 'switchBranch'),
     );
     const resolve = (entries?: Set<string>) =>
       checkout(root, dirs.base, scope, deadline, 'exact', entries);
     const before = await resolve();
     if (!before) return failure('workspace_git_not_repository');
-    // Session linked worktrees support non-switch refs only; the index engine requires a real .git directory.
-    if (scope && (!refs || mutation.operation === 'switchBranch'))
-      return failure('workspace_git_unsupported');
+    // The index engine requires a real .git directory, not a linked worktree.
+    if (scope && !refs) return failure('workspace_git_unsupported');
     const { checkedGitDirectory } = await import('./workspace-git-read.js');
     requireScope(
       (await checkedGitDirectory(dirs.base, deadline, signal)) === before.git,

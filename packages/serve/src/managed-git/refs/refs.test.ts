@@ -15,7 +15,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1113,14 +1112,44 @@ it('predicts switchBranch across modes, paths, ignored collisions and dirty actu
   writeFileSync(join(root, 'a.txt'), 'dot');
   writeFileSync(join(root, "a/sub/space (1) [a]'b'!.txt"), 'special');
   writeFileSync(join(root, '中文/测试 文件.txt'), '你好');
-  if (process.platform !== 'win32') {
+  if (process.platform !== 'win32')
     writeFileSync(join(root, 'a/sub/tab\t"q".txt'), 'posix-special');
-    symlinkSync('../a.txt', join(root, 'a/link'));
-  }
   git('add', '-A');
   git('commit', '-qm', 'feature tree');
   const featureOid = git('rev-parse', 'HEAD');
   git('switch', '-q', 'main');
+
+  // The managed access layer refuses symlinks, so a 120000 entry in the target
+  // tree or the current index must be refused before any checkout.
+  git('switch', '-qc', 'symlink-target');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `120000,${git('rev-parse', ':tracked')},tracked-link`,
+  );
+  git('commit', '-qm', 'symlink');
+  git('switch', '-q', 'main');
+  const symlinked: Input = {
+    operation: 'switchBranch',
+    name: 'symlink-target',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: symlinked }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(ctx(), symlinked)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+  if (process.platform !== 'win32') {
+    git('switch', '-q', 'symlink-target');
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: { operation: 'switchBranch', name: 'main', ...(await guard()) },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    git('switch', '-q', 'main');
+  }
   const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
   const sameInput: Input = {

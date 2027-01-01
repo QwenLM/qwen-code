@@ -26,6 +26,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { isProxy } from 'node:util/types';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { statusScope } from '../../workspace-private-paths.js';
 import { fitsMetadata } from '../metadata.js';
 
 export type Context = {
@@ -64,7 +65,7 @@ const exec = promisify(execFile);
 const log = createDebugLogger('MANAGED_GIT_REFS');
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const treeEntry =
-  /^(100644|100755|120000) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/;
+  /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/;
 const foldPath = (value: string) => value.normalize('NFD').toLowerCase();
 const safeUrl =
   /^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/;
@@ -277,6 +278,7 @@ async function worker(
         '-z',
         '--untracked-files=all',
         '--ignore-submodules=none',
+        ...statusScope,
       ],
       {
         ...gitOptions,
@@ -302,6 +304,36 @@ async function worker(
     const [code] = await once(child, 'close');
     requireState(code === 0 && valid && (clean || ended));
     return { clean, digest: clean ? hash('[]') : digest.digest('hex') };
+  }
+
+  async function noIgnoredFiles() {
+    const child = spawn(
+      'git',
+      [
+        ...gitArgs,
+        'ls-files',
+        '-z',
+        '--others',
+        '--ignored',
+        '--exclude-standard',
+        ...statusScope,
+      ],
+      {
+        ...gitOptions,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    let empty = true;
+    let valid = true;
+    child.stdout.on('error', () => {
+      valid = false;
+    });
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) empty = false;
+    });
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid);
+    return empty;
   }
 
   async function projectTargetIndex(
@@ -380,7 +412,7 @@ async function worker(
     return digest.digest('hex');
   }
 
-  async function checkSwitchCollisions(
+  async function checkSwitchGuards(
     fromOid: string,
     toOid: string,
     ignoreCase: boolean,
@@ -401,6 +433,8 @@ async function worker(
     requireState(fields.pop() === '' && fields.length % 2 === 0);
     const added: string[] = [];
     const deleted = new Set<string>();
+    let ignoreRules = false;
+    let attributes = false;
     for (let i = 0; i < fields.length; i += 2) {
       const status = fields[i]!;
       const filePath = fields[i + 1]!;
@@ -411,9 +445,17 @@ async function worker(
           status === 'T') &&
           filePath.length > 0,
       );
+      const base = filePath.slice(filePath.lastIndexOf('/') + 1);
+      if (base === '.gitignore') ignoreRules = true;
+      else if (base === '.gitattributes') attributes = true;
       if (status === 'A') added.push(filePath);
       else if (status === 'D') deleted.add(filePath);
     }
+    // A changed attribute file can renormalize tracked content on checkout, and
+    // a changed ignore rule can turn an ignored file into an untracked one; both
+    // hazards are decided here so prepare never predicts a clean worktree.
+    requireState(!attributes);
+    if (ignoreRules) requireState(await noIgnoredFiles());
     if (!added.length) return;
     const deletedByFold = new Map<string, string[]>();
     if (ignoreCase) {
@@ -687,6 +729,7 @@ async function worker(
       'sequencer',
       'BISECT_LOG',
       'index.lock',
+      'HEAD.lock',
     ])
       requireState(!(await exists(join(dir, state))));
     requireState(!(await git('ls-files', '-u')));
@@ -821,17 +864,26 @@ async function worker(
         );
       } else {
         requireState(target && !target.current && !target.occupied);
+        // refs/heads only ever holds commits; peel anyway so every later read
+        // (tree projection, diff, intended head) sees the commit object.
+        const targetOid = await git(
+          'rev-parse',
+          '--verify',
+          `${target.oid}^{commit}`,
+        );
         const ignoreCase =
           settings.get('core.ignorecase')?.toLowerCase() === 'true' ||
           process.platform === 'darwin' ||
           process.platform === 'win32';
+        // Symlink entries are refused on both sides: the managed access layer
+        // rejects any symlink, so a checkout holding one could never be fenced.
         const currentIndex = await scanListing(
           ['ls-files', '-svz'],
-          /^(?!H (?:100644|100755|120000) )/,
+          /^(?!H (?:100644|100755) )/,
         );
         if (before) requireState(currentIndex === before.index);
         const projectedIndex = await projectTargetIndex(
-          target.oid,
+          targetOid,
           head.length,
           ignoreCase,
         );
@@ -839,7 +891,7 @@ async function worker(
         requireState(
           status.clean && (!before || before.files === status.digest),
         );
-        await checkSwitchCollisions(head, target.oid, ignoreCase);
+        await checkSwitchGuards(head, targetOid, ignoreCase);
         await recheck();
         await checkBranchPaths();
         requireState(
@@ -851,7 +903,7 @@ async function worker(
           requireState(before.symbolicRef !== symbolicRef);
           const intended: Evidence = {
             ...before,
-            head: target.oid,
+            head: targetOid,
             symbolicRef,
             index: projectedIndex,
             files: hash('[]'),
@@ -868,9 +920,9 @@ async function worker(
         );
         requireState(
           (await git('symbolic-ref', 'HEAD')) === `refs/heads/${name}` &&
-            (await git('rev-parse', 'HEAD')) === target.oid,
+            (await git('rev-parse', 'HEAD')) === targetOid,
         );
-        return { operation, data: { v: 1, head: target.oid } };
+        return { operation, data: { v: 1, head: targetOid } };
       }
     } else {
       const remote = remotes.find((r) => r.name === name);
