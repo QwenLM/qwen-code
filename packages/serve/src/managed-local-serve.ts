@@ -1313,6 +1313,8 @@ export async function runManagedLocalServe(
       javaEnv['SPRING_CONFIG_IMPORT'] =
         'classpath:managed-s1-admission.properties';
       javaEnv[MANAGED_SECURITY_PROFILE_KEY] = profile;
+      if (options.team)
+        javaEnv['QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED'] = 'true';
       javaEnv['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION'] = 'v1';
     }
     const aotEnabled = shouldEnableManagedLocalAot(
@@ -1858,6 +1860,7 @@ export async function runManagedLocalServe(
       teamAuth = createTeamAuth(
         createTeamUsers(directory, state),
         frontDoorToken,
+        managedLocalWeb,
       );
     }
     frontDoor = !legacy
@@ -1976,7 +1979,7 @@ export async function runManagedLocalServe(
     );
     if (options.team) {
       writeStdoutLine(
-        'Team preview: members have account access only. Do not share the setup token.',
+        'Team preview: members can discover assigned workspaces. Do not share the setup token.',
       );
       writeStdoutLine(
         `WebShell: ${frontDoor.url} (use --open-with-auth for initial setup)`,
