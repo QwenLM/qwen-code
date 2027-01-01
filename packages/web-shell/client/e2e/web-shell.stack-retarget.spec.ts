@@ -15,6 +15,15 @@ import {
   turnCompleteEvent,
 } from './utils/mockDaemon';
 
+const refreshedPr = {
+  number: 42,
+  url: 'https://github.com/acme/widgets/pull/42',
+  state: 'open',
+  source: 'create',
+  headRefName: 'feat/b',
+  baseRefName: 'release/1',
+};
+
 for (const width of [1280, 375]) {
   test(`retarget a stacked PR at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 });
@@ -58,23 +67,18 @@ for (const width of [1280, 375]) {
     await page.screenshot({ path: testInfo.outputPath('pending.png') });
     let checks = 0;
     await page.route('**/prs/42/refresh*', async (route) => {
-      const pr = {
-        number: 42,
-        url: 'https://github.com/acme/widgets/pull/42',
-        state: 'open',
-        source: 'create',
-        headRefName: 'feat/b',
-        baseRefName: 'release/1',
-      };
+      const pr = { ...refreshedPr };
       if (++checks === 1) pr.url = 'https://github.com/other/widgets/pull/42';
       await route.fulfill({ json: { pr } });
     });
     const check = bar.getByRole('button', { name: 'Check base' });
-    await check.click();
+    await expect(check).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect.poll(() => checks).toBe(1);
     await expect(check).toBeEnabled();
     await expect(bar).toContainText('Base unconfirmed');
-    await check.click();
+    await expect(check).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(bar.getByText('Remote base confirmed')).toBeVisible();
     await expect(bar.getByRole('button', { name: 'Close' })).toBeFocused();
     await page.screenshot({
@@ -84,6 +88,37 @@ for (const width of [1280, 375]) {
     expect(daemon.promptRequests()).toHaveLength(1);
   });
 }
+
+test('keeps focus when a verified turn finishes after Check base', async ({
+  page,
+  baseURL,
+}) => {
+  const { daemon, bar, connection } = await openStack(page, baseURL!);
+  await bar.getByTestId('session-retarget-trigger').press('Enter');
+  await page.getByTestId('session-stack-sync-confirm').press('Enter');
+  const check = bar.getByRole('button', { name: 'Check base' });
+  await expect(check).toBeFocused();
+  await page.route('**/prs/42/refresh*', (route) =>
+    route.fulfill({ json: { pr: refreshedPr } }),
+  );
+  await Promise.all([
+    page.waitForResponse('**/prs/42/refresh*'),
+    page.keyboard.press('Enter'),
+  ]);
+  await expect(check).toBeFocused();
+  await expect(bar).toContainText('Retarget in progress');
+  await daemon.sendEvent(
+    turnCompleteEvent(
+      promptIdFor(daemon.promptRequests()[0]!.body as PromptRequest),
+      { sessionId: connection.sessionId },
+    ),
+  );
+  await expect(bar).toContainText('Remote base confirmed');
+  await expect(bar.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(bar.getByRole('button', { name: 'Close' })).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(1);
+});
 
 test('@smoke a removed retarget can be retried until it is delivered', async ({
   page,

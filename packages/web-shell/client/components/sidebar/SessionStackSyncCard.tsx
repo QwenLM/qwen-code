@@ -229,6 +229,7 @@ type QueueItem = Pick<
 >;
 interface RetargetDispatch {
   queuedPrompts?: readonly QueueItem[];
+  clientId?: string;
   connectionCapabilities?: DaemonConnectionState['capabilities'];
   connectionWorkspaceCwd?: string;
   sentKeys?: ReadonlySet<string>;
@@ -253,8 +254,8 @@ type Request = {
     | 'confirmed'
     | 'uncertain';
   promptId?: string;
-  admitted?: () => void;
-  instruction?: string;
+  clientId?: string;
+  instruction: string;
   queueId?: number;
   accepted?: boolean;
   seenQueue?: boolean;
@@ -262,6 +263,42 @@ type Request = {
   injected?: boolean;
   remoteBaseConfirmed?: boolean;
 };
+
+function recordDelivery(
+  current: Request | undefined,
+  kind: 'started' | 'injected',
+  promptId: string,
+  text: string | undefined,
+  originatorClientId: string | undefined,
+): Request | undefined {
+  if (
+    !current ||
+    current.injected ||
+    current.phase === 'confirmed' ||
+    current.phase === 'failed' ||
+    current.phase === 'running'
+  ) {
+    return current;
+  }
+  // Promotion and injection both preserve the client-generated message ID.
+  if (current.promptId !== undefined) {
+    if (current.promptId !== promptId) return current;
+  } else if (
+    current.ambiguousQueue ||
+    current.instruction !== text ||
+    (originatorClientId !== undefined &&
+      originatorClientId !== current.clientId)
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    promptId,
+    accepted: true,
+    injected: kind === 'injected',
+    phase: kind === 'injected' ? 'pending' : 'running',
+  };
+}
 
 function settleRequest(
   current: Request | undefined,
@@ -318,6 +355,7 @@ export function SessionRetargetBar(
 
 function RetargetBar({
   client,
+  clientId,
   session,
   queuedPrompts,
   connectionCapabilities,
@@ -508,32 +546,15 @@ function RetargetBar({
         const eventPromptId = event.data.promptId;
         if (!eventPromptId) continue;
         if (event.type === 'pending_prompt_started') {
-          const text =
-            typeof event.data.text === 'string' ? event.data.text : undefined;
-          setRequest((current) => {
-            if (
-              !current ||
-              current.injected ||
-              current.phase === 'confirmed' ||
-              current.phase === 'failed' ||
-              current.phase === 'running'
-            ) {
-              return current;
-            }
-            const matchesId = current.promptId === eventPromptId;
-            const canAdoptText =
-              (current.promptId === undefined ||
-                current.promptId.startsWith('webui_')) &&
-              text !== undefined &&
-              current.instruction === text;
-            if (!matchesId && !canAdoptText) return current;
-            return {
-              ...current,
-              promptId: eventPromptId,
-              accepted: true,
-              phase: 'running',
-            };
-          });
+          setRequest((current) =>
+            recordDelivery(
+              current,
+              'started',
+              eventPromptId,
+              event.data.text,
+              event.originatorClientId,
+            ),
+          );
         } else if (
           event.type === 'pending_prompt_completed' &&
           event.data.state === 'removed'
@@ -592,38 +613,15 @@ function RetargetBar({
           const messageId = messageIds[index];
           const text = batch.messages[index];
           if (!messageId) continue;
-          setRequest((current) => {
-            if (
-              !current ||
-              current.phase === 'confirmed' ||
-              current.phase === 'failed' ||
-              current.phase === 'running'
-            ) {
-              return current;
-            }
-            const matchesId = current.promptId === messageId;
-            const canAdoptText =
-              (current.promptId === undefined ||
-                current.promptId.startsWith('webui_')) &&
-              current.instruction !== undefined &&
-              text === current.instruction;
-            if (!matchesId && !canAdoptText) return current;
-            if (
-              current.phase !== 'sending' &&
-              current.phase !== 'queued' &&
-              current.phase !== 'pending' &&
-              current.phase !== 'uncertain'
-            ) {
-              return current;
-            }
-            return {
-              ...current,
-              promptId: messageId,
-              accepted: true,
-              injected: true,
-              phase: 'pending',
-            };
-          });
+          setRequest((current) =>
+            recordDelivery(
+              current,
+              'injected',
+              messageId,
+              text,
+              batch.originatorClientId,
+            ),
+          );
         }
       }
     };
@@ -633,7 +631,7 @@ function RetargetBar({
   }, [session.sessionId]);
 
   useEffect(() => {
-    if (!restoreFocusRef.current || phase === 'sending') return;
+    if (!restoreFocusRef.current || phase === 'sending' || checking) return;
     restoreFocusRef.current = false;
     if (document.activeElement !== document.body) return;
     const root = barRef.current;
@@ -645,7 +643,7 @@ function RetargetBar({
           '[data-testid="session-retarget-trigger"]',
         );
     target?.focus();
-  }, [phase]);
+  }, [phase, checking]);
   useEffect(() => {
     if (phase === 'failed') updateDecisionSent(false);
     else if (phase && phase !== 'sending') updateDecisionSent(true);
@@ -685,9 +683,9 @@ function RetargetBar({
     setRequest({
       attempt,
       decision,
+      clientId,
       instruction,
       phase: 'sending',
-      admitted,
     });
     try {
       const result = await onSendSyncFollowUp(
@@ -770,6 +768,16 @@ function RetargetBar({
     const attempt = request.attempt;
     const checkDecision = request.decision;
     setVerification('checking');
+    // A turn can settle before the new refresh returns.
+    setRequest((current) =>
+      current?.attempt === attempt && current.remoteBaseConfirmed
+        ? {
+            ...current,
+            remoteBaseConfirmed: false,
+            phase: current.phase === 'confirmed' ? 'pending' : current.phase,
+          }
+        : current,
+    );
     try {
       const pr = await refresh(checkDecision.targetPr).catch(() => undefined);
       if (checkRef.current !== checkId) return;
@@ -787,11 +795,6 @@ function RetargetBar({
         });
         setVerification(undefined);
       } else {
-        setRequest((current) =>
-          current?.attempt === attempt
-            ? { ...current, remoteBaseConfirmed: false }
-            : current,
-        );
         setVerification('unconfirmed');
       }
     } finally {
@@ -837,6 +840,7 @@ function RetargetBar({
           </span>
           {refresh && phase !== 'queued' && phase !== 'confirmed' && (
             <Button
+              key="primary"
               data-retarget-primary
               size="sm"
               variant="outline"
@@ -866,6 +870,8 @@ function RetargetBar({
               phase === 'confirmed' ||
               phase === 'uncertain') && (
               <Button
+                // Keep the focused Check base button when the turn finishes later.
+                key={phase === 'confirmed' ? 'primary' : 'close'}
                 data-retarget-primary
                 size="sm"
                 variant="outline"

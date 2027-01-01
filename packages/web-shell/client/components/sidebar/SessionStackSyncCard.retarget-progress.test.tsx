@@ -57,7 +57,6 @@ if (!Element.prototype.hasPointerCapture) {
   Element.prototype.setPointerCapture = () => {};
 }
 
-const UPSTREAM_SHA = '1234567890abcdef1234567890abcdef12345678';
 const OTHER_SHA = 'fedcba0987654321fedcba0987654321fedcba09';
 const THIRD_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const OBSERVED_AT = '2026-12-13T00:00:00Z';
@@ -71,7 +70,7 @@ function pr(number: number, overrides: Partial<StackPrInfo> = {}): StackPrInfo {
   };
 }
 
-function makeStack(downstreamBaseCommit = OTHER_SHA) {
+function makeStack(destination = 'main') {
   const upstream: StackSession = {
     sessionId: 'upstream-session',
     workspaceCwd: '/repo',
@@ -79,9 +78,9 @@ function makeStack(downstreamBaseCommit = OTHER_SHA) {
     worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
     prs: [
       pr(11, {
+        state: 'merged',
         headRefName: 'feat/up',
-        baseRefName: 'main',
-        activity: { observedAt: OBSERVED_AT, headSha: UPSTREAM_SHA },
+        baseRefName: destination,
       }),
     ],
   };
@@ -94,10 +93,11 @@ function makeStack(downstreamBaseCommit = OTHER_SHA) {
       path: '/wt/down',
       branch: 'feat/down',
       baseBranch: 'feat/up',
-      baseCommit: downstreamBaseCommit,
+      baseCommit: OTHER_SHA,
     },
     prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
   };
+  catalog.sessions = [upstream, downstream];
   return { upstream, downstream };
 }
 
@@ -142,6 +142,7 @@ function renderCard(
           {overrides.retarget ? (
             <SessionRetargetBar
               session={nextSession}
+              clientId="local"
               client={(overrides.workspaceClient ?? {}) as never}
               connectionCapabilities={overrides.connectionCapabilities as never}
               connectionWorkspaceCwd={overrides.connectionWorkspaceCwd}
@@ -181,25 +182,9 @@ function renderCard(
     });
   };
   render(session);
-  const trigger = () =>
-    container.querySelector<HTMLButtonElement>(
-      '[data-testid="session-stack-sync-trigger"]',
-    );
-  const panel = () =>
-    portalRoot.querySelector<HTMLElement>(
-      '[data-testid="session-stack-sync-panel"]',
-    );
   const button = (testId: string) =>
     portalRoot.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
-  return {
-    container,
-    portalRoot,
-    onSendSyncFollowUp,
-    trigger,
-    panel,
-    button,
-    rerender: render,
-  };
+  return { container, portalRoot, button, rerender: render };
 }
 
 afterEach(() => {
@@ -215,15 +200,7 @@ afterEach(() => {
 
 describe('SessionRetargetBar', () => {
   it('retries refusal and does not trust a catalog change as remote confirmation', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, {
-        state: 'merged',
-        headRefName: 'feat/up',
-        baseRefName: 'release/1',
-      }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack('release/1');
     const send = vi
       .fn()
       .mockRejectedValueOnce(new Error('busy'))
@@ -258,11 +235,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('renders an uncertain delivery distinctly without retry', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const { container, button } = renderCard(downstream, {
       retarget: true,
       onSendSyncFollowUp: vi.fn().mockResolvedValue('uncertain'),
@@ -283,11 +256,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('keeps a receipt when a queued row disappears without an admission event', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button, rerender } = renderCard(downstream, {
@@ -321,11 +290,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('keeps the queued server id after admission and dismisses obsolete failures', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button, rerender } = renderCard(downstream, {
@@ -371,11 +336,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('tracks a mid-turn queued request by message id and clears removed duplicates', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button, rerender } = renderCard(downstream, {
@@ -418,6 +379,17 @@ describe('SessionRetargetBar', () => {
       { ...duplicate, id: 9, serverPromptId: 'two' },
     );
     rerender(downstream);
+    act(() => {
+      publishPendingPromptEvent({
+        type: 'pending_prompt_started',
+        data: { sessionId: downstream.sessionId, promptId: 'two', text },
+      });
+      publishSidechannelMidTurnInjected({
+        sessionId: downstream.sessionId,
+        messages: [text],
+        messageIds: ['two'],
+      });
+    });
     act(() =>
       settlement.listener?.({
         sessionId: downstream.sessionId,
@@ -439,11 +411,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('confirms only the matching refreshed repository and destination base', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const refreshSessionPr = vi
       .fn()
       .mockResolvedValueOnce({
@@ -506,11 +474,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('coalesces duplicate refresh clicks while the first check is in flight', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const viewed = Promise.withResolvers<unknown>();
     const refreshSessionPr = vi.fn(() => viewed.promise);
     const send = vi.fn().mockResolvedValue({
@@ -558,12 +522,53 @@ describe('SessionRetargetBar', () => {
     expect(container.textContent).toContain('Remote base confirmed');
   });
 
+  it.each(['mismatch', 'error'])(
+    'invalidates an earlier base check if the turn ends during a second check (%s)',
+    async (result) => {
+      const { downstream } = makeStack();
+      const turn = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<StackPrInfo>();
+      const refreshSessionPr = vi
+        .fn()
+        .mockResolvedValue(pr(12, { baseRefName: 'main' }))
+        .mockResolvedValueOnce(pr(12, { baseRefName: 'main' }))
+        .mockReturnValueOnce(second.promise);
+      const { container, button } = renderCard(downstream, {
+        retarget: true,
+        onSendSyncFollowUp: async () => ({
+          promptId: 'direct',
+          completion: turn.promise,
+        }),
+        workspaceClient: { workspaceByCwd: () => ({ refreshSessionPr }) },
+        capabilities: {
+          features: ['session_pr_refresh'],
+          workspaceCwd: '/repo',
+        },
+      });
+      act(() => container.querySelector('button')!.click());
+      await act(async () => button('session-stack-sync-confirm')!.click());
+      const check = () =>
+        Array.from(container.querySelectorAll('button')).find(
+          (item) => item.textContent === 'Check base',
+        )!;
+      await act(async () => check().click());
+      expect(container.textContent).toContain('Retarget in progress');
+      act(() => check().click());
+      await act(async () => turn.resolve());
+      expect(container.textContent).not.toContain('Remote base confirmed');
+      await act(async () => {
+        if (result === 'error') second.reject(new Error('offline'));
+        else second.resolve(pr(12, { baseRefName: 'feat/up' }));
+      });
+      expect(container.textContent).toContain('Base unconfirmed');
+      expect(container.textContent).not.toContain('Remote base confirmed');
+      await act(async () => check().click());
+      expect(container.textContent).toContain('Remote base confirmed');
+    },
+  );
+
   it('keeps a failed turn retryable when a confirming refresh finishes first', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const turn = Promise.withResolvers<void>();
     const refreshSessionPr = vi.fn().mockResolvedValue({
       number: 12,
@@ -619,11 +624,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('uses the removal callback to fail only the matching request', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button, rerender } = renderCard(downstream, {
@@ -654,11 +655,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('does not let a late admission overwrite started-then-removed failure', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const admission = Promise.withResolvers<{
       promptId: string;
       completion: Promise<unknown>;
@@ -708,10 +705,6 @@ describe('SessionRetargetBar', () => {
 
   it('keeps the sending panel mounted across a head refresh', async () => {
     const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
     const admission = Promise.withResolvers<void>();
     const send = vi.fn(() => admission.promise);
     const { container, button, rerender } = renderCard(downstream, {
@@ -745,11 +738,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('keeps the receipt when a started event beats the POST and a late admission', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button, rerender } = renderCard(downstream, {
@@ -768,6 +757,17 @@ describe('SessionRetargetBar', () => {
       midTurnState: 'submitting',
     });
     rerender(downstream);
+    const { sessionId } = downstream;
+    act(() => {
+      publishPendingPromptEvent({
+        type: 'pending_prompt_started',
+        data: { sessionId, promptId: 'webui_other', text },
+      });
+      publishPendingPromptEvent({
+        type: 'turn_error',
+        data: { sessionId, promptId: 'webui_other' },
+      });
+    });
     expect(container.textContent).toContain('Queued');
     act(() => {
       queuedPrompts.pop();
@@ -775,7 +775,7 @@ describe('SessionRetargetBar', () => {
         type: 'pending_prompt_started',
         data: {
           sessionId: downstream.sessionId,
-          promptId: 'server-start',
+          promptId: 'webui_local',
           text,
         },
       });
@@ -793,7 +793,7 @@ describe('SessionRetargetBar', () => {
         type: 'pending_prompt_completed',
         data: {
           sessionId: downstream.sessionId,
-          promptId: 'server-start',
+          promptId: 'webui_local',
           state: 'removed',
         },
       }),
@@ -808,11 +808,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('correlates a promoted message by text when its row vanished first', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button } = renderCard(downstream, {
       retarget: true,
@@ -824,6 +820,15 @@ describe('SessionRetargetBar', () => {
     act(() =>
       publishPendingPromptEvent({
         type: 'pending_prompt_started',
+        originatorClientId: 'other',
+        data: { sessionId: downstream.sessionId, promptId: 'foreign', text },
+      }),
+    );
+    expect(container.textContent).toContain('Queued');
+    act(() =>
+      publishPendingPromptEvent({
+        type: 'pending_prompt_started',
+        originatorClientId: 'local',
         data: {
           sessionId: downstream.sessionId,
           promptId: 'promoted-id',
@@ -846,11 +851,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('maps confirmed removal of an accepted queued message to manual retry', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button, rerender } = renderCard(downstream, {
@@ -899,11 +900,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('keeps an injected mid-turn message pending without a standalone turn', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
     const { container, button, rerender } = renderCard(downstream, {
@@ -926,7 +923,15 @@ describe('SessionRetargetBar', () => {
       publishSidechannelMidTurnInjected({
         sessionId: downstream.sessionId,
         messages: [text],
-        messageIds: ['server-inject'],
+        messageIds: ['webui_other'],
+      }),
+    );
+    expect(container.textContent).toContain('Queued');
+    act(() =>
+      publishSidechannelMidTurnInjected({
+        sessionId: downstream.sessionId,
+        messages: [text],
+        messageIds: ['webui_inject'],
       }),
     );
     expect(container.textContent).toContain('Sync request sent');
@@ -939,7 +944,7 @@ describe('SessionRetargetBar', () => {
         type: 'turn_error',
         data: {
           sessionId: downstream.sessionId,
-          promptId: 'server-inject',
+          promptId: 'webui_inject',
           message: 'active turn failed',
         },
       }),
@@ -949,11 +954,7 @@ describe('SessionRetargetBar', () => {
   });
 
   it('moves focus to the primary action across confirmation states', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
+    const { downstream } = makeStack();
     const refreshSessionPr = vi.fn().mockResolvedValue({
       number: 12,
       url: 'https://github.com/acme/widgets/pull/12',

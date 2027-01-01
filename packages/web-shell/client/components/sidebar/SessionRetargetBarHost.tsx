@@ -100,6 +100,7 @@ export function SessionRetargetBarHost({
     <SessionRetargetBar
       client={client}
       session={session}
+      clientId={connection.clientId}
       connectionCapabilities={connection.capabilities}
       connectionWorkspaceCwd={connection.workspaceCwd}
       queuedPrompts={queuedPrompts}
