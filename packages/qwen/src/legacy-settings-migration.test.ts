@@ -703,4 +703,42 @@ describe('adaptLegacySettingsText', () => {
       adaptLegacySettingsText(undefined, { envAuth: true, env: {} }),
     ).toBeUndefined();
   });
+
+  it('maps generationConfig.modalities.image to capabilities.vision when capabilities.vision is unset', () => {
+    const raw = {
+      modelProviders: {
+        openai: [
+          {
+            id: 'vision-from-modalities',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: { image: true } },
+          },
+          {
+            id: 'vision-explicit-wins',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            capabilities: { vision: false, tools: true },
+            generationConfig: { modalities: { image: true } },
+          },
+        ],
+      },
+    };
+    const adapted = JSON.parse(
+      adaptLegacySettingsText(JSON.stringify(raw), {
+        scope: 'user',
+        env: { OPENAI_API_KEY: 'sk-test' },
+      })!,
+    );
+    expect(adapted.providers.openai.models).toEqual([
+      {
+        model: 'vision-from-modalities',
+        capabilities: { vision: true },
+      },
+      {
+        model: 'vision-explicit-wins',
+        capabilities: { vision: false, tools: true },
+      },
+    ]);
+  });
 });

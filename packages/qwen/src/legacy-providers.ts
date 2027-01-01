@@ -127,17 +127,20 @@ export function toHarnessModelSetting(
   if (typeof contextWindow === 'number' && contextWindow > 0) {
     model.contextWindow = contextWindow;
   }
-  if (entry.capabilities) {
-    const caps: NonNullable<CustomProviderModelSetting['capabilities']> = {};
-    if (typeof entry.capabilities['vision'] === 'boolean') {
-      caps.vision = entry.capabilities['vision'];
+  const caps: NonNullable<CustomProviderModelSetting['capabilities']> = {};
+  if (typeof entry.capabilities?.['vision'] === 'boolean') {
+    caps.vision = entry.capabilities['vision'];
+  } else {
+    const modalities = entry.generationConfig?.['modalities'];
+    if (isRecord(modalities) && typeof modalities['image'] === 'boolean') {
+      caps.vision = modalities['image'];
     }
-    if (typeof entry.capabilities['tools'] === 'boolean') {
-      caps.tools = entry.capabilities['tools'];
-    }
-    if (Object.keys(caps).length > 0) {
-      model.capabilities = caps;
-    }
+  }
+  if (typeof entry.capabilities?.['tools'] === 'boolean') {
+    caps.tools = entry.capabilities['tools'];
+  }
+  if (Object.keys(caps).length > 0) {
+    model.capabilities = caps;
   }
   return model;
 }
