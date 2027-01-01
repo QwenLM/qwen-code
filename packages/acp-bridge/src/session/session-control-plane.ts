@@ -309,6 +309,7 @@ import {
   parseSessionSource,
   SESSION_SOURCE_META_KEY,
   STANDALONE_SESSION_SOURCE_TYPE,
+  SUB_SESSION_SOURCE_TYPE,
 } from './session-source.js';
 import { publishReasoningSelectionPersisted } from './reasoning-selection-event.js';
 import {
@@ -5955,6 +5956,16 @@ export function createSessionControlPlane(
     }
   }
 
+  async function subSessionDepthMeta(
+    parentSessionId: string | undefined,
+    sourceType: string | undefined,
+  ): Promise<Record<string, boolean>> {
+    if (!parentSessionId && sourceType !== SUB_SESSION_SOURCE_TYPE) return {};
+    if (parentSessionId && (await opts.canDelegateFromChild?.(parentSessionId)))
+      return {};
+    return { [META_KEYS.subSessionDepthLimited]: true };
+  }
+
   async function doSpawn(
     modelServiceId: string | undefined,
     effectiveScope: 'single' | 'thread',
@@ -6080,6 +6091,7 @@ export function createSessionControlPlane(
               cwd: boundWorkspace,
               mcpServers: mcpServers ?? [],
               _meta: {
+                ...(await subSessionDepthMeta(parentSessionId, sourceType)),
                 ...sessionSourceRequestMeta(
                   sourceType,
                   sourceId,
@@ -9745,6 +9757,10 @@ export function createSessionControlPlane(
           ).catch(() => undefined)
         : undefined;
       try {
+        const depthMeta = await subSessionDepthMeta(
+          req.parentSessionId,
+          req.sourceType,
+        );
         const rawRestore = telemetry.withSpan(
           'session.restore',
           {
@@ -9766,6 +9782,7 @@ export function createSessionControlPlane(
                 // intentionally has no such field).
                 mcpServers: req.mcpServers ?? [],
                 _meta: {
+                  ...depthMeta,
                   ...sessionSourceRequestMeta(
                     req.sourceType,
                     req.sourceId,
@@ -9819,6 +9836,7 @@ export function createSessionControlPlane(
               cwd: workspaceKey,
               mcpServers: req.mcpServers ?? [],
               _meta: {
+                ...depthMeta,
                 ...sessionSourceRequestMeta(
                   req.sourceType,
                   req.sourceId,

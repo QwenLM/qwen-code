@@ -5,7 +5,9 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { Config } from '../config/config.js';
+import { Config } from '../config/config.js';
+import type { SubSessionRestrictions } from '../config/sub-session-spawner.js';
+import { CreateSubSessionTool } from '../tools/create-sub-session.js';
 import { ToolMode } from '../tools/code-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getMainSessionBaseSystemPrompt, LlmClient } from './client.js';
@@ -149,6 +151,55 @@ describe('LlmClient local sub-session orchestration gating', () => {
     expect(
       noBridge.chat.setSystemInstruction.mock.calls[0]?.[0] as string,
     ).not.toContain('Prefer create_sub_session');
+  });
+
+  it.each<Partial<SubSessionRestrictions>>([
+    { depthLimited: true },
+    { standalone: true },
+    { recordingDisabled: true },
+    { standalone: true, recordingDisabled: true },
+  ])('aligns the system instruction and catalog with %o', (limits) => {
+    const config = new Config({
+      cwd: process.cwd(),
+      targetDir: process.cwd(),
+      model: 'test-model',
+      debugMode: false,
+      chatRecording: !limits.recordingDisabled,
+      usageStatisticsEnabled: false,
+      overrideExtensions: [],
+    });
+    if (limits.depthLimited) config.setSubSessionDepthLimited();
+    if (limits.standalone) config.setSessionSource('standalone');
+    config.setPromptLocalSubSessionReachable(true);
+    config.setPromptToolSnapshot(new Set([ToolNames.CREATE_SUB_SESSION]));
+    const instruction = getMainSessionBaseSystemPrompt(config);
+    const { description } = new CreateSubSessionTool(config);
+    const hint = description.split('\n')[0]!;
+    const delegate = !limits.depthLimited;
+    const worktree = delegate && !limits.standalone;
+    if (limits.depthLimited) {
+      expect(instruction).not.toContain('**Task Orchestration:**');
+      config.setPromptAgentReachable(true);
+      const withAgent = getMainSessionBaseSystemPrompt(config);
+      expect(withAgent).toContain('Proactively parallelize');
+      expect(withAgent).not.toContain('Prefer persistent sessions');
+    }
+    expect(hint.length).toBeLessThanOrEqual(160);
+    expect(hint.includes('worktree')).toBe(worktree);
+    expect(hint.includes('Prefer create_sub_session')).toBe(delegate);
+    for (const text of [instruction, description]) {
+      expect(text.includes('Prefer create_sub_session')).toBe(delegate);
+      expect(text.includes('isolation: "worktree"')).toBe(worktree);
+      expect(text.includes('baseSessionId')).toBe(worktree);
+      expect(text.includes('baseRef')).toBe(worktree);
+      expect(text.includes('notifyOnCompletion: true')).toBe(
+        delegate && !limits.recordingDisabled,
+      );
+      if (limits.recordingDisabled) {
+        expect(text).toContain('completion: "first-turn"');
+        expect(text).not.toContain('completion: "sent"');
+      }
+    }
   });
 
   it('clears daemon orchestration if the spawner is removed before a refresh', async () => {

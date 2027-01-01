@@ -833,6 +833,8 @@ export interface BridgeOptions {
    * reports itself unavailable (daemon-only).
    */
   onCreateSubSession?: CreateSubSessionHandler;
+  /** Prompt hint only. The launcher checks the lineage again at dispatch. */
+  canDelegateFromChild?: (parentSessionId: string) => Promise<boolean>;
   previewDesktopProject?: (input: unknown) => {
     readonly request: Readonly<
       import('./bridgeTypes.js').DesktopProjectRequest

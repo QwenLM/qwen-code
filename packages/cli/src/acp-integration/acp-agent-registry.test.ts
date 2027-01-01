@@ -29,6 +29,10 @@ import {
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
 import { registerCreateSubSessionTool } from './session/Session.js';
+import {
+  DESKTOP_PROJECT_CAPABILITY,
+  META_KEYS,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 
 describe('QwenAgent MCP SSE/HTTP support', () => {
@@ -935,9 +939,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
   it('declares create_sub_session on the session it creates', async () => {
     const innerConfig = await setupSessionMocks('session-sub-session-tool');
+    const setSubSessionDepthLimited = vi.fn();
+    Object.assign(innerConfig, { setSubSessionDepthLimited });
     const { agent, agentPromise } = await bootAcpAgent();
 
-    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    await agent.newSession({
+      cwd: '/tmp',
+      mcpServers: [],
+      _meta: { [META_KEYS.subSessionDepthLimited]: true },
+    });
+    expect(setSubSessionDepthLimited).toHaveBeenCalledBefore(
+      vi.mocked(registerCreateSubSessionTool),
+    );
 
     // This session's registry was built by `config.initialize()`, before the
     // Session wired the sub-session spawner, so the core-side gate in
@@ -950,6 +963,45 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     mockConnectionState.resolve();
     await agentPromise;
   });
+
+  it.each([true, false])(
+    'refreshes desktop guidance after batched registration only when sub-session tools change (changed=%s)',
+    async (changed) => {
+      const config = await setupSessionMocks('desktop-batched-tools');
+      const registerTool = vi.fn();
+      Object.assign(config, {
+        getPermissionManager: () => undefined,
+        getToolRegistry: () => ({ registerTool }),
+      });
+      const client = config.getLlmClient();
+      const refreshSystemInstruction = vi.fn();
+      Object.assign(client, { refreshSystemInstruction });
+      vi.mocked(registerCreateSubSessionTool).mockResolvedValueOnce(changed);
+      const { agent, agentPromise } = await bootAcpAgent({
+        privateParentCapability: 'test-parent',
+      });
+      await agent.initialize({
+        clientCapabilities: { _meta: { [DESKTOP_PROJECT_CAPABILITY]: true } },
+        _meta: { 'qwen-code/private-parent-capability': 'test-parent' },
+      });
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+      expect(registerCreateSubSessionTool).toHaveBeenCalledWith(config, {
+        deferSetTools: true,
+      });
+      expect(registerTool).toHaveBeenCalledBefore(client.setTools);
+      expect(client.setTools).toHaveBeenCalledOnce();
+      for (const refresh of [
+        client.refreshStartupContextReminder,
+        refreshSystemInstruction,
+      ]) {
+        expect(refresh).toHaveBeenCalledTimes(changed ? 1 : 0);
+        if (changed) expect(client.setTools).toHaveBeenCalledBefore(refresh);
+      }
+      mockConnectionState.resolve();
+      await agentPromise;
+    },
+  );
 
   it('awaits create_sub_session registration before the new session is served', async () => {
     // The registration is awaited inside session creation, not fire-and-

@@ -42,6 +42,7 @@ export {
 } from './config-derive.js';
 import { FirstTurnYieldGate } from '../utils/first-turn-yield-gate.js';
 import type {
+  SubSessionRestrictions,
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
 } from './sub-session-spawner.js';
@@ -2663,6 +2664,7 @@ export class Config {
   private promptToolSnapshot: ReadonlySet<string> | undefined;
   private promptAgentReachable = false;
   private promptLocalSubSessionReachable = false;
+  private subSessionDepthLimited = false;
 
   /** Stable managed-memory policy, separate from the changing catalog. */
   private autoMemoryPrompt = '';
@@ -9715,6 +9717,18 @@ export class Config {
 
   setPromptAgentReachable(reachable: boolean): void {
     this.promptAgentReachable = reachable;
+  }
+
+  setSubSessionDepthLimited(): void {
+    this.subSessionDepthLimited = true;
+  }
+
+  getSubSessionRestrictions(): SubSessionRestrictions {
+    return {
+      depthLimited: this.subSessionDepthLimited,
+      standalone: this.sessionSourceType === 'standalone',
+      recordingDisabled: !this.chatRecordingEnabled,
+    };
   }
 
   getPromptLocalSubSessionReachable(): boolean {

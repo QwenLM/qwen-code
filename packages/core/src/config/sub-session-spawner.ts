@@ -10,6 +10,12 @@
  * `config.ts` (and the package barrel) to keep every existing import path.
  */
 
+export interface SubSessionRestrictions {
+  depthLimited: boolean;
+  standalone: boolean;
+  recordingDisabled: boolean;
+}
+
 /** Request from the `create_sub_session` tool to spawn a fresh top-level
  * sub-session and run a prompt in it. */
 export interface SubSessionSpawnRequest {

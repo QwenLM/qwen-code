@@ -223,6 +223,9 @@ export const META_KEYS = {
   videoArtifacts: 'qwen.videoArtifacts',
   mcpAppHost: 'qwen.mcpAppHost',
 
+  // `session/new`, `session/load` and `session/resume` requests
+  subSessionDepthLimited: 'qwen.session.subSessionDepthLimited',
+
   // `session/prompt` request
   retry: 'qwen.daemon.retry',
   /**
