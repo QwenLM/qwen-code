@@ -1127,6 +1127,16 @@ export async function runManagedLocalServe(
         'qwen serve --managed: built-in Worker Gateway is disabled because custom entry or bind host settings require explicit QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true.',
       );
     }
+    if (
+      workerGatewayConfig.mode === 'disabled' &&
+      workerGatewayConfig.defaultUnavailable
+    ) {
+      writeStderrLine(
+        workerGatewayConfig.defaultUnavailable === 'sqlite'
+          ? 'qwen serve --managed: built-in Worker Gateway is disabled because this runtime lacks node:sqlite (Node.js >= 22.13). Set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.'
+          : 'qwen serve --managed: built-in Worker Gateway is disabled because the bundled worker-gateway entry was not found. Build the workspace or set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.',
+      );
+    }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
         [options.port, 'Managed local public port'],
@@ -2120,9 +2130,11 @@ export async function runManagedLocalServe(
       throw failure ?? new Error('Managed startup interrupted.');
     }
     if (!personalWorkerRepointFailed) {
+      // null means no gateway is active: a loopback pairing has nothing left to
+      // talk to, so it must not be resumed against whichever process owns it.
       const activeOrigin =
         workerGatewayConfig.mode === 'disabled'
-          ? undefined
+          ? null
           : workerGatewayConfig.publicUrl;
       const inactiveOrigins = [
         state.bundledGateway?.origin,

@@ -354,7 +354,8 @@ export class ManagedLocalPersonalWorker {
 
   private async startWorker(resume?: {
     inactiveOrigins: readonly string[];
-    activeOrigin?: string;
+    /** null means no gateway is active at all. */
+    activeOrigin?: string | null;
   }): Promise<WorkerStatus> {
     const status = await this.status();
     if (resume) {
@@ -367,11 +368,11 @@ export class ManagedLocalPersonalWorker {
       // any other local port may already be owned by another process. Only
       // enforced when the active origin is known, so callers that pass a bare
       // inactivity list keep their own semantics.
+      const loopback = url.protocol === 'http:' && isLoopbackBind(url.hostname);
       if (
+        loopback &&
         resume.activeOrigin !== undefined &&
-        url.protocol === 'http:' &&
-        isLoopbackBind(url.hostname) &&
-        url.origin !== resume.activeOrigin
+        (resume.activeOrigin === null || url.origin !== resume.activeOrigin)
       ) {
         return status;
       }
@@ -476,7 +477,7 @@ export class ManagedLocalPersonalWorker {
 
   async resume(
     inactiveOrigins: readonly string[] = [],
-    activeOrigin?: string,
+    activeOrigin?: string | null,
   ): Promise<void> {
     try {
       await this.serialize(() =>

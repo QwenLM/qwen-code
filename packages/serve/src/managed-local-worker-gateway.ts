@@ -111,6 +111,11 @@ export interface ManagedLocalWorkerGatewayInput extends GatewaySpawnOptions {
 export interface ManagedLocalWorkerGatewayDisabledConfig {
   readonly mode: 'disabled';
   readonly enabled: false;
+  /**
+   * Set only when an implicit bundled default could not start. Explicit opt-in
+   * still throws, and callers surface this as the reason for the notice.
+   */
+  readonly defaultUnavailable?: 'entry' | 'sqlite';
 }
 
 export interface ManagedLocalWorkerGatewayExternalConfig {
@@ -992,6 +997,11 @@ export function resolveManagedLocalWorkerGatewayConfig(
         ? [entryPath]
         : [];
   if (input.command === undefined && args.length === 0) {
+    // An implicit bundled default must never stop `serve --managed` from
+    // starting on a checkout or install without the gateway bundle.
+    if (useBundledDefault && enabled !== true) {
+      return { mode: 'disabled', enabled: false, defaultUnavailable: 'entry' };
+    }
     throw new Error(
       `Spawn mode requires entryPath, command/args, or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry} pointing to worker-gateway CLI.`,
     );
@@ -1020,7 +1030,20 @@ export function resolveManagedLocalWorkerGatewayConfig(
   }
   const officialEntry = isOfficialWorkerGatewayCommand(command, args);
   if (officialEntry) {
-    assertWorkerGatewaySqliteSupport(command);
+    try {
+      assertWorkerGatewaySqliteSupport(command);
+    } catch (error) {
+      // Node 22.0-22.12 and locked-down runtimes cannot run the bundled
+      // gateway; keep the daemon usable instead of failing every startup.
+      if (useBundledDefault && enabled !== true) {
+        return {
+          mode: 'disabled',
+          enabled: false,
+          defaultUnavailable: 'sqlite',
+        };
+      }
+      throw error;
+    }
   }
   const effectiveManagementToken =
     managementToken ??

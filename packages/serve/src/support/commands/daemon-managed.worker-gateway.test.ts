@@ -218,37 +218,46 @@ describe('daemon-managed worker-gateway wiring', () => {
       probe.mockReturnValue({ status: 1 });
     });
 
-    it.each([{}, env])(
-      'refuses to stop the daemon for the default gateway with %j',
-      async (env) => {
-        const record = makeManagedRecord();
-        const plan = buildManagedLocalRestartPlan(
-          record,
-          {},
-          command,
-          ['cli.js'],
-          env,
-        );
-        expect(plan.error).toMatch(/node:sqlite.*22\.13/);
-        expect(probe).toHaveBeenCalledWith(
-          command,
-          expect.arrayContaining([expect.stringContaining('node:sqlite')]),
-          expect.objectContaining({ env: {} }),
-        );
-        const run = vi.fn(() => ({ status: 0 }));
-        vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-        await expect(
-          runDaemonRestart(record, plan, {
-            run,
-            entries: () => [],
-            hostedBy: () => false,
-            validateWorkspaces: async () => undefined,
-            rejectsToken: async () => false,
-          }),
-        ).resolves.toBe(1);
-        expect(run).not.toHaveBeenCalled();
-      },
-    );
+    it('refuses to stop the daemon when the gateway was explicitly enabled', async () => {
+      const record = makeManagedRecord();
+      const plan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        command,
+        ['cli.js'],
+        env,
+      );
+      expect(plan.error).toMatch(/node:sqlite.*22\.13/);
+      expect(probe).toHaveBeenCalledWith(
+        command,
+        expect.arrayContaining([expect.stringContaining('node:sqlite')]),
+        expect.objectContaining({ env: {} }),
+      );
+      const run = vi.fn(() => ({ status: 0 }));
+      vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      await expect(
+        runDaemonRestart(record, plan, {
+          run,
+          entries: () => [],
+          hostedBy: () => false,
+          validateWorkspaces: async () => undefined,
+          rejectsToken: async () => false,
+        }),
+      ).resolves.toBe(1);
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it('restarts with the implicit gateway disabled instead of stranding the daemon', () => {
+      const plan = buildManagedLocalRestartPlan(
+        makeManagedRecord(),
+        {},
+        command,
+        ['cli.js'],
+        {},
+      );
+      expect(plan.error).toBeUndefined();
+      expect(probe).toHaveBeenCalled();
+    });
 
     it('checks an explicit official entry even on a wildcard binding with a token', () => {
       const entry = resolveDefaultManagedWorkerGatewayEntry();

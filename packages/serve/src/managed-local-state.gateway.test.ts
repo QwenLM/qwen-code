@@ -196,5 +196,14 @@ describe.skipIf(process.platform === 'win32')(
         running: false,
       });
     });
+
+    it('keeps a loopback pairing idle when no gateway is active', async () => {
+      await seedWorker(origin(54321));
+      await worker.resume([], null);
+      expect(await worker.status()).toMatchObject({
+        serverUrl: origin(54321),
+        running: false,
+      });
+    });
   },
 );
