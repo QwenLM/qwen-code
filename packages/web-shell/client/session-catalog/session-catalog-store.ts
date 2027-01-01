@@ -1637,6 +1637,27 @@ export class SessionCatalogStore {
     this.notifyLiveStateErrorListeners();
   }
 
+  rejectLiveStateWaiters(workspaceCwd: string, error: unknown): void {
+    const normalized = normalizeError(error);
+    for (const entry of this.entries.values()) {
+      if (
+        entry.query.workspaceCwd !== workspaceCwd ||
+        entry.waiters.length === 0
+      ) {
+        continue;
+      }
+      const pending: Waiter[] = [];
+      for (const waiter of entry.waiters) {
+        if (waiter.liveStateCoordinated) waiter.reject(normalized);
+        else pending.push(waiter);
+      }
+      entry.waiters = pending;
+      if (entry.subscribers.size === 0 && entry.waiters.length === 0) {
+        this.scheduleCleanup(entry);
+      }
+    }
+  }
+
   clearLiveStateError(workspaceCwd: string): void {
     if (!this.liveStateErrors.delete(workspaceCwd)) return;
     this.liveStateErrorsSnapshot = new Map(this.liveStateErrors);

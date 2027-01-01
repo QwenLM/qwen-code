@@ -533,6 +533,9 @@ export function useWorkspaceSessionLiveState(
           catalogStore.clearLiveStateError(state.workspaceCwd);
         } else {
           catalogStore.recordLiveStateError(state.workspaceCwd, error);
+          if (!state.interactiveRefreshRequested) {
+            catalogStore.rejectLiveStateWaiters(state.workspaceCwd, error);
+          }
         }
       }
       finishPoll(state);

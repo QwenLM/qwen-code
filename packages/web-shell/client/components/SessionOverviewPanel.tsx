@@ -549,11 +549,14 @@ function SessionOverviewPanelInner({
       : {}),
   });
   const [actionFailure, setActionFailure] = useState<
-    | string
-    | { restoreCwd: string; previousError?: Error; retrying: boolean }
-    | null
+    string | { restoreCwd: string; previousError?: Error } | null
   >(null);
+  const [restoreRetrying, setRestoreRetrying] = useState<{
+    restoreCwd: string;
+    previousError?: Error;
+  } | null>(null);
   const restoreRetry = typeof actionFailure === 'string' ? null : actionFailure;
+  const restoreSuppress = restoreRetry ?? restoreRetrying;
   const actionError =
     typeof actionFailure === 'string'
       ? actionFailure
@@ -577,7 +580,7 @@ function SessionOverviewPanelInner({
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
     undefined,
-    restoreRetry?.restoreCwd,
+    restoreSuppress?.restoreCwd,
   );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -706,7 +709,7 @@ function SessionOverviewPanelInner({
   } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
-  const refreshing = (restoreRetry?.retrying ?? false) || refreshingAll;
+  const refreshing = restoreRetrying !== null || refreshingAll;
   const [searchQuery, setSearchQuery] = useState('');
   const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
@@ -765,9 +768,9 @@ function SessionOverviewPanelInner({
   // The catalog publishes its error before the restore promise rejects.
   const visibleError =
     restoringIds.size > 0 ||
-    (restoreRetry &&
-      restoreRetry.restoreCwd === scopedWorkspaceCwd &&
-      error !== restoreRetry.previousError)
+    (restoreSuppress &&
+      restoreSuppress.restoreCwd === scopedWorkspaceCwd &&
+      error !== restoreSuppress.previousError)
       ? undefined
       : error;
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
@@ -1315,14 +1318,23 @@ function SessionOverviewPanelInner({
       if (refreshing) return false;
       setOverviewRefreshVersion((version) => version + 1);
       if (restoreRetry && interactive) {
-        const pending = { ...restoreRetry, retrying: true };
+        const pending = {
+          restoreCwd: restoreRetry.restoreCwd,
+          previousError: restoreRetry.previousError,
+        };
         setActionFailure(pending);
-        // A later action may own the alert by the time this request settles.
-        const finish = (next: typeof restoreRetry | null) =>
+        setRestoreRetrying(pending);
+        // Clear retry busy state unconditionally; only update the alert if
+        // no later action has replaced it before this request settles.
+        const finish = (next: typeof pending | null) => {
+          setRestoreRetrying((current) =>
+            current === pending ? null : current,
+          );
           setActionFailure((current) => (current === pending ? next : current));
+        };
         void reloadData({ interactive, restoreCwd: pending.restoreCwd }).then(
           () => finish(null),
-          () => finish(restoreRetry),
+          () => finish(pending),
         );
         return true;
       }
@@ -1573,7 +1585,6 @@ function SessionOverviewPanelInner({
             setActionFailure({
               restoreCwd: card.workspaceCwd,
               previousError: error,
-              retrying: false,
             });
             return;
           }
