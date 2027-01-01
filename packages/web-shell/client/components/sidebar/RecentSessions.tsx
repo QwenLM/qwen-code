@@ -722,6 +722,10 @@ export function RecentSessions({
     partialScopes?: ReadonlySet<string | undefined>;
     standalone?: RecentSessionEntry[];
   }>({ client, entries: [] });
+  const [resolvedStandalone, setResolvedStandalone] = useState<{
+    client: DaemonClient;
+    sessions: ReadonlyMap<string, DaemonSessionSummary | null>;
+  }>(() => ({ client, sessions: new Map() }));
   const rawEntries = catalog.entries;
   const workspaceCwds = useMemo(
     () => new Set(JSON.parse(workspaceKey) as string[]),
@@ -1160,7 +1164,20 @@ export function RecentSessions({
         const partial = new Set(partialScopes);
         for (const visit of currentVisits) {
           const cwd = visit.workspaceCwd;
-          if (!cwd || !cwds.includes(cwd)) continue;
+          if (cwd === undefined) {
+            if (!includeStandalone || !shouldFetchStandalone) continue;
+            if (
+              standaloneEntriesCache.some(
+                (entry) => entry.session.sessionId === visit.sessionId,
+              )
+            ) {
+              excludedVisits.delete(visit);
+            } else if (!partial.has(undefined) && !standaloneCacheInvalid) {
+              excludedVisits.add(visit);
+            }
+            continue;
+          }
+          if (!cwds.includes(cwd)) continue;
           if (
             allEntries.some(
               (entry) =>
@@ -1298,6 +1315,84 @@ export function RecentSessions({
     reloadRequestRef.current?.(dirtyWorkspaces);
   }, [liveStateChangeToken, consumeLiveStateDirtyWorkspaces]);
 
+  useEffect(() => {
+    if (
+      !includeStandalone ||
+      !daemonAvailable ||
+      catalog.client !== client ||
+      !catalog.partialScopes?.has(undefined) ||
+      visits.length === 0
+    )
+      return;
+    const known =
+      resolvedStandalone.client === client
+        ? resolvedStandalone.sessions
+        : undefined;
+    const missing = visits.filter(
+      (visit) =>
+        visit.workspaceCwd === undefined &&
+        !excludedVisits.has(visit) &&
+        !rawEntries.some(
+          (entry) =>
+            entry.workspaceCwd === undefined &&
+            entry.session.sessionId === visit.sessionId,
+        ) &&
+        !known?.has(visit.sessionId),
+    );
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      missing.map(
+        async (
+          visit,
+        ): Promise<readonly [string, DaemonSessionSummary | null]> => {
+          if (typeof client.getStandaloneSession !== 'function') {
+            return [visit.sessionId, null] as const;
+          }
+          try {
+            const lookup = await client.getStandaloneSession(visit.sessionId);
+            const session =
+              lookup &&
+              'sourceType' in lookup &&
+              lookup.sourceType === 'standalone'
+                ? (lookup as DaemonSessionSummary)
+                : null;
+            return [visit.sessionId, session] as const;
+          } catch {
+            return [visit.sessionId, null] as const;
+          }
+        },
+      ),
+    ).then((entries) => {
+      if (cancelled) return;
+      setResolvedStandalone((previous) => {
+        const sessions = new Map(
+          previous.client === client ? previous.sessions : undefined,
+        );
+        let changed = false;
+        for (const [sessionId, session] of entries) {
+          if (!sessions.has(sessionId)) {
+            sessions.set(sessionId, session);
+            changed = true;
+          }
+        }
+        return changed ? { client, sessions } : previous;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    includeStandalone,
+    daemonAvailable,
+    client,
+    catalog.client,
+    catalog.partialScopes,
+    rawEntries,
+    visits,
+    resolvedStandalone,
+  ]);
+
   const inScope = (entry: RecentSessionEntry) =>
     catalog.client === client &&
     isRecentEntryInScope(entry, client, includeStandalone, workspaceCwds);
@@ -1336,11 +1431,24 @@ export function RecentSessions({
   const candidates = visited
     ? visits.map((visit) => {
         const { sessionId, workspaceCwd } = visit;
-        const listed = rawEntries.find(
+        let listed: RecentSessionEntry | undefined = rawEntries.find(
           (entry) =>
             entry.workspaceCwd === workspaceCwd &&
             entry.session.sessionId === sessionId,
         );
+        if (
+          !listed &&
+          workspaceCwd === undefined &&
+          includeStandalone &&
+          catalog.client === client &&
+          resolvedStandalone.client === client &&
+          !excludedVisits.has(visit)
+        ) {
+          const session = resolvedStandalone.sessions.get(sessionId);
+          if (session) {
+            listed = { workspaceCwd: undefined, session, stale: true };
+          }
+        }
         if (
           listed ||
           !workspaceCwd ||
@@ -1430,17 +1538,24 @@ export function RecentSessions({
     key: string;
     element: HTMLElement;
   } | null>(null);
+  const pendingRevealFocusRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     const focused = focusedControlRef.current;
     if (!focused || focused.element.isConnected) return;
     focusedControlRef.current = null;
+    const pendingRevealKey = pendingRevealFocusRef.current;
+    pendingRevealFocusRef.current = null;
     const section = sectionRef.current;
     const list = workspaceListRef?.current;
     const root = (section ?? list)?.getRootNode();
     if (!root || !isFocusUnclaimed(root)) return;
+    const restoreKey =
+      focused.key === 'show-all' && pendingRevealKey
+        ? pendingRevealKey
+        : focused.key;
     const target = section
       ? ([...section.querySelectorAll<HTMLElement>('[data-focus-key]')].find(
-          (candidate) => candidate.dataset.focusKey === focused.key,
+          (candidate) => candidate.dataset.focusKey === restoreKey,
         ) ??
         section.querySelector<HTMLElement>('[data-focus-key="toggle"]') ??
         section)
@@ -1548,14 +1663,22 @@ export function RecentSessions({
               type="button"
               className={styles.showAllSessions}
               data-focus-key="show-all"
-              onClick={() =>
+              onClick={() => {
+                const nextVisibleCount = Math.max(
+                  visibleCount + SIDEBAR_SESSION_EXPAND_STEP,
+                  rows.length + SIDEBAR_SESSION_EXPAND_STEP,
+                );
+                if (activeRows.length <= nextVisibleCount) {
+                  pendingRevealFocusRef.current =
+                    activeRows[rows.length]?.key ?? null;
+                }
                 setVisibleCount((count) =>
                   Math.max(
                     count + SIDEBAR_SESSION_EXPAND_STEP,
                     rows.length + SIDEBAR_SESSION_EXPAND_STEP,
                   ),
-                )
-              }
+                );
+              }}
             >
               {t('sidebar.showMoreSessions', {
                 count: Math.min(

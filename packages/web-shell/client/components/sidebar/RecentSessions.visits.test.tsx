@@ -267,6 +267,40 @@ it('ignores live sessions but resolves a legacy session to the primary workspace
   ).toEqual(['/one:1']);
 });
 
+it('recovers a standalone visit outside a partial page until a complete read', async () => {
+  const target = { sessionId: 'older-standalone' };
+  const lookup = vi.fn().mockResolvedValue({
+    ...session('older-standalone'),
+    sourceType: 'standalone',
+    context: { kind: 'standalone' },
+  });
+  const standaloneList = vi.fn().mockResolvedValue({
+    sessions: Array.from({ length: 50 }, (_, i) => ({
+      ...session(`standalone-${i}`),
+      sourceType: 'standalone',
+    })),
+    nextCursor: 'more',
+  });
+  Object.assign(client, {
+    listStandaloneSessionsPage: standaloneList,
+    getStandaloneSession: lookup,
+  });
+  await render();
+  await render(target);
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+  expect(await render(target)).toEqual(['solo:older-standalone']);
+  expect(lookup).toHaveBeenCalledWith('older-standalone');
+
+  standaloneList.mockResolvedValue({ sessions: [] });
+  refreshKey++;
+  expect(await render(target)).toEqual([]);
+  standaloneList.mockResolvedValue({ sessions: [], nextCursor: 'more' });
+  refreshKey++;
+  expect(await render(target)).toEqual([]);
+});
+
 it('recovers a first visit outside a partial page from the tree only until a complete read', async () => {
   const target = { workspaceCwd: '/two', sessionId: 'older' };
   list.mockResolvedValueOnce({

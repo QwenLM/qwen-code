@@ -350,7 +350,9 @@ export function useSidebarActionQueue({
           ? entries.length
             ? 'partial'
             : 'error'
-          : 'complete',
+          : attentionReady
+            ? 'complete'
+            : 'partial',
     onRetry: () => setRetry((value) => value + 1),
     onSelect: (row) => {
       const session = rows.get(row);

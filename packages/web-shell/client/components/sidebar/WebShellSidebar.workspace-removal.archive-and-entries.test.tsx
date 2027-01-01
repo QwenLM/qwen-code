@@ -24,6 +24,7 @@ import {
   updateSessionOrganization,
   workspace,
 } from '../../test/workspaceRemovalSidebarHarness';
+import { isSessionCatalogArchived } from '../../session-catalog/session-catalog-store';
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => createDaemonSdkMock());
 vi.mock('../../session-catalog/session-catalog-hooks', () =>
@@ -101,6 +102,13 @@ describe('WebShellSidebar non-primary archive', () => {
 
     expect(workspace.client.workspaceByCwd).toHaveBeenCalledWith('/tmp/other');
     expect(archiveSessionsData).toHaveBeenCalledWith(['secondary-active']);
+    expect(
+      isSessionCatalogArchived(
+        workspace.client,
+        'secondary-active',
+        '/tmp/other',
+      ),
+    ).toBe(true);
     expect(active.reload).not.toHaveBeenCalled();
     expect(archived.reload).not.toHaveBeenCalled();
     expect(
@@ -115,6 +123,50 @@ describe('WebShellSidebar non-primary archive', () => {
           cwd === '/tmp/other' && options?.archiveState === 'archived',
       ),
     ).toBe(true);
+  });
+
+  it('does not mark a secondary session archived when the daemon reports notFound', async () => {
+    const onError = vi.fn();
+    useWorkspaceSessionCatalog(async (cwd, options) =>
+      cwd === '/tmp/other' && options?.archiveState === 'active'
+        ? [
+            {
+              sessionId: 'secondary-missing',
+              workspaceCwd: cwd,
+              displayName: 'Secondary missing',
+            },
+          ]
+        : [],
+    );
+    archiveSessionsData.mockResolvedValue({
+      archived: [],
+      alreadyArchived: [],
+      notFound: ['secondary-missing'],
+      errors: [],
+    });
+
+    renderSidebar({
+      onError,
+      sessionActions: { items: ['archive'], inlineItems: [] },
+    });
+    await expandWorkspace('other');
+    await selectSessionMenuItem('Secondary missing', 'Archive');
+    await act(async () => {
+      await archiveSessionsData.mock.results.at(-1)?.value;
+      await Promise.resolve();
+    });
+
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Failed to archive session' }),
+      'Failed to archive session',
+    );
+    expect(
+      isSessionCatalogArchived(
+        workspace.client,
+        'secondary-missing',
+        '/tmp/other',
+      ),
+    ).toBe(false);
   });
 
   it('surfaces a partial restore error and reconciles every catalog', async () => {

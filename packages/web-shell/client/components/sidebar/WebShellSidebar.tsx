@@ -2517,10 +2517,10 @@ export function WebShellSidebar({
     host: sortHost,
     value: 'workspace',
   });
+  const canShowRecent =
+    workspaceQualifiedRestCoreEnabled && !hideProjectHeader && !sectionView;
   const canChooseView =
-    workspaceQualifiedRestCoreEnabled &&
-    !hideProjectHeader &&
-    !sectionView &&
+    canShowRecent &&
     selectedSessionSource !== 'channel' &&
     managedWorkspaces === undefined &&
     (workspaceFilter === 'all' ||
@@ -2530,38 +2530,6 @@ export function WebShellSidebar({
   const recentOnly = sessionView !== 'workspace';
   const activityDateMode = !recentOnly && sessionGroupBy === 'activityDate';
   const [activityOpen, setActivityOpen] = useState(false);
-  const readingAnchor = useSidebarReadingAnchor(
-    searchOpen ||
-      workspaceDrag ||
-      activityOpen ||
-      liveView ||
-      archivedExpanded ||
-      sessionContent !== undefined ||
-      (homeHidden && !homePreviewOpen) ||
-      (!railLayout && collapsed)
-      ? null
-      : JSON.stringify([
-          sortHost,
-          primaryWorkspaceCwd,
-          currentRowIdentity,
-          activePage,
-          selectedSessionSource,
-          sessionSort,
-          sessionGroupBy,
-          sessionView,
-          workspaceFilter,
-          projectExpanded,
-          selectionMode,
-          mobileOpen,
-        ]),
-  );
-  const setSidebarBody = useCallback(
-    (body: HTMLDivElement | null) => {
-      sidebarBodyRef.current = body;
-      readingAnchor(body);
-    },
-    [readingAnchor],
-  );
   const activityOperationScope = `${focusedHostOrigin}:${JSON.stringify(liveStateWorkspaceCwds)}`;
   const activityOperations = useActivityOperations(activityOperationScope);
   const [activityPreferences, setActivityPreferences] = useState(
@@ -2936,6 +2904,38 @@ export function WebShellSidebar({
       if (next) void saveOrder(reorderKeys, next, movedKey);
     },
   });
+  const readingAnchor = useSidebarReadingAnchor(
+    searchOpen ||
+      workspaceDrag.isDragging ||
+      activityOpen ||
+      liveView ||
+      archivedExpanded ||
+      sessionContent !== undefined ||
+      (homeHidden && !homePreviewOpen) ||
+      (!railLayout && collapsed)
+      ? null
+      : JSON.stringify([
+          sortHost,
+          primaryWorkspaceCwd,
+          currentRowIdentity,
+          activePage,
+          selectedSessionSource,
+          sessionSort,
+          sessionGroupBy,
+          sessionView,
+          workspaceFilter,
+          projectExpanded,
+          selectionMode,
+          mobileOpen,
+        ]),
+  );
+  const setSidebarBody = useCallback(
+    (body: HTMLDivElement | null) => {
+      sidebarBodyRef.current = body;
+      readingAnchor(body);
+    },
+    [readingAnchor],
+  );
   const anyWorkspaceExpanded = useMemo(
     () =>
       projectWorkspaces.some((entry) =>
@@ -5457,6 +5457,15 @@ export function WebShellSidebar({
             );
             if (itemError) {
               onError(new Error(itemError.error), t('sidebar.archiveFailed'));
+            } else if (
+              result.notFound.includes(sessionId) ||
+              (!result.archived.includes(sessionId) &&
+                !result.alreadyArchived.includes(sessionId))
+            ) {
+              onError(
+                new Error(t('sidebar.archiveFailed')),
+                t('sidebar.archiveFailed'),
+              );
             } else {
               markArchived(workspace.client, sessionId, workspaceCwd);
             }
@@ -8301,7 +8310,7 @@ export function WebShellSidebar({
     adapter?: (session: DaemonSessionSummary) => StandaloneSessionRowAdapter,
   ) =>
     !activityDateMode &&
-    canChooseView && (
+    canShowRecent && (
       <RecentSessions
         view={sessionView}
         visits={visits}

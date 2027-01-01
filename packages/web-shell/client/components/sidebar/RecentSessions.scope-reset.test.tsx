@@ -245,4 +245,25 @@ describe('recent sessions scope reset and header controls', () => {
       sortRecentSessions(entries).map((entry) => entry.session.sessionId),
     ).toEqual(['newer-created', 'older-updated']);
   });
+
+  it('moves focus to the first revealed row when Show more unmounts', async () => {
+    const sessions = Array.from({ length: 12 }, (_, index) =>
+      session(
+        `s${index + 1}`,
+        new Date(Date.UTC(2026, 9, 20, 0, 30 - index)).toISOString(),
+      ),
+    );
+    listWorkspaceSessionsPage.mockImplementation(async (cwd) => ({
+      sessions: cwd === '/project' ? sessions : [],
+    }));
+    await render();
+    const showMore = container.querySelector<HTMLButtonElement>(
+      '[data-focus-key="show-all"]',
+    )!;
+    expect(showMore).not.toBeNull();
+    showMore.focus();
+    await click(showMore);
+    expect(container.querySelector('[data-focus-key="show-all"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('title')).toBe('s6 · project');
+  });
 });
