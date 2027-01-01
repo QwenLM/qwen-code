@@ -19,6 +19,7 @@ import { Button } from '../../ui/button';
 import { Field, FieldLabel } from '../../ui/field';
 import {
   formatPersonalWorkerNodeStateLabel,
+  formatWorkerPlatform,
   isPersonalWorkerNodeOnline,
   resolvePersonalWorkerNodeState,
   sortPersonalWorkerNodes,
@@ -27,15 +28,6 @@ import {
 import type { WorkerGatewayNode } from './worker-gateway-client';
 import { WorkerResourceSummary } from './PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
-
-const platforms = new Map([
-  ['darwin', 'macOS'],
-  ['win32', 'Windows'],
-  ['linux', 'Linux'],
-  ['freebsd', 'FreeBSD'],
-  ['openbsd', 'OpenBSD'],
-  ['android', 'Android'],
-]);
 
 export type WorkspaceExecutionTarget = 'local' | 'remote-worker';
 
@@ -399,7 +391,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                     <div className="flex shrink-0 items-center gap-1.5">
                       {node.platform && (
                         <Badge variant="outline" className="max-w-24 truncate">
-                          {platforms.get(node.platform) ?? node.platform}
+                          {formatWorkerPlatform(node.platform)}
                         </Badge>
                       )}
                       <Badge variant={stateBadgeVariant(state)}>
