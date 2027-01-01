@@ -16342,7 +16342,7 @@ describe('qwen-triage verify Java toolchain', () => {
       'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
     );
     expect(tools).toContain(
-      "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
+      'timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org "@qwen-code/qwen-code@${QWEN_CLI_VERSION}"',
     );
   });
 

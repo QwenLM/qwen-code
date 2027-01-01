@@ -9,6 +9,12 @@ import path from 'node:path';
 import type { Response } from 'express';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import {
+  getHarnessProjectDir,
+  readHarnessTranscriptMetaAsync,
+} from '@qwen-code/qwen-code-core/services/harness-transcript-io.js';
+import { sanitizeHarnessPath } from '@qwen-code/acp-protocol/transcript/index.js';
 import {
   getProjectHash,
   sanitizeCwd,
@@ -54,6 +60,7 @@ export interface PersistedWorkspaceHistory {
   sessionRuntimeBaseDir: string;
   discoveryDir?: string;
   chats: string;
+  harness: string;
   assertAvailable(): void;
   assertCurrent(sessionId?: string): Promise<HistorySessionFile | undefined>;
 }
@@ -99,9 +106,17 @@ export function sendHistoryAccessError(
   return false;
 }
 
-export function hasWorkspacePathConflict(left: string, right: string): boolean {
+function sameStorage(left: string, right: string): boolean {
+  // Harness truncates long bucket names and appends a short hash.
   return (
     sanitizeCwd(left) === sanitizeCwd(right) ||
+    sanitizeHarnessPath(left) === sanitizeHarnessPath(right)
+  );
+}
+
+export function hasWorkspacePathConflict(left: string, right: string): boolean {
+  return (
+    sameStorage(left, right) ||
     isWithinRoot(left, right) ||
     isWithinRoot(right, left)
   );
@@ -119,9 +134,11 @@ function missingCheckout(cwd: string): boolean {
   return false;
 }
 
-interface HistorySessionFile {
+export interface HistorySessionFile {
   storedId: string;
   state: 'active' | 'archived';
+  root: string;
+  shadowed: boolean;
 }
 
 type HistorySessionIndex = Map<string, HistorySessionFile | 'conflict'>;
@@ -131,15 +148,20 @@ const historyLayoutIndexes = new WeakMap<
   HistorySessionIndex
 >();
 
-async function scanLayout(chats: string): Promise<HistorySessionIndex> {
+async function scanLayout({
+  chats,
+  harness,
+}: PersistedWorkspaceHistory): Promise<HistorySessionIndex> {
   const project = path.dirname(chats);
   const index: HistorySessionIndex = new Map();
-  for (const dir of [
+  for (const dir of new Set([
     path.dirname(project),
     project,
     chats,
     path.join(chats, 'archive'),
-  ]) {
+    harness,
+    path.join(harness, 'archive'),
+  ])) {
     const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (!stat) continue;
     if (!stat.isDirectory())
@@ -159,15 +181,34 @@ async function scanLayout(chats: string): Promise<HistorySessionIndex> {
       ) {
         throw new HistoryUnavailableError('Invalid history entry');
       }
-      if (dir !== project && SESSION_FILE_PATTERN.test(entry.name)) {
+      if (
+        (dir !== project || dir === harness) &&
+        SESSION_FILE_PATTERN.test(entry.name)
+      ) {
         const storedId = entry.name.slice(0, -'.jsonl'.length);
         const key = storedId.toLowerCase();
-        index.set(
-          key,
-          index.has(key)
-            ? 'conflict'
-            : { storedId, state: dir === chats ? 'active' : 'archived' },
-        );
+        const active = dir === chats || dir === harness;
+        const root = active ? dir : path.dirname(dir);
+        const state = active ? 'active' : 'archived';
+        const prior = index.get(key);
+        if (
+          prior &&
+          (prior === 'conflict' ||
+            prior.shadowed ||
+            prior.storedId !== storedId ||
+            prior.state !== state ||
+            prior.root === root)
+        ) {
+          index.set(key, 'conflict');
+        } else {
+          // Core prefers Harness for a same-state pair. Both must belong to this workspace.
+          index.set(key, {
+            storedId,
+            state,
+            root: prior ? harness : root,
+            shadowed: !!prior,
+          });
+        }
       }
     }
   }
@@ -207,6 +248,7 @@ export function createHistoryResolver(
     const root = scope.runtimeBaseDir;
     const binding = historyBinding(cwd, root);
     const chats = path.join(new Storage(cwd, root).getProjectDir(), 'chats');
+    const harness = getHarnessProjectDir(root, cwd);
     const assertAvailable = () => {
       if (
         !binding ||
@@ -230,7 +272,7 @@ export function createHistoryResolver(
         const matches = snapshot.workspaces.filter(
           (dir) =>
             workspaceRegistrationId(dir) === workspaceId ||
-            sanitizeCwd(dir) === sanitizeCwd(cwd),
+            sameStorage(dir, cwd),
         );
         if (
           matches.length !== 1 ||
@@ -246,7 +288,7 @@ export function createHistoryResolver(
         if (!evaluateDaemonWorkspaceTrust(policy, cwd).targetTrusted)
           throw new UntrustedHistoryError();
         assertAvailable();
-        const index = await scanLayout(chats);
+        const index = await scanLayout(history);
         assertAvailable();
         historyLayoutIndexes.set(history, index);
         return sessionId ? lookupHistorySession(index, sessionId) : undefined;
@@ -270,6 +312,7 @@ export function createHistoryResolver(
       sessionRuntimeBaseDir: root,
       ...(scope.discoveryDir ? { discoveryDir: scope.discoveryDir } : {}),
       chats,
+      harness,
       assertAvailable,
       assertCurrent,
     };
@@ -306,29 +349,61 @@ async function verifyHistorySessionWithIndex(
     throw new SessionNotFoundError(id);
   }
   if (match.storedId !== id) throw new SessionNotFoundError(id);
+  const legacy = match.shadowed
+    ? await verifyHistoryFile(history, id, state, history.chats)
+    : undefined;
+  const selected = await verifyHistoryFile(history, id, state, match.root);
+  if (legacy && legacy.owner !== selected.owner)
+    throw new SessionNotFoundError(id);
+  return {
+    ...selected,
+    legacyShadow: legacy,
+    assertUnchanged() {
+      assertSessionArchiveReadIdentity(selected.file, selected.identity, true);
+      if (legacy)
+        assertSessionArchiveReadIdentity(legacy.file, legacy.identity, true);
+    },
+  };
+}
+
+async function readLegacyHead(file: string) {
+  const { records, complete } = await readLinesWithIntegrity<{
+    sessionId: string;
+    cwd: string;
+  }>(file, 1);
+  return complete && records.length === 1 ? records[0] : undefined;
+}
+
+export function readHistoryFileStat(file: string) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1n)
+    throw new SessionTranscriptChangedError();
+  return stat;
+}
+
+async function verifyHistoryFile(
+  history: PersistedWorkspaceHistory,
+  id: string,
+  state: 'active' | 'archived',
+  root: string,
+) {
   const file =
     state === 'active'
-      ? path.join(history.chats, id + '.jsonl')
-      : path.join(history.chats, 'archive', id + '.jsonl');
+      ? path.join(root, id + '.jsonl')
+      : path.join(root, 'archive', id + '.jsonl');
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) throw new SessionNotFoundError(id);
   if (!stat.isFile() || stat.nlink !== 1) throw new SessionConflictError(id);
   const identity = readSessionArchiveReadIdentity(file, true);
   if (!identity) throw new SessionNotFoundError(id);
-  const { records, complete } = await readLinesWithIntegrity<{
-    sessionId: string;
-    cwd: string;
-  }>(file, 1);
-  const head = records[0];
-  if (
-    !complete ||
-    records.length !== 1 ||
-    head?.sessionId !== id ||
-    typeof head.cwd !== 'string'
-  )
+  const head =
+    root === history.harness
+      ? await readHarnessTranscriptMetaAsync(file)
+      : await readLegacyHead(file);
+  if (head?.sessionId !== id || typeof head.cwd !== 'string' || !head.cwd)
     throw new SessionNotFoundError(id);
-  const worktree =
-    getProjectHash(head.cwd) !== getProjectHash(history.workspaceCwd);
+  const owner = getProjectHash(head.cwd);
+  const worktree = owner !== getProjectHash(history.workspaceCwd);
   if (worktree) {
     const trees = path.join(history.workspaceCwd, '.qwen', 'worktrees');
     const service = new SessionService(history.workspaceCwd, {
@@ -342,7 +417,7 @@ async function verifyHistorySessionWithIndex(
       throw new SessionNotFoundError(id);
   }
   assertSessionArchiveReadIdentity(file, identity, true);
-  return { file, identity, worktree };
+  return { file, identity, worktree, root, owner };
 }
 
 export async function verifyHistorySession(
@@ -356,7 +431,7 @@ export async function verifyHistorySession(
     history,
     id,
     state,
-    await scanLayout(history.chats),
+    await scanLayout(history),
   );
 }
 
@@ -368,7 +443,7 @@ export async function canReadHistorySession(
   if (!SESSION_FILE_PATTERN.test(id + '.jsonl')) return false;
   try {
     const index =
-      historyLayoutIndexes.get(history) ?? (await scanLayout(history.chats));
+      historyLayoutIndexes.get(history) ?? (await scanLayout(history));
     await verifyHistorySessionWithIndex(history, id, state, index);
     return true;
   } catch {

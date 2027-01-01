@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  compareSemver,
+  formatVersionBadge,
+  isPlaceholderVersion,
+} from '../../client-version-mismatch';
 import type {
   PersonalWorkspaceRecord,
   WorkerGatewayNode,
@@ -126,6 +131,19 @@ export function resolvePersonalWorkerWorkspaceMeta(
     return { workspaceId };
   }
   return undefined;
+}
+
+const WORKER_PLATFORM_NAMES = new Map([
+  ['darwin', 'macOS'],
+  ['win32', 'Windows'],
+  ['linux', 'Linux'],
+  ['freebsd', 'FreeBSD'],
+  ['openbsd', 'OpenBSD'],
+  ['android', 'Android'],
+]);
+
+export function formatWorkerPlatform(platform: string): string {
+  return WORKER_PLATFORM_NAMES.get(platform) ?? platform;
 }
 
 export function formatPersonalWorkerNodeStateLabel(
@@ -277,4 +295,84 @@ export function subscribePersonalWorkerCatalogRefresh(
   return () => {
     catalogRefreshListeners.delete(listener);
   };
+}
+
+const MAX_WORKER_VERSION_LENGTH = 64;
+const DISALLOWED_VERSION_CHAR_RE =
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/gu;
+
+export function normalizeWorkerDisplayVersion(
+  raw: unknown,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(DISALLOWED_VERSION_CHAR_RE, '')
+    .trim()
+    .slice(0, MAX_WORKER_VERSION_LENGTH);
+  // Reject anything that is not a plain version-like token, so a truncated
+  // ANSI escape (e.g. "0.35.1[31m") cannot masquerade as a version.
+  if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(cleaned)) return undefined;
+  // Strip leading `v`/`V` markers only when a digit follows (`vv0.35.1` →
+  // `0.35.1`), so a word such as `version` is never mangled into `ersion`.
+  const stripped = cleaned.replace(/^[vV]+(?=\d)/, '');
+  if (!stripped || /^[vV]+$/.test(stripped)) return undefined;
+  if (isPlaceholderVersion(stripped)) return undefined;
+  if (/^(?:v|V)?unknown$/i.test(stripped)) return undefined;
+  return stripped;
+}
+
+export function formatWorkerVersionLabel(raw: unknown): string | undefined {
+  const normalized = normalizeWorkerDisplayVersion(raw);
+  if (!normalized) return undefined;
+  return formatVersionBadge(normalized);
+}
+
+export function isWorkerVersionOutdated(
+  clientVersion: unknown,
+  expectedClientVersion?: unknown,
+): boolean {
+  const current = normalizeWorkerDisplayVersion(clientVersion);
+  const expected = normalizeWorkerDisplayVersion(expectedClientVersion);
+  if (!current || !expected) return false;
+  const cmp = compareSemver(current, expected);
+  return cmp !== undefined && cmp < 0;
+}
+
+export interface WorkerVersionDescriptor {
+  readonly versionLabel?: string;
+  readonly outdated: boolean;
+  readonly tooltip?: string;
+  readonly outdatedNotice?: string;
+}
+
+export function describeWorkerNodeVersion(
+  node: Pick<WorkerGatewayNode, 'clientVersion' | 'protocolVersion'>,
+  expectedClientVersion: string | undefined,
+  copy: Pick<
+    WorkerWorkspaceMessages,
+    'versionTooltip' | 'versionOutdatedTooltip'
+  >,
+  isRevoked = false,
+): WorkerVersionDescriptor {
+  const versionLabel = formatWorkerVersionLabel(node.clientVersion);
+  if (!versionLabel) {
+    return { outdated: false };
+  }
+  const expectedLabel = formatWorkerVersionLabel(expectedClientVersion);
+  const outdated =
+    !isRevoked &&
+    Boolean(expectedLabel) &&
+    isWorkerVersionOutdated(node.clientVersion, expectedClientVersion);
+  const protocolVersion = node.protocolVersion ?? 1;
+  const outdatedNotice =
+    outdated && expectedLabel
+      ? copy.versionOutdatedTooltip(
+          versionLabel,
+          expectedLabel,
+          protocolVersion,
+        )
+      : undefined;
+  const tooltip =
+    outdatedNotice ?? copy.versionTooltip(versionLabel, protocolVersion);
+  return { versionLabel, outdated, tooltip, outdatedNotice };
 }

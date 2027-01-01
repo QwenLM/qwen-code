@@ -500,6 +500,7 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {retryingNode}
+          {secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null}
           {continuationNode}
           {loadingSpinner ?? branchIconNode}
           {actionsContent}
@@ -518,6 +519,17 @@ export function SessionRowMeta({
     scheduledTaskMarker,
     worktreeLabel: branchLabel,
   });
+  const showSecondary =
+    Boolean(details) || (useActionSheet && hasSecondaryMeta);
+  // PR and goal buttons are actions, not candidates for the single passive cue.
+  const compactStatus =
+    attentionNode ??
+    continuationNode ??
+    (secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null) ??
+    retryingNode ??
+    loadingSpinner;
+  const showStack = Boolean(stackMarker && (!useActionSheet || showSecondary));
+  const showBranch = !hasPrBadge && !goalMarker;
   const hasStatusSecondary = Boolean(
     attention ||
       retryingBadge ||
@@ -528,13 +540,16 @@ export function SessionRowMeta({
     hasSecondaryMeta || hasStatusSecondary || Boolean(stackMarker)
       ? activity?.short
       : undefined;
-  const showSecondary = Boolean(details) || hasSecondaryMeta;
-  const inlineErrorNode =
-    secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null;
-
   return (
     <>
       {backgroundTag}
+      {!showSecondary && (
+        <>
+          {showStack && stackMarker}
+          {prBadge}
+          {goalMarker}
+        </>
+      )}
       <div
         className={cx(
           styles.sessionMetaSlot,
@@ -542,15 +557,8 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
-        {!showSecondary && (
-          <>
-            {attentionNode}
-            {retryingNode}
-            {inlineErrorNode}
-            {continuationNode}
-          </>
-        )}
-        {loadingSpinner ?? (!details && branchIconNode)}
+        {!showSecondary && (compactStatus ?? (showBranch && branchIconNode))}
+        {details && loadingSpinner}
         {actionsContent}
       </div>
       {showSecondary && (
@@ -558,9 +566,10 @@ export function SessionRowMeta({
           className={styles.sessionSecondaryMeta}
           data-web-shell-session-secondary-meta=""
         >
-          {stackMarker}
+          {!details && compactStatus}
+          {(details || showStack) && stackMarker}
           {prBadge}
-          {branchLabel && (
+          {(details || showBranch) && branchLabel && (
             <span
               className={styles.sessionWorktreeBadge}
               data-web-shell-session-worktree={worktreeLabel ? '' : undefined}
@@ -585,10 +594,14 @@ export function SessionRowMeta({
           )}
           {goalMarker}
           {scheduledTaskMarker}
-          {attentionNode}
-          {retryingNode}
-          {secondaryStatusNode}
-          {continuationNode}
+          {details && (
+            <>
+              {attentionNode}
+              {retryingNode}
+              {secondaryStatusNode}
+              {continuationNode}
+            </>
+          )}
           {activity?.full && (
             <time
               title={shortTime ? activity.full : undefined}

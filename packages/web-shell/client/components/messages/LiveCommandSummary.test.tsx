@@ -111,11 +111,194 @@ it('labels concurrent activity separately without leaking arguments or polling o
     'Session background · npm run build · Running · Last output 3s ago',
   );
   expect(button.outerHTML).not.toMatch(/private|secret/);
+  expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, {
+    tailBytes: 65536,
+  });
   act(() => vi.advanceTimersByTime(1000));
   expect(button.textContent).toContain('Last output 4s ago');
   expect(getTaskRuntime).toHaveBeenCalledTimes(1);
   act(() => button.click());
   expect(button.textContent).not.toContain('Session background');
+});
+
+it.each([
+  ['npx vitest run', ' Tests  1 failed | 1 passed (4)'],
+  [
+    'pnpm exec playwright test',
+    'Running 4 tests using 2 workers\n  ✘  3 private › secret (5ms)\n  ✓  1 private › first (3ms)',
+  ],
+])(
+  'shows linked test results for %s without exposing titles',
+  async (command, outputTail) => {
+    getTaskRuntime.mockReset().mockResolvedValue({
+      ...runtime,
+      runtime: { ...runtime.runtime, outputTail, outputBytes: 120 },
+    });
+    const button = await renderWait(
+      [{ ...build, command }],
+      `Wait for ${BUILD_ID}`,
+    );
+    expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 65536 });
+    expect(button.textContent).toContain('Tests 2/4');
+    if (command === 'npx vitest run') {
+      expect(button.textContent).toContain('1 failed');
+    } else {
+      expect(button.textContent).not.toMatch(/\bfailed\b/);
+    }
+    expect(button.outerHTML).not.toMatch(/private|secret/);
+    expect(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    ).toBe('50%');
+  },
+);
+
+it('keeps the timer for a linked Playwright line reporter position', async () => {
+  const outputTail = 'Running 2 tests using 1 worker\n[2/2] private › secret';
+  getTaskRuntime.mockReset().mockResolvedValue({
+    ...runtime,
+    runtime: { ...runtime.runtime, outputTail, outputBytes: 80 },
+  });
+  const button = await renderWait(
+    [{ ...build, command: 'playwright test --reporter=line' }],
+    `Wait for ${BUILD_ID}`,
+  );
+  expect(button.textContent).toContain('Current test 2/2');
+  expect(
+    parseFloat(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    ),
+  ).toBeLessThan(100);
+});
+
+it('only requests output age for opaque test scripts', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  await renderWait([{ ...build, command: 'npm test' }], `Wait for ${BUILD_ID}`);
+  expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 1 });
+});
+
+it('switches only a linked bar to package counts and reverts on data loss', async () => {
+  const task = { ...build, command: 'npm run build' };
+  const outputTail =
+    'Scope: 2 of 3 workspace projects\n' +
+    'packages/private build$ secret\n' +
+    'packages/other build$ tsc\n' +
+    'packages/private build: Done\n' +
+    'waiting';
+  const result = {
+    ...runtime,
+    runtime: {
+      ...runtime.runtime,
+      outputTail,
+      outputBytes: outputTail.length + 1,
+    },
+  };
+  getTaskRuntime.mockReset().mockResolvedValue(result);
+  const button = await renderWait([task]);
+  const width = () =>
+    parseFloat(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    );
+  expect(width()).toBeCloseTo(66.67);
+  expect(button.textContent).toContain(
+    'Session background · npm run build · Packages built 1/2',
+  );
+  expect(button.outerHTML).not.toMatch(/secret|private|Scope/);
+  await renderWait([task], `Wait for ${BUILD_ID}`);
+  expect(width()).toBe(50);
+  expect(button.textContent).not.toContain('Session background');
+  act(() => vi.advanceTimersByTime(1000));
+  expect(button.textContent).toContain('0:01 left in wait');
+  expect(width()).toBe(50);
+  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+  expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, {
+    tailBytes: 65536,
+  });
+  getTaskRuntime.mockResolvedValue({
+    ...result,
+    runtime: { ...result.runtime, outputTailTruncated: true },
+  });
+  await renderWait([{ ...task }], `Wait for ${BUILD_ID}`);
+  expect(button.textContent).not.toContain('Packages built');
+  expect(width()).toBeCloseTo(83.33);
+});
+
+it('uses the newer settled snapshot even when its output age is older', async () => {
+  const task = { ...build, command: 'npm run build' };
+  const firstTail =
+    'Scope: 2 of 2 workspace projects\n' +
+    'packages/a build$ tsc\n' +
+    'packages/b build$ tsc\n' +
+    'packages/a build: Done\n' +
+    'output';
+  const secondTail = `${firstTail}\npackages/b build: Done`;
+  const first =
+    Promise.withResolvers<
+      Awaited<ReturnType<DaemonSessionActions['getTaskRuntime']>>
+    >();
+  const second =
+    Promise.withResolvers<
+      Awaited<ReturnType<DaemonSessionActions['getTaskRuntime']>>
+    >();
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  await renderWait([task]);
+  act(() => vi.advanceTimersByTime(3000));
+  await renderWait([{ ...task }]);
+  await act(async () => {
+    first.resolve({
+      ...runtime,
+      runtime: {
+        ...runtime.runtime,
+        outputBytes: firstTail.length + 1,
+        outputAgeMs: 3000,
+        outputTail: firstTail,
+      },
+    });
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Packages built 1/2',
+  );
+  await act(async () => {
+    second.resolve({
+      ...runtime,
+      runtime: {
+        ...runtime.runtime,
+        outputBytes: secondTail.length + 1,
+        outputAgeMs: 6100,
+        outputTail: secondTail,
+      },
+    });
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Packages built 2/2',
+  );
+});
+
+it('replaces cached progress with terminal status', async () => {
+  const task = { ...build, command: 'npm run build' };
+  const outputTail =
+    'Scope: 2 of 3 workspace projects\n' +
+    'packages/private build$ secret\n' +
+    'packages/other build$ tsc\n' +
+    'packages/private build: Done\n' +
+    'waiting';
+  getTaskRuntime.mockReset().mockResolvedValue({
+    ...runtime,
+    runtime: {
+      ...runtime.runtime,
+      outputTail,
+      outputBytes: outputTail.length + 1,
+    },
+  });
+  const button = await renderWait([task], `Wait for ${BUILD_ID}`);
+  expect(button.textContent).toContain('Packages built 1/2');
+  await renderWait([{ ...task, status: 'failed' }], `Wait for ${BUILD_ID}`);
+  expect(button.textContent).toContain('Failed');
+  expect(button.textContent).not.toMatch(/Packages built|Last output/);
 });
 
 it.each(['', 'sleep 6 # intentional-sleep: secret'])(
@@ -180,6 +363,9 @@ it('drops stale running snapshots and does not bind hidden task ids', async () =
   act(() => vi.advanceTimersByTime(11000));
   expect(button.textContent).not.toContain('npm');
   expect(button.textContent).toContain('0:00 left');
+  const fill = button.querySelector<HTMLElement>('[class*="track"] > span');
+  expect(fill).not.toBeNull();
+  expect(parseFloat(fill!.style.width)).toBeCloseTo(100);
   await renderWait([{ ...build }]);
   expect(button.textContent).toContain('npm run build');
 });
@@ -291,6 +477,56 @@ it('clears prior samples and ignores old replies when switching back', async () 
   expect(container.querySelector('button')?.textContent).toContain(
     'Last output 3s ago',
   );
+});
+
+it('resets parser state when switching eligible builds or their start time', async () => {
+  const buildA = { ...build, command: 'npm run build' };
+  const buildB = {
+    ...build,
+    id: OTHER_ID,
+    command: 'npm run build',
+    startTime: 2000,
+  };
+  const reply = (taskId: string, outputTail: string) => ({
+    ...runtime,
+    taskId,
+    runtime: {
+      outputBytes: new TextEncoder().encode(outputTail).length + 1,
+      outputAgeMs: 3000,
+      outputTail,
+    },
+  });
+  const tailA =
+    'Scope: 2 of 2 workspace projects\n' +
+    'packages/a build$ tsc\n' +
+    'packages/b build$ tsc\n' +
+    'packages/a build: Done\n' +
+    'packages/b build: Done\n';
+  const tailB =
+    'Scope: 1 of 20 workspace projects\n' +
+    'packages/only build$ tsc\n' +
+    'running\n';
+  const tailB2 =
+    'Scope: 1 of 10 workspace projects\n' +
+    'packages/again build$ tsc\n' +
+    'packages/again build: Done\n';
+  getTaskRuntime
+    .mockReset()
+    .mockResolvedValueOnce(reply(BUILD_ID, tailA))
+    .mockResolvedValueOnce(reply(OTHER_ID, tailB))
+    .mockResolvedValueOnce(reply(OTHER_ID, tailB2));
+  const tasks = [buildA, buildB];
+  const button = await renderWait(tasks, `Wait for ${BUILD_ID}`);
+  expect(button.textContent).toContain('Packages built 2/2');
+  await renderWait(tasks, `Wait for ${OTHER_ID}`);
+  expect(button.textContent).toContain('Packages built 0/1');
+  expect(button.textContent).not.toContain('Packages built 2/2');
+  await renderWait(
+    [buildA, { ...buildB, startTime: 5000 }],
+    `Wait for ${OTHER_ID}`,
+  );
+  expect(button.textContent).toContain('Packages built 1/1');
+  expect(getTaskRuntime).toHaveBeenCalledTimes(3);
 });
 
 it('anchors a slow runtime response to its request time', async () => {
@@ -463,6 +699,9 @@ it('truncates and escapes the visible wait reason', () => {
   expect(button.querySelector('bdi')?.textContent).toBe(
     `A\\u202e${'x'.repeat(118)}...`,
   );
+  const fill = button.querySelector<HTMLElement>('[class*="track"] > span');
+  expect(fill).not.toBeNull();
+  expect(parseFloat(fill!.style.width)).toBeCloseTo(66.67);
 });
 
 it('shares a clock, keeps the reason at zero and removes rows only on status updates', () => {

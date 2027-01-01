@@ -25,6 +25,7 @@ export function resultSelection(
     result: { resultId, source, revision, returnedRows: rows.length },
     previewTruncated: truncated,
     totalRows,
+    totalColumns: columns.length,
     rowCount: rows.length,
     columns: columns.map((_, i) => i),
     heading: (column) => sanitizeControlChars(columns[column]!.name),

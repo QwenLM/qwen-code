@@ -12,6 +12,7 @@
 1 0 1 1 0 qwen-autofix-pr.yml
 16 485 10 16 0 qwen-triage.yml
 2 55 0 2 0 release-managed-agent-reference.yml
+2 80 0 2 0 release-qwen-next-npm.yml
 2 0 2 4 0 sdk-python.yml
 1 60 0 1 0 serve-ab.yml
 5 275 0 8 0 tui-parity.yml

@@ -6,6 +6,7 @@ import {
   useState,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
 import type { ConversationSearchMatch } from '../daemon/session/turn-navigation-store';
 import {
@@ -190,6 +191,14 @@ export function useMessageLocate({
       const body = row.querySelector<HTMLElement>(
         '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
       );
+      const pager = body?.querySelector('[data-table-page]');
+      if (pager) {
+        flushSync(() => {
+          pager.dispatchEvent(
+            new CustomEvent('qwen:reveal-table-match', { detail: searchMatch }),
+          );
+        });
+      }
       const range = findConversationSearchRange(body ?? row, searchMatch);
       if (!range) return;
       const rect =

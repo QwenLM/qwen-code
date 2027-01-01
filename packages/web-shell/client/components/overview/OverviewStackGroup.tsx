@@ -7,12 +7,22 @@
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { Button } from '../ui/button';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
+import { describeCompactPrStatus } from '../SessionPrBadge';
+import { SessionPrStateIcon } from '../SessionPrStateIcon';
+import {
+  stackMemberSummary,
+  StackPrStatusLabel,
+  useStackPrAttention,
+} from '../StackPrStatus';
 import {
   getSessionIdentity,
   indexSessionCardsBySessionId,
   type SessionCard,
 } from './overview-model';
-import { isDelivery, stackDeliveryUrl } from '../sidebar/session-stack';
+import {
+  stackDeliveriesNewestFirst,
+  stackDeliveryUrl,
+} from '../sidebar/session-stack';
 import { supervisorNames } from './SupervisorIdentity';
 
 type DependencyState = 'unknown' | 'blocked' | 'satisfied';
@@ -20,15 +30,16 @@ type DependencyState = 'unknown' | 'blocked' | 'satisfied';
 function groupDeliveries(members: readonly SessionCard[]) {
   const repositories = new Map<number, Set<string>>();
   const rows = members.map((card) =>
-    (card.prs ?? []).flatMap((pr) => {
-      if (!isDelivery(pr)) return [];
-      const parsed = parseGitHubPrUrl(stackDeliveryUrl(pr));
-      if (!parsed || parsed.number !== pr.number) return [];
-      const repos = repositories.get(pr.number) ?? new Set<string>();
-      repos.add(parsed.repoSlug.toLowerCase());
-      repositories.set(pr.number, repos);
-      return [{ pr, repo: parsed.repoSlug }];
-    }),
+    stackDeliveriesNewestFirst(card.prs)
+      .reverse()
+      .flatMap((pr) => {
+        const parsed = parseGitHubPrUrl(stackDeliveryUrl(pr));
+        if (!parsed || parsed.number !== pr.number) return [];
+        const repos = repositories.get(pr.number) ?? new Set<string>();
+        repos.add(parsed.repoSlug.toLowerCase());
+        repositories.set(pr.number, repos);
+        return [{ pr, repo: parsed.repoSlug }];
+      }),
   );
   return rows.map((bindings) =>
     bindings.map(({ pr, repo }) => ({
@@ -75,6 +86,7 @@ export function OverviewStackGroup({
       reasonLabel: (reason: string) => string;
     }
 )) {
+  useStackPrAttention();
   if (!members.length) return null;
   const deliveries = groupDeliveries(members);
   const index = indexSessionCardsBySessionId(members);
@@ -152,26 +164,50 @@ export function OverviewStackGroup({
                 ) : (
                   <bdi className="font-medium">{name}</bdi>
                 )}
-                {deliveries[row]!.map(({ pr, label }) =>
-                  onOpenPr ? (
+                {deliveries[row]!.map(({ pr, label }) => {
+                  const prStatus = describeCompactPrStatus(
+                    card.sessionId,
+                    pr,
+                    t,
+                  );
+                  const ariaName = stackMemberSummary(label, prStatus);
+                  const content = (
+                    <>
+                      <SessionPrStateIcon
+                        state={pr.state}
+                        isDraft={prStatus.isDraft}
+                      />
+                      <bdi dir="ltr">{label}</bdi>
+                      <StackPrStatusLabel
+                        overview
+                        status={prStatus}
+                        className="text-xs"
+                      />
+                    </>
+                  );
+                  return onOpenPr ? (
                     <Button
                       type="button"
                       variant="outline"
-                      className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal tabular-nums wrap-anywhere"
+                      className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal tabular-nums wrap-anywhere [&_svg]:size-3.5"
                       key={pr.url}
                       aria-label={t('sessionsOverview.openStackPr', {
-                        name: label,
+                        name: ariaName,
                       })}
                       onClick={() => onOpenPr(card, pr)}
                     >
-                      <bdi dir="ltr">{label}</bdi>
+                      {content}
                     </Button>
                   ) : (
-                    <bdi key={pr.url} dir="ltr">
-                      {label}
-                    </bdi>
-                  ),
-                )}
+                    <span
+                      key={pr.url}
+                      className="inline-flex items-center gap-1.5 tabular-nums [&_svg]:size-3.5 [&_svg]:shrink-0"
+                      title={ariaName}
+                    >
+                      {content}
+                    </span>
+                  );
+                })}
               </div>
               {summary && stateLabels && reasonLabel ? (
                 <>

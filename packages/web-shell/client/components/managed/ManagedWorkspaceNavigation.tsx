@@ -1,12 +1,21 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type ComponentProps,
+  type DragEvent,
+  type ReactElement,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  BlocksIcon,
   CopyIcon,
   EllipsisIcon,
   EyeIcon,
@@ -23,6 +32,11 @@ import {
 import { useI18n } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
+import { useWorkspaceDragReorder } from '../../sidebar-core/use-workspace-drag-reorder';
+import {
+  moveOrderKey,
+  reorderOrderKeys,
+} from '../../sidebar-core/workspace-order-utils';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
@@ -40,13 +54,23 @@ import {
   type PersonalWorkerWorkspaceMeta,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
+import { PersonalWorkerWorkspaceMenu } from './compute-nodes/PersonalWorkerWorkspaceMenu';
+import { ManagedWorkspaceDetails } from './ManagedWorkspaceDetails';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
-import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
+import {
+  subscribeManagedWorkspaceRefresh,
+  subscribeManagedWorkspaceRemoval,
+} from './local-workspace-managed-import-state';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedAgentWorkspace,
 } from './managed-agent-provider';
+import type {
+  ManagedSidebarHostReorder,
+  ManagedSidebarWorkspaceOrder,
+} from './managed-sidebar-bridge';
+import { useManagedWorkspaceOrder } from './use-managed-workspace-order';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -62,8 +86,10 @@ import {
   ManagedWorkspaceActionDialog,
   type WorkspaceAction,
 } from './ManagedWorkspaceActionDialog';
+import { sameRelativeCwd } from './managed-git-session';
 import type { Locator } from './managed-workspace-git';
 import { useManagedGitMenu } from './use-managed-git-menu';
+import { useManagedExtensionCount } from './use-managed-extension-count';
 
 export type ManagedGitTarget = Locator | { credentialsFor: string };
 
@@ -75,16 +101,22 @@ interface WorkspaceNavigationGroup {
 export function ManagedWorkspaceNavigation({
   provider,
   clientId,
+  sessionsTruncated = false,
   sessions,
+  overviewSessions = sessions,
   sessionId,
   workspaceId,
   workspaceFilterId,
   mixed = false,
   workspaceTargets,
+  hostReorder,
+  scrollContainerRef,
+  onWorkspaceOrderChange,
   active,
   search,
   revision,
   onSelectWorkspace,
+  onClearWorkspace,
   onSelectSession,
   onWorkspacesChange,
   onWorkspaceRemoved,
@@ -92,6 +124,7 @@ export function ManagedWorkspaceNavigation({
   onWorkspaceRenamed,
   onArtifactLibraryChange,
   onOpenArtifactLibrary,
+  onOpenExtensions,
   onOpenGitHubPrs,
   onInvalidatePrPreview,
   onOpenGit,
@@ -102,17 +135,24 @@ export function ManagedWorkspaceNavigation({
   provider: ManagedAgentProvider;
   onInvalidatePrPreview?: () => void;
   clientId: string;
+  sessionsTruncated?: boolean;
   sessions: ManagedAgentSessionSummary[];
+  overviewSessions?: ManagedAgentSessionSummary[];
   sessionId?: string;
   workspaceId?: string;
   /** Optional filter: `'__none__'` hides all managed groups; a workspace id shows only that group. */
   workspaceFilterId?: string;
   mixed?: boolean;
   workspaceTargets?: ReadonlyMap<string, HTMLElement>;
+  hostReorder?: ManagedSidebarHostReorder;
+  /** Scrolls the list back to where the drag started once bodies re-expand. */
+  scrollContainerRef?: RefObject<HTMLElement | null>;
+  onWorkspaceOrderChange?: (order: ManagedSidebarWorkspaceOrder) => void;
   active: boolean;
   search: string;
   revision: number;
   onSelectWorkspace?: (workspaceId: string) => void;
+  onClearWorkspace?: () => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onWorkspacesChange?: (
     workspaces: ManagedAgentWorkspace[],
@@ -121,8 +161,9 @@ export function ManagedWorkspaceNavigation({
   onWorkspaceRemoved?: (workspaceId: string) => void;
   onWorkspaceRestored?: (workspaceId: string) => void;
   onWorkspaceRenamed?: (workspaceId: string, displayName: string) => void;
-  onArtifactLibraryChange?: (available: boolean) => void;
+  onArtifactLibraryChange?: (available: boolean | undefined) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenExtensions?: () => void;
   onOpenGit?: (
     target: ManagedGitTarget,
     trigger: HTMLButtonElement | null,
@@ -171,7 +212,7 @@ export function ManagedWorkspaceNavigation({
   }, [provider, clientId]);
   const removedButtonRef = useRef<HTMLButtonElement>(null);
   const fallbackFocusRef = useRef<HTMLSpanElement>(null);
-  const restoreFocusAfterMutation = () => {
+  const restoreFocusAfterMutation = useCallback(() => {
     // Radix restores focus from a timeout scheduled during unmount, so a
     // single 0ms timeout would be overridden and leave focus on the body.
     setTimeout(() => {
@@ -192,7 +233,7 @@ export function ManagedWorkspaceNavigation({
         focusApplied(fallbackFocusRef.current);
       }, 0);
     }, 0);
-  };
+  }, []);
   const [dataScope, setDataScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -204,15 +245,42 @@ export function ManagedWorkspaceNavigation({
   const [workspacePage, setWorkspacePage] =
     useState<Awaited<ReturnType<typeof binding.list>>>();
   const supported = workspacePage?.supported === true;
+  const [orderError, setOrderError] = useState(false);
+  const [restoreRevision, setRestoreRevision] = useState(0);
+  const standaloneSaveSeqRef = useRef(0);
+  // The discovery page survives a provider switch until the next list resolves,
+  // so gate order reads on the page belonging to the current data scope.
+  const discoveryCurrent = workspacePage !== undefined && currentDataScope;
+  const managedOrder = useManagedWorkspaceOrder({
+    workspaceBinding: binding,
+    clientId,
+    scope: provider.storageKey,
+    serverSupported: discoveryCurrent
+      ? supported && workspacePage.workspaceOrder === true
+      : undefined,
+    revision: revision + restoreRevision,
+    onError: hostReorder ? undefined : () => setOrderError(true),
+  });
+  const orderReadFailed = managedOrder.ready && !managedOrder.canReorder;
+  useEffect(() => {
+    setOrderError(false);
+  }, [provider, clientId, revision]);
+  useEffect(() => {
+    onWorkspaceOrderChange?.(managedOrder);
+  }, [managedOrder, onWorkspaceOrderChange]);
+  const artifactLibrarySupported = currentDataScope
+    ? Boolean(
+        workspacePage?.artifactLibrary === true &&
+          provider.workspaceArtifacts &&
+          provider.toolResults,
+      )
+    : undefined;
   const canOpenLibrary = Boolean(
-    workspacePage?.artifactLibrary === true &&
-      provider.workspaceArtifacts &&
-      provider.toolResults &&
-      onOpenArtifactLibrary,
+    artifactLibrarySupported && onOpenArtifactLibrary,
   );
   useEffect(() => {
-    onArtifactLibraryChange?.(canOpenLibrary);
-  }, [canOpenLibrary, onArtifactLibraryChange]);
+    onArtifactLibraryChange?.(artifactLibrarySupported);
+  }, [artifactLibrarySupported, onArtifactLibraryChange]);
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -251,9 +319,35 @@ export function ManagedWorkspaceNavigation({
     () =>
       subscribeManagedWorkspaceRefresh(provider.storageKey, (restoredId) => {
         setExternalRevision((current) => current + 1);
-        if (restoredId) callbacks.current.onWorkspaceRestored?.(restoredId);
+        if (restoredId) {
+          setRestoreRevision((current) => current + 1);
+          callbacks.current.onWorkspaceRestored?.(restoredId);
+        }
       }),
     [provider.storageKey],
+  );
+
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRemoval(provider.storageKey, (removedId) => {
+        if (removedId) {
+          setWorkspaces((current) =>
+            current.filter((item) => item.workspaceId !== removedId),
+          );
+          mutationRevision.current++;
+          callbacks.current.onWorkspaceRemoved?.(removedId);
+          if (removedId === workspaceId && !sessionId) onClearWorkspace?.();
+          restoreFocusAfterMutation();
+        }
+        setExternalRevision((current) => current + 1);
+      }),
+    [
+      provider.storageKey,
+      workspaceId,
+      sessionId,
+      onClearWorkspace,
+      restoreFocusAfterMutation,
+    ],
   );
 
   useEffect(() => {
@@ -298,6 +392,7 @@ export function ManagedWorkspaceNavigation({
       (failure: unknown) => {
         if (abort.signal.aborted) return;
         setWorkspacePage(undefined);
+        setDataScope({ provider, clientId });
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },
@@ -387,39 +482,157 @@ export function ManagedWorkspaceNavigation({
     }
   }
 
-  const groups = new Map<string | undefined, WorkspaceNavigationGroup>(
-    workspaces.map((workspace) => [
-      workspace.workspaceId,
-      { workspace, sessions: [] },
-    ]),
+  const [knownNames, setKnownNames] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
   );
-  for (const session of sessions) {
-    const id = session.workspace?.workspaceId;
-    const group: WorkspaceNavigationGroup = groups.get(id) ?? { sessions: [] };
-    group.sessions.push(session);
-    groups.set(id, group);
-  }
-  if (workspaceId && !groups.has(workspaceId)) {
-    groups.set(workspaceId, { sessions: [] });
-  }
-  if (workspaceFilterId === '__none__') {
-    return null;
-  }
+  useEffect(() => {
+    setKnownNames((prev) => {
+      const next = new Map(prev);
+      let changed = false;
+      for (const workspace of [
+        ...workspaces,
+        ...personalWorkerCatalog.workspaces,
+      ]) {
+        if (
+          workspace.displayName &&
+          next.get(workspace.workspaceId) !== workspace.displayName
+        ) {
+          next.set(workspace.workspaceId, workspace.displayName);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [workspaces, personalWorkerCatalog.workspaces]);
   const query = search.trim().toLocaleLowerCase();
-  const visibleGroups = [...groups].filter(
-    ([id]) =>
-      (!id || !removed.includes(id)) &&
-      (!workspaceFilterId || id === workspaceFilterId),
+  const visibleGroups = useMemo(() => {
+    const groups = new Map<string | undefined, WorkspaceNavigationGroup>(
+      workspaces.map((workspace) => [
+        workspace.workspaceId,
+        { workspace, sessions: [] },
+      ]),
+    );
+    for (const session of sessions) {
+      const id = session.workspace?.workspaceId;
+      const group: WorkspaceNavigationGroup = groups.get(id) ?? {
+        sessions: [],
+      };
+      group.sessions.push(session);
+      groups.set(id, group);
+    }
+    if (workspaceId && !groups.has(workspaceId)) {
+      groups.set(workspaceId, { sessions: [] });
+    }
+    const entries = [...groups].filter(
+      ([id]) =>
+        (!id || !removed.includes(id)) &&
+        (!workspaceFilterId || id === workspaceFilterId),
+    );
+    if (managedOrder.order.length === 0) return entries;
+    const rank = new Map<string, number>();
+    managedOrder.order.forEach((id, index) => {
+      if (!rank.has(id)) rank.set(id, index);
+    });
+    const named: Array<[string, WorkspaceNavigationGroup]> = [];
+    const unnamed: Array<[undefined, WorkspaceNavigationGroup]> = [];
+    for (const entry of entries) {
+      if (entry[0] === undefined) {
+        unnamed.push([undefined, entry[1]]);
+      } else {
+        named.push([entry[0], entry[1]]);
+      }
+    }
+    named.sort((a, b) => {
+      const aRank = rank.get(a[0]);
+      const bRank = rank.get(b[0]);
+      if (aRank !== undefined && bRank !== undefined) return aRank - bRank;
+      if (aRank !== undefined) return -1;
+      if (bRank !== undefined) return 1;
+      return 0;
+    });
+    return [...named, ...unnamed];
+  }, [
+    managedOrder.order,
+    removed,
+    sessions,
+    workspaceFilterId,
+    workspaceId,
+    workspaces,
+  ]);
+
+  const standaloneOrderedIds = useMemo(
+    () =>
+      visibleGroups
+        .map(([id]) => id)
+        .filter((id): id is string => typeof id === 'string'),
+    [visibleGroups],
+  );
+  const standaloneReorderEnabled =
+    workspaceFilterId !== '__none__' &&
+    !workspaceTargets &&
+    !hostReorder &&
+    managedOrder.canReorder &&
+    !query &&
+    !workspaceFilterId &&
+    standaloneOrderedIds.length > 1;
+  const saveStandaloneOrder = useCallback(
+    (next: string[] | null) => {
+      if (!next) return;
+      const saveSeq = ++standaloneSaveSeqRef.current;
+      setOrderError(false);
+      void managedOrder.saveOrder(next).then(
+        (saved) => {
+          if (saved && standaloneSaveSeqRef.current === saveSeq) {
+            setOrderError(false);
+          }
+        },
+        () => {},
+      );
+    },
+    [managedOrder],
+  );
+  const standaloneDrag = useWorkspaceDragReorder({
+    enabled: standaloneReorderEnabled,
+    visibleKeys: standaloneOrderedIds,
+    resetKey: provider.storageKey,
+    scrollContainerRef,
+    onReorder: (movedId, targetId, after) => {
+      saveStandaloneOrder(
+        reorderOrderKeys(
+          standaloneOrderedIds,
+          managedOrder.order,
+          movedId,
+          targetId,
+          after,
+        ),
+      );
+    },
+  });
+  const moveStandaloneWorkspace = useCallback(
+    (id: string, delta: -1 | 1) => {
+      saveStandaloneOrder(
+        moveOrderKey(standaloneOrderedIds, managedOrder.order, id, delta),
+      );
+    },
+    [managedOrder.order, saveStandaloneOrder, standaloneOrderedIds],
   );
   const hasWorkerContext =
     hasWorkerWorkspaceContext(personalWorkerCatalog, workspaces) ||
     sessions.some((s) => isPersonalWorkerWorkspaceId(s.workspace?.workspaceId));
+  if (workspaceFilterId === '__none__') {
+    return null;
+  }
 
   return (
     <>
       {error && (
         <p role="alert" className={sectionStyles.error}>
           {t('managed.workspaceLoadFailed')} {error}
+        </p>
+      )}
+      {(orderReadFailed || (orderError && !hostReorder)) && (
+        <p role="alert" className={sectionStyles.error}>
+          {t('sidebar.workspaceOrderError')}
         </p>
       )}
       {loading && (
@@ -429,7 +642,10 @@ export function ManagedWorkspaceNavigation({
       )}
       {visibleGroups.map(([id, group]) => {
         const label =
-          group.workspace?.displayName || id || t('managed.sessions');
+          group.workspace?.displayName ||
+          (id && knownNames.get(id)) ||
+          id ||
+          t('managed.sessions');
         const workerMeta = personalWorkerCatalog.getWorkspaceMeta(id);
         const searchHaystack = `${label} ${id ?? ''} ${workerMeta?.nodeDisplayName ?? ''} ${workerMeta?.canonicalRoot ?? ''}`;
         const matchesWorkspace =
@@ -447,9 +663,133 @@ export function ManagedWorkspaceNavigation({
         const mounted = id ? workspaceTargets?.get(id) : undefined;
         const target = mounted?.isConnected ? mounted : undefined;
         const key = JSON.stringify([provider.storageKey, clientId, id]);
+        const bindingRecord =
+          workerMeta &&
+          personalWorkerCatalog.workspaces.find(
+            (item) => item.workspaceId === id,
+          );
+        const cwdRelative = group.workspace?.defaultCwdRelative ?? '.';
+        const remote = workerMeta || isPersonalWorkerWorkspaceId(id);
+        const detailsProvider =
+          currentDataScope &&
+          supported &&
+          group.workspace?.state === 'active' &&
+          !group.workspace.capabilities?.blocked &&
+          (!remote || workerMeta)
+            ? provider
+            : undefined;
+        // Extension reads depend on the data source and an active workspace,
+        // not on whether the workspace can be removed right now.
+        const extensionProvider =
+          currentDataScope &&
+          supported &&
+          group.workspace?.state === 'active' &&
+          (!remote || workerMeta)
+            ? provider
+            : undefined;
+        const openExtensions =
+          extensionProvider?.extensions &&
+          !remote &&
+          active &&
+          id &&
+          id === workspaceId &&
+          sessionId &&
+          group.sessions.some((s) => s.sessionId === sessionId)
+            ? onOpenExtensions
+            : undefined;
+        const standaloneIndex = id ? standaloneOrderedIds.indexOf(id) : -1;
+        const hostMoveActions =
+          id && target && hostReorder?.canReorder
+            ? hostReorder.getMoveActions(id)
+            : undefined;
+        const moveUp = hostMoveActions
+          ? hostMoveActions.moveUp
+          : id && standaloneReorderEnabled && standaloneIndex > 0
+            ? () => moveStandaloneWorkspace(id, -1)
+            : undefined;
+        const moveDown = hostMoveActions
+          ? hostMoveActions.moveDown
+          : id &&
+              standaloneReorderEnabled &&
+              standaloneIndex >= 0 &&
+              standaloneIndex < standaloneOrderedIds.length - 1
+            ? () => moveStandaloneWorkspace(id, 1)
+            : undefined;
+        const hostCanReorderRow = Boolean(
+          hostMoveActions?.moveUp || hostMoveActions?.moveDown,
+        );
+        const dragHandleProps =
+          id && hostReorder
+            ? hostCanReorderRow
+              ? {
+                  draggable: true as const,
+                  onDragStart: (event: DragEvent<HTMLElement>) =>
+                    hostReorder.onDragStart(id, event),
+                  onDragEnd: () => hostReorder.onDragEnd(),
+                }
+              : undefined
+            : id
+              ? standaloneDrag.getDragHandleProps(id)
+              : undefined;
+        const bodyHidden = hostReorder
+          ? hostReorder.dragging
+          : standaloneDrag.isDragging;
         const row = (
           <ManagedWorkspaceGroup
             key={key}
+            wrapHeader={
+              id
+                ? (row) => (
+                    <ManagedWorkspaceDetails
+                      bindingKey={JSON.stringify([
+                        workerMeta?.nodeId,
+                        workerMeta?.canonicalRoot,
+                        bindingRecord?.markerId,
+                        bindingRecord?.registrationRevision,
+                      ])}
+                      provider={detailsProvider}
+                      clientId={clientId}
+                      workspaceId={id}
+                      label={label}
+                      cwdRelative={cwdRelative}
+                      onOpenExtensions={openExtensions}
+                      sessionId={openExtensions ? sessionId : undefined}
+                      extensionProvider={extensionProvider}
+                      onOpenGit={
+                        detailsProvider &&
+                        !remote &&
+                        onOpenGit &&
+                        (!provider.gitDiscovery ||
+                          (gitWorkspace?.workspaceId === id &&
+                            sameRelativeCwd(
+                              gitWorkspace.cwdRelative,
+                              cwdRelative,
+                            )))
+                          ? (trigger) =>
+                              onOpenGit(
+                                { workspaceId: id, cwdRelative },
+                                trigger,
+                              )
+                          : undefined
+                      }
+                      worker={workerMeta}
+                      readWorkerGit={
+                        personalWorkerCatalog.active &&
+                        personalWorkerCatalog.supported &&
+                        bindingRecord?.markerId &&
+                        workerMeta?.nodeState === 'ONLINE' &&
+                        workerMeta.canonicalRoot
+                          ? personalWorkerCatalog.readWorkspaceGit
+                          : undefined
+                      }
+                      sessions={overviewSessions}
+                      truncated={sessionsTruncated}
+                    >
+                      {row}
+                    </ManagedWorkspaceDetails>
+                  )
+                : undefined
+            }
             mixed={mixed}
             state={group.workspace?.state}
             sharedStorage={
@@ -507,6 +847,25 @@ export function ManagedWorkspaceNavigation({
             workspaceId={id}
             label={label}
             workerMeta={workerMeta}
+            workerActions={
+              workerMeta && group.workspace?.state === 'active' ? (
+                <PersonalWorkerWorkspaceMenu
+                  key={JSON.stringify([
+                    personalWorkerCatalog.scopeKey,
+                    clientId,
+                    workerMeta.nodeId,
+                    workerMeta.canonicalRoot,
+                    bindingRecord?.markerId,
+                    bindingRecord?.registrationRevision,
+                  ])}
+                  legacyBinding={Boolean(
+                    bindingRecord && !bindingRecord.markerId,
+                  )}
+                  meta={workerMeta}
+                  label={label}
+                />
+              ) : undefined
+            }
             showExecutionBadge={Boolean(id && (workerMeta || hasWorkerContext))}
             sessions={visible}
             sessionId={sessionId}
@@ -515,6 +874,10 @@ export function ManagedWorkspaceNavigation({
             canPreview={canPreview && Boolean(group.workspace) && !workerMeta}
             canCreate={supported && group.workspace?.canCreateSession === true}
             cwdRelative={group.workspace?.defaultCwdRelative}
+            dragHandleProps={dragHandleProps}
+            bodyHidden={bodyHidden}
+            moveUp={moveUp}
+            moveDown={moveDown}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={
@@ -526,7 +889,10 @@ export function ManagedWorkspaceNavigation({
                 : undefined
             }
             gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
-            onOpenGit={group.workspace ? onOpenGit : undefined}
+            extensionProvider={openExtensions ? extensionProvider : undefined}
+            clientId={clientId}
+            onOpenExtensions={openExtensions}
+            onOpenGit={group.workspace && !remote ? onOpenGit : undefined}
             onOpenGitHubPrs={
               !provider.githubPrs
                 ? undefined
@@ -554,7 +920,30 @@ export function ManagedWorkspaceNavigation({
             renderSessionActions={renderSessionActions}
           />
         );
-        return target ? createPortal(row, target, key) : row;
+        if (target && id) {
+          return createPortal(
+            <div {...hostReorder?.getDropTargetProps(id)}>{row}</div>,
+            target,
+            key,
+          );
+        }
+        if (id && !hostReorder && !workspaceTargets) {
+          const dropPosition = standaloneDrag.getDropPosition(id);
+          return (
+            <div
+              key={key}
+              data-sidebar-managed-workspace={id}
+              className={cn(
+                dropPosition === 'after' && sidebarStyles.workspaceDropAfter,
+                dropPosition === 'before' && sidebarStyles.workspaceDropBefore,
+              )}
+              {...standaloneDrag.getDropTargetProps(id)}
+            >
+              {row}
+            </div>
+          );
+        }
+        return row;
       })}
       {!visibleGroups.length && !loading && !error && (
         <p className={sectionStyles.empty}>{t('managed.workspaceEmpty')}</p>
@@ -593,6 +982,7 @@ export function ManagedWorkspaceNavigation({
                   item,
                 ]);
                 setShowRemoved(false);
+                setRestoreRevision((current) => current + 1);
                 setTimeout(() => removedButtonRef.current?.focus(), 0);
                 callbacks.current.onWorkspaceRestored?.(item.workspaceId);
               }}
@@ -606,6 +996,7 @@ export function ManagedWorkspaceNavigation({
 }
 
 function ManagedWorkspaceGroup({
+  wrapHeader,
   mixed,
   sharedStorage,
   blocked,
@@ -616,9 +1007,12 @@ function ManagedWorkspaceGroup({
   workspaceId,
   label,
   workerMeta,
+  workerActions,
   showExecutionBadge,
   gitScope,
   gitDiscoveryEnabled,
+  extensionProvider,
+  clientId,
   cwdRelative,
   sessions,
   sessionId,
@@ -626,13 +1020,19 @@ function ManagedWorkspaceGroup({
   searchActive,
   canCreate,
   canPreview,
+  dragHandleProps,
+  bodyHidden,
+  moveUp,
+  moveDown,
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
+  onOpenExtensions,
   onOpenGitHubPrs,
   onOpenGit,
   renderSessionActions,
 }: {
+  wrapHeader?: (row: ReactElement) => ReactNode;
   mixed: boolean;
   sharedStorage: boolean;
   blocked?: boolean;
@@ -643,9 +1043,12 @@ function ManagedWorkspaceGroup({
   workspaceId?: string;
   label: string;
   workerMeta?: PersonalWorkerWorkspaceMeta;
+  workerActions?: ReactNode;
   showExecutionBadge: boolean;
   gitScope?: { workspaceId: string; cwdRelative: string };
   gitDiscoveryEnabled: boolean;
+  extensionProvider?: ManagedAgentProvider;
+  clientId: string;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -653,9 +1056,14 @@ function ManagedWorkspaceGroup({
   searchActive: boolean;
   canCreate: boolean;
   canPreview: boolean;
+  dragHandleProps?: ComponentProps<typeof WorkspaceGroup>['dragHandleProps'];
+  bodyHidden?: boolean;
+  moveUp?: () => void;
+  moveDown?: () => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenExtensions?: () => void;
   onOpenGit?: (
     target: ManagedGitTarget,
     trigger: HTMLButtonElement | null,
@@ -674,6 +1082,12 @@ function ManagedWorkspaceGroup({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useManagedGitMenu();
   const [openMenu, setOpenMenu] = useState(false);
+  const extensions = useManagedExtensionCount(
+    openMenu ? extensionProvider : undefined,
+    clientId,
+    workspaceId ?? '',
+    sessionId,
+  );
   const [action, setAction] = useState<WorkspaceAction>();
   const [copyStatus, setCopyStatus] = useState<string>();
   useEffect(() => {
@@ -744,8 +1158,12 @@ function ManagedWorkspaceGroup({
       revealWhen={active && containsSelection}
       revealKey={sessionId}
       searchActive={searchActive}
+      headerOpen={bodyHidden ? false : undefined}
+      bodyHidden={bodyHidden}
+      dragHandleProps={dragHandleProps}
       label={label}
       labelTitle={labelTitle}
+      wrapHeader={wrapHeader}
       renderHeader={
         showExecutionBadge || mixed
           ? (open) => {
@@ -795,7 +1213,9 @@ function ManagedWorkspaceGroup({
       }
       sectionProps={sectionProps}
       headerRowProps={{
-        className: 'group/managed-workspace',
+        className: workerActions
+          ? 'group/managed-workspace flex-wrap [&>button]:basis-0!'
+          : 'group/managed-workspace',
         onContextMenu(event) {
           if (
             !workspaceId ||
@@ -818,12 +1238,22 @@ function ManagedWorkspaceGroup({
         },
       }}
       headerActions={
-        workspaceId ? (
+        workspaceId &&
+        (onSelectWorkspace ||
+          workerActions ||
+          moveUp ||
+          moveDown ||
+          showGitMenu ||
+          onOpenExtensions ||
+          onOpenGitHubPrs ||
+          onOpenArtifactLibrary) ? (
           <div
             className={cn(
               sidebarStyles.workspaceHeaderActions,
               mixed && sidebarStyles.inlineWorkspaceActions,
-              'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
+              workerActions
+                ? 'contents! [@media(hover:hover)_and_(pointer:fine)]:[&>button]:opacity-0 group-hover/managed-workspace:[&>button]:opacity-100 group-focus-within/managed-workspace:[&>button]:opacity-100 [[data-action-sheet]_&]:[&>button]:opacity-100'
+                : 'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
             )}
             data-workspace-actions=""
           >
@@ -882,7 +1312,30 @@ function ManagedWorkspaceGroup({
                 className="w-max max-w-[calc(100vw-1rem)] [@media(pointer:coarse)]:[&_[role=menuitem]]:min-h-10"
                 {...menu.menuProps}
               >
+                {moveUp && (
+                  <DropdownMenuItem onSelect={moveUp}>
+                    <ArrowUpIcon />
+                    {t('sidebar.moveWorkspaceUp')}
+                  </DropdownMenuItem>
+                )}
+                {moveDown && (
+                  <DropdownMenuItem onSelect={moveDown}>
+                    <ArrowDownIcon />
+                    {t('sidebar.moveWorkspaceDown')}
+                  </DropdownMenuItem>
+                )}
                 {gitItems(menu, trigger)}
+                {extensions && onOpenExtensions && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      menu.beginHandoff();
+                      onOpenExtensions();
+                    }}
+                  >
+                    <BlocksIcon />
+                    {t('sidebar.overview.extensions')}
+                  </DropdownMenuItem>
+                )}
                 {onOpenGitHubPrs && (
                   <DropdownMenuItem
                     onSelect={() => {
@@ -921,9 +1374,10 @@ function ManagedWorkspaceGroup({
                     {t('managed.artifactLibrary.title')}
                   </DropdownMenuItem>
                 )}
-                {(showGitMenu || onOpenGitHubPrs || onOpenArtifactLibrary) && (
-                  <DropdownMenuSeparator />
-                )}
+                {(showGitMenu ||
+                  extensions ||
+                  onOpenGitHubPrs ||
+                  onOpenArtifactLibrary) && <DropdownMenuSeparator />}
                 <DropdownMenuItem onSelect={() => showDialog('details')}>
                   <InfoIcon />
                   {t('managed.workspaceDetails')}
@@ -1008,6 +1462,7 @@ function ManagedWorkspaceGroup({
                 <SquarePenIcon size={16} strokeWidth={1.2} aria-hidden="true" />
               </button>
             )}
+            {workerActions}
           </div>
         ) : undefined
       }

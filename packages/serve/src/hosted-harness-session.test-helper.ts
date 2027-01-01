@@ -53,6 +53,7 @@ import {
   HostedToolRecoveryRequiredError,
   type HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
+import type { HostedWorkspaceRules } from './hosted-workspace-rules.js';
 import { isSlowTestHost } from './support/test-utils/slow-test-host.js';
 import { createSettleTimeout } from './support/test-utils/settle-timeout.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -266,6 +267,7 @@ const state = vi.hoisted(() => ({
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
       hostInstructions?: string;
+      rules?: HostedWorkspaceRules;
       modelSelection?: { modelId: string; revision: number };
       modelConfig?: import('./hosted-model-config.js').HostedModelConfigReader;
       memory?: import('./hosted-memory-session.js').HostedMemorySession;

@@ -182,6 +182,205 @@ describe('Managed workspace navigation', () => {
     ).find((el) => el.textContent === label);
   }
 
+  async function focusHeader() {
+    await act(async () => group('a').querySelector('button')!.focus());
+    await act(
+      async () => new Promise<void>((resolve) => setTimeout(resolve, 350)),
+    );
+  }
+
+  it('loads workspace details on focus and counts sessions before local search', async () => {
+    const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+    const readWorkspaceGit = vi.fn().mockResolvedValue({
+      operation: 'status',
+      data: { v: 2, branch: 'feature/test', ahead: 3, stashCount: 2 },
+    });
+    const extensions = vi
+      .fn()
+      .mockResolvedValue({ supported: true, extensions: [{}] });
+    list.mockResolvedValueOnce({
+      supported: true,
+      data: [{ ...workspace, defaultCwdRelative: 'src' }],
+    });
+    await render({
+      provider: {
+        ...provider,
+        gitDiscovery: { capabilities, readWorkspaceGit },
+        extensions: {
+          list: extensions,
+        } as unknown as ManagedAgentProvider['extensions'],
+      },
+      sessions: [
+        session('one', 'a'),
+        session('two', 'a'),
+        session('three', 'b'),
+      ],
+      sessionsTruncated: true,
+      search: 'one',
+    });
+    expect(capabilities).not.toHaveBeenCalled();
+    expect(extensions).not.toHaveBeenCalled();
+    await focusHeader();
+    const scope = { workspaceId: 'a', cwdRelative: 'src' };
+    expect(capabilities).toHaveBeenCalledWith(scope, expect.any(AbortSignal));
+    expect(readWorkspaceGit).toHaveBeenCalledWith(
+      { ...scope, operation: 'status' },
+      expect.any(AbortSignal),
+    );
+    expect(extensions).toHaveBeenCalledWith('a', {
+      clientId: 'client',
+      signal: expect.any(AbortSignal),
+    });
+    expect(document.body.textContent).toContain('feature/test');
+    expect(
+      document.querySelector('[data-web-shell-workspace-sessions]')
+        ?.textContent,
+    ).toContain('2+');
+    const extensionRow = document.querySelector(
+      '[data-web-shell-workspace-overview="extensions"]',
+    );
+    expect(extensionRow?.textContent).toContain('1');
+    expect(extensionRow?.getAttribute('aria-label')).toBe('Extensions: 1');
+    await render({ workspaceFilterId: '__none__' });
+    expect(readWorkspaceGit.mock.calls[0][1].aborted).toBe(true);
+    expect(document.body.textContent).not.toContain('feature/test');
+  });
+
+  it('opens only matching managed targets and keeps workspace channels read-only', async () => {
+    const onOpenGit = vi.fn();
+    const onOpenExtensions = vi.fn();
+    const getSummary = vi.fn().mockResolvedValue({
+      workspaces: [{ workspaceId: 'a' }],
+      channels: [{ workspaceId: 'a', channelId: 'ch' }],
+    });
+    const scope = { workspaceId: 'a', cwdRelative: '.' };
+    await render({
+      workspaceId: 'a',
+      onOpenExtensions,
+      onOpenGit,
+      gitWorkspace: { ...scope, cwdRelative: 'other' },
+      provider: {
+        ...provider,
+        gitDiscovery: {
+          capabilities: vi.fn(),
+          readWorkspaceGit: vi.fn().mockResolvedValue({
+            operation: 'status',
+            data: { branch: 'main' },
+          }),
+        },
+        extensions: {
+          list: vi.fn().mockResolvedValue({ supported: true, extensions: [] }),
+        } as unknown as ManagedAgentProvider['extensions'],
+        status: { getSummary } as unknown as ManagedAgentProvider['status'],
+      },
+    });
+    await focusHeader();
+    expect(getSummary).toHaveBeenCalledWith(
+      { workspaceId: 'a' },
+      { clientId: 'client', signal: expect.any(AbortSignal) },
+    );
+    const channels = document.querySelector(
+      '[data-web-shell-workspace-overview="channels"]',
+    );
+    expect(channels?.textContent).toMatch(/1$/);
+    expect(channels?.tagName).toBe('DIV');
+    const git = '[data-web-shell-workspace-git]';
+    const extensions = 'button[data-web-shell-workspace-overview="extensions"]';
+    expect(document.querySelector(git)).toBeNull();
+    await render({ workspaceId: 'b' });
+    expect(document.querySelector(extensions)).toBeNull();
+    await render({ workspaceId: 'a', sessionId: 'other' });
+    expect(document.querySelector(extensions)).toBeNull();
+    await render({ sessionId: 'one', gitWorkspace: scope });
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(git)!.click(),
+    );
+    expect(onOpenGit).toHaveBeenCalledWith(
+      scope,
+      group('a').querySelector('button'),
+    );
+    expect(getSummary.mock.calls[0][1].signal.aborted).toBe(true);
+    getSummary.mockResolvedValueOnce({
+      workspaces: [{ workspaceId: 'a' }],
+      channels: [{ workspaceId: 'b', channelId: 'other' }],
+    });
+    group('a').querySelector('button')!.blur();
+    await focusHeader();
+    expect(
+      document.querySelector('[data-web-shell-workspace-overview="channels"]'),
+    ).toBeNull();
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(extensions)!.click(),
+    );
+    expect(onOpenExtensions).toHaveBeenCalledOnce();
+  });
+
+  it('keeps session details when discovery denies Git, without a fallback read', async () => {
+    const readWorkspaceGit = vi.fn();
+    const capabilities = vi.fn().mockRejectedValue(new Error('unsupported'));
+    await render({
+      provider: {
+        ...provider,
+        gitDiscovery: { capabilities, readWorkspaceGit },
+      },
+    });
+    await focusHeader();
+    expect(capabilities).toHaveBeenCalledOnce();
+    expect(readWorkspaceGit).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-web-shell-workspace-sessions]'),
+    ).not.toBeNull();
+  });
+
+  it('reads a bound Worker branch only from its gateway and clears it offline', async () => {
+    const capabilities = vi.fn();
+    const readWorkspaceGit = vi
+      .fn()
+      .mockResolvedValue({ branch: 'worker-head', changed: 1 });
+    const binding = {
+      ...workspace,
+      nodeId: 'pwn_1',
+      canonicalRoot: '/remote',
+      markerId: 'marker',
+      virtualMountRoot: '/mount',
+      aliasPath: '/alias',
+      isolationClass: 'workspace' as const,
+    };
+    const catalog = { workspaces: [binding], readWorkspaceGit };
+    await render(
+      {
+        provider: {
+          ...provider,
+          gitDiscovery: { capabilities, readWorkspaceGit: vi.fn() },
+        },
+      },
+      {
+        ...catalog,
+        getWorkspaceMeta: () => ({ ...binding, nodeState: 'ONLINE' }),
+      },
+    );
+    // The visible Worker menu preloads its own status before the card opens.
+    expect(readWorkspaceGit).toHaveBeenCalledOnce();
+    readWorkspaceGit.mockClear();
+    await focusHeader();
+    expect(readWorkspaceGit).toHaveBeenCalledWith(
+      'a',
+      'status',
+      expect.any(AbortSignal),
+    );
+    expect(document.body.textContent).toContain('worker-head');
+    await render(
+      {},
+      {
+        ...catalog,
+        getWorkspaceMeta: () => ({ ...binding, nodeState: 'OFFLINE' }),
+      },
+    );
+    expect(document.body.textContent).not.toContain('worker-head');
+    expect(readWorkspaceGit).toHaveBeenCalledOnce();
+    expect(capabilities).not.toHaveBeenCalled();
+  });
+
   async function choose(label: string) {
     await toggle();
     await act(async () => item(label)!.click());
@@ -297,6 +496,26 @@ describe('Managed workspace navigation', () => {
       { workspaceId: 'b', cwdRelative: 'only-b' },
       trigger('b'),
     );
+  });
+
+  it('keeps the remembered workspace name for historical sessions after removal', async () => {
+    const removedId = 'pw_0123456789abcdef';
+    const removedWorkspace = {
+      ...workspace,
+      workspaceId: removedId,
+      displayName: 'Repo',
+    };
+    list.mockResolvedValueOnce({
+      data: [removedWorkspace],
+      supported: true,
+    });
+    await render({ sessions: [session('one', removedId)] });
+    expect(group(removedId).textContent).toContain('Repo');
+
+    list.mockResolvedValueOnce({ data: [], supported: true });
+    await render({ revision: props.revision + 1 });
+    expect(group(removedId).textContent).toContain('Repo');
+    expect(group(removedId).textContent).not.toContain(removedId);
   });
 
   it('derives creation availability from local import and directory selection gates', async () => {

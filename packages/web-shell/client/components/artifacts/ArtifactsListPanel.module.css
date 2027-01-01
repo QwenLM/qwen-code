@@ -24,11 +24,36 @@
     calc(13px * var(--web-shell-font-scale, 1))
   );
   line-height: 1.45;
-  text-align: left;
+  text-align: start;
 }
 
-.file:hover,
-.file:focus-visible {
+.file:disabled {
+  cursor: default;
+  color: var(--muted-foreground);
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.file:hover:not(:disabled),
+.file:focus-visible:not(:disabled) {
   background: var(--accent);
   outline: none;
 }
@@ -43,6 +68,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.groupHeading {
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .emptyDescription {

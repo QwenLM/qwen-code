@@ -52,6 +52,11 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import {
+  markSessionCatalogArchived,
+  markSessionCatalogDeleted,
+  markStandaloneSessionCatalogDeleted,
+} from '../session-catalog/session-catalog-store';
+import {
   type ColumnDef,
   type PaginationState,
   type RowSelectionState,
@@ -62,6 +67,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { useI18n } from '../i18n';
+import { formatWorktreeRestoreFailure } from '../daemon/session/worktree-restore-error.js';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useWebShellNavigation } from '../navigation';
 import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
@@ -281,8 +287,8 @@ interface SessionOverviewPanelProps {
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
-    options?: { historyMode?: 'replace' },
-  ) => void;
+    options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
+  ) => void | Promise<void>;
   parentScope?: SubSessionsOverviewProps['parentScope'];
   onOpenSessionInPanel?: (
     target: SubSessionOpenTarget,
@@ -547,6 +553,25 @@ function SessionOverviewPanelInner({
       ? { view: 'organized' as const, group: 'all' }
       : {}),
   });
+  const [actionFailure, setActionFailure] = useState<
+    string | { restoreCwd: string; previousError?: Error } | null
+  >(null);
+  const [restoreRetrying, setRestoreRetrying] = useState<{
+    restoreCwd: string;
+    previousError?: Error;
+  } | null>(null);
+  const restoreRetry = typeof actionFailure === 'string' ? null : actionFailure;
+  const reportedCwds = useMemo(
+    () =>
+      [restoreRetry, restoreRetrying].flatMap((retry) =>
+        retry ? [retry.restoreCwd] : [],
+      ),
+    [restoreRetry, restoreRetrying],
+  );
+  const actionError =
+    typeof actionFailure === 'string'
+      ? actionFailure
+      : actionFailure && t('worktreeRestore.openFailed');
   const shouldPollOtherWorkspace = useCallback(
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
@@ -565,6 +590,8 @@ function SessionOverviewPanelInner({
     includeOtherWorkspaces && !workspaceCwd && !pollingPaused,
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
+    undefined,
+    reportedCwds,
   );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -692,7 +719,8 @@ function SessionOverviewPanelInner({
     tryOpenInSidePane,
   } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const refreshing = restoreRetrying !== null || refreshingAll;
   const [searchQuery, setSearchQuery] = useState('');
   const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
@@ -748,7 +776,17 @@ function SessionOverviewPanelInner({
   const [restoringIds, setRestoringIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [actionError, setActionError] = useState<string | null>(null);
+  // The catalog publishes its error before the restore promise rejects.
+  const visibleError =
+    restoringIds.size > 0 ||
+    [restoreRetry, restoreRetrying].some(
+      (retry) =>
+        retry &&
+        retry.restoreCwd === scopedWorkspaceCwd &&
+        error !== retry.previousError,
+    )
+      ? undefined
+      : error;
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
     null,
   );
@@ -1258,39 +1296,79 @@ function SessionOverviewPanelInner({
   }, []);
 
   const reloadData = useCallback(
-    (options?: { failOnError?: boolean }) => {
-      const settle = <T,>(request: Promise<T>) =>
-        options?.failOnError ? request : request.catch(() => undefined);
-      return Promise.all([
-        settle(reload()),
-        settle(reloadOther()),
-        needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
-        settle(reloadStandalone()),
+    (options?: { interactive?: boolean; restoreCwd?: string }) => {
+      const { interactive, restoreCwd } = options ?? {};
+      const restoringScoped =
+        restoreCwd !== undefined && restoreCwd === scopedWorkspaceCwd;
+      const scoped = reload({
+        interactive:
+          restoreCwd !== undefined
+            ? restoringScoped && interactive
+            : interactive,
+        failOnError: restoringScoped,
+      });
+      const other = reloadOther(options);
+      const all = Promise.allSettled([
+        scoped,
+        other,
+        needsFullStatusReport ? statusReload() : undefined,
+        reloadStandalone(),
       ]);
+      // An unrelated live-state poll can stay pending until its next successful sync.
+      if (restoreCwd) return restoringScoped ? scoped : other;
+      return all;
     },
     [
       needsFullStatusReport,
       reload,
       reloadOther,
       reloadStandalone,
+      scopedWorkspaceCwd,
       statusReload,
     ],
   );
-  const refresh = useCallback(() => {
-    if (refreshing) return false;
-    setActionError(null);
-    setRefreshing(true);
-    setOverviewRefreshVersion((version) => version + 1);
-    void Promise.all([
-      reloadData(),
-      managedEnabled ? reloadManaged() : Promise.resolve(),
-    ]).finally(() => setRefreshing(false));
-    return true;
-  }, [managedEnabled, refreshing, reloadData, reloadManaged]);
+  const startRefresh = useCallback(
+    (interactive: boolean) => {
+      if (refreshing) return false;
+      setOverviewRefreshVersion((version) => version + 1);
+      if (restoreRetry && interactive) {
+        setRestoreRetrying(restoreRetry);
+        const finish = () =>
+          setRestoreRetrying((current) =>
+            current === restoreRetry ? null : current,
+          );
+        void reloadData({
+          interactive,
+          restoreCwd: restoreRetry.restoreCwd,
+        }).then(() => {
+          // Another action may have replaced the alert while retrying.
+          setActionFailure((current) =>
+            current === restoreRetry ? null : current,
+          );
+          finish();
+        }, finish);
+        return true;
+      }
+      const managedRefresh = managedEnabled ? reloadManaged() : undefined;
+      // A background refresh can wait through backoff. Keep manual retry available.
+      if (interactive) {
+        setActionFailure(null);
+        setRefreshingAll(true);
+      }
+      void Promise.all([reloadData({ interactive }), managedRefresh]).finally(
+        () => {
+          if (interactive) setRefreshingAll(false);
+        },
+      );
+      return true;
+    },
+    [managedEnabled, refreshing, reloadData, reloadManaged, restoreRetry],
+  );
 
+  const refresh = useCallback(() => startRefresh(true), [startRefresh]);
   useOverviewResumeRefresh({
     enabled: available && !pollingPaused,
-    onResume: refresh,
+    onResume: () => startRefresh(false),
   });
 
   // Route each batch through its owning client: workspace-qualified routes
@@ -1339,11 +1417,19 @@ function SessionOverviewPanelInner({
               const result = await client.archiveSessionsData(
                 ids.slice(offset, offset + SESSION_ARCHIVE_BATCH_SIZE),
               );
-              for (const id of [
+              const archivedIds = [
                 ...result.archived,
                 ...result.alreadyArchived,
                 ...result.notFound,
-              ]) {
+              ];
+              if (ownerCwd && archivedIds.length > 0) {
+                markSessionCatalogArchived(
+                  workspace.client,
+                  archivedIds,
+                  ownerCwd,
+                );
+              }
+              for (const id of archivedIds) {
                 const card = cardsById.get(id);
                 if (card) succeededIdentities.add(getSessionIdentity(card));
               }
@@ -1362,8 +1448,16 @@ function SessionOverviewPanelInner({
               const result = await client.deleteSessionsData(
                 ids.slice(offset, offset + SESSION_ARCHIVE_BATCH_SIZE),
               );
-              invalidateDeleted?.([...result.removed, ...result.notFound]);
-              for (const id of [...result.removed, ...result.notFound]) {
+              const removedIds = [...result.removed, ...result.notFound];
+              invalidateDeleted?.(removedIds);
+              if (ownerCwd && removedIds.length > 0) {
+                markSessionCatalogDeleted(
+                  workspace.client,
+                  removedIds,
+                  ownerCwd,
+                );
+              }
+              for (const id of removedIds) {
                 const card = cardsById.get(id);
                 if (card) succeededIdentities.add(getSessionIdentity(card));
               }
@@ -1413,11 +1507,15 @@ function SessionOverviewPanelInner({
             }
             const result =
               await workspace.client.archiveStandaloneSessions(ids);
-            for (const id of [
+            const archivedIds = [
               ...result.archived,
               ...result.alreadyArchived,
               ...result.notFound,
-            ]) {
+            ];
+            if (archivedIds.length > 0) {
+              markSessionCatalogArchived(workspace.client, archivedIds);
+            }
+            for (const id of archivedIds) {
               const card = batch.find((entry) => entry.sessionId === id);
               if (card) succeededIdentities.add(getSessionIdentity(card));
             }
@@ -1426,7 +1524,11 @@ function SessionOverviewPanelInner({
               : undefined;
           } else {
             const result = await workspace.client.deleteStandaloneSessions(ids);
-            for (const id of [...result.removed, ...result.notFound]) {
+            const removedIds = [...result.removed, ...result.notFound];
+            if (removedIds.length > 0) {
+              markStandaloneSessionCatalogDeleted(workspace.client, removedIds);
+            }
+            for (const id of removedIds) {
               const card = batch.find((entry) => entry.sessionId === id);
               if (card) succeededIdentities.add(getSessionIdentity(card));
             }
@@ -1495,7 +1597,7 @@ function SessionOverviewPanelInner({
       const identity = getSessionIdentity(card);
       const busy = busyIds.has(identity) || restoringIds.has(identity);
       if (busy || batchBusy) return;
-      setActionError(null);
+      setActionFailure(null);
       setRestoringIds((prev) => new Set(prev).add(identity));
       void runBusy(card, async () => {
         let restoredSession: DaemonSessionClient | undefined;
@@ -1509,21 +1611,36 @@ function SessionOverviewPanelInner({
           );
           restoredSession = restored;
           if (!mountedRef.current) return;
-          await reloadData({ failOnError: true });
+          try {
+            await reloadData({
+              restoreCwd: card.workspaceCwd,
+              interactive: true,
+            });
+          } catch {
+            setActionFailure({
+              restoreCwd: card.workspaceCwd,
+              previousError: error,
+            });
+            return;
+          }
           if (!mountedRef.current) return;
-          onOpenSession(
+          await onOpenSession(
             card.sessionId,
             card.workspaceCwd,
             openSessionContext(card),
             restored,
+            {
+              onRestoreAccepted: () => {
+                handedOff = true;
+              },
+            },
           );
-          handedOff = true;
         } catch (error) {
-          setActionError(
-            `${t('sessionsOverview.restoreWorktreeFailed')}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
+          if (restoredSession) {
+            setActionFailure(t('worktreeRestore.openFailed'));
+          } else {
+            setActionFailure(formatWorktreeRestoreFailure(t, error));
+          }
         } finally {
           if (restoredSession && !handedOff) {
             await restoredSession.detach().catch((error: unknown) => {
@@ -1546,6 +1663,7 @@ function SessionOverviewPanelInner({
       actions,
       batchBusy,
       busyIds,
+      error,
       onOpenSession,
       reloadData,
       restoreWorktreeEnabled,
@@ -1583,7 +1701,7 @@ function SessionOverviewPanelInner({
         return;
       }
       if (!restoreWorktreeEnabled || card.worktree.canRestore !== true) {
-        setActionError(t('sessionsOverview.restoreWorktreeUnavailable'));
+        setActionFailure(t('sessionsOverview.restoreWorktreeUnavailable'));
         return;
       }
       restoreWorktree(card);
@@ -1615,7 +1733,7 @@ function SessionOverviewPanelInner({
     });
 
   const startRename = useCallback((card: SessionCard) => {
-    setActionError(null);
+    setActionFailure(null);
     setDetailsOpen(null);
     setEditingCard(card);
     setEditingName(card.label);
@@ -1636,7 +1754,7 @@ function SessionOverviewPanelInner({
     if (batchBusy) return;
     if (!canRenameCard(card)) {
       cancelRename();
-      setActionError(t('sessionsOverview.actionUnavailable'));
+      setActionFailure(t('sessionsOverview.actionUnavailable'));
       return;
     }
     if (nextName === card.label) {
@@ -1690,7 +1808,7 @@ function SessionOverviewPanelInner({
         if (ownerCwd && !standalone) {
           sessionCatalogController.refreshWorkspace(ownerCwd);
         }
-        setActionError(
+        setActionFailure(
           err instanceof Error
             ? `${t('sidebar.renameFailed')}: ${err.message}`
             : t('sidebar.renameFailed'),
@@ -1747,13 +1865,13 @@ function SessionOverviewPanelInner({
     wrapMutation: wrapBindPrMutation,
     onSuccessRefresh: onBindPrSuccessRefresh,
     onErrorRefresh: onBindPrErrorRefresh,
-    onSupersededError: setActionError,
+    onSupersededError: setActionFailure,
     t,
   });
   const openBindPr = bindPrController.open;
   const startBindPr = useCallback(
     (card: SessionCard) => {
-      setActionError(null);
+      setActionFailure(null);
       openBindPr(card);
     },
     [openBindPr],
@@ -1769,9 +1887,9 @@ function SessionOverviewPanelInner({
   const handleExport = useCallback(
     (card: SessionCard) => {
       if (batchBusy) return;
-      setActionError(null);
+      setActionFailure(null);
       if (!canExportCard(card)) {
-        setActionError(t('sessionsOverview.actionUnavailable'));
+        setActionFailure(t('sessionsOverview.actionUnavailable'));
         return;
       }
       void runBusy(card, async () => {
@@ -1800,7 +1918,7 @@ function SessionOverviewPanelInner({
             URL.revokeObjectURL(url);
           }
         } catch (err) {
-          setActionError(
+          setActionFailure(
             err instanceof Error
               ? `${t('sidebar.exportFailed')}: ${err.message}`
               : t('sidebar.exportFailed'),
@@ -1822,7 +1940,7 @@ function SessionOverviewPanelInner({
   const handleBatchArchive = useCallback(
     (cards: SessionCard[]) => {
       if (cards.length === 0 || batchBusy) return;
-      setActionError(null);
+      setActionFailure(null);
       setBatchBusy(true);
       void (async () => {
         try {
@@ -1836,13 +1954,13 @@ function SessionOverviewPanelInner({
           if (current) {
             const cleared = await onCurrentSessionRemoved?.(current);
             if (cleared === false) {
-              setActionError(t('sidebar.newSessionFailed'));
+              setActionFailure(t('sidebar.newSessionFailed'));
               return;
             }
           }
           if (result.error) throw result.error;
         } catch (err) {
-          setActionError(
+          setActionFailure(
             err instanceof Error
               ? `${t('sessionsOverview.archiveFailed')}: ${err.message}`
               : t('sessionsOverview.archiveFailed'),
@@ -1875,7 +1993,7 @@ function SessionOverviewPanelInner({
     const cards = deleteTarget;
     if (!cards || cards.length === 0 || batchBusy) return;
     setDeleteTarget(null);
-    setActionError(null);
+    setActionFailure(null);
     setBatchBusy(true);
     void (async () => {
       try {
@@ -1897,13 +2015,13 @@ function SessionOverviewPanelInner({
         if (current) {
           const cleared = await onCurrentSessionRemoved?.(current);
           if (cleared === false) {
-            setActionError(t('sidebar.newSessionFailed'));
+            setActionFailure(t('sidebar.newSessionFailed'));
             return;
           }
         }
         if (result.error) throw result.error;
       } catch (err) {
-        setActionError(
+        setActionFailure(
           err instanceof Error
             ? `${t('sessionsOverview.deleteFailed')}: ${err.message}`
             : t('sessionsOverview.deleteFailed'),
@@ -1929,7 +2047,7 @@ function SessionOverviewPanelInner({
     const target = controlTarget;
     if (!target || target.cards.length === 0 || batchBusy) return;
     setControlTarget(null);
-    setActionError(null);
+    setActionFailure(null);
     setBatchBusy(true);
     const controlTargets: OverviewControlTarget[] = target.cards.map((card) => {
       const isStandalone = Boolean(openSessionContext(card));
@@ -1986,7 +2104,7 @@ function SessionOverviewPanelInner({
         }
         const formattedError = formatControlBatchError(result, t);
         if (formattedError) {
-          setActionError(formattedError);
+          setActionFailure(formattedError);
         }
       } catch (err) {
         if (!mountedRef.current) return;
@@ -1995,7 +2113,7 @@ function SessionOverviewPanelInner({
             ? 'sessionsOverview.stopFailed'
             : 'sessionsOverview.releaseFailed',
         );
-        setActionError(
+        setActionFailure(
           err instanceof Error ? `${prefix}: ${err.message}` : prefix,
         );
       } finally {
@@ -2057,7 +2175,7 @@ function SessionOverviewPanelInner({
     refreshWorkspace: sessionCatalogController.refreshWorkspace,
     reloadData,
     setRowSelection,
-    setActionError,
+    setActionError: setActionFailure,
     onOpenSession,
     navigation,
     panelRef,
@@ -3078,7 +3196,7 @@ function SessionOverviewPanelInner({
   const emptyListContent = (
     <OverviewEmptyMessage
       loading={loading}
-      error={error}
+      error={visibleError}
       cardCount={cards.length}
       searchQuery={searchQuery}
       statusFilter={statusFilter}
@@ -3206,9 +3324,11 @@ function SessionOverviewPanelInner({
 
   const parentCatalogLoading = loading || otherLoading;
   const parentCatalogError =
-    error?.message ??
+    visibleError?.message ??
     (otherErroredCwds.length > 0 ? otherErroredCwds.join(', ') : undefined);
-  const parentCatalogHasError = Boolean(error || otherErroredCwds.length > 0);
+  const parentCatalogHasError = Boolean(
+    restoreRetry || error || otherWorkspaceStale || otherErroredCwds.length > 0,
+  );
   const scopedCatalogIncomplete =
     loading ||
     Boolean(error) ||
@@ -3232,7 +3352,7 @@ function SessionOverviewPanelInner({
       searchQuery={searchQuery}
       workspaceCwd={workspaceCwd}
       catalogLoading={parentScope ? parentCatalogLoading : loading}
-      catalogError={parentScope ? parentCatalogError : error?.message}
+      catalogError={parentScope ? parentCatalogError : visibleError?.message}
       catalogUnsettledWorkspaces={
         parentScope ? parentCatalogUnsettledWorkspaces : undefined
       }
@@ -3259,18 +3379,19 @@ function SessionOverviewPanelInner({
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
         />
-        {(actionError || parentCatalogHasError) && (
+        {(actionError || parentCatalogError) && (
           <div className={styles.notice} role="alert">
             <span>
               {actionError ??
-                `${t('sessionsOverview.loadFailed')}: ${parentCatalogError ?? ''}`}
+                `${t('sessionsOverview.loadFailed')}: ${parentCatalogError}`}
             </span>
             {parentCatalogHasError && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => void reloadData()}
+                disabled={refreshing}
+                onClick={refresh}
               >
                 {t('common.retry')}
               </Button>
@@ -3495,12 +3616,12 @@ function SessionOverviewPanelInner({
           {actionError}
         </div>
       )}
-      {error &&
+      {visibleError &&
         cards.length > 0 &&
         managed.providerFilter !== 'managed' &&
         !activeCardsView && (
           <div className={styles.notice} role="alert">
-            {t('sessionsOverview.loadFailed')}: {error.message}
+            {t('sessionsOverview.loadFailed')}: {visibleError.message}
           </div>
         )}
       {(stale || otherWorkspaceStale || standaloneStale) &&
@@ -3594,7 +3715,7 @@ function SessionOverviewPanelInner({
                   currentSessionId={connection.sessionId}
                   currentIsStandalone={currentContextKind === 'standalone'}
                   loading={loading || otherLoading}
-                  error={error}
+                  error={visibleError}
                   notReadyCwds={otherNotReadyCwds}
                   erroredCwds={otherErroredCwds}
                   searchQuery={searchQuery}

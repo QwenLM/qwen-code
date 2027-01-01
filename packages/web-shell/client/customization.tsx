@@ -214,6 +214,7 @@ export type WebShellChatHeaderItem =
   | 'scheduledTasks'
   | 'artifacts'
   | 'tokenUsage'
+  | 'sessionReport'
   | 'contextUsage';
 
 /**
@@ -229,6 +230,7 @@ export const ALL_CHAT_HEADER_ITEMS: Record<WebShellChatHeaderItem, true> = {
   scheduledTasks: true,
   artifacts: true,
   tokenUsage: true,
+  sessionReport: true,
   contextUsage: true,
 };
 
@@ -296,6 +298,7 @@ export interface ChatHeaderRenderInfo {
   onEnvironmentPanelOpenChange: (open: boolean) => void;
   /** Opens or closes the right extension panel. */
   onRightPanelOpenChange: (open: boolean) => void;
+  onOpenReport?: () => void;
   /** Opens token usage for the current session, when available. */
   onOpenTokenUsage?: () => void;
   /** Opens context usage for the current session, when available. */

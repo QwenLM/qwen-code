@@ -1460,6 +1460,10 @@ button.livePendingSession:hover {
   --more-indent: 44px;
 }
 
+.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 30px;
+}
+
 .selectionRow + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 60px;
 }
@@ -2089,6 +2093,37 @@ button.livePendingSession:hover {
 /* Let sidebarPulse's 18px box-shadow halo fade round past the 14px icon slot. */
 .sessionDetailsRow .sessionDetailsStatusDot {
   overflow: visible;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.sessionDetailsRow .sessionDetailsStackSignalDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.sessionDetailsStackSignalDot[data-pr-tone='danger'] {
+  background: var(--destructive, #ef4444);
+}
+
+.sessionDetailsStackSignalDot[data-pr-tone='warning'] {
+  background: var(--warning-color, #f59e0b);
 }
 
 /* Match the session-row badge text: neutral muted tone, not the global link
@@ -4766,7 +4801,8 @@ button.livePendingSession:hover {
   margin-inline-start: -4px;
 }
 
-.sessionRow:has(> .compactPrMarkers) .sessionStatusSlot {
+.sessionRow:not(.sessionRowTwoLine):has(> .compactPrMarkers)
+  .sessionStatusSlot {
   top: 17px;
 }
 

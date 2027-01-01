@@ -378,19 +378,20 @@ describe('workspace artifact cache', () => {
     const scan = vi.spyOn(fs, 'readdir');
     expect(await cache.sessionIds()).toEqual([id]);
     expect(await cache.sessionIds()).toEqual([id]);
-    expect(scan).toHaveBeenCalledTimes(2);
+    // Active and archive folders for both legacy and Harness transcripts.
+    expect(scan).toHaveBeenCalledTimes(4);
     vi.mocked(runtime.bridge.listWorkspaceSessions).mockReturnValue([
       { sessionId: other },
     ] as never);
     expect(await cache.sessionIds()).toEqual([id, other]);
-    expect(scan).toHaveBeenCalledTimes(2);
+    expect(scan).toHaveBeenCalledTimes(4);
     await fs.mkdir(path.join(chats, 'archive'));
     await fs.writeFile(
       path.join(chats, 'archive', `${other}.jsonl`),
       'archived',
     );
     expect(await cache.sessionIds()).toEqual([id, other]);
-    expect(scan).toHaveBeenCalledTimes(4);
+    expect(scan).toHaveBeenCalledTimes(8);
   });
 
   it('never joins unsafe session IDs into storage paths', async () => {
@@ -419,10 +420,10 @@ describe('workspace artifact cache', () => {
     await fs.writeFile(path.join(archive, `${other}.jsonl`), 'archived');
     vi.setSystemTime(Date.now() + 1_999);
     expect(await cache.sessionIds()).toEqual([id]);
-    expect(scan).toHaveBeenCalledTimes(2);
+    expect(scan).toHaveBeenCalledTimes(4);
     vi.setSystemTime(Date.now() + 1);
     expect(await cache.sessionIds()).toEqual([id, other]);
-    expect(scan).toHaveBeenCalledTimes(4);
+    expect(scan).toHaveBeenCalledTimes(8);
     expect(await cache.read(id)).toBe(initial);
     expect(readPersistedWorkspaceArtifactLibrary).toHaveBeenCalledOnce();
   });
