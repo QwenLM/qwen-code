@@ -135,12 +135,20 @@ function buildRangeFromOffsets(
 
 export function findConversationSearchRange(
   root: HTMLElement,
-  { snippet, matchStart, matchEnd, matchLength }: ConversationSearchMatch,
+  match: ConversationSearchMatch,
 ): Range | undefined {
+  const { nodes, text } = collectVisibleTextNodes(root);
+  const best = findConversationTextMatch(text, match);
+  if (!best) return undefined;
+  return buildRangeFromOffsets(root.ownerDocument, nodes, best.start, best.end);
+}
+
+export function findConversationTextMatch(
+  text: string,
+  { snippet, matchStart, matchEnd, matchLength }: ConversationSearchMatch,
+) {
   const match = snippet.slice(matchStart, matchEnd);
   if (!match) return undefined;
-  const doc = root.ownerDocument;
-  const { nodes, text } = collectVisibleTextNodes(root);
   const fullSpanLength =
     matchLength !== undefined && matchLength > match.length
       ? matchLength
@@ -248,12 +256,7 @@ export function findConversationSearchRange(
   );
   const best = candidates[0];
   if (!best) return undefined;
-  return buildRangeFromOffsets(
-    doc,
-    nodes,
-    best.start,
-    resolveEnd(best.start, best.fallbackEnd),
-  );
+  return { ...best, end: resolveEnd(best.start, best.fallbackEnd) };
 }
 
 export function highlightConversationSearchRange(range: Range) {

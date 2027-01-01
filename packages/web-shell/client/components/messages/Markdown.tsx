@@ -42,6 +42,7 @@ import {
 } from '../../customization';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
+import { indexLargeTable, PagedMarkdownTable } from './PagedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
@@ -1480,7 +1481,8 @@ export const Markdown = memo(function Markdown({
 }: MarkdownProps) {
   const { markdown, markdownTableMode } = useWebShellCustomization();
   const theme = useTheme();
-  const documentMode = useTranscriptRenderMode() === 'document';
+  const renderMode = useTranscriptRenderMode();
+  const documentMode = renderMode === 'document';
   const footnotePrefix = `footnote-${useId()}-`;
   const sourceMarkdown = source ? markdown : undefined;
 
@@ -1623,9 +1625,30 @@ export const Markdown = memo(function Markdown({
     [documentMode],
   );
 
+  const paged = useMemo(
+    () =>
+      typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+      renderMode === 'interactive' &&
+      source === 'assistant' &&
+      !sourceMarkdown
+        ? indexLargeTable(
+            renderedContent,
+            !!isStreaming,
+            effectiveTableMode === 'advanced',
+          )
+        : undefined,
+    [
+      renderMode,
+      source,
+      sourceMarkdown,
+      renderedContent,
+      isStreaming,
+      effectiveTableMode,
+    ],
+  );
   if (!content) return null;
 
-  if (renderStreamingPlainText) {
+  if (renderStreamingPlainText && !paged) {
     return (
       <div
         className={source !== 'thinking' ? styles.content : undefined}
@@ -1638,15 +1661,24 @@ export const Markdown = memo(function Markdown({
     );
   }
 
-  const renderedMarkdown = (
-    <MemoizedMarkdownRenderer
-      content={renderedContent}
-      components={componentsWithCharts}
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={rehypePlugins}
-      urlTransform={urlTransform}
-    />
-  );
+  const render = (text: string) =>
+    paged && isStreaming && text.length > STREAMING_MARKDOWN_PARSE_LIMIT ? (
+      <pre className={styles.streamingPlainText}>{text}</pre>
+    ) : (
+      <MemoizedMarkdownRenderer
+        content={text}
+        components={paged ? COMPONENTS_DEFAULT : componentsWithCharts}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        urlTransform={urlTransform}
+      />
+    );
+  const renderedMarkdown =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' && paged ? (
+      <PagedMarkdownTable table={paged}>{render}</PagedMarkdownTable>
+    ) : (
+      render(renderedContent)
+    );
   const chartAwareMarkdown = chart ? (
     <WebShellMarkdownChartProvider
       customization={chart}

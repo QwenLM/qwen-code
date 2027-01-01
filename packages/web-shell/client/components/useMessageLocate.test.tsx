@@ -9,6 +9,8 @@ import { act, StrictMode, useLayoutEffect, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
+import { Markdown } from './messages/Markdown';
+import { I18nProvider } from '../i18n';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 
 class FakeHighlight {
@@ -47,7 +49,7 @@ describe('useMessageLocate', () => {
     vi.useFakeTimers();
     highlights = new Map();
     vi.stubGlobal('Highlight', FakeHighlight);
-    vi.stubGlobal('CSS', { highlights });
+    vi.stubGlobal('CSS', { highlights, supports: () => false });
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
@@ -62,7 +64,7 @@ describe('useMessageLocate', () => {
     vi.unstubAllGlobals();
   });
 
-  function mountHarness() {
+  function mountHarness(markdown?: string) {
     const scrollToOffset = vi.fn();
     const virtualizer = {
       scrollToOffset,
@@ -108,10 +110,16 @@ describe('useMessageLocate', () => {
         <div ref={containerRef} data-testid="scroll-container">
           {showRow && (
             <div key={rowEpoch} data-message-row-key="row-a1">
-              <div data-markdown-source="assistant">
-                <p>First copy of retry backoff.</p>
-                <p>Second copy of retry backoff with jitter.</p>
-              </div>
+              {markdown ? (
+                <I18nProvider language="en">
+                  <Markdown source="assistant" content={markdown} />
+                </I18nProvider>
+              ) : (
+                <div data-markdown-source="assistant">
+                  <p>First copy of retry backoff.</p>
+                  <p>Second copy of retry backoff with jitter.</p>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -149,6 +157,53 @@ describe('useMessageLocate', () => {
       },
     };
   }
+
+  it('keeps row boundaries when a cell contains a decoded newline', () => {
+    const h = mountHarness(
+      '|A|\n|-|\n|a&#10;b|\n' +
+        '|other|\n'.repeat(98) +
+        '|Second copy of retry backoff with jitter.|\n' +
+        '|other|\n'.repeat(401),
+    );
+    h.renderRow();
+    h.flash();
+    tick();
+    expect(host.querySelector('input')?.value).toBe('1');
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+  });
+
+  it('ignores link destinations when locating a visible quote', () => {
+    const h = mountHarness(
+      '|A|\n|-|\n|[link](<https://example.org/Second copy of retry backoff with jitter.>)|\n' +
+        '|other|\n'.repeat(499) +
+        '|Second copy of retry backoff with jitter.|',
+    );
+    h.renderRow();
+    expect(host.textContent).not.toContain('retry backoff');
+    h.flash();
+    tick();
+    expect(host.querySelector('input')?.value).toBe('6');
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+  });
+
+  it.each(['retry backoff', 'retry **backoff**'])(
+    'reveals and highlights %s on the last table page',
+    (phrase) => {
+      const h = mountHarness(
+        '|A|\n|-|\n|First copy of retry backoff.|\n' +
+          '|Second copy of retrybackoff with jitter.|\n' +
+          '|other|\n'.repeat(498) +
+          `|Second copy of ${phrase} with jitter.|`,
+      );
+      h.renderRow();
+      expect(host.textContent).toContain('First copy of retry backoff');
+      h.flash();
+      tick();
+      expect(host.querySelector('input')?.value).toBe('6');
+      const highlight = highlights.get('qwen-conversation-search');
+      expect([...highlight!.ranges][0].toString()).toBe('retry backoff');
+    },
+  );
 
   it('highlights a quote on row mount without remount resurrection', () => {
     const h = mountHarness();

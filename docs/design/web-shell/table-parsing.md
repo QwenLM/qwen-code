@@ -1,0 +1,17 @@
+# Chat table parsing budgets
+
+[English](table-parsing.md) | [简体中文](table-parsing.zh-CN.md)
+
+## Problem and scope
+
+`Markdown.tsx` parses every cell before `EnhancedMarkdownTable.tsx` rejects oversized tables. The 32,000-character streaming guard only defers this work. Bound interactive rendering without changing enhanced scrolling, selection, filtering, document exports or host plugins.
+
+## Design and limits
+
+Limit paging to assistant replies so document annotations remain addressable. Before highlighting a conversation search hit, `useMessageLocate.ts` asks the mounted pager to reveal the page containing the source match. Before ReactMarkdown, recognize only a standalone rectangular pipe table with explicit outer pipes, a GFM separator and no ambiguous escapes or references. Keep the source and row offsets, not a second cell model. Render the original header and one page through basic Markdown, with adjacent navigation, direct jumps and full Markdown copy. Budget 100 rows or 1,000 cells per page (at least one complete row). Use pages above 500 rows or 5,000 body cells in basic mode; earlier during streaming to avoid repeated parsing. Settled advanced mode keeps all existing features through 500 × 50. Check dimensions before enhanced cell conversion even on fallback paths.
+
+Recognition is linear per throttled update, not incremental. Complex or mixed messages retain normal parsing and the streaming guard; no general parser or worker. Very wide rows, large individual cells and complex documents remain costly. Browser find and explicit selections cover the current page only. For paged tables only, `AssistantMessage.tsx` copies the whole reply as tab-separated text from source, skipping the delimiter and controls. Parse formatted rows on demand with remark, without mounting offscreen cells. Check identical output on first, middle and last pages, input drafts during streaming, Enter focus and blur.
+
+## Acceptance
+
+Check alignment, copy fidelity, first/middle/last access, partial streams, fallback and enhancement boundaries. From `packages/web-shell`, run `node scripts/table-bench.mjs 501 10` in real browsers; compare initial mount, streaming completion and DOM at 10/100/500/501/1000/5000 rows. Run 100000 × 10 separately only after confirming bounded DOM. No open design questions.
