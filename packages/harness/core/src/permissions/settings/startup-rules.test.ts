@@ -29,4 +29,13 @@ describe('permissionRulesFromStartup', () => {
     }).allow.cliArg;
     expect(allow).toEqual(['Write', 'Edit']);
   });
+
+  it('keeps the tool when coreTools includes specifier-qualified entries', () => {
+    const deny = permissionRulesFromStartup({
+      coreTools: ['Write', 'Bash(gh issue view)', 'Bash(gh label list)'],
+    }).deny.cliArg;
+    expect(deny).not.toContain('Write');
+    expect(deny).not.toContain('Bash');
+    expect(deny).toEqual(expect.arrayContaining(['Read', 'Edit']));
+  });
 });
