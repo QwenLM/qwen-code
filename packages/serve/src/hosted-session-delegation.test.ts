@@ -685,6 +685,21 @@ describe('create_sub_session admission', () => {
       );
   });
 
+  it('routes stack arguments without isolation to the worktree refusal', async () => {
+    for (const [index, args] of [
+      { prompt: 'x', baseSessionId: 'child-a' },
+      { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+    ].entries()) {
+      const id = `stack-no-isolation-${index}`;
+      const output = await execute([call(args, id)], {
+        turn: createTurn({ local: true }),
+      });
+      expect(output).toContain('only with isolation "worktree"');
+      expect(record(id)).toBeUndefined();
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('refuses the own Workspace without a record or a request', async () => {
     expect(
       await execute([call({ workspace: 'workspace-a', prompt: 'x' })]),

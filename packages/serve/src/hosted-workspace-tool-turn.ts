@@ -2402,6 +2402,8 @@ export class HostedWorkspaceToolTurn {
 
   private delegationAllowed(args: Readonly<Record<string, unknown>>): boolean {
     return 'isolation' in args ||
+      'baseSessionId' in args ||
+      'dependsOnSessionIds' in args ||
       (args['sessionId'] !== undefined &&
         args['workspace'] ===
           this.session.authority.sessionHeader.sessionKey.workspaceId)
