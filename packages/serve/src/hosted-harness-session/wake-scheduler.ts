@@ -66,6 +66,7 @@ import type { HostedSession } from './session-state.js';
 import { executeHostedTurn, hostedOriginalPromptText } from './turn.js';
 import {
   attemptedPendingWakeInput,
+  isLostWakeInput,
   isResumableWakeSource,
   isStoppedMessage,
   persistRecoveryUnobserved,
@@ -79,15 +80,6 @@ const isTransientStoreFault = (cause: unknown) =>
   cause instanceof ManagedSessionStoreTransportError ||
   (cause instanceof ManagedSessionStoreHttpError &&
     (cause.status === 429 || cause.status >= 500));
-
-/** The Store's answer about the resource itself, which no retry changes. */
-const isUnreadableResource = (cause: unknown) =>
-  cause instanceof ManagedSessionStoreHttpError &&
-  [
-    'managed_session_resource_not_found',
-    'managed_session_resource_missing',
-    'managed_session_resource_corrupt',
-  ].includes(cause.remoteCode);
 
 export function installHostedWakeScheduler({
   session,
@@ -378,15 +370,15 @@ export function installHostedWakeScheduler({
         try {
           return await readWakeInput(first);
         } catch (cause) {
-          if (!(cause instanceof MonitorWakeTransientReadError)) throw cause;
-          if (isUnreadableResource(cause.cause))
+          if (isLostWakeInput(cause))
             return {
               turnId: first.turnId,
               text: '',
               source: first.source,
               unreadable: cause.cause,
             };
-          reportWakeReadWait(first.turnId, 'input', cause);
+          if (cause instanceof MonitorWakeTransientReadError)
+            reportWakeReadWait(first.turnId, 'input', cause);
           throw cause;
         }
       },
