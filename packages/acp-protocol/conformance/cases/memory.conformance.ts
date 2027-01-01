@@ -84,7 +84,7 @@ conformance.daemonToChildRequest(
             child.memory!.rememberProposal!({
               scope: 'user',
               name: 'tea',
-              description: 'The user drinks tea',
+              description: 'User beverage preference',
               type: 'user',
               content: 'The user drinks tea',
             }),
@@ -102,7 +102,11 @@ conformance.daemonToChildRequest(
       }),
     ).toMatchObject({ filesTouched: [forUser], touchedScopes: ['user'] });
     if (child.memory?.rememberProposal) {
-      expect(await readFile(forUser, 'utf8')).toContain('The user drinks tea');
+      const saved = await readFile(forUser, 'utf8');
+      expect(saved).toContain('name: tea');
+      expect(saved).toContain('description: User beverage preference');
+      expect(saved).toContain('type: user');
+      expect(saved).toContain('\n\nThe user drinks tea\n');
     } else {
       expect(await readFile(forUser, 'utf8')).toBe(tea);
     }
@@ -124,7 +128,7 @@ conformance.daemonToChildRequest(
             child.memory!.rememberProposal!({
               scope: 'project',
               name: 'cups',
-              description: 'The project counts cups',
+              description: 'Project cup counter',
               type: 'project',
               content: 'The project counts cups',
             }),
@@ -138,9 +142,11 @@ conformance.daemonToChildRequest(
       await remember({ content: `We count cups ${cupsMarker}` }),
     ).toMatchObject({ filesTouched: [forProject], touchedScopes: ['project'] });
     if (child.memory?.rememberProposal) {
-      expect(await readFile(forProject, 'utf8')).toContain(
-        'The project counts cups',
-      );
+      const saved = await readFile(forProject, 'utf8');
+      expect(saved).toContain('name: cups');
+      expect(saved).toContain('description: Project cup counter');
+      expect(saved).toContain('type: project');
+      expect(saved).toContain('\n\nThe project counts cups\n');
     } else {
       expect(await readFile(forProject, 'utf8')).toBe(cups);
     }

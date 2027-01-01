@@ -123,6 +123,7 @@ export interface ServeHost {
    */
   resolveMemoryImportTarget?(
     projectRoot: string,
+    env?: NodeJS.ProcessEnv,
   ): Promise<ServeMemoryImportTarget> | ServeMemoryImportTarget;
   getVersion(): Promise<string>;
   getDefaultSandboxImage?(): Promise<string | undefined>;

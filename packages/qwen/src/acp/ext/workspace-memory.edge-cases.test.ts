@@ -1,0 +1,286 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import type { Config } from '@qwen-code/core';
+import {
+  createWorkspaceMemoryHandlers,
+  type WorkspaceMemoryHost,
+  type WorkspaceMemoryModelRequest,
+} from './workspace-memory.js';
+
+function createFakeConfig(options: {
+  cwd: string;
+  projectMemoryDir: string;
+}): Config {
+  return {
+    getSessionId: () => 'session-1',
+    getWorkingDir: () => options.cwd,
+    getTargetDir: () => options.cwd,
+    isAutoMemoryEnabled: () => true,
+    isAutoMemoryProjectScopeEnabled: () => true,
+    isAutoMemoryUserScopeEnabled: () => true,
+    dispose: vi.fn(async () => {}),
+    storage: {
+      getProjectMemoryTempDir: () => options.projectMemoryDir,
+    },
+  } as unknown as Config;
+}
+
+const CONFIG_HOME_DIR_OVERRIDE_KEY = Symbol.for('cli.configHomeDirOverride');
+
+describe('workspace memory edge cases', () => {
+  let root: string;
+  let workspace: string;
+  let configHome: string;
+  let projectMem: string;
+  let userMem: string;
+  let prevConfigHomeOverride: string | undefined;
+
+  beforeEach(async () => {
+    root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-ws-mem-edge-')),
+    );
+    workspace = path.join(root, 'workspace');
+    configHome = path.join(root, 'qwen-home');
+    projectMem = path.join(configHome, 'projects', 'ws', 'memory');
+    userMem = path.join(configHome, 'memory');
+    await Promise.all([
+      fs.mkdir(workspace, { recursive: true }),
+      fs.mkdir(configHome, { recursive: true }),
+    ]);
+    const globalObj = globalThis as Record<symbol, string | undefined>;
+    prevConfigHomeOverride = globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY];
+    globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY] = configHome;
+  });
+
+  afterEach(async () => {
+    const globalObj = globalThis as Record<symbol, string | undefined>;
+    if (prevConfigHomeOverride === undefined) {
+      delete globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY];
+    } else {
+      globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY] = prevConfigHomeOverride;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  function setup(
+    runModel: (req: WorkspaceMemoryModelRequest) => Promise<string>,
+  ) {
+    const config = createFakeConfig({
+      cwd: workspace,
+      projectMemoryDir: projectMem,
+    });
+    const host: WorkspaceMemoryHost = {
+      getActiveSessionIds: () => ['s1'],
+      getSessionConfig: (id) => (id === 's1' ? config : undefined),
+      getPrimaryDirectory: () => workspace,
+      isWorkspaceTrusted: () => true,
+      runModel,
+    };
+    const handlers = Object.fromEntries(createWorkspaceMemoryHandlers(host));
+    return {
+      remember: (params: unknown) =>
+        handlers[SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember]!(params),
+      forget: (params: unknown) =>
+        handlers[SERVE_CONTROL_EXT_METHODS.workspaceMemoryForget]!(params),
+    };
+  }
+
+  it('rejects symlinked MEMORY.md before creating or deleting topic files', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    const outsideIndex = path.join(root, 'outside-index.md');
+    await fs.writeFile(outsideIndex, 'outside', 'utf8');
+    await fs.symlink(outsideIndex, path.join(projectMem, 'MEMORY.md'));
+    const existingTopic = path.join(projectMem, 'keep.md');
+    await fs.writeFile(
+      existingTopic,
+      '---\nname: keep\ndescription: Keep me\nmetadata:\n  type: project\n---\n\nKeep me.\n',
+      'utf8',
+    );
+
+    const api = setup(async (req) =>
+      req.forkLabel === 'workspace_memory_remember'
+        ? JSON.stringify({
+            action: 'create',
+            scope: 'project',
+            type: 'project',
+            name: 'new-topic',
+            description: 'Should not be written',
+            content: 'Should not be written.',
+          })
+        : JSON.stringify({ ids: ['project/keep.md'] }),
+    );
+
+    await expect(
+      api.remember({ cwd: workspace, content: 'save', scope: 'project' }),
+    ).rejects.toMatchObject({
+      code: -32099,
+      data: { errorKind: 'remember_path_escape' },
+    });
+    await expect(
+      fs.access(path.join(projectMem, 'new-topic.md')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await expect(
+      api.forget({ cwd: workspace, query: 'keep', scope: 'project' }),
+    ).rejects.toMatchObject({
+      code: -32099,
+      data: { errorKind: 'forget_failed' },
+    });
+    expect(await fs.readFile(existingTopic, 'utf8')).toContain('Keep me.');
+  });
+
+  it('allows symlinked user memory root (dotfiles layout) while rejecting symlinked project root', async () => {
+    const dotfilesTarget = path.join(root, 'dotfiles-memory');
+    const projectTarget = path.join(root, 'outside-project-memory');
+    await Promise.all([
+      fs.mkdir(dotfilesTarget, { recursive: true }),
+      fs.mkdir(projectTarget, { recursive: true }),
+      fs.mkdir(path.dirname(projectMem), { recursive: true }),
+    ]);
+    await fs.symlink(dotfilesTarget, userMem);
+    await fs.symlink(projectTarget, projectMem);
+
+    const api = setup(async (req) => {
+      if (req.forkLabel === 'workspace_memory_forget') {
+        return JSON.stringify({ ids: ['user/editor.md'] });
+      }
+      const scope = req.prompt.includes('allowedScopes: project')
+        ? 'project'
+        : 'user';
+      return (
+        'Note {dotfiles-note} before JSON:\n' +
+        JSON.stringify({
+          action: 'create',
+          scope,
+          type: scope,
+          name: 'editor',
+          description: 'Uses Neovim',
+          content: 'Uses Neovim.',
+        })
+      );
+    });
+
+    await api.remember({
+      cwd: workspace,
+      content: 'I use Neovim',
+      scope: 'user',
+    });
+    expect(
+      await fs.readFile(path.join(dotfilesTarget, 'editor.md'), 'utf8'),
+    ).toContain('Uses Neovim.');
+    expect(
+      await fs.readFile(path.join(dotfilesTarget, 'MEMORY.md'), 'utf8'),
+    ).toContain('(editor.md)');
+
+    const forgotten = await api.forget({
+      cwd: workspace,
+      query: 'Neovim',
+      scope: 'user',
+    });
+    expect(forgotten).toMatchObject({
+      summary: 'Forgot 1 memory.',
+      touchedScopes: ['user'],
+    });
+    await expect(
+      fs.access(path.join(dotfilesTarget, 'editor.md')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await expect(
+      api.remember({
+        cwd: workspace,
+        content: 'Project fact',
+        scope: 'project',
+      }),
+    ).rejects.toMatchObject({
+      code: -32099,
+      data: { errorKind: 'remember_path_escape' },
+    });
+  });
+
+  it('bounds candidate prompt bytes while keeping candidate ids addressable', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    const bigBody = 'z'.repeat(8 * 1024);
+    for (let i = 0; i < 12; i++) {
+      await fs.writeFile(
+        path.join(projectMem, `mem-${i}.md`),
+        `---\nname: mem-${i}\ndescription: Large memory ${i}\nmetadata:\n  type: project\n---\n\n${bigBody}\n`,
+        'utf8',
+      );
+    }
+
+    let capturedPrompt = '';
+    const api = setup(async (req) => {
+      capturedPrompt = req.prompt;
+      return JSON.stringify({ ids: ['project/mem-11.md'] });
+    });
+
+    const res = await api.forget({
+      cwd: workspace,
+      query: 'mem-11',
+      scope: 'project',
+    });
+    expect(res).toMatchObject({ summary: 'Forgot 1 memory.' });
+    expect(Buffer.byteLength(capturedPrompt, 'utf8')).toBeLessThan(40 * 1024);
+    expect(capturedPrompt).toContain('project/mem-11.md');
+  });
+
+  it('ranks >400 candidates by query tokens and reports truncation on empty forget', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    const oldestFile = path.join(projectMem, 'ancient-pnpm-rule.md');
+    await fs.writeFile(
+      oldestFile,
+      '---\nname: ancient-pnpm-rule\ndescription: Always use pnpm\nmetadata:\n  type: project\n---\n\nUse pnpm for packages.\n',
+      'utf8',
+    );
+    const oldTime = new Date(Date.now() - 86_400_000);
+    await fs.utimes(oldestFile, oldTime, oldTime);
+
+    await Promise.all(
+      Array.from({ length: 405 }, (_, i) =>
+        fs.writeFile(
+          path.join(projectMem, `filler-${String(i).padStart(3, '0')}.md`),
+          `---\nname: filler-${i}\ndescription: Unrelated note ${i}\nmetadata:\n  type: project\n---\n\nFiller ${i}.\n`,
+          'utf8',
+        ),
+      ),
+    );
+
+    const prompts: string[] = [];
+    let mode: 'match' | 'miss' = 'match';
+    const api = setup(async (req) => {
+      prompts.push(req.prompt);
+      return mode === 'match'
+        ? JSON.stringify({ ids: ['project/ancient-pnpm-rule.md'] })
+        : JSON.stringify({ ids: [] });
+    });
+
+    // Natural-language query does not appear verbatim as one substring, yet
+    // token scoring surfaces the oldest matching file ahead of 405 newer ones.
+    const matched = await api.forget({
+      cwd: workspace,
+      query: 'please remove my old pnpm package preference',
+      scope: 'project',
+    });
+    expect(matched).toMatchObject({ summary: 'Forgot 1 memory.' });
+    expect(prompts[0]).toContain('project/ancient-pnpm-rule.md');
+    expect(prompts[0]).toContain('showing ');
+
+    mode = 'miss';
+    const missed = await api.forget({
+      cwd: workspace,
+      query: 'something totally absent',
+      scope: 'project',
+    });
+    expect((missed as { summary: string }).summary).toContain('Searched ');
+    expect((missed as { summary: string }).summary).toContain(' of 405 ');
+  });
+});

@@ -84,7 +84,12 @@ async function listTranscriptJsonlFiles(home: string): Promise<string[]> {
   const root = path.join(home, '.qwen', 'projects');
   const entries = await fs
     .readdir(root, { recursive: true })
-    .catch(() => [] as string[]);
+    .catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return [] as string[];
+      }
+      throw error;
+    });
   return entries.filter((entry) => entry.endsWith('.jsonl'));
 }
 

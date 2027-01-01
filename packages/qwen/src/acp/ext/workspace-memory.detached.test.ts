@@ -86,7 +86,10 @@ describe('workspace memory handlers with detached Config', () => {
     sessions?: Array<{ id: string; config: Config }>;
     primaryDirectory?: string;
     isWorkspaceTrusted?: (dir: string) => boolean;
-    createDetachedConfig?: (cwd: string) => Promise<Config>;
+    createDetachedConfig?: (
+      cwd: string,
+      options?: { readonly skipRuntimeInit?: boolean },
+    ) => Promise<Config>;
     runModel?: (req: WorkspaceMemoryModelRequest) => Promise<string>;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -186,6 +189,11 @@ describe('workspace memory handlers with detached Config', () => {
     });
 
     expect(createDetachedConfig).toHaveBeenCalledTimes(3);
+    expect(createDetachedConfig).toHaveBeenNthCalledWith(1, workspaceA, {
+      skipRuntimeInit: true,
+    });
+    expect(createDetachedConfig).toHaveBeenNthCalledWith(2, workspaceA);
+    expect(createDetachedConfig).toHaveBeenNthCalledWith(3, workspaceA);
     expect(disposes).toHaveLength(3);
     for (const dispose of disposes) {
       expect(dispose).toHaveBeenCalledTimes(1);

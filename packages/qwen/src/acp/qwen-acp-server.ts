@@ -296,7 +296,10 @@ export interface QwenAcpServerOptions {
   readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
-  readonly createDetachedConfig?: (cwd: string) => Promise<Config>;
+  readonly createDetachedConfig?: (
+    cwd: string,
+    options?: { readonly skipRuntimeInit?: boolean },
+  ) => Promise<Config>;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
 }
 

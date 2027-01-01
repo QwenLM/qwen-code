@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import type {
   BridgeAutoMemoryTopic,
   MemoryImportPlanParams,
@@ -158,7 +159,7 @@ const IMPORT_PLAN_SYSTEM_INSTRUCTION = [
   'Existing entries marked indexOnly contain metadata, not full evidence. If their metadata could overlap a proposed fact and the full evidence is absent, return conflict, never assume the fact is new. Deduplicate across sources in this batch too.',
   'Return new only for independent durable facts not already represented. For mixed new and conflicting material, return conflict for the whole source.',
   'The requested scope is fixed. User scope must contain only portable user knowledge; project-specific claims submitted to user scope must return conflict.',
-  'Return at most eight concise native Markdown documents per source with the required frontmatter, one independently retrievable fact per document. Do not write an index, session IDs, fabricated timestamps or filesystem paths.',
+  'Return at most eight concise native Markdown documents per source (each document at most 16,384 bytes) with the required frontmatter, one independently retrievable fact per document. Do not write an index, session IDs, fabricated timestamps or filesystem paths.',
   'Reply with one pretty-printed (indented) JSON object and nothing else, matching this exact structure:',
   '{',
   '  "items": [',
@@ -189,128 +190,124 @@ function sanitizeField(value: string, maxChars: number): string {
     .replace(/[\uD800-\uDBFF]$/, '');
 }
 
-function parseYamlScalar(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.startsWith('"')) {
-    if (!trimmed.endsWith('"') || trimmed.length < 2) return undefined;
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      return typeof parsed === 'string'
-        ? parsed.trim() || undefined
-        : undefined;
-    } catch {
-      return undefined;
-    }
+const YAML_VOCABULARY_KEYS: ReadonlySet<string> = new Set(['type', 'category']);
+
+function stringValue(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    return value.trim() || undefined;
   }
-  if (trimmed.startsWith("'")) {
-    if (!trimmed.endsWith("'") || trimmed.length < 2) return undefined;
-    const inner = trimmed.slice(1, -1).replace(/''/g, "'").trim();
-    return inner || undefined;
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
   }
-  return trimmed;
+  return undefined;
 }
 
-function parseInlineYamlArray(raw: string): string[] | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return undefined;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (
-      Array.isArray(parsed) &&
-      parsed.every((item) => typeof item === 'string')
-    ) {
-      return parsed;
-    }
-  } catch {
-    // Fall through to simple comma split for unquoted items.
+function plainScalarTextWithComment(
+  node: unknown,
+  frontmatter: string,
+): string | undefined {
+  if (
+    !isScalar(node) ||
+    node.type !== 'PLAIN' ||
+    typeof node.comment !== 'string' ||
+    !node.range
+  ) {
+    return undefined;
   }
-  const inner = trimmed.slice(1, -1).trim();
-  if (!inner) return [];
-  const items: string[] = [];
-  for (const part of inner.split(',')) {
-    const scalar = parseYamlScalar(part);
-    if (scalar === undefined) return undefined;
-    items.push(scalar);
+  const [, valueEnd, nodeEnd] = node.range;
+  const tail = frontmatter.slice(valueEnd, nodeEnd);
+  const hashIndex = tail.indexOf('#');
+  if (hashIndex === -1 || tail.slice(0, hashIndex).includes('\n')) {
+    return undefined;
   }
-  return items;
+  const lineEnd = tail.indexOf('\n', hashIndex);
+  const comment = tail.slice(hashIndex, lineEnd === -1 ? undefined : lineEnd);
+  const value =
+    typeof node.value === 'string'
+      ? node.value
+      : node.value == null
+        ? ''
+        : String(node.value);
+  return value === '' ? comment : `${value} ${comment}`;
 }
 
-const YAML_SEQUENCE_KEYS = new Set(['keywords', 'usage_scenarios']);
-
-function parseStructuredFrontmatter(
-  block: string,
-): Record<string, string | string[]> | undefined {
-  const result: Record<string, string | string[]> = {};
-  const lines = block.split('\n');
-  let activeArrayKey: string | undefined;
-
-  for (const rawLine of lines) {
-    if (!rawLine.trim() || /^\s*#/.test(rawLine)) continue;
-    if (activeArrayKey && /^\s*-\s+/.test(rawLine)) {
-      const itemRaw = rawLine.replace(/^\s*-\s+/, '');
-      const scalar = parseYamlScalar(itemRaw);
-      if (scalar === undefined) return undefined;
-      const list = result[activeArrayKey];
-      if (!Array.isArray(list)) return undefined;
-      list.push(scalar);
-      continue;
-    }
-    if (/^\s/.test(rawLine)) {
-      // Unexpected indented non-sequence line.
-      return undefined;
-    }
-    activeArrayKey = undefined;
-    const colonIdx = rawLine.indexOf(':');
-    if (colonIdx <= 0) return undefined;
-    const key = rawLine.slice(0, colonIdx).trim();
-    const rest = rawLine.slice(colonIdx + 1).trim();
-    if (!key) return undefined;
-    if (rest === '') {
-      result[key] = [];
-      activeArrayKey = key;
-      continue;
-    }
-    if (YAML_SEQUENCE_KEYS.has(key) && rest.startsWith('[')) {
-      const arr = parseInlineYamlArray(rest);
-      if (!arr) return undefined;
-      result[key] = arr;
-      continue;
-    }
-    const scalar = parseYamlScalar(rest);
-    if (scalar === undefined) return undefined;
-    result[key] = scalar;
+function rescueUnquotedHashFields(
+  frontmatter: string,
+  parsed: Record<string, unknown>,
+  document: ReturnType<typeof parseDocument>,
+): Record<string, unknown> {
+  if (!frontmatter.includes('#') || !isMap(document.contents)) {
+    return parsed;
   }
-
-  return result;
+  const rescued: Record<string, unknown> = { ...parsed };
+  for (const pair of document.contents.items) {
+    const key = isScalar(pair.key) ? String(pair.key.value) : undefined;
+    if (key === undefined || YAML_VOCABULARY_KEYS.has(key)) {
+      continue;
+    }
+    const node = pair.value;
+    if (!(key in rescued)) {
+      const text = plainScalarTextWithComment(node, frontmatter);
+      if (text !== undefined) {
+        rescued[key] = text;
+      }
+      continue;
+    }
+    const value = rescued[key];
+    if (typeof value === 'string') {
+      const text = plainScalarTextWithComment(node, frontmatter);
+      if (text !== undefined) {
+        rescued[key] = text;
+      }
+    } else if (Array.isArray(value) && isSeq(node)) {
+      if (node.items.length !== value.length) continue;
+      rescued[key] = value.map((item, index) =>
+        typeof item === 'string'
+          ? (plainScalarTextWithComment(node.items[index], frontmatter) ?? item)
+          : item,
+      );
+    }
+  }
+  return rescued;
 }
 
 export function isValidStructuredMemoryDocument(content: string): boolean {
   const normalized = content.replace(/\r\n/g, '\n');
   const match = normalized.match(/^---\n([\s\S]*?)\n---\n?[\s\S]*$/);
   if (!match) return false;
-  const parsed = parseStructuredFrontmatter(match[1]!);
-  if (!parsed) return false;
+  const frontmatter = match[1]!;
+  const document = parseDocument(frontmatter, { schema: 'core' });
+  if (document.errors.length > 0 || !isMap(document.contents)) return false;
 
-  const name = parsed['name'];
-  const description = parsed['description'];
-  const type = parsed['type'];
-  const category = parsed['category'];
+  let rawParsed: unknown;
+  try {
+    rawParsed = document.toJS({ schema: 'core' });
+  } catch {
+    return false;
+  }
+  if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+    return false;
+  }
+  const cleaned = Object.create(null) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(rawParsed as Record<string, unknown>)) {
+    if (v !== null && v !== undefined) {
+      cleaned[k] = v;
+    }
+  }
+  const parsed = rescueUnquotedHashFields(frontmatter, cleaned, document);
+
+  const name = stringValue(parsed['name']);
+  const description = stringValue(parsed['description']);
+  const type = stringValue(parsed['type']);
+  const category = stringValue(parsed['category']);
   const keywords = parsed['keywords'];
   const usageScenarios = parsed['usage_scenarios'];
 
-  if (typeof name !== 'string' || !name.trim()) return false;
-  if (typeof description !== 'string' || !description.trim()) return false;
-  if (
-    typeof type !== 'string' ||
-    !AUTO_MEMORY_TYPES.has(type as BridgeAutoMemoryTopic)
-  ) {
+  if (!name || !description) return false;
+  if (!type || !AUTO_MEMORY_TYPES.has(type as BridgeAutoMemoryTopic)) {
     return false;
   }
-  if (
-    typeof category !== 'string' ||
-    !AUTO_MEMORY_TREE_CATEGORY_SET.has(category)
-  ) {
+  if (!category || !AUTO_MEMORY_TREE_CATEGORY_SET.has(category)) {
     return false;
   }
 
@@ -324,6 +321,7 @@ export function isValidStructuredMemoryDocument(content: string): boolean {
   const seenKeywords = new Set<string>();
   let totalKeywordChars = 0;
   for (const rawKw of keywords) {
+    if (typeof rawKw !== 'string') return false;
     const kw = sanitizeField(rawKw, Number.MAX_SAFE_INTEGER);
     const key = kw.toLocaleLowerCase('en-US');
     if (
@@ -347,6 +345,7 @@ export function isValidStructuredMemoryDocument(content: string): boolean {
   }
   const seenScenarios = new Set<string>();
   for (const rawScenario of usageScenarios) {
+    if (typeof rawScenario !== 'string') return false;
     const scenario = sanitizeField(rawScenario, MAX_USAGE_SCENARIO_CHARS);
     const key = scenario.toLocaleLowerCase('en-US');
     if (!scenario || seenScenarios.has(key)) {
@@ -423,42 +422,52 @@ export function validateImportPlanInput(
   };
 }
 
-function extractFirstJsonObject(text: string): unknown {
-  const start = text.indexOf('{');
-  if (start < 0) {
-    throw new Error('Invalid import model response.');
-  }
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
+export function extractFirstJsonObject(text: string): unknown {
+  let cursor = text.indexOf('{');
+  while (cursor >= 0) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let balancedEnd = -1;
+    for (let i = cursor; i < text.length; i++) {
+      const ch = text[i]!;
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
       }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      depth--;
-      if (depth === 0) {
-        return JSON.parse(text.slice(start, i + 1)) as unknown;
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          balancedEnd = i;
+          break;
+        }
       }
     }
+    if (balancedEnd >= cursor) {
+      try {
+        const parsed = JSON.parse(
+          text.slice(cursor, balancedEnd + 1),
+        ) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch {
+        // Keep scanning from the next `{` in case leading prose contained braces.
+      }
+    }
+    cursor = text.indexOf('{', cursor + 1);
   }
-  const end = text.lastIndexOf('}');
-  if (end < start) {
-    throw new Error('Invalid import model response.');
-  }
-  return JSON.parse(text.slice(start, end + 1)) as unknown;
+  throw new Error('Invalid import model response.');
 }
 
 export function parseAndValidateImportPlan(

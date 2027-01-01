@@ -13,6 +13,36 @@ import type { MemoryImportModelInput } from '@qwen-code/qwen-code-core/memory/im
 import { MemoryImportService } from './service.js';
 import { previewSource } from './source.js';
 
+const renameInterceptor = vi.hoisted(() => ({
+  fn: null as
+    | ((
+        oldPath: string,
+        newPath: string,
+        realRename: typeof import('node:fs/promises').rename,
+      ) => Promise<void>)
+    | null,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    rename: async (
+      oldPath: Parameters<typeof actual.rename>[0],
+      newPath: Parameters<typeof actual.rename>[1],
+    ) => {
+      if (renameInterceptor.fn) {
+        return renameInterceptor.fn(
+          String(oldPath),
+          String(newPath),
+          actual.rename,
+        );
+      }
+      return actual.rename(oldPath, newPath);
+    },
+  };
+});
+
 const USER_DOC = [
   '---',
   'name: Prefers pnpm',
@@ -280,5 +310,271 @@ describe('MemoryImportService with harness layout target', () => {
       );
       expect(index).toContain('- [keep-250](keep-250.md)');
       expect(index).toContain('Prefers pnpm');
+      // New entry lands inside the first 200 lines / 25 KB loaded window.
+      const loadedPrefix = index.split('\n').slice(0, 200).join('\n');
+      expect(loadedPrefix).toContain('Prefers pnpm');
+    }));
+
+  it('supports dotfiles symlinked config-home anchor and user memory root while rejecting symlinked project root and MEMORY.md', () =>
+    inRuntime(async () => {
+      const realAnchor = path.join(root, 'real-qwen-home');
+      const linkedAnchor = path.join(root, 'linked-qwen-home');
+      const realUserMem = path.join(root, 'dotfiles-user-mem');
+      const linkedUserMem = path.join(linkedAnchor, 'memory');
+      const realProjectMem = path.join(root, 'outside-project-mem');
+      const linkedProjectMem = path.join(
+        linkedAnchor,
+        'projects',
+        'project',
+        'memory',
+      );
+      await Promise.all([
+        fs.mkdir(realAnchor, { recursive: true }),
+        fs.mkdir(realUserMem, { recursive: true }),
+        fs.mkdir(realProjectMem, { recursive: true }),
+        fs.mkdir(path.join(realAnchor, 'projects', 'project'), {
+          recursive: true,
+        }),
+      ]);
+      await fs.symlink(realAnchor, linkedAnchor);
+      await fs.symlink(realUserMem, path.join(realAnchor, 'memory'));
+      await fs.symlink(
+        realProjectMem,
+        path.join(realAnchor, 'projects', 'project', 'memory'),
+      );
+
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [
+          {
+            path: 'MEMORY.md',
+            content:
+              '# Notes\nI always use pnpm.\n\n# Deploy\nStaging is frozen until 2027-02-01.',
+          },
+        ],
+      };
+      const preview = previewSource(source);
+      const selectable = preview.sections.filter((s) => s.selectable);
+
+      let nextUserDoc = USER_DOC;
+      const svc = new MemoryImportService({
+        projectRoot: projectDir,
+        target: {
+          layout: 'harness',
+          userDir: linkedUserMem,
+          projectDir: linkedProjectMem,
+          anchorDir: linkedAnchor,
+        },
+        assertActive: () => {},
+        propose: vi.fn(async (input: MemoryImportModelInput) => ({
+          items: input.sources.map((s) => ({
+            id: s.id,
+            decision: 'new' as const,
+            reason: 'New fact',
+            documents: [input.scope === 'user' ? nextUserDoc : PROJECT_DOC],
+          })),
+        })),
+      });
+
+      const okTask = await svc.submit(
+        source,
+        [{ id: selectable[0]!.id, scope: 'user' }],
+        'dotfiles-user-ok',
+      );
+      const okDone = await svc.idle(okTask.id);
+      expect(okDone.items).toEqual([
+        expect.objectContaining({ status: 'added' }),
+      ]);
+      expect(okDone.status).toBe('completed');
+      const userFiles = await fs.readdir(realUserMem);
+      expect(userFiles.some((f) => f.startsWith('imported-'))).toBe(true);
+
+      const badProjectTask = await svc.submit(
+        source,
+        [{ id: selectable[1]!.id, scope: 'project' }],
+        'dotfiles-project-reject',
+      );
+      const badProjectDone = await svc.idle(badProjectTask.id);
+      expect(badProjectDone.items[0]?.status).toBe('failed');
+      expect(await fs.readdir(realProjectMem)).toEqual([]);
+
+      // Symlinked MEMORY.md fails before moving any topic file.
+      nextUserDoc = USER_DOC.replace('Prefers pnpm', 'Prefers ripgrep').replace(
+        'Always use pnpm.',
+        'Always use ripgrep.',
+      );
+      await fs.rm(path.join(realUserMem, 'MEMORY.md'), { force: true });
+      const outsideIdx = path.join(root, 'outside-index.md');
+      await fs.writeFile(outsideIdx, 'outside', 'utf8');
+      await fs.symlink(outsideIdx, path.join(realUserMem, 'MEMORY.md'));
+      const beforeFiles = (await fs.readdir(realUserMem)).sort();
+      const symlinkIndexTask = await svc.submit(
+        {
+          version: 1,
+          source: 'codex',
+          files: [
+            { path: 'MEMORY.md', content: '# Extra\nAnother user fact.' },
+          ],
+        },
+        [
+          {
+            id: previewSource({
+              version: 1,
+              source: 'codex',
+              files: [
+                { path: 'MEMORY.md', content: '# Extra\nAnother user fact.' },
+              ],
+            }).sections.find((s) => s.selectable)!.id,
+            scope: 'user',
+          },
+        ],
+        'symlink-index-reject',
+      );
+      const symlinkIndexDone = await svc.idle(symlinkIndexTask.id);
+      expect(symlinkIndexDone.items[0]?.status).toBe('failed');
+      expect((await fs.readdir(realUserMem)).sort()).toEqual(beforeFiles);
+    }));
+
+  it('pre-checks all destinations before publishing any file and prevents partial publish on retry', () =>
+    inRuntime(async () => {
+      await fs.mkdir(userMemoryDir, { recursive: true });
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [{ path: 'MEMORY.md', content: '# Trio\nThree user facts.' }],
+      };
+      const section = previewSource(source).sections.find((s) => s.selectable)!;
+      const doc1 = USER_DOC;
+      const doc2 = USER_DOC.replace('Prefers pnpm', 'Prefers vitest').replace(
+        'Always use pnpm.',
+        'Always use vitest.',
+      );
+      const doc3 = USER_DOC.replace(
+        'Prefers pnpm',
+        'Prefers strict TS',
+      ).replace('Always use pnpm.', 'Always enable strict TypeScript.');
+
+      // Occupy the second destination filename ahead of publication.
+      const occupiedPath = path.join(
+        userMemoryDir,
+        `imported-${section.id}-1.md`,
+      );
+      await fs.writeFile(occupiedPath, 'pre-existing file', 'utf8');
+
+      const svc = new MemoryImportService({
+        projectRoot: projectDir,
+        target: {
+          layout: 'harness',
+          userDir: userMemoryDir,
+          projectDir: projectMemoryDir,
+          anchorDir: configHome,
+        },
+        assertActive: () => {},
+        propose: vi.fn(async (input: MemoryImportModelInput) => ({
+          items: input.sources.map((s) => ({
+            id: s.id,
+            decision: 'new' as const,
+            reason: 'Three facts',
+            documents: [doc1, doc2, doc3],
+          })),
+        })),
+      });
+
+      const first = await svc.submit(
+        source,
+        [{ id: section.id, scope: 'user' }],
+        'trio-batch-1',
+      );
+      const firstDone = await svc.idle(first.id);
+      expect(firstDone.items[0]?.status).toBe('failed');
+      // Neither doc 0 nor doc 2 was moved into the memory root.
+      expect(await fs.readdir(userMemoryDir)).toEqual([
+        `imported-${section.id}-1.md`,
+      ]);
+
+      // Mutate baseline and retry: still must not publish doc 2.
+      await fs.writeFile(
+        path.join(userMemoryDir, 'baseline-change.md'),
+        '---\nname: changed\ndescription: changed\nmetadata:\n  type: user\n---\n\nChanged.\n',
+        'utf8',
+      );
+      const retry = await svc.submit(
+        source,
+        [{ id: section.id, scope: 'user' }],
+        'trio-batch-2',
+      );
+      const retryDone = await svc.idle(retry.id);
+      expect(retryDone.items[0]?.status).toBe('failed');
+      expect((await fs.readdir(userMemoryDir)).sort()).toEqual([
+        'baseline-change.md',
+        `imported-${section.id}-1.md`,
+      ]);
+    }));
+
+  it('exercises EXDEV cross-device copy fallback with 0600 permissions and clean stage removal', () =>
+    inRuntime(async () => {
+      await fs.mkdir(userMemoryDir, { recursive: true });
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [{ path: 'MEMORY.md', content: '# Notes\nI always use pnpm.' }],
+      };
+      const section = previewSource(source).sections.find((s) => s.selectable)!;
+
+      let injectedExdev = false;
+      renameInterceptor.fn = async (oldPath, newPath, realRename) => {
+        if (
+          !injectedExdev &&
+          newPath.startsWith(userMemoryDir) &&
+          newPath.includes('imported-') &&
+          !newPath.endsWith('.tmp')
+        ) {
+          injectedExdev = true;
+          const err = new Error('EXDEV') as NodeJS.ErrnoException;
+          err.code = 'EXDEV';
+          throw err;
+        }
+        return realRename(oldPath, newPath);
+      };
+
+      try {
+        const svc = new MemoryImportService({
+          projectRoot: projectDir,
+          target: {
+            layout: 'harness',
+            userDir: userMemoryDir,
+            projectDir: projectMemoryDir,
+            anchorDir: configHome,
+          },
+          assertActive: () => {},
+          propose: vi.fn(async (input: MemoryImportModelInput) => ({
+            items: input.sources.map((s) => ({
+              id: s.id,
+              decision: 'new' as const,
+              reason: 'New fact',
+              documents: [USER_DOC],
+            })),
+          })),
+        });
+
+        const task = await svc.submit(
+          source,
+          [{ id: section.id, scope: 'user' }],
+          'exdev-batch-1',
+        );
+        const done = await svc.idle(task.id);
+        expect(done.status).toBe('completed');
+        expect(injectedExdev).toBe(true);
+
+        const files = await fs.readdir(userMemoryDir);
+        const imported = files.find((f) => f.startsWith('imported-'))!;
+        expect(imported).toBeDefined();
+        expect(files.some((f) => f.endsWith('.tmp'))).toBe(false);
+        const stat = await fs.stat(path.join(userMemoryDir, imported));
+        expect(stat.mode & 0o777).toBe(0o600);
+      } finally {
+        renameInterceptor.fn = null;
+      }
     }));
 });

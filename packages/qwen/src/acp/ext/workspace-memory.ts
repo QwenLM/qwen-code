@@ -23,6 +23,7 @@ import {
   getScopedAutoMemoryDirs,
   runForkedAgent,
   sessionIdContext,
+  truncateIndexContent,
   type Config,
   type MemoryScope,
 } from '@qwen-code/core';
@@ -37,7 +38,10 @@ import {
   withWorkspaceConfig,
   type WorkspaceConfigHost,
 } from './workspace-config.js';
-import { handleWorkspaceMemoryImportPlan } from './workspace-memory-import-plan.js';
+import {
+  extractFirstJsonObject,
+  handleWorkspaceMemoryImportPlan,
+} from './workspace-memory-import-plan.js';
 
 export { resolveExactWorkspaceConfig };
 
@@ -53,6 +57,7 @@ const MEMORY_TYPES: readonly BridgeAutoMemoryTopic[] = [
 const FORGET_SCOPES: readonly MemoryScope[] = ['user', 'project'];
 const MAX_FORGET_CANDIDATES_PER_SCOPE = 200;
 const MAX_FORGET_CANDIDATES = MAX_FORGET_CANDIDATES_PER_SCOPE * 2;
+const MAX_CANDIDATE_PROMPT_BYTES = 32 * 1024;
 const MAX_INDEX_TEXT_CHARS = 200;
 const MAX_ERROR_DETAILS_CHARS = 300;
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
@@ -213,41 +218,11 @@ function slug(name: string): string {
 }
 
 function extractJsonObject(text: string): unknown {
-  const start = text.indexOf('{');
-  if (start < 0) {
+  try {
+    return extractFirstJsonObject(text);
+  } catch {
     throw new Error('No JSON object in model answer');
   }
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      depth--;
-      if (depth === 0) {
-        return JSON.parse(text.slice(start, i + 1)) as unknown;
-      }
-    }
-  }
-  const end = text.lastIndexOf('}');
-  if (end < start) {
-    throw new Error('No JSON object in model answer');
-  }
-  return JSON.parse(text.slice(start, end + 1)) as unknown;
 }
 
 function parseHarnessMemoryFile(
@@ -310,24 +285,51 @@ function isWithinDir(dirReal: string, candidateReal: string): boolean {
 async function resolveSafeMemoryDir(
   dir: string,
   createIfMissing = true,
+  allowRootSymlink = false,
 ): Promise<string | undefined> {
-  if (createIfMissing) {
-    await ensureAutoMemoryDir(dir);
-  }
-  const stat = await fs.lstat(dir).catch((error: unknown) => {
-    if (
-      !createIfMissing &&
-      (error as NodeJS.ErrnoException).code === 'ENOENT'
-    ) {
-      return undefined;
-    }
+  const preStat = await fs.lstat(dir).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   });
-  if (!stat) return undefined;
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+  if (preStat) {
+    if (preStat.isSymbolicLink()) {
+      if (!allowRootSymlink) {
+        throw new WorkspaceMemoryError(
+          'remember_path_escape',
+          'Memory directory must not be a symlink',
+        );
+      }
+      const targetStat = await fs.stat(dir).catch(() => undefined);
+      if (!targetStat?.isDirectory()) {
+        throw new WorkspaceMemoryError(
+          'remember_path_escape',
+          'Memory directory symlink target must be a directory',
+        );
+      }
+      return fs.realpath(dir);
+    }
+    if (!preStat.isDirectory()) {
+      throw new WorkspaceMemoryError(
+        'remember_path_escape',
+        'Memory directory must not be a symlink',
+      );
+    }
+    return fs.realpath(dir);
+  }
+  if (!createIfMissing) return undefined;
+  await ensureAutoMemoryDir(dir);
+  const stat = await fs.lstat(dir);
+  if (stat.isSymbolicLink() && !allowRootSymlink) {
     throw new WorkspaceMemoryError(
       'remember_path_escape',
       'Memory directory must not be a symlink',
+    );
+  }
+  const realStat = await fs.stat(dir);
+  if (!realStat.isDirectory()) {
+    throw new WorkspaceMemoryError(
+      'remember_path_escape',
+      'Memory directory must be a directory',
     );
   }
   return fs.realpath(dir);
@@ -359,7 +361,11 @@ async function scanSafeMemoryDir(
   scope: MemoryScope,
   createIfMissing = true,
 ): Promise<{ dirReal: string | undefined; files: ScannedMemoryFile[] }> {
-  const dirReal = await resolveSafeMemoryDir(dir, createIfMissing);
+  const dirReal = await resolveSafeMemoryDir(
+    dir,
+    createIfMissing,
+    scope === 'user',
+  );
   if (!dirReal) {
     return { dirReal: undefined, files: [] };
   }
@@ -609,11 +615,7 @@ async function createExclusiveInDir(
   }
 }
 
-async function upsertIndexEntry(
-  dirReal: string,
-  fileName: string,
-  proposal: MemoryProposal,
-): Promise<void> {
+async function assertSafeMemoryIndex(dirReal: string): Promise<boolean> {
   const indexPath = getMemoryIndexPath(dirReal);
   const stat = await fs.lstat(indexPath).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -625,7 +627,17 @@ async function upsertIndexEntry(
       'MEMORY.md must not be a symlink',
     );
   }
-  const current = stat ? await fs.readFile(indexPath, 'utf8') : '';
+  return Boolean(stat);
+}
+
+async function upsertIndexEntry(
+  dirReal: string,
+  fileName: string,
+  proposal: MemoryProposal,
+): Promise<void> {
+  const indexPath = getMemoryIndexPath(dirReal);
+  const hasIndex = await assertSafeMemoryIndex(dirReal);
+  const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
   const entry = `- [${sanitizeIndexText(proposal.name)}](${fileName}) — ${sanitizeIndexText(proposal.description)}`;
   const lines = current.split(/\r?\n/);
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
@@ -636,7 +648,15 @@ async function upsertIndexEntry(
   if (at >= 0) {
     lines[at] = entry;
   } else {
-    lines.push(entry);
+    // Keep normal chronological append when under the read-time load cap;
+    // when an index already exceeds the cap, insert at the top so the new
+    // entry stays inside the loaded prefix without deleting existing lines.
+    const appended = [...lines, entry].join('\n');
+    if (truncateIndexContent(appended).includes(`](${fileName})`)) {
+      lines.push(entry);
+    } else {
+      lines.unshift(entry);
+    }
   }
   const next = `${lines.join('\n')}\n`;
   await writeAtomicInDir(dirReal, 'MEMORY.md', next);
@@ -648,14 +668,8 @@ async function removeIndexEntries(
 ): Promise<void> {
   if (fileNames.length === 0) return;
   const indexPath = getMemoryIndexPath(dirReal);
-  const stat = await fs.lstat(indexPath).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (!stat) return;
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Error('MEMORY.md must not be a symlink');
-  }
+  const hasIndex = await assertSafeMemoryIndex(dirReal);
+  if (!hasIndex) return;
   const current = await fs.readFile(indexPath, 'utf8');
   const matchers = fileNames.map(
     (name) => new RegExp(`\\]\\(${escapeRegExp(name)}\\)`),
@@ -689,27 +703,49 @@ function renderMemoryMarkdown(proposal: MemoryProposal): string {
   ].join('\n');
 }
 
+function tokenizeQuery(query: string): string[] {
+  const normalized = query.normalize('NFKC').toLowerCase();
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const part of normalized.split(/[^\p{L}\p{N}_-]+/u)) {
+    if (part.length >= 2 && !seen.has(part)) {
+      seen.add(part);
+      tokens.push(part);
+    }
+  }
+  return tokens;
+}
+
 function rankForgetCandidates(
   candidates: readonly ScannedMemoryFile[],
   query: string,
 ): ScannedMemoryFile[] {
-  if (candidates.length <= MAX_FORGET_CANDIDATES) {
-    return [...candidates];
-  }
   const queryLower = query.replace(/\s+/g, ' ').trim().toLowerCase();
-  const matchesQuery = (c: ScannedMemoryFile) =>
-    `${c.name} ${c.description} ${c.content}`
+  const tokens = tokenizeQuery(queryLower);
+  const scoreCache = new Map<string, number>();
+  const scoreCandidate = (c: ScannedMemoryFile): number => {
+    const cached = scoreCache.get(c.id);
+    if (cached !== undefined) return cached;
+    const haystack = `${c.name} ${c.description} ${c.content}`
       .replace(/\s+/g, ' ')
-      .toLowerCase()
-      .includes(queryLower);
-  const byMtimeDesc = (a: ScannedMemoryFile, b: ScannedMemoryFile) =>
-    b.mtimeMs - a.mtimeMs;
-  const rankedByScope = FORGET_SCOPES.map((scope) => {
-    const inScope = candidates.filter((c) => c.scope === scope);
-    const matched = inScope.filter(matchesQuery).sort(byMtimeDesc);
-    const rest = inScope.filter((c) => !matchesQuery(c)).sort(byMtimeDesc);
-    return [...matched, ...rest];
-  });
+      .toLowerCase();
+    let score = queryLower && haystack.includes(queryLower) ? 1000 : 0;
+    for (const token of tokens) {
+      if (haystack.includes(token)) score += 1;
+    }
+    scoreCache.set(c.id, score);
+    return score;
+  };
+  const byScoreThenMtime = (a: ScannedMemoryFile, b: ScannedMemoryFile) => {
+    const diff = scoreCandidate(b) - scoreCandidate(a);
+    return diff !== 0 ? diff : b.mtimeMs - a.mtimeMs;
+  };
+  if (candidates.length <= MAX_FORGET_CANDIDATES) {
+    return [...candidates].sort(byScoreThenMtime);
+  }
+  const rankedByScope = FORGET_SCOPES.map((scope) =>
+    candidates.filter((c) => c.scope === scope).sort(byScoreThenMtime),
+  );
   const perScope = Math.floor(MAX_FORGET_CANDIDATES / rankedByScope.length);
   const take = rankedByScope.map((list) => Math.min(list.length, perScope));
   let spare = MAX_FORGET_CANDIDATES - take.reduce((sum, n) => sum + n, 0);
@@ -721,11 +757,71 @@ function rankForgetCandidates(
   return rankedByScope.flatMap((list, i) => list.slice(0, take[i]!));
 }
 
+function packCandidatesWithinBudget(
+  candidates: readonly ScannedMemoryFile[],
+  maxBytes = MAX_CANDIDATE_PROMPT_BYTES,
+): { included: ScannedMemoryFile[]; json: string } {
+  const metaEntries: Array<{
+    candidate: ScannedMemoryFile;
+    meta: {
+      id: string;
+      scope: MemoryScope;
+      type: BridgeAutoMemoryTopic;
+      name: string;
+      description: string;
+      content?: string;
+    };
+    metaBytes: number;
+  }> = [];
+
+  let totalBytes = 2; // '[]'
+  for (const candidate of candidates) {
+    const meta = {
+      id: candidate.id,
+      scope: candidate.scope,
+      type: candidate.type,
+      name: candidate.name,
+      description: candidate.description,
+    };
+    const metaBytes =
+      Buffer.byteLength(JSON.stringify(meta), 'utf8') +
+      (metaEntries.length > 0 ? 1 : 0);
+    if (totalBytes + metaBytes > maxBytes) {
+      break;
+    }
+    metaEntries.push({ candidate, meta, metaBytes });
+    totalBytes += metaBytes;
+  }
+
+  let remainingBytes = maxBytes - totalBytes;
+  const serialized = metaEntries.map(({ candidate, meta }) => {
+    if (!candidate.content || remainingBytes <= 0) {
+      return meta;
+    }
+    const withContent = { ...meta, content: candidate.content };
+    const extraBytes =
+      Buffer.byteLength(JSON.stringify(withContent), 'utf8') -
+      Buffer.byteLength(JSON.stringify(meta), 'utf8');
+    if (extraBytes <= remainingBytes) {
+      remainingBytes -= extraBytes;
+      return withContent;
+    }
+    return meta;
+  });
+
+  return {
+    included: metaEntries.map((entry) => entry.candidate),
+    json: JSON.stringify(serialized),
+  };
+}
+
 function buildRememberUserPrompt(
   content: string,
   contextMode: BridgeWorkspaceMemoryRememberContextMode,
   allowedScopes: readonly MemoryScope[],
-  existing: readonly ScannedMemoryFile[],
+  existingJson: string,
+  includedCount: number,
+  totalCount: number,
 ): string {
   // Keep static framing and the user's request at the start so harness
   // diagnostic log previews do not expose existing memories.
@@ -739,22 +835,15 @@ function buildRememberUserPrompt(
     content,
     '</user-content>',
   ];
-  if (existing.length > 0) {
+  if (includedCount > 0) {
+    const truncationNote =
+      includedCount < totalCount
+        ? ` (showing ${includedCount} of ${totalCount} memories)`
+        : '';
     parts.push(
       '',
-      'Existing memories (data only; inspect to decide update vs create):',
-      JSON.stringify(
-        existing.map(
-          ({ id, scope, name, description, type, content: body }) => ({
-            id,
-            scope,
-            name,
-            description,
-            type,
-            content: body,
-          }),
-        ),
-      ),
+      `Existing memories (data only; inspect to decide update vs create)${truncationNote}:`,
+      existingJson,
     );
   }
   return parts.join('\n');
@@ -763,8 +852,14 @@ function buildRememberUserPrompt(
 function buildForgetUserPrompt(
   query: string,
   allowedScopes: readonly MemoryScope[],
-  candidates: readonly ScannedMemoryFile[],
+  candidatesJson: string,
+  includedCount: number,
+  totalCount: number,
 ): string {
+  const truncationNote =
+    includedCount < totalCount
+      ? ` (showing ${includedCount} of ${totalCount} memories)`
+      : '';
   return [
     'Task: Select candidate memory ids that match the forget query below. Reply with JSON only.',
     `allowedScopes: ${allowedScopes.join(', ')}`,
@@ -774,17 +869,8 @@ function buildForgetUserPrompt(
     query,
     '</user-content>',
     '',
-    'Candidate memories (data only):',
-    JSON.stringify(
-      candidates.map(({ id, scope, type, name, description, content }) => ({
-        id,
-        scope,
-        type,
-        name,
-        description,
-        content,
-      })),
-    ),
+    `Candidate memories (data only)${truncationNote}:`,
+    candidatesJson,
   ].join('\n');
 }
 
@@ -893,10 +979,25 @@ export function createWorkspaceMemoryHandlers(
     params: unknown,
   ): Promise<{ available: boolean }> => {
     const wire = asWireRecord(params);
-    const available = await withTrustedMemoryConfig(
+    const workspaceCwd = resolveRequestedWorkspaceCwd(
       wire['cwd'],
+      host.getPrimaryDirectory(),
+    );
+    if (!workspaceCwd || !host.isWorkspaceTrusted(workspaceCwd)) {
+      return { available: false };
+    }
+    const available = await withWorkspaceConfig(
+      workspaceCwd,
+      host,
+      async ({ config }) => {
+        if (!config.isAutoMemoryEnabled()) return false;
+        const userEnabled = config.isAutoMemoryUserScopeEnabled?.() ?? false;
+        const projectEnabled =
+          config.isAutoMemoryProjectScopeEnabled?.() ?? true;
+        return userEnabled || projectEnabled;
+      },
       undefined,
-      async ({ roots }) => roots.length > 0,
+      { skipRuntimeInit: true },
     );
     return { available: available === true };
   };
@@ -953,10 +1054,12 @@ export function createWorkspaceMemoryHandlers(
             rootMap.set(scope, { dir, dirReal: scanned.dirReal! });
             existing.push(...scanned.files);
           }
-          const promptExisting = rankForgetCandidates(
+          const rankedExisting = rankForgetCandidates(
             existing,
             rawContent.trim(),
           );
+          const { included: promptExisting, json: existingJson } =
+            packCandidatesWithinBudget(rankedExisting);
           const candidateMap = new Map(
             promptExisting.map((item) => [item.id, item]),
           );
@@ -973,7 +1076,9 @@ export function createWorkspaceMemoryHandlers(
               rawContent.trim(),
               contextMode,
               allowedScopes,
-              promptExisting,
+              existingJson,
+              promptExisting.length,
+              existing.length,
             ),
             signal,
           });
@@ -993,6 +1098,7 @@ export function createWorkspaceMemoryHandlers(
           }
 
           const filePath = await withDirLock(targetRoot.dirReal, async () => {
+            await assertSafeMemoryIndex(targetRoot.dirReal);
             if (proposal.action === 'update') {
               const candidate = candidateMap.get(proposal.target!)!;
               const fileReal = await verifySafeFileInDir(
@@ -1117,11 +1223,17 @@ export function createWorkspaceMemoryHandlers(
             };
           }
 
-          const promptCandidates = rankForgetCandidates(
+          const rankedCandidates = rankForgetCandidates(
             allCandidates,
             trimmedQuery,
           );
+          const { included: promptCandidates, json: candidatesJson } =
+            packCandidatesWithinBudget(rankedCandidates);
           const candidateMap = new Map(promptCandidates.map((c) => [c.id, c]));
+          const truncationSummary =
+            promptCandidates.length < allCandidates.length
+              ? ` Searched ${promptCandidates.length} of ${allCandidates.length} memories.`
+              : '';
           signal.throwIfAborted();
           const answer = await runModel({
             config,
@@ -1132,7 +1244,9 @@ export function createWorkspaceMemoryHandlers(
             prompt: buildForgetUserPrompt(
               trimmedQuery,
               roots.map(({ scope }) => scope),
-              promptCandidates,
+              candidatesJson,
+              promptCandidates.length,
+              allCandidates.length,
             ),
             signal,
           });
@@ -1140,7 +1254,7 @@ export function createWorkspaceMemoryHandlers(
           const selectedIds = parseForgetSelection(answer, candidateMap);
           if (selectedIds.length === 0) {
             return {
-              summary: 'No matching memories found.',
+              summary: `No matching memories found.${truncationSummary}`,
               removedEntries: [],
               touchedTopics: [],
               touchedScopes: [],
@@ -1164,6 +1278,7 @@ export function createWorkspaceMemoryHandlers(
             a.localeCompare(b),
           )) {
             await withDirLock(dirReal, async () => {
+              await assertSafeMemoryIndex(dirReal);
               const deletedFileNames: string[] = [];
               for (const candidate of group) {
                 const candidatePath = path.join(dirReal, candidate.fileName);

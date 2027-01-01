@@ -1,0 +1,82 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { getConfigHomeDir } from '@qwen-code/core';
+import { qwenServeHost } from './serve-host.js';
+
+describe('qwenServeHost.resolveMemoryImportTarget', () => {
+  let root: string;
+  let projectDir: string;
+  let workspaceConfigDir: string;
+  let workspaceCliHome: string;
+
+  beforeEach(async () => {
+    root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-serve-host-mem-')),
+    );
+    projectDir = path.join(root, 'project');
+    workspaceConfigDir = path.join(root, 'ws-config');
+    workspaceCliHome = path.join(root, 'ws-cli-home');
+    await fs.mkdir(projectDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it('resolves harness target inside runtime QWEN_CONFIG_DIR without mutating process globals', async () => {
+    const beforeGlobal = getConfigHomeDir();
+    const target = await qwenServeHost.resolveMemoryImportTarget!(projectDir, {
+      ...process.env,
+      QWEN_CONFIG_DIR: workspaceConfigDir,
+    });
+
+    expect(target.layout).toBe('harness');
+    expect(target.anchorDir).toBe(workspaceConfigDir.normalize('NFC'));
+    expect(target.userDir).toBe(
+      path.join(workspaceConfigDir.normalize('NFC'), 'memory'),
+    );
+    expect(target.projectDir.startsWith(target.anchorDir + path.sep)).toBe(
+      true,
+    );
+    expect(target.projectDir.endsWith(path.sep + 'memory')).toBe(true);
+    expect(getConfigHomeDir()).toBe(beforeGlobal);
+  });
+
+  it('honors QWEN_CLI_HOME and HOME overrides from runtime env', async () => {
+    const fromCliHome = await qwenServeHost.resolveMemoryImportTarget!(
+      projectDir,
+      {
+        HOME: path.join(root, 'ignored-home'),
+        QWEN_CLI_HOME: workspaceCliHome,
+      },
+    );
+    expect(fromCliHome.anchorDir).toBe(
+      path.join(workspaceCliHome, '.qwen').normalize('NFC'),
+    );
+    expect(fromCliHome.userDir).toBe(
+      path.join(fromCliHome.anchorDir, 'memory'),
+    );
+
+    const customHome = path.join(root, 'custom-home');
+    const fromHome = await qwenServeHost.resolveMemoryImportTarget!(
+      projectDir,
+      {
+        HOME: customHome,
+      },
+    );
+    expect(fromHome.anchorDir).toBe(
+      path.join(customHome, '.qwen').normalize('NFC'),
+    );
+    expect(fromHome.projectDir.startsWith(fromHome.anchorDir + path.sep)).toBe(
+      true,
+    );
+  });
+});

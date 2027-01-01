@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
-import type { Config } from '@qwen-code/core';
+import { truncateIndexContent, type Config } from '@qwen-code/core';
 import {
   createWorkspaceMemoryHandlers,
   MAX_MEMORY_CONTENT_BYTES,
@@ -560,7 +560,12 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
         'utf8',
       );
 
-      // Concurrent creates with the same slug must produce two distinct files and both index lines.
+      // Barrier inside runModel so both requests enter withDirLock together.
+      let arrived = 0;
+      let releaseBarrier!: () => void;
+      const barrier = new Promise<void>((resolve) => {
+        releaseBarrier = resolve;
+      });
       const concurrentApi = setup({
         sessions: [
           {
@@ -573,7 +578,9 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
         ],
         runModel: async (req) => {
           const isFirst = req.prompt.includes('FIRST');
-          await new Promise((r) => setTimeout(r, isFirst ? 20 : 5));
+          arrived++;
+          if (arrived === 2) releaseBarrier();
+          await barrier;
           return JSON.stringify({
             action: 'create',
             scope: 'project',
@@ -707,6 +714,7 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
       );
       expect(index).toContain('keep.md');
       expect(index).not.toContain('](drop.md)');
+      expect(capturedPrompt.indexOf('Forget drop')).toBeGreaterThan(-1);
       expect(capturedPrompt.indexOf('Forget drop')).toBeLessThan(
         capturedPrompt.indexOf('Keep me.'),
       );
@@ -949,6 +957,9 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
       );
       expect(afterRemember).toContain('- [entry-250](entry-250.md)');
       expect(afterRemember).toContain('- [new-fact](new-fact.md)');
+      expect(truncateIndexContent(afterRemember)).toContain(
+        '- [new-fact](new-fact.md)',
+      );
 
       mode = 'forget';
       await api.forget({

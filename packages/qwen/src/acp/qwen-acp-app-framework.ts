@@ -79,7 +79,10 @@ export class QwenAcpAppFramework extends AcpAppFramework {
    * ready, without initializing hooks, MCP servers, or a transcript. Callers
    * must `dispose()` the returned `Config`.
    */
-  async createDetachedConfig(cwd: string): Promise<Config> {
+  async createDetachedConfig(
+    cwd: string,
+    options?: { readonly skipRuntimeInit?: boolean },
+  ): Promise<Config> {
     this.assertStarting();
     const resolvedCwd = path.resolve(cwd);
     await Promise.all([
@@ -140,22 +143,23 @@ export class QwenAcpAppFramework extends AcpAppFramework {
       flagHooks: {},
     });
     try {
-      await config.storage.initialize();
-      if (!settings.isTrusted) {
-        await config
-          .getModelProviderManager()
-          .replaceCustomProviders(settings.user.settings, {});
-      }
-      await config.getModelProviderManager().start();
-      try {
-        await config.reconcileModelWithListedModels({
-          modelsWereAwaited: false,
-          onInvalidCliModel: 'fallback',
-        });
-      } catch {
-        // Callers that only read settings/storage (e.g. availability) should
-        // still succeed when no auth/model is configured; model calls surface
-        // any real auth or model error directly.
+      if (!options?.skipRuntimeInit) {
+        await config.storage.initialize();
+        if (!settings.isTrusted) {
+          await config
+            .getModelProviderManager()
+            .replaceCustomProviders(settings.user.settings, {});
+        }
+        await config.getModelProviderManager().start();
+        try {
+          await config.reconcileModelWithListedModels({
+            modelsWereAwaited: false,
+            onInvalidCliModel: 'fallback',
+          });
+        } catch {
+          // Callers that only read settings/storage should still succeed when
+          // no auth/model is configured; model calls surface real errors.
+        }
       }
       return config;
     } catch (error) {
@@ -179,7 +183,8 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         sessionAccess: this.sessionAccess,
         skillHookTrust: this.skillHookTrust,
         updateMeta: tracker,
-        createDetachedConfig: (cwd) => this.createDetachedConfig(cwd),
+        createDetachedConfig: (cwd, options) =>
+          this.createDetachedConfig(cwd, options),
         flagSettings: this.input?.settings?.flag?.settings as
           | Record<string, unknown>
           | undefined,

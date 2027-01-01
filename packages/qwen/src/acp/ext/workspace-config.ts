@@ -10,6 +10,14 @@ import {
   getSessionAdmissionRoot,
 } from './workspace-mcp-control.js';
 
+export interface DetachedConfigOptions {
+  /**
+   * Skips storage/git and model-provider initialization for settings-only
+   * probes such as availability checks.
+   */
+  readonly skipRuntimeInit?: boolean;
+}
+
 export interface WorkspaceConfigHost {
   getActiveSessionIds(): readonly string[];
   getSessionConfig(sessionId: string): Config | undefined;
@@ -18,7 +26,10 @@ export interface WorkspaceConfigHost {
    * Builds a session-less `Config` for `cwd` with storage and model providers
    * ready (no hooks, MCP servers, or transcript). Callers must dispose it.
    */
-  createDetachedConfig?: (cwd: string) => Promise<Config>;
+  createDetachedConfig?: (
+    cwd: string,
+    options?: DetachedConfigOptions,
+  ) => Promise<Config>;
 }
 
 export interface ResolvedWorkspaceConfig {
@@ -88,6 +99,7 @@ export async function withWorkspaceConfig<T>(
   host: WorkspaceConfigHost,
   run: (resolved: ResolvedWorkspaceConfig) => Promise<T>,
   signal?: AbortSignal,
+  detachedOptions?: DetachedConfigOptions,
 ): Promise<T | undefined> {
   signal?.throwIfAborted();
   const effectiveCwd = resolveRequestedWorkspaceCwd(
@@ -107,7 +119,9 @@ export async function withWorkspaceConfig<T>(
   if (!host.createDetachedConfig) {
     return undefined;
   }
-  const detachedConfig = await host.createDetachedConfig(workspaceCwd);
+  const detachedConfig = detachedOptions
+    ? await host.createDetachedConfig(workspaceCwd, detachedOptions)
+    : await host.createDetachedConfig(workspaceCwd);
   try {
     signal?.throwIfAborted();
     return await run({

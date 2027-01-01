@@ -97,6 +97,7 @@ export function mountMemoryImportRoutes(
       pending = (async () => {
         const target = await getServeHost().resolveMemoryImportTarget?.(
           runtime.workspaceCwd,
+          runtime.env.effectiveEnv,
         );
         return new MemoryImportService({
           projectRoot: runtime.workspaceCwd,

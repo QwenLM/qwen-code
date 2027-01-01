@@ -131,10 +131,16 @@ describe('workspace memory import/plan', () => {
       ],
     };
     let capturedPrompt = '';
+    let capturedSystemPrompt = '';
     const host = makeHost({
       runModel: async (req) => {
         capturedPrompt = req.prompt;
-        return '```json\n' + JSON.stringify(plan) + '\n```';
+        capturedSystemPrompt = req.systemPrompt;
+        return (
+          'Consolidating 2 sources; {project-scoped} notes stay separate.\n```json\n' +
+          JSON.stringify(plan) +
+          '\n```'
+        );
       },
     });
 
@@ -151,6 +157,8 @@ describe('workspace memory import/plan', () => {
     );
 
     expect(result).toEqual(plan);
+    expect(capturedSystemPrompt).toContain('16,384 bytes');
+    expect(capturedPrompt.indexOf('I use pnpm')).toBeGreaterThan(-1);
     expect(capturedPrompt.indexOf('I use pnpm')).toBeLessThan(
       capturedPrompt.indexOf('user:cup.md'),
     );
@@ -311,27 +319,68 @@ describe('workspace memory import/plan', () => {
     }
   });
 
-  it('validates structured memory frontmatter rules', () => {
+  it('validates structured memory frontmatter rules with YAML parity to core', () => {
     expect(isValidStructuredMemoryDocument(VALID_DOC)).toBe(true);
+    // Block scalar, folded scalar, trailing comments, and unquoted # content.
     expect(
       isValidStructuredMemoryDocument(
         [
           '---',
-          'name: [URGENT] Prefers pnpm',
-          'description: "Prefers pnpm"',
-          'type: user',
+          'name: Fix #1 Prefers pnpm',
+          'description: |',
+          '  Prefers pnpm for JS packages',
+          'type: user # comment',
           'category: tech_stack',
           'keywords:',
-          '- "pnpm manager"',
-          '- "js packages"',
+          '  - "pnpm manager" # comment',
+          '  - "js packages"',
           'usage_scenarios:',
-          '- "installing deps"',
+          '  - "installing deps"',
           '---',
           '',
           'Always use pnpm.',
         ].join('\n'),
       ),
     ).toBe(true);
+    expect(
+      isValidStructuredMemoryDocument(
+        [
+          '---',
+          'name: Folded desc',
+          'description: >-',
+          '  Prefers pnpm for JS packages',
+          'type: user',
+          'category: tech_stack',
+          'keywords: ["pnpm manager", "js packages"]',
+          'usage_scenarios: ["installing deps"]',
+          '---',
+          '',
+          'Always use pnpm.',
+        ].join('\n'),
+      ),
+    ).toBe(true);
+    // Invalid YAML shapes rejected by core's parser.
+    expect(
+      isValidStructuredMemoryDocument(
+        VALID_DOC.replace('name: Prefers pnpm', 'name: [URGENT] Prefers pnpm'),
+      ),
+    ).toBe(false);
+    expect(
+      isValidStructuredMemoryDocument(
+        VALID_DOC.replace(
+          'keywords:\n  - "pnpm package manager"\n  - "javascript tooling"',
+          'keywords: [{a: 1}, "js packages"]',
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isValidStructuredMemoryDocument(
+        VALID_DOC.replace(
+          'name: Prefers pnpm',
+          'name: Prefers pnpm\nname: Duplicate',
+        ),
+      ),
+    ).toBe(false);
     expect(
       isValidStructuredMemoryDocument(
         VALID_DOC.replace('category: tech_stack', 'category: invented_cat'),

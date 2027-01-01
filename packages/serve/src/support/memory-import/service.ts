@@ -988,6 +988,7 @@ export class MemoryImportService {
   private async resolveOutputFile(
     root: string,
     relativePath: string,
+    scope: Scope = 'project',
   ): Promise<string | undefined> {
     if (!this.isHarnessTarget()) {
       return resolveTrustedMemoryFile(
@@ -1006,8 +1007,13 @@ export class MemoryImportService {
     }
     try {
       const rootStat = await fs.lstat(root);
-      if (rootStat.isSymbolicLink() || !rootStat.isDirectory())
+      if (rootStat.isSymbolicLink()) {
+        if (scope !== 'user') return undefined;
+        const targetStat = await fs.stat(root);
+        if (!targetStat.isDirectory()) return undefined;
+      } else if (!rootStat.isDirectory()) {
         return undefined;
+      }
       const rootReal = await fs.realpath(root);
       const filePath = path.join(rootReal, relativePath);
       const fileStat = await fs.lstat(filePath);
@@ -1022,6 +1028,77 @@ export class MemoryImportService {
       return undefined;
     }
   }
+  private async prepareHarnessPublishDir(
+    root: string,
+    scope: Scope,
+    anchor: string,
+  ): Promise<string> {
+    if (scope === 'user') {
+      const stat = await fs.lstat(root).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+          return undefined;
+        throw error;
+      });
+      if (stat) {
+        if (stat.isSymbolicLink()) {
+          const targetStat = await fs.stat(root).catch(() => undefined);
+          if (!targetStat?.isDirectory()) {
+            throw new ImportContextError(
+              'User memory root symlink must point to a directory.',
+            );
+          }
+          return fs.realpath(root);
+        }
+        if (!stat.isDirectory()) {
+          throw new ImportContextError('Memory root must be a directory.');
+        }
+        return fs.realpath(root);
+      }
+    }
+    const anchorStat = await fs.lstat(anchor).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    });
+    let anchorReal: string;
+    if (anchorStat) {
+      if (anchorStat.isSymbolicLink()) {
+        const targetStat = await fs.stat(anchor).catch(() => undefined);
+        if (!targetStat?.isDirectory()) {
+          throw new ImportContextError(
+            'Memory config home symlink must point to a directory.',
+          );
+        }
+        anchorReal = await fs.realpath(anchor);
+      } else if (anchorStat.isDirectory()) {
+        anchorReal = await fs.realpath(anchor);
+      } else {
+        throw new ImportContextError('Memory config home must be a directory.');
+      }
+    } else {
+      await fs.mkdir(anchor, { mode: 0o700, recursive: true });
+      anchorReal = await fs.realpath(anchor);
+    }
+    const rel = path.relative(anchor, root);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('Import path escapes runtime.');
+    }
+    const targetDir = rel ? path.join(anchorReal, rel) : anchorReal;
+    await privateDirectory(targetDir, anchorReal);
+    return fs.realpath(targetDir);
+  }
+  private async assertHarnessIndexSafe(rootReal: string): Promise<boolean> {
+    const indexPath = path.join(rootReal, 'MEMORY.md');
+    const stat = await fs.lstat(indexPath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (stat && (stat.isSymbolicLink() || !stat.isFile())) {
+      throw new ImportContextError(
+        'Memory import does not support a symlinked MEMORY.md index.',
+      );
+    }
+    return Boolean(stat);
+  }
   private async hasPublishedRecord(
     root: string,
     sourceId: string,
@@ -1030,10 +1107,11 @@ export class MemoryImportService {
     if (!this.isHarnessTarget()) {
       return exists(path.join(root, 'imported', sourceId));
     }
+    if (record.outputs.length === 0) return false;
     for (const output of record.outputs) {
-      if (await exists(path.join(root, output.relativePath))) return true;
+      if (!(await exists(path.join(root, output.relativePath)))) return false;
     }
-    return false;
+    return true;
   }
   private async updateIndexForOutputs(
     root: string,
@@ -1047,22 +1125,18 @@ export class MemoryImportService {
     if (outputs.length === 0) return;
     const rootReal = await fs.realpath(root);
     const indexPath = path.join(rootReal, 'MEMORY.md');
-    const stat = await fs.lstat(indexPath).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
-    });
-    if (stat && (stat.isSymbolicLink() || !stat.isFile())) {
-      throw new ImportContextError(
-        'Memory import does not support a symlinked MEMORY.md index.',
-      );
-    }
-    const current = stat ? await fs.readFile(indexPath, 'utf8') : '';
+    const hasIndex = await this.assertHarnessIndexSafe(rootReal);
+    const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
     const lines = current.split(/\r?\n/);
     while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
       lines.pop();
     }
     for (const output of outputs) {
-      const file = await this.resolveOutputFile(root, output.relativePath);
+      const file = await this.resolveOutputFile(
+        root,
+        output.relativePath,
+        scope,
+      );
       if (!file) continue;
       const raw = await fs.readFile(file, 'utf8');
       const parsed = parseExistingMemoryDocument(
@@ -1083,8 +1157,19 @@ export class MemoryImportService {
       );
       const matcher = new RegExp(`\\]\\(${escaped}\\)`);
       const idx = lines.findIndex((line) => matcher.test(line));
-      if (idx >= 0) lines[idx] = entry;
-      else lines.push(entry);
+      if (idx >= 0) {
+        lines[idx] = entry;
+      } else {
+        const candidate = [...lines, entry];
+        const fitsInLoadedWindow =
+          candidate.length <= 200 &&
+          Buffer.byteLength(candidate.join('\n'), 'utf8') <= 25_000;
+        if (fitsInLoadedWindow) {
+          lines.push(entry);
+        } else {
+          lines.unshift(entry);
+        }
+      }
     }
     const next = lines.length > 0 ? `${lines.join('\n')}\n` : '';
     heldLocks.getStore()?.throwIfAborted();
@@ -1107,7 +1192,19 @@ export class MemoryImportService {
         return { version: digest('[]'), existing: [] };
       }
       const stat = await fs.lstat(dir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      if (stat.isSymbolicLink()) {
+        if (scope !== 'user') {
+          throw new ImportContextError(
+            'Memory import does not support a symlinked memory root. Use a non-symlink memory root before retrying; existing memories were not changed.',
+          );
+        }
+        const targetStat = await fs.stat(dir).catch(() => undefined);
+        if (!targetStat?.isDirectory()) {
+          throw new ImportContextError(
+            'User memory root symlink must point to a directory.',
+          );
+        }
+      } else if (!stat.isDirectory()) {
         throw new ImportContextError(
           'Memory import does not support a symlinked memory root. Use a non-symlink memory root before retrying; existing memories were not changed.',
         );
@@ -1166,7 +1263,11 @@ export class MemoryImportService {
       async (signal) => {
         signal.throwIfAborted();
         this.options.assertActive();
-        if ((await exists(root)) && (await fs.lstat(root)).isSymbolicLink())
+        if (
+          (!harnessMode || section.scope !== 'user') &&
+          (await exists(root)) &&
+          (await fs.lstat(root)).isSymbolicLink()
+        )
           throw new ImportContextError(
             'Memory import does not support a symlinked memory root. Use a non-symlink memory root before retrying; existing memories were not changed.',
           );
@@ -1223,25 +1324,51 @@ export class MemoryImportService {
               }
               signal.throwIfAborted();
               this.options.assertActive();
-              await privateDirectory(root, publishAnchor);
+              const rootReal = await this.prepareHarnessPublishDir(
+                root,
+                section.scope,
+                publishAnchor,
+              );
+              await this.assertHarnessIndexSafe(rootReal);
               signal.throwIfAborted();
               this.options.assertActive();
               await assertCommit();
               heldLocks.getStore()?.throwIfAborted();
+              let destinationConflict = false;
               for (const output of previous.outputs) {
-                const stagedFile = path.join(
-                  stage,
-                  path.basename(output.relativePath),
-                );
-                const destination = path.join(root, output.relativePath);
-                if (
-                  (await exists(stagedFile)) &&
-                  !(await exists(destination))
-                ) {
-                  await moveFileAcrossFs(stagedFile, destination);
+                const destination = path.join(rootReal, output.relativePath);
+                if (await exists(destination)) {
+                  const resolved = await this.resolveOutputFile(
+                    root,
+                    output.relativePath,
+                    section.scope,
+                  );
+                  if (
+                    !resolved ||
+                    digest(await fs.readFile(resolved, 'utf8')) !==
+                      output.digest
+                  ) {
+                    destinationConflict = true;
+                    break;
+                  }
                 }
               }
-              await fs.rm(stage, { recursive: true, force: true });
+              if (!destinationConflict) {
+                for (const output of previous.outputs) {
+                  const stagedFile = path.join(
+                    stage,
+                    path.basename(output.relativePath),
+                  );
+                  const destination = path.join(rootReal, output.relativePath);
+                  if (
+                    (await exists(stagedFile)) &&
+                    !(await exists(destination))
+                  ) {
+                    await moveFileAcrossFs(stagedFile, destination);
+                  }
+                }
+                await fs.rm(stage, { recursive: true, force: true });
+              }
             }
           } else {
             const destination = path.join(root, 'imported', key);
@@ -1272,6 +1399,7 @@ export class MemoryImportService {
             const file = await this.resolveOutputFile(
               root,
               output.relativePath,
+              section.scope,
             );
             if (
               !file ||
@@ -1357,6 +1485,7 @@ export class MemoryImportService {
                 const file = await this.resolveOutputFile(
                   root,
                   output.relativePath,
+                  section.scope,
                 );
                 if (
                   !file ||
@@ -1448,10 +1577,18 @@ export class MemoryImportService {
         await writeJson(ledgerPath, ledger);
         signal.throwIfAborted();
         this.options.assertActive();
-        await privateDirectory(
-          harnessMode ? root : path.join(root, 'imported'),
-          publishAnchor,
-        );
+        const harnessRootReal = harnessMode
+          ? await this.prepareHarnessPublishDir(
+              root,
+              section.scope,
+              publishAnchor,
+            )
+          : undefined;
+        if (harnessRootReal) {
+          await this.assertHarnessIndexSafe(harnessRootReal);
+        } else {
+          await privateDirectory(path.join(root, 'imported'), publishAnchor);
+        }
         signal.throwIfAborted();
         this.options.assertActive();
         if ((await this.snapshot(section.scope)).version !== before.version) {
@@ -1463,18 +1600,33 @@ export class MemoryImportService {
         }
         await assertCommit();
         heldLocks.getStore()?.throwIfAborted();
-        if (harnessMode) {
+        if (harnessRootReal) {
           for (const output of outputs) {
-            const destination = path.join(root, output.relativePath);
+            const destination = path.join(harnessRootReal, output.relativePath);
             if (await exists(destination)) {
               throw new Error(
                 `Imported memory destination already exists: ${output.relativePath}`,
               );
             }
-            await moveFileAcrossFs(
-              path.join(stage, path.basename(output.relativePath)),
-              destination,
-            );
+          }
+          const moved: string[] = [];
+          try {
+            for (const output of outputs) {
+              const destination = path.join(
+                harnessRootReal,
+                output.relativePath,
+              );
+              await moveFileAcrossFs(
+                path.join(stage, path.basename(output.relativePath)),
+                destination,
+              );
+              moved.push(destination);
+            }
+          } catch (error) {
+            for (const dest of moved) {
+              await fs.rm(dest, { force: true }).catch(() => {});
+            }
+            throw error;
           }
           await fs.rm(stage, { recursive: true, force: true });
         } else {
