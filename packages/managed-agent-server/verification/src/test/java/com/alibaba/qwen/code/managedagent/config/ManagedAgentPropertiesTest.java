@@ -414,7 +414,7 @@ public class ManagedAgentPropertiesTest {
         // exceptions would go unchecked. 50 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(50);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(51);
     }
 
     @Test

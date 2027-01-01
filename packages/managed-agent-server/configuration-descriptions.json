@@ -123,6 +123,10 @@
     "qwen.managed-agent.telemetry": {
       "en": "Optional built-in OpenTelemetry distributed tracing and OTLP metrics export for the Managed Agent control plane, Session Store and Runtime Broker.",
       "zh": "Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenTelemetry 分布式追踪与 OTLP 指标导出。"
+    },
+    "qwen.managed-agent.wake-recovery": {
+      "en": "Background wake-recovery scanning for unowned Sessions with committed wake inputs (including self-paced `/loop` wakeups, monitors, channels, automations and parked actions): worker concurrency, bounded queue capacity, page drain depth and claim retry delay.",
+      "zh": "针对持有已提交唤醒输入但无写入者持有的 Session（含自定步调 `/loop`、监控、通道、定时自动化和审批停靠）的后台唤醒恢复扫描：工作线程并发、有界排队容量、单轮排空页数以及抢占重试间隔。"
     }
   },
   "properties": {
@@ -1070,10 +1074,30 @@
       "zh": "允许 Hosted Harness 挂起一个空闲 Session，前提是它的待处理输入全部是延后到期且未被尝试过的唤醒输入。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 会在 head 上记下最早的到期时间，唤醒恢复扫描在到期时加载该 Session，无需重放 journal。默认关闭。关闭后不再产生新的此类挂起；已带戳的 head 仍会在到期时投递。",
       "type": "boolean"
     },
+    "qwen.managed-agent.wake-recovery.claim-retry-delay": {
+      "en": "How long a claimed Session stays hidden in `ma_session_head.wake_retry_at` before another wake-recovery pass may claim it again after a transient load refusal or crash. Applies when `qwen.managed-agent.session-store.enabled` is true. Must be a positive duration; a bare number is seconds.",
+      "zh": "一次唤醒恢复抢占后，Session 在 `ma_session_head.wake_retry_at` 中保持延后重试的时长，用于避免瞬时加载拒绝或崩溃后的紧密重试。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须为正时长；不带单位的数字按秒解析。"
+    },
+    "qwen.managed-agent.wake-recovery.page-size": {
+      "en": "Maximum number of candidate Sessions fetched per wake-recovery discovery page. Applies when `qwen.managed-agent.session-store.enabled` is true. Must be at least `1`.",
+      "zh": "唤醒恢复每页最多拉取的候选 Session 数量。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须至少为 `1`。"
+    },
+    "qwen.managed-agent.wake-recovery.pages-per-scan": {
+      "en": "Maximum number of non-empty discovery pages drained within one wake-recovery scan tick while worker slots remain available. Higher values drain synchronized `/loop` bursts without waiting for the next `scan-delay`. Must be at least `1`.",
+      "zh": "单轮唤醒恢复扫描在工作槽位有余量时最多连续排空的非空候选页数。增大该值可在不等待下一轮 `scan-delay` 的情况下消化集中到期的 `/loop` 突发。必须至少为 `1`。"
+    },
+    "qwen.managed-agent.wake-recovery.queue-capacity": {
+      "en": "Bounded queue depth of the dedicated wake-recovery worker pool. The scanner reserves slots up to `threads + queue-capacity` before claiming Sessions in SQL so saturated replicas stop claiming instead of delaying unclaimed work. Must be at least `1`.",
+      "zh": "唤醒恢复专用工作线程池的有界队列容量。扫描器在 SQL 抢占前按 `threads + queue-capacity` 预占槽位，副本饱和时停止抢占，避免无谓推迟未执行任务。必须至少为 `1`。"
+    },
     "qwen.managed-agent.wake-recovery.scan-delay": {
-      "en": "How long the wake recovery scan waits between passes; each pass finds up to eight Sessions holding committed inputs that no writer owns and reattaches them so their wake runs. Runs only with `qwen.managed-agent.session-store.enabled` and an available Hosted Harness. Accepts a duration such as `2s`; a plain number is milliseconds.",
-      "zh": "唤醒恢复扫描两次运行之间的间隔；每次运行最多找出 8 个存有已提交输入但无写入者持有的 Session，并重新挂接以运行其唤醒。仅在开启 `qwen.managed-agent.session-store.enabled` 且 Hosted Harness 可用时运行。接受 `2s` 这类时长；不带单位的数字按毫秒计。",
+      "en": "How long the wake recovery scan waits between passes; each pass drains up to `pages-per-scan` pages of `page-size` Sessions holding committed inputs that no writer owns and reattaches them asynchronously on `wakeRecoveryExecutor`. Runs only with `qwen.managed-agent.session-store.enabled` and an available Hosted Harness. Accepts a duration such as `2s`; a plain number is milliseconds.",
+      "zh": "唤醒恢复扫描两次运行之间的间隔；每轮在工作槽位充足时最多连续排空 `pages-per-scan` 页（每页 `page-size` 条）存有已提交输入但无写入者持有的 Session，并在 `wakeRecoveryExecutor` 上异步重新挂接以运行唤醒。仅在开启 `qwen.managed-agent.session-store.enabled` 且 Hosted Harness 可用时运行。接受 `2s` 这类时长；不带单位的数字按毫秒计。",
       "type": "duration"
+    },
+    "qwen.managed-agent.wake-recovery.threads": {
+      "en": "Number of worker threads in the dedicated wake-recovery pool (`wake-recovery-worker-`). Also bounds the per-tenant fair concurrency slice before waiting tenants are scanned on the same tick. Must be at least `1`.",
+      "zh": "唤醒恢复专用线程池（`wake-recovery-worker-`）的工作线程数，同时作为同轮扫描中优先让渡给其他等待租户前的单租户公平并发切片。必须至少为 `1`。"
     },
     "server.address": {
       "en": "The address the public HTTP listener binds to. A non-loopback address needs `qwen.managed-agent.auth.mode=signed`; under `auto` or `open` mode startup refuses it unless `qwen.managed-agent.auth.allow-insecure-bind` is true. When the Runtime Broker is enabled, a non-loopback address also requires a separate `qwen.managed-agent.internal-server.port`: the Broker's Spring routes must stay on the internal surface rather than the public ingress. While the internal routes share this listener (no `qwen.managed-agent.internal-server.port`) and the Session Store or tool publication is on, a non-loopback address also needs `qwen.managed-agent.session-store.binding-key` unless `qwen.managed-agent.auth.allow-insecure-bind` is true. The `managed-local` profile refuses any non-loopback address.",

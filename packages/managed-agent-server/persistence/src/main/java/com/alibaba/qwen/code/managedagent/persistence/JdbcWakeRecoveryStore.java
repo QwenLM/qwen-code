@@ -22,7 +22,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,8 +42,6 @@ public class JdbcWakeRecoveryStore
             "workflow", "automation", "session_message", "loop", "pr_event", "session_delegation");
     private static final int PROOF_REVISIONS = 32;
     static final long RETRY_MS = 30_000;
-    private static final String UNOWNED = " (h.state = 'SEALED' OR (h.state = 'ACTIVE'"
-            + " AND (h.writer_lease_until IS NULL OR " + HeadLiveness.writerLapsed("h") + ")))";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final ReentrantLock cacheLock = new ReentrantLock();
@@ -104,33 +101,16 @@ public class JdbcWakeRecoveryStore
         private long deferredUntil = Long.MAX_VALUE;
     }
 
+    @Override
     public List<Candidate> findPending(String defaultWorkspace, int limit) {
-        List<Candidate> candidates = new ArrayList<>(findPending(defaultWorkspace, limit, true));
-        if (candidates.size() < limit) {
-            candidates.addAll(findPending(defaultWorkspace, limit - candidates.size(), false));
-        }
-        return candidates;
+        return findPendingPage(defaultWorkspace, limit, Set.of(), Set.of(), null).candidates();
     }
 
-    private List<Candidate> findPending(String defaultWorkspace, int limit, boolean hinted) {
-        return jdbc.query("SELECT h.tenant_id, h.workspace_id, h.session_id, h.journal_revision,"
-                        + " h.committed_sequence, h.compacted_through_revision, s.parent_session_id,"
-                        + " s.parent_child_run_id, h.wake_seal_revision FROM ma_session_head h JOIN ma_session s ON"
-                        + " s.tenant_id = h.tenant_id AND s.session_id = h.session_id WHERE"
-                        + " h.head_kind = 'MANAGED_SESSION' AND h.is_wake_scan_pending = TRUE"
-                        + " AND h.compacted_through_revision = 0"
-                        + " AND h.is_wake_pending = ? AND h.wake_retry_at <= " + ManagedSchemaTime.SQL_NOW + " AND" + UNOWNED
-                        + " AND s.session_kind = 'PUBLIC' AND s.status = 'ACTIVE'"
-                        + " AND s.retired_at IS NULL"
-                        + " AND h.workspace_id = COALESCE(s.workspace_id, ?)"
-                        + " ORDER BY h.wake_retry_at, h.tenant_id, h.harness_session_id LIMIT ?",
-                (row, index) -> new Candidate(row.getString("tenant_id"), row.getString("workspace_id"),
-                        row.getString("session_id"), row.getLong("journal_revision"),
-                        row.getLong("committed_sequence"), row.getLong("compacted_through_revision"),
-                        row.getString("parent_session_id"), row.getString("parent_child_run_id"),
-                        Long.valueOf(row.getLong("journal_revision"))
-                                .equals(row.getObject("wake_seal_revision", Long.class))),
-                hinted, defaultWorkspace, limit);
+    @Override
+    public PendingPage findPendingPage(String defaultWorkspace, int limit,
+            Set<String> excludedKeys, Set<String> saturatedTenants, WakeCursor after) {
+        return WakeRecoveryQueries.findPendingPage(
+                jdbc, defaultWorkspace, limit, excludedKeys, saturatedTenants, after);
     }
 
     public TraceContext latestTurnTraceContext(Candidate candidate) {
@@ -142,7 +122,14 @@ public class JdbcWakeRecoveryStore
     }
 
     /** A durable delay survives a failed load or a process dying after this claim. */
+    @Override
     public boolean claim(Candidate candidate) {
+        return claim(candidate, RETRY_MS);
+    }
+
+    @Override
+    public boolean claim(Candidate candidate, long retryMillis) {
+        long delay = Math.max(1L, retryMillis);
         return Boolean.TRUE.equals(transactions.execute(status -> {
             // Match admission/lifecycle's Session-before-head lock order. An UPDATE
             // subquery would first lock the head, then wait for a shared Session lock.
@@ -154,15 +141,50 @@ public class JdbcWakeRecoveryStore
             if (session.isEmpty() || ManagedConfigStore.blocked(jdbc, candidate.tenantId(), candidate.sessionId())) {
                 return false;
             }
-            return jdbc.update("UPDATE ma_session_head h SET wake_retry_at = " + ManagedSchemaTime.SQL_NOW + " + " + RETRY_MS + " WHERE"
-                        + " h.tenant_id = ? AND"
+            return jdbc.update("UPDATE ma_session_head h SET wake_retry_at = LEAST(" + ManagedSchemaTime.SQL_NOW
+                        + " + ?, " + Long.MAX_VALUE + ") WHERE h.tenant_id = ? AND"
                         + " h.harness_session_id = ? AND h.workspace_id = ?"
                         + " AND h.head_kind = 'MANAGED_SESSION' AND h.journal_revision = ?"
                         + " AND h.compacted_through_revision = 0"
-                        + " AND h.is_wake_scan_pending = TRUE AND h.wake_retry_at <= " + ManagedSchemaTime.SQL_NOW + " AND" + UNOWNED,
-                candidate.tenantId(), candidate.sessionId(),
+                        + " AND h.is_wake_scan_pending = TRUE AND h.wake_retry_at <= " + ManagedSchemaTime.SQL_NOW
+                        + " AND" + WakeRecoveryQueries.UNOWNED,
+                delay, candidate.tenantId(), candidate.sessionId(),
                 candidate.workspaceId(), candidate.journalRevision()) == 1;
         }));
+    }
+
+    @Override
+    public long deferredUntil(Candidate candidate) {
+        cacheLock.lock();
+        try {
+            Proof cached = pendingProofs.get(candidate);
+            if (cached != null) {
+                if (!cached.complete && cached.deferred
+                        && cached.revision == candidate.journalRevision()
+                        && cached.deferredUntil > 0L && cached.deferredUntil < Long.MAX_VALUE) {
+                    return cached.deferredUntil;
+                }
+                return 0L;
+            }
+        } finally {
+            cacheLock.unlock();
+        }
+        var rows = jdbc.query("SELECT scanned_revision, deferred_until FROM ma_wake_recovery_proof"
+                        + " WHERE tenant_id = ? AND session_id = ? AND workspace_id = ?"
+                        + " AND target_journal_revision = ? AND target_committed_sequence = ?",
+                (row, index) -> {
+                    long scanned = row.getLong("scanned_revision");
+                    long until = row.getLong("deferred_until");
+                    return !row.wasNull() && scanned == candidate.journalRevision() && until > 0L ? until : 0L;
+                },
+                candidate.tenantId(), candidate.sessionId(), candidate.workspaceId(),
+                candidate.journalRevision(), candidate.committedSequence());
+        return rows.isEmpty() ? 0L : rows.getFirst();
+    }
+
+    @Override
+    public boolean deferUntil(Candidate candidate, long wakeAtMillis) {
+        return WakeRecoveryQueries.deferUntil(jdbc, transactions, candidate, wakeAtMillis);
     }
 
     /** An empty result yields a partial proof without certifying consumption. */
@@ -424,7 +446,8 @@ public class JdbcWakeRecoveryStore
                         + " WHERE h.tenant_id = ? AND"
                         + " h.harness_session_id = ? AND h.workspace_id = ? AND h.head_kind = 'MANAGED_SESSION'"
                         + " AND h.journal_revision = ? AND h.committed_sequence = ?"
-                        + " AND h.compacted_through_revision = 0 AND h.is_wake_scan_pending = TRUE AND" + UNOWNED
+                        + " AND h.compacted_through_revision = 0 AND h.is_wake_scan_pending = TRUE AND"
+                        + WakeRecoveryQueries.UNOWNED
                         + " AND s.session_kind = 'PUBLIC' AND s.status = 'ACTIVE'"
                         + " AND s.retired_at IS NULL"
                         + " AND (s.workspace_id IS NULL OR s.workspace_id = ?)",

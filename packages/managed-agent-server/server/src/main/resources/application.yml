@@ -71,6 +71,12 @@ qwen:
     side-queries-enabled: '${QWEN_MANAGED_AGENT_SIDE_QUERIES_ENABLED:false}'
     wake-dispatch:
       enabled: '${QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED:false}'
+    wake-recovery:
+      threads: '${QWEN_MANAGED_AGENT_WAKE_RECOVERY_THREADS:4}'
+      queue-capacity: '${QWEN_MANAGED_AGENT_WAKE_RECOVERY_QUEUE_CAPACITY:64}'
+      page-size: '${QWEN_MANAGED_AGENT_WAKE_RECOVERY_PAGE_SIZE:16}'
+      pages-per-scan: '${QWEN_MANAGED_AGENT_WAKE_RECOVERY_PAGES_PER_SCAN:4}'
+      claim-retry-delay: '${QWEN_MANAGED_AGENT_WAKE_RECOVERY_CLAIM_RETRY_DELAY:30s}'
     action-parking:
       enabled: '${QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED:false}'
       idle-delay: '${QWEN_MANAGED_AGENT_ACTION_PARKING_IDLE_DELAY:60s}'

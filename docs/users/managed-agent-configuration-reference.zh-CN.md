@@ -54,7 +54,6 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | `skill-disabling-enabled` | `QWEN_MANAGED_AGENT_SKILL_DISABLING_ENABLED` | 布尔 | `false` | 允许宿主通过 `disabled_skills` 为 Session 或单个 Turn 禁用 Skill：最多 128 个名称，总计不超过 8,192 个 UTF-8 字节。模型看不到被禁用的 Skill，调用会被拒绝，`/name` 不会加载它，已加载的 Skill 预先批准的工具会重新请求审批。名称匹配不区分大小写；Extension Skill 和 Extension 命令的名称去掉 Extension 前缀后也能匹配。凡是能向 Session 发送消息的调用方都能设置或替换该列表，因此终端用户若直接调用 API，也能修改它。它只控制 Agent 可以使用什么，不保护 Skill 的文件：Extension 中被禁用的 Skill 仍可通过文件工具和 Shell 读取。关闭后，之后受理的 Turn 不再带有列表，已存储的列表保留。要求 Harness 能力 `disabled-skills/1`。参见 [禁用 Skill 设计](../design/2026-12-30-managed-disabled-skills.zh-CN.md)。 |
 | `trusted-actor-header` | `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER` | 字符串 | *（空）* | 一个请求头名称（例如 `X-Qwen-Actor-Id`），在没有上游认证主体时，其值连同 `X-Qwen-Tenant-Id` 一起被信任为调用方的 actor ID。仅在 open 认证模式下使用；与 signed 模式同时配置时启动时拒绝。open 模式下开启 `qwen.managed-agent.runtime-broker.local-directory-import-enabled` 时必须设置本项。切勿在不可信客户端能访问服务端的环境中设置。为空时禁用。 |
 | `wake-dispatch.enabled` | `QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED` | 布尔 | `false` | 允许 Hosted Harness 挂起一个空闲 Session，前提是它的待处理输入全部是延后到期且未被尝试过的唤醒输入。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 会在 head 上记下最早的到期时间，唤醒恢复扫描在到期时加载该 Session，无需重放 journal。默认关闭。关闭后不再产生新的此类挂起；已带戳的 head 仍会在到期时投递。 |
-| `wake-recovery.scan-delay` | — | 时长 | `2s` | 唤醒恢复扫描两次运行之间的间隔；每次运行最多找出 8 个存有已提交输入但无写入者持有的 Session，并重新挂接以运行其唤醒。仅在开启 `qwen.managed-agent.session-store.enabled` 且 Hosted Harness 可用时运行。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
 
 ## `qwen.managed-agent.action-parking`
 
@@ -512,3 +511,16 @@ Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenT
 | `tenant-bytes` | — | 整数 | — | 单个租户在其所有 Session 的捕获中合计可预留的工具输出字节数；每次预留按其捕获大小加上固定的 `4784128` 字节开销计算。超出该值的预留会被拒绝。启用工具发布时必填，且至少为 `1`（否则启动时拒绝）。 |
 | `verification-bytes-per-second` | — | 整数 | — | 校验吞吐量下限（字节/秒）：校验期限为 `qwen.managed-agent.tool-publication.operation-timeout` 加上每校验这么多字节增加的一秒，且不得超过 `qwen.managed-agent.tool-publication.max-verification-timeout`。启用工具发布时必填，且至少为 `1`（否则启动时拒绝）。 |
 | `verification-concurrency` | `QWEN_MANAGED_AGENT_TOOL_PUBLICATION_VERIFICATION_CONCURRENCY` | 整数 | `2` | 对已接纳的发布操作进行校验的后台线程数。每个生产者操作在其输入保存后即返回 HTTP 202，由这些线程完成校验，客户端轮询结果。至少为 `1`（启用工具发布时，否则启动时拒绝）。 |
+
+## `qwen.managed-agent.wake-recovery`
+
+针对持有已提交唤醒输入但无写入者持有的 Session（含自定步调 `/loop`、监控、通道、定时自动化和审批停靠）的后台唤醒恢复扫描：工作线程并发、有界排队容量、单轮排空页数以及抢占重试间隔。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `claim-retry-delay` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_CLAIM_RETRY_DELAY` | 时长 | `30s` | 一次唤醒恢复抢占后，Session 在 `ma_session_head.wake_retry_at` 中保持延后重试的时长，用于避免瞬时加载拒绝或崩溃后的紧密重试。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须为正时长；不带单位的数字按秒解析。 |
+| `page-size` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_PAGE_SIZE` | 整数 | `16` | 唤醒恢复每页最多拉取的候选 Session 数量。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须至少为 `1`。 |
+| `pages-per-scan` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_PAGES_PER_SCAN` | 整数 | `4` | 单轮唤醒恢复扫描在工作槽位有余量时最多连续排空的非空候选页数。增大该值可在不等待下一轮 `scan-delay` 的情况下消化集中到期的 `/loop` 突发。必须至少为 `1`。 |
+| `queue-capacity` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_QUEUE_CAPACITY` | 整数 | `64` | 唤醒恢复专用工作线程池的有界队列容量。扫描器在 SQL 抢占前按 `threads + queue-capacity` 预占槽位，副本饱和时停止抢占，避免无谓推迟未执行任务。必须至少为 `1`。 |
+| `scan-delay` | — | 时长 | `2s` | 唤醒恢复扫描两次运行之间的间隔；每轮在工作槽位充足时最多连续排空 `pages-per-scan` 页（每页 `page-size` 条）存有已提交输入但无写入者持有的 Session，并在 `wakeRecoveryExecutor` 上异步重新挂接以运行唤醒。仅在开启 `qwen.managed-agent.session-store.enabled` 且 Hosted Harness 可用时运行。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
+| `threads` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_THREADS` | 整数 | `4` | 唤醒恢复专用线程池（`wake-recovery-worker-`）的工作线程数，同时作为同轮扫描中优先让渡给其他等待租户前的单租户公平并发切片。必须至少为 `1`。 |

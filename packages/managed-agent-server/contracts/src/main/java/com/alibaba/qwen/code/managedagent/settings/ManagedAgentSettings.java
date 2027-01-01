@@ -55,6 +55,10 @@ public interface ManagedAgentSettings {
     public Channels getChannels();
     public EventTransport getEventTransport();
 
+    default WakeRecovery getWakeRecovery() {
+        return new WakeRecovery() {};
+    }
+
     default Diagnostics getDiagnostics() {
         return () -> true;
     }
@@ -395,6 +399,23 @@ public interface ManagedAgentSettings {
     public interface Channels {
         public boolean isEnabled();
         public Duration getClaimLease();
+    }
+    public interface WakeRecovery {
+        default int getThreads() {
+            return 4;
+        }
+        default int getQueueCapacity() {
+            return 64;
+        }
+        default int getPageSize() {
+            return 16;
+        }
+        default int getPagesPerScan() {
+            return 4;
+        }
+        default Duration getClaimRetryDelay() {
+            return Duration.ofSeconds(30);
+        }
     }
     public interface EventTransport {
         public String getCapabilityProbeGroup();

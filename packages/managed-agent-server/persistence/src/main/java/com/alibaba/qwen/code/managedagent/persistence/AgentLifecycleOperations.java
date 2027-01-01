@@ -584,6 +584,7 @@ final class AgentLifecycleOperations {
                         + " tenant_id = ? AND session_id = ?",
                 archive ? "ARCHIVED" : LifecycleOperationNames.pendingStatus(kind), now, tenantId,
                 sessionId);
+        WakeRecoveryQueries.clearWakeIfArchived(jdbc, archive, tenantId, sessionId, now);
         JdbcManagedUserMessageStore.retireQueued(jdbc, tenantId, sessionId);
         ManagedSideQueryStore.cancelSession(jdbc, tenantId, sessionId);
         eventJournal.appendEvent(tenantId, sessionId, null,
@@ -726,6 +727,7 @@ final class AgentLifecycleOperations {
         if (operation.kind() == OperationKind.CLOSE || operation.kind() == OperationKind.DELETE) {
             JdbcHarnessPlacementStore.expireLifecycleClaim(jdbc, tenantId, sessionId);
         }
+        WakeRecoveryQueries.clearWakeOnTerminalSession(jdbc, tenantId, sessionId, now);
         JdbcManagedUserMessageStore.retireQueued(jdbc, tenantId, sessionId);
         jdbc.update(
                 "UPDATE ma_operation SET failure_code = NULL, phase = 'COMPLETED', state ="

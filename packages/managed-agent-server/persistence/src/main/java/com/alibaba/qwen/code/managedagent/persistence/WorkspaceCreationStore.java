@@ -406,6 +406,7 @@ public class WorkspaceCreationStore {
                         + " AND x.workspace_generation = (SELECT workspace_generation FROM ma_workspace"
                         + " WHERE tenant_id = ? AND workspace_id = ?) AND " + RECLAIMABLE,
                         clock.millis(), tenant, workspace, storage, tenant, workspace);
+                WakeRecoveryQueries.clearWakeOnClosedWorkspaceSessions(jdbc, tenant, workspace, clock.millis());
             }
             verifyExclusiveRoot(tenant, actor, workspace, storage, ".");
             if (jdbc.update("UPDATE ma_workspace SET state = 'REMOVED', gmt_modified = ? WHERE tenant_id = ?"
