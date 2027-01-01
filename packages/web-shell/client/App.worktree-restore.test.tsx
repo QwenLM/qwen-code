@@ -183,7 +183,7 @@ describe('App — retained worktree restore', () => {
       const { container } = renderApp({ language: 'zh-CN', onToast });
       await flush();
       const live = () =>
-        container.querySelector('[data-testid="retained-worktree-status"]');
+        document.querySelector('[data-testid="retained-worktree-status"]');
       const node = live();
       expect(node?.textContent).toBe('');
       expect(node?.getAttribute('aria-live')).toBe('polite');
@@ -258,7 +258,7 @@ describe('App — retained worktree restore', () => {
       await flush();
       const text = '当前工作区没有可用的 Worktree 快照';
       expect(
-        container.querySelector('[data-testid="retained-worktree-status"]')
+        document.querySelector('[data-testid="retained-worktree-status"]')
           ?.textContent,
       ).toBe(text);
       const banner = container.querySelector(

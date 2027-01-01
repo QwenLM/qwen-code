@@ -14,6 +14,7 @@ import {
   type CSSProperties,
   type MutableRefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   useActions,
   useConnection,
@@ -31,6 +32,7 @@ import {
 import type { UseComposerCoreOptions } from './hooks/useComposerCore.js';
 import { useI18n } from './i18n';
 import type { WebShellLanguage } from './i18n-language.js';
+import { useWebShellPortalRoot } from './portalRoot';
 import { isAbortError } from './utils/errorDetail';
 import styles from './App.module.css';
 
@@ -196,6 +198,7 @@ export function RetainedWorktreeBanner({
   language: WebShellLanguage;
 }) {
   const { t } = useI18n();
+  const portalRoot = useWebShellPortalRoot();
   const busy = retainedWorktree?.busy === true;
   const canRestore = retainedWorktree?.canRestore === true;
   const manualOnly = retainedWorktree?.manualOnly === true;
@@ -205,16 +208,20 @@ export function RetainedWorktreeBanner({
     : retainedWorktree && !canRestore
       ? t('sessionsOverview.restoreWorktreeUnavailable')
       : '';
+  const statusRegion = (
+    <span
+      className={styles.srOnly}
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="retained-worktree-status"
+      data-web-shell-retained-worktree-status=""
+    >
+      {announcement}
+    </span>
+  );
   return (
     <>
-      <span
-        className={styles.srOnly}
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="retained-worktree-status"
-      >
-        {announcement}
-      </span>
+      {portalRoot ? createPortal(statusRegion, portalRoot) : null}
       {retainedWorktree && !idle && (
         <div
           className={styles.composerActionTip}
