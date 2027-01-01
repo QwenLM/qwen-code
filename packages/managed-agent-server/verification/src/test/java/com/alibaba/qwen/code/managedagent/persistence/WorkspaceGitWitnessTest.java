@@ -51,6 +51,15 @@ class WorkspaceGitWitnessTest {
                 "hostId", "host", "bootId", "boot", "kind", "notDispatched");
     }
 
+    private void assertProofRequiresCheckoutWrite(Entry checkout, Map<String, Object> proof) {
+        assertThat(witness.verify(checkout, proof)).isTrue();
+        for (String operation : new String[] {"cloneStart", "cloneRetry", "cloneCancel", "fetch", "unknown", null}) {
+            var other = new Entry(checkout.tenant(), checkout.actor(), checkout.operationId(), checkout.generation(),
+                    checkout.state(), checkout.data(), operation);
+            assertThat(witness.verify(other, proof)).as("operation=%s", operation).isFalse();
+        }
+    }
+
     private static Map<String, Object> snapshot(String indexHash) {
         var snap = new HashMap<String, Object>();
         snap.put("head", "b".repeat(40));
@@ -127,7 +136,7 @@ class WorkspaceGitWitnessTest {
         cancelled.cancel();
         assertThatThrownBy(() -> cancelled.reserve(ROOT)).isInstanceOf(ManagedAgentException.class);
         var notDispatched = notDispatchedProof("op", cancelled);
-        assertThat(witness.verify(entry(cancelled, false), notDispatched)).isTrue();
+        assertProofRequiresCheckoutWrite(entry(cancelled, false), notDispatched);
         var cancelledExtraKey = new HashMap<>(notDispatched);
         cancelledExtraKey.put("extra", "x");
         assertThat(witness.verify(entry(cancelled, false), cancelledExtraKey)).isFalse();
@@ -179,7 +188,7 @@ class WorkspaceGitWitnessTest {
         when(domain.sealed()).thenReturn(true);
         var proof = Map.<String, Object>of("operationId", "op", "generation", 1, "executionId", attempt.executionId(),
                 "hostId", "host", "bootId", "boot", "kind", "exited", "isolationId", "unit");
-        assertThat(witness.verify(entry(attempt, true), proof)).isTrue();
+        assertProofRequiresCheckoutWrite(entry(attempt, true), proof);
         for (String state : new String[] {"pending", "cancelling", "succeeded", "blocked", "failed"}) {
             var otherState = new Entry("tenant", "actor", "op", 1, state, entry(attempt, true).data(), "stage");
             assertThat(witness.verify(otherState, proof)).isFalse();
@@ -211,10 +220,6 @@ class WorkspaceGitWitnessTest {
         assertThat(witness.verify(null, proof)).isFalse();
         assertThat(witness.verify(entry(attempt, true), null)).isFalse();
         assertThat(witness.verify(new Entry("tenant", "actor", "op", 1, "running", null, "stage"), proof)).isFalse();
-        for (String jobOperation : List.of("cloneStart", "cloneRetry")) {
-            var jobEntry = new Entry("tenant", "actor", "op", 1, "running", entry(attempt, true).data(), jobOperation);
-            assertThat(witness.verify(jobEntry, proof)).isFalse();
-        }
         var crossThreadEnd = new FutureTask<>(() -> {
             attempt.end();
             return true;
