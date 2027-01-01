@@ -842,6 +842,7 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
             try {
                 assertThatThrownBy(() -> files.discovery("tenant", "actor", workspace, "."))
                         .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getStatus()).isEqualTo(409);
                             assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
                             assertThat(error.getMessage()).isEqualTo("Discovery requires a local Workspace.");
                         });
