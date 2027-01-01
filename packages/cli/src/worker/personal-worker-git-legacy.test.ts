@@ -811,6 +811,13 @@ describe('personal worker workspace Git', () => {
       const swapped = await read('diff');
       expect(swapped.status).toBe(409);
       expect(swapped.body).not.toContain('OUTSIDE_PARENT_SECRET');
+      await rm(join(root, 'sub'));
+      await symlink(join(temp, 'nowhere'), join(root, 'dangling'));
+      git('add', 'dangling');
+      git('commit', '-qm', 'link');
+      await rm(join(root, 'dangling'));
+      await symlink('/outside-target', join(root, 'dangling'));
+      expect((await read('diff')).status).toBe(200);
     }
   });
 });

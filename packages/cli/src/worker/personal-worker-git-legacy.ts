@@ -613,9 +613,13 @@ async function inspect(
     if (operation === 'diff') {
       const realRoot = await realpath(root);
       const prefix = Buffer.from(`${realRoot}/`);
+      const rootPrefix = realRoot.endsWith(sep)
+        ? realRoot
+        : `${realRoot}${sep}`;
       const assertTrackedPaths = async () => {
         for (const path of paths) {
-          const file = Buffer.concat([prefix, Buffer.from(path, 'latin1')]);
+          const rel = Buffer.from(path, 'latin1');
+          const file = Buffer.concat([prefix, rel]);
           const info = await lstat(file, {
             bigint: true,
           }).catch((error: NodeJS.ErrnoException) => {
@@ -626,8 +630,18 @@ async function inspect(
           });
           if (!info) continue;
           if (info.isFile() && info.nlink !== 1n) throw new Error();
-          const resolved = await realpath(file).catch(() => undefined);
-          if (!resolved || !resolved.startsWith(realRoot + sep))
+          const slash = path.lastIndexOf('/');
+          const parentRel = slash < 0 ? '' : path.slice(0, slash);
+          const parentReal = await realpath(
+            Buffer.concat([
+              Buffer.from(rootPrefix),
+              Buffer.from(parentRel, 'latin1'),
+            ]),
+          ).catch(() => undefined);
+          if (
+            !parentReal ||
+            (parentReal !== realRoot && !parentReal.startsWith(rootPrefix))
+          )
             throw new Error();
         }
       };
