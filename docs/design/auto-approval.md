@@ -12,6 +12,11 @@ The scheduler and ACP Session independently apply AUTO decisions. Execution stat
 - `coreToolScheduler.ts` projects `autoApproval` on outgoing calls without replacing internal objects used for pending identity checks. `tool-call-permission.ts` forwards the same review for replacement input. Each evaluation has a fresh ID; abort or supersession closes live work. Only the current review may apply a pending decision or transition the call after a hook. Direct allows use the call's effective approval mode, including AUTO in Plan. Consumers key by session, call and review ID and replace snapshots, never sum repeated frames.
 - `acp-tool-batch.ts` deduplicates scheduler snapshots; it and the separate `Session.ts` path skip plan-only TodoWrite and send optional `_meta.autoApproval` on ACP tool updates without changing tool status. A status-less frame carrying only `_meta.autoApproval` (no content/title/kind) is metadata-only: ACP bridges and IDE/TUI adapters skip it, while SDK protocol UI types, normalizer and transcript attach bounded fields to the matching tool block without creating a card or splitting text, holding the snapshot until the block exists. Both ordinary and metadata-only frames use the same subagent identity rules. Older peers can omit or ignore them. A fallback is not a denial; approval is not execution success. Missing usage is unknown, not zero.
 
+## Risk & Scope
+
+- The `serve` hosted harness calls `classifyAction` without a `review` for tool calls and loop wakeups. These decisions produce no `autoApproval` snapshot, so Web Shell cannot display them and per-session AUTO statistics exclude them.
+- The VS Code companion skips metadata-only `_meta.autoApproval` updates before invoking tool callbacks. Its tool cards do not show AUTO review progress or decisions.
+
 ## Acceptance and follow-up
 
 Verify fast allow, escalation, deadline fallback, partial usage, cancellation, concurrent pending rechecks in both response orders, colliding subagent call IDs and metadata merging with focused tests and a loopback ACP smoke test. Transport loss can omit intermediate snapshots. Historical backfill and presentation remain out of scope.

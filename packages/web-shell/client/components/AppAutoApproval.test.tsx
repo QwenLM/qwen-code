@@ -31,17 +31,20 @@ it.each([false, true])(
         testState.latestChatEditorProps!.onSelectMode!(mode),
       );
       await flush();
-      const calls: [{ type: string; text?: string }[]][] =
-        mockStore.dispatch.mock.calls;
-      expect(
-        calls
-          .flatMap(([events]) => events)
-          .filter(
-            (event) =>
-              event.type === 'status' &&
-              event.text?.startsWith('Auto mode enabled.'),
-          ),
-      ).toHaveLength(count);
+      const calls: [
+        { type: string; text?: string; clearActiveText?: boolean }[],
+      ][] = mockStore.dispatch.mock.calls;
+      const notices = calls
+        .flatMap(([events]) => events)
+        .filter(
+          (event) =>
+            event.type === 'status' &&
+            event.text?.startsWith('Auto mode enabled.'),
+        );
+      expect(notices).toHaveLength(count);
+      expect(notices.every((event) => event.clearActiveText === false)).toBe(
+        true,
+      );
     };
     await select('auto', 1);
     await select('auto', 1);

@@ -230,7 +230,7 @@ describe('agent launch approval', () => {
   });
 
   it.each([false, true])(
-    'omits the summary badge for a completed reviewing agent (compact: %s)',
+    'summarizes completed agents across the compact axis without a stale review badge (compact: %s)',
     (compactSummary) => {
       vi.useFakeTimers();
       vi.setSystemTime(1000);
@@ -266,9 +266,7 @@ describe('agent launch approval', () => {
       expect(summary.textContent).toContain(
         compactSummary ? 'Ran 2 agents' : 'Called 2 other tools',
       );
-      expect(
-        summary.querySelector('[data-testid="auto-approval-status"]'),
-      ).toBeNull();
+      expect(view.textContent).not.toContain('Reviewing');
     },
   );
 
@@ -340,7 +338,12 @@ describe('agent launch approval', () => {
             callId: 'agent-bg',
             status: 'in_progress',
             executionMode: 'background' as const,
-            autoApproval: reviewingSnapshot('bg-review'),
+            autoApproval: snapshot({
+              id: 'bg-approved',
+              source: 'policy',
+              result: 'approved',
+              stages: [],
+            }),
           },
         ]}
       />,
@@ -352,58 +355,8 @@ describe('agent launch approval', () => {
     expect(
       summary.querySelector('[data-testid="auto-approval-status"]'),
     ).toBeNull();
-  });
-
-  it('omits the parallel summary badge for completed or background agents', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1000);
-    const view = render(
-      <ParallelAgentsGroup
-        agents={[
-          {
-            ...tool,
-            callId: 'agent-review-done',
-            status: 'completed',
-            autoApproval: snapshot({
-              id: 'stale-review',
-              result: 'reviewing',
-              stages: [
-                {
-                  stage: 'fast',
-                  model: 'fast-model',
-                  status: 'running',
-                  startedAt: 1000,
-                },
-              ],
-            }),
-          },
-          {
-            ...tool,
-            callId: 'agent-bg',
-            status: 'in_progress',
-            executionMode: 'background' as const,
-            autoApproval: snapshot({
-              id: 'bg-review',
-              result: 'reviewing',
-              stages: [
-                {
-                  stage: 'fast',
-                  model: 'fast-model',
-                  status: 'running',
-                  startedAt: 1000,
-                },
-              ],
-            }),
-          },
-        ]}
-      />,
-    );
-    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
-    const summary = view.querySelector('button')!;
-    expect(summary.textContent).toContain('1/2');
-    expect(
-      summary.querySelector('[data-testid="auto-approval-status"]'),
-    ).toBeNull();
+    act(() => summary.click());
+    expect(view.textContent).not.toContain('Reviewing');
   });
 
   it('omits a stale reviewing disclosure for a completed agent when expanded', () => {
@@ -433,8 +386,12 @@ describe('agent launch approval', () => {
         ]}
       />,
     );
-    act(() => view.querySelector<HTMLButtonElement>('button')!.click());
     act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    const summary = view.querySelector<HTMLButtonElement>('button')!;
+    expect(
+      summary.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBeNull();
+    act(() => summary.click());
     expect(
       view.querySelector('[data-testid="auto-approval-details"]'),
     ).toBeNull();

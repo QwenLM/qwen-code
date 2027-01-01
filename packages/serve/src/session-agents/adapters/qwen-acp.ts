@@ -59,6 +59,7 @@ import type {
   BridgeClientRequestContext,
 } from '../../acp-session-bridge.js';
 import { AGENT_SESSION_SOURCE_TYPE } from '../../support/runtime/agent-session-source.js';
+import { isMetadataOnlyToolFrame } from '../../support/metadata-only-tool-frame.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 /** Idle time after which a hidden agent session is closed. */
@@ -472,17 +473,7 @@ export function createQwenAcpAdapter(
               update.sessionUpdate === 'tool_call_update') &&
             update.toolCallId
           ) {
-            if (
-              (update._meta?.['toolLifecycle'] !== undefined &&
-                update.status === undefined &&
-                update.content === undefined) ||
-              (update._meta?.['autoApproval'] !== undefined &&
-                update.status === undefined &&
-                update.content === undefined &&
-                update.title === undefined &&
-                update.kind === undefined)
-            )
-              continue;
+            if (isMetadataOnlyToolFrame(update)) continue;
             if (update.sessionUpdate === 'tool_call') segmentText = '';
             const previous = steps.get(update.toolCallId);
             const step: SessionAgentStep = {

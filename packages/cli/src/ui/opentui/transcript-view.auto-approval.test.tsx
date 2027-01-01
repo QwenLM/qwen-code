@@ -108,6 +108,45 @@ const toolItem = (overrides: Partial<LiveToolItem> = {}): LiveToolItem => ({
 });
 
 describe('OpenTuiTranscriptView autoApproval', () => {
+  it('keeps the full approval label for a one-call compact group', () => {
+    const group: HistoryItem = {
+      type: 'tool_group',
+      id: 1,
+      tools: [
+        {
+          name: 'ReadFile',
+          callId: 't1',
+          description: 'file.txt',
+          status: ToolCallStatus.Success,
+          resultDisplay: '',
+          confirmationDetails: undefined,
+        },
+      ],
+    };
+    const item = toolItem({
+      tool: 'ReadFile',
+      title: 'ReadFile',
+      done: true,
+      autoApproval: {
+        id: 'review-1',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      },
+    });
+    const view = render(
+      <OpenTuiTranscriptView
+        items={[{ ...item, canonicalHistoryItem: group }]}
+        availableWidth={120}
+      />,
+    );
+    expect(view.container.textContent).toContain(
+      'Auto · approved · classifier',
+    );
+    expect(view.container.textContent).not.toContain('Auto · 1/1');
+    view.unmount();
+  });
+
   it('summarizes only compact rows and keeps individual details on expansion', () => {
     const names = ['ReadFile', 'ReadFile', 'ReadFile', 'Shell'];
     const group: HistoryItem = {

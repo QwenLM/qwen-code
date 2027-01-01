@@ -69,6 +69,8 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 - 500 ms 只属于展示延迟，不能延迟执行或审批决策。
 - 工具行使用 memo，部分 group 内容保持挂载但隐藏，因此必须正确处理快照相等性和延迟计时器清理。
 - 通知是本地 transcript 反馈，不是持久化设置或 daemon 事件。
+- `serve` 的 hosted harness 在工具调用和循环唤醒时调用 `classifyAction` 不传入 `review`，因此这些 AUTO 决策不产生快照，无法在 Web Shell 中渲染。
+- VS Code companion 跳过仅携带 `_meta.autoApproval` 的元数据更新，不展示 AUTO 审批进度或决策。
 
 ## 验证计划
 

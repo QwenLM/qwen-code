@@ -31,6 +31,7 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 - SDK、CLI 展示、Web Shell、ACP transport、transcript 持久化、网络 telemetry、usage dashboard UI 或公开 usage-history record schema 的修改。
 - 参数、用户输入、思维链、原始模型错误或 classifier 文本的存储。
 - 把缺失 token 推断为零，或从通用 API 事件推导 AUTO 统计。
+- `serve` hosted harness 与循环唤醒的 AUTO 决策调用 `classifyAction` 时不传入 `review`，不发布 `autoApproval` 快照，因此不计入会话级 AUTO 统计。
 
 ## 方案
 
@@ -85,7 +86,7 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 - `packages/core/src/core/coreToolScheduler.ts` — 提供活跃会话 ID，缺失时从配置读取。
 - `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` 在创建审查时确定归属，传给 `onSnapshot(request, snapshot, sessionId)`。
 - `packages/core/src/permissions/auto-approval.test.ts` — 验证同一审查的所有帧都归属于创建审查时捕获的会话。
-- `packages/core/src/core/coreToolScheduler.test.ts` — 验证调度器在会话切换时的记录归属。
+- `packages/core/src/core/coreToolScheduler.auto-approval.test.ts` — 验证调度器在会话切换时的记录归属。
 - `packages/cli/src/acp-integration/session/Session.ts` — ACP 在创建审查时独立捕获会话 ID。
 - `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` 和 `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock 与记录测试。
 
@@ -97,7 +98,7 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 
 ## 验证计划
 
-- 在根目录运行 `npm run build && npm run typecheck` 后，在 `packages/core` 运行 `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.test.ts src/permissions/auto-approval.test.ts`。确认 `getAutoApprovalStatsForSession(sessionId)` 对重复帧只计一次，重置会清除目标会话的统计。
+- 在根目录运行 `npm run build && npm run typecheck` 后，在 `packages/core` 运行 `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.auto-approval.test.ts src/permissions/auto-approval.test.ts`。确认 `getAutoApprovalStatsForSession(sessionId)` 对重复帧只计一次，重置会清除目标会话的统计。
 - 在 `packages/cli` 运行 `npx vitest run src/acp-integration/session/session-todo.test.ts`。确认 ACP 按归属会话和调用 ID 记录这次 Auto 审查，且不发送工具审批更新。
 - 实现后完整检查 diff 两遍，包括 scheduler 和 ACP 记录回调。
 

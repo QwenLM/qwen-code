@@ -136,11 +136,15 @@ export function autoApprovalDisplay(
         : result === 'blocked' || result === 'cancelled'
           ? 'red'
           : 'dim';
+  const redundantReason =
+    source === 'blocked:destructive-command' &&
+    reasonCode === 'destructive_command';
   const detail = [
     source === 'fallback' && result === 'fallback'
       ? undefined
       : t(Object.hasOwn(sources, source) ? sources[source] : 'source'),
     reasonCode &&
+      !redundantReason &&
       t(Object.hasOwn(reasons, reasonCode) ? reasons[reasonCode] : 'reason'),
     snapshot.durationMs === undefined
       ? undefined

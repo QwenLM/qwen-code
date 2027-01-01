@@ -250,7 +250,10 @@ describe('supported language resolution', () => {
     'keeps every Auto approval label translated in $code',
     async ({ code }) => {
       const catalog = await loadCatalog(code);
+      // Mirrors the labels translated by opentui/auto-approval-ui.ts.
       for (const key of [
+        'Auto',
+        'Blocked',
         'reviewing',
         'approved',
         'fallback',
@@ -265,6 +268,7 @@ describe('supported language resolution', () => {
         'destructive command',
         'safety check',
         'ask rule',
+        'plan mode',
         'organization policy',
         'classifier unavailable',
         'external write',
@@ -275,7 +279,9 @@ describe('supported language resolution', () => {
         'repeatedly unavailable',
         'session denial limit',
         'fast',
+        'thinking',
         'main',
+        'unavailable',
         'input',
         'output',
         'total',

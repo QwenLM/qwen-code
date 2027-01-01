@@ -2493,6 +2493,22 @@ describe('OpenAIContentConverter', () => {
       }
     });
 
+    it('omits placeholder zeros when the gateway reports a nonzero total', () => {
+      const counts = {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 100,
+      };
+      for (const response of [
+        toLlm([], { usage: counts }),
+        usageChunk(withStreamParser(), counts),
+      ]) {
+        expect(response.usageMetadata?.promptTokenCount).toBeUndefined();
+        expect(response.usageMetadata?.candidatesTokenCount).toBeUndefined();
+        expect(response.usageMetadata?.totalTokenCount).toBe(100);
+      }
+    });
+
     it('distinguishes an absent cache field from an explicitly reported zero', () => {
       const convert = (extra: Record<string, unknown> = {}) =>
         toLlm([], {

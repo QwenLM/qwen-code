@@ -40,6 +40,7 @@ AUTO 审批决策已经以显式快照发布，但 OpenTUI CLI 工具 transcript
 - `packages/sdk-protocol/**`、Web Shell、ACP 协议合同、统计或 core 持久化 schema 改动。
 - 展示分类器 prompt、模型推理、分类器原始 reason、工具参数或原始执行错误作为 Auto 详情。
 - 改变审批策略或 `fallback` 的语义。
+- VS Code companion 工具卡：companion 跳过仅携带 `_meta.autoApproval` 的元数据更新，因此不展示 AUTO 审批进度或决策。
 
 ## 提议方案
 
@@ -59,7 +60,8 @@ Ink 的 `useReactToolScheduler` 将可选快照传给 `IndividualToolCallDisplay
 
 - `reviewing` 只有在审查持续约 500ms 后才有资格显示；标签包含 `Auto · reviewing` 和当前阶段。
 - 终态使用显式结果：`approved`、`blocked`、`fallback` 或 `cancelled`。
-- 来源使用紧凑的安全标签，例如 `classifier`、`fast path`、`destructive guard`、`policy` 或 `allow rule`；未知未来来源使用中性的 `source` 标签，不泄露内部值。
+- 终态来源标签为 `classifier`、`shell fast path`、`fast path`、`destructive guard`、`policy`、`allow rule` 和 `fallback`。未知来源显示 `source`。结果已是 `fallback` 时省略同名来源。
+- 将终态可选的 `reasonCode` 映射为本地化标签，如 `classifier unavailable`；未知原因码显示 `reason`。若来源已说明原因，则省略重复的原因标签：`blocked:destructive-command` 只显示 `destructive guard`，不再显示 `destructive command`。
 - 阶段行只显示 `fast`、`thinking` 和 `main`。阶段没有 model 或 token 字段时省略该字段。未知或缺失 token 省略；真实零值保留为 `0`。模型标识在显示前会去除终端控制序列并压平为单行。
 - 仅在存在时显示耗时，并使用现有 CLI duration 约定格式化。
 - 映射不读取 `tool-end.success`、`tool-end.summary`、确认结果、工具输出、args 或错误文本来创建 Auto 状态。
@@ -139,7 +141,7 @@ npx vitest run src/ui/hooks/useReactToolScheduler.test.tsx \
 - 只有提供真实 model/token 元数据时才显示；未知 token 隐藏，`0` 保留。
 - 同一调用的快照更新替换旧行；重复通知不重复卡片；取消保持显式。
 - 缺失/旧快照、普通人工确认和非 Auto 工具调用保持原有输出。
-- Auto 行不包含思维链、请求参数、分类器原始 reason 或原始执行错误。
+- `reasonCode` 仅显示为本地化原因标签，不重复来源。Auto 行不包含思维链、请求参数、分类器原始原因文本或原始执行错误。
 - 窄宽度渲染仍受限，不改变工具结果渲染。
 - Auto 进入提示不会在重渲染中重复。
 - 聚焦测试、build、typecheck、格式化/lint、可运行的 E2E 检查和自审结果在最终回复中如实记录。

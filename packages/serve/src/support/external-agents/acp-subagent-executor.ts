@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isMetadataOnlyToolFrame } from '../metadata-only-tool-frame.js';
 import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import {
@@ -965,17 +966,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
   }
 
   private updateTool(update: ToolCall | ToolCallUpdate): void {
-    if (
-      (update._meta?.['toolLifecycle'] !== undefined &&
-        update.status === undefined &&
-        update.content === undefined) ||
-      (update._meta?.['autoApproval'] !== undefined &&
-        update.status === undefined &&
-        update.content === undefined &&
-        update.title === undefined &&
-        update.kind === undefined)
-    )
-      return;
+    if (isMetadataOnlyToolFrame(update)) return;
     const callId = update.toolCallId;
     if (this.finishedTools.has(callId)) return;
     const previous = this.tools.get(callId);

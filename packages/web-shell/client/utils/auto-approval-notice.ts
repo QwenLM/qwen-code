@@ -10,6 +10,7 @@ interface AutoApprovalNoticeAction {
   type: 'status';
   promptId: string;
   text: string;
+  clearActiveText: false;
 }
 
 export function dispatchAutoApprovalNotice(
@@ -21,6 +22,7 @@ export function dispatchAutoApprovalNotice(
       type: 'status',
       promptId: `local-command:${randomUUID()}`,
       text,
+      clearActiveText: false,
     },
   ]);
 }

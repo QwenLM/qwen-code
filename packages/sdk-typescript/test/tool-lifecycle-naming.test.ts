@@ -778,11 +778,56 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
       ).toBeUndefined();
     });
 
-    it('clears pendingToolNameByCallId on rewind rebuild and freezes the map on returned snapshots', () => {
+    function pendingApproval(
+      toolCallId: string,
+      result: 'approved' | 'blocked' = 'approved',
+    ): DaemonUiEvent {
+      return {
+        type: 'tool.update',
+        toolCallId,
+        nameOnly: true,
+        autoApproval: {
+          id: '2f000000-0000-4000-8000-000000000004',
+          source: 'policy',
+          result,
+          stages: [],
+        },
+      };
+    }
+
+    it('refreshes pending approvals in place and evicts the oldest insertion at 256', () => {
+      const key = (callId: string) => JSON.stringify([null, callId]);
+      const full = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+        pendingApproval('z-first'),
+        ...Array.from({ length: 255 }, (_, i) => pendingApproval(String(i))),
+      ]);
+      expect(Object.keys(full.pendingAutoApprovalByCallId)).toHaveLength(256);
+      const refreshed = reduceDaemonTranscriptEvents(full, [
+        pendingApproval('0', 'blocked'),
+      ]);
+      const pending = refreshed.pendingAutoApprovalByCallId;
+      expect(Object.keys(pending)).toEqual(
+        Object.keys(full.pendingAutoApprovalByCallId),
+      );
+      expect(pending[key('z-first')]?.result).toBe('approved');
+      expect(pending[key('0')]?.result).toBe('blocked');
+
+      const overflow = reduceDaemonTranscriptEvents(refreshed, [
+        pendingApproval('255'),
+      ]);
+      const remaining = overflow.pendingAutoApprovalByCallId;
+      expect(Object.keys(remaining)).toHaveLength(256);
+      expect(remaining[key('z-first')]).toBeUndefined();
+      expect(remaining[key('0')]?.result).toBe('blocked');
+      expect(remaining[key('255')]?.result).toBe('approved');
+    });
+
+    it('clears pending tool names and approvals on rewind and freezes both maps', () => {
       const withUserAndParked = reduceDaemonTranscriptEvents(
         createDaemonTranscriptState({ now: 1 }),
         [
           { type: 'user.text.delta', text: 'hello' },
+          pendingApproval('stale-call'),
           ...normalizeDaemonEvent(
             lifecycleEnvelope({
               id: 2,
@@ -794,6 +839,12 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
         { now: 1 },
       );
 
+      expect(
+        Object.keys(withUserAndParked.pendingAutoApprovalByCallId),
+      ).toEqual([JSON.stringify([null, 'stale-call'])]);
+      expect(
+        Object.isFrozen(withUserAndParked.pendingAutoApprovalByCallId),
+      ).toBe(true);
       expect(Object.isFrozen(withUserAndParked.pendingToolNameByCallId)).toBe(
         true,
       );
@@ -816,6 +867,8 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
         { now: 2 },
       );
 
+      expect(Object.keys(rewound.pendingAutoApprovalByCallId)).toHaveLength(0);
+      expect(Object.isFrozen(rewound.pendingAutoApprovalByCallId)).toBe(true);
       expect(Object.keys(rewound.pendingToolNameByCallId)).toHaveLength(0);
       expect(Object.isFrozen(rewound.pendingToolNameByCallId)).toBe(true);
 
@@ -835,6 +888,11 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
         }),
         { now: 3 },
       );
+      expect(afterRewindCreate.blocks[0]).toMatchObject({
+        kind: 'tool',
+        toolCallId: 'stale-call',
+      });
+      expect(afterRewindCreate.blocks[0]).not.toHaveProperty('autoApproval');
       expect(
         (afterRewindCreate.blocks[0] as DaemonToolTranscriptBlock).toolName,
       ).toBeUndefined();

@@ -3802,8 +3802,13 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     expect(fullAccess?.className).toContain('dropdownItemDanger');
     const labels = buttons.map((button) => button.textContent ?? '');
     expect(labels.some((label) => label.includes('(plan)'))).toBe(false);
-    for (const mode of ['default', 'auto-edit', 'auto', 'yolo']) {
-      expect(labels.some((label) => label.includes(`(${mode})`))).toBe(true);
+    for (const suffix of [
+      'default',
+      'auto-edit',
+      'automatic approval',
+      'yolo',
+    ]) {
+      expect(labels.some((label) => label.includes(`(${suffix})`))).toBe(true);
     }
     act(() =>
       buttons
@@ -3856,7 +3861,7 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     ).map((button) => button.textContent);
     expect(labels).toHaveLength(2);
     expect(labels[0]).toContain('(default)');
-    expect(labels[1]).toContain('(auto)');
+    expect(labels[1]).toContain('(automatic approval)');
   });
 
   it('disables the mode picker for an empty list', () => {

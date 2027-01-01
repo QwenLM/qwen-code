@@ -57,8 +57,13 @@ export async function classifySessionAutoMode<TResponse>(input: {
       denialState: ReturnType<Config['getAutoModeDenialState']>;
     }
 > {
-  const { actionFingerprint, fallback, ...classifierCtx } =
-    prepareAutoModeEvaluation(input.config, input.policyToolName, input.params);
+  const prepared = prepareAutoModeEvaluation(
+    input.config,
+    input.policyToolName,
+    input.params,
+  );
+  const { actionFingerprint, fallback, messages, trustedUserAnswers } =
+    prepared;
   const review = input.createReview();
   try {
     const decision = await input.wrapAutoReview(() =>
@@ -68,7 +73,8 @@ export async function classifySessionAutoMode<TResponse>(input: {
         pmForcedAsk: input.flow.pmForcedAsk,
         forceReview: input.forceReview,
         toolParams: input.params,
-        ...classifierCtx,
+        messages,
+        trustedUserAnswers,
         config: input.config,
         signal: input.abortSignal,
         skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
@@ -95,6 +101,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
       if (invalid) return { response: invalid };
     }
 
+    // Re-read after classification: concurrent calls may update denial state.
     const denialState = input.config.getAutoModeDenialState();
     const outcome = await input.firePermissionDenied(
       decision,

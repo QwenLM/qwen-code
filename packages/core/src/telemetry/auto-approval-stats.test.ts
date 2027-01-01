@@ -293,6 +293,29 @@ describe('AutoApprovalStatsStore', () => {
 });
 
 describe('UiTelemetryService AUTO approval stats', () => {
+  it('clears removed sessions and rejects late AUTO frames until reset', () => {
+    const service = new UiTelemetryService();
+    expect(service.recordAutoApproval('session', 'call-1', snapshot())).toBe(
+      true,
+    );
+    expect(service.getAutoApprovalStatsForSession('session').reviewCount).toBe(
+      1,
+    );
+
+    service.removeSession('session');
+    const cleared = service.getAutoApprovalStatsForSession('session');
+    expect(cleared.reviewCount).toBe(0);
+    expect(service.recordAutoApproval('session', 'call-2', snapshot())).toBe(
+      false,
+    );
+    expect(service.getAutoApprovalStatsForSession('session')).toEqual(cleared);
+
+    service.resetSession('session');
+    expect(service.recordAutoApproval('session', 'call-2', snapshot())).toBe(
+      true,
+    );
+  });
+
   it('attributes shell fast paths to the session that started the review', () => {
     let session = 'scheduler-a';
     const uiTelemetryService = new UiTelemetryService();

@@ -69,6 +69,8 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 - The 500 ms delay is a presentation delay only; it must not delay execution or approval decisions.
 - Tool rows are memoized and some group content is kept mounted but hidden, so both snapshot equality and delayed timer cleanup must be correct.
 - The notice is local transcript feedback, not a persistent setting or daemon event.
+- The `serve` hosted harness calls `classifyAction` without a `review` for tool calls and loop wakeups, so those AUTO decisions produce no snapshot and cannot render in Web Shell.
+- The VS Code companion skips metadata-only `_meta.autoApproval` updates and does not display AUTO review progress or decisions.
 
 ## Validation plan
 

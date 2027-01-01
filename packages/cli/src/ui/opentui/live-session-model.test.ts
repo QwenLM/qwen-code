@@ -166,10 +166,34 @@ describe('foldLiveEvent auto approval snapshots', () => {
     });
   });
 
-  it('keeps legacy tool items unchanged when no snapshot is present', () => {
-    expect(
-      foldLiveEvent([runningTool()], { type: 'info', text: 'legacy' })[0],
-    ).toEqual(runningTool());
+  it.each([
+    ['uses the canonical snapshot', autoApproval('reviewing')],
+    ['retains the live snapshot when absent from history', undefined],
+  ] as const)('tool-history %s', (_, canonical) => {
+    const live = { ...runningTool(), autoApproval: autoApproval('approved') };
+    const [item] = foldLiveEvent([live], {
+      type: 'tool-history',
+      pending: true,
+      item: {
+        type: 'tool_group',
+        id: 42,
+        tools: [
+          {
+            callId: live.id,
+            name: live.tool,
+            description: live.title,
+            status: ToolCallStatus.Pending,
+            resultDisplay: '',
+            confirmationDetails: undefined,
+            ...(canonical && { autoApproval: canonical }),
+          },
+        ],
+      },
+    });
+    expect(item).toMatchObject({
+      historyId: 42,
+      autoApproval: canonical ?? live.autoApproval,
+    });
   });
 });
 

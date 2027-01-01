@@ -41,7 +41,7 @@ export default {
   'consecutive blocks': 'последовательные блокировки',
   'repeatedly unavailable': 'многократно недоступно',
   'session denial limit': 'лимит отказов сеанса',
-  fast: 'быстро',
+  fast: 'быстрый',
   main: 'основной',
   input: 'ввод',
   total: 'всего',

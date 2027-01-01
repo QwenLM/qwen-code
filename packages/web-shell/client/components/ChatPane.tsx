@@ -1374,6 +1374,7 @@ export function ChatPane({
               type: 'status',
               promptId: `local-command:${randomUUID()}`,
               text: t('mode.auto.notice'),
+              clearActiveText: false,
             },
           ]);
         }

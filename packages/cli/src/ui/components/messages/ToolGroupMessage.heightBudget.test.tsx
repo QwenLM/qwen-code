@@ -144,7 +144,7 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
   });
 
   it.each([20, 16, 15])(
-    'preserves MCP headers and long results with Auto in a %i-row live frame',
+    'preserves MCP headers and results around Auto in a %i-row live frame',
     (height) => {
       const tools = Array.from({ length: 7 }, (_, index) => ({
         confirmationDetails: undefined,
@@ -170,12 +170,17 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
         />
       );
       const frame = renderWithArgsSetting(group, false).lastFrame() ?? '';
-      if (height === 15) expect(frame).not.toContain('Auto');
-      else expect(frame).toContain('Auto · 7/7 · 7 approved');
-      expect(frame.match(/result line/g)).toHaveLength(4);
+      const noAutoRow = height === 15;
       expect(frame.match(/row\d\b/g)).toEqual(
         tools.map((tool) => tool.description),
       );
+      if (noAutoRow) {
+        expect(frame).not.toContain('Auto');
+        expect(frame.match(/result line/g)).toHaveLength(8);
+        return;
+      }
+      expect(frame).toContain('Auto · 7/7 · 7 approved');
+      expect(frame.match(/result line/g)).toHaveLength(4);
       expect(frameLines(frame)).toBeLessThanOrEqual(height);
       const capped = renderWithArgsSetting(
         <Box
@@ -191,6 +196,39 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
       expect(capped.lastFrame()).toBe(frame);
     },
   );
+
+  it('keeps tool output intact when no Auto row can fit', () => {
+    const tool: IndividualToolCallDisplay = {
+      ...pendingBatch[0],
+      args: {},
+      status: ToolCallStatus.Success,
+      resultDisplay: 'alpha\nbeta\ngamma',
+      autoApproval: {
+        id: 'one',
+        source: 'policy',
+        result: 'approved',
+        stages: [],
+      },
+    };
+    const { lastFrame, unmount } = renderWithArgsSetting(
+      <ToolGroupMessage
+        groupId={1}
+        toolCalls={[tool]}
+        contentWidth={CONTENT_WIDTH}
+        isFocused
+        isPending={false}
+        availableTerminalHeight={3}
+      />,
+      false,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('alpha');
+    expect(frame).toContain('beta');
+    expect(frame).toContain('gamma');
+    expect(frame).not.toContain('Auto · approved');
+    expect(frame).not.toContain('lines hidden');
+    unmount();
+  });
 
   it('reserves Auto rows for a hidden reviewing snapshot until its delay elapses', async () => {
     vi.useFakeTimers();

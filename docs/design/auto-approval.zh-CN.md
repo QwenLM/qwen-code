@@ -12,6 +12,11 @@
 - `coreToolScheduler.ts` 在对外工具快照上投影 `autoApproval`，不替换 pending 身份检查依赖的内部对象。`tool-call-permission.ts` 为替换输入传递同一审批记录。每次评估有独立 ID，中止或被替代时结束活动阶段。只有当前审批可以应用等待项的决策或在钩子返回后改变调用状态。直接放行使用该次调用的实际审批模式，包括 Plan 下的 AUTO。消费者按会话、调用和审批 ID 覆盖快照，不累加重复帧。
 - `acp-tool-batch.ts` 对调度器快照去重；它与独立的 `Session.ts` 路径跳过仅展示为计划的 TodoWrite，通过 ACP 工具更新发送可选 `_meta.autoApproval`，不改变工具状态。仅携带 `_meta.autoApproval` 且无状态/内容/标题/类型的帧属于纯元数据帧：ACP 桥接与 IDE/TUI 适配器跳过它，SDK 协议 UI 类型、归一化和 transcript 将它附加到匹配工具块的有界字段上，不创建卡片或拆分文本，并在块尚不存在时暂存快照。普通帧和纯元数据帧使用相同的子代理身份解析规则。旧端可省略或忽略。回退不等于拒绝，批准不等于执行成功。用量缺失表示未知，不是零。
 
+## 风险与范围
+
+- `serve` 的 hosted harness 在工具调用和循环唤醒时调用 `classifyAction`，但不传入 `review`。这些决策不产生 `autoApproval` 快照，因此 Web Shell 无法展示，也不计入会话级 AUTO 统计。
+- VS Code companion 在触发工具回调前跳过仅携带 `_meta.autoApproval` 元数据的更新。其工具卡不展示 AUTO 审批进度或决策。
+
 ## 验收与后续
 
 用定向测试及回环 ACP 冒烟验证快速允许、升级、超时回退、部分用量、取消、并发重评的两种返回顺序、子代理调用 ID 冲突时的隔离与元数据归并。传输丢失可能漏掉中间快照。历史补录及展示不在范围内。

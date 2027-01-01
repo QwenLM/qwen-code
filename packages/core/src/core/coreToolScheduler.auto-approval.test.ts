@@ -91,10 +91,7 @@ function hookBus(
   return { request: vi.fn(respond) };
 }
 
-function makeToolRegistry(
-  tool: AnyDeclarativeTool | undefined,
-  overrides: Record<string, unknown> = {},
-): ToolRegistry {
+function makeToolRegistry(tool: AnyDeclarativeTool | undefined): ToolRegistry {
   return {
     getTool: () => tool,
     ensureTool: async () => tool,
@@ -108,7 +105,6 @@ function makeToolRegistry(
     discoverTools: async () => {},
     getAllTools: () => [],
     getToolsByServer: () => [],
-    ...overrides,
   } as unknown as ToolRegistry;
 }
 
@@ -481,6 +477,40 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
       expect(lastBatch(harness.onToolCallsUpdate)[0]?.status).toBe('scheduled');
     },
   );
+  it('projects a cancelled approval after setArgsInternal replaces the request', () => {
+    const { scheduler, onToolCallsUpdate } = pendingHarness('npm test');
+    const internal = scheduler as unknown as {
+      toolCalls: ToolCall[];
+      autoReviews: {
+        start: (request: ToolCallRequestInfo) => {
+          begin: (stage: 'fast', model: string, signal: AbortSignal) => void;
+        };
+      };
+      notifyToolCallsUpdate: () => void;
+      setArgsInternal: (
+        callId: string,
+        args: Record<string, unknown>,
+      ) => boolean;
+    };
+    const call = internal.toolCalls[0];
+    internal.toolCalls[0].tool = askingTool() as unknown as AnyDeclarativeTool;
+    const review = internal.autoReviews.start(call.request);
+    review.begin('fast', 'fast-model', new AbortController().signal);
+    internal.notifyToolCallsUpdate();
+    expect(lastBatch(onToolCallsUpdate)[0].autoApproval).toMatchObject({
+      result: 'reviewing',
+    });
+
+    internal.setArgsInternal('pending', { command: 'npm test -- --run' });
+    internal.notifyToolCallsUpdate();
+    const projected = lastBatch(onToolCallsUpdate)[0];
+    expect(projected.request.args).toEqual({ command: 'npm test -- --run' });
+    expect(projected.autoApproval).toMatchObject({
+      id: expect.any(String),
+      result: 'cancelled',
+    });
+  });
+
   it('records Auto reviews under the session captured at scheduling', async () => {
     const { uiTelemetryService } = await import('../telemetry/uiTelemetry.js');
     const owner = 'auto-schedule-owner';

@@ -40,6 +40,7 @@ AUTO approval decisions are already published as explicit snapshots, but the Ope
 - `packages/sdk-protocol/**`, Web Shell, ACP protocol contracts, statistics, or persisted core schema changes.
 - Displaying classifier prompts, model reasoning, classifier raw reason text, tool arguments, or raw execution errors as Auto details.
 - Changing approval policy or the meaning of `fallback`.
+- VS Code companion tool cards: the companion skips metadata-only `_meta.autoApproval` updates, so it does not show AUTO review progress or decisions.
 
 ## Proposed solution
 
@@ -59,7 +60,8 @@ Introduce pure CLI UI helpers that map a snapshot to a safe display model:
 
 - `reviewing` is eligible for display only after the snapshot has remained in review for about 500 ms; its label includes `Auto · reviewing` and the current stage.
 - A terminal result uses the exact explicit result: `approved`, `blocked`, `fallback`, or `cancelled`.
-- The source is rendered as a compact safe label such as `classifier`, `fast path`, `destructive guard`, `policy`, or `allow rule`; unknown future source values use a neutral `source` label rather than leaking raw internals.
+- Terminal source labels are `classifier`, `shell fast path`, `fast path`, `destructive guard`, `policy`, `allow rule`, and `fallback`. Unknown sources use `source`. Omit the `fallback` source when the result already says `fallback`.
+- Map an optional terminal `reasonCode` to a translated label, such as `classifier unavailable`, or `reason` for an unknown code. Omit a redundant reason when the source already explains it: `blocked:destructive-command` needs only `destructive guard`, not a second `destructive command` label.
 - Stage rows show `fast`, `thinking`, and `main` only. A stage with no model or token field omits that field. Unknown or missing token values are omitted; a real zero remains visible as `0`. Model identifiers are flattened to one line with terminal control sequences stripped before display.
 - Duration is shown only when present and is formatted using the existing CLI duration conventions.
 - The mapping never reads `tool-end.success`, `tool-end.summary`, confirmation resolution, tool output, args, or error text to create an Auto status.
@@ -139,7 +141,7 @@ npx vitest run src/ui/hooks/useReactToolScheduler.test.tsx \
 - Real model and token metadata appears only when supplied; unknown tokens are hidden and `0` remains visible.
 - Snapshot updates for one call replace the prior row state; duplicate notifications do not duplicate cards; cancellation stays explicit.
 - Missing/legacy snapshots, ordinary manual confirmations, and non-Auto tool calls have the previous output.
-- No Auto row contains chain-of-thought, request parameters, raw classifier reasons, or raw execution errors.
+- A supplied `reasonCode` appears only as a translated reason label and never repeats the source. No Auto row contains chain-of-thought, request parameters, raw classifier reasons, or raw execution errors.
 - Narrow-width rendering remains bounded and does not alter tool result rendering.
 - Auto entry notices are not repeated on rerender.
 - Focused tests, build, typecheck, formatting/lint, E2E checks where runnable, and self-audit complete with results recorded in the final response.

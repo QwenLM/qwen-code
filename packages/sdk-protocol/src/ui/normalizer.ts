@@ -1508,7 +1508,9 @@ function parseAutoApproval(value: unknown) {
   const { id, source, result, stages, reasonCode, durationMs } = value;
   if (
     typeof id !== 'string' ||
-    !/^[a-f0-9-]{36}$/i.test(id) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      id,
+    ) ||
     !Array.isArray(stages) ||
     stages.length > 2
   )

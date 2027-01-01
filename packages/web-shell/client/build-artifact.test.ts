@@ -1087,6 +1087,15 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(transcript).toContain('welcome.taskSuggestions');
   });
 
+  it('keeps Auto approval copy and lookups in the interactive entry only', () => {
+    // The catalog key filter retains the bare prefix, but not keys or lookups.
+    expect(readTranscriptBundle()).not.toMatch(/["'`]autoApproval\.[\w$]/);
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('autoApproval.result.approved');
+    expect(interactive).toContain('Approved');
+    expect(interactive).toContain('已批准');
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();

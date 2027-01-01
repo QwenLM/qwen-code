@@ -70,6 +70,53 @@ describe('transcriptBlocksToDaemonMessages autoApproval', () => {
     ]);
   });
 
+  function approvalUpdate(overrides: Record<string, unknown>) {
+    return normalizeDaemonEvent({
+      v: 1,
+      type: 'session_update',
+      data: {
+        sessionId: 'test',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'shell-1',
+          _meta: {
+            toolName: 'run_shell_command',
+            autoApproval: {
+              id: '00000000-0000-4000-8000-000000000001',
+              source: 'classifier',
+              result: 'blocked',
+              stages: [],
+              ...overrides,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  it.each([
+    { source: 'future-source' },
+    { id: 'not-a-uuid' },
+    { id: '------------------------------------' },
+    { result: 'future-result' },
+  ])('drops invalid approval %j without creating a card', (invalid) => {
+    const events = approvalUpdate(invalid);
+    expect(events).toMatchObject([{ type: 'tool.update', nameOnly: true }]);
+    expect(events[0]).not.toHaveProperty('autoApproval');
+    const state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      events,
+    );
+    expect(state.blocks).toHaveLength(0);
+    expect(transcriptBlocksToDaemonMessages(state.blocks)).toHaveLength(0);
+  });
+
+  it('omits an unknown reason code without dropping the approval', () => {
+    const events = approvalUpdate({ reasonCode: 'future-reason' });
+    expect(events).toMatchObject([{ autoApproval: { result: 'blocked' } }]);
+    expect(events[0]).not.toHaveProperty('autoApproval.reasonCode');
+  });
+
   it('projects and replaces auto approval snapshots on one tool call', () => {
     const reviewing = {
       id: '00000000-0000-4000-8000-000000000001',

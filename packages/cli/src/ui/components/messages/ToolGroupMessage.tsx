@@ -610,34 +610,48 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   }
   const countOneLineToolCalls =
     nonCollapsibleTools.length - countToolCallsWithResults;
-  const inlineArgsLines =
-    approvalCount &&
-    availableTerminalHeight &&
+  const heightsForArgsLines = (argsLines: number) => {
+    const nextGroupHeight = fixedHeight + argsCount * argsLines;
+    // MaxSizedBox needs a content row and a truncation row even for a smaller budget.
+    const nextApprovalSpace =
+      availableTerminalHeight && !fullDetail
+        ? Math.max(
+            0,
+            availableTerminalHeight -
+              nextGroupHeight -
+              nonCollapsibleTools.length -
+              countToolCallsWithResults * MINIMUM_MAX_HEIGHT,
+          )
+        : approvalCount;
+    const nextSummarizeApprovals = approvalCount > nextApprovalSpace;
+    return {
+      groupHeight: nextGroupHeight,
+      summarizeApprovals: nextSummarizeApprovals,
+      approvalHeight: nextSummarizeApprovals
+        ? Math.min(1, nextApprovalSpace)
+        : approvalCount,
+    };
+  };
+  const shouldSqueezeInlineArgs =
+    approvalCount > 0 &&
+    argsCount > 0 &&
+    !!availableTerminalHeight &&
     !fullDetail &&
     fixedHeight +
       approvalCount +
       nonCollapsibleTools.length +
       countToolCallsWithResults * MIN_TOOL_RESULT_HEIGHT +
       argsCount * TOOL_ARGS_INLINE_MAX_LINES >
-      availableTerminalHeight
+      availableTerminalHeight;
+  const squeezedHeights = heightsForArgsLines(1);
+  const inlineArgsLines =
+    shouldSqueezeInlineArgs && squeezedHeights.approvalHeight > 0
       ? 1
       : TOOL_ARGS_INLINE_MAX_LINES;
-  const groupHeight = fixedHeight + argsCount * inlineArgsLines;
-  // MaxSizedBox needs a content row and a truncation row even for a smaller budget.
-  const approvalSpace =
-    availableTerminalHeight && !fullDetail
-      ? Math.max(
-          0,
-          availableTerminalHeight -
-            groupHeight -
-            nonCollapsibleTools.length -
-            countToolCallsWithResults * MINIMUM_MAX_HEIGHT,
-        )
-      : approvalCount;
-  const summarizeApprovals = approvalCount > approvalSpace;
-  const approvalHeight = summarizeApprovals
-    ? Math.min(1, approvalSpace)
-    : approvalCount;
+  const { groupHeight, summarizeApprovals, approvalHeight } =
+    inlineArgsLines === 1
+      ? squeezedHeights
+      : heightsForArgsLines(inlineArgsLines);
   const staticHeight = /* marginBottom */ 1 + groupHeight + approvalHeight;
   // In full-detail mode, lift the per-tool height truncation so
   // each tool's output renders in full (combined with forceShowResult below).
@@ -702,7 +716,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
                 fullDetail={fullDetail}
                 showToolCallArgs={showToolCallArgs}
                 inlineArgsLines={inlineArgsLines}
-                limitResultToBudget={approvalCount > 0}
+                limitResultToBudget={approvalHeight > 0}
                 forceShowResult={
                   fullDetail ||
                   isUserInitiated ||

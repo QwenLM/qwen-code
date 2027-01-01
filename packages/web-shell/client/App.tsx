@@ -18142,6 +18142,7 @@ export function App({
                 type: 'status',
                 promptId: `local-command:${randomUUID()}`,
                 text: t('mode.autoApproved', { tool: approval.title || '' }),
+                clearActiveText: false,
               },
             ]);
             sessionActions

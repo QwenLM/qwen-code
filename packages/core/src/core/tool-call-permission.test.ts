@@ -7,7 +7,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
-import type { AnyToolInvocation } from '../tools/tools.js';
+import type {
+  AnyToolInvocation,
+  ToolCallConfirmationDetails,
+} from '../tools/tools.js';
 import { ToolNames } from '../tools/tool-names.js';
 import type { PermissionFlowResult } from './permissionFlow.js';
 import { checkHostInputApproval } from './tool-call-permission.js';
@@ -68,6 +71,38 @@ describe('checkHostInputApproval AUTO review lifecycle', () => {
       { kind: 'approved' },
     );
     expect(trace.cancel).not.toHaveBeenCalled();
+  });
+
+  it('cancels instead of finishing when the mode changes during confirmation details', async () => {
+    let revision = 0;
+    const { config, invocation } = setup(() => revision);
+    vi.mocked(invocation.getConfirmationDetails).mockImplementation(
+      async () => {
+        revision = 1;
+        return undefined as unknown as ToolCallConfirmationDetails;
+      },
+    );
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({ flow }),
+      evaluateAuto: async () => ({
+        decision: { via: 'fast-path:shell' },
+        review: trace as unknown as AutoApprovalReview,
+        actionFingerprint: 'fingerprint',
+      }),
+    });
+
+    expect(result).toEqual({
+      kind: 'denied',
+      message: 'Approval mode changed before confirmation. Please retry.',
+    });
+    expect(trace.cancel).toHaveBeenCalledOnce();
+    expect(trace.finish).not.toHaveBeenCalled();
   });
 
   it('cancels the review when the approval mode revision changes', async () => {
