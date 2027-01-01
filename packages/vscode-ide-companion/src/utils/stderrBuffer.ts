@@ -19,7 +19,7 @@ const STRING_SEQ_8BIT_RE =
 // Residual C0/C1 control chars (including DEL), preserving only LF (\n).
 const RESIDUAL_CONTROL_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
 /* oxlint-enable no-control-regex */
-const BIDI_OVERRIDE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
+const BIDI_OVERRIDE_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 function utf8ExpectedLength(leadByte: number): number {
   if (leadByte >= 0xc2 && leadByte <= 0xdf) return 2;
@@ -58,6 +58,14 @@ function sanitizeStderrText(raw: string): string {
 
 function isLineBoundaryByte(byte: number): boolean {
   return byte === 0x0a || byte === 0x0d;
+}
+
+export function sanitizeAndRedactStderr(raw: string): string {
+  const sanitized = sanitizeStderrText(raw).trim();
+  if (!sanitized) {
+    return '';
+  }
+  return redactLogCredentials(sanitized);
 }
 
 /**
@@ -205,15 +213,6 @@ export class StderrBuffer {
       return '';
     }
 
-    const sanitized = sanitizeStderrText(
-      raw.subarray(start, end).toString('utf8'),
-    ).trim();
-    if (!sanitized) {
-      return '';
-    }
-    return sanitized
-      .split('\n')
-      .map((line) => redactLogCredentials(line))
-      .join('\n');
+    return sanitizeAndRedactStderr(raw.subarray(start, end).toString('utf8'));
   }
 }

@@ -6,9 +6,14 @@
 
 import { randomBytes } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { logger } from '../utils/logger.js';
 import { getCliNodeExecutable } from '../utils/nodeRuntime.js';
-import { StderrBuffer } from '../utils/stderrBuffer.js';
+import {
+  DEFAULT_MAX_STDERR_BYTES,
+  StderrBuffer,
+  sanitizeAndRedactStderr,
+} from '../utils/stderrBuffer.js';
 
 export interface QwenDaemonRuntime {
   baseUrl: string;
@@ -140,14 +145,12 @@ export class QwenDaemonProcess {
       let settled = false;
       let stdoutOutput = '';
       const stderrBuffer = new StderrBuffer();
-      const onStdout = (chunk: Buffer) => {
-        stdoutOutput += chunk.toString();
-        const match = LISTENING_URL.exec(stdoutOutput);
-        if (match?.[1]) finish(undefined, match[1]);
-      };
-      const onStderr = (chunk: Buffer) => {
-        stderrBuffer.append(chunk);
-        const text = chunk.toString('utf8').trimEnd();
+      const stderrLogDecoder = new StringDecoder('utf8');
+      let pendingLogLine = '';
+      let pendingLogLineTruncated = false;
+      let stderrDetached = false;
+      const emitStderrLogLine = (rawLine: string) => {
+        const text = sanitizeAndRedactStderr(rawLine);
         if (!text) return;
         if (text.toLowerCase().includes('error')) {
           logger.error('[QwenDaemon]', text);
@@ -155,8 +158,61 @@ export class QwenDaemonProcess {
           logger.log('[QwenDaemon]', text);
         }
       };
+      const flushPendingStderrLog = () => {
+        const remainder = stderrLogDecoder.end();
+        if (!pendingLogLineTruncated) {
+          const combined = pendingLogLine + remainder;
+          if (combined.length <= DEFAULT_MAX_STDERR_BYTES) {
+            emitStderrLogLine(combined);
+          }
+        }
+        pendingLogLine = '';
+        pendingLogLineTruncated = false;
+      };
+      const onStdout = (chunk: Buffer) => {
+        stdoutOutput += chunk.toString();
+        const match = LISTENING_URL.exec(stdoutOutput);
+        if (match?.[1]) finish(undefined, match[1]);
+      };
+      const onStderr = (chunk: Buffer) => {
+        stderrBuffer.append(chunk);
+        const decoded = stderrLogDecoder.write(chunk);
+        if (!decoded) return;
+        let start = 0;
+        while (start < decoded.length) {
+          const nl = decoded.indexOf('\n', start);
+          if (nl === -1) {
+            const tail = decoded.slice(start);
+            if (!pendingLogLineTruncated) {
+              if (
+                pendingLogLine.length + tail.length <=
+                DEFAULT_MAX_STDERR_BYTES
+              ) {
+                pendingLogLine += tail;
+              } else {
+                pendingLogLine = '';
+                pendingLogLineTruncated = true;
+              }
+            }
+            break;
+          }
+          const segment = decoded.slice(start, nl);
+          if (
+            !pendingLogLineTruncated &&
+            pendingLogLine.length + segment.length <= DEFAULT_MAX_STDERR_BYTES
+          ) {
+            emitStderrLogLine(pendingLogLine + segment);
+          }
+          pendingLogLine = '';
+          pendingLogLineTruncated = false;
+          start = nl + 1;
+        }
+      };
       const detachStderr = () => {
+        if (stderrDetached) return;
+        stderrDetached = true;
         child.stderr?.removeListener('data', onStderr);
+        flushPendingStderrLog();
         if (this.detachStderrListener === detachStderr) {
           this.detachStderrListener = null;
         }

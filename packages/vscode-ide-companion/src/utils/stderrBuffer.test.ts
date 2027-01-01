@@ -55,10 +55,10 @@ describe('StderrBuffer', () => {
     expect(buffer.toString()).toBe('');
   });
 
-  it('redacts credentials from buffered stderr lines', () => {
+  it('redacts credentials from buffered stderr lines including multi-line JSON', () => {
     const buffer = new StderrBuffer();
     buffer.append(
-      'Authorization: Bearer live-secret-token-123456\nQWEN_SERVER_TOKEN=abcdef0123456789abcdef\n',
+      'Authorization: Bearer live-secret-token-123456\nQWEN_SERVER_TOKEN=abcdef0123456789abcdef\n{\n  "token":\n  "multiline-secret-123456"\n}\n',
     );
 
     const output = buffer.toString();
@@ -66,6 +66,7 @@ describe('StderrBuffer', () => {
     expect(output).toContain('QWEN_SERVER_TOKEN=<redacted>');
     expect(output).not.toContain('live-secret-token-123456');
     expect(output).not.toContain('abcdef0123456789abcdef');
+    expect(output).not.toContain('multiline-secret-123456');
   });
 
   it('drops an incomplete trailing multi-byte UTF-8 sequence without emitting U+FFFD', () => {
@@ -79,16 +80,19 @@ describe('StderrBuffer', () => {
     expect(output).not.toContain('\uFFFD');
   });
 
-  it('strips ANSI escapes, bare CR progress frames, and bidi overrides', () => {
+  it('strips ANSI escapes, bare CR progress frames, and bidi control marks', () => {
     const buffer = new StderrBuffer();
     buffer.append(
-      'Loading 10%\rLoading 99%\r\u001b[31mError:\u001b[0m see \u202ebin\n',
+      'Loading 10%\rLoading 99%\r\u001b[31mError:\u001b[0m see \u202e\u200e\u200f\u061cbin\n',
     );
 
     const output = buffer.toString();
     expect(output).toBe('Error: see bin');
     expect(output).not.toContain('\u001b');
     expect(output).not.toContain('\u202e');
+    expect(output).not.toContain('\u200e');
+    expect(output).not.toContain('\u200f');
+    expect(output).not.toContain('\u061c');
     expect(output).not.toContain('Loading 10%');
   });
 

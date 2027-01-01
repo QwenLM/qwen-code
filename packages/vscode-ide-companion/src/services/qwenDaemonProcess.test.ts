@@ -263,7 +263,7 @@ describe('QwenDaemonProcess exit notification', () => {
     expect(childA.listenerCount('stderr:data')).toBe(0);
     expect(loggerMock.error).toHaveBeenCalledWith(
       '[QwenDaemon]',
-      '\nFatal error: hook failed',
+      'Fatal error: hook failed',
     );
     expect(onExit).toHaveBeenCalledWith({
       code: 1,
@@ -677,6 +677,44 @@ describe('QwenDaemonProcess exit notification', () => {
 
     daemon.dispose();
     expect(childB.listenerCount('stderr:data')).toBe(0);
+  });
+
+  it('line-buffers and redacts daemon stderr chunks before forwarding to logger', async () => {
+    const child = createDrainableChild();
+    spawnMock.mockReturnValueOnce(child.process);
+
+    const daemon = new QwenDaemonProcess();
+    const startPromise = daemon.start('/cli.js', '/workspace-a');
+    child.emitStdout('qwen serve listening on http://127.0.0.1:4101\n');
+    await startPromise;
+
+    // Split a credential across two data chunks and include ANSI/bidi escapes.
+    child.emitStderr('\u001b[31mAuthorization: Bearer sec');
+    expect(loggerMock.log).not.toHaveBeenCalled();
+    expect(loggerMock.error).not.toHaveBeenCalled();
+
+    child.emitStderr('ret123456\u001b[0m\u202e\n');
+    expect(loggerMock.log).toHaveBeenCalledWith(
+      '[QwenDaemon]',
+      'Authorization: <redacted>',
+    );
+
+    // An unterminated trailing line is flushed on exit drain.
+    child.emitStderr('Error: trailing without newline');
+    child.emitExit(1, null);
+    child.emitStderrEnd();
+
+    expect(loggerMock.error).toHaveBeenCalledWith(
+      '[QwenDaemon]',
+      'Error: trailing without newline',
+    );
+    const allLoggedArgs = [
+      ...loggerMock.log.mock.calls.flat(),
+      ...loggerMock.error.mock.calls.flat(),
+    ].join('\n');
+    expect(allLoggedArgs).not.toContain('ret123456');
+    expect(allLoggedArgs).not.toContain('\u001b');
+    expect(allLoggedArgs).not.toContain('\u202e');
   });
 });
 
