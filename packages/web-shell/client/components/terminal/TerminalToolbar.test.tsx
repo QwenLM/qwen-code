@@ -328,8 +328,14 @@ it('keeps preview Cancel focused when the desktop search shortcut reopens search
   click('search');
   expect(host.querySelector('input')).not.toBeNull();
   expect(document.activeElement).toBe(cancel);
-  expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
-  expect(document.activeElement).toBe(cancel);
+  const selectSpy = vi.spyOn(HTMLInputElement.prototype, 'select');
+  try {
+    expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(cancel);
+  } finally {
+    selectSpy.mockRestore();
+  }
 });
 
 it('keeps desktop paste available while search is open', async () => {
