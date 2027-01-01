@@ -5424,6 +5424,7 @@ export function createSessionControlPlane(
       },
       opts.resolveSessionAccess,
       promptDispatchWaiter.bindChannel((s) => byId.get(s)?.channel === channel),
+      opts.scheduledTaskHandlers,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5630,6 +5631,11 @@ export function createSessionControlPlane(
     if (info.quarantine) armQuarantineExitCheck(info, info.quarantine);
   }
 
+  let lastNegotiatedDaemonScheduledTasks: boolean | undefined;
+  const channelCapabilityListeners = new Set<
+    (capabilities: { daemonScheduledTasks: boolean }) => void
+  >();
+
   const harness = createHarness({
     channelFactory,
     executionEngines,
@@ -5651,6 +5657,17 @@ export function createSessionControlPlane(
     isShuttingDown: () => shuttingDown,
     isRuntimeStopping: () => runtimeStop !== undefined,
     constructHarnessChannel: constructChannelInfo,
+    onChannelCapabilities: (channel) => {
+      const daemonScheduledTasks = channel.daemonScheduledTasks === true;
+      lastNegotiatedDaemonScheduledTasks = daemonScheduledTasks;
+      for (const listener of channelCapabilityListeners) {
+        try {
+          listener({ daemonScheduledTasks });
+        } catch {
+          // A failing observer must not disrupt channel startup.
+        }
+      }
+    },
     handleChannelTransportUnavailable: (channel) =>
       handleChannelTransportUnavailable(getChannelInfo(channel)),
     onChannelTerminationStart: (channel) => {
@@ -19233,6 +19250,19 @@ export function createSessionControlPlane(
     },
 
     preheat: harness.preheat,
+    supportsDaemonScheduledTasks(): boolean | undefined {
+      const current = harness.current;
+      if (current && current.handshakeComplete) {
+        return current.daemonScheduledTasks === true;
+      }
+      return lastNegotiatedDaemonScheduledTasks;
+    },
+    onChannelCapabilities(listener) {
+      channelCapabilityListeners.add(listener);
+      return () => {
+        channelCapabilityListeners.delete(listener);
+      };
+    },
   };
 
   sendTrackedPrompt.fn = bridgeApi.sendPrompt.bind(bridgeApi);

@@ -113,6 +113,7 @@ export interface SessionTasksHost {
     sessionId: string,
     taskId: string,
   ): Promise<{ afterResponseSent?: () => void } | void>;
+  isDurableScheduledTask?(sessionId: string, taskId: string): Promise<boolean>;
   now?(): number;
 }
 
@@ -1181,6 +1182,11 @@ export function createSessionTaskController(
         }
         await cronManager.removeTasks([taskId]);
         return { cancelled: true };
+      }
+      if (host.isDurableScheduledTask) {
+        if (await host.isDurableScheduledTask(sessionId, taskId)) {
+          return { cancelled: false, reason: 'not_session_scoped' };
+        }
       }
       if (cronManager.listTasks) {
         try {

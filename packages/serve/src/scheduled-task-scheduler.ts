@@ -1,0 +1,527 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import type { DurableCronTask } from '@qwen-code/qwen-code-core';
+import {
+  CronScheduler,
+  DEFAULT_RECURRING_MAX_AGE_DAYS,
+  normalizeRecurringMaxAge,
+  type CronJob,
+} from '@qwen-code/qwen-code-core/services/cronScheduler.js';
+import {
+  getCronTaskDeliveries,
+  isValidCronTaskRoutingId,
+  readCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import {
+  bindUnboundScheduledTask,
+  type KeepaliveBridge,
+  type KeepaliveSessionResumeRequest,
+} from './scheduled-task-keepalive.js';
+import {
+  dispatchTaskToFreshSession,
+  scheduledTaskSessionName,
+  type ScheduledTasksSessionBridge,
+} from './routes/scheduled-tasks.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export type DaemonScheduledTaskBridge = KeepaliveBridge &
+  ScheduledTasksSessionBridge & {
+    sendPrompt: NonNullable<ScheduledTasksSessionBridge['sendPrompt']>;
+  };
+
+export interface StartDaemonScheduledTaskSchedulerOptions {
+  workspaceCwd: string;
+  runtimeBaseDir?: string;
+  bridge: DaemonScheduledTaskBridge;
+  restoreSession: (request: KeepaliveSessionResumeRequest) => Promise<unknown>;
+  getWorktreeRoot?: () => string | undefined;
+  cleanupSession?: (sessionId: string) => Promise<unknown>;
+  assertGenerationOpen?: () => void;
+  recurringMaxAgeMs?: number;
+  sharedBinding?: Map<string, Promise<string | undefined>>;
+  onChannelDeliveryUnsupported?: (info: {
+    taskId: string;
+    sessionId: string;
+    targets: string[];
+  }) => void;
+  onDispatchError?: (taskId: string, error: unknown) => void;
+}
+
+export interface DaemonScheduledTaskScheduler {
+  readonly activeWork: boolean;
+  readonly ready: Promise<void>;
+  readonly scheduler: CronScheduler;
+  stop(): void;
+  stopAndRelease(): Promise<void>;
+}
+
+function resolveRecurringMaxAgeMs(overrideMs?: number): number {
+  const defaultMs = DEFAULT_RECURRING_MAX_AGE_DAYS * DAY_MS;
+  if (overrideMs !== undefined) {
+    return normalizeRecurringMaxAge(overrideMs, defaultMs);
+  }
+  const raw = process.env['QWEN_CODE_CRON_MAX_AGE_DAYS'];
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return normalizeRecurringMaxAge(
+        parsed === 0 ? 0 : parsed * DAY_MS,
+        defaultMs,
+      );
+    }
+  }
+  return defaultMs;
+}
+
+function combineSignals(
+  stopSignal: AbortSignal,
+  cancelSignal: AbortSignal | undefined,
+): AbortSignal {
+  if (!cancelSignal) return stopSignal;
+  return AbortSignal.any([stopSignal, cancelSignal]);
+}
+
+function formatChannelDeliveryTargets(
+  deliveries: ReturnType<typeof getCronTaskDeliveries>,
+): string[] {
+  return deliveries.map(
+    ({ target }) => `${target.channelName} (${target.type}:${target.id})`,
+  );
+}
+
+function buildChannelDeliveryUnsupportedPrompt(
+  prompt: string,
+  targets: readonly string[],
+): string {
+  return (
+    `[Scheduled task notice: Channel delivery to ${targets.join(', ')} is not yet supported in this runtime. ` +
+    'Run the task as usual; the result will remain in this session and will not be sent to the channel.]\n\n' +
+    prompt
+  );
+}
+
+function isSessionResident(
+  bridge: Pick<DaemonScheduledTaskBridge, 'getSessionSummary'>,
+  sessionId: string,
+): boolean {
+  try {
+    bridge.getSessionSummary(sessionId);
+    return true;
+  } catch (error) {
+    if (error instanceof SessionNotFoundError) return false;
+    throw error;
+  }
+}
+
+export function startDaemonScheduledTaskScheduler(
+  opts: StartDaemonScheduledTaskSchedulerOptions,
+): DaemonScheduledTaskScheduler {
+  const {
+    workspaceCwd,
+    runtimeBaseDir,
+    bridge,
+    restoreSession,
+    getWorktreeRoot,
+    assertGenerationOpen,
+  } = opts;
+  const cleanupSession =
+    opts.cleanupSession ??
+    (async (sessionId: string) => {
+      await bridge.closeSession(sessionId);
+      const worktreeRoot = getWorktreeRoot?.();
+      const removed = await new SessionService(workspaceCwd, {
+        runtimeBaseDir,
+        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+      }).removeSession(sessionId);
+      if (removed) bridge.markSessionCatalogChanged?.();
+    });
+  const sharedBinding =
+    opts.sharedBinding ?? new Map<string, Promise<string | undefined>>();
+  const renamed = new Set<string>();
+  const stopController = new AbortController();
+  const holderId = `daemon:${process.pid}:${randomUUID()}`;
+  const recurringMaxAgeMs = resolveRecurringMaxAgeMs(opts.recurringMaxAgeMs);
+
+  const runInRuntime = <T>(fn: () => T): T =>
+    runtimeBaseDir === undefined
+      ? fn()
+      : Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, fn);
+
+  const scheduler = new CronScheduler(workspaceCwd, recurringMaxAgeMs, {
+    durableOwnerMode: 'workspace',
+    confirmBeforeFire: true,
+  });
+  // Gated tasks are not triggered automatically in this PR: skip before
+  // stamping lastFiredAt or removing from disk.
+  scheduler.setSkipDurableFire((job) => Boolean(job.gate));
+
+  let stopped = false;
+  let activeDispatches = 0;
+
+  const isCancelled = (signal: AbortSignal): boolean => {
+    if (stopped || signal.aborted) return true;
+    try {
+      assertGenerationOpen?.();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+
+  const restoreTargetSession = async (sessionId: string): Promise<void> => {
+    const worktreeRoot = getWorktreeRoot?.();
+    const metadata = await runInRuntime(() =>
+      new SessionService(workspaceCwd, {
+        runtimeBaseDir,
+        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+      }).readCreationMetadata(sessionId),
+    );
+    await restoreSession({
+      sessionId,
+      workspaceCwd,
+      ...metadata,
+    });
+  };
+
+  const sendToPersistentSession = async (
+    sessionId: string,
+    promptText: string,
+    signal: AbortSignal,
+  ): Promise<void> => {
+    if (isCancelled(signal)) return;
+    if (!isSessionResident(bridge, sessionId)) {
+      await restoreTargetSession(sessionId);
+    }
+    if (isCancelled(signal)) return;
+
+    const sendOnce = async (): Promise<void> => {
+      let markAdmitted!: () => void;
+      const admitted = new Promise<void>((resolve) => {
+        markAdmitted = resolve;
+      });
+      const turn = bridge.sendPrompt(
+        sessionId,
+        {
+          sessionId,
+          _meta: { [META_KEYS.followupSuggestionCount]: 0 },
+          prompt: [{ type: 'text', text: promptText }],
+        },
+        signal,
+        { onPromptAdmitted: markAdmitted },
+      );
+      void turn.catch((error) => {
+        if (signal.aborted || stopped) return;
+        writeStderrLine(
+          `qwen serve: scheduled task prompt failed for session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+      await Promise.race([
+        admitted,
+        turn.then(
+          () => undefined,
+          (error) => Promise.reject(error),
+        ),
+      ]);
+    };
+
+    try {
+      await sendOnce();
+    } catch (error) {
+      if (!(error instanceof SessionNotFoundError) || isCancelled(signal)) {
+        throw error;
+      }
+      await restoreTargetSession(sessionId);
+      if (isCancelled(signal)) return;
+      await sendOnce();
+    }
+  };
+
+  const resolveOrBindSession = async (
+    job: CronJob,
+    signal: AbortSignal,
+  ): Promise<{ sessionId: string; boundNow: boolean } | undefined> => {
+    if (job.boundSessionId) {
+      return { sessionId: job.boundSessionId, boundNow: false };
+    }
+    if (isCancelled(signal)) return undefined;
+
+    const onDisk = await runInRuntime(() => readCronTasks(workspaceCwd)).catch(
+      () => [] as DurableCronTask[],
+    );
+    const existing = onDisk.find((t) => t.id === job.id);
+    if (existing) {
+      if (existing.sessionId) {
+        return { sessionId: existing.sessionId, boundNow: false };
+      }
+      if (existing.enabled === false) {
+        return undefined;
+      }
+      const boundId = await runInRuntime(() =>
+        bindUnboundScheduledTask({
+          bridge,
+          boundWorkspace: workspaceCwd,
+          task: {
+            id: existing.id,
+            prompt: existing.prompt,
+            name: existing.name,
+          },
+          renamed,
+          binding: sharedBinding,
+          cleanupSession,
+        }),
+      );
+      return boundId ? { sessionId: boundId, boundNow: true } : undefined;
+    }
+
+    if (isCancelled(signal)) return undefined;
+    if (job.recurring !== false && !job.missed) {
+      // Recurring task was deleted from disk before dispatch started.
+      return undefined;
+    }
+    // One-shot or missed notification already removed from disk: mint a
+    // dedicated session so its run/confirmation still lands in a visible chat.
+    const spawned = await runInRuntime(() =>
+      bridge.spawnOrAttach({
+        workspaceCwd,
+        sessionScope: 'thread',
+        sourceType: 'scheduled_task',
+        sourceId: job.id,
+      }),
+    );
+    try {
+      bridge.updateSessionMetadata(spawned.sessionId, {
+        displayName: scheduledTaskSessionName(job.name ?? job.prompt),
+        titleSource: 'auto',
+      });
+      renamed.add(spawned.sessionId);
+    } catch {
+      // Naming is non-critical.
+    }
+    return { sessionId: spawned.sessionId, boundNow: true };
+  };
+
+  const dispatchPerRun = async (
+    job: CronJob,
+    ownerSessionId: string,
+    originalBoundSessionId: string | null,
+    signal: AbortSignal,
+  ): Promise<void> => {
+    const firedAt = job.lastFiredAt;
+    const runId = job.runId;
+    const triggeredAt = firedAt ?? Date.now();
+    const record = async (outcome: {
+      sessionId?: string;
+      dispatchFailed?: boolean;
+    }): Promise<void> => {
+      if (firedAt === undefined) return;
+      await runInRuntime(() =>
+        scheduler.annotateRunSession(
+          job.id,
+          firedAt,
+          outcome,
+          originalBoundSessionId,
+          runId,
+        ),
+      ).catch((error) => {
+        writeStderrLine(
+          `qwen serve: scheduled task ${job.id} could not record run session: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    };
+    const restoreOneShot = async (): Promise<void> => {
+      if (job.recurring !== false) return;
+      await runInRuntime(() =>
+        scheduler.restoreConsumedOneShot(job.id, originalBoundSessionId),
+      ).catch((error) => {
+        writeStderrLine(
+          `qwen serve: scheduled task ${job.id} could not restore consumed one-shot: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    };
+
+    if (
+      (job.modelServiceId !== undefined &&
+        !isValidCronTaskRoutingId(job.modelServiceId)) ||
+      (job.groupId !== undefined && !isValidCronTaskRoutingId(job.groupId))
+    ) {
+      await record({ dispatchFailed: true });
+      await restoreOneShot();
+      return;
+    }
+
+    const taskSnapshot: DurableCronTask = {
+      id: job.id,
+      cron: job.cronExpr,
+      prompt: job.taskPrompt ?? job.prompt,
+      recurring: job.recurring,
+      createdAt: job.createdAt,
+      lastFiredAt: triggeredAt,
+      sessionId: ownerSessionId,
+      sessionMode: 'per_run',
+      ...(job.name ? { name: job.name } : {}),
+      ...(job.modelServiceId ? { modelServiceId: job.modelServiceId } : {}),
+      ...(job.groupId ? { groupId: job.groupId } : {}),
+    };
+
+    try {
+      const childSessionId = await dispatchTaskToFreshSession(
+        {
+          workspaceCwd,
+          runtimeBaseDir,
+          bridge,
+          cleanupSession,
+          assertGenerationOpen,
+        },
+        taskSnapshot,
+        {
+          triggeredAt,
+          trigger: 'scheduled',
+        },
+      );
+      if (isCancelled(signal)) return;
+      await record({ sessionId: childSessionId });
+    } catch (error) {
+      if (isCancelled(signal)) return;
+      const requiresFreshSessionRouting =
+        job.modelServiceId !== undefined || job.groupId !== undefined;
+      writeStderrLine(
+        requiresFreshSessionRouting
+          ? `qwen serve: scheduled task ${job.id} could not create a fresh session with requested routing: ${error instanceof Error ? error.message : String(error)}`
+          : `qwen serve: scheduled task ${job.id} could not create a fresh session, falling back to bound session: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      await record(
+        requiresFreshSessionRouting
+          ? { dispatchFailed: true }
+          : { sessionId: ownerSessionId, dispatchFailed: true },
+      );
+      if (requiresFreshSessionRouting) {
+        await restoreOneShot();
+        return;
+      }
+      if (isCancelled(signal)) return;
+      await sendToPersistentSession(ownerSessionId, job.prompt, signal);
+    }
+  };
+
+  const handleFire = async (job: CronJob): Promise<void> => {
+    const signal = combineSignals(stopController.signal, job.cancelSignal);
+    if (isCancelled(signal)) return;
+    if (job.gate) return; // Defense-in-depth: never execute a gated task.
+
+    const originalBoundSessionId = job.boundSessionId ?? null;
+    const bound = await resolveOrBindSession(job, signal);
+    if (!bound || isCancelled(signal)) return;
+    const { sessionId, boundNow } = bound;
+
+    if (
+      boundNow &&
+      job.recurring &&
+      job.sessionMode !== 'per_run' &&
+      job.lastFiredAt !== undefined
+    ) {
+      await runInRuntime(() =>
+        scheduler.annotateRunSession(
+          job.id,
+          job.lastFiredAt!,
+          { sessionId },
+          sessionId,
+          job.runId,
+        ),
+      ).catch(() => {});
+    }
+
+    const deliveries = job.missed ? [] : getCronTaskDeliveries(job);
+    if (
+      !job.missed &&
+      job.sessionMode === 'per_run' &&
+      deliveries.length === 0
+    ) {
+      await dispatchPerRun(job, sessionId, originalBoundSessionId, signal);
+      return;
+    }
+
+    let promptText = job.prompt;
+    if (deliveries.length > 0) {
+      const targets = formatChannelDeliveryTargets(deliveries);
+      writeStderrLine(
+        `qwen serve: scheduled task ${job.id} ran in session ${sessionId}, but channel delivery (${targets.join(', ')}) is not yet supported on this runtime; result was not sent to the channel.`,
+      );
+      opts.onChannelDeliveryUnsupported?.({
+        taskId: job.id,
+        sessionId,
+        targets,
+      });
+      promptText = buildChannelDeliveryUnsupportedPrompt(job.prompt, targets);
+    }
+
+    await sendToPersistentSession(sessionId, promptText, signal);
+  };
+
+  const onFire = (job: CronJob): void => {
+    activeDispatches++;
+    void handleFire(job)
+      .catch((error) => {
+        if (stopped || stopController.signal.aborted) return;
+        writeStderrLine(
+          `qwen serve: scheduled task ${job.id} dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        opts.onDispatchError?.(job.id, error);
+      })
+      .finally(() => {
+        activeDispatches--;
+      });
+  };
+
+  // Start inside the workspace's runtimeBaseDir AsyncLocalStorage context so
+  // the scheduler's tick interval, lock probe timer, and file watcher inherit
+  // the right runtime directory.
+  const ready = runInRuntime(async () => {
+    if (stopped) return;
+    await scheduler.enableDurable(holderId);
+    if (stopped) {
+      await scheduler.stopAndRelease();
+      return;
+    }
+    scheduler.start(onFire);
+  }).catch((error) => {
+    if (!stopped) {
+      writeStderrLine(
+        `qwen serve: failed to start durable scheduled-task scheduler for ${workspaceCwd}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  });
+
+  return {
+    get activeWork() {
+      return activeDispatches > 0;
+    },
+    ready,
+    scheduler,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      stopController.abort();
+      runInRuntime(() => {
+        scheduler.stop();
+      });
+    },
+    async stopAndRelease() {
+      if (!stopped) {
+        stopped = true;
+        stopController.abort();
+      }
+      await runInRuntime(() => scheduler.stopAndRelease());
+    },
+  };
+}

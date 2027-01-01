@@ -147,7 +147,10 @@ const CHILD_TO_DAEMON_REQUESTS = [
   'qwen/control/query-sub-sessions',
   'qwen/control/resolve-session-access',
   'qwen/control/resolve-sub-session-workspace',
+  'qwen/control/scheduled-task/create',
   'qwen/control/scheduled-task/create-current',
+  'qwen/control/scheduled-task/delete',
+  'qwen/control/scheduled-task/list',
   'qwen/control/session-reference',
   'qwen/control/workflow/ancestor-trust',
 ] as const;

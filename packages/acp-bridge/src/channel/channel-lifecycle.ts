@@ -15,6 +15,7 @@ import type { BridgeExecutionEngine } from '../bridgeOptions.js';
 
 export interface HarnessChannel {
   retirementReceipts?: boolean;
+  daemonScheduledTasks?: boolean;
   readonly id: string;
   readonly executionEngine?: BridgeExecutionEngine;
   /** Epoch allocated when the handshake completed; 0 until then. */

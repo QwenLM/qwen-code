@@ -38,6 +38,7 @@ import {
   type SameHostStagingCapability,
 } from '../utils/same-host-staging.js';
 import {
+  DAEMON_SCHEDULED_TASKS_META_KEY,
   META_KEYS,
   QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY,
   RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
@@ -50,6 +51,7 @@ interface NegotiatedChannelCapabilities {
   };
   channelLiveness: boolean;
   retirementReceipts: boolean;
+  daemonScheduledTasks: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -78,6 +80,7 @@ export function createChannelInitializeRequest(
         v: CHANNEL_LIVENESS_VERSION,
       },
       [MODEL_ROUTE_HEALTH_META_KEY]: 1,
+      [DAEMON_SCHEDULED_TASKS_META_KEY]: 1,
       [PRIVATE_PARENT_CAPABILITY_META_KEY]: privateParentCapability,
     },
     clientCapabilities: {
@@ -142,6 +145,8 @@ export function negotiateChannelCapabilities(
     activeWork,
     retirementReceipts:
       response._meta?.[SESSION_RETIREMENT_RECEIPT_META_KEY] === 1,
+    daemonScheduledTasks:
+      response._meta?.[DAEMON_SCHEDULED_TASKS_META_KEY] === 1,
     channelLiveness:
       isRecord(channelLivenessCapability) &&
       channelLivenessCapability['v'] === CHANNEL_LIVENESS_VERSION,

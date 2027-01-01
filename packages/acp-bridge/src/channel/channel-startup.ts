@@ -93,6 +93,7 @@ export interface ChannelStartupOptions {
   killChannelWithLog(info: HarnessChannel, context: string): Promise<void>;
   sessionCount(info: HarnessChannel): number;
   shardingEnabled?: boolean;
+  onChannelCapabilities?(info: HarnessChannel): void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -153,6 +154,7 @@ export function createChannelStartup({
   killChannelWithLog,
   sessionCount,
   shardingEnabled,
+  onChannelCapabilities,
 }: ChannelStartupOptions) {
   let runtimeEpoch = initialRuntimeEpoch;
 
@@ -368,6 +370,7 @@ export function createChannelStartup({
               );
             }
             info.retirementReceipts = capabilities.retirementReceipts;
+            info.daemonScheduledTasks = capabilities.daemonScheduledTasks;
             if (capabilities.activeWork) {
               info.activeWork = { ...capabilities.activeWork, seq: 0 };
             }
@@ -470,6 +473,7 @@ export function createChannelStartup({
       info.lastUsedAt = Date.now();
       channelLifecycle.publish(info);
       info.handshakeComplete = true;
+      onChannelCapabilities?.(info);
       if (channelLivenessNegotiated) {
         const failChannelLiveness = (error: ChannelLivenessFailure) => {
           if (info.isDying || !channelLifecycle.has(info)) return;

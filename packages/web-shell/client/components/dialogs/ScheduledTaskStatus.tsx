@@ -24,7 +24,9 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
   const gate = gateStatus?.lastOutcome;
   const activity = latestActivity(task);
   const hasActivity = activity !== null;
+  const gateUnsupported = Boolean(task.gate && task.gateSchedulingUnsupported);
   const showGate =
+    !gateUnsupported &&
     gateStatus &&
     (gate === 'failed' ||
       gate === 'blocked' ||
@@ -43,6 +45,11 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
         (runGate ? !(showGate && gate === runGate) : true)));
   return (
     <div className={styles.cardStatus}>
+      {gateUnsupported && (
+        <span className={styles.caution}>
+          {t('scheduledTasks.gate.unsupportedShort')}
+        </span>
+      )}
       {showGate && gate && (
         <span
           className={
@@ -73,7 +80,8 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
           <span>{t('scheduledTasks.triggered')}</span>
         )
       ) : (
-        !showGate && (
+        !showGate &&
+        !gateUnsupported && (
           <span>
             {t(
               hasActivity

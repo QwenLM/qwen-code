@@ -14,6 +14,7 @@ import {
   TOOL_GUARD_PROVIDER_ENV,
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
+import { DaemonCronPlugin } from './daemon-cron.js';
 import { DaemonHookRunner } from './daemon-hook-runner.js';
 import { DaemonSessionAccessPlugin } from './daemon-session-access.js';
 import { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
@@ -39,6 +40,8 @@ export class QwenAcpAppFramework extends AcpAppFramework {
     this.parentCapability !== undefined
       ? new DaemonSkillHookTrustPlugin()
       : undefined;
+  private readonly daemonCron =
+    this.parentCapability !== undefined ? new DaemonCronPlugin() : undefined;
 
   constructor(
     ...[signal, settings, input]: ConstructorParameters<typeof AcpAppFramework>
@@ -64,6 +67,7 @@ export class QwenAcpAppFramework extends AcpAppFramework {
       ...(this.subSessions ? [this.subSessions] : []),
       ...(this.sessionAccess ? [this.sessionAccess] : []),
       ...(this.skillHookTrust ? [this.skillHookTrust] : []),
+      ...(this.daemonCron ? [this.daemonCron] : []),
     ];
   }
 
@@ -81,6 +85,7 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         subSessions: this.subSessions,
         sessionAccess: this.sessionAccess,
         skillHookTrust: this.skillHookTrust,
+        daemonCron: this.daemonCron,
         updateMeta: tracker,
         flagSettings: this.input?.settings?.flag?.settings as
           | Record<string, unknown>

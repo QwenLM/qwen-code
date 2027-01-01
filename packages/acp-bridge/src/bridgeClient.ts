@@ -73,6 +73,10 @@ import {
   type CurrentSessionScheduledTaskCreateResult,
   type WorkflowAncestorTrustResponse,
 } from '@qwen-code/acp-protocol/child/families/tasks.js';
+import {
+  handleScheduledTaskControlMethod,
+  isScheduledTaskControlMethod,
+} from './bridge-client-scheduled-tasks.js';
 import type {
   BackgroundTurnStartResult,
   MidTurnInputWaitResult,
@@ -159,6 +163,7 @@ import type {
   LiveSpeakToUserHandler,
   LiveTaskToolRequestHandler,
   ResolveSubSessionWorkspaceHandler,
+  ScheduledTaskHandlers,
 } from './bridgeOptions.js';
 
 import {
@@ -1175,6 +1180,7 @@ export class BridgeClient implements Client {
       promptId: string,
       dispatchedAtMs: number,
     ) => void,
+    private readonly scheduledTaskHandlers?: ScheduledTaskHandlers,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -2034,6 +2040,15 @@ export class BridgeClient implements Client {
       method === SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask
     ) {
       return this.handleCreateCurrentSessionScheduledTask(params);
+    }
+    if (isScheduledTaskControlMethod(method)) {
+      return handleScheduledTaskControlMethod(method, params, {
+        handlers: this.scheduledTaskHandlers,
+        requireCallerSessionId: (p) => this.requireCallerSessionId(p),
+        resolveEntry: (id) => this.resolveEntry(id),
+        ownsActivePrompt,
+        preserveError: preserveScheduledTaskCreateErrorOverAcp,
+      });
     }
     if (method === SERVE_CONTROL_EXT_METHODS.updateAutofixWatch) {
       if (!this.onUpdateAutofixWatch) throw RequestError.methodNotFound(method);

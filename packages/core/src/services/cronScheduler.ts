@@ -457,13 +457,19 @@ export class CronScheduler {
   constructor(
     private readonly projectRoot: string | null = null,
     recurringMaxAgeMs: number = DEFAULT_RECURRING_MAX_AGE_MS,
-    options: { runGate?: CronGateRunner } = {},
+    options: {
+      runGate?: CronGateRunner;
+      durableOwnerMode?: 'session' | 'workspace';
+      confirmBeforeFire?: boolean;
+    } = {},
   ) {
     this.recurringMaxAgeMs = normalizeRecurringMaxAge(
       recurringMaxAgeMs,
       DEFAULT_RECURRING_MAX_AGE_MS,
     );
     this.runGate = options.runGate ?? null;
+    this.durableOwnerMode = options.durableOwnerMode ?? 'session';
+    this.confirmBeforeFire = options.confirmBeforeFire === true;
   }
 
   /**
@@ -472,6 +478,8 @@ export class CronScheduler {
    * evaluated must never degrade into "always fire".
    */
   private readonly runGate: CronGateRunner | null;
+  private readonly durableOwnerMode: 'session' | 'workspace';
+  private readonly confirmBeforeFire: boolean;
 
   /** Gate runs in flight, by job id. A slot that matches while its gate is
    * still running is consumed without a second run; delete(), stop() and a
@@ -1109,9 +1117,11 @@ export class CronScheduler {
         // cron_delete, or a just-delivered fire) is gone, not missed.
         if (this.pendingRemoval.has(key)) continue;
         const responsibleForMissed =
-          typeof t.sessionId === 'string' && t.sessionId.length > 0
-            ? t.sessionId === this.sessionId
-            : handleMissed;
+          this.durableOwnerMode === 'workspace'
+            ? handleMissed
+            : typeof t.sessionId === 'string' && t.sessionId.length > 0
+              ? t.sessionId === this.sessionId
+              : handleMissed;
         if (!responsibleForMissed) continue;
         // A task that already fired this session — on-time via the tick OR as a
         // catch-up — but whose lastFiredAt persist hasn't landed yet must not be
@@ -1294,7 +1304,9 @@ export class CronScheduler {
     if (catchUpIds.length > 0) {
       for (const id of catchUpIds) {
         const job = this.jobs.get(id);
-        if (job) job.lastFiredAt = nowMinuteMs;
+        if (job && !(job.durable && this.skipDurableFire?.(job))) {
+          job.lastFiredAt = nowMinuteMs;
+        }
       }
     }
 
@@ -1376,25 +1388,65 @@ export class CronScheduler {
           this.pendingRemoval.delete(durableTaskKey(task.id, task.sessionId));
         }
         if (runnable.length > 0) {
-          // The carrier is SYNTHETIC: its prompt is a notification about every
-          // task in `runnable`, not the command of any one of them.
-          const carrier = durableTaskToJob(
-            runnable[0]!,
-            this.recurringMaxAgeMs,
-          );
-          onFire({
-            ...carrier,
-            prompt: buildMissedCronNotification(runnable),
-            missed: true,
-            delivery: undefined,
-            deliveries: undefined,
-          });
-          this.removeMissedFromDisk(runnable);
+          const emitMissed = (confirmed: DurableCronTask[]) => {
+            if (confirmed.length === 0) return;
+            const consumer = this.onFire ?? onFire;
+            if (this.durableOwnerMode === 'workspace') {
+              const bySession = new Map<string | null, DurableCronTask[]>();
+              for (const task of confirmed) {
+                const owner = task.sessionId ?? null;
+                const bucket = bySession.get(owner);
+                if (bucket) bucket.push(task);
+                else bySession.set(owner, [task]);
+              }
+              for (const group of bySession.values()) {
+                const carrier = durableTaskToJob(
+                  group[0]!,
+                  this.recurringMaxAgeMs,
+                );
+                consumer({
+                  ...carrier,
+                  prompt: buildMissedCronNotification(group),
+                  missed: true,
+                  delivery: undefined,
+                  deliveries: undefined,
+                });
+              }
+              return;
+            }
+            // The carrier is SYNTHETIC: its prompt is a notification about every
+            // task in `confirmed`, not the command of any one of them.
+            const carrier = durableTaskToJob(
+              confirmed[0]!,
+              this.recurringMaxAgeMs,
+            );
+            consumer({
+              ...carrier,
+              prompt: buildMissedCronNotification(confirmed),
+              missed: true,
+              delivery: undefined,
+              deliveries: undefined,
+            });
+          };
+          if (this.confirmBeforeFire && this.projectRoot) {
+            const generation = this.durableGeneration;
+            this.removeMissedFromDisk(runnable, (removedKeys) => {
+              if (generation !== this.durableGeneration || !this.onFire) return;
+              const confirmed = runnable.filter((task) =>
+                removedKeys.has(durableTaskKey(task.id, task.sessionId)),
+              );
+              emitMissed(confirmed);
+            });
+          } else {
+            emitMissed(runnable);
+            this.removeMissedFromDisk(runnable);
+          }
         }
         break;
       }
       case 'catch-up': {
         const fired: string[] = [];
+        const deferredJobs = new Map<string, CronJob>();
         for (const id of pending.ids) {
           const job = this.jobs.get(id);
           if (!job) continue; // deleted while buffered
@@ -1409,14 +1461,33 @@ export class CronScheduler {
             );
             continue;
           }
-          this.fire(job, onFire, 'catch-up');
-          fired.push(id);
+          if (this.confirmBeforeFire && this.projectRoot) {
+            job.runId = generateId();
+            deferredJobs.set(id, job);
+            fired.push(id);
+          } else {
+            this.fire(job, onFire, 'catch-up');
+            fired.push(id);
+          }
         }
-        this.persistCatchUpStamps(fired);
+        if (this.confirmBeforeFire && this.projectRoot) {
+          const generation = this.durableGeneration;
+          this.persistCatchUpStamps(fired, (confirmedKeys) => {
+            if (generation !== this.durableGeneration || !this.onFire) return;
+            for (const id of fired) {
+              if (!confirmedKeys.has(id)) continue;
+              const job = deferredJobs.get(id);
+              if (job) this.fire(job, this.onFire, 'catch-up', true);
+            }
+          });
+        } else {
+          this.persistCatchUpStamps(fired);
+        }
         break;
       }
       case 'final': {
         const fired: Array<Pick<DurableCronTask, 'id' | 'sessionId'>> = [];
+        const deferredJobs = new Map<string, CronJob>();
         for (const job of pending.jobs) {
           if (job.durable && !this.#shouldFireDurable(job)) {
             this.pendingRemoval.delete(runtimeJobKey(job));
@@ -1434,10 +1505,25 @@ export class CronScheduler {
             this.pendingRemoval.delete(runtimeJobKey(job));
             continue;
           }
-          this.fire(job, onFire);
-          fired.push({ id: job.id, sessionId: job.boundSessionId });
+          if (this.confirmBeforeFire && this.projectRoot) {
+            deferredJobs.set(runtimeJobKey(job), job);
+            fired.push({ id: job.id, sessionId: job.boundSessionId });
+          } else {
+            this.fire(job, onFire);
+            fired.push({ id: job.id, sessionId: job.boundSessionId });
+          }
         }
-        this.removeMissedFromDisk(fired);
+        if (this.confirmBeforeFire && this.projectRoot) {
+          const generation = this.durableGeneration;
+          this.removeMissedFromDisk(fired, (removedKeys) => {
+            if (generation !== this.durableGeneration || !this.onFire) return;
+            for (const [key, job] of deferredJobs) {
+              if (removedKeys.has(key)) this.fire(job, this.onFire);
+            }
+          });
+        } else {
+          this.removeMissedFromDisk(fired);
+        }
         break;
       }
       default: {
@@ -1449,11 +1535,25 @@ export class CronScheduler {
     }
   }
 
+  private runSessionIdFor(
+    task: Pick<DurableCronTask, 'sessionId'>,
+  ): string | undefined {
+    if (this.durableOwnerMode === 'workspace') {
+      return typeof task.sessionId === 'string' && task.sessionId.length > 0
+        ? task.sessionId
+        : undefined;
+    }
+    return this.sessionId ?? undefined;
+  }
+
   /**
    * Persists the in-memory lastFiredAt stamps of just-delivered catch-up
    * fires so a restart doesn't replay them.
    */
-  private persistCatchUpStamps(ids: string[]): void {
+  private persistCatchUpStamps(
+    ids: string[],
+    onCommitted?: (confirmedKeys: ReadonlySet<string>) => void,
+  ): void {
     if (!this.projectRoot || ids.length === 0) return;
     const stamps = new Map<string, number>();
     const runIds = new Map<string, string>();
@@ -1473,8 +1573,10 @@ export class CronScheduler {
     // Cleared once the write lands, after which the disk anchor is current.
     const guarded = [...stamps.keys()];
     this.markFirePersistPending(guarded);
+    const confirmedKeys = new Set<string>();
     this.trackPersist(
       updateCronTasks(this.projectRoot, (tasks) => {
+        confirmedKeys.clear();
         let changed = false;
         const next = tasks.map((t) => {
           const key = durableTaskKey(t.id, t.sessionId);
@@ -1487,9 +1589,19 @@ export class CronScheduler {
           // the older catch-up minute would re-open the manually-covered slots.
           // Mirrors the tick persist's guard.
           if (stamp === undefined) return t;
+          if (
+            this.confirmBeforeFire &&
+            (t.enabled === false ||
+              taskHasLegacyCondition(t) ||
+              (t.lastFiredAt ?? 0) >= stamp ||
+              stamp < coverageEnd(t.prLink?.coveredUntil, 0))
+          ) {
+            return t;
+          }
           if (gated.has(key)) {
             if ((t.lastFiredAt ?? 0) >= stamp) return t;
             changed = true;
+            confirmedKeys.add(key);
             return { ...t, lastFiredAt: stamp };
           }
           const runId = runIds.get(key);
@@ -1498,7 +1610,9 @@ export class CronScheduler {
             t.runs?.some((run) => run.at === stamp && run.runId === runId);
           if (alreadyRecorded && (t.lastFiredAt ?? 0) >= stamp) return t;
           changed = true;
+          confirmedKeys.add(key);
           if (alreadyRecorded) return { ...t, lastFiredAt: stamp };
+          const runSessionId = this.runSessionIdFor(t);
           // Late fire (overdue while no session owned the schedule) — record it
           // as 'catch-up' so the history distinguishes it from an on-time fire.
           return {
@@ -1508,42 +1622,82 @@ export class CronScheduler {
               at: stamp,
               kind: 'catch-up',
               runId,
-              ...(t.sessionMode !== 'per_run' && this.sessionId
-                ? { sessionId: this.sessionId }
+              ...(t.sessionMode !== 'per_run' && runSessionId
+                ? { sessionId: runSessionId }
                 : {}),
             }),
           };
         });
         return changed ? next : tasks;
-      }).finally(() => {
-        this.clearFirePersistPending(guarded);
-      }),
+      })
+        .then(() => {
+          onCommitted?.(confirmedKeys);
+        })
+        .finally(() => {
+          this.clearFirePersistPending(guarded);
+        }),
     );
   }
 
   /** Launches the on-disk removal of missed/final tasks just delivered. */
   private removeMissedFromDisk(
     delivered: Array<Pick<DurableCronTask, 'id' | 'sessionId'>>,
+    onCommitted?: (removedKeys: ReadonlySet<string>) => void,
   ): void {
     if (!this.projectRoot || delivered.length === 0) return;
     const selected = delivered.map(
       (task) => [task.id, task.sessionId] as const,
     );
     const deletionIds: string[] = [];
+    const removedKeys = new Set<string>();
     this.trackPersist(
       updateCronTasks(
         this.projectRoot,
-        (tasks) =>
-          tasks.filter((task) => {
-            const isRemoved = selected.some(
+        (tasks) => {
+          removedKeys.clear();
+          deletionIds.length = 0;
+          let changed = false;
+          const next = tasks.filter((task) => {
+            const isSelected = selected.some(
               ([id, sessionId]) =>
                 task.id === id &&
                 (task.sessionId ?? null) === (sessionId ?? null),
             );
-            if (isRemoved) deletionIds.push(...cronTaskAutoRemovalId(task));
-            return !isRemoved;
-          }),
-        { deletionIds },
+            if (!isSelected) return true;
+            if (
+              this.confirmBeforeFire &&
+              (task.enabled === false || taskHasLegacyCondition(task))
+            ) {
+              return true;
+            }
+            changed = true;
+            removedKeys.add(durableTaskKey(task.id, task.sessionId));
+            deletionIds.push(...cronTaskAutoRemovalId(task));
+            return false;
+          });
+          return changed ? next : tasks;
+        },
+        { deletionIds: () => deletionIds },
+      ).then(
+        () => {
+          if (this.confirmBeforeFire) {
+            for (const [id, sessionId] of selected) {
+              const key = durableTaskKey(id, sessionId);
+              if (!removedKeys.has(key)) {
+                this.pendingRemoval.delete(key);
+              }
+            }
+          }
+          onCommitted?.(removedKeys);
+        },
+        (error) => {
+          if (this.confirmBeforeFire) {
+            for (const [id, sessionId] of selected) {
+              this.pendingRemoval.delete(durableTaskKey(id, sessionId));
+            }
+          }
+          throw error;
+        },
       ),
     );
   }
@@ -1740,9 +1894,12 @@ export class CronScheduler {
     job: CronJob,
     onFire: (job: CronJob) => void,
     kind: 'scheduled' | 'catch-up' = 'scheduled',
+    preserveRunId = false,
   ): void {
     const key = runtimeJobKey(job);
-    job.runId = job.durable ? generateId() : undefined;
+    if (!preserveRunId || !job.runId) {
+      job.runId = job.durable ? generateId() : undefined;
+    }
     const restorable = this.restorablePerRunOneShots.get(key);
     if (restorable) restorable.runId = job.runId;
     // One-shots and final fires were removed from the map before this call;
@@ -1942,8 +2099,9 @@ export class CronScheduler {
                         kind,
                         gate: run,
                         ...(runId ? { runId } : {}),
-                        ...(t.sessionMode !== 'per_run' && this.sessionId
-                          ? { sessionId: this.sessionId }
+                        ...(t.sessionMode !== 'per_run' &&
+                        this.runSessionIdFor(t)
+                          ? { sessionId: this.runSessionIdFor(t) }
                           : {}),
                       }),
                     }
@@ -2253,14 +2411,34 @@ export class CronScheduler {
   }
 
   /**
+   * Stops the scheduler and waits for any in-flight durable persist and lock
+   * release to settle.
+   */
+  async stopAndRelease(): Promise<void> {
+    this.stop();
+    const pending = this.pendingRelease ?? this.pendingPersist;
+    await pending.catch(() => {});
+  }
+
+  /**
+   * True while this scheduler currently holds the per-project durable lock.
+   */
+  get isLockOwner(): boolean {
+    return this.isOwner;
+  }
+
+  /**
    * Whether THIS session should fire a given durable job:
-   *  - A session-bound task (`boundSessionId` set) fires only in its own
-   *    session, independent of the per-project lock — so each task's fires
-   *    land in its dedicated transcript and no two sessions race it.
-   *  - An unbound task fires only in the lock owner (the legacy shared model).
-   * A task bound to a *different* session is never fired here.
+   *  - In `'workspace'` mode (serve-side scheduler), both bound and unbound
+   *    tasks fire under the per-project lock owner.
+   *  - In `'session'` mode (default), a session-bound task (`boundSessionId`
+   *    set) fires only in its own session, independent of the per-project lock,
+   *    and an unbound task fires only in the lock owner.
    */
   #shouldFireDurable(job: CronJob): boolean {
+    if (this.durableOwnerMode === 'workspace') {
+      return this.isOwner;
+    }
     if (job.boundSessionId !== undefined) {
       return job.boundSessionId === this.sessionId;
     }
@@ -2281,6 +2459,7 @@ export class CronScheduler {
     const firedRunIds = new Map<string, string>();
     const removedIds: string[] = []; // durable one-shot fires / expiries
     const removedOneShotSessionIds = new Map<string, string | null>();
+    const deferredDurableFires: Array<{ key: string; job: CronJob }> = [];
     // Gated recurring fires book their run when the gate settles, not here;
     // the tick persist only moves their stamp and the status summary, kept
     // with the command it describes.
@@ -2310,6 +2489,9 @@ export class CronScheduler {
       if (!job.durable || result === 'none') continue;
 
       const key = runtimeJobKey(job);
+      if (this.confirmBeforeFire && this.projectRoot) {
+        deferredDurableFires.push({ key, job });
+      }
       if (job.runId) firedRunIds.set(key, job.runId);
       if (result === 'fired-final' || !job.recurring) {
         removedIds.push(key);
@@ -2327,6 +2509,7 @@ export class CronScheduler {
     // Persist durable changes in one write so the lastFiredAt update and
     // the removals can't clobber each other's read-modify-write cycle.
     if (this.projectRoot && (firedAt.size > 0 || removedIds.length > 0)) {
+      const generation = this.durableGeneration;
       for (const id of removedIds) {
         this.pendingRemoval.add(id);
         this.armedDurableOneShots.delete(id);
@@ -2334,6 +2517,7 @@ export class CronScheduler {
       const removed = new Set(removedIds);
       const deletionIds: string[] = [];
       const removedByFire = new Set<string>();
+      const confirmedKeys = new Set<string>();
       let removalGenerations: ReadonlyMap<string, number> = new Map();
       let removalHistory: CronTaskDeletionHistory | undefined;
       // Guard the just-fired recurring ids against re-detection by a reload that
@@ -2372,12 +2556,24 @@ export class CronScheduler {
       this.trackPersist(
         updateCronTasks(
           this.projectRoot,
-          (tasks) =>
-            tasks
+          (tasks) => {
+            confirmedKeys.clear();
+            removedByFire.clear();
+            deletionIds.length = 0;
+            let changed = false;
+            const next = tasks
               .filter((t) => {
                 const key = durableTaskKey(t.id, t.sessionId);
                 if (!removed.has(key)) return true;
+                if (
+                  this.confirmBeforeFire &&
+                  (t.enabled === false || taskHasLegacyCondition(t))
+                ) {
+                  return true;
+                }
+                changed = true;
                 removedByFire.add(key);
+                confirmedKeys.add(key);
                 deletionIds.push(...cronTaskAutoRemovalId(t));
                 const snapshot = this.restorablePerRunOneShots.get(key);
                 if (snapshot) {
@@ -2400,9 +2596,20 @@ export class CronScheduler {
                 // tick slot could re-open an already-covered slot. Mirrors the
                 // catch-up persist's equality guard.
                 if (stamp === undefined) return t;
+                if (
+                  this.confirmBeforeFire &&
+                  (t.enabled === false ||
+                    taskHasLegacyCondition(t) ||
+                    (t.lastFiredAt ?? 0) >= stamp ||
+                    stamp < coverageEnd(t.prLink?.coveredUntil, 0))
+                ) {
+                  return t;
+                }
                 const gate = gated.get(key);
                 if (gate) {
                   if ((t.lastFiredAt ?? 0) >= stamp) return t;
+                  changed = true;
+                  confirmedKeys.add(key);
                   // A PATCH may have replaced the command (and dropped its
                   // status) since this session loaded the job: the old
                   // command's summary must not come back onto the new one.
@@ -2421,10 +2628,15 @@ export class CronScheduler {
                     (run) => run.at === stamp && run.runId === runId,
                   );
                 if (alreadyRecorded) {
-                  return (t.lastFiredAt ?? 0) < stamp
-                    ? { ...t, lastFiredAt: stamp }
-                    : t;
+                  if ((t.lastFiredAt ?? 0) < stamp) {
+                    changed = true;
+                    return { ...t, lastFiredAt: stamp };
+                  }
+                  return t;
                 }
+                changed = true;
+                confirmedKeys.add(key);
+                const runSessionId = this.runSessionIdFor(t);
                 return {
                   ...t,
                   // A newer manual stamp must not suppress this natural fire's
@@ -2436,14 +2648,16 @@ export class CronScheduler {
                     runId,
                     // The owner session that ran this fire — links the run back
                     // to its transcript. Set whenever a durable fire persists.
-                    ...(t.sessionMode !== 'per_run' && this.sessionId
-                      ? { sessionId: this.sessionId }
+                    ...(t.sessionMode !== 'per_run' && runSessionId
+                      ? { sessionId: runSessionId }
                       : {}),
                   }),
                 };
-              }),
+              });
+            return changed ? next : tasks;
+          },
           {
-            deletionIds,
+            deletionIds: () => deletionIds,
             observeDeletionIds: (tasks) => [
               ...removedIds,
               ...tasks.flatMap((task) => {
@@ -2466,10 +2680,35 @@ export class CronScheduler {
             },
           },
         )
-          .then(recordRemovalGenerations, (error) => {
-            recordRemovalGenerations();
-            throw error;
-          })
+          .then(
+            () => {
+              recordRemovalGenerations();
+              if (this.confirmBeforeFire) {
+                for (const { key, job } of deferredDurableFires) {
+                  if (!confirmedKeys.has(key)) {
+                    this.pendingRemoval.delete(key);
+                    this.consumedPerRunOneShots.delete(key);
+                    this.restorablePerRunOneShots.delete(key);
+                    continue;
+                  }
+                  if (generation === this.durableGeneration && this.onFire) {
+                    this.fire(job, this.onFire, 'scheduled', true);
+                  }
+                }
+              }
+            },
+            (error) => {
+              recordRemovalGenerations();
+              if (this.confirmBeforeFire) {
+                for (const { key } of deferredDurableFires) {
+                  this.pendingRemoval.delete(key);
+                  this.consumedPerRunOneShots.delete(key);
+                  this.restorablePerRunOneShots.delete(key);
+                }
+              }
+              throw error;
+            },
+          )
           .finally(() => {
             this.clearFirePersistPending(guarded);
           }),
@@ -2571,7 +2810,12 @@ export class CronScheduler {
       }
     }
 
-    if (this.onFire) {
+    if (this.confirmBeforeFire && job.durable && this.projectRoot) {
+      const key = runtimeJobKey(job);
+      job.runId = generateId();
+      const restorable = this.restorablePerRunOneShots.get(key);
+      if (restorable) restorable.runId = job.runId;
+    } else if (this.onFire) {
       this.fire(job, this.onFire);
     }
 

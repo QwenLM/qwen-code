@@ -1,0 +1,514 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  readCronTasks,
+  updateCronTasks,
+  writeCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  releaseLock,
+  tryAcquireLock,
+} from '@qwen-code/qwen-code-core/services/cronTasksLock.js';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import {
+  startDaemonScheduledTaskScheduler,
+  type DaemonScheduledTaskBridge,
+} from './scheduled-task-scheduler.js';
+
+function createFakeBridge(workspaceCwd: string) {
+  const resident = new Set<string>();
+  const busySessions = new Set<string>();
+  const sentPrompts: Array<{
+    sessionId: string;
+    text: string;
+    signal?: AbortSignal;
+    queuedWhileBusy: boolean;
+  }> = [];
+  const spawned: Array<{
+    sessionId: string;
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+    modelServiceId?: string;
+  }> = [];
+  const restored: string[] = [];
+  let spawnCounter = 0;
+
+  const bridge: DaemonScheduledTaskBridge = {
+    recordHeartbeat: vi.fn(),
+    resumeSession: vi.fn(async (req) => {
+      restored.push(req.sessionId);
+      resident.add(req.sessionId);
+      return { sessionId: req.sessionId };
+    }),
+    spawnOrAttach: vi.fn(async (req) => {
+      spawnCounter++;
+      const sessionId = `spawned-${spawnCounter}`;
+      resident.add(sessionId);
+      spawned.push({
+        sessionId,
+        parentSessionId: req.parentSessionId,
+        sourceType: req.sourceType,
+        sourceId: req.sourceId,
+        modelServiceId: req.modelServiceId,
+      });
+      return { sessionId, modelApplied: true };
+    }),
+    closeSession: vi.fn(async (sessionId) => {
+      resident.delete(sessionId);
+    }),
+    updateSessionMetadata: vi.fn(),
+    getSessionSummary: vi.fn((sessionId) => {
+      if (!resident.has(sessionId)) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      return {
+        workspaceCwd,
+        hasActivePrompt: busySessions.has(sessionId),
+      };
+    }),
+    sendPrompt: vi.fn(async (sessionId, req, signal, context) => {
+      if (!resident.has(sessionId)) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      const text = req.prompt
+        .map((p: { type: string; text: string }) => p.text)
+        .join('\n');
+      sentPrompts.push({
+        sessionId,
+        text,
+        signal,
+        queuedWhileBusy: busySessions.has(sessionId),
+      });
+      context?.onPromptAdmitted?.();
+      return { stopReason: 'end_turn' };
+    }),
+  };
+
+  return { bridge, resident, busySessions, sentPrompts, spawned, restored };
+}
+
+describe('startDaemonScheduledTaskScheduler', () => {
+  let tmpRoot: string;
+  let workspaceCwd: string;
+  let runtimeBaseDir: string;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'serve-cron-sched-'));
+    workspaceCwd = path.join(tmpRoot, 'project');
+    runtimeBaseDir = path.join(tmpRoot, 'runtime');
+    await fs.mkdir(workspaceCwd, { recursive: true });
+    await fs.mkdir(runtimeBaseDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  const inRuntime = <T>(fn: () => Promise<T>): Promise<T> =>
+    Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, fn);
+
+  const waitFor = async (predicate: () => boolean, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('Timed out waiting for condition');
+  };
+
+  it('restores a non-resident bound session and sends a normal prompt on tick', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'task0001',
+          cron: '* * * * *',
+          prompt: 'Check build status',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-cold',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(() => fake.sentPrompts.length === 1);
+    await controller.stopAndRelease();
+
+    expect(fake.restored).toEqual(['sess-cold']);
+    expect(fake.sentPrompts[0]).toMatchObject({
+      sessionId: 'sess-cold',
+      text: 'Check build status',
+      queuedWhileBusy: false,
+    });
+  });
+
+  it('queues prompt when session is busy without interrupting active turn', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'busy0001',
+          cron: '* * * * *',
+          prompt: 'Queued check',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-busy',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    fake.resident.add('sess-busy');
+    fake.busySessions.add('sess-busy');
+
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(() => fake.sentPrompts.length === 1);
+    await controller.stopAndRelease();
+
+    expect(fake.restored).toEqual([]);
+    expect(fake.sentPrompts[0]).toMatchObject({
+      sessionId: 'sess-busy',
+      text: 'Queued check',
+      queuedWhileBusy: true,
+    });
+  });
+
+  it('runs overdue catch-up and missed one-shot confirm-first notification', async () => {
+    const past = Date.now() - 10 * 60_000;
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'catch001',
+          cron: '* * * * *',
+          prompt: 'Catch up recurring',
+          recurring: true,
+          createdAt: past,
+          lastFiredAt: past,
+          enabled: true,
+          sessionId: 'sess-catch',
+        },
+        {
+          id: 'miss0001',
+          cron: '* * * * *',
+          prompt: 'Missed one-shot prompt',
+          recurring: false,
+          createdAt: past,
+          lastFiredAt: past,
+          enabled: true,
+          sessionId: 'sess-miss',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+    });
+    await controller.ready;
+    await waitFor(() => fake.sentPrompts.length === 2);
+    await controller.stopAndRelease();
+
+    const catchPrompt = fake.sentPrompts.find(
+      (p) => p.sessionId === 'sess-catch',
+    );
+    const missPrompt = fake.sentPrompts.find(
+      (p) => p.sessionId === 'sess-miss',
+    );
+    expect(catchPrompt?.text).toBe('Catch up recurring');
+    expect(missPrompt?.text).toContain('Do NOT execute');
+    expect(missPrompt?.text).toContain('Missed one-shot prompt');
+
+    const remaining = await inRuntime(() => readCronTasks(workspaceCwd));
+    expect(remaining.map((t) => t.id)).toEqual(['catch001']);
+    expect(remaining[0]!.runs?.at(-1)?.kind).toBe('catch-up');
+  });
+
+  it('dispatches per_run tasks to a fresh session with trigger=scheduled and annotates run', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'prun0001',
+          name: 'Nightly audit',
+          cron: '* * * * *',
+          prompt: 'Audit repo',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-parent',
+          sessionMode: 'per_run',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(() => fake.sentPrompts.length === 1);
+    await new Promise((r) => setTimeout(r, 80));
+    await controller.stopAndRelease();
+
+    expect(fake.spawned).toHaveLength(1);
+    expect(fake.spawned[0]!.parentSessionId).toBe('sess-parent');
+    expect(fake.sentPrompts[0]!.sessionId).toBe(fake.spawned[0]!.sessionId);
+    expect(fake.sentPrompts[0]!.text).toContain('Trigger: scheduled');
+    expect(fake.sentPrompts[0]!.text).toContain('Audit repo');
+
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    expect(after[0]!.runs?.at(-1)?.sessionId).toBe(fake.spawned[0]!.sessionId);
+  });
+
+  it('binds unbound tasks and skips disabled or gated tasks without advancing lastFiredAt', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'unb00001',
+          cron: '* * * * *',
+          prompt: 'Unbound task',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+        },
+        {
+          id: 'dis00001',
+          cron: '* * * * *',
+          prompt: 'Disabled task',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: false,
+          sessionId: 'sess-disabled',
+        },
+        {
+          id: 'gate0001',
+          cron: '* * * * *',
+          prompt: 'Gated task',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-gated',
+          gate: 'git status -s',
+          condition: 'git status -s',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(() => fake.sentPrompts.length === 1);
+    await new Promise((r) => setTimeout(r, 80));
+    await controller.stopAndRelease();
+
+    expect(fake.sentPrompts).toHaveLength(1);
+    expect(fake.sentPrompts[0]!.text).toBe('Unbound task');
+
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    const unbound = after.find((t) => t.id === 'unb00001')!;
+    const gated = after.find((t) => t.id === 'gate0001')!;
+    const disabled = after.find((t) => t.id === 'dis00001')!;
+    expect(unbound.sessionId).toBe(fake.spawned[0]!.sessionId);
+    expect(gated.lastFiredAt).toBe(createdAt);
+    expect(gated.runs).toBeUndefined();
+    expect(disabled.lastFiredAt).toBe(createdAt);
+  });
+
+  it('runs channel-delivery tasks in session with an unsupported channel notice', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'chan0001',
+          cron: '* * * * *',
+          prompt: 'Send daily digest',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-chan',
+          delivery: {
+            kind: 'channel',
+            target: { channelName: 'telegram', type: 'chat', id: 'chat-42' },
+          },
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    const notices: Array<{
+      taskId: string;
+      sessionId: string;
+      targets: string[];
+    }> = [];
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+      onChannelDeliveryUnsupported: (info) => notices.push(info),
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(() => fake.sentPrompts.length === 1);
+    await controller.stopAndRelease();
+
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.taskId).toBe('chan0001');
+    expect(fake.sentPrompts[0]!.text).toContain('Channel delivery');
+    expect(fake.sentPrompts[0]!.text).toContain('not yet supported');
+    expect(fake.sentPrompts[0]!.text).toContain('Send daily digest');
+  });
+
+  it('prevents duplicate fire across two daemons, TUI lock, manual race, and stops cleanly on generation close', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'race0001',
+          cron: '* * * * *',
+          prompt: 'No dup',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-race',
+        },
+      ]),
+    );
+
+    // 1. TUI holds lock -> daemon does not fire.
+    await inRuntime(() => tryAcquireLock(workspaceCwd, 'tui-1', 'tui-lock'));
+    const fakeTui = createFakeBridge(workspaceCwd);
+    const cTui = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fakeTui.bridge,
+      restoreSession: (req) => fakeTui.bridge.resumeSession(req),
+    });
+    await cTui.ready;
+    await inRuntime(async () => {
+      cTui.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await cTui.stopAndRelease();
+    expect(fakeTui.sentPrompts).toHaveLength(0);
+    await inRuntime(() => releaseLock(workspaceCwd, 'tui-1', 'tui-lock'));
+
+    // 2. Two daemons open same workspace -> only one fires.
+    const fakeA = createFakeBridge(workspaceCwd);
+    const fakeB = createFakeBridge(workspaceCwd);
+    const cA = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fakeA.bridge,
+      restoreSession: (req) => fakeA.bridge.resumeSession(req),
+    });
+    const cB = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fakeB.bridge,
+      restoreSession: (req) => fakeB.bridge.resumeSession(req),
+    });
+    await Promise.all([cA.ready, cB.ready]);
+    const fireAt = new Date(Date.UTC(2027, 0, 1, 10, 1, 20));
+    await inRuntime(async () => {
+      cA.scheduler.tick(fireAt);
+      cB.scheduler.tick(fireAt);
+    });
+    await waitFor(
+      () => fakeA.sentPrompts.length + fakeB.sentPrompts.length === 1,
+    );
+    await Promise.all([cA.stopAndRelease(), cB.stopAndRelease()]);
+    expect(fakeA.sentPrompts.length + fakeB.sentPrompts.length).toBe(1);
+
+    // 3. Closed generation suppresses dispatch even if ticked.
+    await inRuntime(() =>
+      updateCronTasks(workspaceCwd, (tasks) =>
+        tasks.map((t) => ({ ...t, lastFiredAt: createdAt })),
+      ),
+    );
+    let generationClosed = false;
+    const fakeGen = createFakeBridge(workspaceCwd);
+    const cGen = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fakeGen.bridge,
+      restoreSession: (req) => fakeGen.bridge.resumeSession(req),
+      assertGenerationOpen: () => {
+        if (generationClosed) throw new Error('generation closed');
+      },
+    });
+    await cGen.ready;
+    generationClosed = true;
+    await inRuntime(async () => {
+      cGen.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    await cGen.stopAndRelease();
+    expect(fakeGen.sentPrompts).toHaveLength(0);
+  });
+});
