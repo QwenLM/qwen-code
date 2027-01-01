@@ -153,3 +153,76 @@ export function resolveMavenLocalRepository({
   }
   return path.join(homeDir, '.m2', 'repository');
 }
+
+export function scrubManagedMavenEnv(env = process.env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => {
+      const canonical = key.replace(/[._-]/g, '').toUpperCase();
+      return (
+        !canonical.startsWith('QWENMANAGEDAGENT') &&
+        !canonical.startsWith('SPRING') &&
+        !canonical.startsWith('MANAGEMENT') &&
+        !canonical.startsWith('SERVER') &&
+        !canonical.startsWith('OTEL') &&
+        canonical !== 'JAVATOOLOPTIONS' &&
+        canonical !== 'JDKJAVAOPTIONS' &&
+        canonical !== 'JAVAOPTIONS'
+      );
+    }),
+  );
+}
+
+function stripPomNonProjectSections(pomXml) {
+  return pomXml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<parent>[\s\S]*?<\/parent>/g, '')
+    .replace(/<dependencies>[\s\S]*?<\/dependencies>/g, '')
+    .replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g, '')
+    .replace(/<build>[\s\S]*?<\/build>/g, '')
+    .replace(/<profiles>[\s\S]*?<\/profiles>/g, '')
+    .replace(/<properties>[\s\S]*?<\/properties>/g, '')
+    .replace(/<reporting>[\s\S]*?<\/reporting>/g, '')
+    .replace(/<repositories>[\s\S]*?<\/repositories>/g, '')
+    .replace(/<pluginRepositories>[\s\S]*?<\/pluginRepositories>/g, '');
+}
+
+function validateMavenProjectVersion(version, context) {
+  if (
+    version.includes('${') ||
+    !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/u.test(version)
+  ) {
+    throw new Error(
+      `Refusing unresolved or invalid Maven project <version> "${version}" in ${context}.`,
+    );
+  }
+  return version;
+}
+
+export function parseMavenProjectVersion(pomXml, artifactId) {
+  const stripped = stripPomNonProjectSections(pomXml);
+  const escaped = artifactId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = stripped.match(
+    new RegExp(
+      `<artifactId>\\s*${escaped}\\s*</artifactId>\\s*(?:<packaging>[^<]*</packaging>\\s*)?<version>\\s*([^<]*?\\S)\\s*</version>`,
+      'u',
+    ),
+  );
+  if (!match) {
+    throw new Error(
+      `Could not read <version> for <artifactId>${artifactId}</artifactId>.`,
+    );
+  }
+  return validateMavenProjectVersion(
+    match[1],
+    `<artifactId>${artifactId}</artifactId>`,
+  );
+}
+
+export function readMavenProjectVersion(pomPath) {
+  const stripped = stripPomNonProjectSections(fs.readFileSync(pomPath, 'utf8'));
+  const match = stripped.match(/<version>\s*([^<\s]+)\s*<\/version>/u);
+  if (!match) {
+    throw new Error(`Could not determine project <version> from ${pomPath}.`);
+  }
+  return validateMavenProjectVersion(match[1], pomPath);
+}

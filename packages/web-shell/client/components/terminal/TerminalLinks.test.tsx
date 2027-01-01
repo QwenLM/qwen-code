@@ -158,6 +158,70 @@ it('requires the same trusted owner and file root and forwards scoped preview id
   ).toBeUndefined();
 });
 
+it('resolves SSH workspace file links against the remote directory', () => {
+  const owner = {
+    cwd: '/local-mirror',
+    id: 'w',
+    trusted: true,
+    primary: false,
+  };
+  const capabilities: DaemonCapabilities = {
+    v: 1,
+    mode: 'http-bridge',
+    modelServices: [],
+    features: [],
+    workspaceCwd: '/main',
+    workspaces: [
+      {
+        ...owner,
+        ssh: { host: 'remote.example', directory: '/srv/app' },
+      },
+    ],
+  };
+  const workspace = { baseUrl: window.location.origin, capabilities };
+  const scope = {
+    cwd: '/local-mirror',
+    workspaceCwd: '/local-mirror',
+    workspaceId: 'w',
+    id: 'files:w',
+    writable: false,
+  };
+  const links = terminalLinks(workspace, '/local-mirror', scope, openFile)!;
+  expect(links.cwd).toBe('/local-mirror');
+  expect(links.fileRoot).toBe('/srv/app');
+  expect(links.remote).toBe(true);
+  links.openFile!('src/a.ts', { line: 4 });
+  expect(openFile).toHaveBeenCalledExactlyOnceWith(
+    'src/a.ts',
+    '/local-mirror',
+    'w',
+    'files:w',
+    { line: 4 },
+  );
+});
+
+it('labels and resolves SSH targets from the remote ssh directory', () => {
+  const overrides = {
+    cwd: '/local-mirror',
+    fileRoot: '/srv/app',
+    remote: true,
+  };
+  const relative = render('src/a.ts:12:3', overrides)!;
+  expect(relative.textContent).toContain('/srv/app/src/a.ts:12:3');
+  relative.click();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', {
+    line: 12,
+    column: 3,
+  });
+  openFile.mockClear();
+  const absolute = render('/srv/app/src/a.ts:12', overrides)!;
+  expect(absolute.textContent).toContain('/srv/app/src/a.ts:12');
+  absolute.click();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', { line: 12 });
+  openFile.mockClear();
+  expect(render('/etc/passwd', overrides)).toBeNull();
+});
+
 it('does not infer missing roots or capabilities', () => {
   expect(render('a.ts', { cwd: '' })).toBeNull();
   expect(render('a.ts', { cwd: 'display' })).toBeNull();

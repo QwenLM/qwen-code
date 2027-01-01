@@ -7,6 +7,7 @@
 import { useRef } from 'react';
 import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { RowMouseController } from './shared/RowMouseController.js';
 import { CompletionCategoryMouseController } from './CompletionCategoryMouseController.js';
 import { PrepareLabel, MAX_WIDTH } from './PrepareLabel.js';
@@ -35,6 +36,8 @@ interface SuggestionsDisplayProps {
   onHoverIndex?: (index: number) => void;
   /** Accept a suggestion on click (mouse). */
   onSelectIndex?: (index: number) => void;
+  /** Scroll suggestions on mouse wheel inside the dropdown. */
+  onWheel?: (direction: 'up' | 'down') => void;
   /** Whether mouse interactions are enabled (alternate-screen mode + setting). */
   mouseEnabled?: boolean;
   /**
@@ -89,6 +92,7 @@ export function SuggestionsDisplay({
   expandedIndex,
   onHoverIndex,
   onSelectIndex,
+  onWheel,
   mouseEnabled,
   activeCategory = 'all',
   availableCategories,
@@ -164,6 +168,7 @@ export function SuggestionsDisplay({
           scrollOffset={startIndex}
           onHoverIndex={onHoverIndex}
           onSelectIndex={onSelectIndex}
+          onWheel={onWheel}
         />
       )}
       {mouseEnabled &&
@@ -190,12 +195,20 @@ export function SuggestionsDisplay({
                 }}
               >
                 <Text
-                  color={
-                    active ? theme.background.primary : theme.text.secondary
+                  bold={active}
+                  color={active ? theme.text.primary : theme.text.secondary}
+                  backgroundColor={
+                    active ? getInteractiveSurfaceBg() : undefined
                   }
-                  backgroundColor={active ? theme.text.accent : undefined}
                 >
-                  {` ${categoryLabel(cat)} `}
+                  {active ? (
+                    <>
+                      <Text color={theme.text.accent}>{'▏'}</Text>
+                      {`${categoryLabel(cat)} `}
+                    </>
+                  ) : (
+                    ` ${categoryLabel(cat)} `
+                  )}
                 </Text>
               </Box>
             );
@@ -290,12 +303,13 @@ export function SuggestionsDisplay({
           </Box>
         );
       })}
-      {endIndex < filteredSuggestions.length && (
-        <Text color={theme.text.secondary}>▼</Text>
-      )}
-      {filteredSuggestions.length > MAX_SUGGESTIONS_TO_SHOW && (
-        <Text color={theme.text.secondary}>
-          ({activeIndex + 1}/{filteredSuggestions.length})
+      {(endIndex < filteredSuggestions.length ||
+        filteredSuggestions.length > MAX_SUGGESTIONS_TO_SHOW) && (
+        <Text color={theme.ui.comment}>
+          {endIndex < filteredSuggestions.length ? '▼ ' : '  '}
+          {filteredSuggestions.length > MAX_SUGGESTIONS_TO_SHOW
+            ? `(${activeIndex + 1}/${filteredSuggestions.length})`
+            : ''}
         </Text>
       )}
     </Box>

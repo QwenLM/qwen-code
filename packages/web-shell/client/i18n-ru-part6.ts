@@ -23,8 +23,7 @@ export const RU_PART6: Record<
   'tasks.kind.mcpEvents': 'События MCP',
   'tasks.kind.workflow': 'Рабочий процесс',
   'workflow.graph.waiting': 'Ожидание первого запуска агента…',
-  'workflow.graph.notRecorded':
-    'Для этого запуска граф выполнения не сохранён.',
+  'workflow.graph.notRecorded': 'Нет подробностей о запуске агентов.',
   'workflow.inline.loading':
     'Загрузка выполнения рабочего процесса в реальном времени…',
   'workflow.inline.unavailable':
@@ -228,6 +227,8 @@ export const RU_PART6: Record<
   'toolGroup.summary.provideInformation': 'Предоставить сведения',
   'toolGroup.summary.askedQuestions': (v) =>
     `Задано ${v?.count ?? 0} ${ruPlural(v?.count, 'вопрос', 'вопроса', 'вопросов')}`,
+  'toolGroup.summary.waited': (v) =>
+    `Ожидание ${v?.count ?? 0} ${ruPlural(v?.count, 'раз', 'раза', 'раз')}`,
   'toolGroup.summary.otherTools': (v) =>
     `Вызвано ${v?.count ?? 0} ${ruPlural(v?.count, 'другой инструмент', 'других инструмента', 'других инструментов')}`,
   'toolGroup.running': (v) =>

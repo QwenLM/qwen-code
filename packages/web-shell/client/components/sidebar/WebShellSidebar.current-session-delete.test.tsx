@@ -1639,7 +1639,7 @@ it('renders the untitled label instead of an id for a nameless session', async (
 });
 
 describe('WebShellSidebar current-session delete (issue #12619)', () => {
-  it('keeps Managed navigation visible when local Workspaces are collapsed', async () => {
+  it('keeps Managed navigation mounted but hidden when Workspaces are collapsed', async () => {
     window.localStorage.setItem(
       'qwen.web-shell.sidebar.workspace-expanded:projects',
       'false',
@@ -1655,7 +1655,7 @@ describe('WebShellSidebar current-session delete (issue #12619)', () => {
       '[data-testid="managed-navigation"]',
     );
     expect(managedNavigation).not.toBeNull();
-    expect(managedNavigation?.closest('[hidden]')).toBeNull();
+    expect(managedNavigation?.closest('[hidden]')).not.toBeNull();
   });
 
   it('renders Managed and Local archives only in the settings target', async () => {

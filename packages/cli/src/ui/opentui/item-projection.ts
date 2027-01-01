@@ -1184,6 +1184,7 @@ export function projectItemToStreamEvent(
       return {
         type: 'user',
         text: item.text,
+        ...(item.skillActivation && { skillActivation: item.skillActivation }),
         sentToModel: item.sentToModel ?? false,
         ...(item.promptId ? { promptId: item.promptId } : {}),
       };
@@ -1334,6 +1335,9 @@ export function projectHistoryToStreamEvents(
           historyId: item.id,
           text: item.text,
           promptId: item.promptId,
+          ...(item.skillActivation && {
+            skillActivation: item.skillActivation,
+          }),
           sentToModel: item.sentToModel,
         });
         break;
@@ -1376,6 +1380,9 @@ export function projectHistoryToStreamEvents(
             type: 'tool-start',
             id: tool.callId,
             tool: tool.name,
+            ...(tool.skillActivation && {
+              skillActivation: tool.skillActivation,
+            }),
             title: tool.name,
           });
           if (tool.description) {

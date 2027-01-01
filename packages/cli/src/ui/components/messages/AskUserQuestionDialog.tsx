@@ -588,6 +588,13 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
             itemRefs={submitOptionRefs}
             onHoverIndex={setSelectedIndex}
             onSelectIndex={handleClickSubmitOption}
+            onWheel={(direction) =>
+              setSelectedIndex((prev) =>
+                direction === 'up'
+                  ? Math.max(0, prev - 1)
+                  : Math.min(1, prev + 1),
+              )
+            }
           />
         )}
         {/* Tabs */}
@@ -707,6 +714,13 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
           itemRefs={optionRefs}
           onHoverIndex={handleHoverOption}
           onSelectIndex={handleClickOption}
+          onWheel={(direction) =>
+            setSelectedIndex((prev) =>
+              direction === 'up'
+                ? Math.max(0, prev - 1)
+                : Math.min(Math.max(0, totalOptions - 1), prev + 1),
+            )
+          }
         />
       )}
       {/* Tabs for multiple questions */}

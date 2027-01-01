@@ -20,6 +20,10 @@ export const terminalAi = {
     'terminal.ai.warning': 'Check for secrets before sharing.',
     'terminal.ai.clip': 'Chat excerpt limited to 4096 characters.',
     'terminal.ai.blocked': 'Switch to a message draft first.',
+    'terminal.ai.blockedPrefix':
+      'The draft starts with /, ! or ！ — remove the leading symbol to append the excerpt.',
+    'terminal.ai.blockedUnavailable':
+      'The chat draft is not available right now.',
   },
   'zh-CN': {
     'terminal.ai.target': '送到终端',
@@ -33,6 +37,9 @@ export const terminalAi = {
     'terminal.ai.warning': '分享前请检查敏感信息。',
     'terminal.ai.clip': '对话摘录仅取前 4096 个字符。',
     'terminal.ai.blocked': '请先切换到消息草稿。',
+    'terminal.ai.blockedPrefix':
+      '草稿以 /、! 或 ！ 开头——请删除开头的符号后再追加摘录。',
+    'terminal.ai.blockedUnavailable': '当前无法使用对话草稿。',
   },
   'zh-TW': {
     'terminal.ai.target': '送到終端機',
@@ -46,6 +53,9 @@ export const terminalAi = {
     'terminal.ai.warning': '分享前請檢查敏感資訊。',
     'terminal.ai.clip': '對話摘錄僅取前 4096 個字元。',
     'terminal.ai.blocked': '請先切換至訊息草稿。',
+    'terminal.ai.blockedPrefix':
+      '草稿以 /、! 或 ！ 開頭——請刪除開頭符號後再附加摘錄。',
+    'terminal.ai.blockedUnavailable': '目前無法使用對話草稿。',
   },
   ja: {
     'terminal.ai.target': '端末へ',
@@ -60,6 +70,9 @@ export const terminalAi = {
     'terminal.ai.warning': '共有前に機密情報を確認してください。',
     'terminal.ai.clip': 'チャットには先頭 4096 文字のみ。',
     'terminal.ai.blocked': 'メッセージの下書きに切り替えてください。',
+    'terminal.ai.blockedPrefix':
+      '下書きが /、!、！ で始まっています。先頭の記号を削除してから抜粋を追加してください。',
+    'terminal.ai.blockedUnavailable': '現在チャットの下書きを利用できません。',
   },
   ru: {
     'terminal.ai.target': 'В терминал',
@@ -74,6 +87,9 @@ export const terminalAi = {
     'terminal.ai.warning': 'Проверьте наличие секретных данных.',
     'terminal.ai.clip': 'В чат попадут первые 4096 символов.',
     'terminal.ai.blocked': 'Переключитесь на черновик сообщения.',
+    'terminal.ai.blockedPrefix':
+      'Черновик начинается с /, ! или ！ — удалите первый символ, чтобы добавить фрагмент.',
+    'terminal.ai.blockedUnavailable': 'Черновик чата сейчас недоступен.',
   },
   ar: {
     'terminal.ai.target': 'إلى الطرفية',
@@ -87,5 +103,8 @@ export const terminalAi = {
     'terminal.ai.warning': 'تحقق من البيانات الحساسة قبل المشاركة.',
     'terminal.ai.clip': 'تقتصر المحادثة على أول 4096 حرفًا.',
     'terminal.ai.blocked': 'انتقل إلى مسودة رسالة أولاً.',
+    'terminal.ai.blockedPrefix':
+      'تبدأ المسودة بـ / أو ! أو ！ — احذف الرمز الأول لإضافة المقتطف.',
+    'terminal.ai.blockedUnavailable': 'مسودة المحادثة غير متاحة الآن.',
   },
 } satisfies Record<WebShellLanguage, Record<string, string>>;

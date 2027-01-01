@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createContext, useContext, useLayoutEffect, useState } from 'react';
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { Terminal } from '@xterm/xterm';
 import { useI18n } from '../../i18n';
 import { terminalAi } from '../../i18n/terminal-ai';
@@ -26,7 +32,7 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 
-interface Targets {
+export interface Targets {
   tabs: Array<{ id: string; title: string }>;
   current?: string;
   stage(command: string, id?: string): void;
@@ -36,8 +42,35 @@ export const TerminalTargets = createContext<Targets | undefined>(undefined);
 export interface TerminalBridge {
   composer: TableComposer;
   cwd: string;
+  sessionId?: string;
   command?: string;
   dismiss(): void;
+}
+
+export function terminalAiComposer(
+  composer: TableComposer | undefined,
+  {
+    webTerminalAvailable,
+    dialogOpen,
+    restoring,
+    restoredSessionKey,
+    sessionKey,
+  }: {
+    webTerminalAvailable: boolean;
+    dialogOpen: boolean;
+    restoring: boolean;
+    restoredSessionKey: string | undefined;
+    sessionKey: string | undefined;
+  },
+): TableComposer | undefined {
+  return webTerminalAvailable &&
+    composer &&
+    sessionKey !== undefined &&
+    restoredSessionKey === sessionKey &&
+    !dialogOpen &&
+    !restoring
+    ? composer
+    : undefined;
 }
 
 export function useTerminalAi(
@@ -45,8 +78,9 @@ export function useTerminalAi(
   cwd: string | undefined,
   tabs: ArtifactPanelTab[],
   current: string | undefined,
-  create: () => string,
+  create: () => string | undefined,
   select: (id: string) => void,
+  sessionId?: string,
 ) {
   const [draft, setDraft] = useState<{
     scope: string;
@@ -56,7 +90,10 @@ export function useTerminalAi(
   }>();
   const targets = tabs.filter(
     (tab) =>
-      tab.kind === 'terminal' && tab.workspaceCwd === cwd && !tab.unavailable,
+      tab.kind === 'terminal' &&
+      tab.workspaceCwd === cwd &&
+      !tab.unavailable &&
+      tab.sessionId === sessionId,
   );
   const active = targets.find((tab) => tab.id === current);
   const valid =
@@ -80,12 +117,15 @@ export function useTerminalAi(
       )
         return;
       if (id) select(id);
-      setDraft({ scope: composer.scope, cwd, id: id ?? create(), command });
+      const targetId = id ?? create();
+      if (!targetId) return;
+      setDraft({ scope: composer.scope, cwd, id: targetId, command });
     },
   };
   const panel: TerminalBridge = {
     composer,
     cwd,
+    sessionId,
     command: valid ? draft.command : undefined,
     dismiss: () => setDraft(undefined),
   };
@@ -103,23 +143,38 @@ export function TerminalCommand({
   const { language } = useI18n();
   const m = terminalAi[language];
   const interactive = useTranscriptRenderMode() === 'interactive';
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const stagedRef = useRef(false);
   if (!interactive || !menu || !command.trim()) return null;
+  const stage = (id?: string) => {
+    stagedRef.current = true;
+    menu.stage(command, id);
+  };
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger className={className}>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger ref={triggerRef} className={className}>
         {m['terminal.ai.target']}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent
+        align="end"
+        onCloseAutoFocus={(event) => {
+          if (!stagedRef.current) return;
+          stagedRef.current = false;
+          event.preventDefault();
+          requestAnimationFrame(() => {
+            const active = document.activeElement;
+            if (!active || active === document.body)
+              triggerRef.current?.focus();
+          });
+        }}
+      >
         {menu.tabs.map((tab) => (
-          <DropdownMenuItem
-            key={tab.id}
-            onSelect={() => menu.stage(command, tab.id)}
-          >
+          <DropdownMenuItem key={tab.id} onSelect={() => stage(tab.id)}>
             {tab.title}
             {tab.id === menu.current ? ` (${m['terminal.ai.current']})` : ''}
           </DropdownMenuItem>
         ))}
-        <DropdownMenuItem onSelect={() => menu.stage(command)}>
+        <DropdownMenuItem onSelect={() => stage()}>
           {m['terminal.ai.new']}
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -131,26 +186,64 @@ export function TerminalPreview({
   bridge,
   term,
   fill,
+  focusTerminal,
 }: {
   bridge: TerminalBridge;
   term: Terminal | null;
   fill: (text: string) => boolean;
+  focusTerminal?: () => void;
 }) {
   const { language, t } = useI18n();
   const m = terminalAi[language];
   const [text, setText] = useState(bridge.command ?? '');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const refocusFrame = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+  const refocus = () => {
+    if (refocusFrame.current !== undefined)
+      cancelAnimationFrame(refocusFrame.current);
+    refocusFrame.current = requestAnimationFrame(() => {
+      refocusFrame.current = undefined;
+      inputRef.current?.focus();
+    });
+  };
+  const dismiss = () => {
+    bridge.dismiss();
+    if (focusTerminal) focusTerminal();
+    else term?.focus();
+  };
   const safe = !!text.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
   return (
-    <section className="flex max-h-[45%] flex-col gap-1 overflow-auto bg-background p-2 text-xs text-foreground">
+    <section
+      className="flex max-h-[45%] flex-col gap-1 overflow-auto bg-background p-2 text-xs text-foreground"
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (
+          next instanceof Element &&
+          next.closest('[data-slot="dropdown-menu-content"]')
+        ) {
+          refocus();
+        }
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          dismiss();
+        }
+      }}
+    >
       <label>
         {m['terminal.ai.check']}
         <textarea
+          ref={inputRef}
           dir="ltr"
           className="block w-full rounded border bg-background p-1 font-mono"
           rows={2}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => e.stopPropagation()}
         />
       </label>
       <div className="flex flex-wrap gap-1">
@@ -160,17 +253,12 @@ export function TerminalPreview({
           disabled={!safe || !term}
           onClick={() => {
             if (safe && term && bridge.composer.isCurrent() && fill(text))
-              bridge.dismiss();
+              dismiss();
           }}
         >
           {m['terminal.ai.fill']}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={bridge.dismiss}
-        >
+        <Button type="button" variant="outline" size="sm" onClick={dismiss}>
           {t('common.cancel')}
         </Button>
       </div>
@@ -190,33 +278,45 @@ export function TerminalSelection({
   const { language, t } = useI18n();
   const m = terminalAi[language];
   const [selection, setSelection] = useState('');
-  const [blocked, setBlocked] = useState(false);
+  const [blocked, setBlocked] = useState<
+    'draft' | 'prefix' | 'unavailable' | undefined
+  >(undefined);
   const [copied, flash] = useCopiedFlash();
+  const sectionRef = useRef<HTMLElement>(null);
+  const hadSelection = useRef(false);
   useLayoutEffect(() => {
     const update = () => {
       setSelection(term.getSelection());
-      setBlocked(false);
+      setBlocked(undefined);
     };
     update();
     const listener = term.onSelectionChange(update);
     return () => listener.dispose();
   }, [term]);
+  useLayoutEffect(() => {
+    if (selection && !hadSelection.current) sectionRef.current?.focus();
+    hadSelection.current = !!selection;
+  }, [selection]);
   if (!selection) return null;
   const excerpt = selection.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, '');
   function add(ask: boolean) {
     if (!composer) return;
     const editor = composer.editor.current;
-    if (
-      !composer.enabled ||
-      !composer.isCurrent() ||
-      !editor?.insertText ||
-      editor.isShellMode() ||
-      isCommandPrefix(editor.getText())
-    ) {
-      setBlocked(true);
+    if (editor?.isShellMode()) {
+      setBlocked('draft');
       return;
     }
-    const prefix = editor.getText() ? '\n' : '';
+    if (!composer.enabled || !composer.isCurrent() || !editor?.insertText) {
+      setBlocked('unavailable');
+      return;
+    }
+    const original = editor.getText();
+    if (isCommandPrefix(original)) {
+      setBlocked('prefix');
+      return;
+    }
+    setBlocked(undefined);
+    const prefix = original ? '\n' : '';
     const quote = excerpt
       .split(/\r\n?|\n/)
       .map((line) => `> ${line}`)
@@ -226,28 +326,47 @@ export function TerminalSelection({
       { position: 'end', suppressSessionSuggestion: true },
     );
     term.clearSelection();
-    composer.reveal?.(() => {
+    const focus = () => {
       if (composer.isCurrent() && composer.editor.current === editor)
         editor.focus();
-    });
+    };
+    if (composer.reveal) {
+      composer.reveal(focus);
+      requestAnimationFrame(focus);
+    } else focus();
   }
   // Resizing xterm to make room for actions clears its selection.
   const end = term.getSelectionPosition()?.end.y;
   const above =
     end !== undefined && end - term.buffer.active.viewportY >= term.rows / 2;
+  const blockedMessage =
+    blocked === 'prefix'
+      ? m['terminal.ai.blockedPrefix']
+      : blocked === 'draft'
+        ? m['terminal.ai.blocked']
+        : blocked === 'unavailable'
+          ? m['terminal.ai.blockedUnavailable']
+          : undefined;
   return (
     <section
-      style={
-        above
-          ? undefined
-          : {
-              bottom:
-                'calc(0.5rem + var(--web-shell-visual-viewport-inset-bottom, 0px))',
-            }
-      }
+      ref={sectionRef}
+      tabIndex={-1}
+      aria-label={m['terminal.ai.warning']}
       className={`absolute inset-x-2 z-10 max-h-[40%] overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : 'bottom-2'}`}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          term.clearSelection();
+          setSelection('');
+          setBlocked(undefined);
+          term.focus();
+        }
+      }}
     >
-      <pre className="truncate">{excerpt.slice(0, 120)}</pre>
+      <pre dir="ltr" className="whitespace-pre-wrap break-all">
+        {excerpt}
+      </pre>
       {composer && (
         <p>
           {m['terminal.ai.warning']}{' '}
@@ -286,7 +405,7 @@ export function TerminalSelection({
           <TerminalLinks selection={selection} term={term} links={links} />
         )}
       </div>
-      {blocked && composer && <p role="alert">{m['terminal.ai.blocked']}</p>}
+      {composer && blockedMessage && <p role="alert">{blockedMessage}</p>}
     </section>
   );
 }

@@ -139,6 +139,17 @@ public final class ExternalShellPublicationProducer
         }
     }
 
+    @Override
+    public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+            ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+        try {
+            return transport.externalPublicationDiscard(lease, binding.getRequest(),
+                    binding.getProvisionSeed(), revision(binding), execution.getExecutionCallId());
+        } catch (RuntimeException invalid) {
+            return CompletableFuture.failedFuture(invalid);
+        }
+    }
+
     private record StreamSummary(long segmentCount, long lastSequence) { }
 
     @Override

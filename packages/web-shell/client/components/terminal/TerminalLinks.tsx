@@ -25,6 +25,7 @@ export interface TerminalLinkActions {
   baseUrl: string;
   remote: boolean;
   cwd: string;
+  fileRoot?: string;
   openWeb?: (url: string) => void;
   openFile?: (path: string, location?: FilePreviewLocation) => void;
 }
@@ -55,12 +56,15 @@ export function terminalLinks(
       ? scope
       : undefined;
   if (!files && !openWeb) return;
+  const entry = capabilities?.workspaces?.find(
+    (workspace) => workspace.id === owner.id,
+  );
+  const ssh = entry?.ssh;
   return {
     cwd: owner.cwd,
+    ...(ssh?.directory ? { fileRoot: ssh.directory } : {}),
     baseUrl,
-    remote: Boolean(
-      capabilities?.workspaces?.find((entry) => entry.id === owner.id)?.ssh,
-    ),
+    remote: Boolean(ssh),
     openWeb,
     openFile: files
       ? (path, location) =>
@@ -71,7 +75,7 @@ export function terminalLinks(
 
 function target(
   text: string,
-  { baseUrl, cwd, remote, openWeb, openFile }: TerminalLinkActions,
+  { baseUrl, cwd, fileRoot, remote, openWeb, openFile }: TerminalLinkActions,
 ) {
   if (text.length > 4096 || /[\s\p{Cc}\p{Cf}]/u.test(text)) return;
   if (/^https?:\/\//i.test(text)) {
@@ -93,7 +97,8 @@ function target(
     }
     return { label: url.href, web: true, open: () => openWeb(url.href) };
   }
-  if (!openFile || !/^(?:[a-z]:[\\/]|\/)/i.test(cwd)) return;
+  const root = fileRoot ?? cwd;
+  if (!openFile || !/^(?:[a-z]:[\\/]|\/)/i.test(root)) return;
   const match =
     /^((?:[a-z]:[\\/])?[\p{L}\p{N}_.@+$\\/[\]-]+?)(?::([1-9]\d{0,8})(?::([1-9]\d{0,8}))?)?$/iu.exec(
       text,
@@ -111,13 +116,13 @@ function target(
     (/[[\]]/.test(raw) && !/\.[\p{L}\p{N}]+$/u.test(raw))
   )
     return;
-  const path = workspaceRelativeChangePath(raw, cwd);
+  const path = workspaceRelativeChangePath(raw, root);
   if (!path) return;
   const location = line
     ? { line: Number(line), column: column ? Number(column) : undefined }
     : undefined;
   return {
-    label: `${cwd.replace(/[\\/]$/, '')}/${path}${text.slice(raw.length)}`,
+    label: `${root.replace(/[\\/]$/, '')}/${path}${text.slice(raw.length)}`,
     web: false,
     open: () => openFile(path, location),
   };

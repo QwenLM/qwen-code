@@ -42,10 +42,15 @@ interface TerminalPanelProps {
   active?: boolean;
   enabled?: boolean;
   unavailable?: boolean;
-  onUnavailable?: (id: string, unavailable: boolean) => void;
+  onUnavailable?: (
+    id: string,
+    unavailable: boolean,
+    replayedExit?: boolean,
+  ) => void;
   onRestart?: (id: string) => void;
   bridge?: TerminalBridge;
   links?: TerminalLinkActions;
+  onLive?: (id: string) => () => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -152,6 +157,7 @@ export function TerminalPanel({
   onRestart,
   bridge,
   links,
+  onLive,
 }: TerminalPanelProps) {
   const [status, setStatus] = useState<
     | 'connecting'
@@ -171,13 +177,19 @@ export function TerminalPanel({
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled, runtimeAttempt);
   const [touch] = useState(isCoarsePointerDevice);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   useVisualViewportInset(panelRef, touch && active);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
+  const overlayOwnsFocus = () =>
+    typeof document !== 'undefined' &&
+    (overlayRef.current?.contains(document.activeElement) ?? false);
   const wsRef = useRef<WebSocket | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
+  const liveRef = useRef(onLive);
+  liveRef.current = onLive;
   const unavailableSeenRef = useRef(unavailable);
   if (unavailable) unavailableSeenRef.current = true;
   const activeRef = useRef(active);
@@ -214,10 +226,13 @@ export function TerminalPanel({
     let releaseFallbackStarted = false;
 
     let inputPaused = false;
-    const markUnavailable = () => {
+    let exitedAtSnapshot = false;
+    let unregisterLive: (() => void) | undefined;
+    const markUnavailable = (replayedExit = false) => {
       unavailableSeenRef.current = true;
       surface.markEnded();
-      unavailableRef.current?.(terminalId, true);
+      if (replayedExit) unavailableRef.current?.(terminalId, true, true);
+      else unavailableRef.current?.(terminalId, true);
     };
     const surface = new TerminalSurface({
       runtime,
@@ -231,8 +246,12 @@ export function TerminalPanel({
           ws.send(new TextEncoder().encode(data));
         }
       },
-      isActive: () => activeRef.current,
+      isActive: () => activeRef.current && !overlayOwnsFocus(),
       focusOnRestore: !touch,
+      onSnapshot: (_replay, exited) => {
+        exitedAtSnapshot = exited;
+        if (!exited) unregisterLive = liveRef.current?.(terminalId);
+      },
       onReady: (next) => {
         reconnectDelay = RECONNECT_INITIAL_MS;
         setTerm(next);
@@ -244,7 +263,7 @@ export function TerminalPanel({
           setStatus('connected');
       },
       onExit: (code) => {
-        markUnavailable();
+        markUnavailable(exitedAtSnapshot);
         setExitCode(code);
         setStatus('exited');
       },
@@ -345,7 +364,10 @@ export function TerminalPanel({
             startReleaseFallback();
           return;
         }
-        if (disposed || wsRef.current !== ws || surface.ended) return;
+        if (disposed || wsRef.current !== ws) return;
+        unregisterLive?.();
+        unregisterLive = undefined;
+        if (surface.ended) return;
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
           markUnavailable();
           setStatus('failed');
@@ -406,10 +428,11 @@ export function TerminalPanel({
     };
     releaseCallbacks.set(terminalId, release);
 
-    if (activeRef.current && !touch) surface.focus();
+    if (activeRef.current && !touch && !overlayOwnsFocus()) surface.focus();
 
     return () => {
       disposed = true;
+      unregisterLive?.();
       resumeController.abort();
       if (hasWindowOnline) window.removeEventListener('online', handleOnline);
       unsubscribeAvailability?.();
@@ -445,7 +468,7 @@ export function TerminalPanel({
       } catch {
         // The panel may be changing visibility while it unmounts.
       }
-      if (!touch) surface?.focus();
+      if (!touch && !overlayOwnsFocus()) surface?.focus();
     } else {
       surface?.blur();
     }
@@ -460,7 +483,6 @@ export function TerminalPanel({
         paddingBottom: touch
           ? 'var(--web-shell-visual-viewport-inset-bottom, 0px)'
           : undefined,
-        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
@@ -476,21 +498,13 @@ export function TerminalPanel({
           cwd={cwd}
           active={active}
           status={status}
+          scopeRef={panelRef}
         >
           <span role="status" data-terminal-status={status}>
             {status === 'exited'
               ? t('terminal.notice.exited', { exitCode })
               : t(`terminal.surface.${status}`)}
           </span>
-          {unavailableSeenRef.current && onRestart && (
-            <Button
-              size="xs"
-              className={touch ? 'h-[44px] min-w-[44px]' : undefined}
-              onClick={() => onRestart(terminalId)}
-            >
-              {t('terminal.surface.restart')}
-            </Button>
-          )}
           {!unavailableSeenRef.current &&
             (status === 'failed' || status === 'reconnecting') && (
               <Button
@@ -522,61 +536,85 @@ export function TerminalPanel({
           {t('common.retry')}
         </Button>
       )}
+      {unavailableSeenRef.current && onRestart && (
+        <div className="flex items-center gap-1 border-b border-border bg-background px-2 py-1 text-xs text-foreground">
+          <Button
+            size="xs"
+            className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+            aria-label={t('terminal.surface.restart')}
+            onClick={() => onRestart(terminalId)}
+          >
+            {t('terminal.surface.restart')}
+          </Button>
+        </div>
+      )}
       <div
-        ref={containerRef}
+        data-terminal-viewport
         style={{
           flex: 1,
+          position: 'relative',
           overflow: 'hidden',
           padding: '0.25rem 0.5rem',
         }}
       >
-        {unavailableSeenRef.current &&
-        !surfaceRef.current &&
-        runtime !== 'failed' ? (
-          <div role="status">{t('terminal.notice.lost')}</div>
-        ) : (
-          enabled &&
-          (!runtime || runtime === 'failed') && (
-            <div role={runtime === 'failed' ? 'alert' : 'status'}>
-              {t(
-                runtime === 'failed' ? 'common.failedToLoad' : 'common.loading',
-              )}
-            </div>
-          )
+        <div
+          ref={containerRef}
+          data-terminal-container
+          style={{ height: '100%' }}
+        >
+          {unavailableSeenRef.current &&
+          !surfaceRef.current &&
+          runtime !== 'failed' ? (
+            <div role="status">{t('terminal.notice.lost')}</div>
+          ) : (
+            enabled &&
+            (!runtime || runtime === 'failed') && (
+              <div role={runtime === 'failed' ? 'alert' : 'status'}>
+                {t(
+                  runtime === 'failed'
+                    ? 'common.failedToLoad'
+                    : 'common.loading',
+                )}
+              </div>
+            )
+          )}
+        </div>
+        {active && (bridge || links) && (
+          <div ref={overlayRef} data-terminal-ai>
+            {bridge?.command !== undefined ? (
+              <TerminalPreview
+                key={bridge.command}
+                bridge={bridge}
+                term={status === 'connected' ? term : null}
+                focusTerminal={() => surfaceRef.current?.focus()}
+                fill={(text) => {
+                  const ws = wsRef.current;
+                  const surface = surfaceRef.current;
+                  if (
+                    !term ||
+                    !surface ||
+                    surface.ended ||
+                    surface.terminal !== term ||
+                    ws?.readyState !== WebSocket.OPEN
+                  )
+                    return false;
+                  ws.send(new TextEncoder().encode(text));
+                  surface.focus();
+                  return true;
+                }}
+              />
+            ) : (
+              term && (
+                <TerminalSelection
+                  term={term}
+                  composer={bridge?.composer}
+                  links={links}
+                />
+              )
+            )}
+          </div>
         )}
       </div>
-      {active &&
-        (bridge || links) &&
-        (bridge?.command !== undefined ? (
-          <TerminalPreview
-            key={bridge.command}
-            bridge={bridge}
-            term={status === 'connected' ? term : null}
-            fill={(text) => {
-              const ws = wsRef.current;
-              const surface = surfaceRef.current;
-              if (
-                !term ||
-                !surface ||
-                surface.ended ||
-                surface.terminal !== term ||
-                ws?.readyState !== WebSocket.OPEN
-              )
-                return false;
-              ws.send(new TextEncoder().encode(text));
-              surface.focus();
-              return true;
-            }}
-          />
-        ) : (
-          term && (
-            <TerminalSelection
-              term={term}
-              composer={bridge?.composer}
-              links={links}
-            />
-          )
-        ))}
     </div>
   );
 }

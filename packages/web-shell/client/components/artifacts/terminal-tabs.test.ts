@@ -5,12 +5,17 @@
  */
 
 // @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ArtifactPanelTab } from './ArtifactPanel';
 import {
   confirmTerminalClose,
   nextTerminalTitle,
   recentTerminal,
+  renameTerminalTitle,
   restoreTerminalTab,
+  useTerminalTabs,
 } from './terminal-tabs';
 
 const one = {
@@ -32,15 +37,30 @@ it('uses selection order within the workspace, falling back to tab order for old
   expect(recentTerminal(tabs, '3', '/one')?.id).toBe('3');
   expect(recentTerminal([one, three], null, '/one')).toBe(three);
   expect(recentTerminal(tabs, '4', '/missing')).toBeUndefined();
-  const exited = { ...one, unavailable: true };
-  expect(recentTerminal([exited, three], '1', '/one')).toBe(three);
-  expect(recentTerminal([exited], '1', '/one')).toBeUndefined();
 });
 
 it('skips unavailable terminals even when active or selected most recently', () => {
   const ended = { ...one, selectedAt: 20, unavailable: true };
   expect(recentTerminal([ended, other], '1', '/one')).toBeUndefined();
   expect(recentTerminal([three, ended], null, '/one')).toBe(three);
+});
+
+it('keeps terminal reuse within the requested session', () => {
+  const first = {
+    ...one,
+    id: 'a',
+    sessionId: 'A',
+    selectedAt: 20,
+  };
+  const second = {
+    ...one,
+    id: 'b',
+    sessionId: 'B',
+    selectedAt: 10,
+  };
+  expect(recentTerminal([first, second], null, '/one', 'B')?.id).toBe('b');
+  expect(recentTerminal([first, second], null, '/one', 'A')?.id).toBe('a');
+  expect(recentTerminal([one], null, '/one', 'B')).toBeUndefined();
 });
 
 it('restores unavailable state from the in-memory session tabs', () => {
@@ -83,4 +103,84 @@ it('asks once for just the targeted terminals before closing a mixed set', () =>
   ).toBe(false);
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(confirm).toHaveBeenCalledWith('Stop?\n\nTerminal\nTerminal (3)');
+});
+
+it('skips confirmation for exited terminals but confirms restored ones', () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const ended = { ...one, id: 'ended', unavailable: true };
+  const restoring = { ...three, id: 'restoring', initialized: false };
+  expect(confirmTerminalClose([ended], new Set(['ended']), 'Stop?')).toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(
+    confirmTerminalClose([restoring], new Set(['restoring']), 'Stop?'),
+  ).toBe(false);
+  expect(confirm).toHaveBeenCalledWith('Stop?\n\nTerminal (3)');
+});
+
+it('refuses renaming a terminal to a sibling terminal title', () => {
+  const tabs = [one, three];
+  const refused = renameTerminalTitle(tabs, '1', 'Terminal (3)');
+  expect(refused.refused).toBe(true);
+  expect(refused.tabs.find((tab) => tab.id === '3')).toMatchObject({
+    title: 'Terminal (3)',
+  });
+  expect(refused.tabs.find((tab) => tab.id === '1')).toMatchObject({
+    title: 'Terminal',
+  });
+  expect(renameTerminalTitle(tabs, '1', 'Build')).toMatchObject({
+    refused: false,
+    tabs: [{ title: 'Build' }, { title: 'Terminal (3)' }],
+  });
+});
+
+it('returns the id of the terminal tab it appends', () => {
+  let api: ReturnType<typeof useTerminalTabs> | undefined;
+  const setTabs = vi.fn();
+  const setActiveId = vi.fn();
+  const setOpen = vi.fn();
+  const selectTab = vi.fn();
+  function Harness() {
+    api = useTerminalTabs({
+      t: (key) => (key === 'terminal.title' ? 'Terminal' : key),
+      tabsRef: { current: [] },
+      activeIdRef: { current: null },
+      panelOpen: true,
+      panelStateKey: '/one\0session-1',
+      restoredKeyRef: { current: '/one\0session-1' },
+      workspaceCwd: '/one',
+      sessionId: 'session-1',
+      setTabs,
+      setActiveId,
+      selectTab,
+      setOpen,
+    });
+    return null;
+  }
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(createElement(Harness)));
+  let id: string | undefined;
+  act(() => {
+    id = api!.createTerminalTab();
+  });
+  expect(id).toMatch(/^terminal:/);
+  expect(setTabs).toHaveBeenCalledOnce();
+  const updater = setTabs.mock.calls[0]![0] as (
+    tabs: ArtifactPanelTab[],
+  ) => ArtifactPanelTab[];
+  const next = updater([one]);
+  expect(next).toHaveLength(2);
+  expect(next[1]).toMatchObject({
+    id,
+    kind: 'terminal',
+    title: 'Terminal (2)',
+    workspaceCwd: '/one',
+    sessionId: 'session-1',
+    initialized: true,
+  });
+  expect(setActiveId).toHaveBeenCalledWith(id);
+  expect(setOpen).toHaveBeenCalledWith(true);
+  act(() => root.unmount());
+  host.remove();
 });

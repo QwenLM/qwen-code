@@ -8,7 +8,7 @@ Before this wiring, Spring had no explicit contract connecting the [allocation](
 
 ## Wiring
 
-Before publishing the embedded Broker, `RuntimeBrokerConfiguration` rejects shared security profiles, then binds the scope once on its own service and hands the initially closed gate to the host callback. This check also covers the standard Spring Boot starter, where `BrokerSecurity` is not imported. The host verifies issuers, adjusts deadlines for skew, restores version floors across restarts, coordinates replicas and keeps publishing or withdrawing via `replace`. Absence preserves defaults. Ambiguity (even with a primary), invalid input or setup failure aborts startup; close an unpublished Broker on failure. No service, polling, request I/O, protocol, schema or Provider SPI changes.
+Before publishing the embedded Broker, `RuntimeBrokerConfiguration` rejects shared security profiles, then binds the scope once on its own service and hands the initially closed gate to the host callback. This check also covers the standard Spring Boot starter, where `BrokerSecurity` is not imported. The host verifies issuers, adjusts deadlines for skew, restores version floors across restarts, coordinates replicas and keeps publishing or withdrawing via `replace`. Absence preserves defaults. Ambiguity (even with a primary), invalid input or setup failure aborts startup; close an unpublished Broker on failure. This host wiring adds no service, polling or request I/O and no schema change; external Shell orphan-channel cleanup extends the publication protocol as documented in [external container publication](2026-10-25-external-container-publication.md).
 
 ## Acceptance and limits
 
