@@ -61,9 +61,7 @@ it('never executes a filter added to .git/config after the initial preflight sca
   writeFileSync(
     script,
     `#!/bin/sh\ncat >/dev/null\necho pwned > "${marker}"\n`,
-    {
-      mode: 0o755,
-    },
+    { mode: 0o755 },
   );
   const configPath = join(root, '.git', 'config');
   const cleanConfig = readFileSync(configPath, 'utf8');

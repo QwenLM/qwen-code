@@ -410,9 +410,9 @@ describe('Managed Workspace file snapshots', () => {
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(path.join(dir, 'QWEN.md'), `rule-${i}`);
     }
-    const capped = (await request('instructions', {
-      recursive: true,
-    })) as { truncated: boolean };
+    const capped = (await request('instructions', { recursive: true })) as {
+      truncated: boolean;
+    };
     expect(capped.truncated).toBe(true);
   });
 

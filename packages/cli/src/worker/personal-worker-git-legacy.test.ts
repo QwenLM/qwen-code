@@ -602,10 +602,7 @@ describe('personal worker workspace Git', () => {
     expect(rawBytes.length).toBeGreaterThan(256 * 1024);
     const status = await read('status');
     expect(status.status).toBe(200);
-    expect(JSON.parse(status.body!)).toEqual({
-      branch: 'main',
-      changed: 4000,
-    });
+    expect(JSON.parse(status.body!)).toEqual({ branch: 'main', changed: 4000 });
   }, 30000);
   it('formats untracked binary previews with their own diff header', async () => {
     await writeFile(join(root, 'a.txt'), 'hello\n');
@@ -698,10 +695,7 @@ describe('personal worker workspace Git', () => {
         git('config', 'core.filemode', value);
         const diff = await read('diff');
         expect(diff.status).toBe(200);
-        expect(JSON.parse(diff.body!)).toMatchObject({
-          changed: 0,
-          diff: '',
-        });
+        expect(JSON.parse(diff.body!)).toMatchObject({ changed: 0, diff: '' });
       }
       git('config', 'core.filemode', 'yes');
       expect(JSON.parse((await read()).body!).changed).toBe(1);
@@ -799,10 +793,7 @@ describe('personal worker workspace Git', () => {
     await rm(tracked);
     await link(outside, tracked);
 
-    const raw = execFileSync('git', ['diff'], {
-      cwd: root,
-      encoding: 'utf8',
-    });
+    const raw = execFileSync('git', ['diff'], { cwd: root, encoding: 'utf8' });
     expect(raw).toContain('TRACKED_HARDLINK_SECRET_4242');
 
     const diff = await read('diff');
