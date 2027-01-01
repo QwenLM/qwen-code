@@ -60,6 +60,7 @@ import {
 } from '../../utils/textUtils.js';
 import {
   autoApprovalDisplay,
+  autoApprovalToneColor,
   autoApprovalReviewDelayMs,
 } from '../../opentui/auto-approval-ui.js';
 import { TOOL_DISPLAY_BY_NAME } from '../../utils/tool-display-map.js';
@@ -818,14 +819,6 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   const autoApprovalRow = autoApproval
     ? autoApprovalDisplay(autoApproval, autoApprovalNow)
     : undefined;
-  const autoApprovalColor =
-    autoApprovalRow?.tone === 'green'
-      ? theme.status.success
-      : autoApprovalRow?.tone === 'yellow'
-        ? theme.status.warning
-        : autoApprovalRow?.tone === 'red'
-          ? theme.status.error
-          : theme.text.secondary;
   const isThisShellFocused =
     (name === SHELL_COMMAND_NAME || name === SHELL_NAME) &&
     status === ToolCallStatus.Executing &&
@@ -1065,7 +1058,10 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
       )}
       {autoApprovalRow && (
         <Box paddingLeft={STATUS_INDICATOR_WIDTH} width="100%">
-          <Text color={autoApprovalColor} wrap="truncate-end">
+          <Text
+            color={autoApprovalToneColor(autoApprovalRow.tone, theme)}
+            wrap="truncate-end"
+          >
             {truncateToWidth(
               `${autoApprovalRow.label}${autoApprovalRow.detail ? ` · ${autoApprovalRow.detail}` : ''}`,
               Math.max(0, innerWidth),

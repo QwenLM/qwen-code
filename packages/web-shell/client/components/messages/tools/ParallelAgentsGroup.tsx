@@ -21,6 +21,7 @@ import {
   localizeAgentTypeName,
   toolContainsCallId,
 } from '../toolFormatting';
+import { AutoApprovalBadge, AutoApprovalDetails } from '../AutoApprovalDetails';
 import { SubAgentPanel } from './SubAgentPanel';
 import styles from './ParallelAgentsGroup.module.css';
 
@@ -520,6 +521,10 @@ export function ParallelAgentsGroup({
                           </span>
                         )}
                       </span>
+                      {import.meta.env.MODE !== 'transcript' &&
+                        agent.autoApproval && (
+                          <AutoApprovalBadge snapshot={agent.autoApproval} />
+                        )}
                       {(stats.duration || stats.tokens) && (
                         <span className={styles.rowStats}>
                           {stats.duration && <span>{stats.duration}</span>}
@@ -582,10 +587,28 @@ export function ParallelAgentsGroup({
                           />
                         </button>
                       )}
+                      {import.meta.env.MODE !== 'transcript' &&
+                        !approvalPending &&
+                        agent.autoApproval &&
+                        unavailableReason && (
+                          <details className={styles.detail}>
+                            <summary>{t('autoApproval.title')}</summary>
+                            <AutoApprovalDetails
+                              snapshot={agent.autoApproval}
+                            />
+                          </details>
+                        )}
                       {!approvalPending &&
                         (!subagentDetails || documentMode) &&
                         isExpanded && (
                           <div className={styles.detail}>
+                            {import.meta.env.MODE !== 'transcript' &&
+                              !unavailableReason &&
+                              agent.autoApproval && (
+                                <AutoApprovalDetails
+                                  snapshot={agent.autoApproval}
+                                />
+                              )}
                             <SubAgentPanel
                               tool={agent}
                               approval={

@@ -13,6 +13,22 @@ export type AutoApprovalDisplay = {
   tone: 'dim' | 'green' | 'yellow' | 'red';
 };
 
+export function autoApprovalToneColor(
+  tone: AutoApprovalDisplay['tone'],
+  theme: typeof import('../semantic-colors.js').theme,
+) {
+  switch (tone) {
+    case 'green':
+      return theme.status.success;
+    case 'yellow':
+      return theme.status.warning;
+    case 'red':
+      return theme.status.error;
+    default:
+      return theme.text.secondary;
+  }
+}
+
 const REVIEWING_DISPLAY_DELAY_MS = 500;
 
 function sourceLabel(source: string): string {

@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'ink-testing-library';
 import { Text } from 'ink';
+import { theme } from '../../semantic-colors.js';
 import {
   CompactToolGroupDisplay,
   buildToolSummary,
@@ -90,6 +91,35 @@ describe('<CompactToolGroupDisplay /> — Auto', () => {
       unmount();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('uses the error color for a blocked policy review', () => {
+    const status = theme.status;
+    const error = vi.fn(() => status.error);
+    const colors = vi.spyOn(theme, 'status', 'get').mockReturnValue({
+      ...status,
+      get error() {
+        return error();
+      },
+    });
+    try {
+      const call = toolCall({
+        autoApproval: {
+          id: 'blocked',
+          source: 'policy',
+          result: 'blocked',
+          stages: [],
+        },
+      });
+      const { lastFrame, unmount } = render(
+        <CompactToolGroupDisplay toolCalls={[call]} contentWidth={60} />,
+      );
+      expect(lastFrame()).toContain('Auto · blocked · policy');
+      expect(error).toHaveBeenCalled();
+      unmount();
+    } finally {
+      colors.mockRestore();
     }
   });
 

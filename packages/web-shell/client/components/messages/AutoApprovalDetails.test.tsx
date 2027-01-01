@@ -14,6 +14,7 @@ import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import { I18nProvider } from '../../i18n';
 import { SubagentDetailsProvider } from '../../subagentDetailsContext';
 import { ToolLine } from './ToolGroup';
+import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import {
   AUTO_APPROVAL_REVIEWING_DELAY_MS,
   AutoApprovalBadge,
@@ -128,6 +129,77 @@ describe('agent launch approval', () => {
       expect(onOpen).not.toHaveBeenCalled();
     },
   );
+
+  it.each([false, true])(
+    'opens a review while the child is being created (panel: %s)',
+    (panel) => {
+      const onOpen = vi.fn();
+      const row = (
+        <ToolLine
+          tool={{ ...tool, status: 'in_progress', subagentSessionReady: false }}
+        />
+      );
+      const view = render(
+        panel ? (
+          <SubagentDetailsProvider onOpen={onOpen}>
+            {row}
+          </SubagentDetailsProvider>
+        ) : (
+          row
+        ),
+      );
+      act(() => view.querySelector('summary')!.click());
+      expect(view.querySelector('details')?.open).toBe(true);
+      expect(onOpen).not.toHaveBeenCalled();
+    },
+  );
+
+  it('opens a blocked parallel launch review outside the disabled panel button', () => {
+    const onOpen = vi.fn();
+    const view = render(
+      <SubagentDetailsProvider onOpen={onOpen}>
+        <ParallelAgentsGroup
+          agents={[
+            tool,
+            {
+              ...tool,
+              callId: 'second',
+              status: 'failed',
+              subagentSessionReady: false,
+              autoApproval: snapshot({
+                result: 'blocked',
+                reasonCode: 'classifier_blocked',
+              }),
+            },
+          ]}
+        />
+      </SubagentDetailsProvider>,
+    );
+    act(() => view.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    const row = view.querySelector('[data-transcript-tool-call-id="second"]')!;
+    expect(
+      row.querySelector(
+        'button[aria-disabled="true"] [data-testid="auto-approval-status"]',
+      ),
+    ).not.toBeNull();
+    act(() => row.querySelector('summary')!.click());
+    expect(row.querySelector('details')?.open).toBe(true);
+    expect(row.querySelector('details')?.textContent).toContain(
+      'Blocked by review',
+    );
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('shows the ready parallel launch review in the inline panel', () => {
+    const view = render(
+      <ParallelAgentsGroup agents={[tool, { ...tool, callId: 'second' }]} />,
+    );
+    act(() => view.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    const row = view.querySelector('[data-transcript-tool-call-id="second"]')!;
+    expect(row.querySelector('details')).toBeNull();
+    act(() => row.querySelector('button')!.click());
+    expect(row.textContent).toContain('fast-model');
+  });
 
   it('keeps the launch badge on the panel opener', () => {
     const onOpen = vi.fn();

@@ -1865,8 +1865,7 @@ export const ToolLine = memo(function ToolLine({
     const launchReview = import.meta.env.MODE !== 'transcript' &&
       !approvalPending &&
       tool.autoApproval &&
-      (unavailableReason === 'subagent.failed' ||
-        unavailableReason === 'subagent.cancelled') && (
+      unavailableReason !== undefined && (
         <details className={styles.lineDetail}>
           <summary>{t('autoApproval.title')}</summary>
           <AutoApprovalDetails snapshot={tool.autoApproval} />

@@ -7,6 +7,7 @@
 import React from 'react';
 import {
   autoApprovalGroupDisplay,
+  autoApprovalToneColor,
   autoApprovalReviewDelayMs,
 } from '../../opentui/auto-approval-ui.js';
 import {
@@ -137,7 +138,10 @@ function CompactApproval({
   if (!approval) return null;
   return (
     <Box width={contentWidth} paddingLeft={STATUS_INDICATOR_WIDTH} height={1}>
-      <Text wrap="truncate-end" color={theme.text.secondary}>
+      <Text
+        wrap="truncate-end"
+        color={autoApprovalToneColor(approval.tone, theme)}
+      >
         {approval.label}
         {approval.detail && ` · ${approval.detail}`}
       </Text>
