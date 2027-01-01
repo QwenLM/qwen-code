@@ -11,6 +11,7 @@ import {
   mkdir,
   mkdtemp,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -757,6 +758,84 @@ describe('personal worker workspace worktree', () => {
     expect(forced.status).toBe(409);
     expect(forced.errorCode).toBe('worktree_nested_repository');
     expect(existsSync(path.join(vendored, 'keep.txt'))).toBe(true);
+  }, 30000);
+
+  it('treats a case-variant .GIT directory and a symlinked .git as nested repositories', async () => {
+    const created = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/case-git',
+    });
+    const wt = JSON.parse(created.body!) as {
+      canonicalPath: string;
+      markerId: string;
+    };
+
+    // A `.GIT` spelling is a valid git directory on a case-insensitive volume,
+    // and git finds it through lstat, so the scan must match it too.
+    const upper = path.join(wt.canonicalPath, 'vendor', 'upper');
+    await mkdir(upper, { recursive: true });
+    gitIn(upper, 'init', '-q');
+    await rename(path.join(upper, '.git'), path.join(upper, '.GIT'));
+
+    const upperPre = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+    });
+    const upperBody = JSON.parse(upperPre.body!) as {
+      blockers: Array<{ code: string; overridable: boolean }>;
+    };
+    expect(upperBody.blockers).toContainEqual(
+      expect.objectContaining({
+        code: 'worktree_nested_repository',
+        overridable: false,
+      }),
+    );
+
+    await rm(upper, { recursive: true, force: true });
+
+    // A symlinked `.git` is also a real repository, so it must not be skipped
+    // by the generic symlink filter.
+    const real = path.join(wt.canonicalPath, 'vendor', 'real');
+    const linked = path.join(wt.canonicalPath, 'vendor', 'linked');
+    await mkdir(real, { recursive: true });
+    await mkdir(linked, { recursive: true });
+    gitIn(real, 'init', '-q');
+    await symlink('../real/.git', path.join(linked, '.git'));
+
+    const linkPre = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+    });
+    const linkBody = JSON.parse(linkPre.body!) as {
+      blockers: Array<{ code: string; overridable: boolean }>;
+    };
+    expect(linkBody.blockers).toContainEqual(
+      expect.objectContaining({
+        code: 'worktree_nested_repository',
+        overridable: false,
+      }),
+    );
+  }, 30000);
+
+  it('refuses a parent directory that is itself a repository checkout', async () => {
+    const other = path.join(tempRoot, 'other-repo');
+    await mkdir(other, { recursive: true });
+    gitIn(other, 'init', '-q');
+
+    const resp = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/in-other',
+      parentPath: other,
+    });
+    expect(resp.status).toBe(409);
+    expect(resp.errorCode).toBe('worktree_parent_outside_allowed_roots');
+    expect(existsSync(path.join(other, '.qwen-worker-worktrees'))).toBe(false);
   }, 30000);
 
   it('finds a nested repository below the former depth cutoff', async () => {

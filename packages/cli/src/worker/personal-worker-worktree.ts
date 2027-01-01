@@ -173,8 +173,11 @@ async function resolveParent(l: Layout, rs: Roots, p: string, eq: boolean) {
   const pa = await evaluateDirectoryAccess(p, rs);
   const cp = pa.allowed ? pa.canonicalPath : undefined;
   const parent = cp && (!eq || cp === p) ? cp : undefined;
+  // A parent that is itself a repository or a checkout would end up holding a
+  // nested `.qwen-worker-worktrees` inside its own `git status`.
+  const hostGit = parent ? Boolean(await stat(parent, '.git')) : false;
   const valid = Boolean(
-    parent && !badParent(parent, l) && !insideWorktreeNs(parent!),
+    parent && !badParent(parent, l) && !insideWorktreeNs(parent!) && !hostGit,
   );
   const parentDir = parent ?? p;
   const cmd = `qwen worker roots add ${JSON.stringify(parentDir)}`;
@@ -318,9 +321,15 @@ async function scanNestedRepo(root: string, dl: number): Promise<NestedScan> {
     const [dir, d] = (intoDep ? dep : src).pop()!;
     const es = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const e of es) {
-      if (e.isSymbolicLink()) continue;
-      if (e.name === '.git' && d > 0) return 'found';
-      if (e.name === '.git' || !e.isDirectory()) continue;
+      // git discovers its directory through lstat, so a `.GIT` spelling is a
+      // real repository on a case-insensitive volume and a symlinked `.git`
+      // is a real repository everywhere. Both must count as found before the
+      // generic symlink/directory filters below can skip them.
+      if (e.name.toLowerCase() === '.git') {
+        if (d > 0) return 'found';
+        continue;
+      }
+      if (e.isSymbolicLink() || !e.isDirectory()) continue;
       if (++seen > 20_000) return 'incomplete';
       const next = [path.join(dir, e.name), d + 1] as [string, number];
       (intoDep || e.name === 'node_modules' ? dep : src).push(next);
