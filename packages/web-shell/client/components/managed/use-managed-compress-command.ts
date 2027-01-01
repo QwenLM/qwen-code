@@ -21,9 +21,7 @@ export function useManagedCompressCommand({
   provider,
   clientId,
   sessionId,
-  interactive,
   active,
-  busy,
   compression,
   skills,
   isSelected,
@@ -34,9 +32,7 @@ export function useManagedCompressCommand({
   provider: ManagedAgentProvider;
   clientId: string;
   sessionId: string | undefined;
-  interactive: boolean;
   active: boolean | undefined;
-  busy: boolean;
   compression: ReturnType<typeof useManagedContextCompression>;
   skills: ReturnType<typeof useManagedSkills>;
   isSelected: () => boolean;
@@ -45,6 +41,8 @@ export function useManagedCompressCommand({
   notify: (tone: 'error', message: string) => void;
 }) {
   const { t, language } = useI18n();
+  const latest = useRef({ active, compression });
+  latest.current = { active, compression };
   const skillCheck = useRef<
     | {
         controller: AbortController;
@@ -59,16 +57,18 @@ export function useManagedCompressCommand({
       skillCheck.current?.controller.abort();
       skillCheck.current = undefined;
     },
-    [
-      provider,
-      clientId,
-      sessionId,
-      interactive,
-      active,
-      busy,
-      compression.blocked,
-    ],
+    [provider, clientId, sessionId],
   );
+  function notifyCompressionError() {
+    notify(
+      'error',
+      t(
+        latest.current.active
+          ? 'managed.compression.busy'
+          : 'contextUsage.compressUnavailable',
+      ),
+    );
+  }
 
   const commands =
     compression.supported &&
@@ -118,7 +118,11 @@ export function useManagedCompressCommand({
     const text = (metadata?.draftText ?? submittedText).trim();
     const command = SLASH_COMMAND_PATTERN.exec(text)?.[1]?.toLowerCase();
     if (command !== 'compress') return;
-    if (!isSelected() || compression.isBlocked()) return true;
+    if (!isSelected()) return true;
+    if (compression.isBlocked()) {
+      notifyCompressionError();
+      return true;
+    }
     const attachments = hasInputAttachments(images, files, metadata);
     const pending = skillCheck.current;
     if (pending) {
@@ -150,6 +154,10 @@ export function useManagedCompressCommand({
             signal: check.signal,
           });
           if (check.signal.aborted || !canResume(metadata)) return true;
+          if (latest.current.compression.isBlocked()) {
+            notifyCompressionError();
+            return true;
+          }
           if (result.skills.some(({ name }) => name.toLowerCase() === command))
             return false;
         } catch {
@@ -160,6 +168,7 @@ export function useManagedCompressCommand({
           if (skillCheck.current === current) skillCheck.current = undefined;
         }
       }
+      const current = latest.current;
       if (hasInputAttachments(images, files, metadata)) {
         notify('error', t('composerCompression.attachmentsUnsupported'));
       } else if (text.length > '/compress'.length) {
@@ -176,17 +185,10 @@ export function useManagedCompressCommand({
             ja: '管理セッションの /compress はカスタム指示に対応していません。/compress のみを入力してください。',
           }[language],
         );
-      } else if (!compression.controls?.canCompress || disabled) {
-        notify(
-          'error',
-          t(
-            active
-              ? 'managed.compression.busy'
-              : 'contextUsage.compressUnavailable',
-          ),
-        );
+      } else if (!current.compression.controls?.canCompress || disabled) {
+        notifyCompressionError();
       } else {
-        const outcome = await compression.controls.compress();
+        const outcome = await current.compression.controls.compress();
         if (
           (outcome === 'compressed' || outcome === 'noop') &&
           isSelected() &&

@@ -231,6 +231,60 @@ it.each(['busy', 'unsupported'])(
   },
 );
 
+it('reports busy instead of silently dropping a catalog-checked /compress when compression starts', async () => {
+  const catalog = Promise.withResolvers<{ skills: [] }>();
+  const list = vi.fn().mockReturnValue(catalog.promise);
+  provider = { ...provider, skills: { list } };
+  const operation = Promise.withResolvers<ManagedContextCompressionOperation>();
+  compress.mockReturnValueOnce(operation.promise);
+  await render();
+  await act(async () => {
+    editor.onSubmit('/compress', undefined, undefined, commit);
+  });
+  expect(list).toHaveBeenCalledOnce();
+  await act(async () => {
+    void editor.contextUsageControls!.compress();
+  });
+  await act(async () => {
+    catalog.resolve({ skills: [] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(box.querySelector('[role="alert"]')?.textContent).toMatch(
+    /compress|busy|unavailable/i,
+  );
+  expect(compress).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+  await act(async () => {
+    operation.resolve(noop);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+});
+
+it('reports busy without starting another compression while one is pending', async () => {
+  const operation = Promise.withResolvers<ManagedContextCompressionOperation>();
+  compress.mockReturnValueOnce(operation.promise);
+  await render();
+  await act(async () => {
+    void editor.contextUsageControls!.compress();
+  });
+  await act(async () => {
+    editor.onSubmit('/compress', undefined, undefined, commit);
+  });
+  expect(box.querySelector('[role="alert"]')?.textContent).toMatch(
+    /compress|busy|unavailable/i,
+  );
+  expect(compress).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+  await act(async () => {
+    operation.resolve(noop);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+});
+
 it('checks the catalog even for a pasted command that never opened the menu', async () => {
   const list = vi
     .fn()
@@ -239,6 +293,7 @@ it('checks the catalog even for a pasted command that never opened the menu', as
   provider = { ...provider, skills: { list } };
   await render();
   expect(list).not.toHaveBeenCalled();
+  expect(editor.commands).toEqual([]);
   await act(async () => {
     editor.onSubmit('  /compress ', undefined, undefined, commit);
   });

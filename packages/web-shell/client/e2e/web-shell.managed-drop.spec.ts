@@ -216,7 +216,7 @@ test('Managed running drop sends a text attachment only through the queue @smoke
     ]);
 });
 
-test('Managed rejects unsupported files without losing the draft or falling back to upload', async ({
+test('Managed rejects unsupported files without losing the draft or falling back to upload @smoke', async ({
   page,
 }) => {
   const { dialog, drop, editor, writes } = await openSession(page, 'running');
@@ -231,7 +231,7 @@ test('Managed rejects unsupported files without losing the draft or falling back
   expect(writes).toEqual([]);
 });
 
-test('Managed EXTERNAL drops do not enable attachments on a text-only queue', async ({
+test('Managed EXTERNAL drops do not enable attachments on a text-only queue @smoke', async ({
   page,
 }) => {
   const { dialog, drop, editor, writes } = await openSession(page, 'external');
@@ -256,7 +256,7 @@ test('Managed EXTERNAL drops do not enable attachments on a text-only queue', as
     ]);
 });
 
-test('Managed keeps the draft and attachments when a turn starts and the queue refuses images', async ({
+test('Managed keeps the draft and attachments when a turn starts and the queue refuses images @smoke', async ({
   page,
 }) => {
   const { dialog, drop, editor, writes, session } = await openSession(
