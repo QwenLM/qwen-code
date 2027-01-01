@@ -1,0 +1,407 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  ChatCompletionsTransport,
+  type CustomClient,
+  type ModelStreamEvent,
+  type ModelStreamRequest,
+  type ModelTransport,
+} from '@qwen-code/core';
+import {
+  QwenChatCompletionsTransport,
+  withQwenModelTransports,
+} from './qwen-chat-completions-transport.js';
+
+function createRequest(withTools = true): ModelStreamRequest {
+  return {
+    resolution: {
+      model: {
+        key: 'test-model',
+        capabilities: {
+          vision: false,
+          tools: true,
+          reasoning: { supported: false },
+        },
+      },
+      config: {},
+    },
+    prompt: {
+      messages: [{ role: 'user', content: 'run a command' }],
+      ...(withTools
+        ? {
+            tools: [
+              {
+                name: 'Bash',
+                description: 'Run shell command',
+                parameters: { type: 'object' },
+              },
+            ],
+          }
+        : {}),
+    },
+  } as unknown as ModelStreamRequest;
+}
+
+function createFakeClient(
+  chunks: ReadonlyArray<Record<string, unknown>>,
+): CustomClient {
+  return {
+    endpointOrigin: 'https://example.invalid',
+    api: {
+      inference: {
+        chatCompletions: {
+          async *stream() {
+            for (const chunk of chunks) {
+              yield chunk;
+            }
+          },
+        },
+      },
+    },
+  } as unknown as CustomClient;
+}
+
+async function collectEvents(
+  iterable: AsyncIterable<ModelStreamEvent>,
+): Promise<ModelStreamEvent[]> {
+  const events: ModelStreamEvent[] = [];
+  for await (const event of iterable) {
+    events.push(event);
+  }
+  return events;
+}
+
+describe('QwenChatCompletionsTransport', () => {
+  it('recovers XML <tool_call> text into tool_use blocks and switches stopReason to tool_use', async () => {
+    const transport = new QwenChatCompletionsTransport();
+    const client = createFakeClient([
+      {
+        id: 'cmpl-1',
+        model: 'test-model',
+        choices: [
+          { index: 0, delta: { content: '<tool' }, finish_reason: null },
+        ],
+      },
+      {
+        id: 'cmpl-1',
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              content:
+                '_call>\n<function=Bash>\n<parameter=command>gh issue view 23707</parameter>\n</function>\n</tool_call>',
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'cmpl-1',
+        model: 'test-model',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, completion_tokens: 25 },
+      },
+    ]);
+
+    const events = await collectEvents(
+      transport.stream(client, createRequest()),
+    );
+
+    // No empty or raw-XML text block should leak downstream.
+    const textEvents = events.filter(
+      (e) =>
+        (e.type === 'content_block_start' && e.contentBlock.type === 'text') ||
+        (e.type === 'content_block_delta' && e.delta.type === 'text_delta'),
+    );
+    expect(textEvents).toEqual([]);
+
+    const toolStart = events.find(
+      (e) =>
+        e.type === 'content_block_start' && e.contentBlock.type === 'tool_use',
+    );
+    expect(toolStart).toBeDefined();
+    expect(
+      toolStart?.type === 'content_block_start' &&
+        toolStart.contentBlock.type === 'tool_use' &&
+        toolStart.contentBlock.name,
+    ).toBe('Bash');
+    expect(
+      toolStart?.type === 'content_block_start' &&
+        toolStart.contentBlock.type === 'tool_use' &&
+        toolStart.contentBlock.id,
+    ).toMatch(/^xml-recovered-0-\d+$/);
+
+    const toolDelta = events.find(
+      (e) =>
+        e.type === 'content_block_delta' && e.delta.type === 'input_json_delta',
+    );
+    expect(
+      toolDelta?.type === 'content_block_delta' &&
+        toolDelta.delta.type === 'input_json_delta'
+        ? JSON.parse(toolDelta.delta.partial_json)
+        : undefined,
+    ).toEqual({ command: 'gh issue view 23707' });
+
+    const messageDelta = events.find((e) => e.type === 'message_delta');
+    expect(messageDelta).toEqual({
+      type: 'message_delta',
+      delta: { stopReason: 'tool_use' },
+      usage: { inputTokens: 100, outputTokens: 25 },
+    });
+    expect(events[events.length - 1]).toEqual({ type: 'message_stop' });
+  });
+
+  it('streams normal prose immediately before holding a split XML opener and keeps thinking + prose intact', async () => {
+    const transport = new QwenChatCompletionsTransport();
+    const client = createFakeClient([
+      {
+        id: 'cmpl-2',
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: { reasoning_content: 'Need to inspect git status.' },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'cmpl-2',
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: { content: 'Checking repo now.\n<func' },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'cmpl-2',
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              content:
+                'tion=Bash>\n<parameter=command>git status</parameter>\n</function>',
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'cmpl-2',
+        model: 'test-model',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      },
+    ]);
+
+    const seen: ModelStreamEvent[] = [];
+    let sawProseBeforeStreamEnded = false;
+    for await (const event of transport.stream(client, createRequest())) {
+      seen.push(event);
+      if (
+        event.type === 'content_block_delta' &&
+        event.delta.type === 'text_delta' &&
+        event.delta.text.includes('Checking repo now.')
+      ) {
+        sawProseBeforeStreamEnded = true;
+      }
+    }
+
+    expect(sawProseBeforeStreamEnded).toBe(true);
+    const emittedText = seen
+      .filter(
+        (e): e is Extract<ModelStreamEvent, { type: 'content_block_delta' }> =>
+          e.type === 'content_block_delta' && e.delta.type === 'text_delta',
+      )
+      .map((e) => e.delta.text)
+      .join('');
+    expect(emittedText).toBe('Checking repo now.\n');
+
+    // Indices should be strictly contiguous: 0 (thinking), 1 (text), 2 (tool_use)
+    const starts = seen
+      .filter(
+        (e): e is Extract<ModelStreamEvent, { type: 'content_block_start' }> =>
+          e.type === 'content_block_start',
+      )
+      .map((e) => ({ index: e.index, type: e.contentBlock.type }));
+    expect(starts).toEqual([
+      { index: 0, type: 'thinking' },
+      { index: 1, type: 'text' },
+      { index: 2, type: 'tool_use' },
+    ]);
+  });
+
+  it('flushes held text verbatim when XML appears inside a fenced code block', async () => {
+    const transport = new QwenChatCompletionsTransport();
+    const markdown =
+      'Example:\n```xml\n<tool_call>\n<function=Bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>\n```';
+    const client = createFakeClient([
+      {
+        id: 'cmpl-3',
+        model: 'test-model',
+        choices: [
+          { index: 0, delta: { content: markdown }, finish_reason: null },
+        ],
+      },
+      {
+        id: 'cmpl-3',
+        model: 'test-model',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      },
+    ]);
+
+    const events = await collectEvents(
+      transport.stream(client, createRequest()),
+    );
+    const text = events
+      .filter(
+        (e): e is Extract<ModelStreamEvent, { type: 'content_block_delta' }> =>
+          e.type === 'content_block_delta' && e.delta.type === 'text_delta',
+      )
+      .map((e) => e.delta.text)
+      .join('');
+
+    expect(text).toBe(markdown);
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'content_block_start' &&
+          e.contentBlock.type === 'tool_use',
+      ),
+    ).toBe(false);
+    expect(events.find((e) => e.type === 'message_delta')).toEqual({
+      type: 'message_delta',
+      delta: { stopReason: 'end_turn' },
+    });
+  });
+
+  it('does not recover when tools are undeclared, native tool_use exists, or stopReason is max_tokens', async () => {
+    const transport = new QwenChatCompletionsTransport();
+    const xmlText =
+      '<tool_call>\n<function=Bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>';
+
+    // 1. No declared tools
+    const noToolsEvents = await collectEvents(
+      transport.stream(
+        createFakeClient([
+          {
+            id: 'cmpl-no-tools',
+            model: 'test-model',
+            choices: [
+              { index: 0, delta: { content: xmlText }, finish_reason: 'stop' },
+            ],
+          },
+        ]),
+        createRequest(false),
+      ),
+    );
+    expect(
+      noToolsEvents.some(
+        (e) =>
+          e.type === 'content_block_start' &&
+          e.contentBlock.type === 'tool_use',
+      ),
+    ).toBe(false);
+
+    // 2. max_tokens truncation
+    const maxTokensEvents = await collectEvents(
+      transport.stream(
+        createFakeClient([
+          {
+            id: 'cmpl-max',
+            model: 'test-model',
+            choices: [
+              {
+                index: 0,
+                delta: { content: xmlText },
+                finish_reason: 'length',
+              },
+            ],
+          },
+        ]),
+        createRequest(true),
+      ),
+    );
+    expect(
+      maxTokensEvents.some(
+        (e) =>
+          e.type === 'content_block_start' &&
+          e.contentBlock.type === 'tool_use',
+      ),
+    ).toBe(false);
+    expect(maxTokensEvents.find((e) => e.type === 'message_delta')).toEqual({
+      type: 'message_delta',
+      delta: { stopReason: 'max_tokens' },
+    });
+
+    // 3. Native tool_use already present
+    const nativeToolEvents = await collectEvents(
+      transport.stream(
+        createFakeClient([
+          {
+            id: 'cmpl-native',
+            model: 'test-model',
+            choices: [
+              { index: 0, delta: { content: xmlText }, finish_reason: null },
+            ],
+          },
+          {
+            id: 'cmpl-native',
+            model: 'test-model',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_native_1',
+                      type: 'function',
+                      function: {
+                        name: 'Read',
+                        arguments: '{"file_path":"a"}',
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          },
+        ]),
+        createRequest(true),
+      ),
+    );
+    const toolStarts = nativeToolEvents.filter(
+      (e): e is Extract<ModelStreamEvent, { type: 'content_block_start' }> =>
+        e.type === 'content_block_start' && e.contentBlock.type === 'tool_use',
+    );
+    expect(toolStarts).toHaveLength(1);
+    expect(
+      toolStarts[0].contentBlock.type === 'tool_use' &&
+        toolStarts[0].contentBlock.id,
+    ).toBe('call_native_1');
+  });
+
+  it('replaces ChatCompletionsTransport while preserving other transports in withQwenModelTransports', () => {
+    const otherTransport = {
+      protocol: 'anthropic_messages',
+      async *stream () {},
+    } as unknown as ModelTransport;
+    const replaced = withQwenModelTransports([
+      new ChatCompletionsTransport(),
+      otherTransport,
+    ]);
+    expect(replaced[0]).toBeInstanceOf(QwenChatCompletionsTransport);
+    expect(replaced[1]).toBe(otherTransport);
+  });
+});

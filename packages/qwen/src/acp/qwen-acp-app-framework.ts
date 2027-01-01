@@ -7,7 +7,9 @@
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
+import type { ModelTransport } from '@qwen-code/core';
 import { withHistoryOwners } from '../legacy-transcript/history-owner.js';
+import { withQwenModelTransports } from '../transport/qwen-chat-completions-transport.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
   TOOL_GUARD_ENV,
@@ -55,6 +57,10 @@ export class QwenAcpAppFramework extends AcpAppFramework {
             },
       ),
     );
+  }
+
+  protected override createModelTransports(): readonly ModelTransport[] {
+    return withQwenModelTransports(super.createModelTransports());
   }
 
   protected override createAppPlugins(): readonly AppPlugin[] {
