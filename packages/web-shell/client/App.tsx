@@ -674,6 +674,7 @@ import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceAr
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
+import { useSessionReport } from './components/table-analysis/useSessionReport';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
@@ -28495,26 +28496,51 @@ export function App({
     drawer: isCoarsePointer || !isLargeScreen || !canDockArtifactPanel,
     fullscreen: artifactPanelFullscreen,
   });
+  const sessionReadyForWrites =
+    connected &&
+    !connection.catchingUp &&
+    !sessionWriteBlocked &&
+    !connection.runtimeStopped &&
+    !pendingSessionContext &&
+    !sidebarSwitchingSessionId;
+  const reportSessionId = connection.sessionId;
+  const sessionReport = useSessionReport(
+    !managedMode &&
+      connection.sessionContext?.kind !== 'standalone' &&
+      reportSessionId &&
+      panelWorkspaceCwd &&
+      panelWorkspaceCwd === activeWorkspaceCwd &&
+      activeWorkspaceTrusted &&
+      workspace.client?.sessionReport &&
+      chatHeaderItems.includes('sessionReport')
+      ? {
+          api: workspace.client.sessionReport,
+          sessionId: reportSessionId,
+          cwd: panelWorkspaceCwd,
+          isCurrent: () =>
+            connectionRef.current.sessionId === reportSessionId &&
+            connectionRef.current.workspaceCwd === panelWorkspaceCwd,
+        }
+      : undefined,
+    !sessionReadyForWrites,
+    !chatActive || projectHooksApprovalActive,
+  );
+  const openHeaderReport = sessionReport.openFromHeader;
+  const tableActionsEnabled =
+    sessionReadyForWrites &&
+    !activePanel &&
+    !composerUnavailable &&
+    !showMissingSessionState &&
+    !projectHooksApprovalActive &&
+    (!workspaceContextActive || panelWorkspaceCwd === composerWorkspaceCwd);
   const tableComposer: TableComposer | undefined =
     !managedMode && mainView === 'chat' && panelStateKey
       ? {
           scope: panelStateKey,
           analysis: analysis.chat,
+          openReport: tableActionsEnabled ? sessionReport.open : undefined,
           editor: editorRef,
-          enabled:
-            connected &&
-            !activePanel &&
-            !composerUnavailable &&
-            !composerShellMode &&
-            !pendingSessionContext &&
-            !sidebarSwitchingSessionId &&
-            !connection.loadingTranscript &&
-            !connection.catchingUp &&
-            !connection.runtimeStopped &&
-            !showMissingSessionState &&
-            !projectHooksApprovalActive &&
-            (!workspaceContextActive ||
-              panelWorkspaceCwd === composerWorkspaceCwd),
+          enabled: tableActionsEnabled && !composerShellMode,
           isCurrent: sessionOwnerGuard.capture().isCurrent,
           reveal: expandMobileComposerIfCollapsed,
         }
@@ -29410,6 +29436,7 @@ export function App({
           })}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          {sessionReport.editor}
           <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
@@ -30575,6 +30602,7 @@ export function App({
                                 ),
                             }
                           : {}),
+                        onOpenReport: openHeaderReport,
                         ...artifactsHeaderEntry,
                         scheduledTaskCount:
                           scheduledTasksHeaderItemVisible
@@ -30717,6 +30745,7 @@ export function App({
                               )
                           : undefined
                       }
+                      onOpenReport={openHeaderReport}
                       onOpenTokenUsage={
                         tokenUsageHeaderItemVisible && connection.sessionId
                           ? () =>
