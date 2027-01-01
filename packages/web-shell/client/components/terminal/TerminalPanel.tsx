@@ -561,7 +561,7 @@ export function TerminalPanel({
           )}
         </div>
         {active && bridge && (
-          <div ref={overlayRef}>
+          <div ref={overlayRef} data-terminal-ai>
             {bridge.command !== undefined ? (
               <TerminalPreview
                 key={bridge.command}

@@ -130,7 +130,9 @@ export function TerminalToolbar({
       if (
         event.isComposing ||
         event.altKey ||
-        !(event.metaKey || (event.ctrlKey && event.shiftKey))
+        !(event.metaKey || (event.ctrlKey && event.shiftKey)) ||
+        (event.target instanceof Element &&
+          event.target.closest('[data-terminal-ai]'))
       )
         return;
       const letter = event.key.toLowerCase();
