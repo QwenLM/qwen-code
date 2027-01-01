@@ -259,6 +259,7 @@ describe('TerminalPanel', () => {
       expect(alert?.textContent).toContain(notice);
       act(() => alert?.querySelector('button')?.click());
       expect(manage).toHaveBeenCalledOnce();
+      expect(manage).toHaveBeenCalledWith(expect.any(HTMLButtonElement));
       expect(FakeWebSocket.instances).toHaveLength(1);
       expect(
         FakeWebSocket.instances.some(
@@ -288,6 +289,14 @@ describe('TerminalPanel', () => {
     await act(async () => vi.advanceTimersByTimeAsync(500));
     const retry = FakeWebSocket.instances[1]!;
     act(() => retry.open());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'may have been reached',
+    );
+    act(() =>
+      first.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      ),
+    );
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       'may have been reached',
     );
@@ -369,6 +378,71 @@ describe('TerminalPanel', () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('Concurrent terminal limit reached');
     expect(alert?.querySelector('button')).toBeNull();
+  });
+
+  it('hides limit guidance while the failed capacity socket becomes reconnecting', async () => {
+    act(() => root.render(<TerminalPanel terminalId="terminal:one" />));
+    await act(async () => vi.dynamicImportSettled());
+    const ws = FakeWebSocket.instances[0]!;
+    act(() => {
+      ws.open();
+      ws.message(
+        '\x00' +
+          JSON.stringify({
+            type: 'error',
+            message:
+              'PTY capacity limit reached (QWEN_PTY_ACTIVE_LIMIT, limit 3): full',
+          }),
+      );
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Concurrent terminal limit reached',
+    );
+    act(() => ws.closeWith(1006));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('hides busy guidance when a retry fails before its first frame', async () => {
+    act(() => root.render(<TerminalPanel terminalId="terminal:one" />));
+    await act(async () => vi.dynamicImportSettled());
+    const first = FakeWebSocket.instances[0]!;
+    act(() => {
+      first.open();
+      first.closeWith(1013, 'Terminal is being created');
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const retry = FakeWebSocket.instances[1]!;
+    act(() => retry.open());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'may have been reached',
+    );
+    act(() => retry.closeWith(4002));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('uses 44px touch targets for the capacity manager action', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const ws = await render();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          onManage={vi.fn()}
+        />,
+      );
+    });
+    act(() => {
+      ws.open();
+      ws.closeWith(1013, 'Terminal is being created');
+    });
+    const manage = container.querySelector<HTMLButtonElement>(
+      '[role="alert"] button',
+    )!;
+    expect(manage.classList.contains('h-[44px]')).toBe(true);
+    expect(manage.classList.contains('min-w-[44px]')).toBe(true);
   });
 
   const onLive = vi.fn();
@@ -1019,6 +1093,24 @@ describe('TerminalPanel', () => {
     act(() => next.closeWith(1006));
     expect(unmount).toHaveBeenCalledOnce();
     expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('unregisters live state when closing after an exit frame', async () => {
+    const unregister = vi.fn();
+    onLive.mockReturnValueOnce(unregister);
+    const ws = await render();
+    const snapshot =
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}';
+    act(() => {
+      ws.open();
+      ws.message(snapshot);
+    });
+    expect(onLive).toHaveBeenCalledOnce();
+    act(() => {
+      ws.message('\x00{"type":"exit","exitCode":0}');
+      ws.closeWith(4000);
+    });
+    expect(unregister).toHaveBeenCalledOnce();
   });
 
   it('reports exit before close and ignores late restore', async () => {

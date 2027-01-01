@@ -11,6 +11,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { ArtifactPanel, type ArtifactPanelTab } from './ArtifactPanel';
+import type { DaemonClient } from '@qwen-code/sdk/daemon';
 
 vi.mock('../terminal/TerminalPanel', () => ({
   TerminalPanel: ({
@@ -413,6 +414,101 @@ it.each([
       (button) => button.textContent === 'Manage from alert',
     ),
   ).toBe(false);
+});
+
+it('closes the manager when the scope workspace or catalog client changes', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const client = {} as DaemonClient;
+  const otherClient = {} as DaemonClient;
+  const panel = (cwd: string | undefined, catalogClient: DaemonClient) => (
+    <I18nProvider language="en">
+      <ArtifactPanel
+        artifacts={[]}
+        tabs={[
+          {
+            id: 'term',
+            kind: 'terminal',
+            title: 'Shell',
+            workspaceCwd: '/workspace',
+          },
+        ]}
+        terminalScope={
+          cwd === undefined
+            ? undefined
+            : {
+                cwd,
+                catalog: {
+                  client: catalogClient,
+                  saved: () => [],
+                  locate: () => {},
+                },
+              }
+        }
+        workspaceCwd="/workspace"
+        activeTabId="term"
+        reviewChanges={[]}
+        selectedReviewPath={null}
+        onCreateTerminal={vi.fn()}
+        onRenameTerminal={vi.fn()}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onOpenFilePreview={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </I18nProvider>
+  );
+  act(() => root.render(panel('/workspace', client)));
+  const trigger = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Manage from alert',
+  )!;
+  const pane = trigger.closest('[role="alert"]')!.parentElement!;
+  act(() => trigger.click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(pane.inert).toBe(true);
+  act(() => root.render(panel('/other', client)));
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+  expect(pane.inert).toBe(false);
+  act(() => trigger.click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  act(() => root.render(panel('/other', otherClient)));
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+  expect(pane.inert).toBe(false);
+  act(() => root.render(panel(undefined, client)));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(pane.inert).toBe(false);
+});
+
+it('does not reopen the manager on the next Add panel menu close', async () => {
+  renderMenu();
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  )!;
+  const dialog = await openManagerFromMenu(document);
+  await dismissWithEscape(dialog, trigger);
+  act(() =>
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    ),
+  );
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="menuitem"]')).not.toBeNull();
+  });
+  act(() =>
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    ),
+  );
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="menuitem"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
 });
 
 it('creates a terminal without an open callback or event argument', () => {

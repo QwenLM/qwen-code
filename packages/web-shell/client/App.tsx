@@ -6111,6 +6111,7 @@ export function App({
   const artifactPanelRestoredSessionKeyRef = useRef<string | undefined>(
     undefined,
   );
+  const artifactPanelKeepOpenEmptyRef = useRef(false);
   const artifactPanelDeferredPersistedTabsRef = useRef(
     new Map<string, PersistedArtifactPanelTab[]>(),
   );
@@ -6155,8 +6156,15 @@ export function App({
     const serializedTabs = serializeArtifactPanelTabs(artifactPanelTabs);
     const deferredTabs =
       artifactPanelDeferredPersistedTabsRef.current.get(panelStateKey) ?? [];
+    const keepOpenEmpty =
+      artifactPanelOpen &&
+      artifactPanelTabs.length === 0 &&
+      artifactPanelKeepOpenEmptyRef.current;
+    if (!artifactPanelOpen || artifactPanelTabs.length > 0) {
+      artifactPanelKeepOpenEmptyRef.current = false;
+    }
     artifactPanelPersistedStatesRef.current[panelStateKey] = {
-      open: artifactPanelOpen && artifactPanelTabs.length > 0,
+      open: artifactPanelOpen && !keepOpenEmpty,
       activeTabId:
         activeArtifactPanelTabId ??
         (deferredTabs.some(
@@ -6206,6 +6214,7 @@ export function App({
     setSuppressArtifactDockOpenAnimation,
   ] = useState(initialArtifactPanelOpen);
   const resetEmptyArtifactPanel = useCallback(() => {
+    artifactPanelKeepOpenEmptyRef.current = false;
     setArtifactPanelOpen(false);
     setArtifactPanelFullscreen(false);
     setSuppressArtifactDockOpenAnimation(false);
@@ -8297,6 +8306,7 @@ export function App({
     const materializedSessionId = draftMaterializedSessionIdRef.current;
     if (previousSessionId !== nextSessionId) {
       draftMaterializedSessionIdRef.current = undefined;
+      artifactPanelKeepOpenEmptyRef.current = false;
     }
     setArtifactPanelRestoring(false);
     if (
@@ -8501,7 +8511,8 @@ export function App({
     ) {
       const preservePendingTabs =
         previousSessionId === nextSessionId &&
-        artifactPanelRestoredSessionKeyRef.current !== nextSessionId;
+        artifactPanelRestoredSessionKeyRef.current !== nextSessionId &&
+        artifactPanelTabsRef.current.length > 0;
       saveCurrentState();
       artifactPanelRestoredSessionKeyRef.current = undefined;
       const pendingState =
@@ -8540,6 +8551,7 @@ export function App({
         }
       }
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
+      terminalJump.cancel(nextSessionId);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       if (previousSessionId !== nextSessionId) {
@@ -9051,6 +9063,7 @@ export function App({
     };
     void restore().catch((error: unknown) => {
       if (cancelled) return;
+      terminalJump.cancel(nextSessionId);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       console.warn('[web-shell] failed to restore right panel:', error);
@@ -9647,6 +9660,7 @@ export function App({
   );
   const closeArtifactPanel = useCallback(() => {
     terminalJump.cancel();
+    artifactPanelKeepOpenEmptyRef.current = false;
     setArtifactPanelOpen(false);
     // Reset fullscreen in the same commit: while it stays true the covered
     // shells keep display:none, and deferring the reset to the management
@@ -9709,8 +9723,10 @@ export function App({
         if (nextTabs.length === tabs.length) return tabs;
         if (nextTabs.length === 0) {
           terminalJump.cancel();
-          if (keepPanelOpen) setActiveArtifactPanelTabId(null);
-          else resetEmptyArtifactPanel();
+          if (keepPanelOpen) {
+            artifactPanelKeepOpenEmptyRef.current = true;
+            setActiveArtifactPanelTabId(null);
+          } else resetEmptyArtifactPanel();
           return nextTabs;
         }
         if (
@@ -11675,7 +11691,8 @@ export function App({
   const floatingArtifactDrawerAutoFocus =
     floatingArtifactPanelVisible &&
     !artifactPanelOpenBeforeDrawerMountRef.current;
-  const addRef = panelUi.useFocus(useFloatingArtifactPanel, artifactPanelOpen);
+  const { addButtonRef: addRef, fallbackRef: artifactPanelEmptyActionsRef } =
+    panelUi.useFocus(useFloatingArtifactPanel, artifactPanelOpen);
   const deferSubagentMount =
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
@@ -28618,6 +28635,8 @@ export function App({
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    addButtonRef: addRef,
+    emptyActionsRef: artifactPanelEmptyActionsRef,
     terminalScope: panelUi.createTerminalJumpScope(terminalJump, {
       addButtonRef: addRef,
       enabled:

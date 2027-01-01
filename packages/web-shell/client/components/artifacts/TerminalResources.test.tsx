@@ -4,14 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act, useState } from 'react';
+import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import { I18nProvider } from '../../i18n';
 import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
-import { createTerminalJump, TerminalResources } from './TerminalResources';
+import {
+  createTerminalJump,
+  TerminalResources,
+  useFocus,
+} from './TerminalResources';
 
 vi.mock('../../session-catalog/session-catalog-store', () => ({
   loadSessionCatalogOnce: vi.fn(),
@@ -376,8 +380,8 @@ it('restarts duplicate-title numbering for each owner group', async () => {
     ],
   });
   catalog.saved.mockReturnValueOnce([
-    { ...tab, id: 'terminal:remote-one', title: 'Tests' },
-    { ...tab, id: 'terminal:remote-two', title: 'Tests' },
+    { ...tab, id: 'terminal:remote-one' },
+    { ...tab, id: 'terminal:remote-two' },
   ]);
   const dialog = await render(true, [
     tab,
@@ -395,9 +399,149 @@ it('restarts duplicate-title numbering for each owner group', async () => {
     'Open: Current session · Build · #2',
   ]);
   expect(labels('Open: Project B')).toEqual([
-    'Open: Project B · Tests · #1',
-    'Open: Project B · Tests · #2',
+    'Open: Project B · Build · #1',
+    'Open: Project B · Build · #2',
   ]);
+});
+it('shows an empty-state line only for a complete empty saved-tab list', async () => {
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({ sessions: [] });
+  let dialog = await render(true, []);
+  expect(dialog.textContent).toContain('No saved terminal tabs to show.');
+  act(() => root.unmount());
+  root = createRoot(document.createElement('div'));
+  vi.mocked(loadSessionCatalogOnce).mockRejectedValueOnce(new Error('offline'));
+  dialog = await render(true, []);
+  expect(dialog.textContent).toContain('Failed to load');
+  expect(dialog.textContent).not.toContain('No saved terminal tabs to show.');
+  act(() => root.unmount());
+  root = createRoot(document.createElement('div'));
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
+    sessions: [],
+    truncated: true,
+  });
+  dialog = await render(true, []);
+  expect(dialog.textContent).toContain('Some sessions are not shown');
+  expect(dialog.textContent).not.toContain('No saved terminal tabs to show.');
+});
+it('reloads the catalog when the client or workspace changes', async () => {
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValue({ sessions: [] });
+  const otherClient = {} as DaemonClient;
+  const tree = (client: DaemonClient, workspaceCwd = cwd) => (
+    <I18nProvider language="en">
+      <TerminalResources
+        scope={{
+          cwd: workspaceCwd,
+          sessionId: 'current',
+          catalog: { ...catalog, client },
+        }}
+        tabs={[tab]}
+        onClose={onClose}
+        onSelect={onSelect}
+        dismiss={vi.fn()}
+      />
+    </I18nProvider>
+  );
+  await act(async () => root.render(tree(catalog.client)));
+  await act(async () => root.render(tree(otherClient)));
+  expect(loadSessionCatalogOnce).toHaveBeenLastCalledWith(
+    otherClient,
+    expect.objectContaining({ workspaceCwd: cwd }),
+    { fresh: true },
+  );
+  await act(async () => root.render(tree(otherClient, '/other')));
+  expect(loadSessionCatalogOnce).toHaveBeenLastCalledWith(
+    otherClient,
+    expect.objectContaining({ workspaceCwd: '/other' }),
+    { fresh: true },
+  );
+});
+it('moves focus on breakpoint handover only when the panel is open and focus is loose', async () => {
+  function FocusHarness({
+    floating,
+    open,
+    showAdd = true,
+  }: {
+    floating: boolean;
+    open: boolean;
+    showAdd?: boolean;
+  }) {
+    const { addButtonRef, fallbackRef } = useFocus(floating, open);
+    return (
+      <div>
+        {showAdd && (
+          <button ref={addButtonRef} type="button">
+            Add panel
+          </button>
+        )}
+        <div ref={fallbackRef} tabIndex={-1}>
+          <button type="button">Manage terminals</button>
+        </div>
+      </div>
+    );
+  }
+  const host = document.createElement('div');
+  const outside = document.createElement('button');
+  document.body.append(host, outside);
+  const focusRoot = createRoot(host);
+  await act(async () =>
+    focusRoot.render(
+      createElement(FocusHarness, { floating: false, open: true }),
+    ),
+  );
+  outside.focus();
+  await act(async () =>
+    focusRoot.render(
+      createElement(FocusHarness, { floating: true, open: true }),
+    ),
+  );
+  expect(document.activeElement).toBe(outside);
+  outside.blur();
+  await act(async () =>
+    focusRoot.render(
+      createElement(FocusHarness, { floating: false, open: false }),
+    ),
+  );
+  await act(async () =>
+    focusRoot.render(
+      createElement(FocusHarness, { floating: true, open: false }),
+    ),
+  );
+  expect(document.activeElement).toBe(document.body);
+  await act(async () =>
+    focusRoot.render(
+      createElement(FocusHarness, {
+        floating: false,
+        open: true,
+        showAdd: false,
+      }),
+    ),
+  );
+  expect(document.activeElement?.textContent).toBe('Manage terminals');
+  await act(async () =>
+    focusRoot.render(
+      createElement(FocusHarness, {
+        floating: false,
+        open: true,
+        showAdd: true,
+      }),
+    ),
+  );
+  act(() => focusRoot.unmount());
+  host.remove();
+  outside.remove();
+});
+
+it('uses 44px touch targets for manager row actions', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(hover: none) and (pointer: coarse)',
+  }));
+  const dialog = await render(false, [tab]);
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>(
+    'li button',
+  )) {
+    expect(button.classList.contains('h-[44px]')).toBe(true);
+    expect(button.classList.contains('min-w-[44px]')).toBe(true);
+  }
 });
 it('distinguishes local close actions without renaming the saved tabs', async () => {
   const second = { ...tab, id: 'terminal:other' };
@@ -559,7 +703,10 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(jump.take(key, [tab], true)).toBeUndefined();
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
-  jump.cancel();
+  jump.cancel('wrong-key');
+  expect(jump.take(key, [tab])).toBe(tab.id);
+  remote.locate('other', tab.id);
+  jump.cancel(key);
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
   invocation.current++;

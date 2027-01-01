@@ -33,6 +33,7 @@ import {
   resolveSessionCatalogRouteKind,
   type SessionCatalogRouteCapabilities,
 } from '../../session-catalog/session-catalog-store';
+import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { isAbortError } from '../../utils/errorDetail';
 import { handleShadowDialogTab } from '../table-analysis/shadow-dialog-tab';
@@ -67,10 +68,11 @@ export function useTerminalManager(scope?: TerminalScope) {
   const addButtonRef = scope?.addButtonRef ?? internalAddButtonRef;
   const emptyActionFocus = useRef<HTMLButtonElement>(null);
   const pendingMenuOpen = useRef(false);
-  useEffect(() => {
+  const scopeAvailable = Boolean(scope);
+  useLayoutEffect(() => {
     pendingMenuOpen.current = false;
     setOpen(false);
-  }, [scope?.cwd, scope?.sessionId, scope?.catalog?.client]);
+  }, [scopeAvailable, scope?.cwd, scope?.sessionId, scope?.catalog?.client]);
   const show = (trigger?: HTMLElement | null) => {
     const active = document.activeElement;
     returnFocus.current =
@@ -101,7 +103,7 @@ export function useTerminalManager(scope?: TerminalScope) {
     show,
     terminalPaneRef(node: HTMLDivElement | null) {
       // A late xterm mount or snapshot can focus the background pane.
-      if (node) node.inert = open;
+      if (node) node.inert = open && scopeAvailable;
     },
     onMenuCloseAutoFocus(event: Event) {
       if (!pendingMenuOpen.current) return;
@@ -232,8 +234,8 @@ export function createTerminalJump() {
         },
       };
     },
-    cancel() {
-      pending = undefined;
+    cancel(key?: string) {
+      if (key === undefined || pending?.key === key) pending = undefined;
     },
     isPending() {
       return pending !== undefined;
@@ -274,6 +276,7 @@ export function TerminalResources({
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const contentRef = useRef<HTMLDivElement>(null);
   const m = terminalResources[language];
+  const [touch] = useState(isCoarsePointerDevice);
   const { cwd, sessionId, catalog } = scope;
   const routeKind = scope.routeKind ?? 'qualified';
   const client = catalog?.client;
@@ -376,6 +379,12 @@ export function TerminalResources({
     numbers.set(name, number + 1);
     row.tab = { ...row.tab, title: `${row.tab.title} · #${number}` };
   }
+  const partial =
+    page !== undefined &&
+    page !== 'failed' &&
+    (page.nextCursor !== undefined || page.truncated || page.liveMergeFailed);
+  const completeCatalog =
+    !client || (page !== undefined && page !== 'failed' && !partial);
   return (
     <Dialog
       open
@@ -399,13 +408,11 @@ export function TerminalResources({
         <DialogDescription>{m.note}</DialogDescription>
         <div role="status" className="tabular-nums">
           {m.saved}: {rows.length} {client && !page && t('common.loading')}
-          {page === 'failed'
-            ? t('common.failedToLoad')
-            : (page?.nextCursor !== undefined ||
-                page?.truncated ||
-                page?.liveMergeFailed) &&
-              m.partial}
+          {page === 'failed' ? t('common.failedToLoad') : partial && m.partial}
         </div>
+        {!rows.length && completeCatalog && (
+          <p className="text-sm text-muted-foreground">{m.empty}</p>
+        )}
         <ul className="divide-y">
           {rows.map(({ tab, owner, target }) => (
             <li
@@ -420,6 +427,7 @@ export function TerminalResources({
                 <Button
                   size="sm"
                   variant="outline"
+                  className={touch ? 'h-[44px] min-w-[44px]' : undefined}
                   aria-label={`${t('common.open')}: ${owner} · ${tab.title}`}
                   onClick={() => {
                     afterClose.current = target
@@ -439,6 +447,7 @@ export function TerminalResources({
                   <Button
                     size="sm"
                     variant="ghost"
+                    className={touch ? 'h-[44px] min-w-[44px]' : undefined}
                     data-terminal-manager-close=""
                     aria-label={`${t('terminal.tabs.close')}: ${tab.title}`}
                     onClick={(event) => {
@@ -556,12 +565,21 @@ export function isTerminalWorkspaceAvailable(
 
 export function useFocus(floating: boolean, open: boolean) {
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const fallbackRef = useRef<HTMLDivElement>(null);
   const previousFloatingRef = useRef(floating);
   useLayoutEffect(() => {
     if (previousFloatingRef.current === floating) return;
     previousFloatingRef.current = floating;
     if (!open || document.activeElement !== document.body) return;
-    addButtonRef.current?.focus();
+    if (addButtonRef.current) {
+      addButtonRef.current.focus();
+      return;
+    }
+    const fallback = fallbackRef.current;
+    const first = fallback?.querySelector<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    (first ?? fallback)?.focus();
   }, [floating, open]);
-  return addButtonRef;
+  return { addButtonRef, fallbackRef };
 }

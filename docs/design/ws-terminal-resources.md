@@ -9,7 +9,7 @@ The daemon exposes no live terminal inventory. Saved tabs can outlive processes.
 ## Decisions
 
 - Reserve definitive capacity guidance for explicit errors. After a socket opens but before any frame, a creation-related 1013 or WebKit’s ambiguous 1006 offers management and lists possible causes, including disconnection. Exclude known backpressure and established streams. Label partial, truncated or degraded session pages. Clear source tab references on session change and update recency only for an accepted jump.
-- Open TerminalResources from ArtifactPanel’s plus menu or the notice. Count saved tabs, never processes. Include the current panel and intersect saved panels with a fresh active session page qualified by the same trusted workspace. Omit unknown owners and mismatched directories; never scan other workspaces. A partial page or failed lookup is not a complete inventory.
+- Open TerminalResources from ArtifactPanel’s plus menu, the empty-panel action, or the notice. Count saved tabs, never processes. Include the current panel and intersect saved panels with a fresh active session page qualified by the same trusted workspace. Omit unknown owners and mismatched directories; never scan other workspaces. A partial page or failed lookup is not a complete inventory; show the empty-list message only for a complete empty result.
 - App supplies the existing session loader and panel state. Navigate to the owner and select the exact restored tab, never create a replacement on a miss. Selection may reconnect or start a shell. Only current tabs use the existing confirmed close path.
 
 ## Verification and open question

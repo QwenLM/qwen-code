@@ -82,6 +82,7 @@ import {
   type CSSProperties,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from 'react';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
@@ -626,6 +627,8 @@ interface ArtifactPanelProps {
   onOpenChangeOverview?: () => void;
   /** Open an interactive terminal tab in this panel (shown as an empty-state action). */
   onOpenTerminal?: () => void;
+  addButtonRef?: RefObject<HTMLButtonElement | null>;
+  emptyActionsRef?: RefObject<HTMLDivElement | null>;
   terminalScope?: TerminalScope;
   onCreateTerminal?: () => void;
   onRenameTerminal?: (id: string, title: string) => boolean | void;
@@ -918,6 +921,8 @@ export function ArtifactPanel({
   changeOverviewAvailable = false,
   onOpenChangeOverview,
   onOpenTerminal,
+  addButtonRef,
+  emptyActionsRef,
   terminalScope,
   onCreateTerminal,
   onRenameTerminal,
@@ -1588,7 +1593,8 @@ export function ArtifactPanel({
       activeTabId={activeTabId}
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
-      addButtonRef={terminalScope?.addButtonRef ?? manager.addButtonRef}
+      addButtonRef={addButtonRef ?? manager.addButtonRef}
+      emptyActionsRef={emptyActionsRef}
       onAddMenuCloseAutoFocus={manager.onMenuCloseAutoFocus}
       menuEntries={menuEntries}
       menuTriggerRef={rename.menuTriggerRef}

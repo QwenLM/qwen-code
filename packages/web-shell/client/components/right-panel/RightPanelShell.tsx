@@ -95,11 +95,12 @@ export interface RightPanelShellProps {
   activeTabId: string | null;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
-  addButtonRef?: React.Ref<HTMLButtonElement>;
+  addButtonRef?: RefObject<HTMLButtonElement | null>;
   onAddMenuCloseAutoFocus?: (event: Event) => void;
   menuEntries?: readonly RightPanelMenuEntry[];
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   emptyActions?: readonly RightPanelEmptyAction[];
+  emptyActionsRef?: RefObject<HTMLDivElement | null>;
   headerLeading?: ReactNode;
   /** Rendered only in fullscreen or drawer variant, matching the daemon panel. */
   banner?: ReactNode;
@@ -153,6 +154,7 @@ export function RightPanelShell({
   menuEntries = [],
   menuTriggerRef,
   emptyActions = [],
+  emptyActionsRef,
   headerLeading,
   banner,
   explain,
@@ -202,8 +204,7 @@ export function RightPanelShell({
       : undefined;
 
   const setAddButtonNode = (node: HTMLButtonElement | null) => {
-    if (typeof addButtonRef === 'function') addButtonRef(node);
-    else if (addButtonRef) addButtonRef.current = node;
+    if (addButtonRef) addButtonRef.current = node;
     if (menuTriggerRef) menuTriggerRef.current = node;
   };
 
@@ -428,6 +429,8 @@ export function RightPanelShell({
             </div>
           ) : (
             <div
+              ref={emptyActionsRef}
+              tabIndex={-1}
               className={styles.emptyActions}
               data-testid="right-panel-empty-actions"
             >

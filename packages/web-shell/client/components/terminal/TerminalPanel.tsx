@@ -284,9 +284,7 @@ export function TerminalPanel({
       onFailure: (message) => {
         setCapacity(
           typeof message === 'string' &&
-            message.startsWith(
-              'PTY capacity limit reached (QWEN_PTY_ACTIVE_LIMIT',
-            )
+            message.includes('QWEN_PTY_ACTIVE_LIMIT')
             ? 'limit'
             : undefined,
         );
@@ -371,8 +369,8 @@ export function TerminalPanel({
           ws.close();
           return;
         }
-        awaitingFirstFrame = true;
         if (wsRef.current !== ws) return;
+        awaitingFirstFrame = true;
         inputPaused = false;
         setStatus('restoring');
         surface.armSnapshot();
@@ -380,6 +378,7 @@ export function TerminalPanel({
       };
 
       ws.onmessage = (event) => {
+        if (disposed || wsRef.current !== ws) return;
         if (awaitingFirstFrame) {
           awaitingFirstFrame = false;
           setCapacity(undefined);
@@ -587,6 +586,7 @@ export function TerminalPanel({
               <Button
                 size="sm"
                 variant="outline"
+                className={touch ? 'h-[44px] min-w-[44px]' : undefined}
                 onClick={(event) => onManage(event.currentTarget)}
               >
                 {terminalResources[language].manage}

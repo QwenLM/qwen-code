@@ -153,6 +153,7 @@ async function jumpToTests(
   expect(manage).toBeDefined();
   act(() => manage!.click());
   await flush();
+  expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(cwd);
   act(() =>
     document
       .querySelector<HTMLButtonElement>(
@@ -174,6 +175,39 @@ async function jumpToTests(
   return (loading = false) => {
     mockConnection.loadingTranscript = loading;
     rerender();
+  };
+}
+
+function installDockBreakpoint(initial = true) {
+  const dockQuery = '(min-width: 1001px)';
+  let dockMatches = initial;
+  const listeners = new Set<(event: { matches: boolean }) => void>();
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query === dockQuery ? dockMatches : query.includes('min-width'),
+      media: query,
+      addEventListener: vi.fn((type: string, handler: unknown) => {
+        if (type === 'change' && query === dockQuery) {
+          listeners.add(handler as (event: { matches: boolean }) => void);
+        }
+      }),
+      removeEventListener: vi.fn((type: string, handler: unknown) => {
+        if (type === 'change' && query === dockQuery) {
+          listeners.delete(handler as (event: { matches: boolean }) => void);
+        }
+      }),
+    })),
+  });
+  return {
+    listeners,
+    async fire(matches: boolean) {
+      dockMatches = matches;
+      await act(async () => {
+        listeners.forEach((handler) => handler({ matches }));
+        await Promise.resolve();
+      });
+    },
   };
 }
 
@@ -248,11 +282,18 @@ it('shows a localized message when opening a remote terminal fails', async () =>
     'error',
     expect.stringContaining('boomxx'),
   );
+  expect(activeTerminal()).toBe('terminal:Source');
+  expect(
+    JSON.parse(localStorage.getItem(storageKey)!)[`${cwd}\0session-1`],
+  ).toMatchObject({
+    open: true,
+    tabs: [expect.objectContaining({ id: 'terminal:Source' })],
+  });
   mockConnection.sessionId = 'session-2';
   rerender();
   await flush();
   expect(document.querySelector('[data-terminal-id]')).toBeNull();
-  expect(targetPanel()?.open ?? false).toBe(false);
+  expect(targetPanel()).toMatchObject({ open: false });
 });
 
 it('does not toast when a remote terminal open is aborted', async () => {
@@ -276,11 +317,18 @@ it('does not toast when a remote terminal open is aborted', async () => {
   );
   await flush();
   expect(onToast).not.toHaveBeenCalled();
+  expect(activeTerminal()).toBe('terminal:Source');
+  expect(
+    JSON.parse(localStorage.getItem(storageKey)!)[`${cwd}\0session-1`],
+  ).toMatchObject({
+    open: true,
+    tabs: [expect.objectContaining({ id: 'terminal:Source' })],
+  });
   mockConnection.sessionId = 'session-2';
   rerender();
   await flush();
   expect(document.querySelector('[data-terminal-id]')).toBeNull();
-  expect(targetPanel()?.open ?? false).toBe(false);
+  expect(targetPanel()).toMatchObject({ open: false });
 });
 
 it('surfaces overload refusal for a classified remote terminal open failure', async () => {
@@ -321,14 +369,55 @@ it('surfaces overload refusal for a classified remote terminal open failure', as
     'error',
     'Failed to load conversation',
   );
+  expect(activeTerminal()).toBe('terminal:Source');
+  expect(
+    JSON.parse(localStorage.getItem(storageKey)!)[`${cwd}\0session-1`],
+  ).toMatchObject({
+    open: true,
+    tabs: [expect.objectContaining({ id: 'terminal:Source' })],
+  });
 });
+
+it.each([
+  ['worktree lock', 409, { code: 'worktree_git_locked' }],
+  ['restore integrity', 409, { code: 'worktree_sidecar_missing' }],
+  ['acp capacity', 503, { code: 'acp_child_capacity_exhausted' }],
+] as const)(
+  'routes classified remote open failures through reportError: %s',
+  async (_name, status, body) => {
+    seedRemoteFixture();
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    mockSessionActions.loadSession.mockRejectedValueOnce(
+      new DaemonHttpError(status, body as never, 'failed'),
+    );
+    const onToast = vi.fn();
+    renderApp({ onToast, rightPanel: { items: ['terminal'] } });
+    await flush();
+    await openTerminalManager();
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Open: Project B · Tests"]',
+        )!
+        .click(),
+    );
+    await flush();
+    await vi.waitFor(() => {
+      expect(onToast).toHaveBeenCalled();
+    });
+    expect(onToast).not.toHaveBeenCalledWith(
+      'error',
+      'Failed to load conversation',
+    );
+  },
+);
 
 it('does not expose terminal management in an untrusted workspace', async () => {
   seedRemoteFixture(false);
-  mockWorkspace.client.workspaceByCwd.mockClear();
-  mockWorkspace.client.listWorkspaceSessions.mockClear();
   renderApp({ rightPanel: { items: ['terminal'] } });
   await flush();
+  mockWorkspace.client.workspaceByCwd.mockClear();
+  mockWorkspace.client.listWorkspaceSessions.mockClear();
   const add = document.querySelector<HTMLButtonElement>(
     'button[aria-label="Add panel"]',
   );
@@ -344,6 +433,8 @@ it('does not expose terminal management in an untrusted workspace', async () => 
   expect(items.some((node) => node.textContent === 'Manage terminals')).toBe(
     false,
   );
+  expect(mockWorkspace.client.workspaceByCwd).not.toHaveBeenCalled();
+  expect(mockWorkspace.client.listWorkspaceSessions).not.toHaveBeenCalled();
 });
 
 it('pins every terminal workspace predicate guard', () => {
@@ -384,22 +475,7 @@ it('does not expose terminal management in managed mode', async () => {
     rightPanel: { items: ['terminal'] },
   });
   await flush();
-  const add = document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Add panel"]',
-  );
-  if (add) {
-    act(() =>
-      add.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      ),
-    );
-    await flush();
-    const items = Array.from(document.querySelectorAll('[role="menuitem"]'));
-    expect(items.length).toBeGreaterThan(0);
-    expect(items.some((node) => node.textContent === 'Manage terminals')).toBe(
-      false,
-    );
-  }
+  expect(document.querySelector('button[aria-label="Add panel"]')).toBeNull();
   expect(
     document.querySelector('[data-testid="right-panel-manage-terminals"]'),
   ).toBeNull();
@@ -429,9 +505,6 @@ it('does not expose terminal management for a different trusted workspace', asyn
   expect(items.some((node) => node.textContent === 'Manage terminals')).toBe(
     false,
   );
-  expect(
-    document.querySelector('[data-testid="right-panel-manage-terminals"]'),
-  ).toBeNull();
 });
 
 it('does not expose the empty-panel manager for a different trusted workspace', async () => {
@@ -448,11 +521,24 @@ it('does not expose the empty-panel manager for a different trusted workspace', 
       [`${cwd}\0session-1`]: { open: true, activeTabId: null, tabs: [] },
     }),
   );
-  renderApp({ rightPanel: { items: ['terminal'] } });
+  const { rerender } = renderApp({ rightPanel: { items: ['terminal'] } });
   await flush();
+  expect(
+    document.querySelector('[data-testid="right-panel-empty-actions"]'),
+  ).not.toBeNull();
   expect(
     document.querySelector('[data-testid="right-panel-manage-terminals"]'),
   ).toBeNull();
+  mockWorkspace.capabilities = {
+    workspaceCwd: cwd,
+    features: ['workspace_qualified_rest_core'],
+    workspaces: [{ id: 'primary', cwd, primary: true, trusted: true }],
+  } as typeof mockWorkspace.capabilities;
+  rerender();
+  await flush();
+  expect(
+    document.querySelector('[data-testid="right-panel-manage-terminals"]'),
+  ).not.toBeNull();
 });
 
 it('does not expose terminal management while disconnected', async () => {
@@ -537,6 +623,40 @@ it('does not open a pending remote jump after its tab bar closes the panel', asy
   rerender();
   await flush();
   expect(document.querySelector('[data-terminal-id]')).toBeNull();
+  confirm.mockRestore();
+});
+
+it('does not open a pending remote jump after the manager closes the last local tab', async () => {
+  seedRemoteFixture();
+  let finishLoad!: () => void;
+  mockSessionActions.loadSession.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishLoad = resolve;
+      }),
+  );
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const { rerender } = renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  await openTerminalManager();
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open: Project B · Tests"]',
+      )!
+      .click(),
+  );
+  await flush();
+  act(() =>
+    testState.latestArtifactPanelProps!.onCloseTab('terminal:Source', true),
+  );
+  await flush();
+  act(() => finishLoad());
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  expect(document.querySelector('[data-terminal-id]')).toBeNull();
+  expect(targetPanel()).toMatchObject({ open: false });
   confirm.mockRestore();
 });
 
@@ -702,6 +822,9 @@ it('keeps a terminal opened during transcript loading selected while artifacts l
   await flush();
   expect(testState.latestArtifactPanelProps?.restoring).toBe(false);
   expect(activeTerminal()).toBe(manual);
+  expect(testState.latestArtifactPanelProps?.tabs).not.toContainEqual(
+    expect.objectContaining({ id: 'terminal:Tests' }),
+  );
   await act(async () => finishArtifacts({ artifacts: [] }));
   await flush();
   expect(activeTerminal()).toBe(manual);
@@ -721,55 +844,227 @@ it('keeps a terminal opened during transcript loading selected while artifacts l
 
 it('moves focus to the mounted panel when the manager crosses the dock breakpoint', async () => {
   seedRemoteFixture();
-  const dockQuery = '(min-width: 1001px)';
-  let dockMatches = true;
-  const dockChangeListeners = new Set<(event: { matches: boolean }) => void>();
-  Object.defineProperty(window, 'matchMedia', {
-    configurable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: query === dockQuery ? dockMatches : query.includes('min-width'),
-      media: query,
-      addEventListener: vi.fn((type: string, handler: unknown) => {
-        if (type === 'change' && query === dockQuery) {
-          dockChangeListeners.add(
-            handler as (event: { matches: boolean }) => void,
-          );
-        }
-      }),
-      removeEventListener: vi.fn((type: string, handler: unknown) => {
-        if (type === 'change' && query === dockQuery) {
-          dockChangeListeners.delete(
-            handler as (event: { matches: boolean }) => void,
-          );
-        }
-      }),
-    })),
-  });
+  const dock = installDockBreakpoint();
   renderApp({ rightPanel: { items: ['terminal'] } });
   await flush();
   await openTerminalManager();
+  expect(dock.listeners.size).toBeGreaterThan(0);
   const open = document.querySelector<HTMLButtonElement>(
     'button[aria-label="Open: Current session · Source"]',
   )!;
   expect(open).not.toBeNull();
   open.focus();
   expect(document.activeElement).toBe(open);
-  dockMatches = false;
-  await act(async () => {
-    dockChangeListeners.forEach((handler) => handler({ matches: false }));
-    await Promise.resolve();
+  await dock.fire(false);
+  await flush();
+  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+  expect(
+    document.querySelector('[data-artifact-panel-drawer="true"]'),
+  ).not.toBeNull();
+  await vi.waitFor(() => {
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      'Add panel',
+    );
+  });
+});
+
+it('keeps Add panel focus recovery across the breakpoint without management', async () => {
+  seedRemoteFixture(false);
+  const dock = installDockBreakpoint();
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  expect(testState.latestArtifactPanelProps?.terminalScope).toBeUndefined();
+  const add = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  )!;
+  expect(add).not.toBeNull();
+  add.focus();
+  expect(document.activeElement).toBe(add);
+  expect(dock.listeners.size).toBeGreaterThan(0);
+  await dock.fire(false);
+  await flush();
+  await vi.waitFor(() => {
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      'Add panel',
+    );
+  });
+});
+
+it('moves focus to the empty panel actions when the manager crosses the dock breakpoint', async () => {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: cwd,
+    features: ['workspace_qualified_rest_core'],
+    workspaces: [{ id: 'primary', cwd, primary: true, trusted: true }],
+  } as typeof mockWorkspace.capabilities;
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [`${cwd}\0session-1`]: { open: true, activeTabId: null, tabs: [] },
+    }),
+  );
+  const dock = installDockBreakpoint();
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  const manage = document.querySelector<HTMLButtonElement>(
+    '[data-testid="right-panel-manage-terminals"]',
+  )!;
+  expect(manage).not.toBeNull();
+  manage.focus();
+  expect(document.activeElement).toBe(manage);
+  expect(dock.listeners.size).toBeGreaterThan(0);
+  await dock.fire(false);
+  await flush();
+  await vi.waitFor(() => {
+    expect(
+      document.querySelector('[data-artifact-panel-drawer="true"]'),
+    ).not.toBeNull();
+    expect(
+      document.activeElement?.closest('[data-artifact-panel-drawer="true"]'),
+    ).not.toBeNull();
+  });
+});
+
+it('does not offer terminal management while a sidebar session switch is pending', async () => {
+  seedRemoteFixture();
+  let finishLoad!: () => void;
+  mockSessionActions.loadSession.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishLoad = resolve;
+      }),
+  );
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  await openTerminalManager();
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open: Project B · Tests"]',
+      )!
+      .click(),
+  );
+  await flush();
+  mockWorkspace.client.workspaceByCwd.mockClear();
+  mockWorkspace.client.listWorkspaceSessions.mockClear();
+  const add = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  );
+  expect(add).not.toBeNull();
+  act(() =>
+    add!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  await flush();
+  expect(
+    Array.from(document.querySelectorAll('[role="menuitem"]')).some(
+      (node) => node.textContent === 'Manage terminals',
+    ),
+  ).toBe(false);
+  expect(mockWorkspace.client.workspaceByCwd).not.toHaveBeenCalled();
+  expect(mockWorkspace.client.listWorkspaceSessions).not.toHaveBeenCalled();
+  act(() => finishLoad());
+  await flush();
+});
+
+it('does not offer terminal management on the missing-session screen', async () => {
+  seedRemoteFixture();
+  mockConnection.status = 'connected';
+  mockConnection.sessionId = undefined;
+  mockConnection.missingSession = true;
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [`draft\0${cwd}`]: {
+        open: true,
+        activeTabId: 'terminal:Local',
+        tabs: [terminal('Local')],
+      },
+    }),
+  );
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  expect(testState.latestArtifactPanelProps?.terminalScope).toBeUndefined();
+  expect(
+    document.querySelector('[data-testid="right-panel-manage-terminals"]'),
+  ).toBeNull();
+});
+
+it('does not offer terminal management while the right panel is restoring', async () => {
+  seedRemoteFixture();
+  const { rerender } = renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  expect(testState.latestArtifactPanelProps?.terminalScope).toBeDefined();
+  mockConnection.loadingTranscript = true;
+  rerender();
+  await flush();
+  expect(testState.latestArtifactPanelProps?.restoring).toBe(true);
+  expect(testState.latestArtifactPanelProps?.terminalScope).toBeUndefined();
+  mockConnection.loadingTranscript = false;
+  rerender();
+  await flush();
+  expect(testState.latestArtifactPanelProps?.terminalScope).toBeDefined();
+});
+
+it('drops the previous session tabs when restoring the target panel', async () => {
+  const startRestore = await jumpToTests(false, true);
+  startRestore();
+  await flush();
+  expect(targetPanel().tabs.map((tab: { id: string }) => tab.id)).toEqual([
+    'terminal:Build',
+    'terminal:Tests',
+  ]);
+});
+
+it('blocks manual terminal creation while a pending jump is restoring', async () => {
+  await jumpToTests(true);
+  expect(testState.latestArtifactPanelProps?.restoring).toBe(true);
+  act(() => {
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Backquote',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
   });
   await flush();
-  const dialog = document.querySelector('[data-slot="dialog-content"]');
-  if (dialog) {
-    expect(dialog.isConnected).toBe(true);
-  } else {
-    await vi.waitFor(() => {
-      expect(document.activeElement?.getAttribute('aria-label')).toBe(
-        'Add panel',
-      );
-    });
-  }
+  expect(testState.latestArtifactPanelProps?.tabs ?? []).toHaveLength(0);
+});
+
+it('focuses only the active terminal tab when opening from the manager', async () => {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: cwd,
+    features: ['workspace_qualified_rest_core'],
+    workspaces: [{ id: 'primary', cwd, primary: true, trusted: true }],
+  } as typeof mockWorkspace.capabilities;
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [`${cwd}\0session-1`]: {
+        open: true,
+        activeTabId: 'terminal:Source',
+        tabs: [terminal('Source'), terminal('Second')],
+      },
+    }),
+  );
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  expect(activeTerminal()).toBe('terminal:Source');
+  await openTerminalManager();
+  const open = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open: Current session · Source"]',
+  )!;
+  await act(async () => open.click());
+  await vi.waitFor(() => {
+    expect(testState.terminalFocusCalls).toEqual(['terminal:Source']);
+  });
 });
 
 it('focuses the selected local terminal after opening it from the manager', async () => {
