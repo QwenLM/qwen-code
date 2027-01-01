@@ -36,6 +36,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -48,9 +49,11 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -559,6 +562,134 @@ class SessionImportCoordinatorAndGcTest {
         assertThat(jdbc.queryForObject(
                 "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 Long.class, TENANT, sessionId)).isNotNull();
+    }
+
+    @Test
+    void openSourceMapsMissingObjectTo409AndTransientStorageFailureTo503() throws Exception {
+        String importId = "imp_source_err_1";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/file.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+        seedQueuedImport(importId, sessionId, "ws-1", stagingKey, content.length, null);
+
+        var claimed = coordinator.claimForPoll("pod-1", "boot-1", 1);
+        assertThat(claimed).hasSize(1);
+        long gen = JSON.readTree(claimed.getFirst().body()).path("claimGeneration").asLong();
+        String bearer = "Bearer " + JSON.readTree(claimed.getFirst().body()).path("importToken").asText();
+
+        // Missing object (NOT_FOUND) maps to 409 import_source_missing for both full and range reads.
+        objects.deleteIfPresent(stagingKey);
+        assertThatThrownBy(() -> coordinator.openSource(TENANT, importId, gen, bearer, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("import_source_missing");
+                });
+        assertThatThrownBy(() -> coordinator.openSource(
+                TENANT, importId, gen, bearer, new SessionImportCoordinator.ByteRange(0L, 4L)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("import_source_missing");
+                });
+
+        // Transient storage failure (FAILURE) maps to retryable 503 import_storage_unavailable.
+        var failingObjects = mock(ToolPublicationObjectStore.class);
+        when(failingObjects.open(eq(stagingKey), any()))
+                .thenThrow(new ToolPublicationStorageException(
+                        ToolPublicationStorageException.Reason.FAILURE, new IOException("oss timeout")));
+        var failingCoordinator = new SessionImportCoordinator(
+                store, providerOf(failingObjects), providerOf(null), providerOf(null), credentials,
+                properties, JSON, providerOf(stagingGc), Clock.systemUTC());
+        assertThatThrownBy(() -> failingCoordinator.openSource(TENANT, importId, gen, bearer, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(503);
+                    assertThat(ex.getCode()).isEqualTo("import_storage_unavailable");
+                });
+    }
+
+    @Test
+    void undeliveredDispatchRestoresAttemptCountAndPreservesMonotonicGeneration() throws Exception {
+        String importId = "imp_undelivered_1";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/file.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+        seedQueuedImport(importId, sessionId, "ws-1", stagingKey, content.length, null);
+
+        // Exceed maxAttempts (3) with undelivered dispatches: none may exhaust the operation.
+        for (int round = 1; round <= 4; round++) {
+            List<HarnessWorkPoll.RequestItem> claimed = coordinator.claimForPoll("pod-1", "boot-1", 1);
+            assertThat(claimed).hasSize(1);
+            assertThat(claimed.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_" + round);
+            coordinator.onUndelivered("pod-1", "boot-1", claimed);
+            ImportRecord released = store.findById(TENANT, importId).orElseThrow();
+            assertThat(released.state()).isEqualTo("PENDING");
+            assertThat(released.claimOwner()).isNull();
+            assertThat(released.claimUntil()).isNull();
+            assertThat(released.attemptCount()).isZero();
+            assertThat(released.claimGeneration()).isEqualTo(round);
+        }
+
+        // Next healthy claim receives monotonic generation 5 and attemptCount 1; older tokens remain fenced.
+        List<HarnessWorkPoll.RequestItem> fifth = coordinator.claimForPoll("pod-2", "boot-2", 1);
+        assertThat(fifth).hasSize(1);
+        assertThat(fifth.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_5");
+        ImportRecord active = store.findById(TENANT, importId).orElseThrow();
+        assertThat(active.state()).isEqualTo("RUNNING");
+        assertThat(active.attemptCount()).isEqualTo(1);
+        assertThat(active.claimGeneration()).isEqualTo(5L);
+    }
+
+    @Test
+    void stalePollHandsBackWithoutClaimingDueImport() throws Exception {
+        AtomicLong nanoNow = new AtomicLong(1_000_000_000L);
+        var placements = mock(HarnessPlacementStore.class);
+        var requests = mock(HarnessRequestStore.class);
+        var boots = mock(HarnessBootLeaseStore.class);
+        HarnessWorkPoll timedPoll = new HarnessWorkPoll(
+                placements, requests, boots, harness, properties, nanoNow::get);
+        timedPoll.useSessionImports(coordinator);
+        try {
+            // Park a long poll while no imports are due; its first check consumes the fresh check.
+            CompletableFuture<HarnessWorkPoll.Reply> parked = timedPoll.poll("harness-token",
+                    new HarnessWorkPoll.Poll("pod-1", "boot-1", DIGEST, IMPORT_FEATURES,
+                            0, 10_000, CAPABILITIES, 0, null, null, null, 2));
+            Thread.sleep(50L);
+            assertThat(parked).isNotDone();
+
+            // Age the poll past CLAIM_FRESH_NANOS (2s), then enqueue a due import and wake pollers.
+            nanoNow.addAndGet(TimeUnit.SECONDS.toNanos(5));
+            String importId = "imp_stale_poll_1";
+            String sessionId = UUID.randomUUID().toString();
+            String stagingKey = "session-imports/" + TENANT + "/" + importId + "/file.jsonl";
+            byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+            objects.putIfAbsent(stagingKey, content);
+            seedQueuedImport(importId, sessionId, "ws-1", stagingKey, content.length, null);
+            coordinator.wakePollers();
+
+            // The stale poll must hand back empty without claiming the import.
+            HarnessWorkPoll.Reply handBack = parked.get(5, TimeUnit.SECONDS);
+            assertThat(handBack.requests()).isEmpty();
+            ImportRecord unclaimed = store.findById(TENANT, importId).orElseThrow();
+            assertThat(unclaimed.state()).isEqualTo("PENDING");
+            assertThat(unclaimed.attemptCount()).isZero();
+            assertThat(unclaimed.claimGeneration()).isZero();
+
+            // The follow-up fresh poll claims and receives the import immediately.
+            HarnessWorkPoll.Reply freshReply = timedPoll.poll("harness-token",
+                    new HarnessWorkPoll.Poll("pod-1", "boot-1", DIGEST, IMPORT_FEATURES,
+                            0, 0, CAPABILITIES, 0, null, null, null, 2)).get(5, TimeUnit.SECONDS);
+            assertThat(freshReply.requests()).hasSize(1);
+            assertThat(freshReply.requests().getFirst().requestId()).isEqualTo("impdisp_" + importId + "_1");
+        } finally {
+            timedPoll.shutdown();
+        }
     }
 
     private void seedQueuedImport(String importId, String sessionId, String workspaceId,

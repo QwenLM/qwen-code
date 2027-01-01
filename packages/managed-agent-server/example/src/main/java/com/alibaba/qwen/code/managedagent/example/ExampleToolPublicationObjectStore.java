@@ -126,6 +126,8 @@ public final class ExampleToolPublicationObjectStore implements ToolPublicationO
         guard.run();
         try {
             return Files.newInputStream(resolve(key));
+        } catch (NoSuchFileException error) {
+            throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.NOT_FOUND, error);
         } catch (IOException error) {
             throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.FAILURE, error);
         }
@@ -160,6 +162,8 @@ public final class ExampleToolPublicationObjectStore implements ToolPublicationO
             return new ByteArrayInputStream(slice, 0, buffer.position());
         } catch (ToolPublicationStorageException error) {
             throw error;
+        } catch (NoSuchFileException error) {
+            throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.NOT_FOUND, error);
         } catch (IOException error) {
             throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.FAILURE, error);
         }
