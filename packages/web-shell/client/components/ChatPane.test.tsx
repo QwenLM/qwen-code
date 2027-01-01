@@ -4093,6 +4093,34 @@ describe('ChatPane', () => {
     expect(latestChatEditorProps.onShowContextUsage).toBeUndefined();
   });
 
+  it('opens transcript previews with the pane reader and closes them with the pane', ({
+    onTestFinished,
+  }) => {
+    const read = vi.fn();
+    const open = vi.fn();
+    const request = {
+      category: 'systemPrompt',
+      itemKey: 'base',
+      label: 'Prompt',
+    };
+    Object.assign(daemonActions, { getContextUsageItem: read });
+    onTestFinished(() => {
+      Reflect.deleteProperty(daemonActions, 'getContextUsageItem');
+    });
+    render({ onInspectContextItem: open });
+    expect(read).not.toHaveBeenCalled();
+    latestTranscriptViewportProps.contextInspector.inspect(request);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      request,
+      connectionState.sessionId,
+      read,
+      true,
+    );
+    connectionState.status = 'error';
+    rerender({ onInspectContextItem: open });
+    expect(latestTranscriptViewportProps.contextInspector).toBeUndefined();
+  });
+
   it('opens composer details with the pane session and actions without adding a snapshot', () => {
     const onOpenContextUsage = vi.fn();
     render({ onOpenContextUsage });

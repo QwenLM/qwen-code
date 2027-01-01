@@ -226,6 +226,20 @@ export interface ServeSessionContextUsageItemOptions {
 export function parseContextUsageItemOptions(
   params: Record<string, unknown>,
 ): ServeSessionContextUsageItemOptions | undefined {
+  if (
+    Object.keys(params).some(
+      (key) =>
+        ![
+          'sessionId',
+          '_meta',
+          'category',
+          'itemKey',
+          'part',
+          'maxBytes',
+        ].includes(key),
+    )
+  )
+    return undefined;
   const { category, itemKey, part, maxBytes } = params;
   if (
     category !== 'systemPrompt' &&

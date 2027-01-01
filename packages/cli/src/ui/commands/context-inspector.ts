@@ -120,20 +120,19 @@ async function preview(
     }
     case 'memoryFiles': {
       if (itemKey !== 'auto-memory') return undefined;
-      const { policy, retainedSnapshots, pendingSnapshot, tokens } =
-        resolved.autoMemory;
+      const { policy, catalog, tokens } = resolved.autoMemory;
       if (!tokens) return undefined;
       const content = [
         section('Auto-memory instructions', policy),
-        section('Active memory catalog snapshot', retainedSnapshots.at(-1)),
-        section(
-          'Earlier retained catalog snapshots',
-          retainedSnapshots
-            .slice(0, -1)
-            .map((text, i) => `### ${i + 1}\n\n${text}`)
-            .join('\n\n'),
-        ),
-        section('Pending catalog snapshot (next turn)', pendingSnapshot),
+        ...catalog.map(({ text, update, pending }) => {
+          const kind = update ? 'update' : 'snapshot';
+          return section(
+            pending
+              ? `Pending catalog ${kind} (next turn)`
+              : `Memory catalog ${kind}`,
+            text,
+          );
+        }),
       ]
         .filter(Boolean)
         .join('\n\n');

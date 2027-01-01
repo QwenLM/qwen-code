@@ -28,6 +28,7 @@ export function createContextPreview(
   closeWithPane = false,
 ) {
   const { category, itemKey, part } = request;
+  let failed = false;
   async function load() {
     try {
       const status = await read({ category, itemKey, ...(part && { part }) });
@@ -42,6 +43,7 @@ export function createContextPreview(
     } catch {
       // Never expose raw daemon errors in a prompt preview.
     }
+    failed = true;
     return null;
   }
   // Keep just this tab's latest request across focus changes and StrictMode remounts.
@@ -50,10 +52,14 @@ export function createContextPreview(
     request,
     sessionId,
     closeWithPane,
+    get failed() {
+      return failed;
+    },
     read() {
       return (result ??= load());
     },
     invalidate() {
+      failed = false;
       result = undefined;
     },
   };
@@ -106,8 +112,12 @@ export function ContextItemPreview({
           <div>
             {t(
               `contextUsage.${category === 'memoryFiles' ? 'autoMemory' : category}`,
-            )}{' '}
-            · {item.title} · ≈ {item.estimatedTokens} {t('contextUsage.tokens')}
+            )}
+            {category !== 'systemPrompt' &&
+              category !== 'memoryFiles' &&
+              ` · ${item.title}`}
+            {' · '}
+            {item.format} · ≈ {item.estimatedTokens} {t('contextUsage.tokens')}
           </div>
           {item.subtitle && <div>{item.subtitle}</div>}
           {item.note && (

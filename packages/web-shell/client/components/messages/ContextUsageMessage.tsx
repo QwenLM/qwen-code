@@ -373,19 +373,21 @@ function SkillsSection({
   return (
     <>
       {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
-        inspect &&
         toolTokens !== undefined &&
         toolTokens > 0 && (
           <DetailRow
             name={toolLabel}
             tokens={toolTokens}
             tokenLabel={labels.tokens}
-            onOpen={() =>
-              inspect({
-                category: 'skills',
-                itemKey: '__skill_tool__',
-                label: toolLabel,
-              })
+            onOpen={
+              inspect
+                ? () =>
+                    inspect({
+                      category: 'skills',
+                      itemKey: '__skill_tool__',
+                      label: toolLabel,
+                    })
+                : undefined
             }
           />
         )}
@@ -778,7 +780,7 @@ export function ContextUsageMessage({
                   ) : hasDetails &&
                     skills &&
                     (skills.length ||
-                      (inspect &&
+                      (typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
                         (usage.skillToolDefinitionTokens ?? 0) > 0)) ? (
                     <SkillsSection
                       inspect={inspect}

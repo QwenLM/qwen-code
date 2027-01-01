@@ -24,7 +24,7 @@ Users debugging unexpected model behavior, investigating rapid context growth, a
 - **Note on `systemInstruction` layers (`packages/core/src/core/client.ts`, `packages/core/src/core/llm-chat.ts`)**: The live `systemInstruction` sent by `LlmClient` / `LlmChat` combines `getMainSessionBaseSystemPrompt(...)`, optional `buildOmniMediaGuidanceSection(config)`, `config.getUserMemory()`, optional `config.getAppendSystemPrompt()`, `config.getAutoMemoryPrompt()`, and optional `SessionStart` additional context (`buildSessionStartContextBlock`). Today `collectContextData()` only measures `getMainSessionBaseSystemPrompt(config)` for `systemPrompt`.
 - **Daemon & ACP transport**:
   - ACP ext method: `SERVE_STATUS_EXT_METHODS.sessionContextUsage` (`qwen/status/session/context_usage`), registered in `HYDRATING_ACP_EXT_METHODS` (`packages/cli/src/acp-integration/session/idle-session-hibernation.ts`).
-  - HTTP route: `GET /session/:id/context-usage` (`withOwnerReadSession`, `live-session-owner` scope) in `packages/serve/src/routes/session.ts`, mirrored in `packages/serve/src/acp-http/dispatch.ts` (`qwen/session/context_usage`) and `packages/serve/src/server/telemetry.ts`.
+  - HTTP route: `GET /session/:id/context-usage` (`withOwnerReadSession`, `live-session-owner` scope) in `packages/serve/src/routes/session.ts`, mirrored in `packages/serve/src/acp-http/dispatch.ts` (`_qwen/session/context_usage`) and `packages/serve/src/server/telemetry.ts`.
   - Capability tag: `session_context_usage` in `packages/sdk-typescript/src/daemon/capabilities.ts`, mapped to `contextUsage` in `packages/web-shell/client/daemon/chat-capabilities.ts`.
 - **Web Shell UI**:
   - `packages/web-shell/client/components/artifacts/contextUsageView.ts` defines the backend-neutral `ContextUsageReading` / `ContextUsageView` contract (zero daemon value imports, guarded by `packages/web-shell/client/chat-core/boundary.test.ts`).
@@ -66,11 +66,11 @@ Users debugging unexpected model behavior, investigating rapid context growth, a
 
 All new daemon endpoints belong strictly to the **`live-session-owner`** ownership scope and use `withOwnerReadSession` in `packages/serve/src/routes/session.ts` (matching `GET /session/:id/context-usage`). Unknown, untrusted, ambiguous, bootstrapping, draining, or removed runtime states must follow `withOwnerReadSession`'s declared failure semantics and must never fall back to the primary runtime.
 
-| Phase    | ACP Ext Method (`SERVE_STATUS_EXT_METHODS`)  | Daemon HTTP Route                         | ACP-HTTP Method (`dispatch.ts`)       | Ownership Scope                           | Hibernation (`HYDRATING_ACP_EXT_METHODS`) | Capability Tag                   |
-| -------- | -------------------------------------------- | ----------------------------------------- | ------------------------------------- | ----------------------------------------- | ----------------------------------------- | -------------------------------- |
-| Existing | `qwen/status/session/context_usage`          | `GET /session/:id/context-usage`          | `qwen/session/context_usage`          | `live-session-owner` (`ownerReadHandler`) | Hydrating                                 | `session_context_usage`          |
-| Phase 1  | `qwen/status/session/context_usage_item`     | `GET /session/:id/context-usage/item`     | `qwen/session/context_usage_item`     | `live-session-owner` (`ownerReadHandler`) | Hydrating                                 | `session_context_usage_content`  |
-| Phase 2  | `qwen/status/session/context_usage_messages` | `GET /session/:id/context-usage/messages` | `qwen/session/context_usage_messages` | `live-session-owner` (`ownerReadHandler`) | Hydrating                                 | `session_context_usage_messages` |
+| Phase    | ACP Ext Method (`SERVE_STATUS_EXT_METHODS`)  | Daemon HTTP Route                         | ACP-HTTP Method (`dispatch.ts`)        | Ownership Scope                           | Hibernation (`HYDRATING_ACP_EXT_METHODS`) | Capability Tag                   |
+| -------- | -------------------------------------------- | ----------------------------------------- | -------------------------------------- | ----------------------------------------- | ----------------------------------------- | -------------------------------- |
+| Existing | `qwen/status/session/context_usage`          | `GET /session/:id/context-usage`          | `_qwen/session/context_usage`          | `live-session-owner` (`ownerReadHandler`) | Hydrating                                 | `session_context_usage`          |
+| Phase 1  | `qwen/status/session/context_usage_item`     | `GET /session/:id/context-usage/item`     | `_qwen/session/context_usage_item`     | `live-session-owner` (`ownerReadHandler`) | Hydrating                                 | `session_context_usage_content`  |
+| Phase 2  | `qwen/status/session/context_usage_messages` | `GET /session/:id/context-usage/messages` | `_qwen/session/context_usage_messages` | `live-session-owner` (`ownerReadHandler`) | Hydrating                                 | `session_context_usage_messages` |
 
 Notes:
 
@@ -90,8 +90,8 @@ Notes:
    - Map `session_context_usage_content` -> `contextUsageContent`.
    - Map `session_context_usage_messages` -> `contextUsageMessages`.
 4. **Backward compatibility**:
-   - **Older daemons (without `session_context_usage_content`)**: Web Shell does not call `GET /session/:id/context-usage/item`. Non-instruction categories remain static text, while `instructionFiles` rows with `absolutePath` continue to use the existing `onOpenMemoryFile` -> `readContextInstructionFile` fallback with zero regression.
-   - **Older clients talking to newer daemons**: `startupContextItems` on `ServeSessionContextUsage` is optional; older clients ignore it and keep rendering `breakdown.startupContext` unchanged.
+   - **Daemons without `session_context_usage_content`** include older versions, execution sandboxes and hosts whose ACP child lacks item reads. Web Shell still shows the summary and skips `GET /session/:id/context-usage/item`. Workspace instructions with an `absolutePath` keep the `onOpenMemoryFile` → `readContextInstructionFile` fallback. Other rows stay static.
+   - **Older clients** ignore the optional `startupContextItems` and `skillToolDefinitionTokens` fields on `ServeSessionContextUsage` and keep rendering `breakdown.startupContext` unchanged.
    - **Managed sessions**: `ManagedContextUsagePanel` passes neither `onInspectContextItem` nor `onOpenContextMessages`, so the shared `ContextUsagePanel` / `ContextUsageMessage` renders zero drill-down affordances and preserves tenant isolation.
 
 ### 4.4 Shared Context Collector & Category Resolution
@@ -110,16 +110,16 @@ Extract a shared read-only helper (e.g., `packages/cli/src/ui/commands/context-i
 2. **`instructionFiles`**:
    - **Source**: Each matched block from `parseMemoryFiles(config.getUserMemory(), ...)` retains its exact injected `content` slice in the shared snapshot alongside `path`, `tokens`, optional `absolutePath`, and a deterministic `key` (e.g., `<index>:<path>` so duplicate display labels never collide). When `userMemory` has no `--- Context from: ... ---` markers, the single fallback `memory` entry likewise carries a deterministic `key` (`0:memory`) and the raw `userMemory` slice.
    - **Preview (`category=instructionFiles`, `itemKey=<key>`)**: Returns the exact injected content slice (`format: 'markdown'` or `'text'`). This works uniformly for workspace files, global memory files, parent-directory files, and extension context files without opening any new disk-read surface.
-   - **Fallback**: When connected to an older daemon without `session_context_usage_content`, `ContextUsagePanel` still falls back to `onOpenMemoryFile` for rows that carry `absolutePath`.
+   - **Fallback**: When connected to a daemon without `session_context_usage_content`, `ContextUsagePanel` still falls back to `onOpenMemoryFile` for rows that carry `absolutePath`.
 
 3. **`memoryFiles` (`autoMemory`)**:
-   - **Source**: The auto-memory policy prompt (`config.getAutoMemoryPrompt()`), any retained `AUTO_MEMORY_SNAPSHOT_METADATA` parts in `history`, and any `pendingSnapshot` (`getAutoMemorySnapshot(history, catalog)`).
+   - **Source** includes the policy prompt (`config.getAutoMemoryPrompt()`), retained `AUTO_MEMORY_SNAPSHOT_METADATA` parts in the projected request and any pending part generated by `getAutoMemorySnapshot`.
    - **Breakdown compatibility**: Keep the single `memoryFiles` row (`path: t('auto memory')`, plus stable `key: 'auto-memory'`) so existing `/context` text formatting and tests stay compatible.
    - **Preview (`category=memoryFiles`, `itemKey='auto-memory'`)**: Returns a clearly sectioned Markdown document showing:
      - `## Auto-memory instructions` (`config.getAutoMemoryPrompt()`, when non-empty)
-     - `## Active memory catalog snapshot` (latest retained snapshot in `history`, when present)
-     - `## Earlier retained catalog snapshots` (older snapshots still present in `history`, numbered, when present)
-     - `## Pending catalog snapshot (next turn)` (`pendingSnapshot`, explicitly marked as pending injection on the next request, when present)
+     - `## Memory catalog snapshot` for each full snapshot
+     - `## Memory catalog update` for incremental changes. Preserve the original text and request order of snapshots and their updates.
+     - `## Pending catalog snapshot (next turn)` or `## Pending catalog update (next turn)` when a part is pending
 
 4. **`builtinTools` & `mcpTools`**:
    - **Source**: `toolRegistry.getFunctionDeclarations()` (matching `collectContextData`, including code-mode generated declarations and excluding hidden tools).
@@ -130,7 +130,7 @@ Extract a shared read-only helper (e.g., `packages/cli/src/ui/commands/context-i
 
 5. **`skills`**:
    - **Source**:
-     - Per-skill listing snippet: exact `<skill>...</skill>` XML entry extracted from `prelude.skillListing` + `tailSkillListings` (or `buildAvailableSkillsReminder(config)` before a chat exists). This covers both skills and model-invocable commands/workflows listed inside `<available_skills>` (the latter have listing entries only and return `404` for `part='body'`).
+     - Per-skill listing snippet: exact `<skill>...</skill>` XML entry after any budget trimming extracted from `prelude.skillListing` + `tailSkillListings` (or `buildAvailableSkillsReminder(config)` before a chat exists). This covers both skills and model-invocable commands/workflows listed inside `<available_skills>` (the latter have listing entries only and return `404` for `part='body'`).
      - Loaded skill body: exact string(s) from `loadedContentNames` whose mapped name equals the requested skill.
      - Skill tool declaration: the `ToolNames.SKILL` entry from `toolRegistry.getFunctionDeclarations()` (which `collectContextData` bills under `skills` rather than `builtinTools`), exposed via `itemKey='__skill_tool__'` or a dedicated inspectable sub-row / summary so every token in `breakdown.skills` is accountable.
    - **Preview (`category=skills`, `itemKey=<skillName>`, `part='all' | 'listing' | 'body'`)**:
@@ -181,6 +181,7 @@ export interface ContextStartupDetail {
 // where display labels can collide (e.g., instructionFiles / memoryFiles).
 // ContextUsageView adds:
 //   startupContextItems?: ContextStartupDetail[];
+//   skillToolDefinitionTokens?: number;
 ```
 
 #### Phase 1: Single-item read (`GET /session/:id/context-usage/item`)
@@ -345,10 +346,9 @@ export interface ContextInspectRequest {
     | 'instructionFiles'
     | 'memoryFiles'
     | 'skills'
-    | 'startupContext'
-    | 'messages';
-  itemKey?: string;
-  part?: string;
+    | 'startupContext';
+  itemKey: string;
+  part?: 'all' | 'body' | 'listing';
   /** Fallback display title before async fetch settles. */
   label: string;
 }
@@ -382,8 +382,11 @@ export interface ContextInspectRequest {
   - `packages/cli/src/ui/types.ts`: add `ContextStartupDetail` and optional `startupContextItems` on `HistoryItemContextUsage` (plus optional `key` on `ContextMemoryDetail`).
   - `packages/cli/src/acp-integration/acpAgent.ts`: handle `SERVE_STATUS_EXT_METHODS.sessionContextUsageItem`.
   - `packages/cli/src/acp-integration/session/idle-session-hibernation.ts`: add `SERVE_STATUS_EXT_METHODS.sessionContextUsageItem` to `HYDRATING_ACP_EXT_METHODS`.
-  - `packages/serve/src/routes/session.ts`: add `GET /session/:id/context-usage/item` via `withOwnerReadSession`, validating query params strictly.
-  - `packages/serve/src/acp-http/dispatch.ts`: add `qwen/session/context_usage_item` handler.
+- **`packages/acp-protocol`** defines the child method and validates its options.
+- **`packages/qwen`** keeps the usage summary but omits the optional `startupContextItems` and `skillToolDefinitionTokens` fields. Its host does not advertise item reads until the child implements them.
+- **`packages/serve`**
+  - `packages/serve/src/routes/session.ts` binds the owner via `withOwnerReadSession`. The handler in `routes/context-usage-item.ts` validates query parameters and disables response caching.
+  - `packages/serve/src/acp-http/dispatch.ts`: add `_qwen/session/context_usage_item` handler.
   - `packages/serve/src/server/telemetry.ts`, `packages/serve/src/capability-parity.ts`, `packages/serve/src/routes/session-route-table.test.ts`, and `packages/serve/src/__tests__/server-test-fixture.ts`.
 - **`packages/acp-bridge`**:
   - `packages/acp-bridge/src/status.ts`: add `sessionContextUsageItem`, `ServeContextStartupDetail`, `ServeSessionContextUsageItemStatus`, optional `startupContextItems` on `ServeSessionContextUsage`.
@@ -408,8 +411,8 @@ export interface ContextInspectRequest {
 - **Preview Tab behavior**:
   - Reuse `ArtifactPanel`'s `previewOnly: true` read-only viewer (or a small read-only `context_item` preview banner inside the existing read-only preview renderer showing: read-only context snapshot notice, category, estimated tokens, truncation banner when `truncated === true`, manual Refresh button, and Copy button).
   - Deduplicate tabs by `context-item:${sessionId}:${category}:${itemKey}:${part ?? 'all'}` so clicking the same item focuses its tab rather than stacking duplicates.
-  - Use synthetic extensions or explicit `format` (`json` for tool declarations, `markdown` for prompts/instructions/skills/auto-memory, `text` for plain startup reminders) so syntax highlighting works cleanly without pretending the tab is an editable workspace file.
-  - **Stale/404 handling**: If the item disappeared between summary load and click (e.g., after compression or tool unload), display a clear inline toast/state prompting the user to refresh the Context Usage panel rather than a raw HTTP error.
+  - Display the response `format` (`json`, `markdown` or `text`) alongside the original read-only text. Render the content literally without executing HTML or following links.
+  - **Stale/404 handling**: If the item disappeared between summary load and click (e.g., after compression or tool unload), display a clear inline toast/state prompting the user to refresh the Context Usage panel rather than a raw HTTP error. Clicking Inspect again retries a failed read in the same tab. Switching tabs alone does not retry. Successful previews stay cached until refresh or close.
 
 ### 5.3 Multi-Workspace, Split-Pane & Secondary-Session Ownership
 
@@ -469,7 +472,7 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
 | Unified item endpoint across Phase 1 & Phase 2   | Single `GET /session/:id/context-usage/item` serves all 8 categories (Phase 1: 7 non-conversation categories; Phase 2 adds `category=messages`)    | Building a separate content endpoint for Phase 2 messages would duplicate truncation, media redaction, UTF-8 boundary handling, error semantics, and frontend preview plumbing.                                                |
 | Instruction file content source                  | Read directly from session's loaded `userMemory` segments (with fallback to `readContextInstructionFile` on older daemons)                         | Expanding `/file` disk routes to extension or parent directories would widen filesystem sandbox boundaries and still show stale/drifted on-disk edits rather than what the session actually loaded.                            |
 | `systemPrompt` additional layers                 | Share one resolver between `collectContextData` and item preview (base + optional media guidance + `appendSystemPrompt` + `SessionStart` context)  | Showing only `getMainSessionBaseSystemPrompt` while hiding `--append-system-prompt` or `SessionStart` hook context would mislead users debugging why the model behaves differently.                                            |
-| `autoMemory` representation                      | Keep one `memoryFiles` row (`auto memory`) and present a sectioned preview (instructions + active/earlier/pending catalog snapshots)               | Splitting `memoryFiles` into many synthetic rows would break existing `/context` formatting, CLI TUI layouts, and existing `contextCommand.test.ts` expectations without adding clear summary value.                           |
+| `autoMemory` representation                      | Keep one `memoryFiles` row (`auto memory`) and present a sectioned preview (instructions + ordered catalog snapshots and updates)                  | Splitting `memoryFiles` into many synthetic rows would break existing `/context` formatting, CLI TUI layouts, and existing `contextCommand.test.ts` expectations without adding clear summary value.                           |
 | Localization placement                           | Dedicated `context-inspector-messages.ts` module (6 locales) outside main `i18n` table                                                             | Adding new panel/inspector strings to main `packages/web-shell/client/i18n*.ts` inflates the `packages/web-templates` document export renderer bundle, which pulls the full main `i18n` table and enforces a strict size gate. |
 | Frontend neutrality                              | Backend-neutral callbacks (`onInspectContextItem`, `onOpenContextMessages`) in `ContextUsagePanel` / `ContextUsageMessage` / `contextUsageView.ts` | Importing `@qwen-code/sdk` or `client/daemon/*` inside `ContextUsagePanel` would violate `chat-core/boundary.test.ts` and break Managed host isolation.                                                                        |
 | Interactive controls inside `<details><summary>` | Put single-category `Inspect` buttons outside or stop propagation carefully with explicit ARIA labels                                              | Making the whole `<summary>` trigger preview would break collapsing/expanding categories on keyboard and touch devices.                                                                                                        |
@@ -510,20 +513,20 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
 **Deliverables**:
 
 - Shared `context-inspector.ts` + `startupContextItems` breakdown in `contextCommand.ts`.
-- ACP ext method `qwen/status/session/context_usage_item` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/item` + ACP-HTTP `qwen/session/context_usage_item` + `telemetry.ts` + `session_context_usage_content` capability (`NO_MANAGED_EQUIVALENT`).
+- ACP ext method `qwen/status/session/context_usage_item` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/item` + ACP-HTTP `_qwen/session/context_usage_item` + `telemetry.ts` + `session_context_usage_content` capability (`NO_MANAGED_EQUIVALENT`).
 - `@qwen-code/acp-bridge`, `@qwen-code/sdk` (`DaemonClient` / `DaemonSessionClient`), and `web-shell` daemon SDK wiring.
 - `ContextUsageMessage` / `ContextUsagePanel` / `ArtifactPanel` / `App.tsx` read-only preview tabs (including secondary-session binding and fallback to `readContextInstructionFile` on older daemons) + 6-locale `context-inspector-messages.ts`.
 
 **Validation & Acceptance Criteria (Phase 1)**:
 
 - Unit tests (`packages/cli`):
-  - `context-inspector.test.ts` & `contextCommand.test.ts`: all 7 categories resolve exact content matching billed tokens; extension/parent instruction files resolve without disk access; `autoMemory` renders instructions + retained + pending snapshots; `startupContext` classifies all 6 kinds (`mcp_instructions`, `agent_roster`, `environment`, `git_snapshot`, `deferred_tools`, `other`); UTF-8 safe truncation at `maxBytes`; `404` on unknown keys; `400` on `category=messages` (until Phase 2).
+  - `context-inspector.test.ts` & `contextCommand.test.ts`: all 7 categories resolve exact content matching billed tokens; extension/parent instruction files resolve without disk access; `autoMemory` renders instructions, snapshots and incremental updates in request order; `startupContext` classifies all 6 kinds (`mcp_instructions`, `agent_roster`, `environment`, `git_snapshot`, `deferred_tools`, `other`); UTF-8 safe truncation at `maxBytes`; `404` on unknown keys; `400` on `category=messages` (until Phase 2).
   - `acpAgent` / `idle-session-hibernation` / `serve` route tests (`session-route-table.test.ts`, owner-read isolation for secondary workspaces, ACP-HTTP dispatch).
 - Unit tests (`packages/sdk-typescript`, `packages/acp-bridge`):
   - Capability registry, `sessionContextUsageItem` query encoding, error propagation.
 - Unit tests (`packages/web-shell`):
-  - `ContextUsageMessage.test.tsx`, `ContextUsageMessage.neutral.test.tsx`, `ContextUsagePanel.test.tsx`, `ContextUsagePanel.source.test.tsx`, `ManagedContextUsagePanel.test.tsx`, `chat-core/boundary.test.ts`, `ArtifactPanel.test.tsx`.
-  - Verify: clicking each of the 7 categories opens a deduplicated read-only tab; Managed panel renders zero inspect buttons; older daemon (without `session_context_usage_content`) preserves `onOpenMemoryFile` fallback and hides unsupported inspect buttons; secondary-session tab calls its own session's reader and rejects mismatched `sessionId`.
+  - `ContextUsageMessage.test.tsx`, `ContextUsageMessage.neutral.test.tsx`, `ContextUsagePanel.test.tsx`, `ContextUsagePanel.source.test.tsx`, `ManagedContextUsagePanel.test.tsx`, `chat-core/boundary.test.ts`, `ArtifactPanel.test.tsx`, `ContextItemPreview.test.tsx`, `App.test.tsx`, `DaemonSessionProvider.open-scheduler.test.tsx`.
+  - Verify: clicking each of the 7 categories opens a deduplicated read-only tab; Managed panel renders zero inspect buttons; a daemon without `session_context_usage_content` preserves `onOpenMemoryFile` fallback and hides unsupported inspect buttons; secondary-session tab calls its own session's reader and rejects mismatched `sessionId`. Supported controls must also appear when action binding precedes negotiation on cold start.
 - E2E / Browser verification (Playwright against real built bundle, desktop + mobile):
   - Open Context Usage panel, expand `Built-in tools`, `MCP tools`, `Instruction files` (including an extension/non-workspace item), `Auto memory`, `Skills`, `Startup context`, and click `System prompt`; verify read-only preview tab renders expected content, syntax format, truncation notice (when truncated), Copy, and Refresh without inserting transcript messages.
 - Build & gates: `npm run build && npm run typecheck && npm run lint`, plus `packages/web-templates` export bundle check and two consecutive clean self-audit passes.
@@ -533,7 +536,7 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
 **Deliverables**:
 
 - Message-window projection & `category=messages` support in `context-inspector.ts`.
-- ACP ext method `qwen/status/session/context_usage_messages` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/messages` + ACP-HTTP `qwen/session/context_usage_messages` + `telemetry.ts` + `session_context_usage_messages` capability (`NO_MANAGED_EQUIVALENT`).
+- ACP ext method `qwen/status/session/context_usage_messages` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/messages` + ACP-HTTP `_qwen/session/context_usage_messages` + `telemetry.ts` + `session_context_usage_messages` capability (`NO_MANAGED_EQUIVALENT`).
 - Bridge, SDK, and Web Shell daemon SDK wiring.
 - `ContextMessagesPanel.tsx` (`kind: 'context_messages'` tab in `ArtifactPanel`), wired from the `Messages` row in `ContextUsagePanel` / `App.tsx`.
 

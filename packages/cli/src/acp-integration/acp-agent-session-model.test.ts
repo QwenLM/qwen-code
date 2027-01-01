@@ -52,6 +52,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await expect(
         agent.extMethod(method, { ...params, maxBytes: '1' }),
       ).rejects.toThrow('Invalid context item parameters');
+      await expect(
+        agent.extMethod(method, { ...params, maxbytes: 1024 }),
+      ).rejects.toThrow('Invalid context item parameters');
       Object.assign(config, { isTrustedFolder: () => false });
       await expect(agent.extMethod(method, params)).rejects.toMatchObject({
         data: { errorKind: 'untrusted_workspace' },
@@ -529,6 +532,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         showDetails: true,
         breakdown: { instructionFiles: 30, memoryFiles: 20 },
         instructionFiles: [{ path: 'QWEN.md', tokens: 30 }],
+        skillToolDefinitionTokens: 8,
+        startupContextItems: [
+          { key: 'environment', kind: 'environment', tokens: 4 },
+        ],
       },
       formattedText: expect.stringContaining('## Context Usage'),
     });

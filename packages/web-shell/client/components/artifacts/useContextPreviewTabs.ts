@@ -19,6 +19,21 @@ import {
 } from './ContextItemPreview';
 import type { TranscriptContextInspector } from './contextUsageView';
 
+export function useTranscriptContextInspector(
+  sessionId: string | null | undefined,
+  read: DaemonSessionActions['getContextUsageItem'],
+  open: OpenContextPreview | undefined,
+  closeWithPane = false,
+) {
+  return useMemo<TranscriptContextInspector | undefined>(() => {
+    if (!sessionId || !read || !open) return undefined;
+    return {
+      sessionId,
+      inspect: (request) => open(request, sessionId, read, closeWithPane),
+    };
+  }, [sessionId, read, open, closeWithPane]);
+}
+
 export function useContextPreviewTabs({
   sessionId,
   readContextItem,
@@ -54,24 +69,23 @@ export function useContextPreviewTabs({
           closeWithPane,
         ),
       };
-      setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === id) ? tabs : [...tabs, tab],
-      );
+      setArtifactPanelTabs((tabs) => {
+        const existing = tabs.find((item) => item.id === id);
+        if (!existing) return [...tabs, tab];
+        if (existing.kind !== 'file' || !existing.contextPreview?.failed)
+          return tabs;
+        return tabs.map((item) => (item === existing ? tab : item));
+      });
       setActiveArtifactPanelTabId(id);
       setArtifactPanelOpen(true);
     },
     [setArtifactPanelTabs, setActiveArtifactPanelTabId, setArtifactPanelOpen],
   );
-  const contextInspector = useMemo<
-    TranscriptContextInspector | undefined
-  >(() => {
-    if (!sessionId || !readContextItem) return undefined;
-    return {
-      sessionId,
-      inspect: (request) =>
-        openContextPreview(request, sessionId, readContextItem),
-    };
-  }, [sessionId, readContextItem, openContextPreview]);
+  const contextInspector = useTranscriptContextInspector(
+    sessionId,
+    readContextItem,
+    openContextPreview,
+  );
   const closeUsageTabs = useCallback(
     (sessionIds?: readonly string[], paneOnly = false) => {
       const sessions = sessionIds ? new Set(sessionIds) : undefined;

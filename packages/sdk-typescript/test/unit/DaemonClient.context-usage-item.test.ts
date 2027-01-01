@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it, vi } from 'vitest';
 import {
   DaemonClient,
@@ -32,6 +38,9 @@ describe('session context inspection', () => {
         Response.json({ features: ['session_context_usage_content'] }),
       )
       .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(
+        Response.json({ features: ['session_context_usage_content'] }),
+      )
       .mockResolvedValueOnce(Response.json({ error: 'gone' }, { status: 404 }));
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
     const session = new DaemonSessionClient({
@@ -59,6 +68,7 @@ describe('session context inspection', () => {
     await expect(session.contextUsageItem(options)).rejects.toMatchObject({
       status: 404,
     });
+    expect(fetch.mock.calls.filter(([input]) => input === url)).toHaveLength(2);
   });
 
   it('does not send an item request to an older daemon', async () => {

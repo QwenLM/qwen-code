@@ -34,6 +34,10 @@ describe('cliServeHost', () => {
     expect(cliServeHost.supportsLazyWorktree).toBe(true);
   });
 
+  it('advertises ACP support for context item reads', () => {
+    expect(cliServeHost.supportsContextUsageItem).toBe(true);
+  });
+
   it('builds extension managers with the CLI extension support', async () => {
     await expect(cliServeHost.loadExtensionManagerFactory?.()).resolves.toBe(
       getExtensionManager,

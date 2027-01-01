@@ -24,7 +24,7 @@ Web Shell 的上下文面板（`ContextUsagePanel` / `ContextUsageMessage`）已
 - **`systemInstruction` 实际拼装层（`packages/core/src/core/client.ts`、`packages/core/src/core/llm-chat.ts`）**：运行时 `LlmClient` / `LlmChat` 实际发送的 `systemInstruction` 由 `getMainSessionBaseSystemPrompt(...)`、可选 `buildOmniMediaGuidanceSection(config)`、`config.getUserMemory()`、可选 `config.getAppendSystemPrompt()`、`config.getAutoMemoryPrompt()`，以及可选 `SessionStart` 附加块（`buildSessionStartContextBlock`）组合而成。当前 `collectContextData()` 仅对 `getMainSessionBaseSystemPrompt(config)` 估算 `systemPrompt`。
 - **Daemon 与 ACP 传输面**：
   - ACP 扩展方法：`SERVE_STATUS_EXT_METHODS.sessionContextUsage`（`qwen/status/session/context_usage`），已列入 `HYDRATING_ACP_EXT_METHODS`（`packages/cli/src/acp-integration/session/idle-session-hibernation.ts`）。
-  - HTTP 路由：`packages/serve/src/routes/session.ts` 中的 `GET /session/:id/context-usage`（`withOwnerReadSession`，`live-session-owner` 作用域），同步接入 `packages/serve/src/acp-http/dispatch.ts`（`qwen/session/context_usage`）和 `packages/serve/src/server/telemetry.ts`。
+  - HTTP 路由：`packages/serve/src/routes/session.ts` 中的 `GET /session/:id/context-usage`（`withOwnerReadSession`，`live-session-owner` 作用域），同步接入 `packages/serve/src/acp-http/dispatch.ts`（`_qwen/session/context_usage`）和 `packages/serve/src/server/telemetry.ts`。
   - 能力标签：`packages/sdk-typescript/src/daemon/capabilities.ts` 的 `session_context_usage`，在 `packages/web-shell/client/daemon/chat-capabilities.ts` 映射为 `contextUsage`。
 - **Web Shell 前端**：
   - `packages/web-shell/client/components/artifacts/contextUsageView.ts` 定义了后端中立的 `ContextUsageReading` / `ContextUsageView` 契约（零 daemon 值导入，由 `packages/web-shell/client/chat-core/boundary.test.ts` 守卫）。
@@ -66,11 +66,11 @@ Web Shell 的上下文面板（`ContextUsagePanel` / `ContextUsageMessage`）已
 
 新增 daemon HTTP 路由全部属于 **`live-session-owner`** 归属作用域，并在 `packages/serve/src/routes/session.ts` 中通过 `withOwnerReadSession` 挂载（与 `GET /session/:id/context-usage` 完全一致）。遇到 unknown、untrusted、ambiguous、bootstrapping、draining 或 removed 运行时状态时，严格遵循 `withOwnerReadSession` 既定失败语义，绝不回退到 primary runtime。
 
-| 阶段   | ACP 扩展方法（`SERVE_STATUS_EXT_METHODS`）   | Daemon HTTP 路由                          | ACP-HTTP 方法（`dispatch.ts`）        | 归属作用域                                 | 休眠唤醒（`HYDRATING_ACP_EXT_METHODS`） | 能力标签                         |
-| ------ | -------------------------------------------- | ----------------------------------------- | ------------------------------------- | ------------------------------------------ | --------------------------------------- | -------------------------------- |
-| 已有   | `qwen/status/session/context_usage`          | `GET /session/:id/context-usage`          | `qwen/session/context_usage`          | `live-session-owner`（`ownerReadHandler`） | 唤醒                                    | `session_context_usage`          |
-| 第一期 | `qwen/status/session/context_usage_item`     | `GET /session/:id/context-usage/item`     | `qwen/session/context_usage_item`     | `live-session-owner`（`ownerReadHandler`） | 唤醒                                    | `session_context_usage_content`  |
-| 第二期 | `qwen/status/session/context_usage_messages` | `GET /session/:id/context-usage/messages` | `qwen/session/context_usage_messages` | `live-session-owner`（`ownerReadHandler`） | 唤醒                                    | `session_context_usage_messages` |
+| 阶段   | ACP 扩展方法（`SERVE_STATUS_EXT_METHODS`）   | Daemon HTTP 路由                          | ACP-HTTP 方法（`dispatch.ts`）         | 归属作用域                                 | 休眠唤醒（`HYDRATING_ACP_EXT_METHODS`） | 能力标签                         |
+| ------ | -------------------------------------------- | ----------------------------------------- | -------------------------------------- | ------------------------------------------ | --------------------------------------- | -------------------------------- |
+| 已有   | `qwen/status/session/context_usage`          | `GET /session/:id/context-usage`          | `_qwen/session/context_usage`          | `live-session-owner`（`ownerReadHandler`） | 唤醒                                    | `session_context_usage`          |
+| 第一期 | `qwen/status/session/context_usage_item`     | `GET /session/:id/context-usage/item`     | `_qwen/session/context_usage_item`     | `live-session-owner`（`ownerReadHandler`） | 唤醒                                    | `session_context_usage_content`  |
+| 第二期 | `qwen/status/session/context_usage_messages` | `GET /session/:id/context-usage/messages` | `_qwen/session/context_usage_messages` | `live-session-owner`（`ownerReadHandler`） | 唤醒                                    | `session_context_usage_messages` |
 
 补充约束：
 
@@ -90,8 +90,8 @@ Web Shell 的上下文面板（`ContextUsagePanel` / `ContextUsageMessage`）已
    - `session_context_usage_content` 映射为 `contextUsageContent`。
    - `session_context_usage_messages` 映射为 `contextUsageMessages`。
 4. **向后兼容**：
-   - **旧 daemon（不含 `session_context_usage_content`）**：Web Shell 不请求 `GET /session/:id/context-usage/item`；非指令分类维持原有纯静态展示，`instructionFiles` 中带 `absolutePath` 的行继续平滑走原有 `onOpenMemoryFile` → `readContextInstructionFile` 回退路径，零退化。
-   - **旧客户端访问新 daemon**：`ServeSessionContextUsage` 上新增的 `startupContextItems` 为可选字段，旧客户端自动忽略，继续正常展示 `breakdown.startupContext`。
+   - **未声明 `session_context_usage_content` 的 daemon**（旧版本、执行沙箱或尚未实现单项读取的 ACP 子进程）：Web Shell 不请求 `GET /session/:id/context-usage/item`，仍展示用量摘要。带 `absolutePath` 的工作区指令文件继续通过 `onOpenMemoryFile` → `readContextInstructionFile` 打开，其余条目保持静态展示。
+   - **旧客户端访问新 daemon**：`ServeSessionContextUsage` 上新增的 `startupContextItems` 和 `skillToolDefinitionTokens` 为可选字段，旧客户端自动忽略，继续正常展示 `breakdown.startupContext`。
    - **Managed 会话**：`ManagedContextUsagePanel` 不传 `onInspectContextItem` 也不传 `onOpenContextMessages`，共享的 `ContextUsagePanel` / `ContextUsageMessage` 不渲染任何下钻按钮，租户隔离不变。
 
 ### 4.4 共享上下文收集器与各分类解析规则
@@ -110,16 +110,16 @@ Web Shell 的上下文面板（`ContextUsagePanel` / `ContextUsageMessage`）已
 2. **`instructionFiles`**：
    - **来源**：`parseMemoryFiles(config.getUserMemory(), ...)` 匹配出的每个分段在共享快照中保留其实际注入的 `content` 切片，以及 `path`、`tokens`、可选 `absolutePath` 和确定性 `key`（如 `<index>:<path>`，避免重名显示标签冲突）。当 `userMemory` 不含 `--- Context from: ... ---` 标记时，单条回退的 `memory` 条目同样分配确定性 `key`（`0:memory`）并保留原始 `userMemory` 切片。
    - **预览（`category=instructionFiles`，`itemKey=<key>`）**：直接返回该段实际注入内容（`format: 'markdown'` 或 `'text'`）。工作区文件、全局 memory 文件、父目录指令文件与扩展 context file 均可统一预览，且不扩大任何磁盘读权限。
-   - **回退**：连接无 `session_context_usage_content` 能力的旧 daemon 时，`ContextUsagePanel` 对带 `absolutePath` 的行继续回退到 `onOpenMemoryFile`。
+   - **回退**：连接无 `session_context_usage_content` 能力的daemon 时，`ContextUsagePanel` 对带 `absolutePath` 的行继续回退到 `onOpenMemoryFile`。
 
 3. **`memoryFiles`（`autoMemory`）**：
-   - **来源**：自动记忆策略提示（`config.getAutoMemoryPrompt()`）、`history` 中已保留的所有 `AUTO_MEMORY_SNAPSHOT_METADATA` 快照，以及下轮待注入的 `pendingSnapshot`（`getAutoMemorySnapshot(history, catalog)`）。
+   - **来源**：自动记忆策略提示（`config.getAutoMemoryPrompt()`）、请求中保留的 `AUTO_MEMORY_SNAPSHOT_METADATA` 目录片段，以及 `getAutoMemorySnapshot` 生成的待注入片段。
    - **构成行兼容**：保持 `memoryFiles` 下现有的汇总行（`path: t('auto memory')`，附加稳定 `key: 'auto-memory'`），不破坏既有 `/context` 文本格式与单测。
    - **预览（`category=memoryFiles`，`itemKey='auto-memory'`）**：返回分节清晰的 Markdown 文档：
      - `## Auto-memory instructions`（`config.getAutoMemoryPrompt()`，非空时）
-     - `## Active memory catalog snapshot`（`history` 中最新一条快照，存在时）
-     - `## Earlier retained catalog snapshots`（`history` 中仍驻留的较早快照，按序编号，存在时）
-     - `## Pending catalog snapshot (next turn)`（`pendingSnapshot`，明确标注为下轮待注入，存在时）
+     - `## Memory catalog snapshot`（完整快照）
+     - `## Memory catalog update`（增量更新，与所依赖的快照保持请求中的原有顺序和原文）
+     - `## Pending catalog snapshot (next turn)` 或 `## Pending catalog update (next turn)`（仅在有待注入片段时展示）
 
 4. **`builtinTools` 与 `mcpTools`**：
    - **来源**：`toolRegistry.getFunctionDeclarations()`（与 `collectContextData` 一致，包含 code-mode 生成的声明并排除隐藏工具）。
@@ -181,6 +181,7 @@ export interface ContextStartupDetail {
 // （例如 instructionFiles / memoryFiles）。
 // ContextUsageView 新增可选字段：
 //   startupContextItems?: ContextStartupDetail[];
+//   skillToolDefinitionTokens?: number;
 ```
 
 #### 第一期：单项正文读取（`GET /session/:id/context-usage/item`）
@@ -345,10 +346,9 @@ export interface ContextInspectRequest {
     | 'instructionFiles'
     | 'memoryFiles'
     | 'skills'
-    | 'startupContext'
-    | 'messages';
-  itemKey?: string;
-  part?: string;
+    | 'startupContext';
+  itemKey: string;
+  part?: 'all' | 'body' | 'listing';
   /** 异步读取完成前的兜底展示标题。 */
   label: string;
 }
@@ -382,8 +382,11 @@ export interface ContextInspectRequest {
   - `packages/cli/src/ui/types.ts`：新增 `ContextStartupDetail` 及 `HistoryItemContextUsage.startupContextItems`（以及 `ContextMemoryDetail.key?`）。
   - `packages/cli/src/acp-integration/acpAgent.ts`：处理 `SERVE_STATUS_EXT_METHODS.sessionContextUsageItem`。
   - `packages/cli/src/acp-integration/session/idle-session-hibernation.ts`：将 `SERVE_STATUS_EXT_METHODS.sessionContextUsageItem` 加入 `HYDRATING_ACP_EXT_METHODS`。
-  - `packages/serve/src/routes/session.ts`：通过 `withOwnerReadSession` 新增 `GET /session/:id/context-usage/item`，严格校验查询参数。
-  - `packages/serve/src/acp-http/dispatch.ts`：新增 `qwen/session/context_usage_item` 分发。
+- **`packages/acp-protocol`** 负责定义子进程方法及参数校验。
+- **`packages/qwen`** 尚未实现单项读取。当前子进程保留用量摘要，省略可选的 `startupContextItems` 和 `skillToolDefinitionTokens`，也不声明预览能力。
+- **`packages/serve`**
+  - `packages/serve/src/routes/session.ts` 通过 `withOwnerReadSession` 绑定会话所有者。`routes/context-usage-item.ts` 校验查询参数并禁用响应缓存。
+  - `packages/serve/src/acp-http/dispatch.ts`：新增 `_qwen/session/context_usage_item` 分发。
   - `packages/serve/src/server/telemetry.ts`、`packages/serve/src/capability-parity.ts`、`packages/serve/src/routes/session-route-table.test.ts` 与 `packages/serve/src/__tests__/server-test-fixture.ts`。
 - **`packages/acp-bridge`**：
   - `packages/acp-bridge/src/status.ts`：新增 `sessionContextUsageItem`、`ServeContextStartupDetail`、`ServeSessionContextUsageItemStatus` 及 `ServeSessionContextUsage.startupContextItems?`。
@@ -408,8 +411,8 @@ export interface ContextInspectRequest {
 - **预览标签行为**：
   - 复用 `ArtifactPanel` 现有的 `previewOnly: true` 只读查看器（附轻量顶部只读横幅：标明“当前会话上下文只读预览”、分类、估算 token、截断提示（`truncated === true` 时）、手动刷新与复制按钮）。
   - 按 `context-item:${sessionId}:${category}:${itemKey}:${part ?? 'all'}` 去重：重复点击同一项聚焦已有标签，不堆叠重复标签。
-  - 根据 `format`（工具声明用 `json`，提示词/指令/Skill/自动记忆用 `markdown`，纯提醒用 `text`）做正确高亮渲染，且明确不展示任何编辑/保存控件。
-  - **过期/404 处理**：若在打开列表与点击之间该条目已失效（例如刚执行完压缩或卸载了工具），以非致命提示引导用户刷新上下文面板，不抛出原始 HTTP 错误。
+  - 标出响应的 `format`（`json`、`markdown` 或 `text`），以只读纯文本展示原文，不执行 HTML 或解析外部链接。
+  - **过期/404 处理**：若在打开列表与点击之间该条目已失效（例如刚执行完压缩或卸载了工具），以非致命提示引导用户刷新上下文面板，不抛出原始 HTTP 错误。再次点击「查看」会在原标签中重试失败的请求。切换标签不会触发重试，成功的预览保持缓存，直到用户主动刷新或关闭标签。
 
 ### 5.3 多工作区、分屏与二次会话归属
 
@@ -469,7 +472,7 @@ export interface ContextInspectRequest {
 | 一二期共用单项正文接口      | 统一 `GET /session/:id/context-usage/item` 覆盖全部 8 类（一期实现前 7 类，二期开放 `category=messages`）                                   | 给二期另做一套正文接口会重复实现截断、媒体占位、UTF-8 边界处理、错误语义与前端预览链路。                                               |
 | 指令文件内容来源            | 直接读取会话内存中的 `userMemory` 切片（旧 daemon 保留 `readContextInstructionFile` 回退）                                                  | 放开 `/file` 去读扩展或父目录会扩大文件系统沙箱边界，且磁盘文件可能已被后续编辑，偏离会话实际加载内容。                                |
 | `systemPrompt` 附加层       | `collectContextData` 与预览器共用同一分层解析函数（基础提示词 + 可选媒体指引 + `appendSystemPrompt` + `SessionStart` 块）                   | 若只展示 `getMainSessionBaseSystemPrompt` 而隐藏 `--append-system-prompt` 或 `SessionStart` 钩子上下文，会误导排障用户。               |
-| `autoMemory` 呈现方式       | 保持 `memoryFiles` 单条汇总行（`auto memory`），点击后分节预览（策略 + 生效/历史/待注入快照）                                               | 把 `memoryFiles` 拆成多条合成行会破坏既有 `/context` 文本布局、CLI TUI 和 `contextCommand.test.ts` 断言，而概览价值提升有限。          |
+| `autoMemory` 呈现方式       | 保持 `memoryFiles` 单条汇总行（`auto memory`），点击后分节预览（策略 + 按序展示的目录快照与增量）                                           | 把 `memoryFiles` 拆成多条合成行会破坏既有 `/context` 文本布局、CLI TUI 和 `contextCommand.test.ts` 断言，而概览价值提升有限。          |
 | 国际化文案落位              | 独立 6 语模块 `context-inspector-messages.ts`，不进主 `i18n` 表                                                                             | `packages/web-templates` 文档导出渲染器会打包整个 Web Shell 主 `i18n` 表并设严格体积门；主表增字会无谓触碰导出包预算。                 |
 | 前端组件后端中立            | 在 `ContextUsagePanel` / `ContextUsageMessage` / `contextUsageView.ts` 使用中立可选回调（`onInspectContextItem` / `onOpenContextMessages`） | 在 `ContextUsagePanel` 直接导入 `@qwen-code/sdk` 或 `client/daemon/*` 会破坏 `chat-core/boundary.test.ts` 与 Managed 宿主隔离。        |
 | `<details><summary>` 内交互 | 单体分类的「查看」按钮放在非折叠行或严格阻止冒泡并设完整 ARIA                                                                               | 让整条 `<summary>` 触发预览会破坏键盘与触屏的展开/收起交互。                                                                           |
@@ -510,20 +513,20 @@ export interface ContextInspectRequest {
 **交付内容**：
 
 - 共享模块 `context-inspector.ts` 与 `contextCommand.ts` 中的 `startupContextItems` 拆项。
-- ACP 扩展方法 `qwen/status/session/context_usage_item` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/item` + ACP-HTTP `qwen/session/context_usage_item` + `telemetry.ts` + `session_context_usage_content` 能力（`NO_MANAGED_EQUIVALENT`）。
+- ACP 扩展方法 `qwen/status/session/context_usage_item` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/item` + ACP-HTTP `_qwen/session/context_usage_item` + `telemetry.ts` + `session_context_usage_content` 能力（`NO_MANAGED_EQUIVALENT`）。
 - `@qwen-code/acp-bridge`、`@qwen-code/sdk`（`DaemonClient` / `DaemonSessionClient`）与 `web-shell` daemon SDK 接线。
 - `ContextUsageMessage` / `ContextUsagePanel` / `ArtifactPanel` / `App.tsx` 只读预览标签（含二次会话绑定与旧 daemon `readContextInstructionFile` 回退）+ 6 语 `context-inspector-messages.ts`。
 
 **验证计划与验收标准（第一期）**：
 
 - `packages/cli` 单测：
-  - `context-inspector.test.ts` 与 `contextCommand.test.ts`：覆盖全部 7 类精确解析且与计费一致；扩展与父目录指令文件不走磁盘即可预览；`autoMemory` 分节展示策略、历史快照与 pending 快照；`startupContext` 正确分类 6 种 kind；`maxBytes` 下的 UTF-8 安全截断；未知 key 返回 `404`；未开二期前 `category=messages` 返回 `400`。
+  - `context-inspector.test.ts` 与 `contextCommand.test.ts`：覆盖全部 7 类精确解析且与计费一致；扩展与父目录指令文件不走磁盘即可预览；`autoMemory` 分节展示策略、按发送顺序排列的快照与增量更新；`startupContext` 正确分类 6 种 kind（`mcp_instructions`、`agent_roster`、`environment`、`git_snapshot`、`deferred_tools`、`other`）；`maxBytes` 下的 UTF-8 安全截断；未知 key 返回 `404`；未开二期前 `category=messages` 返回 `400`。
   - `acpAgent`、`idle-session-hibernation`、`serve` 路由测试（`session-route-table.test.ts`、次工作区归属隔离、ACP-HTTP dispatch）。
 - `packages/sdk-typescript` 与 `packages/acp-bridge` 单测：
   - 能力表、`sessionContextUsageItem` 参数编码与错误透传。
 - `packages/web-shell` 单测：
-  - `ContextUsageMessage.test.tsx`、`ContextUsageMessage.neutral.test.tsx`、`ContextUsagePanel.test.tsx`、`ContextUsagePanel.source.test.tsx`、`ManagedContextUsagePanel.test.tsx`、`chat-core/boundary.test.ts`、`ArtifactPanel.test.tsx`。
-  - 验收：点击 7 类条目均能打开去重的只读标签；Managed 面板零下钻按钮；旧 daemon（无 `session_context_usage_content`）保留 `onOpenMemoryFile` 回退且隐藏不支持的查看入口；二次会话标签调用对应会话的读取器并拒绝不匹配的 `sessionId`。
+  - `ContextUsageMessage.test.tsx`、`ContextUsageMessage.neutral.test.tsx`、`ContextUsagePanel.test.tsx`、`ContextUsagePanel.source.test.tsx`、`ManagedContextUsagePanel.test.tsx`、`chat-core/boundary.test.ts`、`ArtifactPanel.test.tsx`、`ContextItemPreview.test.tsx`、`App.test.tsx`、`DaemonSessionProvider.open-scheduler.test.tsx`。
+  - 验收：点击 7 类条目均能打开去重的只读标签；Managed 面板零下钻按钮；未声明 `session_context_usage_content` 的 daemon保留 `onOpenMemoryFile` 回退且隐藏不支持的查看入口；二次会话标签调用对应会话的读取器并拒绝不匹配的 `sessionId`。冷启动时先绑定操作再完成能力协商，仍应出现支持的查看入口。
 - 浏览器 E2E 验证（基于真实构建产物的 Playwright，覆盖桌面与移动视口）：
   - 打开上下文面板，依次展开 `Built-in tools`、`MCP tools`、`Instruction files`（含非工作区/扩展条目）、`Auto memory`、`Skills`、`Startup context` 并点击 `System prompt`；验证只读预览标签正确展示正文、语法格式、截断提示（截断场景）、复制与刷新，且不向对话流插入消息。
 - 构建与门禁：`npm run build && npm run typecheck && npm run lint`，检查 `packages/web-templates` 导出渲染器体积，并完成连续两轮干净自审。
@@ -533,7 +536,7 @@ export interface ContextInspectRequest {
 **交付内容**：
 
 - `context-inspector.ts` 中新增消息窗口投影与 `category=messages` 单条/单 part 读取。
-- ACP 扩展方法 `qwen/status/session/context_usage_messages` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/messages` + ACP-HTTP `qwen/session/context_usage_messages` + `telemetry.ts` + `session_context_usage_messages` 能力（`NO_MANAGED_EQUIVALENT`）。
+- ACP 扩展方法 `qwen/status/session/context_usage_messages` + `HYDRATING_ACP_EXT_METHODS` + `GET /session/:id/context-usage/messages` + ACP-HTTP `_qwen/session/context_usage_messages` + `telemetry.ts` + `session_context_usage_messages` 能力（`NO_MANAGED_EQUIVALENT`）。
 - Bridge、SDK 与 Web Shell daemon SDK 接线。
 - `ContextMessagesPanel.tsx`（`ArtifactPanel` 的 `kind: 'context_messages'` 标签），从 `ContextUsagePanel` 的 `Messages` 行接线打开。
 

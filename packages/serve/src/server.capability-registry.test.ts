@@ -131,6 +131,15 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'session_context_usage_content') {
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              sessionContextUsageItemAvailable: true,
+            }),
+          ).toContain(feature);
+          continue;
+        }
         if (feature === 'session_retire_if_idle') {
           expect(predicate({ sessionRetireIfIdleAvailable: true })).toBe(true);
           expect(predicate({})).toBe(false);

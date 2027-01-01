@@ -31517,6 +31517,7 @@ export function App({
                     <McpAppVisibilityContext.Provider value={!activePanel && !artifactPanelFullscreen}>
                       <SplitView
                         {...embeddedChatPaneProps}
+                        onInspectContextItem={managedMode ? undefined : openContextPreview}
                         sessionIds={splitSessionIds}
                         showSessionDetails={sessionActionItems.includes('details')}
                         // Mirror live pane add/remove back up so switching away

@@ -1290,6 +1290,20 @@ describe('acpRouteTable – query param coercion', () => {
     });
   });
 
+  it.each([
+    'maxbytes=1024',
+    'maxBytes=',
+    'maxBytes=1e5',
+    'maxBytes=1&maxBytes=2',
+  ])('rejects malformed context item query %s before ACP dispatch', (query) => {
+    expect(() =>
+      extract(
+        `/session/s1/context-usage/item?category=systemPrompt&${query}`,
+        'GET',
+      ),
+    ).toThrow('Invalid context item parameters');
+  });
+
   it('GET context-usage coerces detail to the boolean true', () => {
     const { method, params } = extract(
       '/session/s1/context-usage?detail=true',

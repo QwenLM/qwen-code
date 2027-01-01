@@ -55,6 +55,7 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   authorizedMemoryCatalog,
   getAutoMemorySnapshot,
+  isMemoryCatalogUpdate,
   projectMemoryCatalogHistory,
   withoutAutoMemorySnapshots,
 } from '@qwen-code/qwen-code-core/memory/request-context.js';
@@ -305,7 +306,13 @@ function startupKind(text: string): StartupKind {
     return 'mcp_instructions';
   if (body.startsWith('Agent roster: available subagent_type values.'))
     return 'agent_roster';
-  if (body.startsWith("Today's date is ")) return 'environment';
+  if (
+    body.startsWith("Today's date is ") ||
+    body.startsWith(
+      'This is the Qwen Code. We are setting up the context for our chat.',
+    )
+  )
+    return 'environment';
   if (body.startsWith('Git snapshot at conversation start.'))
     return 'git_snapshot';
   if (body.startsWith('The following tools are reachable through '))
@@ -551,8 +558,7 @@ export interface ResolvedContextSnapshot {
   instructionFiles: ParsedMemoryFile[];
   autoMemory: {
     policy: string;
-    retainedSnapshots: string[];
-    pendingSnapshot?: string;
+    catalog: Array<{ text: string; update: boolean; pending: boolean }>;
     tokens: number;
   };
   tools: {
@@ -718,29 +724,25 @@ export async function resolveContextSnapshot(
         catalog,
       )
     : visible;
-  const extractSnapshots = (contents: Content[]) =>
-    contents.flatMap((content) =>
-      (content.parts ?? [])
-        .filter(
-          (part) =>
-            part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true &&
-            typeof part.text === 'string' &&
-            part.text.length > 0,
-        )
-        .map((part) => part.text!),
-    );
-  const projectedSnapshots = extractSnapshots(projected);
-  const hasProjectedPending =
-    typeof pending?.text === 'string' &&
-    pending.text.length > 0 &&
-    projectedSnapshots.at(-1) === pending.text;
-  const retainedSnapshots = hasProjectedPending
-    ? projectedSnapshots.slice(0, -1)
-    : projectedSnapshots;
-  const pendingSnapshot = hasProjectedPending ? pending.text : undefined;
+  const catalogParts = projected.flatMap((content) =>
+    (content.parts ?? []).flatMap((part) => {
+      if (
+        !part.text ||
+        part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true
+      )
+        return [];
+      return [
+        {
+          text: part.text,
+          update: isMemoryCatalogUpdate(part),
+          pending: part === pending,
+        },
+      ];
+    }),
+  );
   const autoMemoryTokens =
     countText(autoMemory) +
-    projectedSnapshots.reduce((sum, text) => sum + countText(text), 0);
+    catalogParts.reduce((sum, part) => sum + countText(part.text), 0);
 
   const skillTool = allTools.find((tool) => tool.name === ToolNames.SKILL);
   const loadedContentNames: ReadonlyMap<string, string> =
@@ -812,8 +814,7 @@ export async function resolveContextSnapshot(
     instructionFiles,
     autoMemory: {
       policy: autoMemory,
-      retainedSnapshots,
-      pendingSnapshot,
+      catalog: catalogParts,
       tokens: autoMemoryTokens,
     },
     tools: {

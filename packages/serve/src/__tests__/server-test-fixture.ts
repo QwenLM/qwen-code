@@ -642,7 +642,6 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_preflight',
   'session_context',
   'session_context_usage',
-  'session_context_usage_content',
   'session_supported_commands',
   'session_tasks',
   'session_agents',
@@ -820,6 +819,9 @@ const EXPECTED_REGISTERED_FEATURES = [
   // they appear here in their registry-declaration order, not the
   // stage1 order.
   ...EXPECTED_STAGE1_FEATURES.flatMap((feature) => {
+    if (feature === 'session_context_usage') {
+      return [feature, 'session_context_usage_content'];
+    }
     if (feature === 'workspace_skill_settings_batch_toggle') {
       return [feature, 'user_skill_activation'];
     }
