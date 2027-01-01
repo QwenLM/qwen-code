@@ -492,7 +492,9 @@ describe('SessionDetailsTooltip stack chain', () => {
       const other = details.querySelector<HTMLButtonElement>(
         'button[data-web-shell-session-details-stack-member]',
       )!;
-      expect(other.title).toBe('#101 · Checks failing (2)');
+      expect(other.getAttribute('aria-label')).toBe(
+        'Open stacked session: #101 · Checks failing (2)',
+      );
       expect(other.querySelector(signal)).not.toBeNull();
     },
   );
@@ -615,7 +617,10 @@ describe('SessionDetailsTooltip stack chain', () => {
     expect(buttons[0]!.getAttribute('aria-label')).toBe(
       'Open stacked session: #101 · Merged',
     );
-    expect(buttons[0]!.getAttribute('title')).toBe('#101 · Merged');
+    expect(buttons[0]!.hasAttribute('title')).toBe(false);
+    expect(
+      buttons[0]!.querySelector('span[title]')?.getAttribute('title'),
+    ).toBe('#101 · Merged');
 
     // #102 (current): open green icon + danger CI dot + sr-only status
     const current = row.querySelector<HTMLElement>(
@@ -660,7 +665,9 @@ describe('SessionDetailsTooltip stack chain', () => {
         .querySelector('svg')
         ?.classList.contains(prStateStyles.sessionPrStateClosed),
     ).toBe(true);
-    expect(buttons[2]!.getAttribute('title')).toBe('#104 · Closed');
+    expect(buttons[2]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #104 · Closed',
+    );
 
     // #105: state-less PR keeps neutral icon and bare label (never guessed as open)
     const unknownIcon = buttons[3]!.querySelector('svg');

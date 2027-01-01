@@ -182,6 +182,7 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     expect(rows[0]!.getAttribute('aria-label')).toBe(
       'Open stacked session: #201 · Merged',
     );
+    expect(rows[0]!.hasAttribute('title')).toBe(false);
 
     // 2: #202 current, open + conflict outranks approved
     expect(
@@ -322,7 +323,9 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     expect(
       members[2]!.querySelector('[data-web-shell-overview-side-stack-signal]'),
     ).toBeNull();
-    expect(members[2]!.getAttribute('title')).toBe('#303 · Approved');
+    expect(
+      members[2]!.querySelector('span[title]')?.getAttribute('title'),
+    ).toBe('#303 · Approved');
   });
 
   it('announces blocking dots on non-navigable spans but uses only the aria-label on buttons', () => {
@@ -360,6 +363,7 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
       'Open stacked session: #402 · Merge conflict',
     );
     expect(button.querySelector('.sr-only')).toBeNull();
+    expect(button.hasAttribute('title')).toBe(false);
     expect(button.textContent).toBe('#402');
     const span = host.querySelector(
       'span[data-web-shell-overview-side-stack-member="2"]',
@@ -429,7 +433,7 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     });
     const title = () =>
       host.querySelector<HTMLElement>(
-        '[data-web-shell-overview-side-stack-member="2"]',
+        '[data-web-shell-overview-side-stack-member="2"] span[title]',
       )!.title;
     const menu = portalRoot.querySelector(
       '[data-web-shell-overview-stack-chain]',

@@ -1258,7 +1258,6 @@ export function SessionDetailsContent({
                       aria-label={t('sidebar.sessionStackMember', {
                         name: memberSummary,
                       })}
-                      title={memberSummary}
                       onClick={(event) => {
                         event.stopPropagation();
                         onActionTriggered?.();
@@ -1266,7 +1265,9 @@ export function SessionDetailsContent({
                       }}
                     >
                       {icon}
-                      {memberLabel}
+                      <span aria-hidden="true" title={memberSummary}>
+                        {memberLabel}
+                      </span>
                       {signal}
                     </button>
                   ) : (

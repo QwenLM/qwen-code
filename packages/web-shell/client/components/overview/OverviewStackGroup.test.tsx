@@ -320,6 +320,11 @@ describe('OverviewStackGroup', () => {
     card.prs = [
       {
         number: 42,
+        url: 'https://github.com/org/one/pull/42/',
+        state: 'open',
+      },
+      {
+        number: 42,
         url: 'https://github.com/org/one/pull/42',
         state: 'merged',
       },
@@ -337,8 +342,10 @@ describe('OverviewStackGroup', () => {
       members: [card],
       onOpenPr: vi.fn(),
     });
+    expect(host.querySelectorAll('button')).toHaveLength(1);
     const button = host.querySelector('button')!;
     expect(button.getAttribute('aria-label')).toBe('打开 PR #42 · 已合入');
+    expect(button.hasAttribute('title')).toBe(false);
     expect(button.querySelector('bdi')?.textContent).toBe('#42');
     expect(
       button

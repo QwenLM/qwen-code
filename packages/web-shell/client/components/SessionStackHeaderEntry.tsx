@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
-import { LayersIcon } from 'lucide-react';
+import { LayersIcon, TriangleAlertIcon } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -204,10 +204,22 @@ export function SessionStackHeaderEntry({
       : upstreams[0]
         ? `${entry.positionLabel} · ${t('chatHeader.openStackUpstream', { name: upstreams[0].summary })}`
         : entry.positionLabel;
+  const directStatus =
+    upstreams.length === 1 ? upstreams[0]?.status : undefined;
   const label = (
     <>
-      <LayersIcon aria-hidden="true" />
-      <span className={styles.stackEntryLabel}>{entry.short}</span>
+      {directStatus?.blockingSignal ? (
+        <TriangleAlertIcon
+          aria-hidden="true"
+          className={directStatus.statusToneClass}
+          data-web-shell-stack-blocker={directStatus.blockingSignal.kind}
+        />
+      ) : (
+        <LayersIcon aria-hidden="true" className={styles.stackEntryLayers} />
+      )}
+      <span className={styles.stackEntryLabel} aria-hidden="true" title={title}>
+        {entry.short}
+      </span>
     </>
   );
   const upstreamMenu = entry.upstreams.length > 1 && (
@@ -218,7 +230,6 @@ export function SessionStackHeaderEntry({
           className={styles.stackEntry}
           data-testid="chat-header-session-stack"
           aria-label={title}
-          title={title}
         >
           {label}
         </button>
@@ -243,7 +254,6 @@ export function SessionStackHeaderEntry({
             <DropdownMenuItem
               key={candidate.upstream.sessionId}
               aria-label={itemSummary}
-              title={itemSummary}
               onSelect={() =>
                 openUpstream(candidate.upstream, candidate.targetCwd)
               }
@@ -272,7 +282,6 @@ export function SessionStackHeaderEntry({
       className={styles.stackEntry}
       data-testid="chat-header-session-stack"
       aria-label={title}
-      title={title}
       onClick={entry.onOpen}
     >
       {label}

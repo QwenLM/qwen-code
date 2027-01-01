@@ -115,11 +115,16 @@ export function OverviewSideStackBar({
                   aria-label={t('sessionsOverview.stackMember', {
                     name: memberSummary,
                   })}
-                  title={memberSummary}
                   onClick={() => onNavigate(member)}
                 >
                   {prIcon}
-                  {name}
+                  <span
+                    aria-hidden="true"
+                    title={memberSummary}
+                    className="truncate"
+                  >
+                    {name}
+                  </span>
                   {signal}
                 </button>
               ) : (

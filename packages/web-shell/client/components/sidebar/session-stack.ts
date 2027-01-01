@@ -8,6 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { canonicalSessionPrUrl } from '../../utils/pr-command';
 
 function isPrShape(value: unknown): value is DaemonSessionPrInfo {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -26,18 +27,29 @@ export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
+export function stackDeliveriesNewestFirst(
+  prs: readonly DaemonSessionPrInfo[] | undefined,
+): DaemonSessionPrInfo[] {
+  if (!Array.isArray(prs)) return [];
+  const seen = new Set<string>();
+  const deliveries: DaemonSessionPrInfo[] = [];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i];
+    if (!isPrShape(pr)) continue;
+    // A malformed number must not displace a valid binding for the same URL.
+    const key = `${pr.number}:${canonicalSessionPrUrl(pr.url)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (isDelivery(pr)) deliveries.push(pr);
+  }
+  return deliveries;
+}
+
 export function selectStackMemberDeliveryPr(
   prs: readonly DaemonSessionPrInfo[] | undefined,
 ): DaemonSessionPrInfo | undefined {
-  if (!Array.isArray(prs)) return undefined;
-  let fallback: DaemonSessionPrInfo | undefined;
-  for (let i = prs.length - 1; i >= 0; i -= 1) {
-    const pr = prs[i];
-    if (!pr || !isDelivery(pr)) continue;
-    if (isActivePrState(pr)) return pr;
-    fallback ??= pr;
-  }
-  return fallback;
+  const deliveries = stackDeliveriesNewestFirst(prs);
+  return deliveries.find(isActivePrState) ?? deliveries[0];
 }
 
 function isSessionRow(value: unknown): value is DaemonSessionSummary {

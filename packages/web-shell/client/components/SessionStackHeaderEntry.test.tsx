@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { fireEvent } from '@testing-library/dom';
+import { fireEvent, getByRole } from '@testing-library/dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
@@ -101,6 +101,51 @@ describe('SessionStackHeaderEntry', () => {
     expect(onOpen).toHaveBeenCalledWith('a', '/w', undefined);
   });
 
+  it('shows a single upstream blocker until recovery and keeps the direct jump', async () => {
+    const upstream = (checks: 'failing' | 'passing') =>
+      makeSession('a', {
+        prs: [
+          {
+            ...pr(101, 'feat/a'),
+            state: 'open',
+            activity: { observedAt: '2026-01-01T00:00:00Z', checks },
+          },
+        ],
+      });
+    const sessions = [
+      upstream('failing'),
+      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ];
+    const client = stackedClient(sessions);
+    await seedCatalog(client);
+    const onOpen = vi.fn();
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={onOpen}
+      />,
+    );
+    const pill = getByRole(view, 'button', {
+      name: 'Stack 2/2 · Open upstream session: #101 · Checks failing',
+      description: '',
+    });
+    expect(
+      pill.querySelector('[data-web-shell-stack-blocker="ci"]'),
+    ).not.toBeNull();
+    await act(async () => pill.click());
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith('a', '/w', undefined);
+
+    sessions[0] = upstream('passing');
+    await act(async () => seedCatalog(client));
+    expect(pill.querySelector('[data-web-shell-stack-blocker]')).toBeNull();
+    expect(pill.getAttribute('aria-label')).not.toContain('Checks failing');
+  });
+
   it('offers every upstream when a session has multiple upstreams', async () => {
     const client = stackedClient([
       makeSession('a', { prs: [{ ...pr(101, 'feat/a'), state: 'merged' }] }),
@@ -138,8 +183,9 @@ describe('SessionStackHeaderEntry', () => {
     expect(pill?.textContent).toBe('3/3');
     const label =
       'Stack 3/3 · Choose an upstream session · #101 · Merged, #102 · Checks failing';
-    expect(pill?.getAttribute('aria-label')).toBe(label);
-    expect(pill?.title).toBe(label);
+    expect(getByRole(view, 'button', { name: label, description: '' })).toBe(
+      pill,
+    );
     await act(async () => {
       fireEvent(
         pill!,
@@ -152,6 +198,7 @@ describe('SessionStackHeaderEntry', () => {
       '#101 · Merged',
       '#102 · Checks failing',
     ]);
+    expect(items.every((item) => !item.hasAttribute('title'))).toBe(true);
     expect(items.map((item) => item.textContent)).toEqual([
       '#101Merged',
       '#102Checks failing',

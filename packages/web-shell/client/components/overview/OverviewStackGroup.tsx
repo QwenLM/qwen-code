@@ -19,7 +19,10 @@ import {
   indexSessionCardsBySessionId,
   type SessionCard,
 } from './overview-model';
-import { isDelivery, stackDeliveryUrl } from '../sidebar/session-stack';
+import {
+  stackDeliveriesNewestFirst,
+  stackDeliveryUrl,
+} from '../sidebar/session-stack';
 import { supervisorNames } from './SupervisorIdentity';
 
 type DependencyState = 'unknown' | 'blocked' | 'satisfied';
@@ -27,15 +30,16 @@ type DependencyState = 'unknown' | 'blocked' | 'satisfied';
 function groupDeliveries(members: readonly SessionCard[]) {
   const repositories = new Map<number, Set<string>>();
   const rows = members.map((card) =>
-    (card.prs ?? []).flatMap((pr) => {
-      if (!isDelivery(pr)) return [];
-      const parsed = parseGitHubPrUrl(stackDeliveryUrl(pr));
-      if (!parsed || parsed.number !== pr.number) return [];
-      const repos = repositories.get(pr.number) ?? new Set<string>();
-      repos.add(parsed.repoSlug.toLowerCase());
-      repositories.set(pr.number, repos);
-      return [{ pr, repo: parsed.repoSlug }];
-    }),
+    stackDeliveriesNewestFirst(card.prs)
+      .reverse()
+      .flatMap((pr) => {
+        const parsed = parseGitHubPrUrl(stackDeliveryUrl(pr));
+        if (!parsed || parsed.number !== pr.number) return [];
+        const repos = repositories.get(pr.number) ?? new Set<string>();
+        repos.add(parsed.repoSlug.toLowerCase());
+        repositories.set(pr.number, repos);
+        return [{ pr, repo: parsed.repoSlug }];
+      }),
   );
   return rows.map((bindings) =>
     bindings.map(({ pr, repo }) => ({
@@ -190,7 +194,6 @@ export function OverviewStackGroup({
                       aria-label={t('sessionsOverview.openStackPr', {
                         name: ariaName,
                       })}
-                      title={ariaName}
                       onClick={() => onOpenPr(card, pr)}
                     >
                       {content}

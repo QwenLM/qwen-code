@@ -157,7 +157,6 @@ export function OverviewStackBadge({
                         aria-label={t('sessionsOverview.stackMember', {
                           name: memberSummary,
                         })}
-                        title={memberSummary}
                         onClick={(event) => {
                           event.stopPropagation();
                           setOpen(false);
@@ -172,7 +171,13 @@ export function OverviewStackBadge({
                             />
                           </span>
                         )}
-                        <span className="min-w-0 truncate">{name}</span>
+                        <span
+                          className="min-w-0 truncate"
+                          aria-hidden="true"
+                          title={memberSummary}
+                        >
+                          {name}
+                        </span>
                         {statusBadge}
                       </button>
                     ) : (

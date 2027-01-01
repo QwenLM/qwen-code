@@ -875,6 +875,14 @@ describe('sessionStackEntryLabel', () => {
     expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#102');
   });
 
+  it('keeps the latest snapshot per URL before preferring active deliveries', () => {
+    const merged = { ...pr(601), state: 'merged' as const };
+    const stale = { ...merged, url: `${merged.url}/`, state: 'open' as const };
+    const other = pr(601, { repo: 'https://github.com/other/repo' });
+    expect(selectStackMemberDeliveryPr([stale, merged])).toBe(merged);
+    expect(selectStackMemberDeliveryPr([other, stale, merged])).toBe(other);
+  });
+
   it('names the latest delivered PR, skipping reviewed and verified bindings', () => {
     const member = session('a', {
       prs: [
