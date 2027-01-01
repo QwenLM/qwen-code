@@ -284,6 +284,8 @@ export function managedLocalJavaEnvironment(
       return (
         !JVM_LAUNCH_ENV_KEYS.has(normalized) &&
         canonical !== 'QWENMANAGEDLOCALLOOPBACKADMISSION' &&
+        canonical !== 'QWENMANAGEDAGENTRUNTIMEBROKEREXTERNALUSERSHELL' &&
+        canonical !== 'QWENMANAGEDAGENTRUNTIMEBROKEREXTERNALWEBTERMINAL' &&
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
@@ -342,6 +344,8 @@ export function managedLocalJavaEnvironment(
       'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
+      'qwen.managed-agent.runtime-broker.external-user-shell': false,
+      'qwen.managed-agent.runtime-broker.external-web-terminal': false,
       ...(hasExplicitComponentTimingsEnv
         ? {}
         : {

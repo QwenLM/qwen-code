@@ -341,10 +341,10 @@ describe('managed-local delegation', () => {
         expect(spring[localProperty]).toBe(!enabled);
         expect(
           spring['qwen.managed-agent.runtime-broker.external-user-shell'],
-        ).toBeUndefined();
+        ).toBe(false);
         expect(
           spring['qwen.managed-agent.runtime-broker.external-web-terminal'],
-        ).toBeUndefined();
+        ).toBe(false);
         expect(spring['qwen.managed-agent.runtime-broker.web-terminal']).toBe(
           true,
         );

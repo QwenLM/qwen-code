@@ -34,6 +34,7 @@ import {
   isSessionWriterBlockedCode,
 } from '../../daemon/session/session-context';
 import { useI18n } from '../../i18n';
+import { isAbortError } from '../../utils/errorDetail';
 import { DialogShell } from '../dialogs/DialogShell';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
 import { isSessionTitleSuggestionSupported } from './sessionTitleSuggestion';
@@ -611,6 +612,7 @@ export function StandaloneRecents({
         );
       } catch (error) {
         if (generation !== openGenerationRef.current) return;
+        if (isAbortError(error)) return;
         if (isSessionWriterBlockedCode(getDaemonErrorCode(error))) return;
         console.warn('[web-shell] standalone session load failed:', error);
         if (

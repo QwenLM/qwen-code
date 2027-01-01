@@ -189,6 +189,15 @@ class ManagedWorkspaceGitControllerTest {
     }
 
     @Test
+    void rejectsSyncPublicationAndPrCreationBeforeDispatch() throws Exception {
+        for (String operation : List.of("fetch", "pull", "switchLocalBranch", "setUpstream", "push", "createPr")) {
+            send("mutate", "{" + COMMON + "\"operation\":\"" + operation + "\"}", 400)
+                    .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
+        verifyNoInteractions(commands, files, inspector);
+    }
+
+    @Test
     void keepsSessionChangesOnG6() throws Exception {
         var json = new ObjectMapper();
         for (var query : List.of(Map.<String, Object>of("sessionId", "s", "operation", "changes"),

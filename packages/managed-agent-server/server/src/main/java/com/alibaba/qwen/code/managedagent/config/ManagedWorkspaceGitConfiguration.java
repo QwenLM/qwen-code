@@ -45,7 +45,7 @@ public class ManagedWorkspaceGitConfiguration {
     static StopVerifier stopVerifier(@Nullable StopVerifier verifier, @Nullable JobStopVerifier jobVerifier) {
         return (entry, proof) -> entry != null && (entry.cloneJob()
                 ? jobVerifier != null && jobVerifier.verify(entry, proof)
-                : verifier != null && verifier.verify(entry, proof));
+                : entry.checkoutWrite() && verifier != null && verifier.verify(entry, proof));
     }
 
     @Bean

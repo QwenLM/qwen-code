@@ -24,6 +24,7 @@ export function useComposerHover(
   const timer = useRef<number | undefined>(undefined);
   const passive = useRef(false);
   const hoverDismissed = useRef(false);
+  const hoverCapability = useRef<MediaQueryList | null>(null);
   const cancel = useCallback(() => {
     window.clearTimeout(timer.current);
     timer.current = undefined;
@@ -96,10 +97,13 @@ export function useComposerHover(
           pinned ||
           hoverDismissed.current ||
           event.pointerType !== 'mouse' ||
-          event.buttons ||
-          !window.matchMedia('(hover: hover) and (pointer: fine)').matches
+          event.buttons
         )
           return;
+        hoverCapability.current ??= window.matchMedia(
+          '(hover: hover) and (pointer: fine)',
+        );
+        if (!hoverCapability.current.matches) return;
         cancel();
         if (active) return;
         const button = event.currentTarget;
