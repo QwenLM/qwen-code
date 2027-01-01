@@ -368,9 +368,8 @@ export async function createWorkerGateway(
           nodeId,
           tokenGeneration,
         ),
-      recordHeartbeat: (worker, command) => {
-        workerService.recordHeartbeat(worker, command);
-      },
+      recordHeartbeat: (worker, command) =>
+        workerService.recordHeartbeat(worker, command).lastHeartbeatAt,
       markConnectionOffline: (tenantId, nodeId, connectionId) => {
         workerService.markConnectionOffline(tenantId, nodeId, connectionId);
       },

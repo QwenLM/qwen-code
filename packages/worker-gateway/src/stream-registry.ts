@@ -54,7 +54,7 @@ export interface StreamWorkerAuthAdapter {
       allowedRoots: readonly string[];
       resources?: unknown;
     },
-  ): void;
+  ): number;
   markConnectionOffline(
     tenantId: string,
     nodeId: string,
@@ -69,6 +69,7 @@ interface ActiveStreamConnection {
   readonly ws: WebSocket;
   lastHeartbeatAt: number;
   draining: boolean;
+  pollPaused: boolean;
 }
 
 interface TerminalChannel {
@@ -215,11 +216,15 @@ export class WorkerStreamRegistry {
     }
   }
 
-  #isLiveConnection(conn: ActiveStreamConnection): boolean {
+  #hasFreshHeartbeat(conn: ActiveStreamConnection): boolean {
     return (
       conn.ws.readyState === WebSocket.OPEN &&
       this.#now() - conn.lastHeartbeatAt <= this.#offlineGraceMs
     );
+  }
+
+  #isLiveConnection(conn: ActiveStreamConnection): boolean {
+    return !conn.pollPaused && this.#hasFreshHeartbeat(conn);
   }
 
   hasActiveStream(tenantId: string, nodeId: string): boolean {
@@ -264,10 +269,11 @@ export class WorkerStreamRegistry {
   ): void {
     const key = nodeKey(tenantId, nodeId);
     const conn = this.#active.get(key);
-    if (
-      !conn ||
-      (this.#isLiveConnection(conn) && conn.connectionId !== connectionId)
-    ) {
+    if (!conn) {
+      return;
+    }
+    if (this.#hasFreshHeartbeat(conn) && conn.connectionId !== connectionId) {
+      conn.pollPaused = true;
       return;
     }
     this.#active.delete(key);
@@ -357,8 +363,9 @@ export class WorkerStreamRegistry {
             );
             return;
           }
+          let heartbeatNow: number;
           try {
-            this.#auth.recordHeartbeat(worker, {
+            heartbeatNow = this.#auth.recordHeartbeat(worker, {
               connectionId,
               agentBootId: asString(frame['agentBootId']),
               hostBootId: asString(frame['hostBootId']),
@@ -390,12 +397,12 @@ export class WorkerStreamRegistry {
             return;
           }
 
-          const heartbeatNow = this.#now();
           if (!registered) {
             registered = this.#register(worker, connectionId, ws, heartbeatNow);
             clearHelloTimer();
           } else {
             registered.lastHeartbeatAt = heartbeatNow;
+            registered.pollPaused = false;
           }
 
           if (type === 'hello') {
@@ -696,6 +703,7 @@ export class WorkerStreamRegistry {
       ws,
       lastHeartbeatAt,
       draining: false,
+      pollPaused: false,
     };
     const previous = this.#active.get(key);
     this.#active.set(key, conn);

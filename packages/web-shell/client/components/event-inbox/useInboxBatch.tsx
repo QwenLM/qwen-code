@@ -217,7 +217,14 @@ export function useInboxBatch(props: Props) {
                 );
               }
             } finally {
-              if (!handedOff) await restored.detach();
+              if (!handedOff) {
+                await restored.detach().catch((error: unknown) => {
+                  console.warn(
+                    '[web-shell] inbox restore detach failed:',
+                    error,
+                  );
+                });
+              }
             }
           } else if (action === 'cancel') {
             if (first.isCurrent && current.actions.cancel)
