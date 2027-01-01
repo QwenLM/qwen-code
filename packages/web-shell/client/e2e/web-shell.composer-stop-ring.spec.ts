@@ -41,6 +41,7 @@ async function openRunning(page: Page, testInfo: TestInfo) {
   const ring = icon.locator('svg');
   await expect(icon).toBeVisible();
   await expect(ring).toBeVisible();
+  await expect(ring).toHaveAttribute('data-running-ring', '');
   return { submit, icon, ring };
 }
 
@@ -48,11 +49,6 @@ test('desktop stop ring stays centered on the button @smoke', async ({
   page,
 }, testInfo) => {
   const { submit, icon, ring } = await openRunning(page, testInfo);
-  await expect(ring.locator('circle')).toHaveAttribute(
-    'stroke-opacity',
-    '0.22',
-  );
-  await expect(ring.locator('path')).toHaveAttribute('stroke-linecap', 'round');
   const ringStyle = () =>
     ring.evaluate((el) => {
       const style = getComputedStyle(el);

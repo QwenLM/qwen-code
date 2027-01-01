@@ -6,7 +6,7 @@
 
 Shell 命令折叠和展开时使用不同的加载图标。将侧栏的 `RunningRingIcon` 移至 `components/ui`，让 `SessionStatusIcon`、`SessionTreeControls`、`ChatEditor`、`ToolGroup` 和 `ShellToolOutput` 共用透明度 22% 的底环和圆头弧线，不再依赖侧栏代码。折叠树计数中运行态的角标保留原有 11px 尺寸和 2.2 描边覆盖。保留现有颜色、命令摘要对齐和无障碍标签。静态文档保留已记录的输出，不展示实时动画；HTML 导出构建不包含 Shell 详情的运行环。不改动状态判断、时钟、后台活动或通用加载图标。
 
-使用方测试通过 `data-running-ring` 识别装饰性和带标签的运行环，不依赖 SVG 绘制细节。带标签的运行环保留 `data-slot="spinner"` 和 `role="status"`。工作流调度节点的运行环保留 9px 宽高，文档模式下无论动态偏好如何都保持静止。
+使用方测试通过 `data-running-ring` 识别装饰性和带标签的运行环，不依赖 SVG 绘制细节；运行环组件测试负责固定 22% 底环和圆头弧线的绘制契约。带标签的运行环保留 `data-slot="spinner"` 和 `role="status"`。工作流调度节点的运行环保留 9px 宽高，文档模式下无论动态偏好如何都保持静止。
 
 ## 验收
 

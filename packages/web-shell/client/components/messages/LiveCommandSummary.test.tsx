@@ -673,9 +673,7 @@ it('replaces the icon and visible running label only while collapsed', () => {
   const spinner = button.querySelector('[data-slot="spinner"]');
   expect(spinner?.getAttribute('role')).toBe('status');
   expect(spinner?.getAttribute('aria-label')).toBe('Loading');
-  expect(spinner?.querySelector('circle')?.getAttribute('stroke-opacity')).toBe(
-    '0.22',
-  );
+  expect(spinner?.hasAttribute('data-running-ring')).toBe(true);
   expect(spinner?.getAttribute('width')).toBe('14');
   expect(spinner?.getAttribute('class')).toContain(
     'motion-reduce:animate-none',
