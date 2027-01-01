@@ -289,56 +289,29 @@ describe('github-pr-retarget', () => {
       expect(patchArgs).toContain('base=main');
     });
 
-    it('returns base_mismatch when live base differs from expectedBaseRefName', async () => {
-      mockExecOnce({
-        stdout: precheck({
-          state: 'OPEN',
-          isCrossRepository: false,
-          headRefName: 'feat/downstream',
-          baseRefName: 'main',
-        }),
-      });
-      const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
-        baseBranch: 'release/2.0',
-        expectedBaseRefName: 'feat/upstream',
-      });
-      expect(res).toMatchObject({ kind: 'error', reason: 'base_mismatch' });
-      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
-    });
-
-    it('rejects same-repo retarget onto own head branch', async () => {
-      mockExecOnce({
-        stdout: precheck({
-          state: 'OPEN',
-          isCrossRepository: false,
-          headRefName: 'feat/downstream',
-          baseRefName: 'feat/upstream',
-        }),
-      });
-      const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
-        baseBranch: 'feat/downstream',
-        expectedBaseRefName: 'feat/upstream',
-      });
-      expect(res).toMatchObject({ kind: 'error', reason: 'invalid_input' });
-      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
-    });
-
-    it('rejects non-open pull requests before patching', async () => {
-      mockExecOnce({
-        stdout: precheck({
-          state: 'MERGED',
-          isCrossRepository: false,
-          headRefName: 'feat/downstream',
-          baseRefName: 'feat/upstream',
-        }),
-      });
-      const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
-        baseBranch: 'main',
-        expectedBaseRefName: 'feat/upstream',
-      });
-      expect(res).toMatchObject({ kind: 'error', reason: 'unprocessable' });
-      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
-    });
+    it.each([
+      ['main', 'OPEN', 'release/2.0', 'base_mismatch'],
+      ['feat/upstream', 'OPEN', 'feat/downstream', 'invalid_input'],
+      ['feat/upstream', 'MERGED', 'main', 'unprocessable'],
+    ])(
+      'rejects invalid live precheck (base %s, state %s) in favor of %s',
+      async (liveBase, state, base, reason) => {
+        mockExecOnce({
+          stdout: precheck({
+            state,
+            isCrossRepository: false,
+            headRefName: 'feat/downstream',
+            baseRefName: liveBase,
+          }),
+        });
+        const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+          baseBranch: base,
+          expectedBaseRefName: 'feat/upstream',
+        });
+        expect(res).toMatchObject({ kind: 'error', reason });
+        expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('rejects no-op and malformed branch names without calling gh', async () => {
       const same = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {

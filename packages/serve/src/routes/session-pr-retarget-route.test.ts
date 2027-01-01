@@ -89,6 +89,14 @@ function seedSessionWithPrs(
   fs.writeFileSync(prPath, JSON.stringify({ prs: normalizedPrs }), 'utf8');
 }
 
+const OPEN_PR = {
+  number: 102,
+  url: 'https://github.com/QwenLM/qwen-code/pull/102',
+  state: 'open' as const,
+  headRefName: 'feat/child',
+  baseRefName: 'feat/parent',
+};
+
 describe('session-pr-retarget-route', () => {
   const sessionId = '11111111-1111-4111-8111-111111111111';
   let tmpRoot: string;
@@ -155,15 +163,7 @@ describe('session-pr-retarget-route', () => {
   it('serves live retarget-info for a bound open PR and rejects untrusted workspaces', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const untrusted = createRuntimeWithDirs(tmpRoot, 'untrusted', false, false);
-    seedSessionWithPrs(primary, sessionId, [
-      {
-        number: 102,
-        url: 'https://github.com/QwenLM/qwen-code/pull/102',
-        state: 'open',
-        headRefName: 'feat/child',
-        baseRefName: 'feat/parent',
-      },
-    ]);
+    seedSessionWithPrs(primary, sessionId, [OPEN_PR]);
     const getRetargetInfo = vi.fn(async () => ({
       kind: 'ok' as const,
       state: 'open' as const,
@@ -201,20 +201,9 @@ describe('session-pr-retarget-route', () => {
 
   it('retargets a bound PR, refreshes sidecar best-effort, and maps 409 pr_base_mismatch', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
-    seedSessionWithPrs(primary, sessionId, [
-      {
-        number: 102,
-        url: 'https://github.com/QwenLM/qwen-code/pull/102',
-        state: 'open',
-        headRefName: 'feat/child',
-        baseRefName: 'feat/parent',
-      },
-    ]);
+    seedSessionWithPrs(primary, sessionId, [OPEN_PR]);
     const refreshedPr: Omit<SessionPr, 'createdAt'> = {
-      number: 102,
-      url: 'https://github.com/QwenLM/qwen-code/pull/102',
-      state: 'open',
-      headRefName: 'feat/child',
+      ...OPEN_PR,
       baseRefName: 'main',
     };
     const retargetPr = vi
@@ -340,11 +329,7 @@ describe('session-pr-retarget-route', () => {
   it('rejects unknown fields, identical base, invalid branch names, and merged PRs', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     seedSessionWithPrs(primary, sessionId, [
-      {
-        number: 102,
-        url: 'https://github.com/QwenLM/qwen-code/pull/102',
-        state: 'open',
-      },
+      OPEN_PR,
       {
         number: 101,
         url: 'https://github.com/QwenLM/qwen-code/pull/101',
@@ -382,15 +367,7 @@ describe('session-pr-retarget-route', () => {
 
   it('answers 503 when the workspace generation is already closed', async () => {
     const closed = createRuntimeWithDirs(tmpRoot, 'closed', true, true, true);
-    seedSessionWithPrs(closed, sessionId, [
-      {
-        number: 102,
-        url: 'https://github.com/QwenLM/qwen-code/pull/102',
-        state: 'open',
-        headRefName: 'feat/child',
-        baseRefName: 'feat/parent',
-      },
-    ]);
+    seedSessionWithPrs(closed, sessionId, [OPEN_PR]);
     const getRetargetInfo = vi.fn();
     const retargetPr = vi.fn();
     const { app } = createApp({
@@ -415,15 +392,7 @@ describe('session-pr-retarget-route', () => {
 
   it('answers 503 when the generation closes during a failing GitHub outcome', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
-    seedSessionWithPrs(primary, sessionId, [
-      {
-        number: 102,
-        url: 'https://github.com/QwenLM/qwen-code/pull/102',
-        state: 'open',
-        headRefName: 'feat/child',
-        baseRefName: 'feat/parent',
-      },
-    ]);
+    seedSessionWithPrs(primary, sessionId, [OPEN_PR]);
     const getApp = createApp({
       runtimes: [primary],
       getRetargetInfo: vi.fn(async () => {
@@ -446,15 +415,7 @@ describe('session-pr-retarget-route', () => {
       true,
       true,
     );
-    seedSessionWithPrs(postRuntime, sessionId, [
-      {
-        number: 102,
-        url: 'https://github.com/QwenLM/qwen-code/pull/102',
-        state: 'open',
-        headRefName: 'feat/child',
-        baseRefName: 'feat/parent',
-      },
-    ]);
+    seedSessionWithPrs(postRuntime, sessionId, [OPEN_PR]);
     const retargetPr = vi.fn(async () => {
       postRuntime.generationGuard?.close();
       return {

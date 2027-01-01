@@ -1930,23 +1930,52 @@ export function PrPanelView({
     [effectivePrUrl, decision],
   );
   const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
-  const stackContext = useMemo(
+  const probeStackContext = useMemo(
     () =>
       dialogPr
-        ? deriveSessionPrStackRetargetContextForPr(
-            catalogSessions,
-            {
-              number: dialogPr.number,
-              url: dialogPr.url,
-              headRefName: dialogPr.headRefName,
-              baseRefName: dialogPr.baseRefName,
-              state: dialogPr.state,
-            },
-            defaultBranch ? { defaultBranch } : undefined,
-          )
+        ? deriveSessionPrStackRetargetContextForPr(catalogSessions, {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          })
         : undefined,
-    [catalogSessions, defaultBranch, dialogPr],
+    [catalogSessions, dialogPr],
   );
+  const stackContext = useMemo(() => {
+    if (!dialogPr) return undefined;
+    if (defaultBranch) {
+      return deriveSessionPrStackRetargetContextForPr(
+        catalogSessions,
+        {
+          number: dialogPr.number,
+          url: dialogPr.url,
+          headRefName: dialogPr.headRefName,
+          baseRefName: dialogPr.baseRefName,
+          state: dialogPr.state,
+        },
+        { defaultBranch },
+      );
+    }
+    if (retargetSupported) return undefined;
+    if (!probeStackContext?.needsRetargetAfterUpstreamMerge) {
+      return probeStackContext;
+    }
+    return {
+      ...probeStackContext,
+      isStackedTarget: probeStackContext.targetsOpenUpstreamPr,
+      needsRetargetAfterUpstreamMerge: false,
+      recommendedBaseBranch: undefined,
+      syncFollowUpPrompt: undefined,
+    };
+  }, [
+    catalogSessions,
+    defaultBranch,
+    dialogPr,
+    probeStackContext,
+    retargetSupported,
+  ]);
 
   const handleAfterMutation = useCallback(
     (resultText?: string, kind: 'success' | 'error' = 'success') => {
@@ -2064,7 +2093,7 @@ export function PrPanelView({
       !dialogDefaultBranchKey ||
       decision?.defaultBranch ||
       retargetDefaultBranch ||
-      !stackContext?.isStackedTarget ||
+      !probeStackContext?.isStackedTarget ||
       retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
     ) {
       return;
@@ -2092,7 +2121,7 @@ export function PrPanelView({
     retargetDefaultBranch,
     retargetHandlers,
     retargetSupported,
-    stackContext?.isStackedTarget,
+    probeStackContext?.isStackedTarget,
   ]);
 
   const runDirectAction = async (

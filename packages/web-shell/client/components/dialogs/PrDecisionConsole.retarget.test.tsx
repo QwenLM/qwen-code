@@ -14,7 +14,10 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
-import { makeStackedPrSessions } from '../../test/pr-panel-fixtures';
+import {
+  makePromotionPrSessions,
+  makeStackedPrSessions,
+} from '../../test/pr-panel-fixtures';
 import { WebShellPortalRootContext } from '../../portalRoot';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -228,9 +231,7 @@ describe('PrDecisionConsole retarget support', () => {
       '[data-testid="pr-decision-merge-btn"]',
     );
     expect(mergeBtn).not.toBeNull();
-    await act(async () => {
-      mergeBtn?.click();
-    });
+    await act(async () => mergeBtn?.click());
     const warning = portal.querySelector(
       '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
     );
@@ -255,12 +256,49 @@ describe('PrDecisionConsole retarget support', () => {
       '[data-web-shell-merge-pr-open-retarget]',
     );
     expect(shortcut).not.toBeNull();
-    await act(async () => {
-      shortcut?.click();
-    });
+    await act(async () => shortcut?.click());
     expect(
       portal.querySelector('[data-web-shell-retarget-pr-dialog="108"]'),
     ).not.toBeNull();
+  });
+
+  it('uses decision defaultBranch to suppress a non-main default branch stack warning', async () => {
+    const response = sampleDecisionResponse('stable');
+    response.decision.defaultBranch = 'stable';
+    const retargetInfo = vi.fn(async () => retargetInfoResponse());
+    workspaceJsonRequest.mockImplementation(
+      async (_ws: string, path: string) => {
+        if (path.includes('/decision')) return response;
+        if (path.includes('/retarget-info')) return retargetInfo();
+        if (path.includes('/merge-info')) {
+          return {
+            state: 'open',
+            isDraft: false,
+            title: 'feat(web-shell): stacked PR in console',
+            headSha: HEAD_SHA,
+            headRefName: 'feat/child',
+            baseRefName: 'stable',
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+            allowedMergeMethods: ['squash', 'merge'],
+            autoMergeAllowed: false,
+            autoMergeRequest: null,
+            viewerLogin: 'wenshao',
+          };
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      },
+    );
+    await renderConsole(vi.fn(), makePromotionPrSessions());
+    const mergeBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-merge-btn"]',
+    );
+    expect(mergeBtn).not.toBeNull();
+    await act(async () => mergeBtn?.click());
+    expect(
+      portal.querySelector('[data-web-shell-merge-pr-stack-warning]'),
+    ).toBeNull();
+    expect(retargetInfo).not.toHaveBeenCalled();
   });
 
   it('opens direct RetargetPrDialog, posts retarget, and reloads decision', async () => {
@@ -292,18 +330,14 @@ describe('PrDecisionConsole retarget support', () => {
     );
     expect(btn).not.toBeNull();
 
-    await act(async () => {
-      btn?.click();
-    });
+    await act(async () => btn?.click());
     const submitBtn = portal.querySelector<HTMLButtonElement>(
       '[data-web-shell-retarget-submit-direct]',
     );
     expect(submitBtn).not.toBeNull();
     expect(submitBtn?.disabled).toBe(false);
 
-    await act(async () => {
-      submitBtn?.click();
-    });
+    await act(async () => submitBtn?.click());
 
     expect(onMutated).toHaveBeenCalledTimes(1);
     expect(onMutated).toHaveBeenCalledWith(true);

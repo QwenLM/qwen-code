@@ -21,6 +21,7 @@ import {
   SAMPLE_PR_URL,
   makeSampleDecisionResponse,
   makeSampleFilesPayload,
+  makePromotionPrSessions,
   makeStackedPrSessions,
 } from '../../test/pr-panel-fixtures';
 
@@ -232,9 +233,7 @@ describe('PrPanelView retarget support', () => {
       '[data-web-shell-merge-pr-open-retarget]',
     );
     expect(shortcut).not.toBeNull();
-    await act(async () => {
-      shortcut?.click();
-    });
+    await act(async () => shortcut?.click());
     await flush();
     expect(
       document.body.querySelector('[data-web-shell-retarget-pr-dialog="108"]'),
@@ -292,9 +291,7 @@ describe('PrPanelView retarget support', () => {
       '[data-web-shell-retarget-submit-direct]',
     );
     expect(submit?.disabled).toBe(false);
-    await act(async () => {
-      submit?.click();
-    });
+    await act(async () => submit?.click());
     await flush();
 
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
@@ -335,9 +332,7 @@ describe('PrPanelView retarget support', () => {
     const submit = document.body.querySelector<HTMLButtonElement>(
       '[data-web-shell-retarget-submit-direct]',
     );
-    await act(async () => {
-      submit?.click();
-    });
+    await act(async () => submit?.click());
     await flush();
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
 
@@ -356,36 +351,7 @@ describe('PrPanelView retarget support', () => {
 
   it('clears the stack warning when retarget-info reports the base is the default branch', async () => {
     stubRetargetRoutes({ baseRefName: 'stable', defaultBranch: 'stable' });
-    mount([
-      {
-        sessionId: 's-promotion',
-        workspaceCwd: '/repo',
-        displayName: 'Promotion',
-        prs: [
-          {
-            number: 101,
-            url: 'https://github.com/org/repo/pull/101',
-            state: 'merged',
-            headRefName: 'stable',
-            baseRefName: 'production',
-          },
-        ],
-      },
-      {
-        sessionId: 's-displayed',
-        workspaceCwd: '/repo',
-        displayName: 'Displayed',
-        prs: [
-          {
-            number: 108,
-            url: SAMPLE_PR_URL,
-            state: 'open',
-            headRefName: 'feat/child',
-            baseRefName: 'stable',
-          },
-        ],
-      },
-    ] as never);
+    mount(makePromotionPrSessions());
     await flush();
     await flush();
     await act(async () => byId('pr-panel-merge-btn')!.click());

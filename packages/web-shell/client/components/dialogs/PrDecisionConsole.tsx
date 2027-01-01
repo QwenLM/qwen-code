@@ -399,23 +399,52 @@ export function PrDecisionConsole({
     [pr, decision],
   );
   const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
-  const stackContext = useMemo(
+  const probeStackContext = useMemo(
     () =>
       dialogPr
-        ? deriveSessionPrStackRetargetContextForPr(
-            stackSessions,
-            {
-              number: dialogPr.number,
-              url: dialogPr.url,
-              headRefName: dialogPr.headRefName,
-              baseRefName: dialogPr.baseRefName,
-              state: dialogPr.state,
-            },
-            defaultBranch ? { defaultBranch } : undefined,
-          )
+        ? deriveSessionPrStackRetargetContextForPr(stackSessions, {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          })
         : undefined,
-    [defaultBranch, dialogPr, stackSessions],
+    [dialogPr, stackSessions],
   );
+  const stackContext = useMemo(() => {
+    if (!dialogPr) return undefined;
+    if (!defaultBranch && retargetSupported) return undefined;
+    const context = defaultBranch
+      ? deriveSessionPrStackRetargetContextForPr(
+          stackSessions,
+          {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          },
+          { defaultBranch },
+        )
+      : probeStackContext;
+    if (defaultBranch || !context?.needsRetargetAfterUpstreamMerge) {
+      return context;
+    }
+    return {
+      ...context,
+      isStackedTarget: context.targetsOpenUpstreamPr,
+      needsRetargetAfterUpstreamMerge: false,
+      recommendedBaseBranch: undefined,
+      syncFollowUpPrompt: undefined,
+    };
+  }, [
+    defaultBranch,
+    dialogPr,
+    probeStackContext,
+    retargetSupported,
+    stackSessions,
+  ]);
 
   const handleAfterMutation = useCallback(
     (
@@ -504,7 +533,7 @@ export function PrDecisionConsole({
       !dialogDefaultBranchKey ||
       decision?.defaultBranch ||
       retargetDefaultBranch ||
-      !stackContext?.isStackedTarget ||
+      !probeStackContext?.isStackedTarget ||
       retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
     ) {
       return;
@@ -532,7 +561,7 @@ export function PrDecisionConsole({
     retargetDefaultBranch,
     retargetHandlers,
     retargetSupported,
-    stackContext?.isStackedTarget,
+    probeStackContext?.isStackedTarget,
   ]);
 
   const dismissHandlers = useMemo<

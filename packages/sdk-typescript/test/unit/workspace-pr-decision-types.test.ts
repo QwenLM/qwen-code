@@ -326,6 +326,7 @@ describe('workspace pr decision wire types', () => {
       withDecision({ headSha: 123 }),
       withDecision({ headRefName: null }),
       withDecision({ baseRefName: [] }),
+      withDecision({ defaultBranch: 42 }),
       withDecision({ isCrossRepository: 'false' }),
       withDecision({ additions: -1 }),
       withDecision({ deletions: 1.5 }),

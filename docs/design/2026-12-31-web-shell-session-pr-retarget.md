@@ -142,6 +142,16 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     trunk exclusion, deterministic tie-breaks, and explicit cleared dependency
     marker rules (`dependsOnPrsUpdatedAt`), so ordinary PRs and explicitly
     cleared stacks are never revived as stacked targets.
+  - Callers render stack cues only after the repository default branch is
+    resolved: session popovers prefetch `retarget-info` through retarget
+    handlers or the workspace route only when `session_pr_retarget` is
+    advertised (read-only GETs also run for read-only and archived views),
+    suppress cues while the request is pending or after it fails, and fail
+    closed when connected daemon capabilities cannot resolve the default
+    branch. The decision console and right panel use
+    `decision.defaultBranch` with a `retarget-info` fallback under the same
+    gate, and suppress merged-upstream guardrails derived from branch-name
+    fallback when the default branch is unknown.
   - `sendStackSyncFollowUp` locates the target by workspace and session ID: the
     active session submits through the normal prompt flow, while other sessions
     call `/send` with the explicit target workspace (including cross-workspace

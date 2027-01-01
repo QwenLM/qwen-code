@@ -49,6 +49,32 @@ export function makeStackedPrSessions(): DaemonSessionSummary[] {
   );
 }
 
+export function makePromotionPrSessions(): DaemonSessionSummary[] {
+  const rows = [
+    ['s-promotion', 101, 'merged', 'stable', 'production'],
+    ['s-displayed', 108, 'open', 'feat/child', 'stable'],
+  ] as const;
+  return rows.map(
+    ([sessionId, number, state, headRefName, baseRefName]) =>
+      ({
+        sessionId,
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number,
+            url:
+              number === 108
+                ? SAMPLE_PR_URL
+                : `https://github.com/org/repo/pull/${number}`,
+            state,
+            headRefName,
+            baseRefName,
+          },
+        ],
+      }) as DaemonSessionSummary,
+  );
+}
+
 const sampleDecision = (
   o: Partial<DaemonGitHubPrDecision> = {},
 ): DaemonGitHubPrDecision => ({

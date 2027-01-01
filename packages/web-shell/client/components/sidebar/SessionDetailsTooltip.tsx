@@ -97,7 +97,10 @@ import {
   type SessionPrStackRetargetContext,
   type StackSyncFollowUpHandler,
 } from './session-pr-stack-context';
-import type { SessionPrActionHandlers } from './session-pr-actions';
+import {
+  SESSION_PR_RETARGET_FEATURE,
+  type SessionPrActionHandlers,
+} from './session-pr-actions';
 import {
   SessionStatusIcon,
   resolveSidebarSessionStatus,
@@ -688,6 +691,13 @@ export function SessionDetailsContent({
   );
   const effectiveStackSessions = stackSessions ?? cachedCatalogSessions;
   const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const workspaceRetargetAvailable =
+    workspaceRuntime?.capabilities?.features?.includes(
+      SESSION_PR_RETARGET_FEATURE,
+    ) === true;
+  const waitsForResolvedDefaultBranch =
+    Boolean(prActions?.retarget?.getRetargetInfo) ||
+    workspaceRuntime !== undefined;
   const [stackDefaultBranchByPrUrl, setStackDefaultBranchByPrUrl] = useState<
     Record<string, string>
   >({});
@@ -749,9 +759,10 @@ export function SessionDetailsContent({
     setRefreshingPrUrls(new Set());
     setRefreshError(undefined);
     setRefreshedPrOverrides({});
+    setStackDefaultBranchByPrUrl({});
+    stackRetargetInfoCacheRef.current.clear();
   }, [session.sessionId]);
   useEffect(() => {
-    if (session.isArchived || readOnly) return;
     const retargetGetter = prActions?.retarget?.getRetargetInfo;
     const workspaceClient = workspaceRuntime?.client;
     const candidates = new Map<string, DaemonSessionPrInfo>();
@@ -778,7 +789,7 @@ export function SessionDetailsContent({
       let promise: Promise<DaemonSessionPrRetargetInfo> | undefined;
       if (retargetGetter) {
         promise = Promise.resolve(retargetGetter(candidate));
-      } else if (workspaceClient) {
+      } else if (workspaceClient && workspaceRetargetAvailable) {
         const scoped = workspaceClient.workspaceByCwd(session.workspaceCwd);
         if (typeof scoped.getSessionPrRetargetInfo === 'function') {
           promise = Promise.resolve(
@@ -812,9 +823,9 @@ export function SessionDetailsContent({
   }, [
     effectiveStackSessions,
     prActions,
-    readOnly,
     refreshedPrOverrides,
     session,
+    workspaceRetargetAvailable,
     workspaceRuntime,
   ]);
 
@@ -1097,17 +1108,18 @@ export function SessionDetailsContent({
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
       prActions={effectivePrActions}
-      stackContext={deriveSessionPrStackRetargetContext(
-        effectiveStackSessions,
-        session,
-        pr,
-        (() => {
-          const defaultBranch =
-            stackDefaultBranchByPrUrl[pr.url] ??
-            stackDefaultBranchByPrUrl[catalogPr.url];
-          return defaultBranch ? { defaultBranch } : undefined;
-        })(),
-      )}
+      stackContext={(() => {
+        const defaultBranch =
+          stackDefaultBranchByPrUrl[pr.url] ??
+          stackDefaultBranchByPrUrl[catalogPr.url];
+        if (!defaultBranch && waitsForResolvedDefaultBranch) return undefined;
+        return deriveSessionPrStackRetargetContext(
+          effectiveStackSessions,
+          session,
+          pr,
+          defaultBranch ? { defaultBranch } : undefined,
+        );
+      })()}
       onSendSyncFollowUp={resolvedSendSyncFollowUp}
       refreshing={refreshingPrUrls.has(pr.url)}
       refreshError={refreshError}
