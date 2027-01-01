@@ -95,14 +95,20 @@ function target(
   }
   if (!openFile || !/^(?:[a-z]:[\\/]|\/)/i.test(cwd)) return;
   const match =
-    /^((?:[a-z]:[\\/])?[\p{L}\p{N}_.@+\\/-]+?)(?::([1-9]\d{0,8})(?::([1-9]\d{0,8}))?)?$/iu.exec(
+    /^((?:[a-z]:[\\/])?[\p{L}\p{N}_.@+$\\/[\]-]+?)(?::([1-9]\d{0,8})(?::([1-9]\d{0,8}))?)?$/iu.exec(
       text,
     );
   if (!match) return;
   const [, raw, line, column] = match;
+  const hostLike = raw.replace(/\.+$/, '');
   if (
     /^(?:\\|\/\/)|[\\/]$/.test(raw) ||
-    (!line && !/[\\/]|\.[\p{L}\p{N}]+$/u.test(raw))
+    (!line && !/[\\/]|\.[\p{L}\p{N}]+$/u.test(raw)) ||
+    (line &&
+      !/[\\/]/.test(raw) &&
+      (/(?:^|\.)localhost$/i.test(hostLike) ||
+        /^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostLike))) ||
+    (/[[\]]/.test(raw) && !/\.[\p{L}\p{N}]+$/u.test(raw))
   )
     return;
   const path = workspaceRelativeChangePath(raw, cwd);

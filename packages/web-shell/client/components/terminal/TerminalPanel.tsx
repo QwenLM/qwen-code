@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TerminalLinkActions } from './TerminalLinks';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
@@ -165,11 +165,6 @@ export function TerminalPanel({
   const [attempt, setAttempt] = useState(0);
   const [runtimeAttempt, setRuntimeAttempt] = useState(0);
   const [term, setTerm] = useState<Terminal | null>(null);
-  useLayoutEffect(() => {
-    // OSC 8 can hide a different destination behind the selected text. Never
-    // let xterm's default handler navigate outside the preview policy.
-    if (term) term.options.linkHandler = { activate() {} };
-  }, [term]);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
@@ -460,6 +455,7 @@ export function TerminalPanel({
     <div
       ref={panelRef}
       data-web-terminal
+      data-vaul-no-drag
       style={{
         paddingBottom: touch
           ? 'var(--web-shell-visual-viewport-inset-bottom, 0px)'
@@ -528,7 +524,6 @@ export function TerminalPanel({
       )}
       <div
         ref={containerRef}
-        data-vaul-no-drag
         style={{
           flex: 1,
           overflow: 'hidden',

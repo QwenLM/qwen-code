@@ -179,6 +179,8 @@ export class TerminalSurface {
       fontSize: this.fontSize,
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme: this.term?.options.theme ?? xtermTheme(this.theme),
+      // OSC 8 can hide a different destination behind the selected text.
+      linkHandler: { activate() {} },
     });
     const fit = new FitAddon();
     const host = document.createElement('div');
