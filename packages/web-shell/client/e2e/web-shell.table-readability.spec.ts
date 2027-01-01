@@ -81,6 +81,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
 
     const table = page.locator('[data-selection-copy-table] table').first();
     await expect(table).toBeVisible();
+    await page.getByRole('button', { name: 'Collapse text' }).click();
 
     // 1. 55-char vs 65-char parity: 65-char must not collapse shorter than 55-char
     const cell55Text = table.locator(
@@ -231,6 +232,54 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     await expect(shell).not.toContainText('Average ');
   });
 
+  test('keeps the fullscreen scroll position when remeasuring expanded text', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const rows = Array.from(
+      { length: 60 },
+      (_, index) =>
+        `| ${index + 1} | ${LONG_DESCRIPTION.replaceAll('\n', ' ').repeat(3)} |`,
+    );
+    await openTableSession(
+      page,
+      testInfo,
+      [
+        '## Tall table',
+        '',
+        '| ID | Description |',
+        '| --- | --- |',
+        ...rows,
+      ].join('\n'),
+      'Tall table',
+    );
+
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Fullscreen' });
+    const scroller = dialog.getByRole('table').locator('..');
+    await expect(
+      dialog.getByRole('button', { name: 'Collapse text' }),
+    ).toBeVisible();
+    const search = dialog.getByRole('textbox', { name: 'Search table' });
+    await search.focus();
+    const before = await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return { top: element.scrollTop, height: element.scrollHeight };
+    });
+    expect(before.top).toBeGreaterThan(1000);
+
+    // Filtering remeasures the text while keeping the same rows and geometry.
+    await search.fill('Root cause:');
+    await expect(search).toHaveValue('Root cause:');
+    await expect(dialog.getByRole('row')).toHaveCount(rows.length + 1);
+    expect(
+      await scroller.evaluate((element) => ({
+        top: element.scrollTop,
+        height: element.scrollHeight,
+      })),
+    ).toEqual(before);
+  });
+
   test('renders cell details dialog with regular weight, column title, and responsive height on desktop', async ({
     page,
   }, testInfo) => {
@@ -365,7 +414,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
   test('activates overflow tooltip and expand for a short cell once the column is narrowed, and cancels double-tap on real scroll', async ({
     browser,
   }, testInfo) => {
-    const shortNote = 'Forty char summary that overflows narrow col';
+    const shortNote = 'W'.repeat(59);
     const narrowMarkdown = [
       '## Resize Narrow',
       '',
@@ -386,7 +435,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     // Arm 1: a <=60-char cell gains tooltip + expand only after real narrowing.
     const desktop = await browser.newContext({
       baseURL: String(testInfo.project.use.baseURL),
-      viewport: { width: 900, height: 800 },
+      viewport: { width: 1280, height: 800 },
     });
     const desktopPage = await desktop.newPage();
     try {
@@ -397,10 +446,12 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
         'Resize Narrow',
       );
       const cellText = desktopPage
-        .locator(
-          'td[data-row-index="0"][data-column-index="1"] [data-overflow-tooltip="cell"]',
-        )
-        .first();
+        .locator('td[data-row-index="0"][data-column-index="1"]')
+        .getByText(shortNote, { exact: true });
+      const collapse = desktopPage.getByRole('button', {
+        name: 'Collapse text',
+      });
+      await expect(collapse).toHaveCount(0);
       const before = await cellText.evaluate((el) => ({
         sh: el.scrollHeight,
         ch: el.clientHeight,
@@ -410,7 +461,14 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
         .getByRole('separator', { name: /Note/ })
         .first();
       await handle.focus();
-      for (let i = 0; i < 8; i++) await desktopPage.keyboard.press('ArrowLeft');
+      for (let i = 0; i < 32; i++)
+        await desktopPage.keyboard.press('ArrowLeft');
+      await expect(collapse).toBeVisible();
+      await collapse.focus();
+      await collapse.press('Enter');
+      await expect(
+        desktopPage.getByRole('button', { name: 'Expand text' }),
+      ).toBeFocused();
       const after = await cellText.evaluate((el) => ({
         sh: el.scrollHeight,
         ch: el.clientHeight,
@@ -508,7 +566,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     }
   });
 
-  test('offers no Expand affordance for long single-line text that fits its column', async ({
+  test('offers no text toggle for long single-line text that fits its column', async ({
     page,
   }, testInfo) => {
     const longSingleLine = 'A'.repeat(70);
@@ -524,17 +582,15 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     const shell = page.locator('[data-selection-copy-table]').first();
     await expect(shell).toBeVisible();
     const metrics = await shell
-      .locator(
-        'td[data-row-index="0"][data-column-index="0"] [data-overflow-tooltip="cell"]',
-      )
-      .first()
+      .locator('td[data-row-index="0"][data-column-index="0"]')
+      .getByText(longSingleLine, { exact: true })
       .evaluate((el) => ({
         sh: el.scrollHeight,
         ch: el.clientHeight,
       }));
     expect(metrics.sh).toBeLessThanOrEqual(metrics.ch);
-    await expect(page.getByRole('button', { name: 'Expand text' })).toHaveCount(
-      0,
-    );
+    await expect(
+      page.getByRole('button', { name: /^(Expand|Collapse) text$/ }),
+    ).toHaveCount(0);
   });
 });

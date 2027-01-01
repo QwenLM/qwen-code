@@ -35,12 +35,11 @@
   - `.densityStandard`：`3`
   - `.densityComfortable`：`3`
 - `.cellContentCollapsed .cellText` 与 `.detailValueCollapsed .detailValueText` 统一使用 `-webkit-line-clamp: var(--table-cell-max-lines, 3)` 和 `line-clamp: var(--table-cell-max-lines, 3)`。
+- 长文本默认展开，表格结构变化时恢复为展开状态。
 - 在 `!longTextExpanded` 状态下，所有非空数据单元格与行详情值均应用柔和折叠样式并挂载 `data-overflow-tooltip="cell"` / `"detail-value"`。`TableOverflowTooltip` 本身已通过 `isElementOverflowing` 判定真实 DOM 溢出，因此未溢出的短单元格不会渲染任何 tooltip DOM 或产生裁剪副作用，而在窄列中实际溢出的短单元格（即使 <= 60 字符）悬停时可直接弹出完整内容。
-- 工具栏「展开文本 / 收起文本」按钮的可见性由三部分共同决定：
-  1. 静态文本估算（`value.length > 60 || lineCount > DENSITY_MAX_LINES[density]`），保证在无真实布局引擎的 jsdom 环境下与既有单测契约完全兼容；
-  2. 真实 DOM 溢出测量（`hasMeasuredOverflow`），复用到既有的表头 `ResizeObserver` 回调中（零新增 `ResizeObserver` 实例、列宽拖拽帧零拆建）并配合 `useLayoutEffect` 在结构/密度/列宽以及稳定的 `detailColumns` 集合（打开的行详情切换展示列时重测新挂载的详情值）变化时重测；
-  3. 展开态（`longTextExpanded === true`）且表格非空时保持「收起文本」按钮可见。
-     静态字符启发式仅在无布局环境（如 jsdom）驱动该 affordance；真实浏览器中 affordance 只跟随实测溢出，故适配列宽的长单行单元格不提供 Expand。展开时复位实测溢出标志，使空过滤表不再残留 Collapse。
+- 可见内容在当前行数限制下会溢出时，工具栏在展开状态下显示「收起文本」，在折叠状态下显示「展开文本」。
+  - 无法测量实际布局时，工具栏对可见数据单元格使用 `value.length > 60 || lineCount > DENSITY_MAX_LINES[density]` 作为判断条件。
+  - 两种状态使用相同的行数限制测量溢出，复用表头 `ResizeObserver`，并在布局、可见单元格或打开的行详情变化时重新测量。表格展开时仅在测量期间应用行数限制。切换状态时，按钮保留焦点。
 
 ### 3.2 单元格详情弹窗排版与全触屏双轻点
 
@@ -74,6 +73,6 @@
 
 ## 4. 验证与验收标准
 
-- **单元测试：** `table-value-format.test.ts`（解析、防误伤矩阵、量纲排序/筛选、同族与混选统计）与 `EnhancedMarkdownTable.readability-numeric.test.tsx`（CSS 契约、55 字符与 65 字符无断崖、DOM 溢出按钮、弹窗排版与 5 语言列名标题、竖屏内联与非旋转全屏双轻点及全部取消点/防重复触发、自动右对齐与显式对齐优先级），以及全部既有 `EnhancedMarkdownTable*.test.*`、`dialog-keyboard-centering.test.ts` 与 `i18n.test.ts`。
-- **真实浏览器 Playwright E2E：** `packages/web-shell/client/e2e/web-shell.table-readability.spec.ts`，使用本 worktree 独立端口 dev server 覆盖桌面与移动竖屏真实渲染；`packages/web-shell/client/e2e/web-shell.table-readability.real-daemon.spec.ts` 启动真实 `qwen serve` 二进制（隔离 HOME 与本地 OpenAI 兼容 wire stub），在真实浏览器中验证 transcript 回放与单元格交互。
+- **单元测试：** `table-value-format.test.ts`（解析、防误伤矩阵、量纲排序/筛选、同族与混选统计）与 `EnhancedMarkdownTable.readability-numeric.test.tsx`（CSS 契约、55 字符与 65 字符无断崖、默认展开、按折叠后是否溢出显示切换按钮、短文本实际溢出时切换后保留焦点、弹窗排版与 5 语言列名标题、竖屏内联与非旋转全屏双轻点及全部取消点/防重复触发、自动右对齐与显式对齐优先级），以及全部既有 `EnhancedMarkdownTable*.test.*`、`dialog-keyboard-centering.test.ts` 与 `i18n.test.ts`。
+- **真实浏览器 Playwright E2E：** `packages/web-shell/client/e2e/web-shell.table-readability.spec.ts`，使用本 worktree 独立端口 dev server 覆盖桌面与移动竖屏真实渲染，包括缩窄列后出现切换按钮以及键盘切换后保留焦点；`packages/web-shell/client/e2e/web-shell.table-readability.real-daemon.spec.ts` 启动真实 `qwen serve` 二进制（隔离 HOME 与本地 OpenAI 兼容 wire stub），在真实浏览器中验证 transcript 回放与单元格交互。
 - **仓库门禁：** `npm run build`、`npm run typecheck`、定向 ESLint/Prettier、`node scripts/ts-file-size-ratchet.mjs`、`node .github/scripts/check-test-file-size.mjs` 及 `web-templates` 导出文档运行时体积门。合并后树在导出文档渲染器实测 2,153,787 injected JS bytes，因此在 `packages/web-templates/src/export-html/build.mjs` 记录该合并树测量并将 `MEASURED_DOCUMENT_RUNTIME_BYTES` 重新钉定为 2,153,787（warning 2,154,500，ceiling 2,155,500），沿用既有 713/1,713 边距。
