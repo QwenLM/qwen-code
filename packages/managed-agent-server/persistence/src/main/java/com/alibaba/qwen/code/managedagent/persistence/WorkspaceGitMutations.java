@@ -94,6 +94,7 @@ public final class WorkspaceGitMutations {
                 return Map.of("operation", wire.operation, "data", Map.copyOf(data));
             }
             var intent = intent(wire, target);
+            fence.checkIdle(target.binding(), target.physicalId());
             beforeAdmission = false;
             var entry = journal.admit(tenant, actor, wire.requestId, wire.operation, wire.target,
                     DigestUtils.sha256Hex(wire.canonical), intent, NO_EFFECT);

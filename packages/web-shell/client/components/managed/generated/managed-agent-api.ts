@@ -5924,7 +5924,7 @@ export interface components {
             command: string;
         };
         /** @description Actor-specific hints for this exact checkout only. Each request rechecks authorization. */
-        WebShellGitOperations: ("preview" | "stage" | "unstage" | "commit" | "refs" | "createBranch" | "addRemote" | "setRemote" | "removeRemote")[];
+        WebShellGitOperations: ("preview" | "stage" | "unstage" | "commit" | "refs" | "createBranch" | "switchBranch" | "addRemote" | "setRemote" | "removeRemote")[];
         WebShellWorkspace: {
             workspaceId: string;
             displayName: string;

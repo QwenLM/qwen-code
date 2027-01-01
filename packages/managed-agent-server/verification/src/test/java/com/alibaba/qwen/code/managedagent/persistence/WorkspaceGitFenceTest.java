@@ -27,6 +27,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransportTestAccess;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
@@ -249,8 +250,9 @@ class WorkspaceGitFenceTest {
                 return contender;
             });
             waiting.get(5, TimeUnit.SECONDS);
-            for (String state : List.of("ACCEPTED", "RUNNING", "CANCELLING")) {
+            for (String state : List.of("ACCEPTED", "RUNNING", "CANCELLING", "RECOVERY_BLOCKED")) {
                 jdbc.update("UPDATE ma_turn SET status = ?", state);
+                busy(() -> fence.checkIdle(binding, physical));
                 busy(this::acquire);
             }
         }
@@ -536,5 +538,83 @@ class WorkspaceGitFenceTest {
         assertThat(tools.findOrCreate(tool).isTerminal()).isTrue();
         assertThat(bindings.admitExecution(sessions, tools, tool).isTerminal()).isTrue();
         release(held);
+    }
+
+    @Test
+    void refusesUnsettledSessionStatesAndAllowsIdleActiveSession() {
+        busy(() -> fence.checkIdle(null, physical));
+        busy(() -> fence.checkIdle(binding, " "));
+
+        // Idle ACTIVE session allows both fast idle precheck and authoritative fence acquire.
+        fence.checkIdle(binding, physical);
+        release(acquire());
+
+        // Turn in RECOVERY_BLOCKED blocks; COMPLETED allows.
+        turn();
+        jdbc.update("UPDATE ma_turn SET status = 'RECOVERY_BLOCKED'");
+        busy(() -> fence.checkIdle(binding, physical));
+        busy(this::acquire);
+        jdbc.update("UPDATE ma_turn SET status = 'COMPLETED'");
+        fence.checkIdle(binding, physical);
+        release(acquire());
+
+        // Unsettled user messages block; consumed / withdrawn allow.
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES ('tenant', ?, 'msg-1', 1, 1, 'actor', '[]', 'queued')",
+                session);
+        for (String state : List.of("queued", "claimed", "recovery_blocked")) {
+            jdbc.update("UPDATE ma_user_message SET state = ? WHERE message_id = 'msg-1'", state);
+            busy(() -> fence.checkIdle(binding, physical));
+            busy(this::acquire);
+        }
+        for (String settled : List.of("consumed", "withdrawn")) {
+            jdbc.update("UPDATE ma_user_message SET state = ? WHERE message_id = 'msg-1'", settled);
+            fence.checkIdle(binding, physical);
+            release(acquire());
+        }
+
+        // Unexpired or unparseable requested ACTION blocks; expired or settled ACTION allows.
+        Long dbNow = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+        assertThat(dbNow).isNotNull();
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id, revision, gmt_create,"
+                + " record_kind, state, action_id, action_version, options_json)"
+                + " VALUES ('tenant', ?, 'action', 'act-1', 1, 1, 'ACTION', 'requested', 'act-1', 1, ?)",
+                session, "{\"expiresAt\":" + (dbNow + 60_000L) + "}");
+        busy(() -> fence.checkIdle(binding, physical));
+        busy(this::acquire);
+        for (String badOptions : List.of("{}", "not-json")) {
+            jdbc.update("UPDATE ma_session_record SET options_json = ? WHERE record_id = 'act-1'", badOptions);
+            busy(() -> fence.checkIdle(binding, physical));
+            busy(this::acquire);
+        }
+        jdbc.update("UPDATE ma_session_record SET options_json = ? WHERE record_id = 'act-1'",
+                "{\"expiresAt\":" + (dbNow - 60_000L) + "}");
+        fence.checkIdle(binding, physical);
+        release(acquire());
+        jdbc.update("UPDATE ma_session_record SET state = 'settled', options_json = ? WHERE record_id = 'act-1'",
+                "{\"expiresAt\":" + (dbNow + 60_000L) + "}");
+        fence.checkIdle(binding, physical);
+        release(acquire());
+
+        // IMPORTING session blocks; ACTIVE allows.
+        jdbc.update("UPDATE ma_session SET status = 'IMPORTING' WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        busy(() -> fence.checkIdle(binding, physical));
+        busy(this::acquire);
+        jdbc.update("UPDATE ma_session SET status = 'ACTIVE' WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        fence.checkIdle(binding, physical);
+        release(acquire());
+
+        // PENDING SESSION_COMMAND receipt blocks; COMPLETED allows.
+        jdbc.update("INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref,"
+                + " scope_id, idempotency_key, idempotency_digest, request_digest, state, session_id, gmt_create,"
+                + " gmt_modified) VALUES (?, 'SESSION_COMMAND', 'tenant', 'SESSION', ?, ?, 'cmd-pending', ?, ?,"
+                + " 'PENDING', ?, 1, 1)",
+                "r".repeat(64), ("tenant:" + session).getBytes(StandardCharsets.UTF_8),
+                session.getBytes(StandardCharsets.UTF_8), "d".repeat(64), "sha256:" + "e".repeat(64), session);
+        busy(() -> fence.checkIdle(binding, physical));
+        busy(this::acquire);
+        jdbc.update("UPDATE ma_request_receipt SET state = 'COMPLETED' WHERE receipt_key = ?", "r".repeat(64));
+        fence.checkIdle(binding, physical);
+        release(acquire());
     }
 }

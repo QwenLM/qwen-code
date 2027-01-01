@@ -181,10 +181,35 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
                     Map.of("v", 1, "head", "a".repeat(40), "refsVersion", "b".repeat(64), "branches", List.of(), "remotes", List.of())));
             assertThat(inspect(context, "refs").path("operation").asText()).isEqualTo("refs");
             assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor",
-                    Map.of("operation", "switchBranch"))).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    Map.of("operation", "fetch"))).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                         assertThat(error.getStatus()).isEqualTo(409);
                         assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
                     });
+            var switchRequest = Map.<String, Object>of("workspaceId", workspace, "cwdRelative", ".",
+                    "operation", "switchBranch", "target", "a".repeat(64), "requestId", "switch-1",
+                    "name", "topic", "expectedHead", "b".repeat(40), "refsVersion", "c".repeat(64));
+            assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor", switchRequest))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+                    });
+            when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("switchBranch"))).thenReturn(1);
+            assertThat(summary(context).gitOperations()).containsExactly("preview", "stage", "refs", "createBranch", "switchBranch");
+            assertThat(capabilities.session("tenant", "actor", null)).isEmpty();
+            assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor",
+                    Map.of("sessionId", "session-1", "operation", "switchBranch")))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+                    });
+            when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("refs"))).thenReturn(0);
+            assertThat(summary(context).gitOperations()).containsExactly("preview", "stage");
+            assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor", switchRequest))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+                    });
+            when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("refs"))).thenReturn(1);
             assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor",
                     Map.of("sessionId", "session-1", "operation", "preview"))).isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));

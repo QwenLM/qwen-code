@@ -9,7 +9,7 @@ import java.util.function.Supplier;
 
 public interface WorkspaceGitCapabilities {
     Set<String> ALLOWED_OPERATIONS = Set.of("preview", "stage", "unstage", "commit", "refs",
-            "createBranch", "addRemote", "setRemote", "removeRemote");
+            "createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote");
 
     List<String> workspace(String tenant, String actor, String workspaceId, String cwd);
 
@@ -42,6 +42,7 @@ public interface WorkspaceGitCapabilities {
                 || !binding.getCwdRelative().equals(tree.cwdRelative())) {
             return clean;
         }
-        return clean.withGitOperations(sanitize(() -> capabilities.session(session.tenantId(), actor, clean)));
+        return clean.withGitOperations(sanitize(() -> capabilities.session(session.tenantId(), actor, clean)).stream()
+                .filter(operation -> !"switchBranch".equals(operation)).toList());
     }
 }

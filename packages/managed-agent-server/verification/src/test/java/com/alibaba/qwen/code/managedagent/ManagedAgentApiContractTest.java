@@ -4166,8 +4166,11 @@ class ManagedAgentApiContractTest {
 
     @Test
     void webShellGitOperationsEnumMatchesProviderAllowlist() {
+        assertThat(WorkspaceGitCapabilities.ALLOWED_OPERATIONS).contains("switchBranch");
         assertThat(CONTRACT.node("/components/schemas/WebShellGitOperations/items/enum"))
-                .extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
+                .extracting(JsonNode::asText)
+                .contains("switchBranch")
+                .containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
     }
 
     @Test

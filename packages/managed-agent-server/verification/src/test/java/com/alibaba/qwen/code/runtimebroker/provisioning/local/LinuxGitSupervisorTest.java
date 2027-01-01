@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -9,9 +10,11 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -57,6 +60,12 @@ class LinuxGitSupervisorTest {
     void refusesPersistentPopulation() throws Exception {
         when(group.empty()).thenReturn(false);
         assertThrows(IllegalStateException.class, () -> LinuxGitSupervisor.awaitEmpty(group, Duration.ofMillis(50)));
+    }
+
+    @Test
+    void defaultReserveSwitchBranchFailsClosed() {
+        var supervisor = mock(LocalGitSupervisor.class, CALLS_REAL_METHODS);
+        assertThrows(IllegalStateException.class, () -> supervisor.reserveSwitchBranch(Path.of("/repo")));
     }
 
     @Test
@@ -113,6 +122,7 @@ class LinuxGitSupervisorTest {
             withWorker("printf ok", supervisor -> {
                 assertThrows(IllegalStateException.class, () -> supervisor.read(null, new byte[0]));
                 assertThrows(IllegalStateException.class, () -> supervisor.reserve(null));
+                assertThrows(IllegalStateException.class, () -> supervisor.reserveSwitchBranch(null));
                 assertEquals(2, supervisor.capabilities().length);
             });
             verify(group).prepare(argThat(builder -> builder.command().getLast().equals("--help")));
@@ -126,7 +136,112 @@ class LinuxGitSupervisorTest {
             withWorker("exit 0", supervisor -> {
                 assertThrows(IllegalStateException.class, () -> supervisor.reserve(alias));
                 assertThrows(IllegalStateException.class, () -> supervisor.reserve(linked));
+                assertThrows(IllegalStateException.class, () -> supervisor.reserveSwitchBranch(alias));
+                assertThrows(IllegalStateException.class, () -> supervisor.reserveSwitchBranch(linked));
             });
+        }
+
+        @Test
+        void switchBranchReadPlanRemainsStrictlyReadOnly() throws IOException {
+            byte[] switchPlan = ("{\"protocolVersion\":1,\"operation\":\"probe\",\"root\":\"/checkout\","
+                    + "\"cwdRelative\":\".\",\"allowedRoots\":[\"/checkout\"],"
+                    + "\"gitPlan\":{\"protocolVersion\":1,\"phase\":\"prepare\","
+                    + "\"input\":{\"operation\":\"switchBranch\",\"name\":\"topic\"}}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            withWorker("printf ok", supervisor -> assertEquals(2, supervisor.read(checkout, switchPlan).length));
+            var captor = ArgumentCaptor.forClass(ProcessBuilder.class);
+            verify(group).prepare(captor.capture());
+            List<String> command = captor.getValue().command();
+            assertTrue(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
+            assertFalse(command.contains("--bind"));
+            assertTrue(command.contains("--unshare-net"));
+        }
+
+        @Test
+        void standardReserveKeepsCheckoutReadOnlyWithWritableGitDir() throws IOException {
+            withWorker("printf ok", supervisor -> {
+                try (var standard = supervisor.reserve(checkout)) {
+                    assertEquals(2, standard.dispatch(new byte[1]).length);
+                    assertTrue(standard.sealed());
+                }
+            });
+            var captor = ArgumentCaptor.forClass(ProcessBuilder.class);
+            verify(group).prepare(captor.capture());
+            List<String> command = captor.getValue().command();
+            assertTrue(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
+            assertTrue(hasFlagTriple(command, "--bind", checkout.resolve(".git").toString(), "/checkout/.git"));
+            assertFalse(hasFlagTriple(command, "--bind", checkout.toString(), "/checkout"));
+            assertTrue(command.contains("--unshare-net"));
+        }
+
+        @Test
+        void switchBranchReserveMountsWritableCheckoutWithoutNetworkOrEgress() throws IOException {
+            byte[] switchWrite = ("{\"protocolVersion\":1,\"operation\":\"probe\",\"nodeId\":\"local-files\","
+                    + "\"root\":\"/checkout\",\"cwdRelative\":\".\",\"allowedRoots\":[\"/checkout\"],"
+                    + "\"stateDirectory\":\"/tmp/state\",\"localRootIdentity\":{\"device\":\"1\",\"inode\":\"2\"},"
+                    + "\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"switchBranch\",\"name\":\"topic\","
+                    + "\"expectedHead\":\"" + "a".repeat(40) + "\",\"refsVersion\":\"" + "b".repeat(64) + "\"}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            withWorker("printf ok", supervisor -> {
+                try (var switchDomain = supervisor.reserveSwitchBranch(checkout)) {
+                    assertEquals(2, switchDomain.dispatch(switchWrite).length);
+                    assertTrue(switchDomain.sealed());
+                }
+            });
+            var captor = ArgumentCaptor.forClass(ProcessBuilder.class);
+            verify(group).prepare(captor.capture());
+            List<String> command = captor.getValue().command();
+            assertTrue(hasFlagTriple(command, "--bind", checkout.toString(), "/checkout"));
+            assertFalse(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
+            assertTrue(command.contains("--unshare-net"));
+            assertTrue(hasFlagPair(command, "--cap-drop", "ALL"));
+            assertTrue(hasFlagTriple(command, "--ro-bind", "/worker-image", "/"));
+            assertTrue(hasFlagPair(command, "--tmpfs", "/tmp"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+                "{}",
+                "not-json",
+                "{\"gitPlan\":{\"protocolVersion\":1,\"phase\":\"prepare\",\"input\":{\"operation\":\"switchBranch\"}}}",
+                "{\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"createBranch\",\"name\":\"topic\"}}",
+                "{\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"fetch\"}}",
+                "{\"gitIndex\":{\"protocolVersion\":1,\"operation\":\"stage\"}}",
+                "{\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"switchBranch\"},\"gitPlan\":{\"phase\":\"prepare\"}}",
+                "{\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"switchBranch\"},\"sessionFileScope\":{\"worktreeId\":\"wt\"}}",
+                "{\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"switchBranch\"},\"egressSocket\":\"/tmp/egress.sock\"}",
+                "{\"root\":\"/etc\",\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"switchBranch\"}}",
+                "{\"gitRefs\":{\"operation\":\"createBranch\",\"operation\":\"switchBranch\"}}",
+                "{\"gitRefs\":{\"operation\":\"switchBranch\"}}{\"gitPlan\":{}}",
+                "{\"gitRefs\":{\"operation\":\"switchBranch\",\"remoteUrl\":\"https://example.com/repo.git\"}}"
+        })
+        void rejectsNonOfflineSwitchBranchPayloadsBeforeLaunch(String payload) throws IOException {
+            withWorker("exit 0", supervisor -> {
+                try (var domain = supervisor.reserveSwitchBranch(checkout)) {
+                    assertThrows(IllegalStateException.class,
+                            () -> domain.dispatch(payload.getBytes(StandardCharsets.UTF_8)));
+                    assertFalse(domain.sealed());
+                }
+            });
+            verify(group, never()).prepare(any());
+        }
+
+        private boolean hasFlagPair(List<String> command, String flag, String value) {
+            for (int i = 0; i + 1 < command.size(); i++) {
+                if (flag.equals(command.get(i)) && value.equals(command.get(i + 1))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean hasFlagTriple(List<String> command, String flag, String source, String target) {
+            for (int i = 0; i + 2 < command.size(); i++) {
+                if (flag.equals(command.get(i)) && source.equals(command.get(i + 1)) && target.equals(command.get(i + 2))) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @ParameterizedTest

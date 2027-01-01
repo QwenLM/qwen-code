@@ -63,10 +63,24 @@ public final class WorkspaceGitWitness {
         }
 
         String reserve(Path root) {
+            return reserve(root, false);
+        }
+
+        String reserveSwitchBranch(Path root) {
+            return reserve(root, true);
+        }
+
+        private String reserve(Path root, boolean switchBranch) {
             if (active.get() != this || cancelled || domain != null) {
                 throw unavailable();
             }
-            domain = supervisor.reserve(root);
+            LocalGitSupervisor.Domain reserved = switchBranch
+                    ? supervisor.reserveSwitchBranch(root)
+                    : supervisor.reserve(root);
+            if (reserved == null) {
+                throw unavailable();
+            }
+            domain = reserved;
             return domain.id();
         }
 

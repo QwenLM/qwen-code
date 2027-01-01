@@ -21,6 +21,14 @@ public interface LocalGitSupervisor {
     /** Requires a non-null checkout. Caller must close the returned Domain on success, failure or skip. */
     Domain reserve(Path checkout);
 
+    /**
+     * Reserves a single-use domain for an offline {@code switchBranch} write that updates
+     * {@code /checkout} in addition to {@code /checkout/.git}. Fails closed unless implemented.
+     */
+    default Domain reserveSwitchBranch(Path checkout) {
+        throw new IllegalStateException("Local Git supervision unavailable.");
+    }
+
     interface Domain extends AutoCloseable {
         String id();
 
