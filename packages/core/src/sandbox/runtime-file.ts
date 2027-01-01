@@ -23,6 +23,9 @@ export function captureRuntimeFileVersion(
 ): SandboxFileVersion | null | undefined {
   if (!executionLauncherEnabled && !config.getShellExecutionSandbox?.())
     return undefined;
+  // A scoped provider owns the file version and may use a different namespace.
+  if (executionLauncherEnabled && config.getFileSystemService().textFileIo)
+    return undefined;
   return getSandboxFileVersion(filePath);
 }
 

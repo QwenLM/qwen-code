@@ -11,7 +11,10 @@ import os from 'node:os';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
-import { StandardFileSystemService } from '../services/fileSystemService.js';
+import {
+  type TextFileIo,
+  StandardFileSystemService,
+} from '../services/fileSystemService.js';
 import { FileReadCache } from '../services/fileReadCache.js';
 import { WriteFileTool } from '../tools/write-file.js';
 import { EditTool } from '../tools/edit.js';
@@ -20,6 +23,12 @@ import { captureRuntimeFileVersion, writeRuntimeFile } from './runtime-file.js';
 import { writeSandboxFile } from './file-worker-client.js';
 import { getSandboxFileVersion } from './file-version.js';
 
+const launcher = vi.hoisted(() => ({ enabled: false }));
+vi.mock('../utils/execution-launcher.js', () => ({
+  get executionLauncherEnabled() {
+    return launcher.enabled;
+  },
+}));
 vi.mock('./file-worker-client.js', () => ({ writeSandboxFile: vi.fn() }));
 vi.mock('../telemetry/loggers.js', () => ({ logFileOperation: vi.fn() }));
 
@@ -30,6 +39,7 @@ describe('runtime file mutation routing', () => {
   let config: Config;
   const trackEdit = vi.fn();
   beforeEach(() => {
+    launcher.enabled = false;
     vi.restoreAllMocks();
     vi.mocked(writeSandboxFile).mockReset();
     trackEdit.mockReset();
@@ -61,6 +71,43 @@ describe('runtime file mutation routing', () => {
     } as unknown as Config;
   });
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it.each(['write', 'edit'] as const)(
+    'leaves a scoped %s to the provider even if the local path is a directory',
+    async (kind) => {
+      launcher.enabled = true;
+      // Match the managed provider worker. It does not use the local read cache.
+      vi.spyOn(config, 'getFileReadCacheDisabled').mockReturnValue(true);
+      vi.spyOn(config, 'getShellExecutionSandbox').mockReturnValue(undefined);
+      const file = path.join(root, 'provider-file');
+      fs.mkdirSync(file);
+      const sample = path.join(root, 'synthetic-stats');
+      fs.writeFileSync(sample, 'created');
+      const write = vi.fn(async () => fs.statSync(sample));
+      const io: TextFileIo = {
+        inspect: async () => ({ kind: 'missing' }),
+        withMutation: async (_path, _signal, operation) =>
+          operation({ original: { kind: 'missing' }, write }),
+      };
+      Object.assign(service, { textFileIo: io });
+      const tool =
+        kind === 'write'
+          ? new WriteFileTool(config).build({
+              file_path: file,
+              content: 'created',
+            })
+          : new EditTool(config).build({
+              file_path: file,
+              old_string: '',
+              new_string: 'created',
+            });
+      const result = await tool.execute(new AbortController().signal);
+      expect(result.error).toBeUndefined();
+      expect(write).toHaveBeenCalledOnce();
+      expect(writeSandboxFile).not.toHaveBeenCalled();
+      expect(fs.readdirSync(file)).toEqual([]);
+    },
+  );
 
   it('retains the ordinary delegated filesystem and provenance without policy', async () => {
     vi.spyOn(config, 'getShellExecutionSandbox').mockReturnValue(undefined);
