@@ -599,10 +599,6 @@ export function WorkspaceBindingCreator({
     modelPresets.some(
       (item) => item.agentId === binding.agentId && !item.modelId,
     );
-  const reservedPresetKeys = new Set<string>([
-    ...(includeDefaultPreset ? [binding.agentId] : []),
-    ...otherAgentPresets.map((item) => item.modelId ?? item.agentId),
-  ]);
   const effectivePresets: readonly ManagedModelPreset[] =
     catalogModels !== null
       ? [
@@ -618,13 +614,11 @@ export function WorkspaceBindingCreator({
                 },
               ]
             : []),
-          ...catalogModels
-            .filter((item) => !reservedPresetKeys.has(item.modelId))
-            .map((item) => ({
-              agentId: binding.agentId,
-              modelId: item.modelId,
-              label: item.label,
-            })),
+          ...catalogModels.map((item) => ({
+            agentId: binding.agentId,
+            modelId: item.modelId,
+            label: item.label,
+          })),
           ...otherAgentPresets,
         ]
       : modelPresets;

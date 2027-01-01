@@ -997,6 +997,9 @@ export function SettingsMessage({
     if (pending) {
       withdrawNavigation(pending);
       pendingFocusActionRef.current = null;
+      if (pendingFocusNonceRef.current !== undefined) {
+        handledFocusNonceRef.current = pendingFocusNonceRef.current;
+      }
       if (promptedFocusNonceRef.current === pendingFocusNonceRef.current) {
         promptedFocusNonceRef.current = undefined;
       }

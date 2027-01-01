@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -239,7 +238,7 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     expect(onCreated).toHaveBeenCalledWith('session-1', 'ws-a');
   });
 
-  it('deduplicates colliding catalog modelIds against server default and other-agent presets', async () => {
+  it('keeps namespaced catalog models that reuse default or other-agent ids', async () => {
     const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-2' });
     const getSession = vi.fn().mockResolvedValue({
       sessionId: 'session-2',
@@ -273,6 +272,8 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual([
       k('qwen-code'),
+      k('qwen-code', 'qwen-code'),
+      k('qwen-code', 'shared-id'),
       k('qwen-code', 'model-c'),
       k('other-agent', 'shared-id'),
     ]);

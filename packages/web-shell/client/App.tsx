@@ -13192,7 +13192,19 @@ export function App({
       const signature = externalSplitSignature;
       let ran = false;
       let opened = false;
-      const withdraw = guardLeave(() => {
+      let cancelled = false;
+      const registerEqualityGuard = (action: () => void) => {
+        let withdrawal = () => {};
+        withdrawal = guardLeave(action, () => {
+          cancelled = true;
+          if (withdrawSplitGuardRef.current === withdrawal) {
+            withdrawSplitGuardRef.current = null;
+            rearmSplitGuardRef.current = null;
+          }
+        });
+        return withdrawal;
+      };
+      const withdraw = registerEqualityGuard(() => {
         ran = true;
         if (!canLeaveRef.current()) return;
         if (externalSplitSignatureRef.current !== signature) return;
@@ -13202,12 +13214,13 @@ export function App({
         withdrawSplitGuardRef.current = withdraw;
         const rearm = () => {
           if (
+            cancelled ||
             externalSplitSignatureRef.current !== signature ||
             withdrawSplitGuardRef.current !== null
           ) {
             return;
           }
-          const nextWithdraw = guardLeave(() => {
+          const nextWithdraw = registerEqualityGuard(() => {
             if (externalSplitSignatureRef.current !== signature) return;
             openSplitViewInternal(normalizedRequested);
           });

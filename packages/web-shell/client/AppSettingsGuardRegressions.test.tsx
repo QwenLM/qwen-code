@@ -521,8 +521,15 @@ describe('App settings leave-guard regressions', () => {
     const onClick = vi.fn();
     const item = { ...controlledSidebar().primaryNav.customItems[0], onClick };
     const spy = vi.spyOn(sidebarModule, 'WebShellSidebar');
+    window.history.replaceState(null, '', '/settings');
     try {
-      const { container } = renderApp({ sidebar: controlledSidebar() });
+      const props = {
+        sidebar: controlledSidebar(),
+        splitSessionIds: ['session-1'],
+        onSplitSessionIdsChange: vi.fn(),
+        shellRef: createRef<WebShellApi>(),
+      };
+      const { container } = renderApp(props, undefined, false, true);
       await flush();
       await openSettings(container);
       let guard = captureGuard();
@@ -537,14 +544,18 @@ describe('App settings leave-guard regressions', () => {
       act(() => spy.mock.lastCall![0].onSelectCustomItem?.(item));
       expect(onClick).not.toHaveBeenCalled();
       guard = captureGuard();
+      act(() => props.shellRef.current?.openSplitView());
+      expect(guard.cancel).toBeDefined();
+      guard = captureGuard();
       act(() => {
         window.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
       });
-      expect(guard.action).toBeDefined();
+      expect(window.location.pathname).toBe('/settings');
     } finally {
       spy.mockRestore();
+      window.history.replaceState(null, '', '/');
     }
   });
 });

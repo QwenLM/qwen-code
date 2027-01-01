@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { MutableRefObject } from 'react';
@@ -12,7 +11,6 @@ import {
   useSettingsPanelNavigation,
   type SettingsNavigationSyncController,
 } from '../../hooks/use-settings-panel-navigation';
-
 describe('useSettingsPanelNavigation focus deep links', () => {
   it('does not queue category, scope, focus or status changes when leaving is denied', () => {
     const setDaemonStatusTabRequest = vi.fn();
@@ -46,7 +44,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     expect(setDaemonStatusTabRequest).not.toHaveBeenCalled();
     expect(closeMobileDrawer).not.toHaveBeenCalled();
   });
-
   it('preserves the last settings scope across a status round trip', () => {
     const openPanel = vi.fn(() => true);
     const closeMobileDrawer = vi.fn();
@@ -54,7 +51,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     const navigationRef: MutableRefObject<
       SettingsNavigationSyncController | undefined
     > = { current: undefined };
-
     const { result, rerender } = renderHook(
       ({ activePanel }: { activePanel: string | null }) =>
         useSettingsPanelNavigation({
@@ -68,18 +64,15 @@ describe('useSettingsPanelNavigation focus deep links', () => {
         }),
       { initialProps: { activePanel: 'settings' as string | null } },
     );
-
     act(() => {
       result.current.handleSettingsNavigationChange({ scope: 'user' });
     });
     expect(result.current.settingsInitialScope).toBe('user');
-
     act(() => {
       result.current.handleOpenDaemonStatus();
     });
     rerender({ activePanel: 'status' });
     expect(result.current.settingsInitialScope).toBeUndefined();
-
     act(() => {
       result.current.handleOpenSettingTarget({
         category: 'General',
@@ -87,7 +80,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
       });
     });
     rerender({ activePanel: 'settings' });
-
     expect(openPanel).toHaveBeenLastCalledWith('settings', {
       category: 'General',
       scope: 'user',
@@ -99,7 +91,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
       nonce: 1,
     });
   });
-
   it('guards only panel-leaving links and opens Settings in place', () => {
     const openPanel = vi.fn(() => true);
     const setDaemonStatusTabRequest = vi.fn();
@@ -188,7 +179,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     const navigationRef: MutableRefObject<
       SettingsNavigationSyncController | undefined
     > = { current: undefined };
-
     const { result } = renderHook(() =>
       useSettingsPanelNavigation({
         activePanel: 'settings',
@@ -200,12 +190,10 @@ describe('useSettingsPanelNavigation focus deep links', () => {
         setDaemonStatusTabRequest: vi.fn(),
       }),
     );
-
     act(() => {
       result.current.handleSettingsNavigationChange({ scope: 'user' });
     });
     expect(result.current.settingsInitialScope).toBe('user');
-
     act(() => {
       result.current.handleOpenSettingTarget({
         category: 'Model',
@@ -213,7 +201,6 @@ describe('useSettingsPanelNavigation focus deep links', () => {
         scope: 'workspace',
       });
     });
-
     expect(openPanel).toHaveBeenLastCalledWith('settings', {
       category: 'Model',
       scope: 'workspace',

@@ -355,12 +355,14 @@ describe('SettingsMessage managed model default draft guard', () => {
   it('withdraws a pending focus jump when the route returns to Model', async () => {
     const { container, rerender } = await renderManagedSettings();
     await chooseModel(container, 'Beta');
+    setSearchValue(container, 'temp');
     const focusRequest = { targetId: 'setting:some', nonce: 1 };
     await rerender({ initialCategory: 'General', focusRequest });
     expect(alertDialog()).not.toBeNull();
     await rerender({ initialCategory: 'Model', focusRequest });
     expect(alertDialog()).toBeNull();
     expect(indicator(container)).not.toBeNull();
+    expect(searchbox(container)?.value).toBe('temp');
   });
   it('does not replay a cancelled focusRequest after the draft is saved', async () => {
     const { container, rerender } = await renderManagedSettings();
