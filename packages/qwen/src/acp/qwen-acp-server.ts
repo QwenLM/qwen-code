@@ -1185,7 +1185,32 @@ export class QwenAcpServer extends AcpServer {
       shouldHideInheritedHistory: (sessionId) =>
         this.hiddenInheritedSessions.has(normalizeSessionId(sessionId)),
     };
-    const workspaceResourceHandler = createWorkspaceResourceHandler();
+    const workspaceResourceHandler = createWorkspaceResourceHandler({
+      listSessionTasks: () => {
+        const entries = [];
+        for (const sessionId of this.manager.getActiveSessionIds?.() ?? []) {
+          try {
+            const registry = this.getLiveTaskRegistry(
+              this.getLiveSession(sessionId),
+            );
+            if (!registry) continue;
+            const canonicalId = this.getLiveSessionCanonicalId(sessionId);
+            const tasks = registry
+              .all()
+              .filter(
+                (task) =>
+                  task.sessionId === undefined ||
+                  task.sessionId === 'default' ||
+                  normalizeSessionId(task.sessionId) === canonicalId,
+              );
+            entries.push({ sessionId, tasks });
+          } catch {
+            continue;
+          }
+        }
+        return entries;
+      },
+    });
     this.protocolHandlers = {
       [SERVE_STATUS_EXT_METHODS.channelPing]: async (request) =>
         handleChannelPing(request),
@@ -1628,6 +1653,12 @@ export class QwenAcpServer extends AcpServer {
               // Best-effort: an uninitialized taskRegistry or closing session
               // must not block model-provider reload on subscription sign-out.
             }
+          },
+          resetModelRouting: (sessionId) => {
+            this.manager
+              .get?.(sessionId)
+              ?.peekQueryRunner?.()
+              ?.refreshRuntimeContext?.({ resetModelRouting: true });
           },
           emitModelUpdate: (sessionId, payload) => {
             const sessionKey = normalizeSessionId(sessionId);

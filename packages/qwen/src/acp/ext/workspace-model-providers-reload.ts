@@ -15,6 +15,7 @@ import {
   QwenSubscriptionSession,
   type Config,
 } from '@qwen-code/core';
+import { applyAuxModelRouting } from '../../legacy-providers.js';
 import { asWireRecord } from '../child-protocol.js';
 
 export { QWEN_SUBSCRIPTION_PROVIDER_ID };
@@ -33,6 +34,7 @@ export interface WorkspaceModelProvidersReloadHost {
   getSessionConfig(sessionId: string): Config | undefined;
   cancelActiveTurn?: (sessionId: string) => Promise<void>;
   stopBackgroundTasks?: (sessionId: string) => Promise<void>;
+  resetModelRouting?: (sessionId: string) => void | Promise<void>;
   emitModelUpdate?: (
     sessionId: string,
     payload: { currentModelId: string; subscriptionSignedOut?: boolean },
@@ -72,14 +74,45 @@ async function applyRefreshedSubscriptionModels(
   }
   const merged = (config.getLoadedSettings?.()?.merged ??
     config.getSettings?.()) as
-    | { providers?: unknown; model?: { name?: unknown } }
+    | ({
+        providers?: unknown;
+        model?: { name?: unknown };
+      } & Record<string, unknown>)
     | undefined;
   const existingProviders = isRecord(merged?.providers) ? merged.providers : {};
   const entry = buildQwenSubscriptionProviderEntry(models);
-  await config.replaceCustomProviderSettings({
+  const existingSub = existingProviders[entry.providerId];
+  const existingRouting =
+    isRecord(existingSub) && isRecord(existingSub['routing'])
+      ? existingSub['routing']
+      : undefined;
+  const modelSet = new Set(models);
+  const providerPrefix = `${entry.providerId}/`;
+  const preservedRouting = existingRouting
+    ? Object.fromEntries(
+        Object.entries(existingRouting).filter(([, target]) => {
+          if (typeof target !== 'string') return false;
+          if (modelSet.has(target)) return true;
+          return (
+            target.startsWith(providerPrefix) &&
+            modelSet.has(target.slice(providerPrefix.length))
+          );
+        }),
+      )
+    : undefined;
+  const nextProviders: Record<string, unknown> = {
     ...existingProviders,
-    [entry.providerId]: entry.value,
-  });
+    [entry.providerId]: {
+      ...entry.value,
+      ...(preservedRouting && Object.keys(preservedRouting).length > 0
+        ? { routing: preservedRouting }
+        : {}),
+    },
+  };
+  if (merged) {
+    applyAuxModelRouting(nextProviders, merged);
+  }
+  await config.replaceCustomProviderSettings(nextProviders);
 
   // If settings.model.name points to a model only present in the refreshed
   // subscription catalog, adopt it now that the provider entry is live.
@@ -165,6 +198,7 @@ export async function handleWorkspaceModelProvidersReload(
           await host.stopBackgroundTasks?.(sessionId);
         }
         await config.reloadModelConfigFromDisk();
+        await host.resetModelRouting?.(sessionId);
         await config
           .getModelProviderManager?.()
           ?.listModels({ skipCache: true })
@@ -191,6 +225,7 @@ export async function handleWorkspaceModelProvidersReload(
           effectiveSubscriptionModels,
         );
       }
+      await host.resetModelRouting?.(sessionId);
       if (refreshModels) {
         await config
           .getModelProviderManager?.()
