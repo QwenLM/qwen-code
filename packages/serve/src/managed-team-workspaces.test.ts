@@ -74,23 +74,56 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       workspaceId: 'w',
       input: 'not allowed',
     }).expect(400);
-    expect(fetch).not.toHaveBeenCalled();
-    await post('members/set', a, grant).expect(200);
-    await post('query', m, { limit: 50 }).expect(200);
     await post('sessions/create', m, {
       idempotencyKey,
       workspaceId: 'w',
-    }).expect(200);
+      cwdRelative: '.',
+    }).expect(400);
+    expect(fetch).not.toHaveBeenCalled();
+    await post('members/set', a, grant).expect(200);
+    await post('query', m, { limit: 50 }).expect(200);
+    const selection = { workspaceId: 'w', idempotencyKey };
+    fetch.mockResolvedValueOnce(
+      Response.json({ workspaceId: 'w', defaultCwdRelative: 'example' }),
+    );
+    await post('sessions/create', m, selection).expect(200);
+    expect(String(fetch.mock.calls[2][0])).toBe(
+      'http://127.0.0.1:12345/api/agent/web-shell/v1/workspaces/get',
+    );
+    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+      workspaceId: 'w',
+    });
     expect(
       fetch.mock.calls.map(([, init]) =>
         new Headers(init?.headers).get('X-Qwen-Actor-Id'),
       ),
-    ).toEqual([admin.actorId, member.actorId, member.actorId]);
-    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+    ).toEqual([admin.actorId, member.actorId, member.actorId, member.actorId]);
+    expect(String(fetch.mock.calls[3][0])).toContain('/sessions/create');
+    expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
       agentId: 'qwen-code',
-      workspace: { workspaceId: 'w' },
+      workspace: { workspaceId: 'w', cwdRelative: 'example' },
       idempotencyKey,
     });
+    fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await post('sessions/create', m, selection).expect(404);
+    for (const result of [
+      { workspaceId: 'other', defaultCwdRelative: '.' },
+      { workspaceId: 'w' },
+    ]) {
+      fetch.mockResolvedValueOnce(Response.json(result));
+      await post('sessions/create', m, selection).expect(502);
+    }
+    expect(fetch).toHaveBeenCalledTimes(7);
+    fetch.mockImplementationOnce(async () => {
+      await api
+        .post('/team/auth/logout')
+        .auth(m, { type: 'bearer' })
+        .send({})
+        .expect(204);
+      return Response.json({ workspaceId: 'w', defaultCwdRelative: 'example' });
+    });
+    await post('sessions/create', m, selection).expect(401);
+    expect(fetch).toHaveBeenCalledTimes(8);
   } finally {
     fetch.mockRestore();
   }

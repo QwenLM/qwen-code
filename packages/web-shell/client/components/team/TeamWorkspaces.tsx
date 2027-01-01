@@ -92,7 +92,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
             },
             body: JSON.stringify(body),
             signal,
-            mode: 'same-origin',
+            // As in TeamLogin, keep the default mode so WebKit sends the real Origin under no-referrer.
             redirect: 'error',
             cache: 'no-store',
           });

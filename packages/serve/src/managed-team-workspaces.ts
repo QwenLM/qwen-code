@@ -33,6 +33,26 @@ export function mountTeamWorkspaces(
   config: TeamWorkspaceConfig,
 ) {
   const prefix = '/api/agent/web-shell/v1';
+  function post(path: string, actorId: string, payload: unknown) {
+    const body = Buffer.from(JSON.stringify(payload));
+    return fetch(new URL(path, config.javaUrl), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...signedManagedHeaders({
+          method: 'POST',
+          path,
+          body,
+          signingKey: config.signingKey,
+          tenantId: config.tenantId,
+          actorId,
+        }),
+      },
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    });
+  }
   function route(
     endpoint: string,
     path: string,
@@ -40,9 +60,9 @@ export function mountTeamWorkspaces(
     adminOnly = false,
   ) {
     router.post(endpoint, async (req, res) => {
-      const user = resolve(
-        /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '',
-      );
+      const token =
+        /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
+      const user = resolve(token);
       if (!user?.enabled) {
         res.status(401).json({ error: 'invalid_credentials' });
         return;
@@ -70,30 +90,38 @@ export function mountTeamWorkspaces(
       let payload = input.data;
       if (schema === create) {
         const { workspaceId, idempotencyKey } = create.parse(input.data);
+        const lookup = await post(`${prefix}/workspaces/get`, user.actorId, {
+          workspaceId,
+        });
+        if (!lookup.ok) {
+          await lookup.body?.cancel();
+          res.status(lookup.status).json({ error: 'workspace_request_failed' });
+          return;
+        }
+        const workspace = z
+          .object({
+            workspaceId: z.literal(workspaceId),
+            defaultCwdRelative: z.string().min(1),
+          })
+          .safeParse(await lookup.json());
+        if (!workspace.success) {
+          res.status(502).json({ error: 'workspace_request_failed' });
+          return;
+        }
+        if (resolve(token)?.actorId !== user.actorId) {
+          res.status(401).json({ error: 'invalid_credentials' });
+          return;
+        }
         payload = {
           agentId: config.agentId,
           idempotencyKey,
-          workspace: { workspaceId },
+          workspace: {
+            workspaceId,
+            cwdRelative: workspace.data.defaultCwdRelative,
+          },
         };
       }
-      const body = Buffer.from(JSON.stringify(payload));
-      const response = await fetch(new URL(path, config.javaUrl), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...signedManagedHeaders({
-            method: 'POST',
-            path,
-            body,
-            signingKey: config.signingKey,
-            tenantId: config.tenantId,
-            actorId: user.actorId,
-          }),
-        },
-        body,
-        redirect: 'error',
-        signal: AbortSignal.timeout(15000),
-      });
+      const response = await post(path, user.actorId, payload);
       if (!response.ok) {
         await response.body?.cancel();
         res.status(response.status).json({ error: 'workspace_request_failed' });

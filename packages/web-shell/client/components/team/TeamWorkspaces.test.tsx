@@ -100,12 +100,12 @@ it('paginates authorized workspaces and refreshes without management requests fo
   expect(screen.queryByText('Alpha')).toBeNull();
   expect(request).toHaveBeenCalledTimes(3);
   for (const [i, cursor] of [undefined, 'next', undefined].entries()) {
+    expect(request.mock.calls[i][1]).not.toHaveProperty('mode');
     expect(request).toHaveBeenNthCalledWith(
       i + 1,
       '/team/workspaces/query',
       expect.objectContaining({
         method: 'POST',
-        mode: 'same-origin',
         redirect: 'error',
         headers: {
           Authorization: 'Bearer test',
