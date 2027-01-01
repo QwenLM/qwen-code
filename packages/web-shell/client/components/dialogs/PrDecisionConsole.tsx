@@ -314,6 +314,9 @@ export function PrDecisionConsole({
   const [verificationBodyOpen, setVerificationBodyOpen] = useState(false);
   const [checksOpen, setChecksOpen] = useState<boolean | null>(null);
   const [discussionOpen, setDiscussionOpen] = useState(false);
+  const [retargetDefaultBranch, setRetargetDefaultBranch] = useState<
+    string | undefined
+  >(undefined);
 
   const loadGenRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -323,6 +326,7 @@ export function PrDecisionConsole({
   onDecisionMutatedRef.current = onDecisionMutated;
   const onDecisionLoadedRef = useRef(onDecisionLoaded);
   onDecisionLoadedRef.current = onDecisionLoaded;
+  const retargetDefaultBranchKeyRef = useRef<string | undefined>(undefined);
 
   const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
 
@@ -394,18 +398,23 @@ export function PrDecisionConsole({
     () => (decision ? toDialogPrInfo(pr, decision) : null),
     [pr, decision],
   );
+  const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
   const stackContext = useMemo(
     () =>
       dialogPr
-        ? deriveSessionPrStackRetargetContextForPr(stackSessions, {
-            number: dialogPr.number,
-            url: dialogPr.url,
-            headRefName: dialogPr.headRefName,
-            baseRefName: dialogPr.baseRefName,
-            state: dialogPr.state,
-          })
+        ? deriveSessionPrStackRetargetContextForPr(
+            stackSessions,
+            {
+              number: dialogPr.number,
+              url: dialogPr.url,
+              headRefName: dialogPr.headRefName,
+              baseRefName: dialogPr.baseRefName,
+              state: dialogPr.state,
+            },
+            defaultBranch ? { defaultBranch } : undefined,
+          )
         : undefined,
-    [dialogPr, stackSessions],
+    [defaultBranch, dialogPr, stackSessions],
   );
 
   const handleAfterMutation = useCallback(
@@ -480,6 +489,51 @@ export function PrDecisionConsole({
     }),
     [client, workspaceCwd, pr.number, selector],
   );
+
+  const dialogDefaultBranchKey = dialogPr
+    ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
+    : undefined;
+  useEffect(() => {
+    setRetargetDefaultBranch(undefined);
+    retargetDefaultBranchKeyRef.current = undefined;
+  }, [dialogDefaultBranchKey]);
+  useEffect(() => {
+    if (
+      !retargetSupported ||
+      !dialogPr ||
+      !dialogDefaultBranchKey ||
+      decision?.defaultBranch ||
+      retargetDefaultBranch ||
+      !stackContext?.isStackedTarget ||
+      retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
+    ) {
+      return;
+    }
+    retargetDefaultBranchKeyRef.current = dialogDefaultBranchKey;
+    let cancelled = false;
+    void Promise.resolve(retargetHandlers.getRetargetInfo(dialogPr))
+      .then((info) => {
+        if (cancelled) return;
+        const branch = info?.defaultBranch?.trim();
+        if (branch) setRetargetDefaultBranch(branch);
+      })
+      .catch(() => {
+        if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+          retargetDefaultBranchKeyRef.current = undefined;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    decision?.defaultBranch,
+    dialogDefaultBranchKey,
+    dialogPr,
+    retargetDefaultBranch,
+    retargetHandlers,
+    retargetSupported,
+    stackContext?.isStackedTarget,
+  ]);
 
   const dismissHandlers = useMemo<
     Pick<

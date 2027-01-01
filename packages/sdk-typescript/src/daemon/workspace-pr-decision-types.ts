@@ -96,6 +96,7 @@ export interface DaemonGitHubPrDecision {
   headSha?: string;
   headRefName?: string;
   baseRefName?: string;
+  defaultBranch?: string;
   isCrossRepository?: boolean;
   additions?: number;
   deletions?: number;
@@ -378,6 +379,7 @@ function isDaemonGitHubPrDecision(
     !isOptionalString(value['headSha']) ||
     !isOptionalString(value['headRefName']) ||
     !isOptionalString(value['baseRefName']) ||
+    !isOptionalString(value['defaultBranch']) ||
     !isOptionalBoolean(value['isCrossRepository']) ||
     (value['additions'] !== undefined &&
       !isNonNegativeInteger(value['additions'])) ||

@@ -611,8 +611,12 @@ export function PrPanelView({
   const [expandedReportIds, setExpandedReportIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [retargetDefaultBranch, setRetargetDefaultBranch] = useState<
+    string | undefined
+  >(undefined);
 
   const summaryTabRef = useRef<HTMLButtonElement>(null);
+  const retargetDefaultBranchKeyRef = useRef<string | undefined>(undefined);
   const decisionGenRef = useRef(0);
   const decisionAbortRef = useRef<AbortController | null>(null);
   const decisionResponseRef = useRef<DaemonGitHubPrDecisionResponse | null>(
@@ -1925,18 +1929,23 @@ export function PrPanelView({
         : null,
     [effectivePrUrl, decision],
   );
+  const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
   const stackContext = useMemo(
     () =>
       dialogPr
-        ? deriveSessionPrStackRetargetContextForPr(catalogSessions, {
-            number: dialogPr.number,
-            url: dialogPr.url,
-            headRefName: dialogPr.headRefName,
-            baseRefName: dialogPr.baseRefName,
-            state: dialogPr.state,
-          })
+        ? deriveSessionPrStackRetargetContextForPr(
+            catalogSessions,
+            {
+              number: dialogPr.number,
+              url: dialogPr.url,
+              headRefName: dialogPr.headRefName,
+              baseRefName: dialogPr.baseRefName,
+              state: dialogPr.state,
+            },
+            defaultBranch ? { defaultBranch } : undefined,
+          )
         : undefined,
-    [catalogSessions, dialogPr],
+    [catalogSessions, defaultBranch, dialogPr],
   );
 
   const handleAfterMutation = useCallback(
@@ -2040,6 +2049,51 @@ export function PrPanelView({
     }),
     [client, workspaceCwd, prNumber, selector],
   );
+
+  const dialogDefaultBranchKey = dialogPr
+    ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
+    : undefined;
+  useEffect(() => {
+    setRetargetDefaultBranch(undefined);
+    retargetDefaultBranchKeyRef.current = undefined;
+  }, [dialogDefaultBranchKey]);
+  useEffect(() => {
+    if (
+      !retargetSupported ||
+      !dialogPr ||
+      !dialogDefaultBranchKey ||
+      decision?.defaultBranch ||
+      retargetDefaultBranch ||
+      !stackContext?.isStackedTarget ||
+      retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
+    ) {
+      return;
+    }
+    retargetDefaultBranchKeyRef.current = dialogDefaultBranchKey;
+    let cancelled = false;
+    void Promise.resolve(retargetHandlers.getRetargetInfo(dialogPr))
+      .then((info) => {
+        if (cancelled) return;
+        const branch = info?.defaultBranch?.trim();
+        if (branch) setRetargetDefaultBranch(branch);
+      })
+      .catch(() => {
+        if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+          retargetDefaultBranchKeyRef.current = undefined;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    decision?.defaultBranch,
+    dialogDefaultBranchKey,
+    dialogPr,
+    retargetDefaultBranch,
+    retargetHandlers,
+    retargetSupported,
+    stackContext?.isStackedTarget,
+  ]);
 
   const runDirectAction = async (
     actionKey: string,

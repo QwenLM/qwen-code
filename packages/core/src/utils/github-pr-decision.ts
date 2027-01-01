@@ -155,6 +155,7 @@ export interface GitHubPullRequestDecision {
   headSha?: string;
   headRefName?: string;
   baseRefName?: string;
+  defaultBranch?: string;
   isCrossRepository?: boolean;
   additions?: number;
   deletions?: number;
@@ -196,6 +197,7 @@ const DECISION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: 
   viewer { login }
   repository(owner: $owner, name: $repo) {
     isFork
+    defaultBranchRef { name }
     viewerPermission
     mergeCommitAllowed
     squashMergeAllowed
@@ -1748,6 +1750,11 @@ export function parseGitHubPullRequestDecisionGraphQl(
   const author = normalizeLogin(authorRecord?.['login']) ?? 'ghost';
   const headRefName = normalizeRefName(pullRequest['headRefName']);
   const baseRefName = normalizeRefName(pullRequest['baseRefName']);
+  const defaultBranch = normalizeRefName(
+    isRecord(repository['defaultBranchRef'])
+      ? repository['defaultBranchRef']['name']
+      : undefined,
+  );
   const isCrossRepository =
     typeof pullRequest['isCrossRepository'] === 'boolean'
       ? pullRequest['isCrossRepository']
@@ -1806,6 +1813,7 @@ export function parseGitHubPullRequestDecisionGraphQl(
       ...(headSha ? { headSha } : {}),
       ...(headRefName ? { headRefName } : {}),
       ...(baseRefName ? { baseRefName } : {}),
+      ...(defaultBranch ? { defaultBranch } : {}),
       ...(isCrossRepository !== undefined ? { isCrossRepository } : {}),
       ...(additions !== undefined ? { additions } : {}),
       ...(deletions !== undefined ? { deletions } : {}),

@@ -110,7 +110,11 @@ async function openOverflowMenu() {
   await flush();
 }
 
-function stubRetargetRoutes() {
+function stubRetargetRoutes(
+  options: { baseRefName?: string; defaultBranch?: string } = {},
+) {
+  const baseRefName = options.baseRefName ?? 'feat/parent';
+  const defaultBranch = options.defaultBranch ?? 'main';
   workspaceJsonRequest.mockImplementation(
     (
       _selector: string,
@@ -124,9 +128,9 @@ function stubRetargetRoutes() {
           isCrossRepository: false,
           title: 'feat(web-shell): retarget files',
           headRefName: 'feat/child',
-          baseRefName: 'feat/parent',
-          defaultBranch: 'main',
-          branches: ['main', 'feat/parent'],
+          baseRefName,
+          defaultBranch,
+          branches: [defaultBranch, baseRefName],
           viewerLogin: 'wenshao',
           viewerCanUpdate: true,
         });
@@ -138,7 +142,7 @@ function stubRetargetRoutes() {
           title: 'feat(web-shell): retarget files',
           headSha: SAMPLE_HEAD_SHA,
           headRefName: 'feat/child',
-          baseRefName: 'feat/parent',
+          baseRefName,
           mergeable: 'mergeable',
           mergeStateStatus: 'clean',
           allowedMergeMethods: ['squash'],
@@ -157,15 +161,15 @@ function stubRetargetRoutes() {
       if (path.includes('/retarget') && init?.method === 'POST') {
         return Promise.resolve({
           retargeted: true,
-          previousBaseRefName: 'feat/parent',
-          baseRefName: 'main',
+          previousBaseRefName: baseRefName,
+          baseRefName: defaultBranch,
           headRefName: 'feat/child',
         });
       }
       return Promise.resolve(
         makeSampleDecisionResponse(
           {},
-          { headRefName: 'feat/child', baseRefName: 'feat/parent' },
+          { headRefName: 'feat/child', baseRefName },
         ),
       );
     },
@@ -348,5 +352,46 @@ describe('PrPanelView retarget support', () => {
 
     expect(container.textContent).toContain('new-base-file.ts');
     expect(container.textContent).not.toContain('old-base-file.ts');
+  });
+
+  it('clears the stack warning when retarget-info reports the base is the default branch', async () => {
+    stubRetargetRoutes({ baseRefName: 'stable', defaultBranch: 'stable' });
+    mount([
+      {
+        sessionId: 's-promotion',
+        workspaceCwd: '/repo',
+        displayName: 'Promotion',
+        prs: [
+          {
+            number: 101,
+            url: 'https://github.com/org/repo/pull/101',
+            state: 'merged',
+            headRefName: 'stable',
+            baseRefName: 'production',
+          },
+        ],
+      },
+      {
+        sessionId: 's-displayed',
+        workspaceCwd: '/repo',
+        displayName: 'Displayed',
+        prs: [
+          {
+            number: 108,
+            url: SAMPLE_PR_URL,
+            state: 'open',
+            headRefName: 'feat/child',
+            baseRefName: 'stable',
+          },
+        ],
+      },
+    ] as never);
+    await flush();
+    await flush();
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    expect(
+      document.body.querySelector('[data-web-shell-merge-pr-stack-warning]'),
+    ).toBeNull();
   });
 });

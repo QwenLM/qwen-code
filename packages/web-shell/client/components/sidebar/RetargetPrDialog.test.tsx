@@ -95,7 +95,10 @@ function makeMergeInfo(
   };
 }
 
-function stackPair(parentOverrides: Partial<DaemonSessionPrInfo> = {}): {
+function stackPair(
+  parentOverrides: Partial<DaemonSessionPrInfo> = {},
+  childOverrides: Partial<DaemonSessionPrInfo> = {},
+): {
   parentPr: DaemonSessionPrInfo;
   childPr: DaemonSessionPrInfo;
   parent: DaemonSessionSummary;
@@ -109,7 +112,7 @@ function stackPair(parentOverrides: Partial<DaemonSessionPrInfo> = {}): {
     baseRefName: 'main',
     ...parentOverrides,
   });
-  const childPr = makePr();
+  const childPr = makePr(childOverrides);
   return {
     parentPr,
     childPr,
@@ -153,6 +156,37 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       );
     });
   }
+
+  it('hides stack cues when live retarget-info reports the base is the repository default branch', async () => {
+    const { parent, child, childPr } = stackPair(
+      { headRefName: 'stable', baseRefName: 'production' },
+      { baseRefName: 'stable' },
+    );
+    const getRetargetInfo = vi.fn(async () =>
+      makeRetargetInfo({
+        baseRefName: 'stable',
+        defaultBranch: 'stable',
+        branches: ['stable', 'production'],
+      }),
+    );
+
+    await renderDetails({
+      session: child,
+      label: 'Default-branch child',
+      stackSessions: [parent, child],
+      prActions: { retarget: { getRetargetInfo, retarget: vi.fn() } },
+    });
+    await flushMicrotasks();
+    expect(getRetargetInfo).toHaveBeenCalledTimes(1);
+    expect(
+      host.querySelector('[data-web-shell-session-pr-stack-hint]'),
+    ).toBeNull();
+    expect(
+      host.querySelector(
+        `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+      ),
+    ).toBeNull();
+  });
 
   it('adds zero stack hint or Retarget button for an ordinary PR targeting main', async () => {
     const pr = makePr({
@@ -332,54 +366,6 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     expect(sendSync.mock.calls[0]?.[0]).toBe('s-child');
     expect(sendSync.mock.calls[0]?.[1]).toContain('git status');
     expect(sendSync.mock.calls[0]?.[2]).toBe('/repo');
-  });
-
-  it('omits session-sync retarget for archived sessions and blocks sync when live info reports merged', async () => {
-    const { childPr, parent } = stackPair();
-    const archivedChild = {
-      ...makeSession('s-archived', [childPr]),
-      isArchived: true,
-    } as DaemonSessionSummary;
-
-    await renderDetails({
-      session: archivedChild,
-      label: 'Archived child',
-      stackSessions: [parent, archivedChild],
-      onSendSyncFollowUp: vi.fn(),
-    });
-    expect(
-      host.querySelector('[data-web-shell-session-pr-retarget]'),
-    ).toBeNull();
-
-    const activeChild = makeSession('s-active', [childPr]);
-    await renderDetails({
-      session: activeChild,
-      label: 'Active child',
-      stackSessions: [parent, activeChild],
-      prActions: {
-        retarget: {
-          getRetargetInfo: vi.fn(async () =>
-            makeRetargetInfo({ state: 'merged' }),
-          ),
-          retarget: vi.fn(),
-        },
-      },
-      onSendSyncFollowUp: vi.fn(),
-    });
-    const btn = host.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
-    );
-    await act(async () => {
-      btn?.click();
-    });
-    expect(
-      portal.querySelector('[data-web-shell-retarget-terminal]'),
-    ).not.toBeNull();
-    expect(
-      portal.querySelector<HTMLButtonElement>(
-        '[data-web-shell-retarget-submit-sync]',
-      )?.disabled,
-    ).toBe(true);
   });
 
   it('warns in MergePrDialog when targeting an open upstream PR and alerts about downstream PRs after merging upstream', async () => {

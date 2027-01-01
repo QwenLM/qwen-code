@@ -186,6 +186,11 @@ describe('session-pr-stack-context', () => {
     expect(unsafe).not.toContain('fix/a`b');
     expect(unsafe).not.toContain('agent-injected');
     expect(unsafe).toContain('repository default branch');
+    for (const invalid of ['feat/a..b', 'feat/a.lock']) {
+      const prompt = buildManualRetargetSyncPrompt(target, invalid);
+      expect(prompt).not.toContain(invalid);
+      expect(prompt).toContain('repository default branch');
+    }
   });
 
   it('treats the resolved repository default branch as trunk when provided', () => {

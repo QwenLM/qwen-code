@@ -15,6 +15,7 @@ import {
 } from 'react';
 import type {
   DaemonSessionPrInfo,
+  DaemonSessionPrRetargetInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -685,6 +686,36 @@ export function SessionDetailsContent({
     !readOnly && stackSessions === undefined && (session.prs?.length ?? 0) > 0,
   );
   const effectiveStackSessions = stackSessions ?? cachedCatalogSessions;
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const [stackDefaultBranchByPrUrl, setStackDefaultBranchByPrUrl] = useState<
+    Record<string, string>
+  >({});
+  const stackRetargetInfoCacheRef = useRef(
+    new Map<
+      string,
+      { promise: Promise<DaemonSessionPrRetargetInfo>; consumed: boolean }
+    >(),
+  );
+  const effectivePrActions = useMemo<
+    SessionPrActionHandlers | undefined
+  >(() => {
+    const retarget = prActions?.retarget;
+    if (!retarget) return prActions;
+    return {
+      ...prActions,
+      retarget: {
+        ...retarget,
+        getRetargetInfo: (pr) => {
+          const cached = stackRetargetInfoCacheRef.current.get(pr.url);
+          if (cached && !cached.consumed) {
+            cached.consumed = true;
+            return cached.promise;
+          }
+          return retarget.getRetargetInfo(pr);
+        },
+      },
+    };
+  }, [prActions]);
   const openPrConsole = useMemo(() => {
     if (onOpenPrConsole) return onOpenPrConsole;
     if (!prConsoleContextOpener) return undefined;
@@ -718,6 +749,74 @@ export function SessionDetailsContent({
     setRefreshError(undefined);
     setRefreshedPrOverrides({});
   }, [session.sessionId]);
+  useEffect(() => {
+    if (session.isArchived || readOnly) return;
+    const retargetGetter = prActions?.retarget?.getRetargetInfo;
+    const workspaceClient = workspaceRuntime?.client;
+    const candidates = new Map<string, DaemonSessionPrInfo>();
+    for (const candidate of session.prs ?? []) {
+      candidates.set(candidate.url, candidate);
+    }
+    for (const override of Object.values(refreshedPrOverrides)) {
+      candidates.set(override.pr.url, override.pr);
+    }
+    for (const candidate of candidates.values()) {
+      if (
+        candidate.state === 'merged' ||
+        candidate.state === 'closed' ||
+        stackRetargetInfoCacheRef.current.has(candidate.url)
+      ) {
+        continue;
+      }
+      const context = deriveSessionPrStackRetargetContext(
+        effectiveStackSessions,
+        session,
+        candidate,
+      );
+      if (!context.isStackedTarget) continue;
+      let promise: Promise<DaemonSessionPrRetargetInfo> | undefined;
+      if (retargetGetter) {
+        promise = Promise.resolve(retargetGetter(candidate));
+      } else if (workspaceClient) {
+        const scoped = workspaceClient.workspaceByCwd(session.workspaceCwd);
+        if (typeof scoped.getSessionPrRetargetInfo === 'function') {
+          promise = Promise.resolve(
+            scoped.getSessionPrRetargetInfo(
+              session.sessionId,
+              candidate.number,
+            ),
+          );
+        }
+      }
+      if (!promise) continue;
+      const entry = { promise, consumed: false };
+      stackRetargetInfoCacheRef.current.set(candidate.url, entry);
+      void promise
+        .then((info) => {
+          const defaultBranch = info?.defaultBranch?.trim();
+          if (!defaultBranch) return;
+          setStackDefaultBranchByPrUrl((current) =>
+            current[candidate.url] === defaultBranch
+              ? current
+              : { ...current, [candidate.url]: defaultBranch },
+          );
+        })
+        .catch(() => {
+          const current = stackRetargetInfoCacheRef.current.get(candidate.url);
+          if (current === entry) {
+            stackRetargetInfoCacheRef.current.delete(candidate.url);
+          }
+        });
+    }
+  }, [
+    effectiveStackSessions,
+    prActions,
+    readOnly,
+    refreshedPrOverrides,
+    session,
+    workspaceRuntime,
+  ]);
+
   const applyUpdatedPr = useCallback(
     (
       catalogPr: DaemonSessionPrInfo,
@@ -996,11 +1095,17 @@ export function SessionDetailsContent({
       openPrLinks={openPrLinks}
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
-      prActions={prActions}
+      prActions={effectivePrActions}
       stackContext={deriveSessionPrStackRetargetContext(
         effectiveStackSessions,
         session,
         pr,
+        (() => {
+          const defaultBranch =
+            stackDefaultBranchByPrUrl[pr.url] ??
+            stackDefaultBranchByPrUrl[catalogPr.url];
+          return defaultBranch ? { defaultBranch } : undefined;
+        })(),
       )}
       onSendSyncFollowUp={resolvedSendSyncFollowUp}
       refreshing={refreshingPrUrls.has(pr.url)}
