@@ -4,14 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { normalizeOrderKeys } from '../../sidebar-core/workspace-order-utils';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedSidebarWorkspaceOrder } from './managed-sidebar-bridge';
@@ -100,8 +93,8 @@ export function useManagedWorkspaceOrder({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
-  // Cancel any remaining in-flight saves when the hook unmounts.
-  useEffect(() => {
+  // Cancel any remaining in-flight saves synchronously when the hook unmounts.
+  useLayoutEffect(() => {
     const signals = saveSignalsRef.current;
     return () => {
       activeSourceRef.current = undefined;

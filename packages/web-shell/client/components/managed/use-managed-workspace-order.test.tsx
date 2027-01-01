@@ -26,6 +26,36 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+interface HarnessProps {
+  workspaceBinding: ManagedAgentProvider['workspaceBinding'];
+  scope: string;
+  serverSupported: boolean | undefined;
+  revision: number;
+  onError: (error: unknown) => void;
+  onUpdate: (value: ReturnType<typeof useManagedWorkspaceOrder>) => void;
+}
+
+function HookHarness({
+  workspaceBinding,
+  scope,
+  serverSupported,
+  revision,
+  onError,
+  onUpdate,
+}: HarnessProps) {
+  onUpdate(
+    useManagedWorkspaceOrder({
+      workspaceBinding,
+      clientId: 'client-1',
+      scope,
+      serverSupported,
+      revision,
+      onError,
+    }),
+  );
+  return null;
+}
+
 describe('useManagedWorkspaceOrder', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -49,21 +79,29 @@ describe('useManagedWorkspaceOrder', () => {
             getOrder,
             setOrder,
           } as unknown as ManagedAgentProvider['workspaceBinding']);
-    function Harness({ revision }: { revision: number }) {
-      current = useManagedWorkspaceOrder({
-        workspaceBinding,
-        clientId: 'client-1',
-        scope: options.scope ?? 'managed:default',
-        serverSupported: options.serverSupported ?? true,
-        revision,
-        onError,
-      });
-      return null;
-    }
-    const rerender = (revision: number) =>
-      act(() => root.render(<Harness revision={revision} />));
-    rerender(options.revision ?? 0);
-    return { rerender };
+    let activeOptions = { ...options };
+    const mount = (next: Partial<typeof options> = {}) => {
+      activeOptions = { ...activeOptions, ...next };
+      act(() =>
+        root.render(
+          <HookHarness
+            workspaceBinding={workspaceBinding}
+            scope={activeOptions.scope ?? 'managed:default'}
+            serverSupported={activeOptions.serverSupported ?? true}
+            revision={activeOptions.revision ?? 0}
+            onError={onError}
+            onUpdate={(value) => {
+              current = value;
+            }}
+          />,
+        ),
+      );
+    };
+    mount();
+    return {
+      rerender: (revision: number) => mount({ revision }),
+      update: mount,
+    };
   }
 
   beforeEach(() => {
@@ -246,11 +284,14 @@ describe('useManagedWorkspaceOrder', () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
-  it('aborts an old-source save synchronously on scope switch before the new read settles', async () => {
+  it('aborts an old-source save synchronously on same-instance scope switch before the new read starts', async () => {
     const oldSave = deferred<string[]>();
     const newRead = deferred<string[]>();
     setOrder.mockReturnValueOnce(oldSave.promise);
-    renderHook({ scope: 'managed:scope-a', serverSupported: true });
+    const { update } = renderHook({
+      scope: 'managed:scope-a',
+      serverSupported: true,
+    });
     await flushReact();
 
     let saving!: Promise<boolean>;
@@ -262,13 +303,18 @@ describe('useManagedWorkspaceOrder', () => {
     });
     const oldSignal = setOrder.mock.calls[0]![1]!.signal as AbortSignal;
 
-    // Switch scope while oldSave is in flight and immediately resolve oldSave
-    // in the same turn so any passive-effect delay would advance saveGeneration.
-    getOrder.mockReturnValueOnce(newRead.promise);
-    renderHook({ scope: 'managed:scope-b', serverSupported: true });
+    // Observe oldSignal.aborted INSIDE the new getOrder call (which runs during
+    // useLayoutEffect, before any passive useEffect cleanup would run).
+    let abortedBeforeNewRead = false;
+    getOrder.mockImplementationOnce(() => {
+      abortedBeforeNewRead = oldSignal.aborted;
+      oldSave.resolve(['ws-a', 'ws-b']);
+      return newRead.promise;
+    });
+    update({ scope: 'managed:scope-b' });
+    expect(abortedBeforeNewRead).toBe(true);
     expect(oldSignal.aborted).toBe(true);
     await act(async () => {
-      oldSave.resolve(['ws-a', 'ws-b']);
       expect(await saving).toBe(false);
     });
     await act(async () => {

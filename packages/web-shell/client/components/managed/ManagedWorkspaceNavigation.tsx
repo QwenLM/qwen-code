@@ -295,7 +295,10 @@ export function ManagedWorkspaceNavigation({
     () =>
       subscribeManagedWorkspaceRefresh(provider.storageKey, (restoredId) => {
         setExternalRevision((current) => current + 1);
-        if (restoredId) callbacks.current.onWorkspaceRestored?.(restoredId);
+        if (restoredId) {
+          setRestoreRevision((current) => current + 1);
+          callbacks.current.onWorkspaceRestored?.(restoredId);
+        }
       }),
     [provider.storageKey],
   );
@@ -587,7 +590,7 @@ export function ManagedWorkspaceNavigation({
         const key = JSON.stringify([provider.storageKey, clientId, id]);
         const standaloneIndex = id ? standaloneOrderedIds.indexOf(id) : -1;
         const hostMoveActions =
-          id && hostReorder?.canReorder
+          id && target && hostReorder?.canReorder
             ? hostReorder.getMoveActions(id)
             : undefined;
         const moveUp = hostMoveActions
@@ -605,7 +608,7 @@ export function ManagedWorkspaceNavigation({
             : undefined;
         const dragHandleProps =
           id && hostReorder
-            ? hostReorder.canReorder
+            ? target && hostReorder.canReorder
               ? {
                   draggable: true as const,
                   onDragStart: (event: DragEvent<HTMLElement>) =>

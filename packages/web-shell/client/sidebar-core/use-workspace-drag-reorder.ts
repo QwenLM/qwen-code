@@ -27,6 +27,8 @@ export interface WorkspaceDragState {
 export interface UseWorkspaceDragReorderOptions {
   enabled: boolean;
   visibleKeys: readonly string[];
+  /** Optional per-row gate so losing one source's capability cancels its drag. */
+  canDragKey?: (key: string) => boolean;
   resetKey?: string;
   scrollContainerRef?: RefObject<HTMLElement | null>;
   onDragStartSideEffect?: () => void;
@@ -58,6 +60,7 @@ export interface UseWorkspaceDragReorderResult {
 export function useWorkspaceDragReorder({
   enabled,
   visibleKeys,
+  canDragKey,
   resetKey,
   scrollContainerRef,
   onDragStartSideEffect,
@@ -96,20 +99,34 @@ export function useWorkspaceDragReorder({
     const scrollTop = dragScrollTopRef.current;
     if (scrollTop === undefined) return;
     dragScrollTopRef.current = undefined;
-    if (scrollContainerRef?.current) {
-      scrollContainerRef.current.scrollTop = scrollTop;
+    const container = scrollContainerRef?.current;
+    if (!container) return;
+    container.scrollTop = scrollTop;
+    if (container.scrollTop < scrollTop) {
+      // In hybrid mode, portaled managed groups expand on the passive host-sync
+      // effect after layout commit, so retry once on the next frame if clamped.
+      const frame = window.requestAnimationFrame(() => {
+        if (!dragStateRef.current && scrollContainerRef?.current) {
+          scrollContainerRef.current.scrollTop = scrollTop;
+        }
+      });
+      return () => window.cancelAnimationFrame(frame);
     }
+    return undefined;
   }, [dragState, scrollContainerRef]);
 
   useEffect(() => {
     const sourceKey = dragState?.key ?? dragStartRef.current?.key;
     if (
       sourceKey &&
-      (!enabled || visibleKeys.length < 2 || !visibleKeys.includes(sourceKey))
+      (!enabled ||
+        visibleKeys.length < 2 ||
+        !visibleKeys.includes(sourceKey) ||
+        (canDragKey !== undefined && !canDragKey(sourceKey)))
     ) {
       clearDrag();
     }
-  }, [clearDrag, dragState, enabled, visibleKeys]);
+  }, [canDragKey, clearDrag, dragState, enabled, visibleKeys]);
 
   const startDrag = useCallback(
     (key: string, event: DragEvent<HTMLElement>) => {
@@ -132,14 +149,20 @@ export function useWorkspaceDragReorder({
 
   const getDragHandleProps = useCallback(
     (key: string) => {
-      if (!enabled || visibleKeys.length < 2) return undefined;
+      if (
+        !enabled ||
+        visibleKeys.length < 2 ||
+        (canDragKey !== undefined && !canDragKey(key))
+      ) {
+        return undefined;
+      }
       return {
         draggable: true as const,
         onDragStart: (event: DragEvent<HTMLElement>) => startDrag(key, event),
         onDragEnd: () => clearDrag(),
       };
     },
-    [clearDrag, enabled, startDrag, visibleKeys.length],
+    [canDragKey, clearDrag, enabled, startDrag, visibleKeys.length],
   );
 
   const getDropPosition = useCallback(

@@ -2936,6 +2936,7 @@ export function WebShellSidebar({
     [reorderKeys],
   );
   const reorderEnabled =
+    !activityDateMode &&
     !selectionMode &&
     !searchOpen &&
     !lockedWorkspaceCwd &&
@@ -2945,9 +2946,19 @@ export function WebShellSidebar({
   const allowLocal =
     reorderEnabled && workspaceFeatures !== undefined && localCanReorder;
   const allowManaged = reorderEnabled && managedOrder?.canReorder === true;
+  const canDragRowKey = useCallback(
+    (key: string) =>
+      dualSource
+        ? key.startsWith('managed:')
+          ? allowManaged
+          : allowLocal
+        : allowLocal,
+    [allowLocal, allowManaged, dualSource],
+  );
   const workspaceDrag = useWorkspaceDragReorder({
     enabled: reorderEnabled && (allowLocal || allowManaged),
     visibleKeys: reorderKeys,
+    canDragKey: canDragRowKey,
     resetKey: JSON.stringify([
       workspaceOrderScope,
       primaryWorkspaceCwd,

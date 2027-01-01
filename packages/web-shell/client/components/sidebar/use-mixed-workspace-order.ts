@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { replaceVisibleOrder } from '../../sidebar-core/workspace-order-utils';
 import type { ManagedSidebarWorkspaceOrder } from '../managed/managed-sidebar-bridge';
 import type { WorkspaceSlot } from './MixedWorkspaceList';
@@ -50,9 +50,16 @@ export function useMixedWorkspaceOrder({
     () => ({ key, initial: key ? readSlots(key) : [] }),
     [key],
   );
-  const active = useRef(owner);
+  const active = useRef<typeof owner | undefined>(owner);
   active.current = owner;
   const pending = useRef<typeof owner | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      active.current = undefined;
+      pending.current = undefined;
+    },
+    [],
+  );
   const [layout, setLayout] = useState({
     owner,
     slots: owner.initial,

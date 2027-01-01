@@ -20,6 +20,7 @@ import type {
   ManagedSidebarWorkspaceOrder,
 } from './managed-sidebar-bridge';
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
+import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { readManagedWorkspaceOrder } from './use-managed-workspace-order';
 
@@ -451,5 +452,46 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
     expect(labels.length).toBeGreaterThan(0);
     expect(labels).not.toContain('Move up');
     expect(labels).not.toContain('Move down');
+  });
+
+  it('omits host drag handles and move actions when a managed group has no mounted portal target', async () => {
+    const { provider } = makeProvider();
+    await renderNav(provider, {
+      workspaceTargets: new Map(),
+      hostReorder: {
+        canReorder: true,
+        dragging: false,
+        orderKeys: ['managed:ws-alpha', 'managed:ws-beta', 'managed:ws-gamma'],
+        onDragStart: vi.fn(),
+        onDragEnd: vi.fn(),
+        getDropTargetProps: () => ({}),
+        getMoveActions: () => ({ moveUp: vi.fn(), moveDown: vi.fn() }),
+      },
+    });
+    expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(0);
+    await openBetaMenu();
+    const labels = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].map((item) => item.textContent?.trim());
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels).not.toContain('Move up');
+    expect(labels).not.toContain('Move down');
+  });
+
+  it('re-reads saved order when a removed workspace is restored via external import refresh', async () => {
+    const { provider, getOrder } = makeProvider({
+      initialOrder: ['ws-beta', 'ws-gamma'],
+    });
+    await renderNav(provider);
+    expect(getOrder).toHaveBeenCalledTimes(1);
+    expect(managedOrderInDom()).toEqual(['ws-beta', 'ws-gamma', 'ws-alpha']);
+
+    getOrder.mockResolvedValueOnce(['ws-alpha', 'ws-beta', 'ws-gamma']);
+    act(() => {
+      notifyManagedWorkspaceRefresh(provider.storageKey, 'ws-alpha');
+    });
+    await flushReact();
+    expect(getOrder).toHaveBeenCalledTimes(2);
+    expect(managedOrderInDom()).toEqual(['ws-alpha', 'ws-beta', 'ws-gamma']);
   });
 });

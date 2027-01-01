@@ -379,6 +379,27 @@ describe('useMixedWorkspaceOrder', () => {
     expect(storedSlots()).toEqual([JSON.stringify(['managed', 'local'])]);
   });
 
+  it('ignores an in-flight save that settles after unmount', async () => {
+    const pending = deferred<boolean>();
+    vi.mocked(managedHandle.saveOrder).mockReturnValueOnce(pending.promise);
+    render();
+    let save!: Promise<void>;
+    act(() => {
+      save = current.saveOrder(
+        [LOCAL_A, MANAGED_2, MANAGED_1],
+        [MANAGED_1, LOCAL_A, MANAGED_2],
+        MANAGED_1,
+      );
+    });
+    act(() => root.unmount());
+    await act(async () => {
+      pending.reject(new Error('unmounted failure'));
+      await save;
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(storedSlots()).toEqual([]);
+  });
+
   it('keeps the saved order successful when the browser store rejects the layout', async () => {
     vi.mocked(Storage.prototype.setItem).mockImplementationOnce(() => {
       throw new Error('QuotaExceededError');
