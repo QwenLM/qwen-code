@@ -536,14 +536,15 @@ describe('createSessionShellHistoryController', () => {
     expect(JSON.stringify(h.getMessages()[0])).not.toContain('first-fails');
   });
 
-  it('flushes before prompt using isBusyForPromptFlush after the prompt registers itself', async () => {
+  it('flushes before prompt using isKernelBusy after the prompt registers itself', async () => {
     let promptRegistered = false;
     let kernelBusy = true;
     const h = createHarness({ busy: true });
     const controller = createSessionShellHistoryController({
       ...h.host,
       isBusy: () => promptRegistered || kernelBusy,
-      isBusyForPromptFlush: () => kernelBusy,
+      isKernelBusy: () => kernelBusy,
+      hasOtherActivePrompt: () => false,
     });
 
     await controller.handle({
@@ -559,9 +560,94 @@ describe('createSessionShellHistoryController', () => {
     promptRegistered = true;
     const flush = controller.flushBeforePrompt('sess-prompt-flush');
     expect(flush).toBeDefined();
-    await flush;
+    await expect(flush).resolves.toBe('flushed');
 
     expect(h.getMessages()).toHaveLength(1);
+  });
+
+  it('waits in flushBeforePrompt while a cancelled turn unwinds and flushes as soon as it settles', async () => {
+    let promptRegistered = false;
+    let kernelBusy = true;
+    const h = createHarness({ busy: true });
+    const controller = createSessionShellHistoryController({
+      ...h.host,
+      isBusy: () => promptRegistered || kernelBusy,
+      isKernelBusy: () => kernelBusy,
+      hasOtherActivePrompt: () => false,
+    });
+
+    await controller.handle({
+      sessionId: 'sess-cancel-unwind',
+      command: 'echo during-cancelled-turn',
+      output: 'cancelled-out',
+      exitCode: 0,
+    });
+
+    // Next prompt arrives while cancelled turn is still unwinding in kernel.
+    promptRegistered = true;
+    let settled = false;
+    const flush = controller.flushBeforePrompt('sess-cancel-unwind');
+    expect(flush).toBeDefined();
+    const wait = flush!.then((outcome) => {
+      settled = true;
+      return outcome;
+    });
+
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(h.getMessages()).toHaveLength(0);
+
+    // Kernel unwind finishes and fires onTurnSettled -> immediately flushes before prompt proceeds.
+    kernelBusy = false;
+    controller.onTurnSettled('sess-cancel-unwind');
+    await expect(wait).resolves.toBe('flushed');
+    expect(h.getMessages()).toHaveLength(1);
+  });
+
+  it('aborts flushBeforePrompt wait immediately when cancelled via onCancel', async () => {
+    let kernelBusy = true;
+    const h = createHarness({ busy: true });
+    const controller = createSessionShellHistoryController({
+      ...h.host,
+      isBusy: () => true,
+      isKernelBusy: () => kernelBusy,
+      hasOtherActivePrompt: () => false,
+    });
+
+    await controller.handle({
+      sessionId: 'sess-cancel-wait',
+      command: 'echo queued',
+      output: 'out',
+      exitCode: 0,
+    });
+
+    const flush = controller.flushBeforePrompt('sess-cancel-wait');
+    expect(flush).toBeDefined();
+    controller.onCancel('sess-cancel-wait');
+    await expect(flush).resolves.toBe('cancelled');
+    expect(h.getMessages()).toHaveLength(0);
+    kernelBusy = false;
+  });
+
+  it('flushes synchronously-awaited after prompt completion via flushAfterPrompt', async () => {
+    const h = createHarness({ busy: true });
+
+    await h.controller.handle({
+      sessionId: 'sess-post-prompt',
+      command: 'echo post-turn',
+      output: 'persisted',
+      exitCode: 0,
+    });
+    expect(h.getMessages()).toHaveLength(0);
+
+    h.setBusy(false);
+    const postFlush = h.controller.flushAfterPrompt('sess-post-prompt');
+    expect(postFlush).toBeDefined();
+    await postFlush;
+
+    expect(h.getMessages()).toHaveLength(1);
+    expect(h.recordedBatches).toHaveLength(1);
+    expect(h.controller.flushAfterPrompt('sess-post-prompt')).toBeUndefined();
   });
 
   it('propagates persistence errors on flushBeforeClose when throwOnError is true', async () => {

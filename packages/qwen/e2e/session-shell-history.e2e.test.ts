@@ -339,6 +339,112 @@ describe('qwen/control/session/shell_history E2E', () => {
     expect(payload).toContain('Q-BUSY-1');
   });
 
+  it('survives immediate SIGKILL right after a mid-turn prompt response completes (0ms settle delay)', async () => {
+    const sandbox = await newSandbox();
+    const targetFile = path.join(sandbox.project, 'kill-zero.txt');
+    const fake = await startFakeModel([
+      toolCall('Write', { file_path: targetFile, content: 'v1\n' }),
+      reply('TURN-1-DONE'),
+      reply('TURN-2-AFTER-KILL'),
+    ]);
+    onTestFinished(() => fake.close());
+
+    let releasePermission!: () => void;
+    let permissionArrived!: () => void;
+    const permissionReady = new Promise<void>((resolve) => {
+      permissionArrived = resolve;
+    });
+    const permissionGate = new Promise<void>((resolve) => {
+      releasePermission = resolve;
+    });
+
+    let child = await spawnAcpChild(sandbox, fake.baseUrl, {
+      onPermission: async (permOptions) => {
+        permissionArrived();
+        await permissionGate;
+        return permOptions.find((o) => o.kind === 'allow_once')!.optionId;
+      },
+    });
+    const { sessionId } = await child.connection.newSession({
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+
+    const turn1 = child.ask(sessionId, 'Q-KILL-ZERO');
+    await permissionReady;
+
+    expect(
+      await child.connection.extMethod(SHELL_HISTORY, {
+        sessionId,
+        command: 'echo ZERO-MS-KILL-CMD',
+        output: 'ZERO-MS-KILL-OUT',
+        exitCode: 0,
+      }),
+    ).toEqual({ sessionId, injected: true });
+
+    releasePermission();
+    await turn1;
+    // Kill immediately with 0ms delay after turn 1 resolves.
+    await child.kill();
+
+    child = await spawnAcpChild(sandbox, fake.baseUrl);
+    await child.connection.loadSession({
+      sessionId,
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+    await child.ask(sessionId, 'Q-AFTER-ZERO-MS-KILL');
+    const payload = JSON.stringify(fake.requests.at(-1)!.messages);
+    expect(payload).toContain('ZERO-MS-KILL-CMD');
+    expect(payload).toContain('ZERO-MS-KILL-OUT');
+  });
+
+  it('flushes a record queued during a cancelled turn ahead of an immediate next prompt (0ms delay)', async () => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([
+      { kind: 'hang', text: 'PARTIAL-CANCELLED' },
+      reply('NEXT-PROMPT-REPLY'),
+    ]);
+    onTestFinished(() => fake.close());
+
+    const child = await spawnAcpChild(sandbox, fake.baseUrl);
+    const { sessionId } = await child.connection.newSession({
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+
+    const turn1 = child.connection.prompt({
+      sessionId,
+      messageId: randomUUID(),
+      prompt: [{ type: 'text', text: 'Q-HANG-CANCEL' }],
+    });
+    // Wait until the hanging turn's model request has actually started streaming.
+    const deadline = Date.now() + 5_000;
+    while (fake.requests.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(fake.requests).toHaveLength(1);
+
+    expect(
+      await child.connection.extMethod(SHELL_HISTORY, {
+        sessionId,
+        command: 'echo CANCEL-TURN-CMD',
+        output: 'CANCEL-TURN-OUT',
+        exitCode: 0,
+      }),
+    ).toEqual({ sessionId, injected: true });
+
+    await child.connection.cancel({ sessionId });
+    const cancelledRes = await turn1;
+    expect(cancelledRes.stopReason).toBe('cancelled');
+
+    // Immediately (0ms delay) send the next prompt; it must already see the queued record.
+    await child.ask(sessionId, 'Q-IMMEDIATE-AFTER-CANCEL');
+    const nextPayload = JSON.stringify(fake.requests.at(-1)!.messages);
+    expect(nextPayload).toContain('CANCEL-TURN-CMD');
+    expect(nextPayload).toContain('CANCEL-TURN-OUT');
+  });
+
   it('preserves file read state for Edit and works after /compact', async () => {
     const sandbox = await newSandbox();
     const targetFile = path.join(sandbox.project, 'editable.txt');

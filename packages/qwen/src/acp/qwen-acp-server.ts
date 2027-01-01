@@ -913,16 +913,16 @@ export class QwenAcpServer extends AcpServer {
           (session.queuedCommandUuids?.().length ?? 0) > 0
         );
       },
-      isBusyForPromptFlush: (sessionId) => {
+      isKernelBusy: (sessionId) => {
         const session = this.getLiveSession(sessionId);
         if (!session) return false;
         return (
-          (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
-            1 ||
           session.isTurnRunning?.() === true ||
           (session.queuedCommandUuids?.().length ?? 0) > 0
         );
       },
+      hasOtherActivePrompt: (sessionId) =>
+        (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 1,
       ensureRunner: (sessionId) => {
         const liveId = this.resolveLiveSessionId(sessionId) ?? sessionId;
         return this.manager.requireSession(liveId).ensureQueryRunner();
@@ -2396,11 +2396,13 @@ export class QwenAcpServer extends AcpServer {
     }
 
     try {
-      const shellHistoryFlush =
-        this.sessionShellHistory.flushBeforePrompt(sessionId);
+      const shellHistoryFlush = this.sessionShellHistory.flushBeforePrompt(
+        sessionId,
+        () => record.cancelledAt !== undefined,
+      );
       if (shellHistoryFlush) {
-        await shellHistoryFlush;
-        if (record.cancelledAt !== undefined) {
+        const outcome = await shellHistoryFlush;
+        if (outcome === 'cancelled' || record.cancelledAt !== undefined) {
           return { stopReason: 'cancelled' };
         }
       }
@@ -2548,7 +2550,11 @@ export class QwenAcpServer extends AcpServer {
       }
       active.delete(record);
       if (active.size === 0) this.activePrompts.delete(sessionId);
-      this.sessionShellHistory.onTurnSettled(sessionId);
+      const postTurnFlush =
+        this.sessionShellHistory.flushAfterPrompt(sessionId);
+      if (postTurnFlush) {
+        await postTurnFlush;
+      }
       await this.activeWorkReporter?.flush();
       resolveSettled();
     }
@@ -2556,6 +2562,7 @@ export class QwenAcpServer extends AcpServer {
 
   override async cancel(params: CancelNotification): Promise<void> {
     this.permissionCancellation.cancelSession(params.sessionId);
+    this.sessionShellHistory.onCancel(params.sessionId);
     try {
       await super.cancel(params);
     } finally {

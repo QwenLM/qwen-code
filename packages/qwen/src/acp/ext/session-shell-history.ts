@@ -43,11 +43,15 @@ export interface SessionShellHistoryHost {
   isLive(sessionId: string): boolean;
   isBusy(sessionId: string): boolean;
   /**
-   * True when a turn or another foreground prompt is busy even after the
-   * incoming prompt has already registered itself in `activePrompts`.
+   * True when the kernel turn loop or command queue is still active
+   * (excluding the single incoming foreground prompt waiting to start).
    * Defaults to `isBusy`.
    */
-  isBusyForPromptFlush?(sessionId: string): boolean;
+  isKernelBusy?(sessionId: string): boolean;
+  /**
+   * True when another foreground prompt besides the incoming one is active.
+   */
+  hasOtherActivePrompt?(sessionId: string): boolean;
   ensureRunner(sessionId: string): Promise<ShellHistoryRunner>;
   isPersistenceEnabled(sessionId: string): boolean;
   getTranscriptPath(sessionId: string): string | undefined;
@@ -66,7 +70,12 @@ export interface SessionShellHistoryController {
   ): Promise<{ sessionId: string; injected: true }>;
   onTurnSettled(sessionId: string): void;
   onTurnResult(sessionId: string): void;
-  flushBeforePrompt(sessionId: string): Promise<void> | undefined;
+  onCancel(sessionId: string): void;
+  flushBeforePrompt(
+    sessionId: string,
+    isCancelled?: () => boolean,
+  ): Promise<'flushed' | 'cancelled'> | undefined;
+  flushAfterPrompt(sessionId: string): Promise<void> | undefined;
   beginRewind(sessionId: string): Promise<void>;
   endRewind(sessionId: string): void;
   onRewound(sessionId: string): void;
@@ -83,6 +92,11 @@ interface PendingEntry {
   reject: (error: unknown) => void;
 }
 
+interface IdleWaiter {
+  wake(): void;
+  cancel(): void;
+}
+
 interface SessionShellHistoryState {
   generation: number;
   pending: PendingEntry[];
@@ -90,9 +104,12 @@ interface SessionShellHistoryState {
   rewinding: boolean;
   flushingForPrompt: boolean;
   resultSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  idleWaiters: Set<IdleWaiter>;
 }
 
 const noop = () => {};
+const KERNEL_IDLE_WAIT_MAX_MS = 5_000;
+const KERNEL_IDLE_FALLBACK_TICK_MS = 50;
 
 export function formatShellHistoryText(
   command: string,
@@ -144,6 +161,7 @@ export function createSessionShellHistoryController(
         rewinding: false,
         flushingForPrompt: false,
         resultSettleTimer: undefined,
+        idleWaiters: new Set(),
       };
       states.set(sessionId, state);
     }
@@ -157,18 +175,82 @@ export function createSessionShellHistoryController(
     }
   };
 
+  const wakeIdleWaiters = (state: SessionShellHistoryState): void => {
+    for (const waiter of state.idleWaiters) {
+      waiter.wake();
+    }
+  };
+
+  const cancelIdleWaiters = (state: SessionShellHistoryState): void => {
+    for (const waiter of state.idleWaiters) {
+      waiter.cancel();
+    }
+  };
+
   const isBusyNow = (
     sessionId: string,
     state: SessionShellHistoryState,
   ): boolean =>
-    state.flushingForPrompt && host.isBusyForPromptFlush
-      ? host.isBusyForPromptFlush(sessionId)
+    state.flushingForPrompt
+      ? host.hasOtherActivePrompt?.(sessionId) === true ||
+        (host.isKernelBusy
+          ? host.isKernelBusy(sessionId)
+          : host.isBusy(sessionId))
       : host.isBusy(sessionId);
 
   const isDeferred = (
     sessionId: string,
     state: SessionShellHistoryState,
   ): boolean => state.rewinding || isBusyNow(sessionId, state);
+
+  const waitForKernelIdle = async (
+    sessionId: string,
+    state: SessionShellHistoryState,
+    isCancelled?: () => boolean,
+  ): Promise<'idle' | 'cancelled'> => {
+    const deadline = Date.now() + KERNEL_IDLE_WAIT_MAX_MS;
+    let cancelledBySignal = false;
+    while (
+      states.get(sessionId) === state &&
+      host.isLive(sessionId) &&
+      !state.rewinding &&
+      host.hasOtherActivePrompt?.(sessionId) !== true &&
+      isBusyNow(sessionId, state)
+    ) {
+      if (cancelledBySignal || isCancelled?.()) {
+        return 'cancelled';
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          state.idleWaiters.delete(waiter);
+          resolve();
+        };
+        const waiter: IdleWaiter = {
+          wake: finish,
+          cancel: () => {
+            cancelledBySignal = true;
+            finish();
+          },
+        };
+        state.idleWaiters.add(waiter);
+        const timer = setTimeout(
+          finish,
+          Math.min(KERNEL_IDLE_FALLBACK_TICK_MS, remaining),
+        );
+        timer.unref?.();
+      });
+      if (cancelledBySignal || isCancelled?.()) {
+        return 'cancelled';
+      }
+    }
+    return cancelledBySignal || isCancelled?.() ? 'cancelled' : 'idle';
+  };
 
   const scheduleFlush = (sessionId: string): Promise<void> => {
     const state = states.get(sessionId);
@@ -264,7 +346,7 @@ export function createSessionShellHistoryController(
           const parent =
             previousMessages.findLast(isChainParticipant)?.uuid ?? null;
           // Preserve live fileReadState across replaceMessages so Read dedup
-          // and Edit/Write read-before-edit checks keep exact disk baselines.
+          // (readMtimeMs) and non-Read baselines (Bash/seedReadState) survive.
           const savedFileReadState = runner.getFileReadState?.()?.dump?.();
           runner.replaceMessages([...previousMessages, ...batch]);
           restoreFileReadState(runner, savedFileReadState);
@@ -402,6 +484,7 @@ export function createSessionShellHistoryController(
       const state = states.get(sessionId);
       if (!state) return;
       clearResultSettleTimer(state);
+      wakeIdleWaiters(state);
       if (state.pending.length === 0) return;
       if (!host.isLive(sessionId) || isDeferred(sessionId, state)) return;
       void scheduleFlush(sessionId).catch(() => {});
@@ -417,6 +500,7 @@ export function createSessionShellHistoryController(
         if (!host.isLive(sessionId)) return;
         if (!isDeferred(sessionId, state)) {
           clearResultSettleTimer(state);
+          wakeIdleWaiters(state);
           void scheduleFlush(sessionId).catch(() => {});
           return;
         }
@@ -430,24 +514,42 @@ export function createSessionShellHistoryController(
       };
       queueMicrotask(() => attempt(4));
     },
-    flushBeforePrompt(rawSessionId) {
+    onCancel(rawSessionId) {
+      const sessionId = normalizeSessionId(rawSessionId);
+      const state = states.get(sessionId);
+      if (!state) return;
+      cancelIdleWaiters(state);
+    },
+    flushBeforePrompt(rawSessionId, isCancelled) {
       const sessionId = normalizeSessionId(rawSessionId);
       const state = states.get(sessionId);
       if (!state) return undefined;
-      const busyForPrompt =
-        state.rewinding ||
-        (host.isBusyForPromptFlush
-          ? host.isBusyForPromptFlush(sessionId)
-          : host.isBusy(sessionId));
       if (
-        !state.flushPromise &&
-        (state.pending.length === 0 || busyForPrompt)
+        state.rewinding ||
+        host.hasOtherActivePrompt?.(sessionId) === true ||
+        (!state.flushPromise && state.pending.length === 0)
       ) {
         return undefined;
       }
-      return (async () => {
+      return (async (): Promise<'flushed' | 'cancelled'> => {
         state.flushingForPrompt = true;
         try {
+          if (
+            state.pending.length > 0 &&
+            host.isLive(sessionId) &&
+            !state.rewinding &&
+            isBusyNow(sessionId, state)
+          ) {
+            const waitOutcome = await waitForKernelIdle(
+              sessionId,
+              state,
+              isCancelled,
+            );
+            if (waitOutcome === 'cancelled') {
+              return 'cancelled';
+            }
+          }
+          if (isCancelled?.()) return 'cancelled';
           if (state.flushPromise) {
             await state.flushPromise.catch(() => {});
           }
@@ -455,12 +557,40 @@ export function createSessionShellHistoryController(
             states.get(sessionId) === state &&
             state.pending.length > 0 &&
             host.isLive(sessionId) &&
+            !isCancelled?.() &&
             !isDeferred(sessionId, state)
           ) {
             await scheduleFlush(sessionId).catch(() => {});
           }
+          return isCancelled?.() ? 'cancelled' : 'flushed';
         } finally {
           state.flushingForPrompt = false;
+        }
+      })();
+    },
+    flushAfterPrompt(rawSessionId) {
+      const sessionId = normalizeSessionId(rawSessionId);
+      const state = states.get(sessionId);
+      if (!state) return undefined;
+      clearResultSettleTimer(state);
+      wakeIdleWaiters(state);
+      if (
+        (!state.flushPromise && state.pending.length === 0) ||
+        isDeferred(sessionId, state)
+      ) {
+        return undefined;
+      }
+      return (async () => {
+        if (state.flushPromise) {
+          await state.flushPromise.catch(() => {});
+        }
+        while (
+          states.get(sessionId) === state &&
+          state.pending.length > 0 &&
+          host.isLive(sessionId) &&
+          !isDeferred(sessionId, state)
+        ) {
+          await scheduleFlush(sessionId).catch(() => {});
         }
       })();
     },
@@ -469,6 +599,7 @@ export function createSessionShellHistoryController(
       const state = stateFor(sessionId);
       state.rewinding = true;
       settleDeferredEntries(state.pending);
+      wakeIdleWaiters(state);
       if (state.flushPromise) {
         await state.flushPromise.catch(() => {});
       }
@@ -493,6 +624,7 @@ export function createSessionShellHistoryController(
       state.generation += 1;
       settleDeferredEntries(state.pending);
       state.pending.length = 0;
+      wakeIdleWaiters(state);
     },
     async flushBeforeClose(rawSessionId, options) {
       const sessionId = normalizeSessionId(rawSessionId);
@@ -529,6 +661,7 @@ export function createSessionShellHistoryController(
       state.pending.length = 0;
       state.rewinding = false;
       state.flushingForPrompt = false;
+      wakeIdleWaiters(state);
       states.delete(sessionId);
     },
   };
