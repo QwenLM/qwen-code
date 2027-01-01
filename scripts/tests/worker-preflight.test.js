@@ -602,23 +602,42 @@ describe('worker-preflight CLI', () => {
       return JSON.parse(res.stdout).browser;
     };
 
-    writeFakePlaywright(
-      cwd,
-      `export const chromium = { launch: async () => { throw new Error("browserType.launch: Executable doesn't exist at /nope"); } };\n`,
-    );
-    expect(probeBrowser()).toBe('missing');
-
-    writeFakePlaywright(
-      cwd,
-      `export const chromium = { launch: async () => { const e = new Error('launch timed out'); e.name = 'TimeoutError'; throw e; } };\n`,
-    );
-    expect(probeBrowser()).toBe('timeout');
-
-    writeFakePlaywright(
-      cwd,
-      `export const chromium = { launch: async () => { throw new Error('missing libgbm.so.1'); } };\n`,
-    );
-    expect(probeBrowser()).toBe('unavailable');
+    for (const [error, expected] of [
+      [{ name: 'TimeoutError' }, 'timeout'],
+      [{ code: 'ETIMEDOUT' }, 'timeout'],
+      [{ code: 'ENOENT' }, 'missing'],
+      [
+        {
+          message:
+            "browserType.launch: Executable doesn't exist at /timeout-logs/chromium",
+        },
+        'missing',
+      ],
+      [
+        {
+          message:
+            'browserType.launch: Failed to launch: Error: spawn /chromium ENOENT\r\nCall log:',
+        },
+        'missing',
+      ],
+      [
+        {
+          message:
+            'browserType.launch: Failed to launch: Error: spawn /enoent-cache/chromium EACCES',
+        },
+        'unavailable',
+      ],
+      [
+        { message: '/timeout-logs/chromium: missing libgbm.so.1' },
+        'unavailable',
+      ],
+    ]) {
+      writeFakePlaywright(
+        cwd,
+        `export const chromium = { launch: async () => { throw Object.assign(new Error(), ${JSON.stringify(error)}); } };\n`,
+      );
+      expect(probeBrowser(), JSON.stringify(error)).toBe(expected);
+    }
 
     for (const [size, text, expected] of [
       [3, 'Ready', 'rendered'],
