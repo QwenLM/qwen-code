@@ -485,25 +485,55 @@ it('refreshes just one loaded page per tick, retaining both pagination and the u
   ]);
 });
 
-it('only polls the last selected session’s list flags while the host is showing another surface', async () => {
-  const { mount, list, detail, selected, row } = fixture(local, true);
-  list.mockResolvedValue({
-    sessions: [{ ...selected, pendingQuestion: true }],
-  });
+it.each(['completed', 'agent_running'] as const)(
+  'only polls the last selected session’s list flags while the host is showing another surface (%s)',
+  async (phase) => {
+    const { mount, list, detail, selected, row } = fixture(local, true);
+    selected.phase = phase;
+    list.mockResolvedValue({
+      sessions: [{ ...selected, pendingQuestion: true }],
+    });
+    await mount();
+    await tick();
+    expect(list).toHaveBeenCalledOnce();
+    await mount('', false);
+    expect(row('here').textContent).toContain(question);
+    list.mockResolvedValue({
+      sessions: [
+        {
+          ...selected,
+          phase: 'completed',
+          updatedAt: selected.updatedAt + 1,
+          pendingQuestion: false,
+        },
+      ],
+    });
+    const selectedSignal = detail.mock.calls[0]![1].signal;
+    await tick(9000);
+    expect(row('here').textContent).toBe(selected.title);
+    expect(
+      detail.mock.calls.every(
+        ([, options]) => options.signal === selectedSignal,
+      ),
+    ).toBe(true);
+  },
+);
+
+it('does not repeat a regular detail read when the list reports completion later in the same tick', async () => {
+  const { mount, list, detail, selected, done, row } = fixture();
   await mount();
+  const slow = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();
+  list.mockReturnValueOnce(slow.promise);
   await tick();
-  expect(list).toHaveBeenCalledOnce();
-  await mount('', false);
-  expect(row('here').textContent).toContain(question);
-  list.mockResolvedValue({
-    sessions: [{ ...selected, pendingQuestion: false }],
+  await act(async () => {
+    slow.resolve({ sessions: [{ ...done, pendingApproval: false }] });
   });
-  const selectedSignal = detail.mock.calls[0]![1].signal;
+  expect(row().textContent).toBe(done.title);
+  expect(detail.mock.calls.filter(([id]) => id === 'there')).toHaveLength(1);
+  detail.mockImplementation(async (id) => (id === 'here' ? selected : done));
   await tick();
-  expect(row('here').textContent).toBe(selected.title);
-  expect(
-    detail.mock.calls.every(([, options]) => options.signal === selectedSignal),
-  ).toBe(true);
+  expect(row().querySelector('[data-web-shell-session-running]')).toBeNull();
+  expect(detail.mock.calls.filter(([id]) => id === 'there')).toHaveLength(2);
 });
 
 it('confirms an ended background row from the list projection while search hides it, then stops polling', async () => {

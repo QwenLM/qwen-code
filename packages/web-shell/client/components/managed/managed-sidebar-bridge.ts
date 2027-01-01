@@ -302,58 +302,34 @@ export function useManagedBackgroundPoll({
     apply: (rows: ManagedAgentSessionSummary[]) => ManagedAgentSessionSummary[],
   ) => void;
 }) {
-  const backgroundSessionIds = useMemo(
-    () =>
-      JSON.stringify(
-        sessions
-          .filter(
-            (row) =>
-              row.sessionId !== sessionId && isManagedSessionRunning(row.phase),
-          )
-          .map((row) => row.sessionId)
-          .sort(),
-      ),
-    [sessions, sessionId],
-  );
-  const attentionTargets = useMemo(
-    () =>
-      JSON.stringify(
-        (sidebarUsesCatalog ? unfilteredSessions : sessions)
-          .filter(
-            (row) =>
-              (!navigationActive || row.sessionId !== sessionId) &&
-              (row.pendingApproval ||
-                row.pendingQuestion ||
-                isManagedSessionRunning(row.phase)),
-          )
-          .map((row) => [
-            row.sessionId,
-            row.workspace?.workspaceId ?? null,
-            Boolean(row.pendingApproval || row.pendingQuestion),
-            isManagedSessionRunning(row.phase),
-          ]),
-      ),
-    [
-      sidebarUsesCatalog,
-      unfilteredSessions,
-      sessions,
-      navigationActive,
-      sessionId,
-    ],
-  );
-  const backgroundPoll = useMemo(
-    () => ({
-      ids: JSON.parse(backgroundSessionIds) as string[],
-      targets: JSON.parse(attentionTargets) as Array<
-        [string, string | null, boolean, boolean]
-      >,
-    }),
-    [backgroundSessionIds, attentionTargets],
-  );
+  const backgroundPoll = useMemo(() => {
+    const detailIds = new Set<string>();
+    for (const row of sessions) {
+      if (row.sessionId !== sessionId && isManagedSessionRunning(row.phase))
+        detailIds.add(row.sessionId);
+    }
+    const targets = new Map<string, ManagedAgentSessionSummary>();
+    for (const row of sidebarUsesCatalog ? unfilteredSessions : sessions) {
+      if (navigationActive && row.sessionId === sessionId) continue;
+      if (
+        row.pendingApproval ||
+        row.pendingQuestion ||
+        isManagedSessionRunning(row.phase)
+      )
+        targets.set(row.sessionId, row);
+    }
+    return { detailIds, targets, sessionId };
+  }, [
+    sessions,
+    sessionId,
+    sidebarUsesCatalog,
+    unfilteredSessions,
+    navigationActive,
+  ]);
   const backgroundPollRef = useRef(backgroundPoll);
   backgroundPollRef.current = backgroundPoll;
   const pollingBackground =
-    backgroundPoll.ids.length > 0 || backgroundPoll.targets.length > 0;
+    backgroundPoll.detailIds.size > 0 || backgroundPoll.targets.size > 0;
   const callbacks = useRef({ pages, nextPage, onUpdate });
   callbacks.current = { pages, nextPage, onUpdate };
   useEffect(() => {
@@ -404,15 +380,9 @@ export function startManagedBackgroundPoll({
   archiveState: 'unarchived' | 'archived';
   sidebarQuery: string;
   read: () => {
-    ids: string[];
-    targets: Array<
-      [
-        sessionId: string,
-        workspaceId: string | null,
-        pending: boolean,
-        running: boolean,
-      ]
-    >;
+    detailIds: ReadonlySet<string>;
+    targets: ReadonlyMap<string, ManagedAgentSessionSummary>;
+    sessionId?: string;
   };
   pages: Map<string, ManagedSidebarPage>;
   nextPage: () => number;
@@ -468,7 +438,12 @@ export function startManagedBackgroundPoll({
     void provider
       .getSession(id, { clientId, signal: request.signal })
       .then((detail) => {
-        if (stopped || request.signal.aborted || detail.sessionId !== id)
+        if (
+          stopped ||
+          request.signal.aborted ||
+          detail.sessionId !== id ||
+          read().sessionId === id
+        )
           return;
         const previous = pages.get(id)?.snapshot;
         if (previous && !isCurrentBackgroundRead(previous, detail)) return;
@@ -482,14 +457,14 @@ export function startManagedBackgroundPoll({
   const pollList = () => {
     if (stopped || isHidden() || listRequest) return;
     const { targets } = read();
-    if (!targets.length) return;
+    if (!targets.size) return;
     const groups = new Map<string | undefined, ManagedSidebarPage[]>();
-    for (const [id, workspace] of targets) {
+    for (const [id, row] of targets) {
       const previous = pages.get(id);
       const group = groups.get(previous?.cursor) ?? [];
       if (
         previous &&
-        (previous.snapshot.workspace?.workspaceId ?? null) === workspace
+        previous.snapshot.workspace?.workspaceId === row.workspace?.workspaceId
       )
         group.push(previous);
       groups.set(previous?.cursor, group);
@@ -530,17 +505,15 @@ export function startManagedBackgroundPoll({
           }
         }
       }
-      const currentTargets = new Map(
-        read().targets.map((target) => [target[0], target]),
-      );
+      const current = read();
       const attention = new Map<string, ManagedAgentSessionSummary>();
       const confirm = new Set<string>();
       for (const snapshot of rows) {
         const id = snapshot.sessionId;
-        const target = currentTargets.get(id);
+        const target = current.targets.get(id);
         if (
           !target ||
-          target[1] !== (snapshot.workspace?.workspaceId ?? null) ||
+          target.workspace?.workspaceId !== snapshot.workspace?.workspaceId ||
           (snapshot.lifecycleStatus === 'archived') !==
             (archiveState === 'archived')
         )
@@ -556,7 +529,13 @@ export function startManagedBackgroundPoll({
           continue;
         pages.set(id, { snapshot, cursor });
         attention.set(id, snapshot);
-        if (target[3] && !isManagedSessionRunning(snapshot.phase))
+        // Only rows hidden by search lack a regular detail refresh.
+        if (
+          id !== current.sessionId &&
+          !current.detailIds.has(id) &&
+          isManagedSessionRunning(target.phase) &&
+          !isManagedSessionRunning(snapshot.phase)
+        )
           confirm.add(id);
       }
       applyUpdates(undefined, attention);
@@ -582,10 +561,10 @@ export function startManagedBackgroundPoll({
   const tick = () => {
     clearTimer();
     if (stopped || isHidden()) return;
-    const { ids, targets } = read();
-    if (!ids.length && !targets.length) return;
+    const { detailIds, targets } = read();
+    if (!detailIds.size && !targets.size) return;
     schedule();
-    for (const id of ids) requestDetail(id);
+    for (const id of detailIds) requestDetail(id);
     pollList();
   };
   const schedule = () => {
