@@ -281,7 +281,42 @@ describe('useManagedWorkspaceOrder', () => {
       await expect(save2).rejects.toThrow('save2 failed');
     });
     expect(current.order).toEqual(['ws-b', 'ws-a']);
-    expect(onError).toHaveBeenCalledTimes(1);
+    // The deferred refresh runs once the save chain settles; its injected
+    // failure is reported after save2's failure.
+    expect(getOrder).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-reads the restored order after an in-flight save settles', async () => {
+    const save = deferred<string[]>();
+    setOrder.mockReturnValueOnce(save.promise);
+    getOrder
+      .mockResolvedValueOnce(['ws-b', 'ws-a'])
+      .mockResolvedValueOnce(['ws-restored', 'ws-b', 'ws-a']);
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+
+    let saving!: Promise<boolean>;
+    act(() => {
+      saving = current.saveOrder(['ws-a', 'ws-b']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The restore refresh lands while the save is in flight and must not race it.
+    rerender(1);
+    await flushReact();
+    expect(getOrder).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      save.resolve(['ws-a', 'ws-b']);
+      await saving;
+    });
+    await flushReact();
+    expect(getOrder).toHaveBeenCalledTimes(2);
+    expect(current.order).toEqual(['ws-restored', 'ws-b', 'ws-a']);
   });
 
   it('aborts an old-source save synchronously on same-instance scope switch before the new read starts', async () => {

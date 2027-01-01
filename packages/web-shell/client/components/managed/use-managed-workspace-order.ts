@@ -82,6 +82,8 @@ export function useManagedWorkspaceOrder({
     order: string[];
     loaded: boolean;
   }>();
+  const [readRetry, setReadRetry] = useState(0);
+  const pendingReadRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
   const activeSourceRef = useRef<typeof source | undefined>(undefined);
@@ -114,6 +116,7 @@ export function useManagedWorkspaceOrder({
       saveSeqRef.current = 0;
       saveGenerationRef.current = 0;
       committedRef.current = [];
+      pendingReadRef.current = false;
       activeSourceRef.current = source;
     }
     if (source.serverSupported === undefined) {
@@ -128,6 +131,9 @@ export function useManagedWorkspaceOrder({
       stateRef.current.loaded &&
       saveSignalsRef.current.size > 0
     ) {
+      // Defer this read until the save chain settles so a restore that lands
+      // mid-save still refreshes the restored rank.
+      pendingReadRef.current = true;
       return;
     }
     const controller = new AbortController();
@@ -177,7 +183,7 @@ export function useManagedWorkspaceOrder({
     }
     return () => controller.abort();
     // A new revision retries a read that failed earlier or refreshes after restore.
-  }, [source, serverEnabled, revision]);
+  }, [source, serverEnabled, revision, readRetry]);
 
   const current = state?.source === source ? state : undefined;
   const ready = current !== undefined;
@@ -245,6 +251,14 @@ export function useManagedWorkspaceOrder({
           throw error;
         } finally {
           saveSignalsRef.current.delete(controller);
+          if (
+            saveSignalsRef.current.size === 0 &&
+            pendingReadRef.current &&
+            activeSourceRef.current === source
+          ) {
+            pendingReadRef.current = false;
+            setReadRetry((value) => value + 1);
+          }
         }
       });
       saveChainRef.current = persist.catch(() => false);

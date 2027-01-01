@@ -10617,7 +10617,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description workspace_order_conflict when a concurrent save or removal by the same actor raced this write so it could not be persisted; it persists nothing and can be retried. Otherwise the last completed save wins and returns 200. */
+            /** @description workspace_order_conflict when a concurrent removal of this actor's saved order raced the write so the retry could not persist it; nothing is persisted and the request can be retried. Concurrent saves do not conflict: the last completed save wins and returns 200. */
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };
