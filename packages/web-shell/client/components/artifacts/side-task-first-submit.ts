@@ -83,11 +83,12 @@ export function useSideTaskFirstSubmit(options: {
     };
   }, []);
   useEffect(() => {
+    const token = instanceToken.current;
     return () => {
       const restore = restoreRef.current;
       if (!restore) return;
       restore.draft.restore = restore.pending;
-      restore.draft.restoreOwner = instanceToken.current;
+      restore.draft.restoreOwner = token;
       queueMicrotask(() => {
         if (mounted.current) return;
         if (restore.draft.restore !== restore.pending) return;
