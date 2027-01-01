@@ -406,6 +406,8 @@ export async function parseArguments(): Promise<CliArgs> {
     // heap, and a second parse would run the subcommand handler again —
     // submitting (and billing) a duplicate batch job whose id the user never
     // sees.
+    // Wait without a timeout: a paused reader can resume, and exiting early
+    // could silently drop records while reporting success.
     return exitAfterStdout(Number(process.exitCode ?? 0));
   }
 

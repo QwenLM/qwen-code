@@ -119,20 +119,23 @@ describe('formatAge', () => {
 });
 
 describe('qwen sessions ps', () => {
-  it('flushes stdout before exiting sessions ps --json', async () => {
+  it('flushes ps JSON before a nonzero exit', async () => {
     vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     listLiveSessions.mockResolvedValue([record()]);
     const argv = process.argv;
+    const exitCode = process.exitCode;
     try {
       process.argv = ['node', 'qwen', 'sessions', 'ps', '--json'];
+      process.exitCode = 7;
       await parseArguments();
       expect(mockWriteStdoutLine).toHaveBeenCalledBefore(
         vi.mocked(exitAfterStdout),
       );
-      expect(exitAfterStdout).toHaveBeenCalledWith(0);
+      expect(exitAfterStdout).toHaveBeenCalledWith(7);
       expect(process.exit).not.toHaveBeenCalled();
     } finally {
       process.argv = argv;
+      process.exitCode = exitCode;
     }
   });
 
