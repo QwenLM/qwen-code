@@ -55,6 +55,14 @@ it.each([
   'api_token: abcdef123456',
   'id_token: abcdef',
   'TOKEN_abc123def456',
+  '我的token: abcdef123456',
+  'accessToken: abcdef123456',
+  'refreshToken: abcdef',
+  'authToken: abcdef123456',
+  'idToken: abc123',
+  'myToken: abcdef',
+  'accessTokens: abcdef123456',
+  'x2token: abc',
   'tokenizer benchmark notes',
   'Bearer abc',
   'authorization Basic YWJjZGVm',
@@ -231,6 +239,9 @@ it.each([
   'OTP for the corporate account is 481920',
   'access_token: abcdef123456',
   'TOKEN_abc123def456',
+  '我的token: abcdef123456',
+  'accessToken: abcdef123456',
+  'x2token: abc',
 ])('screens credential-shaped Skill identifiers: %s', (value) => {
   expect(getToolDescription({ ...call, args: { skill: value } })).toBe('');
 });
