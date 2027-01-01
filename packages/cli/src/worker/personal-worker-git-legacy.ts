@@ -74,6 +74,8 @@ function listUntrackedPaths(
         ...NO_EXEC_CONFIG,
         '-c',
         `core.hooksPath=${devNull}`,
+        '-c',
+        'core.multiPackIndex=false',
         'ls-files',
         '--others',
         '--exclude-standard',
@@ -331,11 +333,7 @@ async function inspect(
       join(commonDir, 'refs'),
       'dir',
     );
-    for (const optional of [
-      'packed-refs',
-      'shallow',
-      'info/exclude',
-    ] as const) {
+    for (const optional of ['shallow', 'info/exclude'] as const) {
       if (await lstatOptional(join(layout.commonDir, optional))) {
         await linkPrivateEntry(
           join(layout.commonDir, optional),
@@ -343,6 +341,15 @@ async function inspect(
           'file',
         );
       }
+    }
+    if (await lstatOptional(join(layout.commonDir, 'packed-refs'))) {
+      await linkPrivateEntry(
+        join(layout.commonDir, 'packed-refs'),
+        join(commonDir, 'packed-refs'),
+        'file',
+      );
+    } else {
+      await writeFile(join(commonDir, 'packed-refs'), '', { mode: 0o600 });
     }
     if (layout.commonReftableDir) {
       await linkPrivateEntry(
@@ -355,6 +362,13 @@ async function inspect(
       await linkPrivateEntry(
         layout.worktreeReftableDir,
         join(gitDir, 'reftable'),
+        'dir',
+      );
+    }
+    if (commonDir !== gitDir && layout.worktreeRefsDir) {
+      await linkPrivateEntry(
+        layout.worktreeRefsDir,
+        join(gitDir, 'refs'),
         'dir',
       );
     }
@@ -459,11 +473,11 @@ async function inspect(
           '-c',
           `core.hooksPath=${devNull}`,
           '-c',
+          'core.multiPackIndex=false',
+          '-c',
           'core.untrackedCache=false',
           '-c',
           'core.splitIndex=false',
-          '-c',
-          'diff.autoRefreshIndex=false',
           ...args,
           '--',
           '.',
@@ -490,6 +504,8 @@ async function inspect(
         '--no-pager',
         '--no-optional-locks',
         ...NO_EXEC_CONFIG,
+        '-c',
+        'core.multiPackIndex=false',
         'ls-files',
         '--cached',
         '-z',

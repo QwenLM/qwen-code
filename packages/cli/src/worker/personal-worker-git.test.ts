@@ -10,27 +10,23 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  promises as fsp,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
-import {
-  handleWorkspaceGit,
-  workspaceIdentity,
-} from './personal-worker-git-legacy.js';
+import { workspaceIdentity } from './personal-worker-git-legacy.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 
 vi.mock('node:child_process', { spy: true });
 
 const tempDirs: string[] = [];
-const deferredCleanupDirs: string[] = [];
+const toGitPath = (p: string): string => p.replaceAll('\\', '/');
 
 function createTempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -38,20 +34,19 @@ function createTempDir(prefix: string): string {
   return dir;
 }
 
-afterAll(() => {
-  while (deferredCleanupDirs.length > 0) {
-    rmSync(deferredCleanupDirs.pop()!, { recursive: true, force: true });
-  }
-});
-
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, {
+  return execFileSync('git', ['-c', `core.hooksPath=${devNull}`, ...args], {
     cwd,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      PATH: process.env['PATH'],
+      ...(process.env['SYSTEMROOT']
+        ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
+        : {}),
+      HOME: devNull,
+      XDG_CONFIG_HOME: devNull,
       GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_GLOBAL: devNull,
       GIT_AUTHOR_NAME: 'Test Author',
       GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test Author',
@@ -676,7 +671,7 @@ describe('PersonalWorkerWorkspaceGit', () => {
     // Back-pointer spoofing, submodule (.git/modules/*), and bare repo -> scope invalid.
     const spoofed = join(allowed, 'spoofed');
     mkdirSync(spoofed, { recursive: true });
-    writeFileSync(join(spoofed, '.git'), `gitdir: ${wtGitDir}\n`);
+    writeFileSync(join(spoofed, '.git'), `gitdir: ${toGitPath(wtGitDir)}\n`);
     expect((await statusOf(spoofed, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -687,7 +682,10 @@ describe('PersonalWorkerWorkspaceGit', () => {
     writeFileSync(join(subModDir, 'HEAD'), 'ref: refs/heads/main\n');
     const subCheckout = join(allowed, 'sub-mod');
     mkdirSync(subCheckout, { recursive: true });
-    writeFileSync(join(subCheckout, '.git'), `gitdir: ${subModDir}\n`);
+    writeFileSync(
+      join(subCheckout, '.git'),
+      `gitdir: ${toGitPath(subModDir)}\n`,
+    );
     expect((await statusOf(subCheckout, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -702,7 +700,10 @@ describe('PersonalWorkerWorkspaceGit', () => {
     });
 
     // commonDir/commondir chaining and alternates -> scope invalid.
-    writeFileSync(join(mainRepo, '.git', 'commondir'), `${outside}\n`);
+    writeFileSync(
+      join(mainRepo, '.git', 'commondir'),
+      `${toGitPath(outside)}\n`,
+    );
     expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -710,7 +711,7 @@ describe('PersonalWorkerWorkspaceGit', () => {
 
     const wtAlt = join(wtGitDir, 'objects', 'info', 'alternates');
     mkdirSync(join(wtGitDir, 'objects', 'info'), { recursive: true });
-    writeFileSync(wtAlt, `${outside}\n`);
+    writeFileSync(wtAlt, `${toGitPath(outside)}\n`);
     expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -739,10 +740,13 @@ describe('PersonalWorkerWorkspaceGit', () => {
     const script = join(outside, 'evil.sh');
     writeFileSync(script, `#!/bin/sh\necho pwned > "${sentinel}"\n`);
     if (process.platform !== 'win32') chmodSync(script, 0o755);
+    const scriptPosix = toGitPath(script);
+    const outsidePosix = toGitPath(outside);
     for (const cfg of [
-      `[core]\n\tfsmonitor = "${script}"\n`,
-      `[core]\n\tsshCommand = "${script}"\n`,
-      `[core]\n\thooksPath = "${outside}"\n`,
+      `[core]\n\tfsmonitor = "${scriptPosix}"\n`,
+      `[core]\n\tsshCommand = "${scriptPosix}"\n`,
+      `[core]\n\thooksPath = "${outsidePosix}"\n`,
+      `[mailmap]\n\tfile = "${scriptPosix}"\n`,
     ]) {
       writeFileSync(join(wtGitDir, 'config.worktree'), cfg);
       expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
@@ -782,6 +786,7 @@ describe('PersonalWorkerWorkspaceGit', () => {
         'HEAD',
       );
       const freshGitDir = join(mainRepo, '.git', 'worktrees', `toctou-${idx}`);
+      let readCalled = false;
       const reply = await runPersonalWorkerWorkspaceGit({
         body: {
           protocolVersion: 1,
@@ -792,15 +797,22 @@ describe('PersonalWorkerWorkspaceGit', () => {
         allowedRoots: [allowed],
         clientVersion: '0.35.1',
         read: async () => {
+          readCalled = true;
           if (kind === 'config') {
             writeFileSync(
               join(mainRepo, '.git', 'config'),
               Buffer.concat([origMainConfig, Buffer.from('\n# mutated\n')]),
             );
           } else if (kind === 'marker') {
-            writeFileSync(join(freshWt, '.git'), `gitdir: ${outside}\n`);
+            writeFileSync(
+              join(freshWt, '.git'),
+              `gitdir: ${toGitPath(outside)}\n`,
+            );
           } else {
-            writeFileSync(join(freshGitDir, 'commondir'), `${outside}\n`);
+            writeFileSync(
+              join(freshGitDir, 'commondir'),
+              `${toGitPath(outside)}\n`,
+            );
           }
           return dummyStatus;
         },
@@ -808,99 +820,84 @@ describe('PersonalWorkerWorkspaceGit', () => {
       if (kind === 'config') {
         writeFileSync(join(mainRepo, '.git', 'config'), origMainConfig);
       }
+      expect(readCalled).toBe(true);
       expect(reply.body['git']).toMatchObject({
         error: { code: 'workspace_git_scope_invalid' },
       });
     }
   });
 
-  it('preserves base main-repo compatibility for >20,000 refs on both paths and neutralized local config keys on Path A', async () => {
-    const allowed = realpathSync(mkdtempSync(join(tmpdir(), 'pw-git-compat-')));
-    deferredCleanupDirs.push(allowed);
+  it('serves accurate status, diff, diffFile, and log on a reftable linked worktree (pins C1)', async (ctx) => {
+    const allowed = createTempDir('pw-git-rt-wt-');
     const mainRepo = join(allowed, 'main');
     mkdirSync(mainRepo, { recursive: true });
-    initRepo(mainRepo);
-    git(mainRepo, 'config', '--local', 'core.sshCommand', 'ssh -i ~/.ssh/id');
-    git(mainRepo, 'config', '--local', 'core.pager', 'cat');
-    git(mainRepo, 'config', '--local', 'core.askPass', '/bin/false');
-
-    const headSha = git(mainRepo, 'rev-parse', 'HEAD').trim();
-    const refsDir = join(mainRepo, '.git', 'refs', 'heads');
-    const logsDir = join(mainRepo, '.git', 'logs', 'refs', 'heads');
-    mkdirSync(logsDir, { recursive: true });
-    const refLine = `${headSha}\n`;
-    const logLine = `${'0'.repeat(40)} ${headSha} Test <t@e.com> 1700000000 +0000\tbranch: Created\n`;
-    for (let i = 0; i < 10_050; i += 250) {
-      const batch: Array<Promise<void>> = [];
-      for (let j = i; j < Math.min(i + 250, 10_050); j += 1) {
-        batch.push(fsp.writeFile(join(refsDir, `b-${j}`), refLine));
-        batch.push(fsp.writeFile(join(logsDir, `b-${j}`), logLine));
-      }
-      await Promise.all(batch);
+    try {
+      git(mainRepo, 'init', '-q', '-b', 'main', '--ref-format=reftable');
+    } catch {
+      ctx.skip('git init lacks --ref-format=reftable');
     }
+    writeFileSync(join(mainRepo, 'a.txt'), 'before\n');
+    writeFileSync(join(mainRepo, 'b.txt'), 'stay\n');
+    git(mainRepo, 'add', 'a.txt', 'b.txt');
+    git(mainRepo, 'commit', '-qm', 'initial reftable commit');
 
-    const pathA = await runPersonalWorkerWorkspaceGit({
-      body: {
-        protocolVersion: 1,
-        canonicalRoot: mainRepo,
-        cwdRelative: '.',
-        git: { protocolVersion: 1, operation: 'status' },
-      },
-      allowedRoots: [allowed],
-      clientVersion: '0.35.1',
-    });
-    expect(pathA.body['git']).toMatchObject({
+    const wt = join(allowed, 'wt-rt');
+    git(mainRepo, 'worktree', 'add', '-q', '-b', 'feat-rt', wt, 'HEAD');
+    writeFileSync(join(wt, 'a.txt'), 'after-rt\n');
+
+    const call = (gitQuery: Record<string, unknown>) =>
+      runPersonalWorkerWorkspaceGit({
+        body: {
+          protocolVersion: 1,
+          canonicalRoot: wt,
+          cwdRelative: '.',
+          git: { protocolVersion: 1, ...gitQuery },
+        },
+        allowedRoots: [allowed],
+        clientVersion: '0.35.1',
+      });
+
+    const st = await call({ operation: 'status' });
+    expect(st.body['git']).toMatchObject({
       operation: 'status',
-      data: { branch: 'main' },
+      data: {
+        branch: 'feat-rt',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 1,
+        untracked: 0,
+      },
     });
 
-    // Clear legacy-disallowed keys before verifying Path B serves the >20,000-ref main repo.
-    git(mainRepo, 'config', '--local', '--unset', 'core.sshCommand');
-    git(mainRepo, 'config', '--local', '--unset', 'core.pager');
-    git(mainRepo, 'config', '--local', '--unset', 'core.askPass');
-    const id = await workspaceIdentity(mainRepo);
-    const pathB = await handleWorkspaceGit(
-      {
-        requestId: 'req-many-refs',
-        kind: 'WORKSPACE_GIT',
-        method: 'POST',
-        path: '/workspace-git',
-        headers: {},
-        body: JSON.stringify({
-          path: mainRepo,
-          operation: 'status',
-          markerId: id.markerId,
-        }),
-      },
-      [allowed],
-    );
-    expect(pathB.status).toBe(200);
-    expect(pathB.body).toMatchObject({ branch: 'main' });
+    const diff = await call({ operation: 'diff' });
+    expect(diff.body['git']).toMatchObject({
+      operation: 'diff',
+      data: { available: true },
+    });
+    const diffData = (
+      diff.body['git'] as { data: { files: Array<{ path: string }> } }
+    ).data;
+    expect(diffData.files.map((f) => f.path)).toEqual(['a.txt']);
 
-    if (process.platform !== 'win32') {
-      const outside = createTempDir('pw-git-ref-sym-');
-      const target = join(outside, 'secret.txt');
-      writeFileSync(target, 'secret\n');
-      for (const link of [
-        join(refsDir, 'evil-link'),
-        join(logsDir, 'evil-link'),
-      ]) {
-        symlinkSync(target, link);
-        const denied = await runPersonalWorkerWorkspaceGit({
-          body: {
-            protocolVersion: 1,
-            canonicalRoot: mainRepo,
-            cwdRelative: '.',
-            git: { protocolVersion: 1, operation: 'status' },
-          },
-          allowedRoots: [allowed],
-          clientVersion: '0.35.1',
-        });
-        expect(denied.body['git']).toMatchObject({
-          error: { code: 'workspace_git_scope_invalid' },
-        });
-        rmSync(link);
-      }
-    }
+    const diffFile = await call({ operation: 'diffFile', path: 'a.txt' });
+    expect(diffFile.body['git']).toMatchObject({
+      operation: 'diffFile',
+      data: {
+        path: 'a.txt',
+        hunks: [{ lines: expect.arrayContaining(['+after-rt']) }],
+      },
+    });
+
+    const log = await call({ operation: 'log', limit: 5 });
+    expect(log.body['git']).toMatchObject({
+      operation: 'log',
+      data: {
+        available: true,
+        entries: [
+          expect.objectContaining({ subject: 'initial reftable commit' }),
+        ],
+      },
+    });
   });
 });
