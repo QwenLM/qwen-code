@@ -72,6 +72,7 @@ export async function createPersonalCommandEnvironment(
     }
     return {
       env,
+      cleanupPath: home,
       async dispose() {
         // The command can move its HOME. Never touch a replacement directory.
         const stillOwned = async () => {

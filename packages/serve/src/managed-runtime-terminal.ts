@@ -67,6 +67,7 @@ export class UserShellNotStartedError extends Error {
 
 export interface UserShellEnvironment {
   readonly env: Readonly<NodeJS.ProcessEnv>;
+  readonly cleanupPath?: string;
   dispose(): Promise<void>;
 }
 
@@ -178,6 +179,7 @@ export class ManagedRuntimeTerminals {
   >();
   private readonly mount: ManagedContextMount;
   private readonly wss = new WebSocketServer({ noServer: true });
+  private sealed = false;
   private disposed = false;
 
   constructor(
@@ -214,6 +216,7 @@ export class ManagedRuntimeTerminals {
     }
     if (
       this.disposed ||
+      this.sealed ||
       cancellation.aborted ||
       deadline === undefined ||
       deadline <= Date.now() ||
@@ -328,9 +331,21 @@ export class ManagedRuntimeTerminals {
       if (environment) {
         try {
           await environment.dispose();
-        } catch {
+        } catch (error) {
           // Cleanup must not turn a completed command into an unknown outcome.
-          debugLogger.warn('Managed user shell environment cleanup failed.');
+          const failure =
+            error && typeof error === 'object'
+              ? (error as NodeJS.ErrnoException)
+              : undefined;
+          const code = failure?.code || 'UNKNOWN';
+          const cleanupPath =
+            environment.cleanupPath ??
+            (typeof failure?.path === 'string' ? failure.path : undefined);
+          const detail =
+            `Managed user shell environment cleanup failed (${code})` +
+            `${cleanupPath ? `: ${cleanupPath}` : ''}.`;
+          process.stderr.write(`${detail}\n`);
+          debugLogger.warn(detail);
         }
       }
     }
@@ -366,10 +381,10 @@ export class ManagedRuntimeTerminals {
     return undefined;
   }
 
-  private liveCount(selector: string): number {
+  private liveCount(selector?: string): number {
     let live = 0;
     for (const [terminalId, owner] of this.owners) {
-      if (owner.selector !== selector) continue;
+      if (selector !== undefined && owner.selector !== selector) continue;
       // A terminal mid-creation already charges the Session's budget; the
       // registry counts in-flight creations against its own ceiling too.
       if ('resolving' in owner || this.registry.isCreating(terminalId)) {
@@ -380,6 +395,18 @@ export class ManagedRuntimeTerminals {
       if (state && !state.exited && !state.failed) live += 1;
     }
     return live;
+  }
+
+  hasActiveTerminals(): boolean {
+    if (this.liveCount() > 0) return true;
+    for (const state of this.commands.values()) {
+      if (state.exitCode === undefined) return true;
+    }
+    return false;
+  }
+
+  sealAdmission(): void {
+    this.sealed = true;
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -410,7 +437,7 @@ export class ManagedRuntimeTerminals {
       );
       return;
     }
-    if (this.disposed) {
+    if (this.disposed || this.sealed) {
       refuseUpgrade(
         socket,
         503,

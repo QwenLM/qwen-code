@@ -57,6 +57,12 @@ import {
 } from './ManagedStandaloneSearchResults';
 
 export const ManagedGatewayContext = createContext(false);
+export const ManagedGatewayDraftContext = createContext<{
+  workspaceId?: string;
+  guardedWorkspaceRef: RefObject<string | null>;
+  selectWorkspace: (workspaceId: string) => void;
+  confirmWorkspace: (workspaceId: string) => void;
+} | null>(null);
 export const ManagedSheetContext = createContext(false);
 export const ManagedLocalOpsContext = createContext<
   (() => ReactNode) | undefined

@@ -40,6 +40,7 @@ const tempDirs: string[] = [];
 const originalTmpdir = process.env['TMPDIR'];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const agent of agents.splice(0)) {
     await agent.stop().catch(() => {});
   }
@@ -686,6 +687,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
   });
 
   it('runs full WSS lifecycle: externalStorage provision, file R/W, live PTY terminal, reconnect, cross-agent 4409 takeover + publication:stop-drained auto-retirement', async () => {
+    vi.stubEnv('SHELL', undefined);
     const gateway = await startMockWorkerGateway();
     const workspace = await makeTempDir('qwen-pw-e2e-ws-');
     const outside = await makeTempDir('qwen-pw-e2e-out-');
@@ -924,6 +926,42 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       ),
       'x-qwen-managed-runtime-incarnation': boot.runtimeIncarnation,
     };
+    if (process.platform !== 'win32') {
+      // Closing the WS relay channel in step 4 keeps the PTY alive for
+      // reconnect; stop-drained must fail closed until the terminal terminates.
+      const busy = await wsPost(
+        gateway,
+        'RUNTIME_HTTP',
+        '/internal/managed-runtime/v2/publication:stop-drained',
+        { protocolVersion: 2, channel: 'all' },
+        drainHeaders,
+      );
+      expect(busy.status).toBe(409);
+      expect(JSON.parse(busy.body!)).toMatchObject({
+        code: 'managed_runtime_busy',
+      });
+
+      const terminated = await wsPost(
+        gateway,
+        'RUNTIME_HTTP',
+        '/internal/managed-runtime/v3/terminals',
+        {
+          protocolVersion: 1,
+          runtimeSessionId: sessionId,
+          operation: {
+            kind: 'terminal-terminate',
+            operationId: 'op-term-stop-1',
+            targetOperationId: 'term-live-1',
+            sessionKey: { tenantId: boot.tenantId, sessionId },
+          },
+        },
+        rtHeaders,
+      );
+      expect(terminated.status).toBe(200);
+      expect(JSON.parse(terminated.body!)).toMatchObject({
+        operation: { operationId: 'term-live-1', state: 'exited' },
+      });
+    }
     const drained = await wsPost(
       gateway,
       'RUNTIME_HTTP',

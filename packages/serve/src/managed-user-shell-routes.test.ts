@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import {
   ManagedRuntimeTerminals,
@@ -166,18 +166,33 @@ describe('managed user-shell route', () => {
   it('keeps a completed command result when environment cleanup fails', async () => {
     const origin = await start(async () => ({
       env: { ...process.env, HOME: process.env['HOME'] ?? '/private' },
+      cleanupPath: '/tmp/qwen-pw-command-fixture',
       dispose: async () => {
-        throw new Error('fixture cleanup failed');
+        throw Object.assign(new Error('fixture cleanup failed'), {
+          code: 'EACCES',
+        });
       },
     }));
-    const body = validBody({ command: 'echo done' });
-    const answer = await post(origin, body);
-    expect(answer.status).toBe(200);
-    expect(answer.body).toMatchObject({
-      executionId: body.executionId,
-      exitCode: 0,
-      output: expect.stringMatching(/^done\s*$/),
-    });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    try {
+      const body = validBody({ command: 'echo done' });
+      const answer = await post(origin, body);
+      expect(answer.status).toBe(200);
+      expect(answer.body).toMatchObject({
+        executionId: body.executionId,
+        exitCode: 0,
+        output: expect.stringMatching(/^done\s*$/),
+      });
+      const reported = stderr.mock.calls
+        .map(([chunk]) => String(chunk))
+        .join('');
+      expect(reported).toContain('EACCES');
+      expect(reported).toContain('/tmp/qwen-pw-command-fixture');
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('answers a completed command with the pinned envelope key set', async () => {

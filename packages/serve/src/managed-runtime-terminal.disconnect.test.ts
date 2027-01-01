@@ -4,16 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { once } from 'node:events';
-import { createServer, type Server } from 'node:http';
+import { EventEmitter, once } from 'node:events';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { connect as netConnect, type AddressInfo, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ManagedRuntimeTerminals,
   MANAGED_RUNTIME_TERMINAL_ROUTE,
   TERMINAL_RELEASE_EXIT_CODE,
 } from './managed-runtime-terminal.js';
-import { WEB_TERMINAL_FAILURE_EXIT_CODE } from '@qwen-code/qwen-code-core/services/web-terminal-registry.js';
+import {
+  WEB_TERMINAL_FAILURE_EXIT_CODE,
+  type CreateWebTerminalOptions,
+  type CreateWebTerminalResult,
+} from '@qwen-code/qwen-code-core/services/web-terminal-registry.js';
 
 const IDENTITY = {
   token: 'test-token',
@@ -180,5 +185,159 @@ describe('ManagedRuntimeTerminals lookup disconnects', () => {
       evidence: { exitCode: TERMINAL_RELEASE_EXIT_CODE },
     });
     finish(WORKSPACE_CWD);
+  });
+
+  it('records a failed start when a late lookup has no live waiter', async () => {
+    let finish!: (directory: string) => void;
+    const resolve = vi.fn(
+      () =>
+        new Promise<string>((done) => {
+          finish = done;
+        }),
+    );
+    await start(resolve);
+    const socket = new EventEmitter() as EventEmitter & {
+      destroyed: boolean;
+    };
+    socket.destroyed = false;
+    const req = {
+      method: 'GET',
+      url:
+        `${MANAGED_RUNTIME_TERMINAL_ROUTE.path}?terminalId=term-dead` +
+        '&cwd=harness&replay=1',
+      headers: {
+        authorization: 'Bearer test-token',
+        'cache-control': 'no-store',
+        'x-qwen-managed-lease-id': 'lease-1',
+        'x-qwen-managed-lease-epoch': '7',
+      },
+    } as unknown as IncomingMessage;
+    terminals!.handleUpgrade(req, socket as unknown as Duplex, Buffer.alloc(0));
+    expect(resolve).toHaveBeenCalledOnce();
+    socket.destroyed = true;
+    finish(WORKSPACE_CWD);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(terminals!.control(op('terminal-status', 'term-dead'))).toEqual({
+      operationId: 'term-dead',
+      state: 'exited',
+      evidence: {
+        exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE,
+        exitSignal: null,
+      },
+    });
+  });
+
+  it('does not let a stale lookup clobber a retry pending after disconnect', async () => {
+    const finishes: Array<(directory: string) => void> = [];
+    const resolve = vi.fn(
+      () =>
+        new Promise<string>((done) => {
+          finishes.push(done);
+        }),
+    );
+    const port = await start(resolve);
+    const first = await rawUpgrade(port, 'term-retry', 'harness');
+    const closed = once(first.worker, 'close');
+    first.client.destroy();
+    await closed;
+    const failed = terminals!.control(op('terminal-status', 'term-retry')) as {
+      state: string;
+    };
+    expect(failed.state).toBe('exited');
+    const retry = await rawUpgrade(port, 'term-retry', 'harness');
+    expect(resolve).toHaveBeenCalledTimes(2);
+    finishes[0](WORKSPACE_CWD);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(terminals!.control(op('terminal-status', 'term-retry')).state).toBe(
+      'unknown',
+    );
+    const response = once(retry.client, 'data');
+    finishes[1](WORKSPACE_CWD);
+    expect((await response)[0].toString()).toContain('101 Switching Protocols');
+    await vi.waitFor(
+      () =>
+        expect(
+          terminals!.control(op('terminal-status', 'term-retry')),
+        ).toMatchObject({ state: 'running' }),
+      { timeout: 5_000 },
+    );
+  });
+
+  it('keeps ownership when reconnecting while the first PTY creation is pending', async () => {
+    const resolve = vi.fn(async () => WORKSPACE_CWD);
+    const port = await start(resolve);
+    const registry = (
+      terminals as unknown as {
+        registry: {
+          creating: Map<string, string>;
+          finishCreating(terminalId: string): void;
+          create(
+            options: CreateWebTerminalOptions,
+          ): Promise<
+            CreateWebTerminalResult | { error: string; retryable?: boolean }
+          >;
+          release(terminalId: string, workspaceCwd?: string): boolean;
+        };
+      }
+    ).registry;
+    let finishCreate!: () => void;
+    const create = vi
+      .spyOn(registry, 'create')
+      .mockImplementation(
+        (
+          options,
+        ): Promise<
+          CreateWebTerminalResult | { error: string; retryable?: boolean }
+        > => {
+          const terminalId = options.terminalId!;
+          if (registry.creating.has(terminalId)) {
+            return Promise.resolve({
+              error: 'Web terminal is being created',
+              retryable: true,
+            });
+          }
+          registry.creating.set(terminalId, options.workspaceCwd);
+          return new Promise((done) => {
+            finishCreate = () => {
+              registry.finishCreating(terminalId);
+              done({ error: 'Web terminal creation cancelled' });
+            };
+          });
+        },
+      );
+    const release = vi.spyOn(registry, 'release');
+    try {
+      const first = await rawUpgrade(port, 'term-reconnect', 'harness');
+      expect(resolve).toHaveBeenCalledOnce();
+      const reconnect = await rawUpgrade(port, 'term-reconnect', 'harness');
+      await vi.waitFor(
+        () => expect(reconnect.client.readableLength).toBeGreaterThan(0),
+        { timeout: 5_000 },
+      );
+      expect(resolve).toHaveBeenCalledOnce();
+      expect(
+        terminals!.control(op('terminal-terminate', 'term-reconnect')),
+      ).toMatchObject({
+        state: 'exited',
+        evidence: { exitCode: TERMINAL_RELEASE_EXIT_CODE },
+      });
+      expect(release).toHaveBeenCalledWith('term-reconnect', WORKSPACE_CWD);
+      finishCreate();
+      await vi.waitFor(
+        () =>
+          expect(
+            terminals!.control(op('terminal-status', 'term-reconnect')),
+          ).toMatchObject({
+            state: 'exited',
+            evidence: { exitCode: TERMINAL_RELEASE_EXIT_CODE },
+          }),
+        { timeout: 5_000 },
+      );
+      first.client.destroy();
+      reconnect.client.destroy();
+    } finally {
+      create.mockRestore();
+      release.mockRestore();
+    }
   });
 });

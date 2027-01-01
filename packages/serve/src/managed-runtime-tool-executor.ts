@@ -935,6 +935,9 @@ export class ManagedToolExecutor {
   async resolveSessionDirectory(
     sessionId: string,
   ): Promise<string | undefined> {
+    if (!this.isAdmissionOpen || this.closedSessions.has(sessionId)) {
+      return undefined;
+    }
     const context = await this.options.directoryForSession?.(sessionId);
     return this.isAdmissionOpen &&
       !this.closedSessions.has(sessionId) &&
