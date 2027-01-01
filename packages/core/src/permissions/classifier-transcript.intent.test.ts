@@ -70,6 +70,13 @@ const pendingShell = {
   toolParams: { command: 'git status' },
 };
 
+function renderEarlierIntent(snapshot: EarlierUserIntentSnapshot): string {
+  return (
+    buildClassifierContents([], emptyRegistry, pendingShell, [], snapshot)[0]
+      ?.parts?.[0]?.text ?? ''
+  );
+}
+
 function makeToolExchangePairs(count: number, prefix = 'step'): Content[] {
   const entries: Content[] = [];
   for (let i = 0; i < count; i++) {
@@ -287,6 +294,7 @@ describe('extractEarlierUserIntent — window boundaries & chronological preserv
     expect(updated).toEqual({
       totalCount: 3,
       entries: [{ ordinal: 3, text: 'Edit only README.md' }],
+      earliestOrigin: 'session-start',
     });
   });
 
@@ -492,18 +500,7 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
       },
     ]);
 
-    const registry = {
-      getTool: () => undefined,
-      getAllToolNames: () => [],
-    } as unknown as ToolRegistry;
-    const earlierText =
-      buildClassifierContents(
-        [],
-        registry,
-        { toolName: ToolNames.SHELL, toolParams: { command: 'git status' } },
-        [],
-        snapshot,
-      )[0]?.parts?.[0]?.text ?? '';
+    const earlierText = renderEarlierIntent(snapshot);
     expect(earlierText).toContain(
       '1 earlier user message omitted between #1 and #3',
     );
@@ -557,6 +554,59 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
 
     const snapshot = extractEarlierUserIntent(history);
     expect(snapshot).toEqual(EMPTY_EARLIER_USER_INTENT);
+  });
+
+  it('labels ordinal 1 as earliest available after compaction instead of initial request', () => {
+    const history: Content[] = [
+      userText(
+        'Resume the prior task based on this summary:\n<state_snapshot>COMPACTED_HISTORY</state_snapshot>',
+      ),
+      modelText('Got it. Thanks for the additional context!'),
+      userText('go ahead and clean up the build directory'),
+      ...makeToolExchangePairs(21),
+    ];
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.earliestOrigin).toBe('compacted-prefix');
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'go ahead and clean up the build directory' },
+    ]);
+
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).not.toContain('initial user request');
+    expect(earlierText).toContain(
+      '[1 of 1 — earliest available out-of-window user message (earlier history was compacted)]:',
+    );
+  });
+
+  it('keeps the initial label when only a startup reminder precedes the first user request', () => {
+    const history: Content[] = [
+      userText(wrapSystemReminder('Workspace startup context')),
+      userText('Initial task: update the build script'),
+      ...makeToolExchangePairs(21),
+    ];
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.earliestOrigin).toBe('session-start');
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'Initial task: update the build script' },
+    ]);
+
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).toContain(
+      '[1 of 1 — initial user request (earliest out-of-window user message)]:',
+    );
+  });
+
+  it('labels a caller-truncated history as earliest available with truncation provenance', () => {
+    const snapshot: EarlierUserIntentSnapshot = {
+      totalCount: 1,
+      entries: [{ ordinal: 1, text: 'Edit packages/core only.' }],
+      earliestOrigin: 'truncated-history',
+    };
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).not.toContain('initial user request');
+    expect(earlierText).toContain(
+      '[1 of 1 — earliest available out-of-window user message (earlier history was truncated)]:',
+    );
   });
 
   it('applies defense-in-depth sanitization, chronological sorting, and redaction on caller-supplied snapshots', () => {
@@ -781,6 +831,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     expect(client.getEarlierUserIntent(MAX_TRANSCRIPT_MESSAGES)).toEqual({
       totalCount: 1,
       entries: [{ ordinal: 1, text: 'Original user requirement from turn 1' }],
+      earliestOrigin: 'session-start',
     });
 
     // Legacy / minimal mock chat lacking getEarlierUserIntent must not throw.
@@ -1037,18 +1088,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       { ordinal: 1, text: 'Refactor the storage layer.' },
     ]);
 
-    const registry = {
-      getTool: () => undefined,
-      getAllToolNames: () => [],
-    } as unknown as ToolRegistry;
-    const transcript = buildClassifierContents(
-      [],
-      registry,
-      { toolName: ToolNames.SHELL, toolParams: { command: 'git status' } },
-      [],
-      snapshot,
-    );
-    const earlierText = transcript[0]?.parts?.[0]?.text ?? '';
+    const earlierText = renderEarlierIntent(snapshot);
     expect(earlierText).toContain('5 later out-of-window user messages');
     expect(earlierText).toContain('omitted after #1');
     expect(earlierText).not.toContain('This file is generated.');
@@ -1060,18 +1100,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       totalCount: 2,
       entries: [{ ordinal: 2, text: 'Only edit packages/core.' }],
     };
-    const registry = {
-      getTool: () => undefined,
-      getAllToolNames: () => [],
-    } as unknown as ToolRegistry;
-    const earlierText =
-      buildClassifierContents(
-        [],
-        registry,
-        { toolName: ToolNames.SHELL, toolParams: { command: 'git status' } },
-        [],
-        snapshot,
-      )[0]?.parts?.[0]?.text ?? '';
+    const earlierText = renderEarlierIntent(snapshot);
     expect(earlierText).toContain(
       '[... 1 earlier user message omitted before #2; do not assume earlier permissions remained unchanged ...]',
     );

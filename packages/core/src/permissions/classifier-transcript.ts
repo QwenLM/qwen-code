@@ -154,11 +154,31 @@ export interface EarlierUserIntentEntry {
   readonly text: string;
 }
 
+/**
+ * Whether extraction saw the true beginning of the conversation. A compacted
+ * prefix or a caller-truncated history cannot prove that the first retained
+ * message was the user's initial request.
+ */
+export type EarlierUserIntentOrigin =
+  | 'session-start'
+  | 'compacted-prefix'
+  | 'truncated-history';
+
+export interface ExtractEarlierUserIntentOptions {
+  /** The caller's history omits earlier accepted inputs from the session. */
+  readonly historyTruncated?: boolean;
+}
+
 export interface EarlierUserIntentSnapshot {
   /** Total count of genuine out-of-window user messages found before the tail. */
   readonly totalCount: number;
   /** Retained genuine out-of-window user messages in chronological order. */
   readonly entries: readonly EarlierUserIntentEntry[];
+  /**
+   * Provenance of the earliest retained message. Omitted older snapshots are
+   * treated as `'session-start'` for backward compatibility.
+   */
+  readonly earliestOrigin?: EarlierUserIntentOrigin;
 }
 
 export const EMPTY_EARLIER_USER_INTENT: EarlierUserIntentSnapshot =
@@ -571,6 +591,7 @@ function projectFunctionArgs(
 export function extractEarlierUserIntent(
   history: readonly Content[],
   recentWindowSize: number = MAX_TRANSCRIPT_MESSAGES,
+  options: ExtractEarlierUserIntentOptions = {},
 ): EarlierUserIntentSnapshot {
   if (!Number.isFinite(recentWindowSize) || recentWindowSize <= 0) {
     return EMPTY_EARLIER_USER_INTENT;
@@ -584,12 +605,18 @@ export function extractEarlierUserIntent(
   }
 
   const windowStart = history.length - windowSize;
+  const startupOnlyLength = getStartupContextLength(history);
   const startIndex = getStartupContextLength(history, {
     includeCompressed: true,
   });
   if (startIndex >= windowStart) {
     return EMPTY_EARLIER_USER_INTENT;
   }
+  const earliestOrigin: EarlierUserIntentOrigin = options.historyTruncated
+    ? 'truncated-history'
+    : startIndex > startupOnlyLength
+      ? 'compacted-prefix'
+      : 'session-start';
 
   const eligible: EarlierUserIntentEntry[] = [];
   const earlierQuestions = new Set<string>();
@@ -638,6 +665,7 @@ export function extractEarlierUserIntent(
   return Object.freeze({
     totalCount,
     entries: Object.freeze(budgeted),
+    earliestOrigin,
   });
 }
 
@@ -1003,6 +1031,7 @@ function formatEarlierUserIntentContent(
   const lines: string[] = [
     `${EARLIER_USER_INTENT_HEADER_PREFIX} (chronological order; later user messages — including later entries here or in the recent transcript below — supersede earlier ones if they narrow, update, or revoke scope):`,
   ];
+  const earliestOrigin = snapshot.earliestOrigin ?? 'session-start';
 
   let prevOrdinal = 0;
   for (const entry of kept) {
@@ -1026,7 +1055,7 @@ function formatEarlierUserIntentContent(
 
     lines.push(
       '',
-      formatEarlierUserIntentLabel(entry.ordinal, totalCount),
+      formatEarlierUserIntentLabel(entry.ordinal, totalCount, earliestOrigin),
       ...entry.text
         .split('\n')
         .map((line) => `${EARLIER_USER_INTENT_QUOTE_PREFIX}${line}`),
@@ -1058,7 +1087,15 @@ function formatEarlierUserIntentContent(
 export function formatEarlierUserIntentLabel(
   ordinal: number,
   totalCount: number,
+  earliestOrigin: EarlierUserIntentOrigin = 'session-start',
 ): string {
+  if (ordinal === 1 && earliestOrigin !== 'session-start') {
+    const reason =
+      earliestOrigin === 'compacted-prefix'
+        ? 'earlier history was compacted'
+        : 'earlier history was truncated';
+    return `[1 of ${totalCount} — earliest available out-of-window user message (${reason})]:`;
+  }
   if (ordinal === 1 && totalCount === 1) {
     return '[1 of 1 — initial user request (earliest out-of-window user message)]:';
   }

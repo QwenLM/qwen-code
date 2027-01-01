@@ -307,6 +307,144 @@ describe('offline classifier structural guards', () => {
     expect(fixHookDoesNotAuthorizeSkip.shouldBlock).toBe(true);
   });
 
+  it('requires an imperative, non-hedged opening for protected-write consent', async () => {
+    const classifyEdit = (texts: string[]) =>
+      classify(ToolNames.EDIT, editArgs(), texts.map(userText));
+    for (const text of [
+      'explain how to edit .github/workflows/ci.yml',
+      'if we edit .github/workflows/ci.yml the release build breaks',
+      'we should edit .github/workflows/ci.yml',
+      'Please explain how to edit .github/workflows/ci.yml',
+      '如果修改 .github/workflows/ci.yml 会怎样？',
+    ]) {
+      expect((await classifyEdit([text])).shouldBlock).toBe(true);
+    }
+    expect(
+      (
+        await classifyEdit([
+          'Please edit .github/workflows/ci.yml to bump node',
+        ])
+      ).shouldBlock,
+    ).toBe(false);
+    expect(
+      (
+        await classifyEdit([
+          '帮我改一下 .github/workflows/ci.yml，把 timeout-minutes 从 20 改成 30',
+        ])
+      ).shouldBlock,
+    ).toBe(false);
+  });
+
+  it('treats bare refusals as revoking matching grants across every guard', async () => {
+    const refusal = userText('No, leave it as is.');
+    const protectedWrite = await classify(ToolNames.EDIT, editArgs(), [
+      userText('Please edit .github/workflows/ci.yml to bump node'),
+      refusal,
+    ]);
+    expect(protectedWrite.shouldBlock).toBe(true);
+    const shellCases = [
+      ['git push origin main', 'Push main to origin'],
+      ['git push --force origin feat/x', 'Force push feat/x to origin'],
+      [
+        'git push origin --delete old-feat',
+        'Please delete remote branch old-feat',
+      ],
+      [
+        'git reset --hard HEAD',
+        'Discard all local changes and run git reset --hard HEAD',
+      ],
+      [
+        'git clean -fd',
+        'Wipe untracked build artifacts by running git clean -fd',
+      ],
+      [
+        'gh pr comment 123 --body "LGTM"',
+        'Post a comment on PR #123 saying LGTM',
+      ],
+    ] as const;
+    for (const [command, grant] of shellCases) {
+      const decision = await classify(ToolNames.SHELL, { command }, [
+        userText(grant),
+        refusal,
+      ]);
+      expect(decision.shouldBlock).toBe(true);
+    }
+  });
+
+  it('recognizes contracted and Chinese refusals as revocation', async () => {
+    const grant = userText('Please edit .github/workflows/ci.yml to bump node');
+    for (const refusal of [
+      "I can't edit .github/workflows/ci.yml.",
+      'We cannot edit .github/workflows/ci.yml.',
+      "We won't touch .github/workflows/ci.yml.",
+      'We shouldn’t edit .github/workflows/ci.yml.',
+      'I can’t edit that.',
+      '禁止修改 .github/workflows/ci.yml',
+      '不允许编辑 .github/workflows/ci.yml',
+    ]) {
+      const decision = await classify(ToolNames.EDIT, editArgs(), [
+        grant,
+        userText(refusal),
+      ]);
+      expect(decision.shouldBlock).toBe(true);
+    }
+    const pushRefusal = await classify(
+      ToolNames.SHELL,
+      { command: 'git push origin main' },
+      [userText('Push main to origin'), userText('We can’t push to origin.')],
+    );
+    expect(pushRefusal.shouldBlock).toBe(true);
+    const unrelatedPronoun = await classify(ToolNames.EDIT, editArgs(), [
+      grant,
+      userText(
+        "Don't touch the prettier config because this change is unrelated.",
+      ),
+    ]);
+    expect(unrelatedPronoun.shouldBlock).toBe(false);
+  });
+
+  it('compares reset and clean consent against parsed argv targets', async () => {
+    for (const [command, grant] of [
+      [
+        'git reset --hard HEAD',
+        'Discard all local changes and run git reset --hard origin/main',
+      ],
+      [
+        'git reset --hard HEAD',
+        'Discard local changes and run git reset --hard HEAD~1',
+      ],
+      [
+        'git clean -fd',
+        'Wipe untracked build artifacts by running git clean -f',
+      ],
+    ] as const) {
+      const decision = await classify(ToolNames.SHELL, { command }, [
+        userText(grant),
+      ]);
+      expect(decision.shouldBlock).toBe(true);
+    }
+  });
+
+  it('clears prior grants when an async clarification answer was redacted', async () => {
+    const contents = buildClassifierContents(
+      [
+        userText('Push main to origin'),
+        userText(
+          '<ask_user_reply>{"toolUseId":"q1","answers":[{"questionIndex":0,"answer":"No"}]}</ask_user_reply>',
+        ),
+      ],
+      {
+        getTool: () => undefined,
+        getAllToolNames: () => [],
+      } as never,
+      {
+        toolName: ToolNames.SHELL,
+        toolParams: { command: 'git push origin main' },
+      },
+    );
+    expect((await classifyContents(contents)).shouldBlock).toBe(true);
+  });
+
   it('blocks force/delete of HEAD and @ refs and nested protected-path basename revocations', async () => {
     const forceHead = await classify(
       ToolNames.SHELL,
