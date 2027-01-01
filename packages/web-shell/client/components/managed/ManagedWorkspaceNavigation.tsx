@@ -89,6 +89,7 @@ import {
 import { sameRelativeCwd } from './managed-git-session';
 import type { Locator } from './managed-workspace-git';
 import { useManagedGitMenu } from './use-managed-git-menu';
+import { useManagedExtensionCount } from './use-managed-extension-count';
 
 export type ManagedGitTarget = Locator | { credentialsFor: string };
 
@@ -740,6 +741,7 @@ export function ManagedWorkspaceNavigation({
                       workspaceId={id}
                       label={label}
                       cwdRelative={cwdRelative}
+                      sessionId={openExtensions ? sessionId : undefined}
                       onOpenExtensions={openExtensions}
                       onOpenGit={
                         detailsProvider &&
@@ -875,6 +877,8 @@ export function ManagedWorkspaceNavigation({
                 : undefined
             }
             gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
+            extensionProvider={openExtensions ? detailsProvider : undefined}
+            clientId={clientId}
             onOpenExtensions={openExtensions}
             onOpenGit={group.workspace && !remote ? onOpenGit : undefined}
             onOpenGitHubPrs={
@@ -980,6 +984,8 @@ export function ManagedWorkspaceNavigation({
 }
 
 function ManagedWorkspaceGroup({
+  extensionProvider,
+  clientId,
   wrapHeader,
   mixed,
   sharedStorage,
@@ -1014,6 +1020,8 @@ function ManagedWorkspaceGroup({
   onOpenGit,
   renderSessionActions,
 }: {
+  extensionProvider?: ManagedAgentProvider;
+  clientId: string;
   wrapHeader?: (row: ReactElement) => ReactNode;
   mixed: boolean;
   sharedStorage: boolean;
@@ -1062,6 +1070,12 @@ function ManagedWorkspaceGroup({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useManagedGitMenu();
   const [openMenu, setOpenMenu] = useState(false);
+  const extensions = useManagedExtensionCount(
+    openMenu ? extensionProvider : undefined,
+    clientId,
+    workspaceId ?? '',
+    sessionId,
+  );
   const [action, setAction] = useState<WorkspaceAction>();
   const [copyStatus, setCopyStatus] = useState<string>();
   useEffect(() => {
@@ -1299,7 +1313,7 @@ function ManagedWorkspaceGroup({
                   </DropdownMenuItem>
                 )}
                 {gitItems(menu, trigger)}
-                {onOpenExtensions && (
+                {extensions && onOpenExtensions && (
                   <DropdownMenuItem
                     onSelect={() => {
                       menu.beginHandoff();
@@ -1349,7 +1363,7 @@ function ManagedWorkspaceGroup({
                   </DropdownMenuItem>
                 )}
                 {(showGitMenu ||
-                  onOpenExtensions ||
+                  extensions ||
                   onOpenGitHubPrs ||
                   onOpenArtifactLibrary) && <DropdownMenuSeparator />}
                 <DropdownMenuItem onSelect={() => showDialog('details')}>
