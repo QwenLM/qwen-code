@@ -149,7 +149,7 @@ export async function executeWorkspaceWorktree(
 ): Promise<Obj> {
   const { tenantId, actorId, workspaceId: wid, body: raw, rev = null } = r0;
   const op = typeof raw['operation'] === 'string' ? raw['operation'] : '';
-  const spec = OP_SPEC[op];
+  const spec = Object.hasOwn(OP_SPEC, op) ? OP_SPEC[op] : undefined;
   const badK = Object.keys(raw).some(
     (k) => k !== 'operation' && !spec?.[k]?.(raw[k]),
   );

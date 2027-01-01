@@ -277,6 +277,25 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     expect(worktreeCalls).toHaveLength(0);
   });
 
+  it('rejects prototype-chain operation names instead of running a removal', async () => {
+    const { gateway, sourceWorkspaceId, worktreeCalls } =
+      await setupWorktreeGateway();
+    const url = `${gateway.publicUrl}/v1/personal-workers/workspaces/${sourceWorkspaceId}/worktree`;
+    for (const operation of [
+      'toString',
+      'valueOf',
+      'constructor',
+      'hasOwnProperty',
+    ]) {
+      const resp = await postJson(url, { operation }, ownerHeaders());
+      expect(resp.status).toBe(400);
+      expect((resp.json['error'] as Record<string, unknown>)['code']).toBe(
+        'invalid_operation',
+      );
+    }
+    expect(worktreeCalls).toHaveLength(0);
+  });
+
   it('forwards optional boolean isWorktree on legacy git status', async () => {
     const { gateway, sourceWorkspaceId } = await setupWorktreeGateway();
     const resp = await postJson(

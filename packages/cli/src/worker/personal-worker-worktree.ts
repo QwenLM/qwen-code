@@ -351,7 +351,7 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
     'status --porcelain=v1 --untracked-files=all --ignore-submodules=all -z';
   const [stage, flags, status, br, head] = await Promise.all([
     g.w('ls-files', '--stage', '-z').catch(() => null),
-    g.w('ls-files', '-v', '-z').catch(() => ''),
+    g.w('ls-files', '-v', '-z').catch(() => null),
     g.w(...st.split(' ')).catch(() => null),
     trim(g.w('symbolic-ref', '--quiet', '--short', 'HEAD')),
     qRev('HEAD^{commit}'),
@@ -362,7 +362,10 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   if (!items || items.some(badI)) bs.push(blk('worktree_scope_invalid'));
   if (items?.some((e) => e.startsWith('160000 ')))
     bs.push(blk('worktree_submodule_unsupported'));
-  let dirty = flags.split('\0').filter((e) => /^[a-zS] /.test(e)).length;
+  if (flags === null) bs.push(blk('worktree_scope_invalid'));
+  let dirty = (flags ?? '')
+    .split('\0')
+    .filter((e) => /^[a-zS] /.test(e)).length;
   let untracked = 0;
   let nested = false;
   if (status === null) bs.push(blk('worktree_scope_invalid'));
