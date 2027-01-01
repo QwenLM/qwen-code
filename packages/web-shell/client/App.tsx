@@ -16492,7 +16492,8 @@ export function App({
           onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
-          ...(link || onSync ? [link, onSync !== undefined] : []),
+          link,
+          onSync !== undefined,
         );
         if (result !== false) {
           clearFollowup();

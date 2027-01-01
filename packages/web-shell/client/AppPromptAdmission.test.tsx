@@ -3855,6 +3855,8 @@ describe('App session callbacks', () => {
       undefined,
       'queued',
       undefined,
+      undefined,
+      false,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',
@@ -3910,6 +3912,8 @@ describe('App session callbacks', () => {
       undefined,
       'queued',
       undefined,
+      undefined,
+      false,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',
