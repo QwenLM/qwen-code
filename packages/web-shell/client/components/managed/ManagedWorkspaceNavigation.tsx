@@ -128,7 +128,7 @@ export function ManagedWorkspaceNavigation({
   onWorkspaceRemoved?: (workspaceId: string) => void;
   onWorkspaceRestored?: (workspaceId: string) => void;
   onWorkspaceRenamed?: (workspaceId: string, displayName: string) => void;
-  onArtifactLibraryChange?: (available: boolean) => void;
+  onArtifactLibraryChange?: (available: boolean | undefined) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -211,15 +211,19 @@ export function ManagedWorkspaceNavigation({
   const [workspacePage, setWorkspacePage] =
     useState<Awaited<ReturnType<typeof binding.list>>>();
   const supported = workspacePage?.supported === true;
+  const artifactLibrarySupported = currentDataScope
+    ? Boolean(
+        workspacePage?.artifactLibrary === true &&
+          provider.workspaceArtifacts &&
+          provider.toolResults,
+      )
+    : undefined;
   const canOpenLibrary = Boolean(
-    workspacePage?.artifactLibrary === true &&
-      provider.workspaceArtifacts &&
-      provider.toolResults &&
-      onOpenArtifactLibrary,
+    artifactLibrarySupported && onOpenArtifactLibrary,
   );
   useEffect(() => {
-    onArtifactLibraryChange?.(canOpenLibrary);
-  }, [canOpenLibrary, onArtifactLibraryChange]);
+    onArtifactLibraryChange?.(artifactLibrarySupported);
+  }, [artifactLibrarySupported, onArtifactLibraryChange]);
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -328,6 +332,7 @@ export function ManagedWorkspaceNavigation({
       (failure: unknown) => {
         if (abort.signal.aborted) return;
         setWorkspacePage(undefined);
+        setDataScope({ provider, clientId });
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },
