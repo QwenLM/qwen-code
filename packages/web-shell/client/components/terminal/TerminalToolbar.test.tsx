@@ -291,6 +291,17 @@ it('focuses search input when opened while a paste preview is staged', () => {
   expect(document.activeElement).toBe(host.querySelector('input'));
 });
 
+it('closes Find on Escape without discarding a staged paste', () => {
+  stagePaste('echo hello\r');
+  expect(key('F', true, true)).toBe(true);
+  expect(key('Escape')).toBe(true);
+  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('pre')?.textContent).toBe('echo hello\r');
+  expect(document.activeElement).toBe(
+    host.querySelector('[role="group"] button'),
+  );
+});
+
 it('leaves Cmd+V and editable-field copy native while copying from the terminal', async () => {
   const readText = vi.fn();
   const writeText = vi.fn(async () => {});
@@ -345,4 +356,25 @@ it('restarts the copy feedback timeout when the same message repeats', async () 
   expect(host.textContent).toContain('terminal.surface.copied');
   act(() => vi.advanceTimersByTime(1500));
   expect(host.textContent).not.toContain('terminal.surface.copied');
+});
+
+it('keeps focus in Find when a pending copy finishes', async () => {
+  const textarea = document.createElement('textarea');
+  term.element.appendChild(textarea);
+  term.focus.mockImplementation(() => textarea.focus());
+  const write = Promise.withResolvers<void>();
+  vi.stubGlobal('navigator', { clipboard: { writeText: () => write.promise } });
+  try {
+    select();
+    click('copy');
+    click('search');
+    const find = host.querySelector('input');
+    expect(document.activeElement).toBe(find);
+    await act(async () => write.resolve());
+    expect(document.activeElement).toBe(find);
+    expect(host.textContent).toContain('terminal.surface.copied');
+  } finally {
+    textarea.remove();
+    term.focus.mockReset();
+  }
 });

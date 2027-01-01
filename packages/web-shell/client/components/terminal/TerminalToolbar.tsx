@@ -95,13 +95,14 @@ export function TerminalToolbar({
 
   async function copy(text: string) {
     if (!text) return;
+    const write = writeClipboardText(text);
+    term.focus();
     try {
-      await writeClipboardText(text);
+      await write;
       notifyFeedback('terminal.surface.copied');
     } catch {
       notifyFeedback('terminal.surface.clipboard');
     }
-    term.focus();
   }
 
   function paste(text: string) {
@@ -376,7 +377,15 @@ function TerminalSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [term, query, regex, caseSensitive]);
   return (
-    <div className="flex flex-wrap items-center gap-1">
+    <div
+      className="flex flex-wrap items-center gap-1"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+    >
       <Input
         ref={input}
         className="h-7 flex-1 basis-24"
