@@ -299,6 +299,18 @@ async function attachSidebar() {
   return { provider, webview, postMessage, send };
 }
 
+function makeProvidersStatus(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    v: 1,
+    workspaceCwd: '/workspace-a',
+    initialized: true,
+    providers: [],
+    ...overrides,
+  };
+}
+
 describe('WebViewProvider daemon-backed auth and account flows', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -381,33 +393,19 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
     it.each([
       {
         label: 'authenticated API key provider',
-        status: {
-          v: 1 as const,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
+        status: makeProvidersStatus({
           current: { authType: 'openai', modelId: 'qwen3.5-plus(openai)' },
-          providers: [],
-        },
+        }),
         expected: true,
       },
       {
         label: 'unauthenticated workspace (no current authType)',
-        status: {
-          v: 1 as const,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          providers: [],
-        },
+        status: makeProvidersStatus(),
         expected: false,
       },
       {
         label: 'uninitialized provider status',
-        status: {
-          v: 1 as const,
-          workspaceCwd: '/workspace-a',
-          initialized: false,
-          providers: [],
-        },
+        status: makeProvidersStatus({ initialized: false }),
         expected: false,
       },
     ])(
@@ -416,7 +414,7 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         vi.spyOn(
           DaemonClient.prototype,
           'requestWorkspaceProviders',
-        ).mockResolvedValue(status);
+        ).mockResolvedValue(status as never);
         const { postMessage, send } = await attachSidebar();
 
         await send({ type: 'webShellReady' });
@@ -437,16 +435,14 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         vi.spyOn(
           DaemonClient.prototype,
           'requestWorkspaceProviders',
-        ).mockResolvedValue({
-          v: 1,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          current: {
-            authType: 'qwen-subscription',
-            modelId: 'qwen3.8-max(qwen-subscription)',
-          },
-          providers: [],
-        });
+        ).mockResolvedValue(
+          makeProvidersStatus({
+            current: {
+              authType: 'qwen-subscription',
+              modelId: 'qwen3.8-max(qwen-subscription)',
+            },
+          }) as never,
+        );
         const subSpy = vi
           .spyOn(DaemonClient.prototype, 'getSubscriptionConfig')
           .mockResolvedValue({ enabled: true, signedIn });
@@ -481,12 +477,7 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         type: 'webShellSessionChanged',
         data: { sessionId: 'session-late', workspaceCwd: '/workspace-a' },
       });
-      resolveProviders({
-        v: 1,
-        workspaceCwd: '/workspace-a',
-        initialized: true,
-        providers: [],
-      });
+      resolveProviders(makeProvidersStatus());
       await readyPromise;
 
       expect(postMessage).toHaveBeenCalledWith({
@@ -520,13 +511,14 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         childError: 'ACP child not running',
         runtimeEnvironmentApplied: true,
       });
-      const providersSpy = vi.fn().mockResolvedValue({
-        v: 1,
-        workspaceCwd: '/workspace-a',
-        initialized: true,
-        current: { authType: 'openai', modelId: 'deepseek-v4-flash(openai)' },
-        providers: [],
-      });
+      const providersSpy = vi.fn().mockResolvedValue(
+        makeProvidersStatus({
+          current: {
+            authType: 'openai',
+            modelId: 'deepseek-v4-flash(openai)',
+          },
+        }),
+      );
       vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
         reload: reloadSpy,
         workspaceProviders: providersSpy,
@@ -573,12 +565,7 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
           childReloaded: false,
           runtimeEnvironmentApplied: true,
         });
-      const providersSpy = vi.fn().mockResolvedValue({
-        v: 1,
-        workspaceCwd: '/workspace-a',
-        initialized: true,
-        providers: [],
-      });
+      const providersSpy = vi.fn().mockResolvedValue(makeProvidersStatus());
       vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
         reload: reloadSpy,
         workspaceProviders: providersSpy,
@@ -614,13 +601,11 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
           childReloaded: false,
           runtimeEnvironmentApplied: true,
         });
-      const providersSpy = vi.fn().mockResolvedValue({
-        v: 1,
-        workspaceCwd: '/workspace-a',
-        initialized: true,
-        current: { authType: 'openai', modelId: 'gpt-4o(openai)' },
-        providers: [],
-      });
+      const providersSpy = vi.fn().mockResolvedValue(
+        makeProvidersStatus({
+          current: { authType: 'openai', modelId: 'gpt-4o(openai)' },
+        }),
+      );
       vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
         reload: reloadSpy,
         workspaceProviders: providersSpy,
@@ -643,6 +628,32 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         true,
       );
     });
+
+    it('fails without writing or rolling back settings when daemon is unavailable', async () => {
+      mockSnapshotSettingsForRollback.mockReturnValue({
+        env: { OPENAI_API_KEY: 'sk-old' },
+      });
+      const provider = new WebViewProvider(
+        createContext() as never,
+        { fsPath: '/extension-root' } as never,
+      );
+      const sendToWebView = vi.fn();
+      (
+        provider as unknown as { sendMessageToWebView: unknown }
+      ).sendMessageToWebView = sendToWebView;
+
+      await (
+        provider as unknown as {
+          handleAuthInteractive: (c: unknown, i: unknown) => Promise<void>;
+        }
+      ).handleAuthInteractive(providerConfig, inputs);
+
+      expect(mockApplyProviderInstallPlanToFile).not.toHaveBeenCalled();
+      expect(mockRestoreSettingsSnapshot).not.toHaveBeenCalled();
+      expect(sendToWebView).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'authError' }),
+      );
+    });
   });
 
   describe('onDidChangeConfiguration reloads daemon instead of agentManager', () => {
@@ -662,19 +673,12 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
       });
       const providersSpy = vi
         .fn()
-        .mockResolvedValueOnce({
-          v: 1,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          providers: [],
-        })
-        .mockResolvedValueOnce({
-          v: 1,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          current: { authType: 'openai', modelId: 'qwen3.5-plus(openai)' },
-          providers: [],
-        });
+        .mockResolvedValueOnce(makeProvidersStatus())
+        .mockResolvedValueOnce(
+          makeProvidersStatus({
+            current: { authType: 'openai', modelId: 'qwen3.5-plus(openai)' },
+          }),
+        );
       vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
         reload: reloadSpy,
         workspaceProviders: providersSpy,
@@ -781,13 +785,11 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         },
       });
       vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders: vi.fn().mockResolvedValue({
-          v: 1,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          current: { authType: 'openai' },
-          providers: [],
-        }),
+        workspaceProviders: vi
+          .fn()
+          .mockResolvedValue(
+            makeProvidersStatus({ current: { authType: 'openai' } }),
+          ),
       } as never);
 
       const { send } = await attachSidebar();
@@ -817,16 +819,14 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         },
       });
       vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders: vi.fn().mockResolvedValue({
-          v: 1,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          current: {
-            authType: 'qwen-subscription',
-            modelId: 'qwen3.8-max(qwen-subscription)',
-          },
-          providers: [],
-        }),
+        workspaceProviders: vi.fn().mockResolvedValue(
+          makeProvidersStatus({
+            current: {
+              authType: 'qwen-subscription',
+              modelId: 'qwen3.8-max(qwen-subscription)',
+            },
+          }),
+        ),
       } as never);
 
       const { send } = await attachSidebar();
@@ -967,6 +967,31 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         envKey: null,
         modelId: 'deepseek-v4-flash',
       });
+    });
+
+    it('rejects stale /account responses if runtime changes mid-lookup', async () => {
+      let resolveProviders!: (value: unknown) => void;
+      const workspaceProviders = vi
+        .fn()
+        .mockResolvedValueOnce(makeProvidersStatus())
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveProviders = resolve;
+            }),
+        );
+      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+        workspaceProviders,
+      } as never);
+      const { provider, send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+
+      const pending = accountInfoHandlerRef.current?.();
+      await vi.waitFor(() => expect(resolveProviders).toBeTypeOf('function'));
+      provider.dispose();
+      resolveProviders(makeProvidersStatus());
+
+      await expect(pending).rejects.toThrow('Workspace changed');
     });
   });
 });

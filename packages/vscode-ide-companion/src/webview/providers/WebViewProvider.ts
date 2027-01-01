@@ -1164,6 +1164,9 @@ export class WebViewProvider {
     const providersStatus = await owner.client
       .workspaceByCwd(owner.workspaceCwd)
       .workspaceProviders();
+    if (!this.isSameDaemonRuntime(owner)) {
+      throw new Error('Workspace changed. Please run /account again.');
+    }
 
     let sessionAuthType: string | undefined;
     let sessionModelId: string | undefined;
@@ -1173,6 +1176,9 @@ export class WebViewProvider {
           owner.sessionId,
           this.daemonClientId,
         );
+        if (!this.isSameDaemonRuntime(owner)) {
+          throw new Error('Workspace changed. Please run /account again.');
+        }
         const metaAuthType = context.state._meta?.['authType'];
         if (typeof metaAuthType === 'string' && metaAuthType.trim()) {
           sessionAuthType = metaAuthType.trim();
@@ -1187,6 +1193,9 @@ export class WebViewProvider {
           sessionModelId = modelsState.currentModelId.trim();
         }
       } catch (error) {
+        if (!this.isSameDaemonRuntime(owner)) {
+          throw error;
+        }
         logger.warn(
           '[WebViewProvider] sessionContext lookup failed during getAccountInfo:',
           error,
@@ -1669,6 +1678,7 @@ export class WebViewProvider {
     };
     const previousAuthState = this.authState;
     let owner: NonNullable<WebViewProvider['subscriptionRuntime']> | undefined;
+    let writeStarted = false;
     let planApplied = false;
     try {
       // Use core's buildInstallPlan to create a standardized install plan,
@@ -1701,10 +1711,11 @@ export class WebViewProvider {
           baseUrl: saved?.model?.baseUrl,
         },
       );
-      await applyProviderInstallPlanToFile(plan);
-      planApplied = true;
 
       if (!plan.modelSelection && !this.authState) {
+        writeStarted = true;
+        await applyProviderInstallPlanToFile(plan);
+        planApplied = true;
         const currentOwner = this.subscriptionRuntime;
         if (currentOwner) {
           await this.reloadDaemonWorkspace(currentOwner).catch((reloadErr) => {
@@ -1724,6 +1735,8 @@ export class WebViewProvider {
         return;
       }
 
+      // Ensure the daemon is ready before writing settings so a cold-start
+      // timeout or disposed view does not write and discard valid credentials.
       owner =
         this.subscriptionRuntime ??
         (this.getActiveWebview()
@@ -1734,6 +1747,10 @@ export class WebViewProvider {
           'Qwen Code daemon is not ready. Open a folder and try again.',
         );
       }
+
+      writeStarted = true;
+      await applyProviderInstallPlanToFile(plan);
+      planApplied = true;
 
       await this.reloadDaemonWorkspace(owner);
       const authenticated = await this.probeDaemonAuthState(owner);
@@ -1775,7 +1792,9 @@ export class WebViewProvider {
     } catch (error) {
       const errorMsg = getErrorMessage(error);
       logger.error('[WebViewProvider] authInteractive failed:', error);
-      safeRollback();
+      if (writeStarted) {
+        safeRollback();
+      }
       const rollbackOwner = planApplied
         ? (this.subscriptionRuntime ?? owner)
         : undefined;
