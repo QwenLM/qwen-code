@@ -108,6 +108,51 @@ test.describe('mixed workspace names on touch', () => {
   });
 });
 
+test('keeps remote worker names and long version badges visible on narrow screens @smoke', async ({
+  page,
+}) => {
+  const longVersion = '0.30.6-nightly.20261219.202fdcdb';
+  await openManagedHome(page, false);
+  const nodes = ['Alpha', 'Bravo'].map((displayName) => ({
+    nodeId: displayName,
+    displayName,
+    online: true,
+    platform: 'darwin',
+    clientVersion: longVersion,
+    allowedRoots: ['/srv/project'],
+  }));
+  await page.route('**/v1/personal-workers/nodes*', (route) =>
+    route.fulfill({ json: { nodes } }),
+  );
+  await page.locator('[data-add-workspace-trigger]').click();
+  await page.getByTestId('workspace-target-remote-worker').click();
+  await page.setViewportSize({ width: 320, height: 820 });
+  for (const { displayName, nodeId } of nodes) {
+    const row = page
+      .getByTestId('workspace-remote-node-option')
+      .filter({ hasText: displayName });
+    await expectNameFits(row, displayName);
+    // Measure the badge itself: the inner <bdi> wraps, so its own
+    // scrollWidth never exceeds its clientWidth even when the badge clips.
+    const badge = row.getByTestId(`workspace-remote-node-version-${nodeId}`);
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText(`v${longVersion}`);
+    const overflow = await badge.evaluate(
+      (el) => el.scrollWidth - el.clientWidth,
+    );
+    expect(overflow, `${displayName} version badge`).toBeLessThanOrEqual(0);
+    const [badgeBox, rowBox] = await Promise.all([
+      badge.boundingBox(),
+      row.boundingBox(),
+    ]);
+    expect(badgeBox).not.toBeNull();
+    expect(rowBox).not.toBeNull();
+    expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(
+      rowBox!.x + rowBox!.width + 1,
+    );
+  }
+});
+
 test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
   page,
 }) => {
@@ -498,6 +543,131 @@ for (const running of [true, false]) {
   });
 }
 
+for (const decision of ['reload', 'history', 'Keep selection', 'Switch']) {
+  test(`managed-only draft waits for directory confirmation: ${decision}`, async ({
+    page,
+  }) => {
+    await installManagedBoot(page, true, false);
+    const local = {
+      workspaceId: 'local_project',
+      displayName: 'Imported-L',
+      defaultCwdRelative: 'L',
+      canCreateSession: true,
+      state: 'active',
+    };
+    const worker = {
+      ...local,
+      workspaceId: 'pw_1234567890abcdef',
+      displayName: 'Worker-E',
+      defaultCwdRelative: '.',
+    };
+    const sent: unknown[] = [];
+    await page.route('**/api/agent/web-shell/v1/**', (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('/workspaces/query'))
+        return route.fulfill({
+          json: {
+            data: [local, worker],
+            defaultWorkspace: local,
+            capabilities: { workspaceBinding: true },
+          },
+        });
+      if (path.endsWith('/workspaces/get'))
+        return route.fulfill({
+          json: [local, worker].find(
+            (row) => row.workspaceId === request.postDataJSON().workspaceId,
+          ),
+        });
+      if (
+        path.endsWith('/sessions/create') ||
+        path.endsWith('/turns/submit') ||
+        path.endsWith('/user-messages/command')
+      ) {
+        sent.push({ path, ...request.postDataJSON() });
+        return route.fulfill({
+          status: 409,
+          json: { code: 'workspace_unavailable' },
+        });
+      }
+      return route.fulfill({
+        json: { data: [], hasMore: false, supported: false },
+      });
+    });
+    const entry = '/?managed=1&lang=en';
+    if (decision === 'history') {
+      await page.goto(
+        `${entry}&managedDraftWorkspace=${worker.workspaceId}#worker`,
+      );
+      const localRow = page.locator(
+        `aside [data-managed-workspace="${local.workspaceId}"]`,
+      );
+      await localRow.getByText(local.displayName, { exact: true }).hover();
+      await localRow
+        .getByRole('button', { name: 'New session: Imported-L' })
+        .click();
+      await expect(page).toHaveURL(/managedDraftWorkspace=local_project/);
+    } else await page.goto(`${entry}#draft`);
+    const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+    await expect(editor).toHaveAttribute('contenteditable', 'true');
+    await editor.pressSequentially('use-local-code');
+    await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+    await page.getByText('Working directory', { exact: true }).click();
+    await page.locator('#managed-workspace-cwd').fill('L/src');
+    await page.getByRole('button', { name: /^save$/i }).click();
+    const length = await page.evaluate(() => history.length);
+    const row = page.locator(
+      `aside [data-managed-workspace="${worker.workspaceId}"]`,
+    );
+    await row.getByText(worker.displayName, { exact: true }).hover();
+    await row.getByRole('button', { name: 'New session: Worker-E' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('managedDraftWorkspace')).toBe(
+      local.workspaceId,
+    );
+    expect(await page.evaluate(() => history.length)).toBe(length);
+    if (decision === 'reload') await page.reload();
+    else if (decision === 'history') {
+      await page.goBack();
+      await expect(page).toHaveURL(
+        /managedDraftWorkspace=local_project#worker$/,
+      );
+      await expect(dialog).toBeVisible();
+      await page.goForward();
+      await expect(dialog).toBeHidden();
+    } else
+      await dialog.getByRole('button', { name: decision, exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(editor).toHaveText('use-local-code');
+    await expect(editor).toHaveAttribute('contenteditable', 'true');
+    const destination = decision === 'Switch' ? worker : local;
+    const url = new URL(page.url());
+    expect(url.searchParams.get('managedDraftWorkspace')).toBe(
+      destination.workspaceId,
+    );
+    expect(decodeURIComponent(url.href)).not.toContain('L/src');
+    expect(url.hash).toBe(decision === 'history' ? '#worker' : '#draft');
+    expect(await page.evaluate(() => history.length)).toBe(
+      length + (decision === 'Switch' ? 1 : 0),
+    );
+    expect(sent).toEqual([]);
+    await editor.press('Enter');
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toMatchObject({
+      path: '/api/agent/web-shell/v1/sessions/create',
+      workspace: {
+        workspaceId: destination.workspaceId,
+        cwdRelative:
+          decision === 'Keep selection' || decision === 'history'
+            ? 'L/src'
+            : destination.defaultCwdRelative,
+      },
+      input: [{ type: 'input_text', text: 'use-local-code' }],
+    });
+  });
+}
+
 test('Worker management preserves the new task directory and Plan mode @smoke', async ({
   page,
 }) => {
@@ -809,4 +979,116 @@ test('keeps the original icon when no Managed creation path is available @smoke'
   await expect(
     page.locator('[data-add-workspace-trigger]'),
   ).toHaveAccessibleName('Add workspace');
+});
+
+test('keeps a Plan draft and its attachment when switching to a text-only workspace', async ({
+  page,
+}) => {
+  await openManagedSession(page);
+  const worker = {
+    workspaceId: 'restricted',
+    displayName: 'Restricted worker',
+    canCreateSession: true,
+    state: 'active',
+    defaultCwdRelative: '.',
+  };
+  const local = { ...worker, workspaceId: 'project', displayName: 'Project' };
+  await page.route('**/workspaces/query', (route) =>
+    route.fulfill({
+      json: {
+        data: [local, worker],
+        defaultWorkspace: local,
+        capabilities: { workspaceBinding: true, approvalModeSelection: true },
+      },
+    }),
+  );
+  await page.route('**/workspaces/get', (route) =>
+    route.fulfill({
+      json:
+        route.request().postDataJSON().workspaceId === worker.workspaceId
+          ? worker
+          : local,
+    }),
+  );
+  const requests: unknown[] = [];
+  await page.route('**/session-options/query', (route) => {
+    const enabled =
+      requests.length === 0 &&
+      route.request().postDataJSON().workspaceId === local.workspaceId;
+    return route.fulfill({
+      json: {
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        planModeSupported: enabled,
+        inputAttachments: enabled,
+      },
+    });
+  });
+  await page.route('**/sessions/create', (route) => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({
+      status: 409,
+      json: {
+        error: {
+          code: 'workspace_unavailable',
+          message: 'Workspace profile changed.',
+        },
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await editor.click();
+  await page.keyboard.type('Review this draft');
+  await expect(editor).toHaveText('Review this draft');
+  await page.getByRole('button', { name: 'Add to message' }).click();
+  await page.getByRole('menuitemcheckbox', { name: /Plan mode/ }).click();
+  await page
+    .locator('[data-web-shell-composer] input[type="file"]')
+    .first()
+    .setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('attached content'),
+    });
+  const attachments = page.locator('[data-web-shell-composer-attachments]');
+  await expect(attachments).toContainText('notes.txt');
+  const selector = page.getByRole('button', { name: 'Workspace', exact: true });
+  await selector.click();
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/session-options/query') &&
+        response.request().postDataJSON().workspaceId === worker.workspaceId,
+    ),
+    page.getByRole('menuitemradio', { name: /Restricted worker/ }).click(),
+  ]);
+  await expect(attachments).toContainText('notes.txt');
+  await expect(page.getByText(/accepts text only/)).toBeVisible();
+  await expect(page.getByText(/previous selection \(Plan/)).toBeVisible();
+  await editor.press('Enter');
+  await expect(editor).toHaveText('Review this draft');
+  expect(requests).toHaveLength(0);
+  await selector.click();
+  await page.getByRole('menuitemradio', { name: /Project/ }).click();
+  await expect(page.getByText(/accepts text only/)).toBeHidden();
+  await expect(
+    page.getByRole('button', { name: /Plan/, pressed: true }),
+  ).toBeVisible();
+  await expect(attachments).toContainText('notes.txt');
+  await editor.press('Enter');
+  await expect.poll(() => requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({
+    workspace: { workspaceId: 'project' },
+    planMode: true,
+    input: [
+      { type: 'input_text', text: 'Review this draft' },
+      { type: 'input_file', name: 'notes.txt', text: 'attached content' },
+    ],
+  });
+  await expect(page.getByText('Workspace profile changed.')).toBeVisible();
+  await expect(page.getByText(/accepts text only/)).toBeVisible();
+  await expect(editor).toHaveText('Review this draft');
+  await expect(attachments).toContainText('notes.txt');
+  expect(requests).toHaveLength(1);
 });

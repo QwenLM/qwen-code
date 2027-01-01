@@ -891,8 +891,17 @@
   padding-top: 2px;
 }
 
-.attentionActionFooter .confirmContinueButton {
+.attentionActionGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin-inline-start: auto;
+}
+
+.goalBlockedNotice .attentionActionGroup {
+  margin-inline-start: 0;
+  justify-content: flex-end;
 }
 
 .attentionDeliverables {

@@ -20,6 +20,7 @@ export type RelayKind =
   | 'PROBE_DIR'
   | 'LIST_DIR'
   | 'WORKSPACE_GIT'
+  | 'WORKSPACE_FILES'
   | 'REGISTER_STORAGE'
   | 'PROVISION'
   | 'OBSERVE'

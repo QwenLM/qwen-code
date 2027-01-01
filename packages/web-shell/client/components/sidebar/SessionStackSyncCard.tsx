@@ -40,6 +40,11 @@ import {
   type StackBlockedReason,
   type StackDownstream,
 } from './session-stack-lifecycle';
+import {
+  StackSyncDeliveryUncertainError,
+  type StackSyncFollowUpHandler,
+  type StackSyncSubmitOutcome,
+} from './session-pr-stack-context';
 import styles from './SessionStackSyncCard.module.css';
 
 const STACK_POLL_INTERVAL_MS = 30_000;
@@ -69,10 +74,7 @@ export interface SessionStackSyncCardProps {
   /** The upstream anchor: the session whose header renders the card. */
   session: DaemonSessionSummary;
   compact?: boolean;
-  onSendSyncFollowUp: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp: StackSyncFollowUpHandler;
 }
 
 /**
@@ -98,22 +100,69 @@ export function useStackSyncFollowUp(
     ok: true;
     sessionId: string;
     message: string;
+    workspace?: string;
   }) => Promise<boolean>,
   t: (key: string) => string,
-  canSend: () => boolean,
-): (targetSessionId: string, prompt: string) => Promise<void> {
+  getCurrentSession?: () => {
+    sessionId?: string;
+    workspaceCwd?: string;
+  },
+  submitCurrentSession?: (
+    prompt: string,
+  ) => StackSyncSubmitOutcome | Promise<StackSyncSubmitOutcome>,
+): StackSyncFollowUpHandler {
   return useCallback(
-    async (targetSessionId: string, prompt: string) => {
-      if (!canSend()) throw new Error(t('sidebar.stackSync.refused'));
+    async (
+      targetSessionId: string,
+      prompt: string,
+      targetWorkspaceCwd?: string,
+    ) => {
+      const current = getCurrentSession?.();
+      const normalizeCwd = (value: string) =>
+        value.length > 1 ? value.replace(/\/+$/, '') : value;
+      const sameWorkspace =
+        targetWorkspaceCwd === undefined ||
+        (current?.workspaceCwd !== undefined &&
+          normalizeCwd(targetWorkspaceCwd) ===
+            normalizeCwd(current.workspaceCwd));
+      if (
+        submitCurrentSession &&
+        current?.sessionId === targetSessionId &&
+        sameWorkspace
+      ) {
+        const outcome = await submitCurrentSession(prompt);
+        if (outcome === 'uncertain') {
+          throw new StackSyncDeliveryUncertainError(
+            t('sidebar.stackSync.deliveryUncertain'),
+          );
+        }
+        if (outcome !== 'accepted') {
+          throw new Error(t('sidebar.stackSync.refused'));
+        }
+        return;
+      }
       const sent = await runSendCommand({
         ok: true,
         sessionId: targetSessionId,
         message: prompt,
+        ...(targetWorkspaceCwd ? { workspace: targetWorkspaceCwd } : {}),
       });
       if (!sent) throw new Error(t('sidebar.stackSync.refused'));
     },
-    [canSend, runSendCommand, t],
+    [getCurrentSession, runSendCommand, submitCurrentSession, t],
   );
+}
+
+export function guardStackSyncFollowUp(
+  send: StackSyncFollowUpHandler | undefined,
+  canSend: () => boolean,
+  t: (key: string) => string,
+): StackSyncFollowUpHandler | undefined {
+  if (!send) return undefined;
+  return async (...args) => {
+    if (!canSend()) throw new Error(t('sidebar.stackSync.refused'));
+    return send(...args);
+  };
 }
 
 function useStackSessions(client: DaemonClient, session: DaemonSessionSummary) {
@@ -970,7 +1019,9 @@ function StackSyncCard({
       retarget={primary.retarget}
       extraCount={pending.filter((item) => item !== primary).length}
       compact={compact}
-      onSendSyncFollowUp={onSendSyncFollowUp}
+      onSendSyncFollowUp={(id, prompt) =>
+        onSendSyncFollowUp(id, prompt, primary.target.workspaceCwd)
+      }
       onSent={() =>
         setSentKeys((prev) =>
           prev.includes(primary.key) ? prev : [...prev, primary.key],

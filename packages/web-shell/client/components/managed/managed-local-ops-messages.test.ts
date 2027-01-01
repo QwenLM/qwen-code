@@ -74,6 +74,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
       lines: 503,
       size: '947 KiB',
       count: 421,
+      version: 'v0.35.1',
     };
     const varsB = {
       ms: 887,
@@ -91,6 +92,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
       lines: 509,
       size: '953 KiB',
       count: 431,
+      version: 'v0.36.0',
     };
     const paramNames = [
       'ms',
@@ -108,6 +110,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
       'lines',
       'size',
       'count',
+      'version',
     ] as const;
     // Only `zh-CN` intentionally shares the untranslated Harness product name.
     const invariantByLocale = new Set(['zh-CN:managedLocalOps.harness.title']);

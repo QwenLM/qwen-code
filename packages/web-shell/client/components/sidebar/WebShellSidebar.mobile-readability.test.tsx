@@ -264,6 +264,8 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       'select[aria-label="Set UI language"]',
     )!;
     expect(picker).not.toBeNull();
+    expect(document.activeElement === sheet).toBe(true);
+    expect(onLanguageChange).not.toHaveBeenCalled();
     expect(
       sheet.querySelector('button[aria-label="Switch to dark theme"]'),
     ).toBeNull();

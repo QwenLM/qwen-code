@@ -297,7 +297,10 @@ class WorkspaceGitCloneJobsTest {
                 new Entry("t", "a", "1", 1, "running", Map.of(), "cloneStart"),
                 new Entry("t", "a", "2", 0, "pending", Map.of(), "stage"),
                 new Entry("other", "a", "3", 0, "queued", Map.of(), "cloneStart"),
-                new Entry("t", "a", "4", 0, "queued", Map.of(), "cloneRetry")));
+                new Entry("t", "a", "4", 0, "queued", Map.of(), "cloneRetry"),
+                new Entry("t", "a", "5", 1, "running", Map.of(), "push"),
+                new Entry("t", "a", "6", 0, "queued", Map.of(), "createPr"),
+                new Entry("t", "a", "7", 0, "queued", Map.of(), "fetch")));
         jobs.scan(mock(ScheduledExecutorService.class));
         verify(channel).execute(any(), eq(journal), eq("t"), eq("a"), eq("4"));
         verifyNoMoreInteractions(channel);

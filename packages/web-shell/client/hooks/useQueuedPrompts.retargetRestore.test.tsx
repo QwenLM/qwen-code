@@ -152,8 +152,8 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
           text,
           undefined,
           undefined,
-          onRemoved,
-          { restoreOnFailure: false },
+          false,
+          { restoreOnFailure: false, onRemoved },
         );
       });
       expect(onAdmitted).toHaveBeenCalledOnce();
@@ -241,7 +241,7 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
         'Retarget verification',
         [resourceLink],
         undefined,
-        undefined,
+        false,
         { restoreOnFailure: false },
       );
       await Promise.resolve();

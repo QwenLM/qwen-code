@@ -128,8 +128,8 @@ export function SessionRetargetBarHost({
               prompt,
               undefined,
               undefined,
-              onRemoved,
-              { restoreOnFailure: false },
+              false,
+              { restoreOnFailure: false, onRemoved },
             ),
           send: (admit) =>
             sendPrompt(prompt, undefined, undefined, {

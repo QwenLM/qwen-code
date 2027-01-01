@@ -165,7 +165,8 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                     String cwd = resolved.binding().getCwdRelative();
                     return CompletableFuture.completedFuture(new Capabilities(resolved.scope(),
                             new WorkspaceContext(cwd, Long.toString(resolved.binding().getContextRevision()),
-                                    store.projectRelative(session.tenantId(), cwd))));
+                                    store.projectRelative(session.tenantId(), cwd)),
+                            resolved.grepSupported()));
                 }
                 return HarnessSessionResolver.super.resolveCapabilities(sessionId, authority);
             }
