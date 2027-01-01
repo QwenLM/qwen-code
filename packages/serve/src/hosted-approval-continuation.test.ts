@@ -53,6 +53,7 @@ function nativeContinuationFixture(
   definition: Record<string, unknown> = {
     toolProfile: 'hosted-workspace-files/1',
   },
+  argsByTool: Readonly<Record<string, Record<string, unknown>>> = {},
 ) {
   const bytesById = new Map<string, Buffer>();
   const publish = (kind: string, value: unknown): ManagedSessionDurableRef => {
@@ -84,8 +85,9 @@ function nativeContinuationFixture(
       },
     ],
   };
+  const callArgs = (name: string) => argsByTool[name] ?? input;
   const parts = toolNames.map((name, index) => ({
-    functionCall: { id: `call-${index}`, name, args: input },
+    functionCall: { id: `call-${index}`, name, args: callArgs(name) },
   }));
   const definitionRef = publish('managed-definition', definition);
   const rootSnapshotRef = publish('managed-root', {});
@@ -116,10 +118,11 @@ function nativeContinuationFixture(
     actionId: null,
     calls: toolNames.map((name, index) => {
       const callId = `call-${index}`;
-      const payloadJson = JSON.stringify({ toolName: name, input });
+      const args = callArgs(name);
+      const payloadJson = JSON.stringify({ toolName: name, input: args });
       const requestDigest = `sha256:${createHash('sha256').update(payloadJson).digest('hex')}`;
       return {
-        call: { callId, name, args: input, prompt_id: 'prompt' },
+        call: { callId, name, args, prompt_id: 'prompt' },
         runtimeCallId: callId,
         inputRef: publish('managed-tool-input', {
           harnessSessionId: 'session',
@@ -128,7 +131,7 @@ function nativeContinuationFixture(
         }),
         definitionRef: publish('managed-tool-definition', { name }),
         requestDigest,
-        argsDigest: `sha256:${managedToolDigest(input)}`,
+        argsDigest: `sha256:${managedToolDigest(args)}`,
         prepareKey: `prompt:${callId}`,
         prepareReference: {
           sessionId: 'prompt',
@@ -180,6 +183,61 @@ it('rejects saved list_sub_sessions inputs with arguments', async () => {
   const fixture = nativeContinuationFixture(['list_sub_sessions'], {
     toolProfile: 'hosted-workspace-shell/1',
   });
+  await expect(fixture.read()).rejects.toThrow(
+    'Saved native request is invalid.',
+  );
+});
+
+it('accepts valid saved wait_sub_sessions inputs', async () => {
+  const fixture = nativeContinuationFixture(
+    ['wait_sub_sessions'],
+    { toolProfile: 'hosted-workspace-shell/1' },
+    {
+      wait_sub_sessions: {
+        taskId: `task_${'a'.repeat(64)}`,
+        timeoutMs: 0,
+      },
+    },
+  );
+  await expect(fixture.read()).resolves.toMatchObject({
+    plan: { promptId: 'prompt' },
+  });
+});
+
+it.each([
+  { taskId: 'bad' },
+  { taskId: `task_${'a'.repeat(64)}`, timeoutMs: 60001 },
+  { taskId: `task_${'a'.repeat(64)}`, timeoutMs: -1 },
+  { taskId: `task_${'a'.repeat(64)}`, timeoutMs: 0, extra: true },
+])('rejects invalid saved wait_sub_sessions input: %o', async (args) => {
+  const fixture = nativeContinuationFixture(
+    ['wait_sub_sessions'],
+    { toolProfile: 'hosted-workspace-shell/1' },
+    { wait_sub_sessions: args },
+  );
+  await expect(fixture.read()).rejects.toThrow(
+    'Saved native request is invalid.',
+  );
+});
+
+it('rejects a saved wait payload that disagrees with its call arguments', async () => {
+  const fixture = nativeContinuationFixture(
+    ['wait_sub_sessions'],
+    { toolProfile: 'hosted-workspace-shell/1' },
+    {
+      wait_sub_sessions: {
+        taskId: `task_${'a'.repeat(64)}`,
+        timeoutMs: 0,
+      },
+    },
+  );
+  const calls = fixture.plan['calls'] as Array<{
+    call: { args: Record<string, unknown> };
+  }>;
+  calls[0]!.call.args = {
+    taskId: `task_${'a'.repeat(64)}`,
+    timeoutMs: 100,
+  };
   await expect(fixture.read()).rejects.toThrow(
     'Saved native request is invalid.',
   );
@@ -549,6 +607,17 @@ it.each(
       ),
     )
     .concat(
+      ['allow', 'deny'].map((decision) => ({
+        decision,
+        promptId: randomUUID(),
+        round: 1,
+        planMode: false,
+        profile: 'hosted-workspace-shell/1',
+        publicTool: 'create_sub_session',
+        localWorktreeDelegation: true,
+      })),
+    )
+    .concat(
       ['allow', 'deny', 'cancelled', 'expired'].flatMap((decision) =>
         ['write_file', 'web_fetch', 'agent', 'run_shell_command'].map(
           (publicTool) => ({
@@ -564,7 +633,23 @@ it.each(
     ),
 )(
   'restores the original native batch and final Action under a replacement owner ($decision, $promptId, round=$round)',
-  async ({ decision, promptId, round, planMode, profile, publicTool }) => {
+  async ({
+    decision,
+    promptId,
+    round,
+    planMode,
+    profile,
+    publicTool,
+    localWorktreeDelegation = false,
+  }: {
+    decision: string;
+    promptId: string;
+    round: number;
+    planMode: boolean;
+    profile: string;
+    publicTool: string;
+    localWorktreeDelegation?: boolean;
+  }) => {
     const root = await mkdtemp(path.join(tmpdir(), 'g3-step3-baseline-'));
     const sessionKey = {
       tenantId: 'tenant',
@@ -764,8 +849,15 @@ it.each(
                   publicChildren: true,
                   queueConsumption: () => {},
                   delegate: vi.fn(),
-                  worktreeDelegationEnabled: () =>
-                    publicTool === 'wait_sub_sessions',
+                  ...(localWorktreeDelegation
+                    ? {
+                        delegationEnabled: () => false,
+                        worktreeDelegationEnabled: () => true,
+                      }
+                    : {
+                        worktreeDelegationEnabled: () =>
+                          publicTool === 'wait_sub_sessions',
+                      }),
                 },
               }
             : {}),
@@ -785,11 +877,13 @@ it.each(
                   run_in_background: true,
                 }
               : publicTool === 'create_sub_session'
-                ? {
-                    workspace: 'workspace-b',
-                    prompt: 'review the file',
-                    completion: 'sent',
-                  }
+                ? localWorktreeDelegation
+                  ? { isolation: 'worktree', prompt: 'review the file' }
+                  : {
+                      workspace: 'workspace-b',
+                      prompt: 'review the file',
+                      completion: 'sent',
+                    }
                 : publicTool === 'list_sub_sessions'
                   ? {}
                   : publicTool === 'wait_sub_sessions'
@@ -1012,8 +1106,15 @@ it.each(
                 publicChildren: true,
                 queueConsumption: () => {},
                 delegate,
-                worktreeDelegationEnabled: () =>
-                  publicTool === 'wait_sub_sessions',
+                ...(localWorktreeDelegation
+                  ? {
+                      delegationEnabled: () => false,
+                      worktreeDelegationEnabled: () => true,
+                    }
+                  : {
+                      worktreeDelegationEnabled: () =>
+                        publicTool === 'wait_sub_sessions',
+                    }),
               },
             },
           );

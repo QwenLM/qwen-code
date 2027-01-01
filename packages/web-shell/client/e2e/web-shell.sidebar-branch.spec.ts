@@ -8,6 +8,7 @@ import {
   userTextEvent,
   type MockDaemonController,
 } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/web-shell-branch-project';
 const currentSessionId = 'current-chat';
@@ -168,9 +169,10 @@ test('opens Recent chat actions for a mouse click and a finger tap @smoke', asyn
   page,
 }, testInfo) => {
   await setupSidebar(page, testInfo, savedTitle);
-  const row = page
-    .getByTestId('recent-sessions')
-    .getByRole('button', { name: new RegExp(`^${savedTitle}`) });
+  const recent = await openRecentActivity(page);
+  const row = recent.getByRole('button', {
+    name: new RegExp(`^${savedTitle}`),
+  });
   const more = row.getByRole('button', { name: 'More actions', exact: true });
   await row.hover();
   await more.click();

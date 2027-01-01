@@ -4,6 +4,7 @@ import {
   isWorkspaceBuild,
   workspaceBuildProgress,
 } from './workspace-build-progress';
+import { testRunProgress } from './test-run-progress';
 import type { ACPToolCall } from '../../adapters/types';
 import { useShellDetails } from '../../shellDetailsContext';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
@@ -15,6 +16,7 @@ import {
   getWaitReason,
   isActiveToolStatus,
   isShellToolName,
+  parseTimedWaitCommand,
   sanitizeControlChars,
   truncateText,
 } from './toolFormatting';
@@ -41,21 +43,13 @@ export function liveCommands(tools: ACPToolCall[]) {
     : undefined;
 }
 
-function describeCommand(command: unknown) {
+function describeCommand(command: unknown): {
+  core: string;
+  seconds?: number;
+} {
   if (typeof command !== 'string') return { core: 'Shell' };
-  const sleep =
-    /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/.exec(
-      command,
-    );
-  if (sleep) {
-    const [, value, unit] = sleep;
-    const seconds =
-      Number(value) *
-      (unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
-    if (Number.isSafeInteger(Math.ceil(seconds)) && value.length <= 16) {
-      return { core: `sleep ${value}${unit}`, seconds };
-    }
-  }
+  const timedWait = parseTimedWaitCommand(command);
+  if (timedWait) return timedWait;
   // Never echo arbitrary arguments, inline scripts, assignments or URL credentials.
   const head = command.slice(0, 256).replace(/^[ \t]+/, '');
   const raw =
@@ -162,7 +156,7 @@ function WaitActivity({
       parse:
         command && isWorkspaceBuild(command)
           ? workspaceBuildProgress()
-          : undefined,
+          : testRunProgress(command ?? ''),
     }),
     [command, id, startTime, sessionId],
   );
@@ -176,7 +170,12 @@ function WaitActivity({
   const [sample, setSample] = useState<{
     at: number;
     source: typeof source;
-    progress?: { done: number; total: number };
+    progress?: {
+      done: number;
+      total: number;
+      failed?: number;
+      current?: boolean;
+    };
     epoch: number;
   }>();
   const requestRef = useRef(0);
@@ -272,15 +271,23 @@ function WaitActivity({
   const progress = current?.progress;
   const count = progress && (
     <>
-      {t('runningCommands.live.packages')}{' '}
+      {t(
+        progress.current
+          ? 'runningCommands.live.currentTest'
+          : progress.failed !== undefined
+            ? 'runningCommands.live.tests'
+            : 'runningCommands.live.packages',
+      )}{' '}
       <bdi dir="ltr">
         {progress.done}/{progress.total}
       </bdi>
+      {!!progress.failed &&
+        ` · ${t('runningCommands.live.failed', { count: progress.failed })}`}
     </>
   );
   return (
     <>
-      {ids && progress ? (
+      {ids && progress && !progress.current ? (
         <WaitTrack fraction={progress.done / progress.total} />
       ) : (
         timer

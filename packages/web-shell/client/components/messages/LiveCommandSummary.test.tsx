@@ -121,7 +121,56 @@ it('labels concurrent activity separately without leaking arguments or polling o
   expect(button.textContent).not.toContain('Session background');
 });
 
-it('only requests output age for non-build commands', async () => {
+it.each([
+  ['npx vitest run', ' Tests  1 failed | 1 passed (4)'],
+  [
+    'pnpm exec playwright test',
+    'Running 4 tests using 2 workers\n  ✘  3 private › secret (5ms)\n  ✓  1 private › first (3ms)',
+  ],
+])(
+  'shows linked test results for %s without exposing titles',
+  async (command, outputTail) => {
+    getTaskRuntime.mockReset().mockResolvedValue({
+      ...runtime,
+      runtime: { ...runtime.runtime, outputTail, outputBytes: 120 },
+    });
+    const button = await renderWait(
+      [{ ...build, command }],
+      `Wait for ${BUILD_ID}`,
+    );
+    expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 65536 });
+    expect(button.textContent).toContain('Tests 2/4');
+    if (command === 'npx vitest run') {
+      expect(button.textContent).toContain('1 failed');
+    } else {
+      expect(button.textContent).not.toMatch(/\bfailed\b/);
+    }
+    expect(button.outerHTML).not.toMatch(/private|secret/);
+    expect(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    ).toBe('50%');
+  },
+);
+
+it('keeps the timer for a linked Playwright line reporter position', async () => {
+  const outputTail = 'Running 2 tests using 1 worker\n[2/2] private › secret';
+  getTaskRuntime.mockReset().mockResolvedValue({
+    ...runtime,
+    runtime: { ...runtime.runtime, outputTail, outputBytes: 80 },
+  });
+  const button = await renderWait(
+    [{ ...build, command: 'playwright test --reporter=line' }],
+    `Wait for ${BUILD_ID}`,
+  );
+  expect(button.textContent).toContain('Current test 2/2');
+  expect(
+    parseFloat(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    ),
+  ).toBeLessThan(100);
+});
+
+it('only requests output age for opaque test scripts', async () => {
   getTaskRuntime.mockReset().mockResolvedValue(runtime);
   await renderWait([{ ...build, command: 'npm test' }], `Wait for ${BUILD_ID}`);
   expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 1 });

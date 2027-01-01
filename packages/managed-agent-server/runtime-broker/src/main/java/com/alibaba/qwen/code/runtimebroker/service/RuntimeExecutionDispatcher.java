@@ -213,7 +213,7 @@ final class RuntimeExecutionDispatcher {
                 && (!"deferred".equals(prepared.getReference().get("dispatchMode"))
                         || prepared.getReference().containsKey("runtimeProtocol") || grant != null
                         || !prepared.isCancelRequested() && (payload == null
-                                || !Set.of("read_file", "write_file", "edit", "glob")
+                                || !Set.of("read_file", "write_file", "edit", "glob", "grep_search")
                                         .contains(String.valueOf(payload.get("toolName")))))) {
             throw invalid("runtime_payload_invalid", "External Workspace requires a file Tool v2 payload");
         }
@@ -302,7 +302,7 @@ final class RuntimeExecutionDispatcher {
             executing = enterExecuting(claimed);
         } catch (RuntimeException failure) {
             if ((!queued || !SharedDispatchWait.retryableWaitFailure(failure)) && payload != null
-                    && ("read_file".equals(payload.get("toolName")) || "glob".equals(payload.get("toolName")))) {
+                    && Set.of("read_file", "glob", "grep_search").contains(String.valueOf(payload.get("toolName")))) {
                 executionState.settleFailedReadClaim(claimed, failure);
             }
             throw failure;

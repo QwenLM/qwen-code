@@ -344,11 +344,75 @@ describe('web shell boot', () => {
     const first = testState.rendered[0] as React.ReactElement<{
       children: React.ReactElement<{
         language: string;
+        theme: string;
         onLanguageChange: (language: string) => void;
       }>;
     }>;
     return first.props.children.props;
   }
+
+  it('restores desktop choices before rendering on a fresh daemon origin', async () => {
+    const saved: Record<string, string | null> = {};
+    const invoke = vi.fn(
+      async (command: string, args?: { key: string; value: string | null }) => {
+        if (command === 'read_ui_preferences') return { ...saved };
+        if (command === 'set_ui_preference' && args)
+          saved[args.key] = args.value;
+        return undefined;
+      },
+    );
+    vi.stubGlobal('__TAURI__', { core: { invoke } });
+    try {
+      await bootLanguageGate();
+      const { writeStoredFontScalePreference, FONT_SCALE_STORAGE_KEY } =
+        await import('./typography/font-scale');
+      const { writeCareMode, CARE_MODE_STORAGE_KEY } = await import(
+        './care-mode/care-mode'
+      );
+      const { writeCollapsedSessionSectionIds } = await import(
+        './components/sidebar/collapsedSessionSections'
+      );
+      const { writeUiPreference } = await import(
+        './config/desktop-ui-preferences'
+      );
+      window.localStorage.setItem('qwen-remote-connections', '[]');
+      writeStoredFontScalePreference('large');
+      writeUiPreference('qwen-code-web-shell-theme', 'dark');
+      writeCollapsedSessionSectionIds(new Set(['group:one']));
+      writeCareMode(true);
+      writeCareMode(false);
+      await vi.waitFor(() => expect(saved[CARE_MODE_STORAGE_KEY]).toBeNull());
+      expect(saved).not.toHaveProperty('qwen-remote-connections');
+      expect(saved[FONT_SCALE_STORAGE_KEY]).toBe('large');
+
+      vi.resetModules();
+      testState.rendered = [];
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      window.localStorage.setItem(CARE_MODE_STORAGE_KEY, 'true');
+      const gate = await bootLanguageGate();
+      expect(gate.theme).toBe('dark');
+      const { readStoredFontScalePreference } = await import(
+        './typography/font-scale'
+      );
+      const { readCollapsedSessionSectionIds } = await import(
+        './components/sidebar/collapsedSessionSections'
+      );
+      expect(readStoredFontScalePreference()).toBe('large');
+      expect(readCollapsedSessionSectionIds()).toEqual(new Set(['group:one']));
+      expect(window.localStorage.getItem(CARE_MODE_STORAGE_KEY)).toBeNull();
+    } finally {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    }
+  });
+
+  it('still boots when an older desktop has no preference bridge', async () => {
+    const invoke = vi.fn().mockRejectedValue(new Error('unknown command'));
+    vi.stubGlobal('__TAURI__', { core: { invoke } });
+    await bootLanguageGate();
+    expect(invoke).toHaveBeenCalledWith('read_ui_preferences');
+  });
 
   async function chooseArabicWithFullStorage() {
     const gate = await bootLanguageGate();

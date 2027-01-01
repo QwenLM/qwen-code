@@ -61,6 +61,7 @@ import {
 } from './hosted-workspace-tool-tracing.js';
 import { buildHostedDiagnosticObservation } from './hosted-tool-diagnostics.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   HOSTED_PAGED_READ_FILE_TOOL,
   HOSTED_WORKSPACE_FILE_TOOLS,
@@ -289,6 +290,7 @@ import {
   hostedDelegationTool,
   hostedDelegationRefusedText,
   hostedDelegationSentAnswer,
+  matchingHostedDelegationTool,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
 import {
@@ -2436,7 +2438,11 @@ export class HostedWorkspaceToolTurn {
       isHostedWorkspacePublicShellProfile(this.profile) &&
       !this.planning &&
       !this.memberPlanMode &&
-      delegationListAllowed(this.allowedToolNames, deny)
+      delegationListAllowed(
+        this.allowedToolNames,
+        deny,
+        wait ? ToolNames.WAIT_SUB_SESSIONS : ToolNames.LIST_SUB_SESSIONS,
+      )
     );
   }
 
@@ -4347,7 +4353,9 @@ export class HostedWorkspaceToolTurn {
               !this.externalPackageChildren
               ? HOSTED_AGENT_TOOL
               : item.call.name === HOSTED_DELEGATION_TOOL.name
-                ? this.delegationTool()
+                ? matchingHostedDelegationTool(definition)
+                  ? this.delegationTool()
+                  : undefined
                 : declarations.find((tool) => tool.name === item.call.name),
           )
         )
@@ -5114,8 +5122,11 @@ export class HostedWorkspaceToolTurn {
           };
         } else if (call.name === HOSTED_DELEGATION_WAIT_TOOL.name) {
           input = { ...call.args };
-          if (!this.canListDelegations(true) || !validDelegationWait(input))
+          if (!this.canListDelegations(true))
             validationError = denied(DELEGATION_STATUS_UNAVAILABLE);
+          else if (!validDelegationWait(input))
+            validationError =
+              'wait_sub_sessions requires a taskId returned by create_sub_session and an integer timeoutMs from 0 to 60000.';
         } else if (worker.isLocalInfoTool(call.name)) {
           const listing = call.name === HOSTED_DELEGATION_LIST_TOOL.name;
           if (!isDeepStrictEqual(call.args, {}))

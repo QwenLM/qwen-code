@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtension
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -44,8 +45,7 @@ import java.util.Set;
  * record or settle a decision.
  */
 @Repository
-public class JdbcAutomationLedgerStore
-        implements AutomationLedgerStore {
+public class JdbcAutomationLedgerStore implements AutomationLedgerStore {
     /** The mirror's terminal task states, as the projection maps them. */
     private static final Set<String> TERMINAL_MIRROR_STATES = Set.of(
             "completed", "failed", "cancelled");
@@ -193,16 +193,16 @@ public class JdbcAutomationLedgerStore
                             + " catch_up_limit, is_enabled, state, blocked_reason,"
                             + " armed_at, next_fire_at, watermark_slot, lease_owner,"
                             + " lease_until, fence, gmt_create, gmt_modified,"
-                            + " gate)"
+                            + " gate, shard_id)"
                             + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                            + " ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, 0, ?, ?, ?)",
+                            + " ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, 0, ?, ?, ?, ?)",
                     next.tenantId(), next.scheduleId(), next.sessionId(),
                     next.workspaceId(), next.actorId(), next.recordRevision(),
                     next.definitionRevision(), next.definitionDigest(),
                     next.goal(), next.cron(), next.timezone(),
                     next.sessionMode(), next.overlap(), next.catchUp(),
                     next.catchUpLimit(), next.enabled(), next.state(), now,
-                    now, now, next.gate());
+                    now, now, next.gate(), AutomationShards.shardFor(next.scheduleId()));
             return;
         }
         ScheduleRow current = existing.get();
@@ -289,13 +289,11 @@ public class JdbcAutomationLedgerStore
      * The tenant's definitions in Workspaces the actor may read, newest first: the page is cut
      * after the grant, so no cursor names a definition the caller cannot see.
      */
-    public SchedulePage listReadableSchedules(String tenantId, String actorId,
-            ScheduleCursor cursor, int limit) {
+    public SchedulePage listReadableSchedules(String tenantId, String actorId, ScheduleCursor cursor, int limit) {
         return AutomationScheduleQueries.listReadable(jdbc, AutomationLedgerRows.SCHEDULE, tenantId, actorId, cursor, limit);
     }
 
-    public SchedulePage listSessionSchedules(String tenantId, String sessionId,
-            ScheduleCursor cursor, int limit) {
+    public SchedulePage listSessionSchedules(String tenantId, String sessionId, ScheduleCursor cursor, int limit) {
         return AutomationScheduleQueries.listSession(jdbc, AutomationLedgerRows.SCHEDULE, tenantId, sessionId, cursor, limit);
     }
 
@@ -310,24 +308,31 @@ public class JdbcAutomationLedgerStore
         return AutomationScheduleQueries.findArmed(jdbc, AutomationLedgerRows.SCHEDULE, STATE_LIVE, limit);
     }
 
+    public AutomationShards schedulerShards(String owner) {
+        return AutomationScheduleQueries.schedulerShards(jdbc, owner);
+    }
+
+    public void renewScheduler(String owner, long leaseMillis) {
+        AutomationScheduleQueries.renewScheduler(jdbc, owner, leaseMillis);
+    }
+
     public List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
-            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after) {
+            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after, AutomationShards shards) {
         return AutomationScheduleQueries.findArmed(jdbc, AutomationLedgerRows.SCHEDULE,
-                STATE_LIVE, now, limit, excludedKeys, saturatedTenants, initializeFirst, after);
+                STATE_LIVE, now, limit, excludedKeys, saturatedTenants, initializeFirst, after, shards);
     }
 
     @Override
-    public DeliveryBacklog deliveryBacklog(long now, long capacity) {
-        return AutomationScheduleQueries.deliveryBacklog(jdbc, now, capacity);
+    public DeliveryBacklog deliveryBacklog(long now, long capacity, AutomationShards shards) {
+        return AutomationScheduleQueries.deliveryBacklog(jdbc, now, capacity, shards);
     }
 
-    public List<ScheduleRow> findFiringSchedules(long now, int limit) {
-        return AutomationScheduleQueries.findFiringSchedules(jdbc, now, limit);
+    public List<ScheduleRow> findFiringSchedules(long now, int limit, AutomationShards shards) {
+        return AutomationScheduleQueries.findFiringSchedules(jdbc, now, limit, shards);
     }
 
     /** Claims one definition for a scanner. */
-    public long claim(String tenantId, String scheduleId, String owner,
-            long leaseMillis, long now) {
+    public long claim(String tenantId, String scheduleId, String owner, long leaseMillis, long now) {
         return AutomationScheduleQueries.claim(jdbc, tenantId, scheduleId, owner, leaseMillis, now);
     }
 
@@ -403,9 +408,9 @@ public class JdbcAutomationLedgerStore
             jdbc.update("INSERT IGNORE INTO ma_schedule_occurrence"
                             + " (tenant_id, schedule_id, occurrence_key, run_id, session_id, slot, trigger_kind,"
                             + " outcome, reason, definition_revision, fence, attempts, next_retry_at, last_error,"
-                            + " gmt_create, gmt_modified, is_run_terminal, traceparent, tracestate)"
+                            + " gmt_create, gmt_modified, is_run_terminal, traceparent, tracestate, shard_id)"
                             + " SELECT s.tenant_id, s.schedule_id, ?, ?, ?, ?, ?, ?, ?, ?, s.fence, 0, 0, NULL,"
-                            + " ?, ?, ?, ?, ? FROM ma_schedule s WHERE s.tenant_id = ? AND s.schedule_id = ?"
+                            + " ?, ?, ?, ?, ?, s.shard_id FROM ma_schedule s WHERE s.tenant_id = ? AND s.schedule_id = ?"
                             + " AND s.lease_owner = ? AND s.fence = ?"
                             + " AND (? = 'manual' OR (s.definition_revision = ? AND (? <> 'firing' OR"
                             + " (s.state = 'live' AND s.is_enabled = TRUE AND s.blocked_reason IS NULL))))",

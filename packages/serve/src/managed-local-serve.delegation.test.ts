@@ -265,6 +265,42 @@ describe('managed-local delegation', () => {
     },
   );
 
+  it('scrubs file-sourced delegation aliases on rollback', async () => {
+    vi.stubEnv(key, 'true');
+    vi.stubEnv(key.toLowerCase(), 'true');
+    recordWorkspaceSourcedEnvKeys([key]);
+    vi.stubEnv('QWEN_MANAGED_UPDATE_RECOVERY', 'a'.repeat(64));
+    vi.stubEnv(
+      'QWEN_SERVE_PROCESS_STARTED_AT',
+      `${process.pid}:${new Date().toISOString()}`,
+    );
+    resolveRuntime.mockRejectedValueOnce(new Error('preflight failed'));
+    const execve = vi.fn(
+      (_file: string, _args: string[], env: NodeJS.ProcessEnv) => {
+        expect(env[key]).toBe('false');
+        expect(env[key.toLowerCase()]).toBeUndefined();
+        throw new Error('captured rollback');
+      },
+    );
+    const original = Object.getOwnPropertyDescriptor(process, 'execve');
+    Object.defineProperty(process, 'execve', {
+      value: execve,
+      configurable: true,
+    });
+    try {
+      await expect(
+        runManagedLocalServe(
+          { port: 0, managedOnly: true, channelSelection: { mode: 'all' } },
+          { updateRestartArgv: ['serve', '--managed', '--managed-only'] },
+        ),
+      ).rejects.toThrow('captured rollback');
+      expect(execve).toHaveBeenCalledOnce();
+    } finally {
+      if (original) Object.defineProperty(process, 'execve', original);
+      else Reflect.deleteProperty(process, 'execve');
+    }
+  });
+
   it.each([false, true])(
     'scrubs server aliases and overrides (companion=%s)',
     (externalWorkspaceCompanionEnabled) => {
@@ -305,10 +341,10 @@ describe('managed-local delegation', () => {
         expect(spring[localProperty]).toBe(!enabled);
         expect(
           spring['qwen.managed-agent.runtime-broker.external-user-shell'],
-        ).toBeUndefined();
+        ).toBe(false);
         expect(
           spring['qwen.managed-agent.runtime-broker.external-web-terminal'],
-        ).toBeUndefined();
+        ).toBe(false);
         expect(spring['qwen.managed-agent.runtime-broker.web-terminal']).toBe(
           true,
         );
