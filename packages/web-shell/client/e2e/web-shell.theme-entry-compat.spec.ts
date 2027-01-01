@@ -35,7 +35,7 @@ test('Home-only hosts retain an explicit theme footer without custom settings @s
   });
 });
 
-test('full standalone keeps More and its theme action @smoke', async ({
+test('full standalone keeps More and its theme action', async ({
   page,
   baseURL,
 }, info) => {
@@ -50,22 +50,16 @@ test('full standalone keeps More and its theme action @smoke', async ({
   await expect(page.locator(rail)).toBeVisible();
   await expect(
     page.locator(rail).getByRole('button', { name: 'Settings', exact: true }),
-  ).toBeVisible();
-  await page
-    .locator(rail)
-    .getByRole('button', { name: 'More', exact: true })
-    .click();
+  ).toHaveCount(0);
+  await page.locator('[data-web-shell-rail-more-trigger]').click();
   const menu = page.locator('[data-web-shell-sidebar-more]');
   await expect(
     menu.getByRole('button', { name: 'Settings', exact: true }),
-  ).toHaveCount(0);
+  ).toBeVisible();
   await menu
     .getByRole('button', { name: 'Switch to light theme', exact: true })
     .click();
-  await page
-    .locator(rail)
-    .getByRole('button', { name: 'More', exact: true })
-    .click();
+  await page.locator('[data-web-shell-rail-more-trigger]').click();
   await expect(
     menu.getByRole('button', { name: 'Switch to dark theme', exact: true }),
   ).toBeVisible();
@@ -103,7 +97,7 @@ test('no-workspace standalone keeps its theme action without custom settings', a
   ).toBeVisible();
 });
 
-test('omitting sidebar customization preserves the theme command picker @smoke', async ({
+test('omitting sidebar customization preserves the theme command picker', async ({
   page,
   baseURL,
 }, info) => {

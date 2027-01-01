@@ -39,7 +39,7 @@ export const MANAGED_CSI_ACK_ROUTE = Object.freeze({
 
 const EXTERNAL_PUBLICATION_PREFIX = '/internal/managed-runtime/v2/publication:';
 export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
-  ['begin', 'read', 'renew', 'ack', 'stop-drained'].map((key) =>
+  ['begin', 'read', 'renew', 'ack', 'discard', 'stop-drained'].map((key) =>
     Object.freeze({
       key,
       method: 'POST',
@@ -63,6 +63,17 @@ export const MANAGED_EXTENSION_RETIRE_ROUTE = Object.freeze({
   method: 'POST',
   path: '/internal/managed-runtime/v3/extensions/retire',
 });
+
+/** Broker-only: gives up a call that a previous process of this worker ran. */
+export const MANAGED_RUNTIME_FENCE_ROUTE = Object.freeze({
+  key: 'fence',
+  method: 'POST',
+  path: '/internal/managed-runtime/v2/fence',
+  protocolVersion: 2,
+  requestBodyLimitBytes: 16 * 1024,
+  responseBodyLimitBytes: 16 * 1024,
+  cacheControl: 'no-store',
+} as const);
 
 export const MANAGED_EXTENSION_UPLOAD_ROUTE = Object.freeze({
   key: 'extension-package-upload',

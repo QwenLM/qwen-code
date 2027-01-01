@@ -11,10 +11,12 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -58,6 +60,7 @@ class ExternalDefinitionApprovalChangeTest {
     @Autowired private ObjectMapper json;
     @Autowired private PlatformTransactionManager manager;
     @Autowired private JdbcManagedAgentDefinitionStore definitions;
+    @Autowired private ManagedModelCatalogStore catalog;
     private String tenant;
     private JdbcManagedWorkspaceRegistry extRegistry;
     private HarnessConnector harness;
@@ -83,6 +86,7 @@ class ExternalDefinitionApprovalChangeTest {
         harness = mock(HarnessConnector.class);
         when(harness.supportsApprovalSelection()).thenReturn(true);
         when(harness.supportsAgentDefinitionApprovalSelection()).thenReturn(true);
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
         when(harness.supportsAutoApproval()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
         when(harness.supportsSavedLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).thenReturn(true);
@@ -97,6 +101,7 @@ class ExternalDefinitionApprovalChangeTest {
                 WorkspaceToolProfiles.SHELL,
                 WorkspaceToolProfiles.EXTERNAL_FILES,
                 WorkspaceToolProfiles.EXTERNAL_SHELL));
+        properties.setDefinitionModels(List.of("definition-model"));
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setWorkspaceShellEnabled(true);
         properties.getHarness().setApprovalMode("default");
@@ -132,11 +137,7 @@ class ExternalDefinitionApprovalChangeTest {
         assertThat(initial.approvalMode()).isEqualTo("default");
         assertThat(initial.approvalRevision()).isZero();
         assertThat(initial.planModeSupported()).isFalse();
-        if (WorkspaceToolProfiles.EXTERNAL_SHELL.equals(profile)) {
-            assertThat(initial.availableApprovalModes()).containsExactly("default", "auto-edit");
-        } else {
-            assertThat(initial.availableApprovalModes()).containsExactly("default", "auto", "auto-edit", "yolo");
-        }
+        assertThat(initial.availableApprovalModes()).containsExactly("default", "auto", "auto-edit", "yolo");
 
         // Publish a newer revision to verify the Session pin stays unchanged.
         var rev2 = updateDefinition(rev1.agentId(), profile, "auto-edit", "Revision 2 instructions");
@@ -198,31 +199,40 @@ class ExternalDefinitionApprovalChangeTest {
     }
 
     @Test
-    void externalShellRejectsNonAskingModesAndPlanModeWhileExternalFilesAdmitsYolo() throws Exception {
+    void externalShellAdmitsYoloAndAutoWhenSupportedDegradesWithoutFeatureAndRejectsPlanMode() throws Exception {
         var shellDef = define(WorkspaceToolProfiles.EXTERNAL_SHELL, "default", "Shell agent");
         String shellSession = createPinnedSession(shellDef, "create-shell");
+
+        // Older Harness without external-shell-approval-selection/1 stays on asking modes.
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", shellSession).availableApprovalModes())
+                .containsExactly("default", "auto-edit");
         for (String rejected : List.of("yolo", "auto")) {
             assertUnsupportedMode(
-                    () -> change(shellSession, "actor", "shell-" + rejected, rejected, 0L),
+                    () -> change(shellSession, "actor", "shell-old-" + rejected, rejected, 0L),
                     List.of("default", "auto-edit"));
         }
+
+        // With external-shell-approval-selection/1 active, external Shell admits yolo and auto while refusing planMode.
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
         assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(
                 tenant, "actor", shellSession, "shell-plan", "default", 0L, Boolean.TRUE)),
                 "unsupported_feature");
-        var shellAfter = service.queryWebShellSessionApproval(tenant, "actor", shellSession);
-        assertThat(shellAfter.approvalMode()).isEqualTo("default");
-        assertThat(shellAfter.approvalRevision()).isZero();
+        var shellToYolo = change(shellSession, "actor", "shell-yolo", "yolo", 0L);
+        assertThat(shellToYolo.approvalMode()).isEqualTo("yolo");
+        assertThat(shellToYolo.approvalRevision()).isEqualTo(1L);
+        var shellToAuto = change(shellSession, "actor", "shell-auto", "auto", 1L);
+        assertThat(shellToAuto.approvalMode()).isEqualTo("auto");
+        assertThat(shellToAuto.approvalRevision()).isEqualTo(2L);
 
-        // Private store live readback fails closed if external Shell ever holds a non-asking mode.
+        // Private store live readback returns the selected auto mode for external Shell.
         var privateStore = VerificationFixtures.managedSessionStore(jdbc);
         String token = "external-shell-guard-writer-token-0123456789";
         var writer = transaction().execute(status -> privateStore.acquireWriter(
                 tenant, shellSession, token, new AcquireWriterRequest("ws", "writer", 60_000L)));
-        jdbc.update("UPDATE ma_session SET selected_approval_mode='yolo', approval_revision=1"
-                + " WHERE tenant_id=? AND session_id=?", tenant, shellSession);
-        assertCode(() -> privateStore.approvalSelection(tenant, shellSession, token,
-                new AuthorizeLifecycleRequest("ws", "writer", writer.writerGeneration())),
-                "approval_selection_conflict");
+        assertThat(privateStore.approvalSelection(tenant, shellSession, token,
+                new AuthorizeLifecycleRequest("ws", "writer", writer.writerGeneration())))
+                .containsExactlyInAnyOrderEntriesOf(Map.of("mode", "auto", "revision", 2L));
 
         var filesDef = define(WorkspaceToolProfiles.EXTERNAL_FILES, "default", "Files agent");
         String filesSession = createPinnedSession(filesDef, "create-files");
@@ -235,6 +245,15 @@ class ExternalDefinitionApprovalChangeTest {
         var toAuto = change(filesSession, "actor", "files-auto", "auto", 1L);
         assertThat(toAuto.approvalMode()).isEqualTo("auto");
         assertThat(toAuto.approvalRevision()).isEqualTo(2L);
+
+        // A pinned definition compiled with yolo on external Shell is refused at creation
+        // regardless of the capability: published Shell definitions must start asking (#13271),
+        // and only the Session owner may select Full Access afterwards.
+        var yoloDef = define(WorkspaceToolProfiles.EXTERNAL_SHELL, "yolo", "Pinned yolo agent");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        assertCode(() -> createPinnedSession(yoloDef, "create-pinned-yolo"), "workspace_unavailable");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        assertCode(() -> createPinnedSession(yoloDef, "create-pinned-yolo-capable"), "workspace_unavailable");
     }
 
     @ParameterizedTest
@@ -355,22 +374,74 @@ class ExternalDefinitionApprovalChangeTest {
         assertThat(change(ordinaryShellSession, "actor", "ordinary-yolo", "yolo", 0L).approvalMode())
                 .isEqualTo("yolo");
 
-        // Built-in qwen-code on external-shell still admits default/auto-edit only.
+        // Built-in qwen-code on external-shell matches ordinary Shell when external-shell-approval-selection/1 is on.
         String builtInShell = transaction().execute(status -> service.createWorkspaceSession(
                 tenant, "actor", "create-builtin-ext-shell", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."), "default", null, null, null, null, null, null, null,
                 WorkspaceToolProfiles.EXTERNAL_SHELL)).sessionId();
         assertThat(service.queryWebShellSessionApproval(tenant, "actor", builtInShell).availableApprovalModes())
-                .containsExactly("default", "auto-edit");
+                .containsExactly("default", "auto", "auto-edit", "yolo");
         assertThat(change(builtInShell, "actor", "builtin-auto-edit", "auto-edit", 0L).approvalMode())
                 .isEqualTo("auto-edit");
+        assertThat(change(builtInShell, "actor", "builtin-yolo", "yolo", 1L).approvalMode())
+                .isEqualTo("yolo");
+        assertThat(change(builtInShell, "actor", "builtin-auto", "auto", 2L).approvalMode())
+                .isEqualTo("auto");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void selectsCatalogModelAtCreationForPublishedDefinition(boolean fullExecution) throws Exception {
+        ReflectionTestUtils.setField(service, "externalExecutionConfiguration", fullExecution);
+        catalog.putCatalog(tenant, null, List.of(
+                new ManagedModelCatalogStore.CatalogEntry("model-a", "A", 32_768L, List.of("low", "high"), null),
+                new ManagedModelCatalogStore.CatalogEntry("model-other", "Other", null, null, List.of("other"))));
+        var definition = define(WorkspaceToolProfiles.EXTERNAL_SHELL, "default", "Model agent",
+                Map.of("id", "definition-model"));
+        assertThat(service.queryWebShellSessionOptions(tenant, "actor", definition.agentId())
+                .modelSelectionSupported()).isFalse();
+        assertCode(() -> createWithModel(definition, "model-a", "high"), "unsupported_feature");
+
+        when(harness.supportsModelSelection()).thenReturn(true);
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        when(harness.supportsHostModelCatalog()).thenReturn(true);
+        var options = service.queryWebShellSessionOptions(tenant, "actor", definition.agentId());
+        assertThat(options.modelSelectionSupported()).isTrue();
+        assertThat(options.reasoningEffortSupported()).isTrue();
+        assertThat(options.models()).extracting(option -> option.modelId()).containsExactly("model-a");
+        assertCode(() -> createWithModel(definition, "model-other", null), "unsupported_model");
+        assertCode(() -> createWithModel(definition, "model-a", "max"), "unsupported_reasoning_effort");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant))
+                .isZero();
+
+        String sessionId = createWithModel(definition, "model-a", "high");
+        var selected = new WebShellModelSelection("model-a", 1, "high");
+        var summary = service.getWebShellSession(tenant, "actor", sessionId);
+        assertThat(summary.modelSelection()).isEqualTo(selected);
+        assertThat(store.findSession(tenant, sessionId).orElseThrow().agentDefinitionDigest())
+                .isEqualTo(definition.digest());
+        assertThat(store.findTurnModelSelection(tenant, sessionId, admitTextTurn(sessionId, "first", "hello")))
+                .isEqualTo(selected);
+    }
+
+    private String createWithModel(JdbcManagedAgentDefinitionStore.DefinitionRevision definition,
+            String modelId, String reasoningEffort) {
+        return transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "actor", "model-" + UUID.randomUUID(), definition.agentId(),
+                Long.toString(definition.revision()), null, null, List.of(), new WorkspaceSelection("ws", "."),
+                null, null, null, modelId, null, null, null, null, null, null, reasoningEffort)).sessionId();
     }
 
     private JdbcManagedAgentDefinitionStore.DefinitionRevision define(
             String profile, String mode, String instructions) throws Exception {
+        return define(profile, mode, instructions, Map.of());
+    }
+
+    private JdbcManagedAgentDefinitionStore.DefinitionRevision define(
+            String profile, String mode, String instructions, Map<String, Object> model) throws Exception {
         String agent = "agent_" + UUID.randomUUID().toString().replace("-", "");
         var content = Map.of(
-                "model", Map.of(),
+                "model", model,
                 "instructions", instructions,
                 "tools", List.of(Map.of("type", "hosted_profile", "profile", profile)),
                 "permission_policy", Map.of("approval_mode", mode));
@@ -423,6 +494,33 @@ class ExternalDefinitionApprovalChangeTest {
 
     private TransactionTemplate transaction() {
         return new TransactionTemplate(manager);
+    }
+
+    @Test
+    void omittedProfileWithUnavailableFilesSelectsExternalShellOrRefusesWhenShellAlsoUnavailable() {
+        doReturn(false).when(extRegistry).externalFilesAvailable();
+        doReturn(false).when(extRegistry).externalFilesAllowed(any());
+        doReturn(false).when(extRegistry).externalExtensionsAvailable();
+        doReturn(false).when(extRegistry).externalExtensionsAllowed(any());
+        doReturn(true).when(extRegistry).externalShellAvailable();
+        doReturn(true).when(extRegistry).externalShellAllowed(any());
+
+        String sessionId = transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "actor", "null-profile-shell-only", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default")).sessionId();
+        assertThat(jdbc.queryForObject(
+                "SELECT tool_profile FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, sessionId)).isEqualTo(WorkspaceToolProfiles.EXTERNAL_SHELL);
+
+        doReturn(false).when(extRegistry).externalShellAvailable();
+        doReturn(false).when(extRegistry).externalShellAllowed(any());
+        assertThatThrownBy(() -> transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "actor", "null-profile-neither", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
     }
 
     private void assertCode(Runnable action, String code) {

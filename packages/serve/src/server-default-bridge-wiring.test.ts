@@ -425,6 +425,13 @@ describe('createServeApp default bridge wiring', () => {
       );
       return built;
     };
+
+    expect(() => build({ unattachedPermissionTimeoutMs: 1.5 })).toThrow(
+      /Invalid unattachedPermissionTimeoutMs/,
+    );
+    expect(() => build({ permissionResponseTimeoutMs: NaN })).toThrow(
+      /Invalid permissionResponseTimeoutMs/,
+    );
     const managedChildProcesses = {
       registry: new ProcessRegistry(),
       policy: createChildHeapPolicy({

@@ -77,9 +77,9 @@ Hosted Session 通过 Session Store 为日志激活续租。控制面停机超�
   - 关闭操作等待在途的写者租约申请，随后封存迟到的授权；本地停止也等待申请结束，但不会恢复续租；
   - 重新申请被拒绝时，客户端恢复原来的过期授权并向调用方返回错误；
   - 永久 fence 仍然停止保活。
-- [`packages/cli/src/serve/hosted-harness-session.child-operations.test.ts`](../../packages/cli/src/serve/hosted-harness-session.child-operations.test.ts)
+- [`packages/serve/src/hosted-harness-session.child-operations.test.ts`](../../packages/serve/src/hosted-harness-session.child-operations.test.ts)
   - 未结算的消息追加返回 503 `session_message_failed`，而不是 409 记录拒绝。
-- [`packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts`](../../packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts)
+- [`packages/serve/src/hosted-workspace-tool-turn.commands.test.ts`](../../packages/serve/src/hosted-workspace-tool-turn.commands.test.ts)
   - 未结算的成员命令以 `HostedToolRecoveryRequiredError` 传播，并保留
     `await_command` 的已停放等待。
 - [`packages/core/src/managed-runtime/managed-session-assembly.test.ts`](../../packages/core/src/managed-runtime/managed-session-assembly.test.ts)

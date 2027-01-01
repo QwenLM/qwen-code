@@ -57,6 +57,88 @@ const stats = (totalEvents: number) => ({
   suppressedActiveCount: 0,
 });
 
+it('reads only a matching numbered event and accepts legacy analysis', async () => {
+  const event = {
+    id: 'e',
+    version: 'v',
+    kind: 'daemon_issue',
+    summary: 'test',
+    occurredAt: 1,
+  };
+  const reply = { event: { ...event, eventNumber: 123 } };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(reply))
+    .mockResolvedValueOnce(Response.json(reply))
+    .mockResolvedValueOnce(Response.json({ event }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon/prefix',
+    token: 'test',
+    fetch,
+  });
+  try {
+    for (const n of [0, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(client.getInboxEvent(n)).rejects.toThrow();
+      expect(() =>
+        val.validateInboxAnalysis(
+          an({ events: [{ ...event, eventNumber: n }] }),
+        ),
+      ).toThrow();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(val.validateInboxAnalysis(an({ events: [event] })).events).toEqual([
+      event,
+    ]);
+    expect(await client.getInboxEvent(123)).toEqual(reply);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe('http://daemon/prefix/daemon/inbox/events/123');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test');
+    await expect(client.getInboxEvent(124)).rejects.toThrow();
+    await expect(client.getInboxEvent(123)).rejects.toThrow();
+  } finally {
+    client.dispose();
+  }
+});
+
+it('validates PR task fields in inbox event and analysis responses', () => {
+  const event = {
+    id: 'pr-task',
+    version: 'v1',
+    kind: 'pr_push',
+    summary: 'Pull request updated #42',
+    occurredAt: 1,
+    eventNumber: 123,
+    workspaceId: 'ws-1',
+    taskKey: 'github.com/example/widget#42:review',
+    payload: {
+      deliveryId: 'delivery-1',
+      repository: 'github.com/example/widget',
+      prNumber: 42,
+      headSha: 'abc123',
+      workspaceId: 'ws-1',
+      action: 'review',
+    },
+  };
+  const [, , { validate }] = val.getInboxEventRequest(123);
+  expect(validate({ event })).toEqual({ event });
+  expect(val.validateInboxAnalysis(an({ events: [event] })).events).toEqual([
+    event,
+  ]);
+  for (const patch of [
+    { taskKey: 42 },
+    { taskKey: '' },
+    { payload: null },
+    { payload: { ...event.payload, prNumber: '42' } },
+    { payload: { ...event.payload, action: 'archive' } },
+  ]) {
+    const invalid = { ...event, ...patch };
+    expect(() => validate({ event: invalid })).toThrow('Invalid inbox event');
+    expect(() => val.validateInboxAnalysis(an({ events: [invalid] }))).toThrow(
+      'Invalid inbox analysis',
+    );
+  }
+});
+
 it('uses authenticated daemon REST for discovery and explicit analysis', async () => {
   const state = { models: [{ id: 'm', label: 'Model' }], messages: [] };
   const reply = { answer: 'Review', groups: [], events: [], reset: true };

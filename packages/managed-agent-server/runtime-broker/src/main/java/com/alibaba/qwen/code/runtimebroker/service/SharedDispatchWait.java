@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -66,12 +67,14 @@ final class SharedDispatchWait {
     private final Duration resultWindow;
     private final Clock clock;
     private final AtomicBoolean closed;
+    private final RuntimeExecutionExternalShell externalShellLane;
     private volatile OccupantReconciler occupantReconciler;
     private final ConcurrentMap<String, Awaiting> awaiting =
             new ConcurrentHashMap<>();
 
     private record Awaiting(CompletableFuture<Void> queued,
-            ToolExecutionRecord prepared) {
+            ToolExecutionRecord prepared, SessionContext context,
+            RuntimePublicationGrant grant, String externalChannelId) {
     }
 
     SharedDispatchWait(RuntimeBindingRegistry bindingRegistry,
@@ -81,7 +84,7 @@ final class SharedDispatchWait {
             ScheduledExecutorService scheduler, Executor reconcileExecutor,
             ClaimDispatcher claimDispatcher, String brokerOwnerId,
             Duration dispatchLeaseDuration, Duration resultWindow, Clock clock,
-            AtomicBoolean closed) {
+            AtomicBoolean closed, RuntimeExecutionExternalShell externalShellLane) {
         this.bindingRegistry = bindingRegistry;
         this.executionState = executionState;
         this.bindingRepository = bindingRepository;
@@ -94,6 +97,7 @@ final class SharedDispatchWait {
         this.resultWindow = resultWindow;
         this.clock = clock;
         this.closed = closed;
+        this.externalShellLane = externalShellLane;
     }
 
     void setOccupantReconciler(OccupantReconciler reconciler) {
@@ -128,7 +132,7 @@ final class SharedDispatchWait {
         // occupant that never settles answers a conflict instead of retrying
         // forever on the coordination scheduler.
         CompletableFuture<Void> queued = new CompletableFuture<>();
-        Awaiting wait = new Awaiting(queued, prepared);
+        Awaiting wait = new Awaiting(queued, prepared, context, grant, externalChannelId);
         awaiting.put(prepared.getExecutionCallId(), wait);
         queued.whenComplete((ignored, error) ->
                 awaiting.remove(prepared.getExecutionCallId(), wait));
@@ -139,10 +143,16 @@ final class SharedDispatchWait {
         // already visible.
         if (closed.get()) {
             awaiting.remove(prepared.getExecutionCallId(), wait);
-            settleStrandedPrepared(prepared, "dispatch_failed",
-                    "Shared Workspace dispatch failed before claim");
-            throw unavailable("runtime_admission_closed",
+            RuntimeBrokerException refused = unavailable("runtime_admission_closed",
                     "Runtime broker is closing");
+            try {
+                settleStrandedPrepared(prepared, "dispatch_failed",
+                        "Shared Workspace dispatch failed before claim");
+            } catch (RuntimeException | Error failure) {
+                refused.addSuppressed(failure);
+            }
+            discardUnusedExternal(wait).exceptionally(error -> null);
+            throw refused;
         }
         Instant deadline = clock.instant().plus(resultWindow);
         AtomicInteger attempt = new AtomicInteger();
@@ -215,7 +225,8 @@ final class SharedDispatchWait {
                                     reconciledOccupants, this, deadline, queued);
                             return;
                         }
-                        if (blocker != null && isLapsedActiveOccupant(blocker)) {
+                        if (blocker != null && isLapsedActiveOccupant(blocker)
+                                && !executionState.awaitsResume(context, blocker)) {
                             ToolExecutionRecord fenced =
                                     executionState.fenceLapsedClaim(blocker);
                             if (fenced != null && (fenced.isTerminal()
@@ -282,9 +293,33 @@ final class SharedDispatchWait {
             } catch (RuntimeException | Error settleFailure) {
                 rejected.addSuppressed(settleFailure);
             }
+            discardUnusedExternal(wait).exceptionally(error -> null);
             throw rejected;
         }
-        return queued;
+        return queued.handle((ignored, error) -> discardUnusedExternal(wait)
+                .<Void>handle((unused, discardError) -> {
+                    if (error != null) {
+                        if (discardError != null) {
+                            error.addSuppressed(unwrap(discardError));
+                        }
+                        if (error instanceof RuntimeException runtime) {
+                            throw runtime;
+                        }
+                        if (error instanceof Error fatal) {
+                            throw fatal;
+                        }
+                        throw new CompletionException(error);
+                    }
+                    if (discardError != null) {
+                        throw new CompletionException(unwrap(discardError));
+                    }
+                    return null;
+                })).thenCompose(stage -> stage);
+    }
+
+    private CompletionStage<Void> discardUnusedExternal(Awaiting wait) {
+        return safeStage(() -> externalShellLane.discardUnusedAfterWait(
+                wait.context(), wait.prepared(), wait.grant(), wait.externalChannelId()));
     }
 
     /**
@@ -312,7 +347,7 @@ final class SharedDispatchWait {
      * non-retryable broker refusal or a JVM error — is terminal for this wait,
      * because the waiter owns the PREPARED row.
      */
-    private static boolean retryableWaitFailure(Throwable error) {
+    static boolean retryableWaitFailure(Throwable error) {
         Throwable cause = unwrap(error);
         return cause instanceof StoreFailureException
                 || cause instanceof RuntimeBrokerException failure

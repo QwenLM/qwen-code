@@ -74,6 +74,7 @@ export class HostedHarnessProcess {
         JSON.stringify({
           security: { auth: { selectedType: 'openai' } },
           model: { name: 'hosted-fixture' },
+          privacy: { usageStatisticsEnabled: false },
           telemetry: { enabled: false },
           modelProviders: {
             openai: [
@@ -136,6 +137,7 @@ export class HostedHarnessProcess {
             USERPROFILE: this.root,
             QWEN_HOME: config,
             QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+            QWEN_USAGE_STATISTICS_ENABLED: 'false',
             QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(
               this.root,
               'system-settings.json',

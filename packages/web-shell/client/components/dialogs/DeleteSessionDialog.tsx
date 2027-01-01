@@ -224,10 +224,12 @@ export function DeleteSessionDialog({
       setDeleting(true);
       deleteSessions(idsToDelete)
         .then((res) => {
-          const succeeded = res.removed.length + res.notFound.length;
+          const deletedIds = [...res.removed, ...res.notFound];
+          const succeeded = deletedIds.length;
           const failed = res.errors.length;
 
           if (failed > 0 && succeeded > 0) {
+            onDeleted(deletedIds, { attachedSessionId });
             onError(
               new Error(
                 t('delete.partialFail', {

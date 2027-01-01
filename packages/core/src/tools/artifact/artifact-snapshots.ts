@@ -163,6 +163,7 @@ async function syncSnapshotDirectory(directory: string): Promise<void> {
 async function snapshotDirectory(
   artifact: ToolArtifact,
   runtimeBaseDir: string,
+  resumingRelease = false,
 ): Promise<string | undefined> {
   const id = getWebPreviewSnapshotId(artifact);
   if (!id) return undefined;
@@ -174,20 +175,25 @@ async function snapshotDirectory(
   // Untracked snapshots predate reference-based reclamation and stay intact.
   if (artifact.metadata?.[SNAPSHOT_REFERENCES_METADATA_KEY] !== 1)
     return undefined;
-  const realRoot = await fs.realpath(root);
-  if ((await fs.realpath(dir)) !== path.join(realRoot, id)) return undefined;
-  if (
-    (await fs.realpath(path.join(dir, 'index.html'))) !==
-    path.join(realRoot, id, 'index.html')
-  )
-    return undefined;
-  if (
-    (await fs.realpath(path.join(dir, 'references'))) !==
-    path.join(realRoot, id, 'references')
-  ) {
+  const canonical = path.join(await fs.realpath(root), id);
+  for (const name of ['', 'index.html', 'references']) {
+    const resolution = fs.realpath(path.join(dir, name));
+    const resolved = resumingRelease
+      ? await ignoreMissing(resolution)
+      : await resolution;
+    if (resolved !== undefined && resolved !== path.join(canonical, name))
+      return undefined;
+  }
+  return canonical;
+}
+
+async function ignoreMissing<T>(operation: Promise<T>): Promise<T | undefined> {
+  try {
+    return await operation;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return undefined;
   }
-  return dir;
 }
 
 export async function retainArtifactSnapshot(
@@ -229,10 +235,9 @@ export async function deleteArtifactSnapshot(
   assertCleanupOwned?: () => void,
 ): Promise<void> {
   try {
-    const dir = await snapshotDirectory(artifact, runtimeBaseDir);
-    if (!dir) return;
-    await releaseSnapshotDirectory(
-      dir,
+    await releaseArtifactSnapshot(
+      artifact,
+      runtimeBaseDir,
       sessionId,
       operationId,
       assertCleanupOwned,
@@ -243,38 +248,76 @@ export async function deleteArtifactSnapshot(
   }
 }
 
+interface SnapshotReleaseProgress {
+  started: boolean;
+  markStarted(): Promise<void>;
+}
+
+// Transfers journal retriable failures. Ordinary session deletion remains best effort.
+export async function releaseArtifactSnapshot(
+  artifact: ToolArtifact,
+  runtimeBaseDir: string,
+  sessionId: string,
+  operationId?: string,
+  assertCleanupOwned?: () => void,
+  progress?: SnapshotReleaseProgress,
+) {
+  const dir = await snapshotDirectory(
+    artifact,
+    runtimeBaseDir,
+    progress?.started,
+  );
+  if (!dir) return false;
+  return releaseSnapshotDirectory(
+    dir,
+    sessionId,
+    operationId,
+    assertCleanupOwned,
+    progress,
+  );
+}
+
 async function releaseSnapshotDirectory(
   dir: string,
   sessionId: string,
   operationId?: string,
   assertCleanupOwned?: () => void,
-): Promise<void> {
+  progress?: SnapshotReleaseProgress,
+): Promise<boolean> {
   const references = path.join(dir, 'references');
   const owner = snapshotReference(sessionId, operationId);
-  let released = false;
-  for (const reference of await fs.readdir(references)) {
-    if (
+  const read = fs.readdir(references);
+  const entries = progress?.started
+    ? ((await ignoreMissing(read)) ?? [])
+    : await read;
+  const owned = entries.filter(
+    (reference) =>
       reference === owner ||
-      (!operationId && reference.startsWith(`${owner}-`))
-    ) {
-      assertCleanupOwned?.();
-      await fs.unlink(path.join(references, reference));
-      released = true;
-    }
+      (!operationId && reference.startsWith(`${owner}-`)),
+  );
+  if (!owned.length && !progress?.started) return false;
+  if (progress && !progress.started) {
+    assertCleanupOwned?.();
+    await progress.markStarted();
   }
-  if (!released) return;
+  const remove = async (mutate: () => Promise<void>) => {
+    assertCleanupOwned?.();
+    const result = mutate();
+    return progress ? ignoreMissing(result) : result;
+  };
+  for (const reference of owned) {
+    await remove(() => fs.unlink(path.join(references, reference)));
+  }
   // rmdir is the atomic last-owner claim. A concurrent retain either prevents
   // it or fails before the new fork can commit its transcript.
   try {
-    assertCleanupOwned?.();
-    await fs.rmdir(references);
+    await remove(() => fs.rmdir(references));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') return true;
     throw error;
   }
   const file = path.join(dir, 'index.html');
-  assertCleanupOwned?.();
-  await fs.unlink(file);
-  assertCleanupOwned?.();
-  await fs.rmdir(dir);
+  await remove(() => fs.unlink(file));
+  await remove(() => fs.rmdir(dir));
+  return true;
 }

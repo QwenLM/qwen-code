@@ -127,6 +127,11 @@ async function testBootstrapWorkspaceVisibility() {
   );
   assert.match(
     bootstrapHtml,
+    /\.pulse\.stopped\s*\{[^}]*background:\s*#8d98aa;[^}]*animation:\s*none;/,
+    'A stopped daemon must render a static dot, not the starting animation.',
+  );
+  assert.match(
+    bootstrapHtml,
     /id="download"/,
     'The bootstrap markup must keep the #download button: bootstrap.js wires its click listener at load time.',
   );
@@ -198,11 +203,114 @@ async function testBootstrapWorkspaceVisibility() {
   cancelled.listeners['runtime-failed']({ payload: 'runtime failed' });
   await cancelled.element('#choose').listeners.click();
   assert.equal(cancelled.body.dataset.state, 'idle');
+  assert.equal(cancelled.element('#retry').hidden, false);
+  await cancelled.element('#choose').listeners.click();
+  assert.equal(cancelled.element('#retry').hidden, false);
   assert.equal(cancelled.element('#workspace').hidden, false);
   assert.equal(
     cancelled.element('#workspace').textContent,
     '/Users/example/Documents/Qwen',
   );
+
+  const stopped = await createBootstrapHarness();
+  stopped.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
+  await stopped.element('#choose').listeners.click();
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
+
+  const retryRace = await createBootstrapHarness({ deferRestart: true });
+  retryRace.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retrying = retryRace.element('#retry').listeners.click();
+  retryRace.listeners['runtime-starting']({
+    payload: '/Users/example/Documents/Qwen',
+  });
+  retryRace.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retrying;
+  assert.equal(retryRace.body.dataset.state, 'starting');
+  assert.equal(retryRace.element('#title').textContent, 'Starting Qwen Code');
+  assert.equal(retryRace.element('#error').style.display, 'none');
+
+  const retryFailure = await createBootstrapHarness({ deferRestart: true });
+  retryFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retryingFailure = retryFailure.element('#retry').listeners.click();
+  retryFailure.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retryingFailure;
+  assert.equal(retryFailure.body.dataset.state, 'error');
+  assert.equal(
+    retryFailure.element('#title').textContent,
+    'Qwen Code could not restart',
+  );
+  assert.equal(retryFailure.element('#retry').hidden, false);
+  assert.match(
+    retryFailure.element('#error').textContent,
+    /Another update or local daemon action is already in progress/,
+  );
+
+  for (const rejectPicker of [false, true]) {
+    for (const event of ['runtime-starting', 'runtime-failed']) {
+      const picker = await createBootstrapHarness({ rejectPicker });
+      picker.resolveBootstrapState({
+        desktopVersion: '0.2.0',
+        status: 'stopped',
+        workspace: '/Users/example/Documents/Qwen',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const choosing = picker.element('#choose').listeners.click();
+      const starting = event === 'runtime-starting';
+      const message = 'runtime failed while choosing';
+      picker.listeners[event]({
+        payload: starting ? '/new/workspace' : message,
+      });
+      await choosing;
+      assert.equal(picker.body.dataset.state, starting ? 'starting' : 'error');
+      assert.equal(
+        picker.element('#title').textContent,
+        starting ? 'Starting Qwen Code' : 'Qwen Code could not start',
+      );
+      assert.equal(picker.element('#retry').hidden, starting);
+      assert.equal(
+        picker.element('#error').textContent,
+        starting ? '' : message,
+      );
+      if (starting) {
+        picker.listeners['runtime-failed']({ payload: message });
+        assert.equal(
+          picker.element('#workspace').textContent,
+          '/new/workspace',
+        );
+      }
+    }
+  }
+
+  const rejected = await createBootstrapHarness({ rejectPicker: true });
+  await rejected.element('#choose').listeners.click();
+  assert.equal(rejected.body.dataset.state, 'error');
+  assert.match(rejected.element('#error').textContent, /picker failed/);
 
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to
@@ -458,7 +566,11 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(plainUpdate.element('#update').hidden, false);
 }
 
-async function createBootstrapHarness({ rejectDownload = false } = {}) {
+async function createBootstrapHarness({
+  rejectDownload = false,
+  rejectPicker = false,
+  deferRestart = false,
+} = {}) {
   const elements = {};
   const element = (selector) => {
     elements[selector] ??= {
@@ -474,6 +586,7 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
   const commands = [];
   const body = { dataset: {} };
   let resolveBootstrapState;
+  let rejectRestartCommand;
   const tauri = {
     core: {
       invoke: async (command) => {
@@ -492,8 +605,18 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
           return undefined;
         }
         if (command === 'open_logs') throw new Error('no file handler');
-        if (command === 'choose_workspace') return null;
-        if (command === 'restart_runtime') return new Promise(() => {});
+        if (command === 'choose_workspace') {
+          if (rejectPicker) throw new Error('picker failed');
+          return null;
+        }
+        if (command === 'restart_runtime') {
+          if (deferRestart) {
+            return new Promise((_, reject) => {
+              rejectRestartCommand = reject;
+            });
+          }
+          return new Promise(() => {});
+        }
         throw new Error(`Unexpected desktop command: ${command}`);
       },
     },
@@ -518,6 +641,7 @@ async function createBootstrapHarness({ rejectDownload = false } = {}) {
     element,
     listeners,
     resolveBootstrapState: (state) => resolveBootstrapState(state),
+    rejectRestart: (message) => rejectRestartCommand?.(new Error(message)),
   };
 }
 
@@ -646,6 +770,48 @@ function testElectronBridgeWorkflow() {
   }
 }
 
+function workflowJobSection(workflow, jobName) {
+  const jobsMatch = workflow.match(/^jobs:[ \t]*$/m);
+  assert.ok(jobsMatch, 'desktop-release.yml must declare a `jobs:` section');
+  const jobsBlock = workflow.slice(jobsMatch.index + jobsMatch[0].length);
+  const startMatch = jobsBlock.match(
+    new RegExp(`^ {2}${jobName}:[ \\t]*$`, 'm'),
+  );
+  assert.ok(
+    startMatch,
+    `desktop-release.yml must declare a \`${jobName}\` job`,
+  );
+  const start = startMatch.index;
+  const rest = jobsBlock.slice(start + startMatch[0].length);
+  const nextJob = rest.match(/\n {2}[a-z][a-z0-9_-]*:[ \t]*(?:\n|$)/);
+  return nextJob
+    ? jobsBlock.slice(start, start + startMatch[0].length + nextJob.index)
+    : jobsBlock.slice(start);
+}
+
+function parseWorkflowMatrixLegs(section) {
+  const legs = [];
+  for (const [, name, body] of section.matchAll(
+    /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
+  )) {
+    const field = (key) =>
+      body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
+    legs.push({
+      name,
+      os: field('os'),
+      container: field('container'),
+      artifactSuffix: field('artifact_suffix'),
+      runtimeTarget: field('runtime_target'),
+      glibcFloor: field('glibc_floor'),
+      rpm: field('rpm'),
+      epel: field('epel'),
+      rustTarget: field('rust_target'),
+      tauriConfig: field('tauri_config'),
+    });
+  }
+  return legs;
+}
+
 function testReleaseMatrixCoversUpdaterPlatforms() {
   const workflow = fs.readFileSync(
     path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
@@ -664,18 +830,6 @@ function testReleaseMatrixCoversUpdaterPlatforms() {
     'x86_64-unknown-linux-gnu': 'linux-x86_64',
     'aarch64-unknown-linux-gnu': 'linux-aarch64',
   };
-  const built = new Set();
-  for (const [, target] of workflow.matchAll(
-    /^ +rust_target: '([^']+)'\s*$/gm,
-  )) {
-    const platform = updaterPlatformByRustTarget[target];
-    assert.ok(
-      platform,
-      `build matrix target ${target} has no updater platform mapping`,
-    );
-    built.add(platform);
-  }
-  assert.ok(built.size > 0, 'the build matrix must declare rust targets');
   // Keyed on the `[platform, selectArtifact(` entry shape, so commenting out
   // one of the multi-line entries stops it counting as published.
   const published = new Set();
@@ -684,12 +838,27 @@ function testReleaseMatrixCoversUpdaterPlatforms() {
   )) {
     published.add(platform);
   }
-  assert.deepEqual(
-    [...built].sort(),
-    [...published].sort(),
-    'every build matrix leg needs an updater feed entry, and every feed entry ' +
-      'needs a leg that produces it',
-  );
+  for (const jobName of ['build_runtime', 'build_dry_run']) {
+    const section = workflowJobSection(workflow, jobName);
+    const built = new Set();
+    for (const [, target] of section.matchAll(
+      /^ +rust_target: '([^']+)'\s*$/gm,
+    )) {
+      const platform = updaterPlatformByRustTarget[target];
+      assert.ok(
+        platform,
+        `${jobName} matrix target ${target} has no updater platform mapping`,
+      );
+      built.add(platform);
+    }
+    assert.ok(built.size > 0, `${jobName} matrix must declare rust targets`);
+    assert.deepEqual(
+      [...built].sort(),
+      [...published].sort(),
+      `every ${jobName} matrix leg needs an updater feed entry, and every feed ` +
+        'entry needs a leg that produces it',
+    );
+  }
 }
 
 function testLinuxReleaseLegsHaveGlibcContracts() {
@@ -698,37 +867,78 @@ function testLinuxReleaseLegsHaveGlibcContracts() {
     'utf8',
   );
   const linuxImageFloor = 'ubuntu-22.04';
+  const buildRuntimeJob = workflowJobSection(workflow, 'build_runtime');
+  const buildDryRunJob = workflowJobSection(workflow, 'build_dry_run');
+  const buildJob = workflowJobSection(workflow, 'build');
+
   assert.match(
-    workflow,
+    buildRuntimeJob,
     /^ {4}runs-on: '\$\{\{ matrix\.os \}\}'$/m,
-    'the build job must run on the matrix `os:` image',
+    'the build_runtime job must run on the matrix `os:` image',
+  );
+  const runtimeLegs = parseWorkflowMatrixLegs(buildRuntimeJob);
+  const runtimeTargetLines =
+    buildRuntimeJob.match(/^ +rust_target: '[^']+'\s*$/gm) ?? [];
+  assert.equal(
+    runtimeLegs.length,
+    runtimeTargetLines.length,
+    'every build_runtime matrix entry must be readable as a `- name:` block ' +
+      'with its own `os:` and `rust_target:` fields',
+  );
+  for (const leg of runtimeLegs) {
+    assert.ok(
+      leg.os && leg.runtimeTarget && leg.rustTarget,
+      `build_runtime matrix entry ${leg.name} must carry \`os:\`, ` +
+        '`runtime_target:`, and `rust_target:` as adjacent quoted fields',
+    );
+  }
+  const runtimeLinuxLegs = runtimeLegs.filter((leg) =>
+    leg.rustTarget?.endsWith('-unknown-linux-gnu'),
+  );
+  assert.ok(
+    runtimeLinuxLegs.length >= 2,
+    'the build_runtime matrix must declare both Linux legs',
+  );
+  for (const leg of runtimeLinuxLegs) {
+    assert.ok(
+      leg.os === linuxImageFloor || leg.os === `${linuxImageFloor}-arm`,
+      `build_runtime ${leg.name} (${leg.rustTarget}) builds on '${leg.os}', ` +
+        `but the Linux runtime must link against the glibc of ${linuxImageFloor}`,
+    );
+  }
+
+  for (const [jobName, section] of [
+    ['build_dry_run', buildDryRunJob],
+    ['build', buildJob],
+  ]) {
+    assert.match(
+      section,
+      /^ {4}runs-on: '\$\{\{ matrix\.os \}\}'$/m,
+      `the ${jobName} job must run on the matrix \`os:\` image`,
+    );
+    assert.match(
+      section,
+      /^ {4}container: \$\{\{ matrix\.container \|\| null \}\}[ ]# yamllint disable-line rule:quoted-strings$/m,
+      `the ${jobName} job must only add a container when the matrix leg names one`,
+    );
+  }
+  assert.match(
+    buildDryRunJob,
+    /^ {4}strategy: &desktop_package_strategy$/m,
+    'the build_dry_run job must anchor the shared packaging matrix strategy',
   );
   assert.match(
-    workflow,
-    /^ {4}container: \$\{\{ matrix\.container \|\| null \}\}[ ]# yamllint disable-line rule:quoted-strings$/m,
-    'the build job must only add a container when the matrix leg names one',
+    buildJob,
+    /^ {4}strategy: \*desktop_package_strategy$/m,
+    'the build job must reuse the shared packaging matrix strategy',
   );
-  const legs = [];
-  for (const [, name, body] of workflow.matchAll(
-    /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
-  )) {
-    const field = (key) =>
-      body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
-    legs.push({
-      name,
-      os: field('os'),
-      container: field('container'),
-      artifactSuffix: field('artifact_suffix'),
-      glibcFloor: field('glibc_floor'),
-      rpm: field('rpm'),
-      epel: field('epel'),
-      rustTarget: field('rust_target'),
-    });
-  }
+
+  const legs = parseWorkflowMatrixLegs(buildDryRunJob);
   // The parity check above keys on `rust_target:` lines alone; this walk keys
   // on whole matrix entries, so a shape drift that hides an `os:` from the
   // entry regex has to surface as a count mismatch rather than as silence.
-  const targetLines = workflow.match(/^ +rust_target: '[^']+'\s*$/gm) ?? [];
+  const targetLines =
+    buildDryRunJob.match(/^ +rust_target: '[^']+'\s*$/gm) ?? [];
   assert.equal(
     legs.length,
     targetLines.length,
@@ -937,15 +1147,39 @@ function testDesktopReleaseSigningWorkflow() {
     /Print :NSMicrophoneUsageDescription/,
     'the packaged smoke must keep verifying the microphone usage description',
   );
+  const buildRuntimeJob = workflowJobSection(workflow, 'build_runtime');
+  const buildJob = workflowJobSection(workflow, 'build');
   assert.ok(
-    workflow.indexOf("name: 'Prepare bundled runtime'") <
-      workflow.indexOf("name: 'Sign bundled vendor binaries (macOS)'"),
-    'vendor binaries must be signed after the runtime is prepared',
+    buildRuntimeJob.includes("name: 'Prepare bundled runtime'"),
+    'build_runtime must prepare the bundled runtime',
+  );
+  assert.match(
+    buildJob,
+    /^ {6}- 'build_runtime'$/m,
+    'the signed build job must wait for build_runtime before signing vendor binaries',
+  );
+  const unpackRuntimeIndex = buildJob.indexOf('- *verify_and_unpack_runtime');
+  const signVendorIndex = buildJob.indexOf(
+    "name: 'Sign bundled vendor binaries (macOS)'",
+  );
+  const refreshChecksumsIndex = buildJob.indexOf(
+    "name: 'Refresh bundled runtime checksums after signing (macOS)'",
+  );
+  const buildInstallersIndex = buildJob.indexOf(
+    "name: 'Build desktop installers'",
   );
   assert.ok(
-    workflow.indexOf("name: 'Sign bundled vendor binaries (macOS)'") <
-      workflow.indexOf("name: 'Build desktop installers'"),
-    'vendor binaries must be signed before Tauri builds installers',
+    unpackRuntimeIndex !== -1 &&
+      signVendorIndex !== -1 &&
+      unpackRuntimeIndex < signVendorIndex,
+    'vendor binaries must be signed after the verified runtime is unpacked',
+  );
+  assert.ok(
+    refreshChecksumsIndex !== -1 &&
+      buildInstallersIndex !== -1 &&
+      signVendorIndex < refreshChecksumsIndex &&
+      refreshChecksumsIndex < buildInstallersIndex,
+    'vendor binaries must be signed and checksummed before Tauri builds installers',
   );
 }
 
@@ -954,43 +1188,57 @@ function testDesktopReleaseHardening() {
     path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
     'utf8',
   );
+  const buildRuntimeJob = workflowJobSection(workflow, 'build_runtime');
+  const buildDryRunJob = workflowJobSection(workflow, 'build_dry_run');
+  const buildJob = workflowJobSection(workflow, 'build');
   assert.match(
     workflow,
     /IS_PRERELEASE" = 'true' \] && \[\[ ! "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+-/,
     'prerelease builds must not reuse a stable Desktop version',
   );
-  assert.match(
-    workflow,
-    /\*-setup\.exe\|\*-setup\.exe\.sig/,
-    'Windows release collection must allow only installer executables',
-  );
-  assert.doesNotMatch(
-    workflow.slice(
-      workflow.indexOf('elif [ "$RUNNER_OS" = \'Windows\' ]'),
-      workflow.indexOf('elif [ "$RUNNER_OS" = \'Linux\' ]'),
-    ),
-    /\*\.exe\)/,
-    'Windows release collection must not include embedded executables',
-  );
-  assert.match(
-    workflow,
-    /\*\.AppImage\|\*\.AppImage\.sig\|\*\.deb\|\*\.deb\.sig/,
-    'Linux release collection must keep allowing AppImage, deb, and signatures',
-  );
-  assert.match(
-    workflow,
-    /\*\.rpm\.sig\) name="\$\{name%\.rpm\.sig\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm\.sig"/,
-    'rpm signature artifacts must carry the same unique root suffix as their rpm',
-  );
-  assert.match(
-    workflow,
-    /\*\.rpm\) name="\$\{name%\.rpm\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm"/,
-    'rpm artifacts must carry a unique root suffix',
-  );
-  assert.ok(
-    workflow.indexOf('*.rpm.sig)') < workflow.indexOf('*.rpm)'),
-    '*.rpm.sig) must appear before *.rpm) in Linux artifact collection',
-  );
+  for (const [jobName, section] of [
+    ['build_dry_run', buildDryRunJob],
+    ['build', buildJob],
+  ]) {
+    assert.match(
+      section,
+      /\*-setup\.exe\|\*-setup\.exe\.sig/,
+      `${jobName} Windows release collection must allow only installer executables`,
+    );
+    const windowsStart = section.indexOf('elif [ "$RUNNER_OS" = \'Windows\' ]');
+    const linuxStart = section.indexOf(
+      'elif [ "$RUNNER_OS" = \'Linux\' ]',
+      windowsStart,
+    );
+    assert.ok(
+      windowsStart !== -1 && linuxStart > windowsStart,
+      `${jobName} must declare Windows and Linux artifact collection branches`,
+    );
+    assert.doesNotMatch(
+      section.slice(windowsStart, linuxStart),
+      /\*\.exe\)/,
+      `${jobName} Windows release collection must not include embedded executables`,
+    );
+    assert.match(
+      section,
+      /\*\.AppImage\|\*\.AppImage\.sig\|\*\.deb\|\*\.deb\.sig/,
+      `${jobName} Linux release collection must keep allowing AppImage, deb, and signatures`,
+    );
+    assert.match(
+      section,
+      /\*\.rpm\.sig\) name="\$\{name%\.rpm\.sig\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm\.sig"/,
+      `${jobName} rpm signature artifacts must carry the same unique root suffix as their rpm`,
+    );
+    assert.match(
+      section,
+      /\*\.rpm\) name="\$\{name%\.rpm\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm"/,
+      `${jobName} rpm artifacts must carry a unique root suffix`,
+    );
+    assert.ok(
+      section.indexOf('*.rpm.sig)') < section.indexOf('*.rpm)'),
+      `${jobName} *.rpm.sig) must appear before *.rpm) in Linux artifact collection`,
+    );
+  }
 
   const prepareRuntime = fs.readFileSync(
     path.join(packageDir, 'scripts', 'prepare-runtime.js'),
@@ -1002,15 +1250,15 @@ function testDesktopReleaseHardening() {
     'runtime preparation must cache verified Node.js archives',
   );
   assert.match(
-    workflow,
-    /desktop-node-v2-\$\{\{ matrix\.artifact_suffix \}\}-\$\{\{ env\.NODE_VERSION \}\}-\$\{\{ inputs\.dry_run \}\}/,
-    'release builds must persist the bundled Node.js archive cache',
+    buildRuntimeJob,
+    /desktop-node-v2-\$\{\{ matrix\.runtime_target \}\}-\$\{\{ env\.NODE_VERSION \}\}-\$\{\{ inputs\.dry_run \}\}/,
+    'runtime builds must persist the bundled Node.js archive cache',
   );
-  assert.match(workflow, /actions\/cache\/restore@/);
-  assert.match(workflow, /actions\/cache\/save@/);
+  assert.match(buildRuntimeJob, /actions\/cache\/restore@/);
+  assert.match(buildRuntimeJob, /actions\/cache\/save@/);
   assert.equal(
     (
-      workflow.match(
+      buildRuntimeJob.match(
         /path: '\$\{\{ steps\.node-cache-path\.outputs\.path \}\}'/g,
       ) ?? []
     ).length,
@@ -1022,21 +1270,26 @@ function testDesktopReleaseHardening() {
       prepareRuntime.indexOf('writeChecksums();'),
     'runtime replacement must happen only after assembly and checksums finish',
   );
-  assert.match(
-    workflow,
-    /^ {12}PATCHELF="\$GITHUB_WORKSPACE\/packages\/desktop\/scripts\/patchelf-immutable-runtime\.sh"$/m,
-    'Linux installer builds must protect the checksummed runtime from post-link rewrites',
-  );
-  assert.match(
-    workflow,
-    /^ {12}QWEN_DESKTOP_PATCHELF="\$\(command -v patchelf \|\| true\)"$/m,
-    'the rpm path must tolerate a root without patchelf',
-  );
-  assert.match(
-    workflow,
-    /^ {12}export QWEN_DESKTOP_PATCHELF PATCHELF$/m,
-    'both patchelf variables must be exported to the Tauri build',
-  );
+  for (const [jobName, section] of [
+    ['build_dry_run', buildDryRunJob],
+    ['build', buildJob],
+  ]) {
+    assert.match(
+      section,
+      /^ {12}PATCHELF="\$GITHUB_WORKSPACE\/packages\/desktop\/scripts\/patchelf-immutable-runtime\.sh"$/m,
+      `${jobName} Linux installer builds must protect the checksummed runtime from post-link rewrites`,
+    );
+    assert.match(
+      section,
+      /^ {12}QWEN_DESKTOP_PATCHELF="\$\(command -v patchelf \|\| true\)"$/m,
+      `${jobName} rpm path must tolerate a root without patchelf`,
+    );
+    assert.match(
+      section,
+      /^ {12}export QWEN_DESKTOP_PATCHELF PATCHELF$/m,
+      `${jobName} must export both patchelf variables to the Tauri build`,
+    );
+  }
   const smokeRuntime = fs.readFileSync(
     path.join(packageDir, 'scripts', 'smoke-runtime.js'),
     'utf8',
@@ -1051,15 +1304,24 @@ function testDesktopReleaseHardening() {
     integrityCheck !== -1 && integrityCheck < ripgrepCheck,
     'the pre-bundle gate must probe ripgrep after verifying the runtime',
   );
-  const buildIndex = workflow.indexOf("name: 'Build desktop installers'");
-  const installerSmokeIndex = workflow.indexOf(
-    "name: 'Verify Linux installer runtimes'",
-  );
-  const collectIndex = workflow.indexOf("name: 'Collect artifacts'");
-  assert.ok(
-    buildIndex < installerSmokeIndex && installerSmokeIndex < collectIndex,
-    'final Linux installer runtimes must be verified before artifacts are collected',
-  );
+  for (const [jobName, section] of [
+    ['build_dry_run', buildDryRunJob],
+    ['build', buildJob],
+  ]) {
+    const buildIndex = section.indexOf("name: 'Build desktop installers'");
+    const installerSmokeIndex = section.indexOf(
+      "name: 'Verify Linux installer runtimes'",
+    );
+    const collectIndex = section.indexOf("name: 'Collect artifacts'");
+    assert.ok(
+      buildIndex !== -1 &&
+        installerSmokeIndex !== -1 &&
+        collectIndex !== -1 &&
+        buildIndex < installerSmokeIndex &&
+        installerSmokeIndex < collectIndex,
+      `${jobName} final Linux installer runtimes must be verified before artifacts are collected`,
+    );
+  }
 }
 
 function testImmutableRuntimePatchelf(directory, canSpawnShebang) {
@@ -1240,19 +1502,15 @@ function rpmOverlayFloors() {
   );
   const manifestSource = fs.readFileSync(manifestScript, 'utf8');
   const pairs = [];
-  for (const [, name, body] of workflow.matchAll(
-    /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
+  for (const leg of parseWorkflowMatrixLegs(
+    workflowJobSection(workflow, 'build_dry_run'),
   )) {
-    const field = (key) =>
-      body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
-    if (field('rpm') !== 'true') continue;
-    const overlay = field('tauri_config');
+    if (leg.rpm !== 'true') continue;
+    const { name, artifactSuffix, glibcFloor, tauriConfig: overlay } = leg;
     assert.ok(
       overlay,
       `${name} builds an rpm but declares no tauri_config overlay`,
     );
-    const artifactSuffix = field('artifact_suffix');
-    const glibcFloor = field('glibc_floor');
     const config = JSON.parse(
       fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
     );
@@ -2998,6 +3256,13 @@ function testBootstrapBridgeConfiguration() {
   );
   for (const command of listed) {
     const permission = `allow-${command.replaceAll('_', '-')}`;
+    if (command === 'read_ui_preferences' || command === 'set_ui_preference') {
+      // The broader loopback grant includes live Web Preview frames.
+      assert.ok(!webShellCapability.permissions.includes(permission));
+      assert.ok(!capability.permissions.includes(permission));
+      assert.ok(main.includes(`.permission("${permission}")`));
+      continue;
+    }
     assert.ok(
       capability.permissions.includes(permission) ||
         webShellCapability.permissions.includes(permission),

@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/web-shell",
-  "version": "0.31.1",
+  "version": "0.36.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/QwenLM/qwen-code.git",
@@ -39,9 +39,10 @@
   ],
   "scripts": {
     "dev": "vite",
+    "preview": "vite preview",
     "build": "cross-env NODE_OPTIONS=\"--max-old-space-size=4096\" npm run build:steps",
-    "build:steps": "vite build && vite build --config vite.lib.config.ts && vite build --config vite.lib.config.ts --mode transcript && tsc -p tsconfig.lib.json && npm run generate:notices",
-    "build:managed-host": "vite build --config vite.lib.config.ts --mode managed-host",
+    "build:steps": "node scripts/build-steps.mjs",
+    "build:managed-host": "cross-env NODE_OPTIONS=\"--max-old-space-size=4096\" vite build --config vite.lib.config.ts --mode managed-host",
     "lint": "cd ../.. && oxlint packages/web-shell && eslint packages/web-shell --ext .ts,.tsx",
     "lint:fix": "cd ../.. && oxlint --fix packages/web-shell && eslint packages/web-shell --ext .ts,.tsx --fix",
     "format:check": "cd ../.. && prettier --experimental-cli --check packages/web-shell",
@@ -52,6 +53,7 @@
     "test:ci": "vitest run --config vitest.config.ts",
     "test:coverage": "vitest run --config vitest.config.ts --coverage",
     "test:e2e:smoke": "playwright test --config playwright.config.ts --grep @smoke",
+    "test:e2e:smoke:p0": "cross-env WEB_SHELL_E2E_USE_PREVIEW=1 playwright test --config playwright.config.ts --grep @smoke",
     "test:e2e:perf": "cross-env WEB_SHELL_PERF=1 playwright test --config playwright.config.ts --grep @perf --project=chromium",
     "test:e2e": "playwright test --config playwright.config.ts",
     "test:e2e:visuals": "playwright test --config playwright.visuals.config.ts",
@@ -90,11 +92,13 @@
     "react-resizable-panels": "4.14.3",
     "remark-cjk-friendly": "^2.3.1",
     "remark-gfm": "^4.0.0",
+    "remark-parse": "^11.0.0",
     "shiki": "3.20.0",
     "ssf": "0.11.2",
     "tailwind-merge": "^3.6.0",
     "tldts": "^6.1.86",
     "turndown": "^7.2.4",
+    "unified": "^11.0.5",
     "vaul": "^1.1.2"
   },
   "peerDependencies": {
@@ -119,6 +123,7 @@
     "@pierre/trees": "1.0.0-beta.6",
     "@playwright/test": "1.61.1",
     "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/channel-base": "file:../channels/base",
     "@qwen-code/channel-email": "file:../channels/email",
     "@qwen-code/channel-github": "file:../channels/github",
     "@qwen-code/sdk": "file:../sdk-typescript",

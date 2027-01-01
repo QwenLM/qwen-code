@@ -118,6 +118,21 @@ To opt out, set the following in your Qwen Code settings:
 
 You can also set the `QWEN_USAGE_STATISTICS_ENABLED` environment variable to `false`. The environment variable takes precedence over the setting. See [Usage Statistics](../configuration/settings.md#usage-statistics) for the collected fields and configuration details.
 
+### Next Qwen Code CLI
+
+The next Qwen Code CLI (`packages/qwen` in the repository, not published yet) reports differently from the current CLI described above. Its usage statistics are also enabled by default, but it sends a single `qwen_cli_started` event when a CLI process starts, to `https://api2.qoder.sh/otel/v1/logs` instead of the Alibaba Cloud RUM endpoint. The event contains:
+
+- A session ID, a random event ID, and the time of the event
+- The CLI name and version
+- The operating system type and version, and the CPU architecture
+- Fixed values: the log type and schema versions, `auth_state` (`anonymous`), and `privacy_mode` (`false`)
+
+It contains no prompts, responses, file contents, or credentials. As with any web request, the service receives your IP address.
+
+`privacy.usageStatisticsEnabled` and `QWEN_USAGE_STATISTICS_ENABLED` turn it off as described above. `QWEN_TELEMETRY_DISABLED=1` also turns it off, whatever the other two say. In ACP mode (`qwen --acp`), use the user-level `settings.json` or the environment variable: the event is sent before a project is known, so the setting in a project's `settings.json` has no effect on it.
+
+When you run `qwen serve` or `qwen daemon` from the next CLI, extension management still reports to the Alibaba Cloud RUM endpoint. `QWEN_TELEMETRY_DISABLED` does not affect those events; use the setting or `QWEN_USAGE_STATISTICS_ENABLED`.
+
 ## Model Catalog Downloads (models.dev)
 
 Separately from usage statistics, Qwen Code may download the public model catalog from the third-party service [models.dev](https://models.dev) (`https://models.dev/api.json`). The catalog supplies model metadata such as context window sizes, output token limits, and supported input types.

@@ -47,6 +47,12 @@ export interface ToolResponseBudgetEntry {
   artifacts?: ToolArtifact[];
 }
 
+export type ToolOutputReferenceResolver = (input: {
+  functionCallId: string | undefined;
+  toolName: string;
+  content: string;
+}) => Promise<string | undefined>;
+
 const associatedFinalizerResponses = new WeakSet<Part[]>();
 
 function consumeAssociatedFinalizerEntries(
@@ -442,6 +448,20 @@ export function toolResponseTextLength(parts: Part[]): number {
   ).reduce((total, slot) => total + slot.text.length, 0);
 }
 
+/**
+ * Computes the exact text that `finalizeToolResponses` at the send boundary
+ * (`includeTopLevelText = false`) would persist for a single tool response
+ * part, so host reference resolvers and readers derive identical digests.
+ */
+export function toolResponseRecoveryText(part: Part): string {
+  return collectTextSlots(
+    [{ callId: '', toolName: '', responseParts: [part] }],
+    false,
+  )
+    .map((slot) => slot.text)
+    .join('\n\n');
+}
+
 export function minimumFunctionResponseContent(parts: Part[]): {
   parts: Part[];
   budgetedChars: number;
@@ -636,6 +656,7 @@ export async function finalizeToolResponses(
     normalizedCallIds.filter((callId): callId is string => !!callId),
   );
   const usedCallIds = new Set<string>();
+  const referenceResolver = config.getToolOutputReferenceResolver?.();
   for (const entryIndex of entriesToPersist) {
     const entry = withPersistence[entryIndex];
     const previousFiles =
@@ -655,6 +676,47 @@ export async function finalizeToolResponses(
       .filter((slot) => slot.entryIndex === entryIndex)
       .map((slot) => slot.text)
       .join('\n\n');
+    if (referenceResolver) {
+      const responseIds = [
+        ...new Set(
+          entry.responseParts
+            .map((part) => part.functionResponse?.id)
+            .filter(
+              (id): id is string => typeof id === 'string' && id.length > 0,
+            ),
+        ),
+      ];
+      const functionCallId =
+        responseIds.length === 1 ? responseIds[0] : undefined;
+      const resolvedToolName =
+        entry.responseParts
+          .map((part) => part.functionResponse?.name)
+          .find(
+            (name): name is string =>
+              typeof name === 'string' && name.length > 0,
+          ) ?? entry.toolName;
+      try {
+        const ref = (
+          await referenceResolver({
+            functionCallId,
+            toolName: resolvedToolName,
+            content,
+          })
+        )?.trim();
+        withPersistence[entryIndex] = {
+          ...entry,
+          persistedOutputFiles: ref ? [ref] : [],
+        };
+      } catch (error) {
+        debugLogger.warn('Failed to resolve tool output reference:', error);
+        withPersistence[entryIndex] = {
+          ...entry,
+          persistedOutputFiles: [],
+        };
+      }
+      if (isFinished?.()) return entries;
+      continue;
+    }
     try {
       const normalizedCallId = normalizedCallIds[entryIndex];
       let persistenceCallId = entry.callId;

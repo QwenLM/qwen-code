@@ -18,6 +18,7 @@ import {
 import { getMcpAppDisplay } from '../components/messages/McpApp';
 import type { ChartLanguageRegistry } from '../components/messages/MarkdownChartRenderer';
 import type { DisplayItem } from '../components/MessageList';
+import { messageSegmentKey } from '../components/message-locate-records';
 import type { ChatNoiseMode } from './chat-noise-mode';
 
 export interface NoiseRevealTarget {
@@ -322,8 +323,18 @@ export function isTargetFullyVisible(
     if (targetInSource) return false;
   }
   if (target.records?.length) {
+    const targetSegment = target.messageId
+      ? messageSegmentKey(target.messageId)
+      : undefined;
     return visibleItems.some((item) => {
       if (item.type === 'message') {
+        if (
+          targetSegment !== undefined &&
+          item.message.id &&
+          messageSegmentKey(item.message.id) !== targetSegment
+        ) {
+          return false;
+        }
         if (
           'sourceRecordIds' in item.message &&
           recordsOverlap(item.message.sourceRecordIds, target.records)

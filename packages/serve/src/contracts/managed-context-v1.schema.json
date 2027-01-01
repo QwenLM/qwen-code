@@ -20,6 +20,15 @@
     "installationSequences"
   ],
   "properties": {
+    "workerEnvironmentCases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value", "valid"],
+        "properties": { "value": true, "valid": { "type": "boolean" } }
+      }
+    },
     "contractVersion": {
       "const": 1
     },
@@ -464,6 +473,43 @@
         }
       }
     },
+    "negotiatedAttestationResponseV3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capabilityDigest",
+        "epoch",
+        "isolationClass",
+        "leaseId",
+        "managedContext",
+        "mountRoot",
+        "protocolVersion",
+        "provisionRequestId",
+        "runtimeIncarnation",
+        "runtimeInstanceId",
+        "storageId",
+        "tenantId",
+        "workspaceGeneration",
+        "workspaceId"
+      ],
+      "properties": {
+        "protocolVersion": { "const": 3 },
+        "managedContext": { "$ref": "#/$defs/managedContext" },
+        "provisionRequestId": { "$ref": "#/$defs/identifier" },
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" },
+        "workspaceGeneration": { "$ref": "#/$defs/decimal" },
+        "storageId": { "$ref": "#/$defs/storageId" },
+        "mountRoot": { "$ref": "#/$defs/mountRoot" },
+        "capabilityDigest": { "$ref": "#/$defs/digest" },
+        "isolationClass": { "$ref": "#/$defs/isolationClass" },
+        "runtimeInstanceId": { "$ref": "#/$defs/identifier" },
+        "runtimeIncarnation": { "$ref": "#/$defs/identifier" },
+        "leaseId": { "$ref": "#/$defs/identifier" },
+        "epoch": { "$ref": "#/$defs/epoch" },
+        "workerEnvironment": { "$ref": "#/$defs/workerEnvironment" }
+      }
+    },
     "binding": {
       "type": "object",
       "additionalProperties": false,
@@ -580,6 +626,24 @@
         },
         "epoch": {
           "$ref": "#/$defs/epoch"
+        },
+        "workerEnvironment": { "$ref": "#/$defs/workerEnvironment" }
+      }
+    },
+    "workerEnvironment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "arch"],
+      "properties": {
+        "platform": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "arch": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "osVersion": {
+          "type": "string",
+          "pattern": "^[A-Za-z_]{1,32} [0-9][A-Za-z0-9._+-]{0,95}$"
+        },
+        "shell": { "enum": ["bash", "sh", "cmd", "powershell", "pwsh"] },
+        "executionEnvironment": {
+          "enum": ["local", "external", "ssh", "container"]
         }
       }
     },

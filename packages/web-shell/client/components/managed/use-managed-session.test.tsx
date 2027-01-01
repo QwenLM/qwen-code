@@ -548,6 +548,8 @@ describe('useManagedSession', () => {
       capabilities: bound(1, 'preparing').capabilities,
       planModeSupported: false,
     });
+    expect(latest!.summaryRequestSeq).toBe(2);
+    expect(latest!.getLatestSummaryRequestSeq()).toBe(3);
     await act(async () => {
       await latest!.refreshSummary();
       await latest!.refreshSummary();
@@ -563,6 +565,8 @@ describe('useManagedSession', () => {
   it('refreshes only the summary on context events and preserves a higher revision', async () => {
     const bound = (revision: number) => ({
       sessionId: 'session-1',
+      workerEnvironment:
+        revision === 3 ? undefined : { platform: 'linux', arch: 'old' },
       workspace: {
         workspaceId: 'ws',
         cwdRelative: `dir-${revision}`,
@@ -570,10 +574,17 @@ describe('useManagedSession', () => {
         state: 'ready' as const,
       },
     });
+    let finish!: () => void;
+    const refresh = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     const getSession = vi
       .fn()
       .mockResolvedValueOnce(bound(1))
-      .mockResolvedValueOnce(bound(3))
+      .mockImplementationOnce(async () => {
+        await refresh;
+        return bound(3);
+      })
       .mockResolvedValue(bound(2));
     const getTranscript = vi.fn().mockResolvedValue(transcript(1));
     let emit!: () => void;
@@ -605,15 +616,32 @@ describe('useManagedSession', () => {
     await act(async () => {
       root!.render(<Probe />);
     });
+    expect(latest.summary?.workerEnvironment?.arch).toBe('old');
     await act(async () => {
       emit();
     });
+    expect(latest.summary?.workerEnvironment).toBeUndefined();
+    getSession.mockResolvedValueOnce({
+      ...bound(3),
+      workerEnvironment: { platform: 'linux', arch: 'new' },
+    });
+    await act(async () => {
+      await latest.refreshSummary();
+    });
+    await act(async () => finish());
+    expect(latest.summary?.workerEnvironment?.arch).toBe('new');
     expect(latest.summary?.workspace?.contextRevision).toBe(3);
     expect(getTranscript).toHaveBeenCalledTimes(1);
     await act(async () => {
       await latest.refreshSummary();
     });
     expect(latest.summary?.workspace?.contextRevision).toBe(3);
+    expect(latest.summary?.workerEnvironment?.arch).toBe('new');
+    getSession.mockResolvedValueOnce(bound(3));
+    await act(async () => {
+      await latest.refreshSummary();
+    });
+    expect(latest.summary?.workerEnvironment).toBeUndefined();
     expect(latest.events.map((item) => item.id)).toEqual([1, 2]);
   });
 

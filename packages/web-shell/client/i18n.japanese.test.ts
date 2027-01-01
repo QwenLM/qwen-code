@@ -33,6 +33,14 @@ describe('Japanese Web Shell language tags', () => {
     );
   });
 
+  it('localizes the mobile brand name setting', () => {
+    const t = getTranslator('ja');
+    expect(t('appearance.mobileBrandName')).toBe('モバイルでブランド名を表示');
+    expect(t('appearance.mobileBrandNameHint')).toBe(
+      'サイドバーのロゴの横に名前を表示します。',
+    );
+  });
+
   it('localizes settings schema labels', () => {
     const t = getTranslator('ja');
     expect(t('settings.category.General')).toBe('一般');

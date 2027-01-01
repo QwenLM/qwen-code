@@ -235,6 +235,35 @@ describe('UsageDashboardView (neutral)', () => {
     expect(container!.textContent).not.toContain('Changes');
   });
 
+  it('keeps host notices visible when switching to the Errors view', () => {
+    renderView(
+      makeSnapshot({
+        errors: {
+          totalRequests: 1,
+          totalFailed: 1,
+          errorRate: 1,
+          byReason: [{ reason: 'rate_limited', count: 1, share: 1 }],
+          daily: [
+            {
+              date: '2026-12-19',
+              failed: 1,
+              requests: 1,
+              errorRate: 1,
+            },
+          ],
+          byModel: [],
+        },
+      }),
+      { notice: <div data-test-notice>Stale data notice</div> },
+    );
+    const errorsTab = container!.querySelector(
+      '#usage-view-tab-errors',
+    ) as HTMLButtonElement;
+    expect(errorsTab).not.toBeNull();
+    act(() => errorsTab.click());
+    expect(container!.querySelector('[data-test-notice]')).not.toBeNull();
+  });
+
   it('omits session counts, history column, and daily sessions trend when showSessions is false', () => {
     const base = makeSnapshot();
     renderView(

@@ -353,6 +353,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/turn-bookmarks-messages.transcript-stub.ts',
     ],
     [
+      './client/utils/reply-quote-messages.ts',
+      './client/utils/reply-quote-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/MessageBookmarkButton.tsx',
       './client/components/MessageBookmarkButton.transcript-stub.tsx',
     ],
@@ -466,6 +470,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/workspace-tool-scope-messages.ts',
+      './client/components/workspace-tool-scope-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/context-compression-ux-messages.ts',
       './client/components/context-compression-ux-messages.transcript-stub.ts',
     ],
@@ -484,6 +492,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/sidebar/pr-attention-messages.ts',
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr/pr-discussion-messages.ts',
+      './client/components/pr/pr-discussion-messages.transcript-stub.ts',
     ],
     [
       './client/components/sidebar/session-stack-lifecycle-messages.ts',
@@ -520,6 +532,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/daemon-cleanup-messages.ts',
       './client/components/dialogs/daemon-cleanup-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-logs-messages.ts',
+      './client/components/dialogs/daemon-logs-messages.transcript-stub.ts',
     ],
     [
       './client/typography/font-scale-messages.ts',
@@ -590,6 +606,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/scheduled-task-webhook-messages.ts',
+      './client/components/dialogs/scheduled-task-webhook-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/pr-panel/pr-panel-messages.ts',
       './client/components/pr-panel/pr-panel-messages.transcript-stub.ts',
     ],
@@ -622,6 +642,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/LiveCommandSummary.tsx',
+      './client/components/messages/LiveCommandSummary.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/live-command-messages.ts',
       './client/components/messages/live-command-messages.transcript-stub.ts',
     ],
@@ -640,6 +664,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/team/TeamOpenActions.tsx',
       './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/swarm/swarm-messages.ts',
+      './client/components/swarm/swarm-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/swarm/SwarmOpenActions.tsx',
+      './client/components/swarm/SwarmOpenActions.transcript-stub.tsx',
     ],
     [
       './client/components/new-session-policy-messages.ts',
@@ -749,12 +781,17 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
-    // Only the managed-host pass owns its outDir, so it can safely empty it;
-    // the other passes share `dist/` with the app build.
-    emptyOutDir: mode === 'managed-host',
+    // Only the managed-host pass (or an isolated staging outDir) owns its
+    // outDir, so it can safely empty it; the other passes share `dist/` with
+    // the app build.
+    emptyOutDir:
+      mode === 'managed-host' || Boolean(process.env['WEB_SHELL_LIB_OUT_DIR']),
     // Outside `dist/`: the app build empties that directory, which would
     // silently delete a host bundle a maintainer had just produced.
-    outDir: mode === 'managed-host' ? 'dist-managed-host' : 'dist',
+    outDir:
+      mode === 'managed-host'
+        ? 'dist-managed-host'
+        : process.env['WEB_SHELL_LIB_OUT_DIR'] || 'dist',
     // Same floor as the app build: the lib bundle minifies the same xterm
     // (it is not external), and Vite 5's default target lowers its logical
     // assignments into code that throws on the first mode query. Also covers
@@ -804,6 +841,8 @@ export default defineConfig(({ mode }) => ({
           'remark-cjk-friendly',
           /^remark-cjk-friendly\//,
           'remark-gfm',
+          'remark-parse',
+          'unified',
           'hast-util-from-html-isomorphic',
           'katex',
           /^katex\/(?!dist\/katex\.min\.css$)/,

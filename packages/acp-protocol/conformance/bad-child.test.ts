@@ -11,10 +11,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
+import {
+  CHILD_NOTIFICATIONS,
+  START_TURN_METHOD,
+} from '../src/child/methods.js';
 
 interface Case {
   title: string;
   status: string;
+  failureMessages?: string[];
 }
 
 // The start of a scenario's title in `conformance.ts`.
@@ -23,8 +28,13 @@ const SCENARIO = 'scenario: ';
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-/** Runs every case against the bad child, as `npm run test:acp-conformance` does. */
-async function runCases(env: Record<string, string>): Promise<{
+/** Runs conformance cases against a fixture child. */
+async function runCases(
+  env: Record<string, string>,
+  testNamePattern?: string,
+): Promise<{
+  exitCode: number;
+  output: string;
   scenarios: Case[];
   methods: Case[];
 }> {
@@ -34,7 +44,10 @@ async function runCases(env: Record<string, string>): Promise<{
   const inherited = Object.entries(process.env).filter(
     ([name]) => !name.startsWith('VITEST'),
   );
-  const output = await new Promise<string>((resolve) =>
+  const { exitCode, output } = await new Promise<{
+    exitCode: number;
+    output: string;
+  }>((resolve) =>
     // Vitest exits with 1 when a case fails, which is the point here.
     execFile(
       process.execPath,
@@ -48,6 +61,7 @@ async function runCases(env: Record<string, string>): Promise<{
         path.join(here, 'vitest.config.ts'),
         '--reporter=json',
         `--outputFile=${report}`,
+        ...(testNamePattern ? ['--testNamePattern', testNamePattern] : []),
       ],
       {
         env: {
@@ -56,7 +70,16 @@ async function runCases(env: Record<string, string>): Promise<{
           ...env,
         },
       },
-      (_error, stdout, stderr) => resolve(stdout + stderr),
+      (error, stdout, stderr) =>
+        resolve({
+          exitCode:
+            error === null
+              ? 0
+              : typeof error.code === 'number'
+                ? error.code
+                : 1,
+          output: stdout + stderr,
+        }),
     ),
   );
   const { testResults } = JSON.parse(
@@ -70,6 +93,8 @@ async function runCases(env: Record<string, string>): Promise<{
   ).toEqual([]);
   const cases = testResults.flatMap(({ assertionResults }) => assertionResults);
   return {
+    exitCode,
+    output,
     scenarios: cases.filter(({ title }) => title.startsWith(SCENARIO)),
     methods: cases.filter(({ title }) => !title.startsWith(SCENARIO)),
   };
@@ -79,6 +104,42 @@ const titles = (cases: Case[], status: string) =>
   cases.filter((c) => c.status === status).map(({ title }) => title);
 
 const TIMEOUT_MS = 120_000;
+
+const turnOrderCases = [
+  `child -> daemon request ${START_TURN_METHOD}`,
+  `child -> daemon notification ${START_TURN_METHOD}`,
+  `child -> daemon notification ${CHILD_NOTIFICATIONS.endTurn}`,
+];
+
+it.each([
+  ['ordered', 'passed'],
+  ['reversed', 'failed'],
+] as const)(
+  'checks turn order for %s Goal and background messages',
+  async (order, status) => {
+    const { methods } = await runCases(
+      {
+        QWEN_ACP_CONFORMANCE_CHILD: path.join(
+          here,
+          'children/turn-order-child.ts',
+        ),
+        TURN_ORDER_FIXTURE: order,
+      },
+      `^(?:${turnOrderCases.join('|')})$`,
+    );
+
+    for (const title of turnOrderCases) {
+      const result = methods.find((testCase) => testCase.title === title);
+      expect(result?.status, title).toBe(status);
+      if (order === 'reversed') {
+        expect(result?.failureMessages?.join('\n')).toContain(
+          'turn start must arrive before turn end',
+        );
+      }
+    }
+  },
+  TIMEOUT_MS,
+);
 
 // A case that passes here would pass on any child. The scenarios have to pass:
 // they show that the others fail for the method and not for the fixture.
@@ -104,7 +165,7 @@ const plain = (names: string[]) =>
 it(
   'passes what the child lists as unsupported and does not have',
   async () => {
-    const { scenarios, methods } = await runCases({
+    const { exitCode, output, scenarios, methods } = await runCases({
       BAD_CHILD_ANSWER: 'not-found',
       BAD_CHILD_ADMITS: 'everything',
       BAD_CHILD_DECLINES: '1',
@@ -112,6 +173,7 @@ it(
       BAD_CHILD_LAST_PROMPT: 'request',
     });
     expect(titles([...scenarios, ...methods], 'failed')).toEqual([]);
+    expect(exitCode, output).toBe(0);
   },
   TIMEOUT_MS,
 );
@@ -128,11 +190,9 @@ it(
       title.startsWith('daemon -> child'),
     );
     expect(requests.length).toBeGreaterThan(0);
-    expect(plain(titles([...scenarios, ...methods], 'failed'))).toEqual([
-      HANDSHAKE,
-      ...requests,
-      LAST_PROMPT,
-    ]);
+    expect(
+      plain(titles([...scenarios, ...methods], 'failed')).toSorted(),
+    ).toEqual([HANDSHAKE, ...requests, LAST_PROMPT].toSorted());
   },
   TIMEOUT_MS,
 );

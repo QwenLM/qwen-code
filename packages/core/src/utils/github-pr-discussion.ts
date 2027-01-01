@@ -46,6 +46,32 @@ const DISCUSSION_PATH_MAX = 1024;
 const DISCUSSION_GRAPHQL_MESSAGE_MAX = 300;
 const DISCUSSION_ID_MAX = 256;
 
+export const GITHUB_PR_REACTION_CONTENTS = [
+  'THUMBS_UP',
+  'THUMBS_DOWN',
+  'LAUGH',
+  'HOORAY',
+  'CONFUSED',
+  'HEART',
+  'ROCKET',
+  'EYES',
+] as const;
+
+export type GitHubPrReactionContent =
+  (typeof GITHUB_PR_REACTION_CONTENTS)[number];
+
+const REACTION_CONTENT_SET: ReadonlySet<string> = new Set(
+  GITHUB_PR_REACTION_CONTENTS,
+);
+
+const GRAPHQL_NODE_ID_RE = /^[A-Za-z0-9_+=/-]+$/;
+
+export interface GitHubPrReactionGroup {
+  content: GitHubPrReactionContent;
+  count: number;
+  viewerHasReacted: boolean;
+}
+
 export interface GitHubPullRequestDiscussionComment {
   id: string;
   kind: 'issue_comment' | 'review';
@@ -59,6 +85,7 @@ export interface GitHubPullRequestDiscussionComment {
   bodyTruncated?: boolean;
   isMinimized?: boolean;
   url?: string;
+  reactionGroups?: GitHubPrReactionGroup[];
 }
 
 export interface GitHubPullRequestReviewThreadComment {
@@ -71,12 +98,16 @@ export interface GitHubPullRequestReviewThreadComment {
   bodyTruncated?: boolean;
   diffHunk?: string;
   url?: string;
+  reactionGroups?: GitHubPrReactionGroup[];
 }
 
 export interface GitHubPullRequestReviewThread {
   id: string;
   isResolved: boolean;
   isOutdated: boolean;
+  viewerCanReply?: boolean;
+  viewerCanResolve?: boolean;
+  viewerCanUnresolve?: boolean;
   path?: string;
   line?: number;
   originalLine?: number;
@@ -86,6 +117,7 @@ export interface GitHubPullRequestReviewThread {
 }
 
 export interface GitHubPullRequestDiscussion {
+  id?: string;
   number: number;
   url: string;
   title: string;
@@ -95,6 +127,7 @@ export interface GitHubPullRequestDiscussion {
   headSha?: string;
   body: string;
   bodyTruncated?: boolean;
+  reactionGroups?: GitHubPrReactionGroup[];
   comments: GitHubPullRequestDiscussionComment[];
   commentsHasMore: boolean;
   commentsBeforeCursor?: string;
@@ -155,6 +188,7 @@ export type CreateGitHubPullRequestCommentResult =
 const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
+      id
       number
       url
       title
@@ -163,6 +197,11 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
       updatedAt
       headRefOid
       author { login }
+      reactionGroups {
+        content
+        viewerHasReacted
+        reactors { totalCount }
+      }
       comments(last: 50) {
         totalCount
         pageInfo { hasPreviousPage startCursor }
@@ -175,6 +214,11 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
           body
           isMinimized
           url
+          reactionGroups {
+            content
+            viewerHasReacted
+            reactors { totalCount }
+          }
         }
       }
       reviews(last: 50) {
@@ -191,6 +235,11 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
           body
           url
           commit { oid }
+          reactionGroups {
+            content
+            viewerHasReacted
+            reactors { totalCount }
+          }
         }
       }
       reviewThreads(last: 50) {
@@ -199,11 +248,15 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
           id
           isResolved
           isOutdated
+          viewerCanReply
+          viewerCanResolve
+          viewerCanUnresolve
           path
           line
           originalLine
           diffSide
           comments(first: 20) {
+            totalCount
             pageInfo { hasNextPage }
             nodes {
               id
@@ -215,6 +268,29 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
               diffHunk
               url
               pullRequestReview { state }
+              reactionGroups {
+                content
+                viewerHasReacted
+                reactors { totalCount }
+              }
+            }
+          }
+          latestComments: comments(last: 5) {
+            nodes {
+              id
+              author { login }
+              authorAssociation
+              createdAt
+              updatedAt
+              body
+              diffHunk
+              url
+              pullRequestReview { state }
+              reactionGroups {
+                content
+                viewerHasReacted
+                reactors { totalCount }
+              }
             }
           }
         }
@@ -228,6 +304,7 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
 const DISCUSSION_OLDER_COMMENTS_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $before: String!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
+      id
       number
       url
       title
@@ -236,6 +313,11 @@ const DISCUSSION_OLDER_COMMENTS_GRAPHQL_QUERY = `query($owner: String!, $repo: S
       updatedAt
       headRefOid
       author { login }
+      reactionGroups {
+        content
+        viewerHasReacted
+        reactors { totalCount }
+      }
       comments(last: 50, before: $before) {
         totalCount
         pageInfo { hasPreviousPage startCursor }
@@ -248,6 +330,11 @@ const DISCUSSION_OLDER_COMMENTS_GRAPHQL_QUERY = `query($owner: String!, $repo: S
           body
           isMinimized
           url
+          reactionGroups {
+            content
+            viewerHasReacted
+            reactors { totalCount }
+          }
         }
       }
     }
@@ -264,6 +351,49 @@ function hasControlChar(value: string): boolean {
     if (code <= 31 || code === 127) return true;
   }
   return false;
+}
+
+export function isValidGitHubGraphqlNodeId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= DISCUSSION_ID_MAX &&
+    !value.includes('..') &&
+    GRAPHQL_NODE_ID_RE.test(value)
+  );
+}
+
+export function isValidGitHubPrReactionContent(
+  value: unknown,
+): value is GitHubPrReactionContent {
+  return typeof value === 'string' && REACTION_CONTENT_SET.has(value);
+}
+
+export function parseReactionGroups(raw: unknown): GitHubPrReactionGroup[] {
+  if (!Array.isArray(raw)) return [];
+  const byContent = new Map<GitHubPrReactionContent, GitHubPrReactionGroup>();
+  for (const entry of raw as unknown[]) {
+    if (!isRecord(entry)) continue;
+    const content = entry['content'];
+    if (!isValidGitHubPrReactionContent(content)) continue;
+    const reactors = isRecord(entry['reactors'])
+      ? entry['reactors']
+      : undefined;
+    const count = nonNegativeSafeInteger(reactors?.['totalCount']) ?? 0;
+    const viewerHasReacted = entry['viewerHasReacted'] === true;
+    if (count === 0 && !viewerHasReacted) continue;
+    byContent.set(content, {
+      content,
+      count: Math.max(count, viewerHasReacted ? 1 : 0),
+      viewerHasReacted,
+    });
+  }
+  const ordered: GitHubPrReactionGroup[] = [];
+  for (const content of GITHUB_PR_REACTION_CONTENTS) {
+    const group = byContent.get(content);
+    if (group) ordered.push(group);
+  }
+  return ordered;
 }
 
 export function isValidGitHubDiscussionCursor(value: unknown): value is string {
@@ -463,12 +593,14 @@ function normalizeHeadSha(raw: unknown): string | undefined {
   return trimmed.toLowerCase();
 }
 
-interface GraphqlErrorInfo {
+export interface GraphqlErrorInfo {
   message: string;
   types: string[];
 }
 
-function extractGraphqlErrors(parsed: unknown): GraphqlErrorInfo | undefined {
+export function extractGraphqlErrors(
+  parsed: unknown,
+): GraphqlErrorInfo | undefined {
   if (!isRecord(parsed) || !Array.isArray(parsed['errors'])) return undefined;
   const rawErrors = parsed['errors'] as unknown[];
   if (rawErrors.length === 0) return undefined;
@@ -497,7 +629,7 @@ function extractGraphqlErrors(parsed: unknown): GraphqlErrorInfo | undefined {
   };
 }
 
-function classifyDiscussionGraphqlError(error: GraphqlErrorInfo): {
+export function classifyDiscussionGraphqlError(error: GraphqlErrorInfo): {
   kind: 'error';
   reason: GitHubPrActionFailureReason;
   message: string;
@@ -568,6 +700,7 @@ function parseIssueComments(raw: unknown): {
         node['body'],
         GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX,
       );
+      const reactionGroups = parseReactionGroups(node['reactionGroups']);
       entries.push({
         comment: {
           id,
@@ -580,6 +713,7 @@ function parseIssueComments(raw: unknown): {
           ...(bodyTruncated ? { bodyTruncated: true } : {}),
           ...(node['isMinimized'] === true ? { isMinimized: true } : {}),
           ...(url ? { url } : {}),
+          ...(reactionGroups.length > 0 ? { reactionGroups } : {}),
         },
         createdAtMs: Date.parse(createdAt),
       });
@@ -646,6 +780,7 @@ function parseReviewComments(raw: unknown): {
         ? node['commit']
         : undefined;
       const commitOid = normalizeHeadSha(commitRecord?.['oid']);
+      const reactionGroups = parseReactionGroups(node['reactionGroups']);
 
       entries.push({
         comment: {
@@ -660,6 +795,7 @@ function parseReviewComments(raw: unknown): {
           body,
           ...(bodyTruncated ? { bodyTruncated: true } : {}),
           ...(url ? { url } : {}),
+          ...(reactionGroups.length > 0 ? { reactionGroups } : {}),
         },
         createdAtMs: Date.parse(createdAt),
       });
@@ -669,6 +805,56 @@ function parseReviewComments(raw: unknown): {
   return {
     entries,
     ...(truncated ? { truncated: true } : {}),
+  };
+}
+
+function isPendingReviewThreadCommentNode(rawNode: unknown): boolean {
+  if (!isRecord(rawNode)) return false;
+  const reviewRef = isRecord(rawNode['pullRequestReview'])
+    ? rawNode['pullRequestReview']
+    : undefined;
+  return (
+    typeof reviewRef?.['state'] === 'string' &&
+    reviewRef['state'].toUpperCase() === 'PENDING'
+  );
+}
+
+function parseReviewThreadComment(
+  rawNode: unknown,
+): GitHubPullRequestReviewThreadComment | undefined {
+  if (!isRecord(rawNode)) return undefined;
+  if (isPendingReviewThreadCommentNode(rawNode)) return undefined;
+  const commentId = normalizeNodeId(rawNode['id']);
+  const createdAt = normalizeIsoTimestamp(rawNode['createdAt']);
+  if (!commentId || !createdAt) return undefined;
+  const authorRecord = isRecord(rawNode['author'])
+    ? rawNode['author']
+    : undefined;
+  const author = normalizeLogin(authorRecord?.['login']) ?? 'ghost';
+  const authorAssociation = normalizeAssociation(rawNode['authorAssociation']);
+  const updatedAt = normalizeIsoTimestamp(rawNode['updatedAt']);
+  const { text: body, truncated: bodyTruncated } = sanitizeBoundedMarkdown(
+    rawNode['body'],
+    GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX,
+  );
+  const { text: diffHunk } = sanitizeBoundedMarkdown(
+    rawNode['diffHunk'],
+    GITHUB_PR_DISCUSSION_DIFF_HUNK_MAX,
+  );
+  const url = normalizeSafeHttpUrl(rawNode['url']);
+  const reactionGroups = parseReactionGroups(rawNode['reactionGroups']);
+
+  return {
+    id: commentId,
+    author,
+    ...(authorAssociation ? { authorAssociation } : {}),
+    createdAt,
+    ...(updatedAt ? { updatedAt } : {}),
+    body,
+    ...(bodyTruncated ? { bodyTruncated: true } : {}),
+    ...(diffHunk.length > 0 ? { diffHunk } : {}),
+    ...(url ? { url } : {}),
+    ...(reactionGroups.length > 0 ? { reactionGroups } : {}),
   };
 }
 
@@ -696,58 +882,47 @@ function parseReviewThreads(raw: unknown): {
       const commentsPageInfo = isRecord(commentsConn?.['pageInfo'])
         ? commentsConn!['pageInfo']
         : undefined;
-      const commentsTruncated = commentsPageInfo?.['hasNextPage'] === true;
+      const commentsTotalCount = nonNegativeSafeInteger(
+        commentsConn?.['totalCount'],
+      );
 
       let sawPendingOnly = rawCommentNodes.length > 0;
       const comments: GitHubPullRequestReviewThreadComment[] = [];
+      const seenCommentIds = new Set<string>();
       for (const commentNode of rawCommentNodes) {
         if (!isRecord(commentNode)) continue;
-        const reviewRef = isRecord(commentNode['pullRequestReview'])
-          ? commentNode['pullRequestReview']
-          : undefined;
-        if (
-          typeof reviewRef?.['state'] === 'string' &&
-          reviewRef['state'].toUpperCase() === 'PENDING'
-        ) {
-          continue;
-        }
+        if (isPendingReviewThreadCommentNode(commentNode)) continue;
         sawPendingOnly = false;
-        const commentId = normalizeNodeId(commentNode['id']);
-        const createdAt = normalizeIsoTimestamp(commentNode['createdAt']);
-        if (!commentId || !createdAt) continue;
-        const authorRecord = isRecord(commentNode['author'])
-          ? commentNode['author']
-          : undefined;
-        const author = normalizeLogin(authorRecord?.['login']) ?? 'ghost';
-        const authorAssociation = normalizeAssociation(
-          commentNode['authorAssociation'],
-        );
-        const updatedAt = normalizeIsoTimestamp(commentNode['updatedAt']);
-        const { text: body, truncated: bodyTruncated } =
-          sanitizeBoundedMarkdown(
-            commentNode['body'],
-            GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX,
-          );
-        const { text: diffHunk } = sanitizeBoundedMarkdown(
-          commentNode['diffHunk'],
-          GITHUB_PR_DISCUSSION_DIFF_HUNK_MAX,
-        );
-        const url = normalizeSafeHttpUrl(commentNode['url']);
-
-        comments.push({
-          id: commentId,
-          author,
-          ...(authorAssociation ? { authorAssociation } : {}),
-          createdAt,
-          ...(updatedAt ? { updatedAt } : {}),
-          body,
-          ...(bodyTruncated ? { bodyTruncated: true } : {}),
-          ...(diffHunk.length > 0 ? { diffHunk } : {}),
-          ...(url ? { url } : {}),
-        });
+        const parsed = parseReviewThreadComment(commentNode);
+        if (!parsed || seenCommentIds.has(parsed.id)) continue;
+        seenCommentIds.add(parsed.id);
+        comments.push(parsed);
       }
 
       if (sawPendingOnly) continue;
+
+      // When a thread has more comments than the first page holds, append the
+      // newest replies so long threads keep their opening context plus what
+      // people are actually discussing now.
+      const latestConn = isRecord(node['latestComments'])
+        ? node['latestComments']
+        : undefined;
+      const rawLatestCommentNodes = Array.isArray(latestConn?.['nodes'])
+        ? (latestConn['nodes'] as unknown[])
+        : [];
+      for (const commentNode of rawLatestCommentNodes) {
+        const parsed = parseReviewThreadComment(commentNode);
+        if (!parsed || seenCommentIds.has(parsed.id)) continue;
+        seenCommentIds.add(parsed.id);
+        comments.push(parsed);
+      }
+
+      // The first page alone is not enough to decide whether anything is still
+      // missing: merging latestComments can fill the tail (e.g. 21-25 replies).
+      const commentsTruncated =
+        commentsTotalCount !== undefined
+          ? comments.length < commentsTotalCount
+          : commentsPageInfo?.['hasNextPage'] === true;
 
       const path = normalizePath(node['path']);
       const line = positiveSafeInteger(node['line']);
@@ -757,11 +932,26 @@ function parseReviewThreads(raw: unknown): {
         rawDiffSide === 'LEFT' || rawDiffSide === 'RIGHT'
           ? rawDiffSide
           : undefined;
+      const viewerCanReply =
+        typeof node['viewerCanReply'] === 'boolean'
+          ? node['viewerCanReply']
+          : undefined;
+      const viewerCanResolve =
+        typeof node['viewerCanResolve'] === 'boolean'
+          ? node['viewerCanResolve']
+          : undefined;
+      const viewerCanUnresolve =
+        typeof node['viewerCanUnresolve'] === 'boolean'
+          ? node['viewerCanUnresolve']
+          : undefined;
 
       threads.push({
         id,
         isResolved: node['isResolved'] === true,
         isOutdated: node['isOutdated'] === true,
+        ...(viewerCanReply !== undefined ? { viewerCanReply } : {}),
+        ...(viewerCanResolve !== undefined ? { viewerCanResolve } : {}),
+        ...(viewerCanUnresolve !== undefined ? { viewerCanUnresolve } : {}),
         ...(path ? { path } : {}),
         ...(line !== undefined ? { line } : {}),
         ...(originalLine !== undefined ? { originalLine } : {}),
@@ -837,6 +1027,7 @@ export function parseGitHubPullRequestDiscussionGraphQl(
     };
   }
 
+  const id = normalizeNodeId(pullRequest['id']);
   const rawTitle =
     typeof pullRequest['title'] === 'string' ? pullRequest['title'] : '';
   const title = sanitizeBoundedText(rawTitle, DISCUSSION_TITLE_MAX);
@@ -851,6 +1042,7 @@ export function parseGitHubPullRequestDiscussionGraphQl(
     pullRequest['body'],
     GITHUB_PR_DISCUSSION_BODY_MAX,
   );
+  const reactionGroups = parseReactionGroups(pullRequest['reactionGroups']);
 
   const issueComments = parseIssueComments(pullRequest['comments']);
   const reviews = parseReviewComments(pullRequest['reviews']);
@@ -870,6 +1062,7 @@ export function parseGitHubPullRequestDiscussionGraphQl(
   return {
     kind: 'ok',
     discussion: {
+      ...(id ? { id } : {}),
       number: target.number,
       url: canonicalUrl,
       title,
@@ -879,6 +1072,7 @@ export function parseGitHubPullRequestDiscussionGraphQl(
       ...(headSha ? { headSha } : {}),
       body,
       ...(bodyTruncated ? { bodyTruncated: true } : {}),
+      ...(reactionGroups.length > 0 ? { reactionGroups } : {}),
       comments: merged.map((entry) => entry.comment),
       commentsHasMore: issueComments.hasMore,
       ...(issueComments.beforeCursor

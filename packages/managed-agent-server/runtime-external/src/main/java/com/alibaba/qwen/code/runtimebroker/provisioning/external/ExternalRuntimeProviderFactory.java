@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeSupport;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory;
@@ -21,7 +22,16 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
-public final class ExternalRuntimeProviderFactory implements RuntimeProviderFactory {
+public final class ExternalRuntimeProviderFactory implements RuntimeProviderFactory, ExternalRuntimeSupport {
+    @Override
+    public ExternalRuntimeClient createClient(ManagedAgentSettings settings) {
+        var broker = settings.getRuntimeBroker();
+        validateHttpProvider(broker);
+        return new ExternalHttpRuntimeClient(
+                URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
+                broker.getExternalRequestTimeout());
+    }
+
     @Override
     public Set<String> kinds() {
         return Set.of(RuntimeProviderKinds.EXTERNAL_SCRATCH, RuntimeProviderKinds.EXTERNAL_WORKSPACE);
@@ -100,7 +110,7 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
             if (settings.getHarness().isExternalWorkspaceShellEnabled()) {
                 checks.add(new Check("external-shell-prerequisite", Status.WARN,
                         settings.isExternalWorkspaceShellConfigured()
-                                ? "External foreground Shell is enabled: every command reaches approval,"
+                                ? "External foreground Shell is enabled: the deployment default keeps asking approval,"
                                         + " captured bytes travel through the publication service, and"
                                         + " Session close waits for a drained-stop proof"
                                 : "external-workspace Shell is enabled but incompletely configured;"

@@ -7,6 +7,7 @@
 import {
   accessSync,
   constants,
+  existsSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -14,6 +15,7 @@ import {
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { JsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import { resolveOpenTuiAssetRoot } from './opentui-assets.js';
 import { NPM_RUNTIME_CONTEXT } from './env-provenance.js';
 import {
   OPEN_TUI_RENDERER_VALUE,
@@ -36,24 +38,40 @@ function executableFile(file: string): string {
   return realPath;
 }
 
-function npmPackageRoot(script: string): string {
-  const root = dirname(realpathSync(script));
-  const manifest = JSON.parse(
-    readFileSync(join(root, 'package.json'), 'utf8'),
-  ) as {
-    name?: unknown;
-    bin?: { qwen?: unknown };
-  };
-  if (
-    basename(script) !== 'cli.js' ||
-    manifest.name !== '@qwen-code/qwen-code' ||
-    manifest.bin?.qwen !== 'cli-entry.js' ||
-    basename(dirname(root)) !== '@qwen-code' ||
-    basename(dirname(dirname(root))) !== 'node_modules'
-  ) {
-    throw new Error('The running CLI is not a published npm installation');
+export function getNpmCliPackage(script: string):
+  | {
+      root: string;
+      name: '@qwen-code/qwen-code';
+      isDualEngine: boolean;
+    }
+  | undefined {
+  if (basename(script) !== 'cli.js') return undefined;
+  try {
+    const root = dirname(realpathSync(script));
+    if (
+      basename(dirname(root)) !== '@qwen-code' ||
+      basename(dirname(dirname(root))) !== 'node_modules'
+    )
+      return undefined;
+    const manifest = JSON.parse(
+      readFileSync(join(root, 'package.json'), 'utf8'),
+    ) as {
+      name?: unknown;
+      bin?: { qwen?: unknown };
+    };
+    if (
+      manifest.name !== '@qwen-code/qwen-code' ||
+      manifest.bin?.qwen !== 'cli-entry.js'
+    )
+      return undefined;
+    return {
+      root,
+      name: manifest.name,
+      isDualEngine: existsSync(join(root, 'qwen-next.js')),
+    };
+  } catch {
+    return undefined;
   }
-  return root;
 }
 
 function npmNodeAtBoot(): string {
@@ -72,7 +90,7 @@ function npmNodeAtBoot(): string {
     ) {
       return process.execPath;
     }
-    npmPackageRoot(entry['cli']);
+    if (!getNpmCliPackage(entry['cli'])) return process.execPath;
     // The parent validated this executable. If it is later removed, npm must
     // fail at that Node path rather than silently executing through private Bun.
     return entry['node'];
@@ -162,12 +180,13 @@ export function selectNpmBunHandoff({
     return unavailable('inherited runtime flags prevent Bun handoff');
   }
   if (!script) return undefined;
-  let root: string;
-  try {
-    root = npmPackageRoot(script);
-  } catch {
-    // Source and standalone installations keep their existing runtime policy.
-    return undefined;
+  const root = getNpmCliPackage(script)?.root;
+  if (!root) return undefined;
+  const assetRoot = resolveOpenTuiAssetRoot(root, env, platform, arch);
+  if (!assetRoot) {
+    return unavailable(
+      `missing or incomplete OpenTUI assets for ${platform}-${arch}`,
+    );
   }
   try {
     const manifest = JSON.parse(
@@ -210,6 +229,7 @@ export function selectNpmBunHandoff({
     return {
       interpreter: { command, runtime: 'bun' },
       childEnv: {
+        OTUI_ASSET_ROOT: assetRoot,
         [NPM_RUNTIME_CONTEXT]: JSON.stringify({
           node: executableFile(process.execPath),
           bun: command,

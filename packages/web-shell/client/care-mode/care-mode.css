@@ -586,7 +586,11 @@
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  :is([data-web-shell-composer-submit], [data-web-shell-composer-stop]) {
+  :is(
+    [data-web-shell-composer-submit],
+    [data-web-shell-composer-continue],
+    [data-web-shell-composer-stop]
+  ) {
   min-width: 44px;
   min-height: 44px;
   width: 44px;
@@ -676,6 +680,8 @@
     [data-web-shell-navigation-rail] button,
     [data-web-shell-home-trigger],
     [data-web-shell-rail-settings],
+    [data-web-shell-rail-more-trigger],
+    [data-web-shell-unified-footer] button,
     [data-web-shell-sidebar-footer] button
   ) {
   min-width: 44px;

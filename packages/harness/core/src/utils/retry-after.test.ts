@@ -22,6 +22,8 @@ describe('Retry-After parsing', () => {
 
   it('rejects malformed values and reads headers case-insensitively', () => {
     expect(parseRetryAfterMs('later')).toBeUndefined();
+    expect(parseRetryAfterMs('-1')).toBeUndefined();
+    expect(parseRetryAfterMs('0.5')).toBeUndefined();
     expect(parseRetryAfterMs(String(Number.MAX_SAFE_INTEGER))).toBeUndefined();
     expect(readRetryAfterHeaderMs(new Headers({ 'Retry-After': '3' }))).toBe(
       3000,

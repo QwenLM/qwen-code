@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import { SessionService } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 
 const { stderrLines, updateSessionOrganization } = vi.hoisted(() => ({
@@ -184,6 +187,10 @@ describe('unattached sub-session permission bound (#19253)', () => {
   });
 
   it('forwards backgroundClient: true and stored parent metadata on reaped parent restore (#19253 R1-3)', async () => {
+    const chatsDir = mkdtempSync(join(tmpdir(), 'reaped-parent-'));
+    const chats = vi
+      .spyOn(SessionService.prototype, 'getChatsDirForArchiveState')
+      .mockReturnValue(chatsDir);
     const resolve = vi
       .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
       .mockResolvedValue('parent-reaped');
@@ -226,7 +233,9 @@ describe('unattached sub-session permission bound (#19253)', () => {
     } finally {
       read.mockRestore();
       resolve.mockRestore();
+      chats.mockRestore();
       launcher.stop();
+      rmSync(chatsDir, { recursive: true, force: true });
     }
   });
 

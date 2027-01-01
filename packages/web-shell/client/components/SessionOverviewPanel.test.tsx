@@ -418,6 +418,7 @@ function render(
 
 function rerender(
   props: {
+    pollingPaused?: boolean;
     onOpenSplit?: (ids: string[]) => void;
     onCurrentSessionRemoved?: (session: {
       sessionId: string;
@@ -2312,7 +2313,7 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="table"]',
     ) as HTMLTableElement;
     expect(renderedTable.dataset.layout).toBe('scroll');
-    expect(renderedTable.style.minWidth).toBe('720px');
+    expect(renderedTable.style.minWidth).toBe('760px');
     expect(renderedTable.style.tableLayout).toBe('fixed');
     expect(renderedTable.querySelectorAll('col')).toHaveLength(headers.length);
     expect(
@@ -2321,8 +2322,8 @@ describe('SessionOverviewPanel', () => {
     ).toBe('260px');
     expect(headers.at(-1)?.textContent).toContain('Actions');
     expect(headers.at(-1)?.className).toContain('text-center');
-    expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
-    expect((cells.at(-1) as HTMLElement).style.width).toBe('180px');
+    expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
+    expect((cells.at(-1) as HTMLElement).style.width).toBe('220px');
     expect(cells.at(-1)?.firstElementChild?.className).toContain(
       'justify-center',
     );
@@ -2417,7 +2418,7 @@ describe('SessionOverviewPanel', () => {
         parseFloat((headers[1] as HTMLElement).style.width),
       ).toBeGreaterThan(260);
       expect((headers[1] as HTMLElement).style.minWidth).toBe('260px');
-      expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
+      expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
       const columnWidth = Array.from(table.querySelectorAll('col')).reduce(
         (total, column) => total + parseFloat(column.style.width),
         0,
@@ -2468,8 +2469,8 @@ describe('SessionOverviewPanel', () => {
       });
       Object.defineProperties(horizontalScroller, {
         scrollLeft: { configurable: true, writable: true, value: 0 },
-        clientWidth: { configurable: true, value: 500 },
-        scrollWidth: { configurable: true, value: 900 },
+        clientWidth: { configurable: true, value: 1200 },
+        scrollWidth: { configurable: true, value: 1800 },
       });
       Object.defineProperties(viewport, {
         clientHeight: { configurable: true, value: 400 },
@@ -2584,8 +2585,8 @@ describe('SessionOverviewPanel', () => {
     ) as HTMLElement;
     Object.defineProperties(scrollContainer, {
       scrollLeft: { configurable: true, value: 100 },
-      clientWidth: { configurable: true, value: 500 },
-      scrollWidth: { configurable: true, value: 900 },
+      clientWidth: { configurable: true, value: 1200 },
+      scrollWidth: { configurable: true, value: 1800 },
     });
     act(() => scrollContainer.dispatchEvent(new Event('scroll')));
     const cells = Array.from(rows()[0]!.querySelectorAll('td'));
@@ -4272,7 +4273,7 @@ describe('SessionOverviewPanel polling', () => {
       workspaceCwd: '/w',
       sessionLiveStatePollIntervalMs: 10_000,
     };
-    render();
+    rerender();
     expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBeUndefined();
   });
 
@@ -4843,9 +4844,9 @@ describe('SessionOverviewPanel polling', () => {
     }
   });
 
-  it('re-queries other workspaces on each list poll (multi-workspace)', async () => {
+  it('pauses and resumes other workspace and standalone list polls with the overview', async () => {
     connectionState.capabilities = {
-      features: [],
+      features: ['standalone_sessions_v1'],
       workspaceCwd: '/w',
       workspaces: [
         { id: 'w0', cwd: '/w', primary: true, trusted: true },
@@ -4861,6 +4862,9 @@ describe('SessionOverviewPanel polling', () => {
         await vi.advanceTimersByTimeAsync(10); // settle the initial fan-out
       });
       workspaceClient.listWorkspaceSessionsPage.mockClear();
+      workspaceClient.listWorkspaceSessionsPage.mockRejectedValueOnce(
+        new Error('temporary list failure'),
+      );
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3100); // one list-poll tick
       });
@@ -4868,6 +4872,31 @@ describe('SessionOverviewPanel polling', () => {
         '/wsB',
         expect.objectContaining({ archiveState: 'active' }),
       );
+      expect(standaloneListPage).toHaveBeenCalled();
+      rerender({ pollingPaused: true });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      standaloneListPage.mockClear();
+      sessionsReload.mockClear();
+      statusReload.mockClear();
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(31_000); // includes the error retry
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(standaloneListPage).not.toHaveBeenCalled();
+      expect(sessionsReload).not.toHaveBeenCalled();
+      expect(statusReload).not.toHaveBeenCalled();
+      rerender({ pollingPaused: false });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).toHaveBeenCalled();
+      expect(standaloneListPage).toHaveBeenCalled();
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(statusReload).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
@@ -5835,6 +5864,9 @@ describe('worktree snapshot restore in the session overview', () => {
   const cwd = '/work/secondary';
 
   function present(cardCanRestore = true): void {
+    onOpenSession.mockImplementation((_id, _cwd, _context, _client, options) =>
+      options.onRestoreAccepted(),
+    );
     connectionState.capabilities = {
       ...connectionState.capabilities,
       features: [
@@ -5859,7 +5891,7 @@ describe('worktree snapshot restore in the session overview', () => {
       ],
       loading: false,
     };
-    render();
+    render({ workspaceCwd: cwd });
   }
 
   function restoreButton(): HTMLButtonElement {
@@ -5928,6 +5960,7 @@ describe('worktree snapshot restore in the session overview', () => {
           cwd,
           undefined,
           restored,
+          { onRestoreAccepted: expect.any(Function) },
         ),
       );
       expect(restored.detach).not.toHaveBeenCalled();
@@ -5946,7 +5979,7 @@ describe('worktree snapshot restore in the session overview', () => {
 
     await vi.waitFor(() =>
       expect(container!.textContent).toContain(
-        'Snapshot restore failed: catalog unavailable',
+        'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
       ),
     );
     expect(restored.detach).toHaveBeenCalledOnce();
@@ -6027,6 +6060,7 @@ describe('worktree snapshot restore in the session overview', () => {
         cwd,
         undefined,
         restored,
+        { onRestoreAccepted: expect.any(Function) },
       ),
     );
     expect(restored.detach).not.toHaveBeenCalled();
@@ -6093,7 +6127,7 @@ describe('worktree snapshot restore in the session overview', () => {
     });
     await vi.waitFor(() =>
       expect(container!.textContent).toContain(
-        'Snapshot restore failed: damaged snapshot',
+        'Could not confirm snapshot restoration. Check the connection and refresh the session list before retrying.',
       ),
     );
     expect(onOpenSession).not.toHaveBeenCalled();

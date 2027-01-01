@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { wasmLoader } from 'esbuild-plugin-wasm';
+import { buildQwenNextBundle } from './scripts/build-qwen-next-bundle.mjs';
 import { isStubbedSdkNodeExporterImport } from './scripts/sdk-node-exporter-stub.js';
 
 let esbuild;
@@ -242,6 +243,25 @@ const external = [
 // in skill-manager / ripgrepUtils / i18n / extensions/new.
 const BUNDLE_CHUNK_DIR = 'chunks';
 
+// Tool dispatch and error handling inspect constructor names at runtime.
+const minification = { minify: true, keepNames: true };
+
+const cliPlugins = [
+  sdkNodeExporterStubPlugin,
+  syncFileEncodingTreeShakePlugin,
+  managedToolsetTreeShakePlugin,
+  wasmBinaryPlugin,
+  openccLicensePlugin,
+  wasmLoader({ mode: 'embedded' }),
+];
+
+const withNextBundle =
+  process.argv.includes('--with-next') || process.env.QWEN_BUNDLE_NEXT === '1';
+const bundleVersion =
+  withNextBundle && process.env.QWEN_NEXT_VERSION
+    ? process.env.QWEN_NEXT_VERSION
+    : pkg.version;
+
 const mainBuild = esbuild.build({
   entryPoints: {
     cli: 'packages/cli/src/cli.ts',
@@ -273,7 +293,8 @@ const mainBuild = esbuild.build({
     punycode: require.resolve('punycode/'),
   },
   define: {
-    'process.env.CLI_VERSION': JSON.stringify(pkg.version),
+    'process.env.CLI_VERSION': JSON.stringify(bundleVersion),
+    __QWEN_GITHUB_IDENTITY_WORKER__: 'true',
     'process.env.CLI_SANDBOX_IMAGE_URI': JSON.stringify(
       pkg.config.sandboxImageUri,
     ),
@@ -309,18 +330,10 @@ const mainBuild = esbuild.build({
     __filename: '__qwen_filename',
   },
   loader: { '.node': 'file' },
-  plugins: [
-    sdkNodeExporterStubPlugin,
-    syncFileEncodingTreeShakePlugin,
-    managedToolsetTreeShakePlugin,
-    wasmBinaryPlugin,
-    openccLicensePlugin,
-    wasmLoader({ mode: 'embedded' }),
-  ],
+  plugins: cliPlugins,
   metafile: true,
   write: true,
-  keepNames: true,
-  minifyWhitespace: true,
+  ...minification,
 });
 
 // Worker entries must be self-contained files beside cli.js, included in
@@ -349,7 +362,7 @@ const workerBuild = esbuild.build({
     js: `"use strict";`,
   },
   write: true,
-  keepNames: true,
+  ...minification,
 });
 
 const codeModeHostBuild = esbuild.build({
@@ -363,7 +376,16 @@ const codeModeHostBuild = esbuild.build({
   inject: [path.resolve(__dirname, 'scripts/esbuild-shims.js')],
   banner: { js: `"use strict";` },
   write: true,
-  keepNames: true,
+  ...minification,
+});
+
+const githubIdentityBuild = esbuild.build({
+  entryPoints: ['packages/serve/src/managed-workspace-github-identity.ts'],
+  bundle: true,
+  outfile: 'dist/managed-workspace-github-identity.mjs',
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
 });
 
 const sandboxWorkersBuild = esbuild.build({
@@ -387,6 +409,7 @@ const mem0Build = esbuild.build({
   },
   bundle: true,
   outdir: 'dist/mem0',
+  ...minification,
   platform: 'node',
   format: 'esm',
   target: 'node22',
@@ -395,12 +418,54 @@ const mem0Build = esbuild.build({
   },
 });
 
+const workerGatewayBuild = esbuild.build({
+  entryPoints: {
+    cli: 'packages/worker-gateway/src/cli.ts',
+  },
+  bundle: true,
+  outdir: 'dist/worker-gateway',
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  packages: 'bundle',
+  banner: {
+    js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+  },
+  write: true,
+  ...minification,
+});
+
+const cloneBuild = esbuild.build({
+  entryPoints: ['packages/serve/src/managed-git/clone/worker.ts'],
+  outfile: 'dist/clone.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  define: { QWEN_CLONE_VERSION: JSON.stringify(pkg.version) },
+});
+
 Promise.all([
   mainBuild,
+  cloneBuild,
   workerBuild,
   codeModeHostBuild,
   sandboxWorkersBuild,
+  githubIdentityBuild,
   mem0Build,
+  workerGatewayBuild,
+  ...(withNextBundle
+    ? [
+        buildQwenNextBundle({
+          esbuild,
+          rootDir: __dirname,
+          external,
+          plugins: cliPlugins,
+          wasmBinaryPlugin,
+          version: bundleVersion,
+        }),
+      ]
+    : []),
 ])
   .then(([{ metafile }]) => {
     if (process.env.DEV === 'true') {

@@ -4,6 +4,7 @@ import {
   ChannelLoopSkippedError,
 } from './ChannelLoopScheduler.js';
 import type { ChannelLoop, ChannelLoopStore } from './ChannelLoopStore.js';
+import { ChannelToolCallCapError } from './channel-tool-call-cap.js';
 
 describe('ChannelLoopScheduler', () => {
   let jobs: ChannelLoop[];
@@ -151,6 +152,33 @@ describe('ChannelLoopScheduler', () => {
         runCount: 1,
       });
     });
+  });
+
+  it('records a capped recurring loop as failed', async () => {
+    jobs[0]!.consecutiveFailures = 1;
+    runLoopPrompt.mockRejectedValueOnce(
+      new ChannelToolCallCapError(
+        'Reached the tool-call cap',
+        'Partial draft',
+        '',
+      ),
+    );
+    const scheduler = new ChannelLoopScheduler({
+      store,
+      channels: new Map([['feishu-main', { runLoopPrompt }]]),
+      now: () => new Date(nowMs),
+      nextFireTime: () => new Date('2026-06-30T01:01:00.000Z'),
+    });
+
+    await scheduler.tick();
+
+    await vi.waitFor(() =>
+      expect(jobs[0]).toMatchObject({
+        lastStatus: 'error',
+        lastError: 'Reached the tool-call cap',
+        consecutiveFailures: 2,
+      }),
+    );
   });
 
   it('truncates long result previews before storing success', async () => {
@@ -523,7 +551,7 @@ describe('ChannelLoopScheduler', () => {
     });
   });
 
-  it('starts at most five due jobs per tick', async () => {
+  it('starts the first five tied jobs and keeps reporting diagnostics when full', async () => {
     jobs = Array.from({ length: 6 }, (_, index) => ({
       ...baseJob,
       id: `job-${index + 1}`,
@@ -533,13 +561,71 @@ describe('ChannelLoopScheduler', () => {
       store,
       channels: new Map([['feishu-main', { runLoopPrompt }]]),
       now: () => new Date(nowMs),
-      nextFireTime: () => new Date(nowMs - 60_000),
+      nextFireTime: (cron) => {
+        if (cron === 'invalid') throw new Error('bad cron');
+        return new Date(nowMs - 60_000);
+      },
     });
+    const writeSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+
+    try {
+      await scheduler.tick();
+      await vi.waitFor(() => {
+        expect(runLoopPrompt).toHaveBeenCalledTimes(5);
+      });
+      expect(writeSpy).toHaveBeenCalledExactlyOnceWith(
+        '[scheduler] deferring 1 of 6 due loops (free slots 5/5): job-6\n',
+      );
+
+      writeSpy.mockClear();
+      jobs.push({ ...baseJob, id: 'broken', cron: 'invalid' });
+      await scheduler.tick();
+
+      expect(runLoopPrompt).toHaveBeenCalledTimes(5);
+      expect(writeSpy).toHaveBeenCalledWith(
+        expect.stringContaining('invalid cron for loop broken'),
+      );
+      expect(writeSpy).toHaveBeenCalledWith(
+        '[scheduler] deferring 1 of 1 due loops (free slots 0/5): job-6\n',
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
+  });
+
+  it('prioritizes a report deferred by a tie over newly due checks on the next tick', async () => {
+    const reportAt = new Date('2026-06-30T09:00:00.000Z');
+    nowMs = reportAt.getTime();
+    jobs = Array.from({ length: 5 }, (_, index) => ({
+      ...baseJob,
+      id: `check-${index}`,
+      createdAt: new Date(nowMs - 60_000).toISOString(),
+    }));
+    jobs.push({ ...baseJob, id: 'report', cron: '0 9 * * *' });
+    const scheduler = new ChannelLoopScheduler({
+      store,
+      channels: new Map([['feishu-main', { runLoopPrompt }]]),
+      now: () => new Date(nowMs),
+      nextFireTime: (cron, after) =>
+        cron === baseJob.cron ? new Date(after.getTime() + 60_000) : reportAt,
+    });
+    const counts = () => jobs.map((job) => job.runCount);
 
     await scheduler.tick();
-
     await vi.waitFor(() => {
-      expect(runLoopPrompt).toHaveBeenCalledTimes(5);
+      expect(counts(), '09:00 tie keeps store order').toEqual([
+        1, 1, 1, 1, 1, 0,
+      ]);
+    });
+
+    nowMs += 60_000;
+    await scheduler.tick();
+    await vi.waitFor(() => {
+      expect(counts(), '09:01 overdue report takes a slot').toEqual([
+        2, 2, 2, 2, 1, 1,
+      ]);
     });
   });
 

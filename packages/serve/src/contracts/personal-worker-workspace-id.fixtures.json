@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/project",
+      "physicalKey": "pwk_ebcd8389b7e0a1bd41fdba8734187296e95fddf19c80854f",
+      "registrationRevision": 1,
+      "workspaceId": "pw_e3690eef6ced117d"
+    },
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/project",
+      "physicalKey": "pwk_ebcd8389b7e0a1bd41fdba8734187296e95fddf19c80854f",
+      "registrationRevision": 2,
+      "workspaceId": "pw_9fecb2c3250d7777"
+    },
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/project",
+      "physicalKey": "pwk_ebcd8389b7e0a1bd41fdba8734187296e95fddf19c80854f",
+      "registrationRevision": 7,
+      "workspaceId": "pw_64839b025a3f353f"
+    },
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/project",
+      "physicalKey": "pwk_ebcd8389b7e0a1bd41fdba8734187296e95fddf19c80854f",
+      "registrationRevision": 42,
+      "workspaceId": "pw_da1af7949c4bbe1f"
+    },
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/workspace-2",
+      "physicalKey": "pwk_32931fa2f80a1a7bd25c8b4a31810e5f9c4416d4bb4f1365",
+      "registrationRevision": 1,
+      "workspaceId": "pw_63459bcb0dfc936e"
+    },
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/workspace-2",
+      "physicalKey": "pwk_32931fa2f80a1a7bd25c8b4a31810e5f9c4416d4bb4f1365",
+      "registrationRevision": 2,
+      "workspaceId": "pw_c7d5349b5caaa2a3"
+    },
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/workspace-2",
+      "physicalKey": "pwk_32931fa2f80a1a7bd25c8b4a31810e5f9c4416d4bb4f1365",
+      "registrationRevision": 7,
+      "workspaceId": "pw_c01c0cc59c59efca"
+    },
+    {
+      "tenantId": "installation",
+      "actorId": "local-user",
+      "nodeId": "pwn_1",
+      "canonicalRoot": "/workspace-2",
+      "physicalKey": "pwk_32931fa2f80a1a7bd25c8b4a31810e5f9c4416d4bb4f1365",
+      "registrationRevision": 42,
+      "workspaceId": "pw_3d1273af6d4fe7d9"
+    }
+  ]
+}

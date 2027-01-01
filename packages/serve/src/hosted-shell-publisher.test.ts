@@ -31,6 +31,8 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/resource-tool-result-store.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { ManagedShellCaptureSink } from './managed-runtime-tool-executor.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
+import { verifyWorkspaceRestore } from './hosted-harness-session/workspace-restore.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
 import {
   boundedShellPreview,
@@ -465,6 +467,55 @@ it('retains the accepted prefix when a producer holds a pipe past the drain boun
     }),
   ).toEqual({ status: 'ok', result: bytes });
   await reader.close();
+});
+
+it('loads a Session whose receipt says that incomplete output was not admitted', async () => {
+  const { registry, request, resources } = await fixture();
+  const { sink, identity } = await registry.prepare(request);
+  physical(sink);
+  await sink.write('stdout', Buffer.from('started'));
+  await Promise.all([
+    sink.finish('stdout', false),
+    sink.finish('stderr', true),
+  ]);
+  const envelope = await sink.finalize('success', [{ text: 'started' }]);
+  expect(envelope.capture?.captureStatus).toBe('partial');
+  await registry.accept(identity, envelope);
+
+  const { authority, resources: saved } = session!;
+  const read = saved.read.bind(saved);
+  vi.spyOn(saved, 'read').mockImplementation((ref) =>
+    ref.kind === 'managed-tool-result-manifest'
+      ? resources.read(ref)
+      : read(ref),
+  );
+  const verify = () =>
+    verifyWorkspaceRestore(
+      { managed: session } as HostedSession,
+      new Map(),
+      resources,
+      authority.committedSequence,
+    );
+  await expect(verify()).resolves.toBe(false);
+
+  const events = authority.eventsInSequenceRange.bind(authority);
+  vi.spyOn(authority, 'eventsInSequenceRange').mockImplementation(
+    (from, through) =>
+      events(from, through).map((event) =>
+        event.kind === 'tool.receipt'
+          ? {
+              ...event,
+              payload: {
+                ...event.payload,
+                resultRef: envelope.capture!.manifest as never,
+              },
+            }
+          : event,
+      ),
+  );
+  await expect(verify()).rejects.toThrow(
+    'Hosted tool result capture is incomplete.',
+  );
 });
 
 it('refuses missing registration and immutable descriptor changes', async () => {

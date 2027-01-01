@@ -367,7 +367,6 @@ async function readBoundedResponseText(
 export async function bindManagedLocalChannelWorkspaces(
   input: BindManagedLocalChannelWorkspacesInput,
 ): Promise<Map<string, ManagedLocalWorkspaceBinding>> {
-  const fetchImpl = input.fetchImpl ?? fetch;
   const realpathImpl = input.realpathImpl ?? realpath;
   const byChannel = new Map<string, ManagedLocalWorkspaceBinding>();
   const byCanonicalPath = new Map<string, ManagedLocalWorkspaceBinding>();
@@ -403,76 +402,93 @@ export async function bindManagedLocalChannelWorkspaces(
       byChannel.set(channel.name, cached);
       continue;
     }
-    const body = Buffer.from(
-      JSON.stringify({
-        displayName: sanitizeWorkspaceDisplayName(canonicalCwd),
-        idempotencyKey: `managed-local-channel-ws-${createHash('sha256')
-          .update(canonicalCwd)
-          .digest('hex')
-          .slice(0, 32)}`,
-        localPath: canonicalCwd,
-      }),
+    const binding = await admitManagedLocalWorkspace(
+      input,
+      canonicalCwd,
+      channel.name,
+      !mustBindLocalPath,
     );
-    const response = await fetchImpl(
-      `${input.javaUrl}${WORKSPACE_CREATE_ROUTE}`,
-      {
-        method: 'POST',
-        headers: {
-          ...signedManagedHeaders({
-            method: 'POST',
-            path: WORKSPACE_CREATE_ROUTE,
-            body,
-            signingKey: input.signingKey,
-            tenantId: input.tenantId,
-            actorId: input.actorId,
-          }),
-          'Content-Type': 'application/json',
-        },
-        body,
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
-    const { text, truncated } = await readBoundedResponseText(
-      response,
-      MAX_WORKSPACE_ADMISSION_RESPONSE_BYTES,
-    );
-    if (!response.ok) {
-      if (
-        !mustBindLocalPath &&
-        isInvalidLocalDirectoryError(response.status, text, truncated)
-      ) {
-        writeStderrLine(
-          `qwen serve --managed: channel "${channel.name}" launch directory "${canonicalCwd}" is outside Managed local-import roots; binding to the default Managed workspace.`,
-        );
-        byChannel.set(channel.name, input.defaultWorkspace);
-        continue;
-      }
-      const preview = text.slice(
-        0,
-        MAX_WORKSPACE_ADMISSION_ERROR_PREVIEW_CHARS,
+    if (!binding) {
+      writeStderrLine(
+        `qwen serve --managed: channel "${channel.name}" launch directory "${canonicalCwd}" is outside Managed local-import roots; binding to the default Managed workspace.`,
       );
-      throw new Error(
-        `Channel "${channel.name}" workspace admission for "${canonicalCwd}" failed (${response.status}): ${preview}`,
-      );
+      byChannel.set(channel.name, input.defaultWorkspace);
+      continue;
     }
-    if (truncated) {
-      throw new Error(
-        `Channel "${channel.name}" workspace admission response exceeded ${MAX_WORKSPACE_ADMISSION_RESPONSE_BYTES} bytes.`,
-      );
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error(
-        `Channel "${channel.name}" workspace admission returned invalid JSON.`,
-      );
-    }
-    const binding = parseManagedLocalWorkspaceSummary(parsed);
     byCanonicalPath.set(canonicalCwd, binding);
     byChannel.set(channel.name, binding);
   }
   return byChannel;
+}
+
+export async function admitManagedLocalWorkspace(
+  input: Pick<
+    BindManagedLocalChannelWorkspacesInput,
+    'javaUrl' | 'signingKey' | 'tenantId' | 'actorId' | 'fetchImpl'
+  >,
+  canonicalCwd: string,
+  channelName?: string,
+  allowFallback = false,
+): Promise<ManagedLocalWorkspaceBinding | undefined> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const label = channelName ? `Channel "${channelName}"` : '--workspace';
+  const body = Buffer.from(
+    JSON.stringify({
+      displayName: sanitizeWorkspaceDisplayName(canonicalCwd),
+      idempotencyKey: `managed-local-channel-ws-${createHash('sha256')
+        .update(canonicalCwd)
+        .digest('hex')
+        .slice(0, 32)}`,
+      localPath: canonicalCwd,
+    }),
+  );
+  const response = await fetchImpl(
+    `${input.javaUrl}${WORKSPACE_CREATE_ROUTE}`,
+    {
+      method: 'POST',
+      headers: {
+        ...signedManagedHeaders({
+          method: 'POST',
+          path: WORKSPACE_CREATE_ROUTE,
+          body,
+          signingKey: input.signingKey,
+          tenantId: input.tenantId,
+          actorId: input.actorId,
+        }),
+        'Content-Type': 'application/json',
+      },
+      body,
+      signal: AbortSignal.timeout(30_000),
+    },
+  );
+  const { text, truncated } = await readBoundedResponseText(
+    response,
+    MAX_WORKSPACE_ADMISSION_RESPONSE_BYTES,
+  );
+  if (!response.ok) {
+    if (
+      allowFallback &&
+      isInvalidLocalDirectoryError(response.status, text, truncated)
+    ) {
+      return undefined;
+    }
+    const preview = text.slice(0, MAX_WORKSPACE_ADMISSION_ERROR_PREVIEW_CHARS);
+    throw new Error(
+      `${label} workspace admission for "${canonicalCwd}" failed (${response.status}): ${preview}`,
+    );
+  }
+  if (truncated) {
+    throw new Error(
+      `${label} workspace admission response exceeded ${MAX_WORKSPACE_ADMISSION_RESPONSE_BYTES} bytes.`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${label} workspace admission returned invalid JSON.`);
+  }
+  return parseManagedLocalWorkspaceSummary(parsed);
 }
 
 function formatNonEnoentError(error: unknown): string | undefined {

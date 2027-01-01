@@ -8,8 +8,11 @@ import {
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import { DelimitedSelectionBar } from './SelectionBar';
 import { TooltipProvider } from '../ui/tooltip';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
+import { copyTableButton } from '../../test/copy-table-button';
+import { createDeferred } from '../../test/deferred';
 import {
   TableComposerProvider,
   TableSelectionAction,
@@ -31,6 +34,36 @@ const markdown = (
           <td>East</td>
           <td>8</td>
           <td>Not selected</td>
+        </tr>
+        <tr>
+          <td>West</td>
+          <td>3</td>
+          <td>Omitted note</td>
+        </tr>
+      </tbody>
+    </EnhancedMarkdownTable>
+  </div>
+);
+const markdownForLayout = (
+  <div data-message-row-key="msg:456">
+    <EnhancedMarkdownTable>
+      <thead>
+        <tr>
+          <th>City</th>
+          <th>Sales</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>East</td>
+          <td>8</td>
+          <td>Not selected</td>
+        </tr>
+        <tr>
+          <td>North</td>
+          <td>5</td>
+          <td>Kept note</td>
         </tr>
         <tr>
           <td>West</td>
@@ -145,14 +178,87 @@ function snapshot() {
   return JSON.parse(text.slice(text.indexOf('{'))) as unknown;
 }
 
+describe('selection statistics', () => {
+  const bar = () => container.querySelector('[data-table-statistics]');
+
+  it('copies only the summary, not raw cells or a chat draft', async () => {
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+    await render(markdown);
+    const grid = container.querySelector('[aria-description]')!;
+    key(grid, 'Enter');
+    expect(bar()).toBeNull();
+    key(grid, 'ArrowRight', true);
+    key(grid, 'ArrowDown', true);
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(writeText).toHaveBeenCalledWith(
+      'Selected 4\tNon-empty 4\tNumeric 2\tBlank 0\tSum 11\tAverage 5.5\tMin 3\tMax 8',
+    );
+    expect(editor.addTags).not.toHaveBeenCalled();
+    key(grid, 'Escape');
+    expect(bar()).toBeNull();
+  });
+
+  it('keeps the preview scope in the clipboard and discards over-budget metrics', async () => {
+    const selection = {
+      source: 'CSV' as const,
+      previewTruncated: true,
+      search: 'private',
+      rowCount: 2,
+      columns: [0],
+      value: (row: number) => (row ? '  ' : '0.1'),
+      heading: () => 'Sales',
+      sourceRow: (row: number) => row + 1,
+    };
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+    await render(<DelimitedSelectionBar selection={selection} />);
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(writeText).toHaveBeenCalledWith(
+      'Preview only · Filtered selection\tSelected 2\tNon-empty 1\tNumeric 1\tBlank 1\tSum 0.1\tAverage 0.1\tMin 0.1\tMax 0.1',
+    );
+    await render(
+      <DelimitedSelectionBar selection={{ ...selection, rowCount: 25001 }} />,
+    );
+    expect(bar()?.textContent).toContain('Selection too large');
+    expect(bar()?.textContent).not.toContain('Sum');
+    expect(bar()?.querySelector('button')).toBeNull();
+  });
+
+  it('limits TSV statistics to the explicit filtered range and reports copy failure', async () => {
+    await render(file);
+    search('ok');
+    expect(bar()).toBeNull();
+    const cell =
+      container.querySelector<HTMLTableCellElement>('td[data-col="1"]')!;
+    act(() => cell.click());
+    key(cell, 'ArrowDown', true);
+    expect(bar()?.textContent).toContain('Filtered selection');
+    expect(bar()?.textContent).toContain('Sum 11');
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(
+      new Error('denied'),
+    );
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(bar()?.textContent).toContain('Could not copy');
+    search('North');
+    expect(bar()).toBeNull();
+  });
+});
+
 describe('table draft references', () => {
   it('selects a rectangle by keyboard, keeps only the selected columns and focuses the original editor', async () => {
     await render(markdown);
     expect(button()).toBeUndefined();
     const scroller = container.querySelector('[aria-description]')!;
+    const targetCell = scroller.querySelector<HTMLElement>(
+      'td[data-row-index="1"][data-column-index="1"]',
+    )!;
+    targetCell.scrollIntoView = vi.fn();
     key(scroller, 'Enter');
     key(scroller, 'ArrowDown', true);
     key(scroller, 'ArrowRight', true);
+    expect(targetCell.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      block: 'nearest',
+      inline: 'nearest',
+    });
     act(() => button()!.click());
     expect(snapshot()).toMatchObject({
       source: 'Markdown',
@@ -171,22 +277,142 @@ describe('table draft references', () => {
     expect(button()).toBeUndefined();
   });
 
-  it('keeps Markdown sorting but clears the selection when the composer returns', async () => {
-    await render(markdown);
+  it('keeps Markdown sorting, filters and column settings while clearing the selection when the composer returns', async () => {
+    await render(markdownForLayout);
     const sort = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Sort by Sales"]',
     )!;
     act(() => sort.click());
+
+    const filter = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Filter City"]',
+    )!;
+    act(() => filter.click());
+    const eastOption = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-name^="markdown-table-filter-option-0-"]',
+      ),
+    ].find((option) => option.parentElement?.textContent?.includes('East'))!;
+    expect(eastOption).toBeDefined();
+    act(() => eastOption.click());
+    const confirm = [
+      ...document.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((button) => button.textContent === 'Confirm')!;
+    expect(confirm).toBeDefined();
+    act(() => confirm.click());
+
+    const customColumns = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((button) => button.textContent === 'Custom columns')!;
+    act(() => customColumns.click());
+    const notesLabel = [
+      ...document.querySelectorAll<HTMLLabelElement>('label'),
+    ].find((label) => label.textContent === 'Notes')!;
+    expect(notesLabel).toBeDefined();
+    const notesCheckbox = document.getElementById(
+      notesLabel.htmlFor,
+    ) as HTMLButtonElement;
+    act(() => notesCheckbox.click());
+    act(() =>
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      ),
+    );
+
     const scroller = container.querySelector('[aria-description]')!;
     key(scroller, 'Enter');
     expect(button()).toBeDefined();
-    expect(container.querySelector('tbody tr')?.textContent).toContain('West');
+    expect(
+      container.querySelectorAll('td[class*="selectedCell"]'),
+    ).toHaveLength(1);
+    expect(
+      container.querySelector('th[aria-sort="ascending"]')?.textContent,
+    ).toContain('Sales');
+    const visibleRows = () =>
+      [...container.querySelectorAll('tbody tr')]
+        .map((row) => row.textContent ?? '')
+        .filter((text) => /East|West|North/.test(text));
+    expect(visibleRows()).toEqual([
+      expect.stringContaining('West'),
+      expect.stringContaining('North'),
+    ]);
+    expect(container.textContent).toContain('2/3 rows');
+    key(scroller, 'ArrowRight');
+    key(scroller, 'ArrowDown', true);
+    const stats = container.querySelector('[data-table-statistics]');
+    expect(stats?.textContent).toContain('Filtered selection');
+    expect(stats?.textContent).toContain('Sum 8');
 
-    await render(markdown, 'interactive', false);
-    await render(markdown);
-    expect(button()).toBeUndefined();
-    expect(container.querySelector('tbody tr')?.textContent).toContain('West');
+    await render(markdownForLayout, 'interactive', false);
+    await render(markdownForLayout);
+    expect(button()?.textContent).toContain('filtered');
+    expect(
+      container.querySelectorAll('td[class*="selectedCell"]'),
+    ).toHaveLength(0);
+    expect(
+      container.querySelector('th[aria-sort="ascending"]')?.textContent,
+    ).toContain('Sales');
+    expect(visibleRows()).toEqual([
+      expect.stringContaining('West'),
+      expect.stringContaining('North'),
+    ]);
+    expect(container.textContent).toContain('2/3 rows');
+    expect(container.querySelector('thead')?.textContent).not.toContain(
+      'Notes',
+    );
     expect(container.querySelector('[aria-description]')).toBe(scroller);
+  });
+
+  it('clears copied feedback and the active column highlight when the composer scope changes', async () => {
+    await render(markdown);
+    const copyButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy"]',
+    )!;
+    act(() => {
+      copyButton.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      copyButton.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      copyButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const copyItem = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+      .filter((item) => item.textContent === 'Copy text')
+      .at(-1)!;
+    expect(copyItem).toBeDefined();
+    act(() => {
+      copyItem.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      copyItem.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Copied');
+
+    const header = container.querySelector<HTMLTableCellElement>(
+      'thead th[aria-sort]',
+    )!;
+    act(() =>
+      header.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+        }),
+      ),
+    );
+    expect(
+      container.querySelector('th[class*="activeHeaderCell"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('Copied');
+
+    target = { ...target, scope: 'another/session' };
+    await render(markdown);
+
+    expect(container.textContent).not.toContain('Copied');
+    expect(container.querySelector('th[class*="activeHeaderCell"]')).toBeNull();
   });
 
   it('stops an active drag when the composer scope changes', async () => {
@@ -474,6 +700,62 @@ describe('table draft references', () => {
     await render(file);
     expect(button()).toBeUndefined();
     expect(container.querySelector('td[data-selected=true]')).toBeNull();
+  });
+
+  it('clears CSV copy confirmation when the composer scope changes', async () => {
+    vi.spyOn(navigator.clipboard, 'writeText');
+    const preview = (
+      <DelimitedTablePreview
+        workspacePath="data/sales.csv"
+        artifactVersion="v1"
+        previewContent={'A,B\n1,2\n3,4'}
+      />
+    );
+    await render(preview);
+    const copyButton = () => copyTableButton(container);
+    await act(async () => {
+      copyButton().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyButton().textContent).toBe('Copied');
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+      'A\tB\n1\t2\n3\t4',
+    );
+
+    target = { ...target, scope: 'another/session' };
+    await render(preview);
+
+    expect(copyButton().textContent).toBe('Copy table');
+
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    )!;
+    const writeDone = createDeferred<void>();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn(() => writeDone.promise) },
+    });
+    try {
+      await act(async () => {
+        copyButton().click();
+        await Promise.resolve();
+      });
+      expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+        'A\tB\n1\t2\n3\t4',
+      );
+      target = { ...target, scope: 'workspace/session' };
+      await render(preview);
+      await act(async () => {
+        writeDone.resolve();
+        await writeDone.promise;
+        await Promise.resolve();
+      });
+      expect(copyButton().textContent).toBe('Copy table');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
+    }
   });
 
   it('drops a queued CSV keyboard focus when the composer scope changes', async () => {

@@ -49,9 +49,11 @@ export interface HostedEventIngest {
   pause(): Promise<void>;
   /** Drains committed events after pause and before sealing the writer. */
   flush(): Promise<void>;
-  /** After a clean seal: posts the remaining tail with the park marker. */
-  park(): Promise<void>;
+  /** After a clean seal: posts the remaining tail with the end marker. */
+  park(end?: 'parked' | 'handed_over'): Promise<void>;
   stop(): void;
+  /** Pushes the rest of the Turn from a Session that replaced this one. */
+  continueIn(session: HostedSession): void;
 }
 
 export function startHostedEventIngest(options: {
@@ -154,7 +156,7 @@ export function startHostedEventIngest(options: {
     promptId,
     data: {
       sessionId,
-      update: {
+      update: delta.toolUpdate ?? {
         sessionUpdate:
           delta.kind === 'thought'
             ? 'agent_thought_chunk'
@@ -442,7 +444,7 @@ export function startHostedEventIngest(options: {
         );
       }
     },
-    async park() {
+    async park(end = 'parked') {
       await handle.pause();
       if (stopped) return;
       try {
@@ -460,7 +462,7 @@ export function startHostedEventIngest(options: {
                   afterSequence: cursor,
                   throughSequence: through,
                   events,
-                  end: 'parked',
+                  end,
                 },
                 sentDeltaThrough,
               );
@@ -488,6 +490,13 @@ export function startHostedEventIngest(options: {
       }
     },
     stop,
+    continueIn(next) {
+      startHostedEventIngest({
+        ...options,
+        session: next,
+        afterSequence: cursor,
+      });
+    },
   };
 
   session.eventIngests?.get(promptId)?.stop();

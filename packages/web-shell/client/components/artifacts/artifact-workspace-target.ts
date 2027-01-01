@@ -17,6 +17,7 @@ import type {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useEffect, useMemo, useRef } from 'react';
 import type { FileUploadClient } from '../../hooks/useFileUpload';
+import type { WorkspaceFileEdit } from './workspace-file-edit.js';
 
 export type ArtifactWorkspaceActions = Pick<
   DaemonWorkspaceActions,
@@ -52,6 +53,7 @@ export interface ArtifactWorkspaceTarget {
   workspaceId?: string;
   primary?: boolean;
   actions: ArtifactWorkspaceActions;
+  edit?: WorkspaceFileEdit;
 }
 
 export function resolveArtifactWorkspaceOwner(

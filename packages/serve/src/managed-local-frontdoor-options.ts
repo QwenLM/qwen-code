@@ -77,6 +77,7 @@ export interface ManagedLocalServeOptions
   port: number;
   hostname?: string;
   managedOnly?: boolean;
+  team?: boolean;
   resetLocalStorage?: boolean;
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
@@ -103,6 +104,7 @@ const ALWAYS_TRUE_MANAGED_FLAGS = new Set([
 
 export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--managed',
+  '--team',
   '--managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
@@ -127,10 +129,13 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--token-qr',
   '--no-token-qr',
   '--channel',
+  '--workspace',
 ]);
 
 export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
+  '--backup-config',
   '--managed',
+  '--team',
   '--managed-only',
   '--no-managed-only',
   '--managed-data-dir',
@@ -200,7 +205,6 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
 const LEGACY_DAEMON_OPTION_FLAGS: ReadonlyArray<
   readonly [keyof ManagedLocalServeOptions, string]
 > = [
-  ['workspace', '--workspace'],
   ['conversationsDir', '--conversations-dir'],
   ['openaiLoggingDir', '--openai-logging-dir'],
   ['maxSessions', '--max-sessions'],
@@ -269,6 +273,13 @@ const CONFLICTING_FLAG_HINTS: Readonly<Record<string, string>> = {
     'bind the primary front door directly with --hostname and --tls-cert/--tls-key.',
   '--local-control-address':
     'bind the primary front door directly with --hostname and --tls-cert/--tls-key.',
+  '--standby-only':
+    'standby-only tenantless pool mode is not supported with --managed.',
+  '--no-standby-only':
+    'standby-only tenantless pool mode is not supported with --managed.',
+  '--standby-pool-size': 'standby pool sizing is not supported with --managed.',
+  '--standby-replenish':
+    'standby replenishment tuning is not supported with --managed.',
 };
 
 function unsupportedFlagMessage(flag: string): string {
@@ -280,6 +291,44 @@ function unsupportedFlagMessage(flag: string): string {
 
 function unsupportedManagedOnlyFlagMessage(flag: string): string {
   return `${flag} is not supported with --managed-only because --managed-only does not start the legacy Local Daemon.`;
+}
+
+export const MANAGED_SECURITY_PROFILE_KEY =
+  'QWEN_MANAGED_AGENT_SECURITY_PROFILE';
+
+export function resolveManagedLocalSecurityProfile(
+  env: NodeJS.ProcessEnv,
+  hostname: string,
+  team = false,
+  channels = false,
+) {
+  const profile =
+    env[MANAGED_SECURITY_PROFILE_KEY] ?? (team ? 'trusted-local' : undefined);
+  if (
+    Object.keys(env).some(
+      (key) =>
+        key !== MANAGED_SECURITY_PROFILE_KEY &&
+        key.replace(/[._-]/g, '').toUpperCase() ===
+          'QWENMANAGEDAGENTSECURITYPROFILE',
+    )
+  ) {
+    throw new Error(
+      'Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup.',
+    );
+  }
+  if (profile === undefined) return undefined;
+  if (profile === 'enterprise' || profile === 'untrusted-saas') {
+    throw new Error('Shared Managed security profiles are not supported.');
+  }
+  if (profile !== 'trusted-local') {
+    throw new Error('Unknown Managed security profile.');
+  }
+  if (!['127.0.0.1', '::1', '[::1]'].includes(hostname) || channels) {
+    throw new Error(
+      'trusted-local requires a literal loopback front door without Channels.',
+    );
+  }
+  return profile;
 }
 
 export function validateManagedLocalFlags(args: readonly string[]): void {
@@ -320,7 +369,23 @@ export function validateManagedLocalFlags(args: readonly string[]): void {
     }
     seenFlags.push(flag);
   }
-  if (managedOnlyEnabled) {
+  const team = seenFlags.includes('--team');
+  if (
+    team &&
+    args.some(
+      (arg, index) =>
+        arg === '--no-managed-only' ||
+        arg.toLowerCase() === '--managed-only=false' ||
+        ((arg === '--managed-only' || arg === '--team') &&
+          args[index + 1]?.toLowerCase() === 'false') ||
+        (arg.startsWith('--team=') && arg !== '--team=true'),
+    )
+  ) {
+    throw new Error(
+      '--team requires Managed-only mode. Use --team without a value.',
+    );
+  }
+  if (managedOnlyEnabled || team) {
     for (const flag of seenFlags) {
       if (flag === '--no-managed-only') continue;
       if (!SUPPORTED_MANAGED_ONLY_FLAGS.has(flag)) {
@@ -405,7 +470,7 @@ export function resolveManagedLocalFrontDoorToken(
 
 export function normalizeManagedLocalWorkspace(
   workspace: string | string[] | undefined,
-  fallbackCwd: string = process.cwd(),
+  fallbackCwd: string | string[] = process.cwd(),
 ): string | string[] {
   if (workspace === undefined) return fallbackCwd;
   const entries = Array.isArray(workspace) ? workspace : [workspace];
@@ -446,6 +511,11 @@ export function validateManagedLocalFrontDoorConfig(
   dataDirectory?: string;
   workspace: string | string[];
 } {
+  if (options.team && (!options.managedOnly || options.resetLocalStorage)) {
+    throw new Error(
+      '--team requires Managed-only mode without --reset-local-storage.',
+    );
+  }
   const hostname = normalizeManagedLocalHostname(options.hostname);
   assertServeHostnameSyntax(hostname);
   const approvalMode = parseManagedLocalApprovalMode(options.approvalMode);
@@ -456,8 +526,27 @@ export function validateManagedLocalFrontDoorConfig(
     options.tlsCert,
     options.tlsKey,
   );
+  if (options.team && tlsCert) {
+    throw new Error(
+      '--team supports loopback HTTP only; do not combine it with --tls-cert/--tls-key.',
+    );
+  }
+  if (options.team && (options.allowOrigins?.length ?? 0) > 0) {
+    throw new Error(
+      '--allow-origin is not supported with --team; team mode accepts same-origin requests only.',
+    );
+  }
   const explicitToken = validateExplicitManagedLocalToken(options.token);
   if (options.managedOnly) {
+    const entries =
+      typeof options.workspace === 'string'
+        ? [options.workspace]
+        : (options.workspace ?? []);
+    if (entries.some((entry) => entry !== entry.trim())) {
+      throw new Error(
+        '--workspace must not have leading or trailing whitespace.',
+      );
+    }
     for (const [key, flag] of LEGACY_DAEMON_OPTION_FLAGS) {
       const value = options[key];
       if (value === undefined) continue;
@@ -476,7 +565,7 @@ export function validateManagedLocalFrontDoorConfig(
       ...(tlsKey !== undefined ? { tlsKey } : {}),
       ...(explicitToken !== undefined ? { explicitToken } : {}),
       ...(dataDirectory !== undefined ? { dataDirectory } : {}),
-      workspace: fallbackCwd,
+      workspace: normalizeManagedLocalWorkspace(options.workspace, []),
     };
   }
   const workspace = normalizeManagedLocalWorkspace(
@@ -505,12 +594,6 @@ export function validateManagedLocalFrontDoorConfig(
 function assertNoLegacyDaemonArgvForManagedOnly(
   argv: ManagedLocalCliArgv,
 ): void {
-  const hasWorkspace = Array.isArray(argv.workspace)
-    ? argv.workspace.length > 0
-    : argv.workspace !== undefined;
-  if (hasWorkspace) {
-    throw new Error(unsupportedManagedOnlyFlagMessage('--workspace'));
-  }
   const hasOpenAILoggingDir = Array.isArray(argv['openai-logging-dir'])
     ? argv['openai-logging-dir'].length > 0
     : argv['openai-logging-dir'] !== undefined;
@@ -547,11 +630,16 @@ function assertNoLegacyDaemonArgvForManagedOnly(
     ['rate-limit-mutation', '--rate-limit-mutation'],
     ['rate-limit-read', '--rate-limit-read'],
     ['rate-limit-window-ms', '--rate-limit-window-ms'],
+    ['standby-pool-size', '--standby-pool-size'],
+    ['standby-replenish', '--standby-replenish'],
   ];
   for (const [key, flag] of optionalLegacyArgvFlags) {
     if (argv[key] !== undefined) {
       throw new Error(unsupportedManagedOnlyFlagMessage(flag));
     }
+  }
+  if (argv['standby-only']) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--standby-only'));
   }
   if (argv['rate-limit'] !== undefined) {
     throw new Error(
@@ -716,12 +804,14 @@ export function buildManagedLocalServeOptionsFromArgv(
     argv['managed-approval-mode'],
   );
 
-  if (argv['managed-only'] === true) {
+  if (argv['managed-only'] === true || argv.team) {
     assertNoLegacyDaemonArgvForManagedOnly(argv);
     const managedOnlyOptions: ManagedLocalServeOptions = {
       port: argv.port,
       hostname: argv.hostname,
       managedOnly: true,
+      ...(argv.team ? { team: true } : {}),
+      ...(argv.workspace !== undefined ? { workspace: argv.workspace } : {}),
       ...(argv['reset-local-storage'] === true
         ? { resetLocalStorage: true }
         : {}),
@@ -766,6 +856,16 @@ export function buildManagedLocalServeOptionsFromArgv(
         ? { dataDirectory: validated.dataDirectory }
         : {}),
     };
+  }
+
+  if (argv['standby-only']) {
+    throw new Error(unsupportedFlagMessage('--standby-only'));
+  }
+  if (argv['standby-pool-size'] !== undefined) {
+    throw new Error(unsupportedFlagMessage('--standby-pool-size'));
+  }
+  if (argv['standby-replenish'] !== undefined) {
+    throw new Error(unsupportedFlagMessage('--standby-replenish'));
   }
 
   const rawOpenAILoggingDir = argv['openai-logging-dir'];

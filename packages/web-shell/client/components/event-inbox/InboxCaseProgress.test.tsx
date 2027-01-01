@@ -261,7 +261,7 @@ describe('InboxCaseProgress', () => {
     expect(summary()).not.toMatch(/Delivery uncertain/);
     fireEvent.click(screen.getByText('History'));
     expect(container.querySelectorAll('details li')).toHaveLength(2);
-    expect(container.textContent).toContain('dispatch_failed');
+    expect(container.textContent).toContain('Dispatch failed');
 
     const cancelled = { ...item, state: 'cancelled' as const, revision: 7 };
     rerender(
@@ -276,7 +276,7 @@ describe('InboxCaseProgress', () => {
     expect(container.querySelectorAll('details li')).toHaveLength(3);
     expect(container.textContent).toContain('intent');
     expect(container.textContent).toContain('cancel');
-    expect(container.textContent).toContain('dispatch_failed');
+    expect(container.textContent).toContain('Dispatch failed');
   });
 
   it('ties past acceptance to the same decision and resets the disclosure on case change', () => {

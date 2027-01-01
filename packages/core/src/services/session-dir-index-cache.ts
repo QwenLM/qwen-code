@@ -253,40 +253,61 @@ export async function lookupCachedSessionIdInChatsDirs(
     candidateSessionId: string,
   ) => Promise<'active' | 'archived' | 'conflict' | undefined>,
   nowMs: () => number = Date.now,
+  extraActiveDir?: string,
+  extraArchivedDir?: string,
 ): Promise<CachedSessionIdLookupResult> {
   const expectedFileName = `${sessionId}.jsonl`;
   if (!SESSION_FILE_PATTERN.test(expectedFileName)) {
     return { kind: 'resolved', sessionId: undefined };
   }
 
-  const [activeIndex, archivedIndex] = await Promise.all([
-    readChatsDirIndex(activeDir, nowMs),
-    readChatsDirIndex(archivedDir, nowMs),
-  ]);
+  const [activeIndex, archivedIndex, extraActiveIndex, extraArchivedIndex] =
+    await Promise.all([
+      readChatsDirIndex(activeDir, nowMs),
+      readChatsDirIndex(archivedDir, nowMs),
+      extraActiveDir && extraActiveDir !== activeDir
+        ? readChatsDirIndex(extraActiveDir, nowMs)
+        : Promise.resolve<ChatsDirIndexResult>({ kind: 'missing' }),
+      extraArchivedDir && extraArchivedDir !== archivedDir
+        ? readChatsDirIndex(extraArchivedDir, nowMs)
+        : Promise.resolve<ChatsDirIndexResult>({ kind: 'missing' }),
+    ]);
   if (
     activeIndex.kind === 'uncacheable' ||
-    archivedIndex.kind === 'uncacheable'
+    archivedIndex.kind === 'uncacheable' ||
+    extraActiveIndex.kind === 'uncacheable' ||
+    extraArchivedIndex.kind === 'uncacheable'
   ) {
     return { kind: 'fallback' };
   }
 
   const expectedLower = expectedFileName.toLowerCase();
-  const activeMatches =
-    activeIndex.kind === 'indexed'
+  const activeMatchSet = new Set<string>([
+    ...(activeIndex.kind === 'indexed'
       ? (activeIndex.filesByLower.get(expectedLower) ?? [])
-      : [];
-  const archivedMatches =
-    archivedIndex.kind === 'indexed'
+      : []),
+    ...(extraActiveIndex.kind === 'indexed'
+      ? (extraActiveIndex.filesByLower.get(expectedLower) ?? [])
+      : []),
+  ]);
+  const activeMatches = [...activeMatchSet];
+  const archivedMatchSet = new Set<string>([
+    ...(archivedIndex.kind === 'indexed'
       ? (archivedIndex.filesByLower.get(expectedLower) ?? [])
-      : [];
+      : []),
+    ...(extraArchivedIndex.kind === 'indexed'
+      ? (extraArchivedIndex.filesByLower.get(expectedLower) ?? [])
+      : []),
+  ]);
+  const archivedMatches = [...archivedMatchSet];
   const totalMatches = activeMatches.length + archivedMatches.length;
 
   if (totalMatches === 0) {
-    // Only short-circuit a miss when `activeDir` was actually stat'd and
-    // indexed on disk; when `activeDir` is missing, fall through so callers
-    // (and tests mocking `fs.promises.readdir` without on-disk dirs) run the
-    // authoritative readdir path.
-    return activeIndex.kind === 'indexed'
+    // Only short-circuit a miss when at least one active dir was actually
+    // stat'd and indexed on disk; when both are missing, fall through so
+    // callers (and tests mocking `fs.promises.readdir` without on-disk dirs)
+    // run the authoritative readdir path.
+    return activeIndex.kind === 'indexed' || extraActiveIndex.kind === 'indexed'
       ? { kind: 'resolved', sessionId: undefined }
       : { kind: 'fallback' };
   }

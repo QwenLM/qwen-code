@@ -65,7 +65,7 @@ Extend `packages/serve/src/inbox/collector.ts` to notify the runner on changes. 
 
 ## HTTP and TypeScript SDK (S1, S3, S6, S7)
 
-Add under `/daemon/inbox/agent` in `serve/routes/inbox-agent.ts` with `strictGate`, primary credentials and `no-store`. Process-global control; recheck workspace visibility on every read and mutation. `packages/sdk-typescript/src/daemon/DaemonClient.ts` validates responses and accepts a trailing optional `AbortSignal`. Existing methods remain unchanged. Below, `SettingsView` = `{revision, settings, workspaceIds, modelServiceIds}` with available ids filtered to authorized choices.
+Add under `/daemon/inbox/agent` in `serve/routes/inbox-agent.ts` with `strictGate`, primary credentials and `no-store`. Process-global control; recheck workspace visibility on every read and mutation. `packages/sdk-typescript/src/daemon/DaemonClient.ts` validates responses and accepts a trailing optional `AbortSignal`. Existing methods remain unchanged. Below, `SettingsView` = `{revision, settings, workspaceIds, modelServiceIds, unavailableModels?}` with available ids filtered to authorized choices; `unavailableModels` carries the saved mode and missing decision/execution model IDs when a revoked model temporarily yields an effective `off` state (see [Inbox M1](inbox-m1-model-pools.md)).
 
 - `GET /settings` → `getInboxAgentSettings()` → `SettingsView`.
 - `PATCH /settings` → `updateInboxAgentSettings({revision, settings})` → `SettingsView`. Replace the complete settings object atomically before activation; invalidate old decisions.

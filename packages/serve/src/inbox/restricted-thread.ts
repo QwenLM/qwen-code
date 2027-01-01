@@ -11,7 +11,13 @@ import { Readable, Writable } from 'node:stream';
 import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
 import {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  parseModelRouteHealthNotification,
+} from '@qwen-code/acp-bridge/status';
+import type { ModelRouteHealthListener } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
+import {
   isPromptLedgerTerminalRecord,
+  isUndeliveredInboxPrompt,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
@@ -58,6 +64,7 @@ export interface RestrictedThreadConnection {
   isClosed: () => boolean;
   run: <T>(
     operation: (client: ClientSideConnection) => Promise<T>,
+    onModelRouteHealth?: ModelRouteHealthListener,
   ) => Promise<T>;
 }
 
@@ -219,6 +226,7 @@ async function connectRestrictedThreadImpl(
       });
       let closed = false;
       let active = false;
+      let healthListener: ModelRouteHealthListener | undefined;
       let locked = false;
       let finished = false;
       let spawnError: Error | undefined;
@@ -284,7 +292,17 @@ async function connectRestrictedThreadImpl(
         client = new ClientSideConnection(
           () => ({
             async sessionUpdate() {},
-            async extNotification() {},
+            async extNotification(method, params) {
+              if (
+                !active ||
+                closed ||
+                !healthListener ||
+                method !== MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD
+              )
+                return;
+              const event = parseModelRouteHealthNotification(params);
+              if (event?.sessionId === sessionId) healthListener(event);
+            },
             async requestPermission() {
               throw new Error('Permission unavailable');
             },
@@ -339,7 +357,10 @@ async function connectRestrictedThreadImpl(
         exited,
         isBusy: () => active,
         isClosed: () => closed,
-        async run<T>(operation: (client: ClientSideConnection) => Promise<T>) {
+        async run<T>(
+          operation: (client: ClientSideConnection) => Promise<T>,
+          onModelRouteHealth?: ModelRouteHealthListener,
+        ) {
           check(!closed && !locked && !active && child.connected);
           locked = true;
           slot.markActivityChanged();
@@ -359,8 +380,10 @@ async function connectRestrictedThreadImpl(
             },
           });
           try {
+            healthListener = onModelRouteHealth;
             return await operation(guardedClient);
           } finally {
+            healthListener = undefined;
             active = false;
             locked = false;
             slot.markActivityChanged();
@@ -547,14 +570,24 @@ export async function openRestrictedThread(
         { maxBytes: 1024 * 1024, strict: true },
       );
       const completedTurns = new Map<string, string>();
-      const completedPrompts = new Set<string>();
+      const terminalPrompts = new Set<string>();
+      const notDeliveredPrompts = new Map<string, 'error' | 'cancelled'>();
       for (const entry of ledger) {
+        if (!isPromptLedgerTerminalRecord(entry)) continue;
+        check(!terminalPrompts.has(entry.promptId));
+        terminalPrompts.add(entry.promptId);
+        if (isUndeliveredInboxPrompt(entry)) {
+          notDeliveredPrompts.set(entry.promptId, entry.terminal);
+          continue;
+        }
         if (
-          !isPromptLedgerTerminalRecord(entry) ||
-          entry.terminal !== 'completed'
+          entry.terminal === 'interrupted' &&
+          entry.code === 'daemon_lost' &&
+          entry.turnId === undefined
         ) {
           continue;
         }
+        check(entry.terminal === 'completed');
         const { promptId, turnId } = entry;
         check(
           typeof promptId === 'string' &&
@@ -562,11 +595,10 @@ export async function openRestrictedThread(
             typeof turnId === 'string' &&
             turnId.length > 0,
         );
-        check(!completedTurns.has(turnId) && !completedPrompts.has(promptId));
+        check(!completedTurns.has(turnId));
         completedTurns.set(turnId, promptId);
-        completedPrompts.add(promptId);
       }
-      turns.assertLedgerTurnIds(sessionId, completedTurns);
+      turns.assertLedgerTurnIds(sessionId, completedTurns, notDeliveredPrompts);
       for (const intent of store.journal(caseId).intents) {
         const receipt = intent.receipt;
         if (receipt?.sessionId !== sessionId || !receipt.turnId) continue;

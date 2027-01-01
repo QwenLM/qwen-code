@@ -2078,6 +2078,8 @@ describe('WebShellSidebar bind PR', () => {
           '/autofix-pr https://github.com/o/r/pull/309 --in-place --watch',
         sessionId: 's-hover',
         workspaceCwd: '/tmp/project',
+        failureFallback: 'Could not start /autofix-pr',
+        surfaceFailure: true,
       });
       expect(startInNewSession).not.toHaveBeenCalled();
 
