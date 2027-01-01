@@ -518,6 +518,9 @@ describe('report publication preflight', () => {
     ['Secret Name', 'sk-abcdefghijklmno'],
     ['Password History', 'AKIAIOSFODNN7EXA'],
     ['Secret Name', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0'],
+    ['Secret Name', 'P@ssw0rd'],
+    ['Secret Name', '9f8e7d6c5b4a3f2e1d0c9b8a7f6e'],
+    ['Secret Name', 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi'],
   ])(
     'blocks recognisable credentials under descriptive column %s / %s',
     (label, cell) => {
@@ -782,6 +785,19 @@ describe('report publication preflight', () => {
     ['API Key Owner', 'platform team'],
     ['Secret Manager', 'AWS Secrets Manager'],
     ['API Key Algorithm', 'bcrypt12'],
+    ['Secret Name', 'my app token'],
+    ['Secret Name', 'my app access token'],
+    ['Secret Name', 'managed by platform'],
+    ['Secret Name', 'webhook signing key'],
+    ['Secret Name', 'configured at deploy time'],
+    ['Secret Name', 'OAuth2.0'],
+    ['Token Notes', 'issued by the server'],
+    ['Password Notes', 'at least twelve characters'],
+    ['Password Notes', 'never reuse across accounts'],
+    ['Token Average', '128'],
+    ['Password Fingerprint', 'enabled'],
+    ['Secret Classification', 'internal'],
+    ['Credential Environment', 'production'],
     ['Token Lifetime', '30 days'],
     ['Password Expiry', '90 days'],
     ['Password Rotation Log', 'enabled'],
@@ -855,6 +871,72 @@ describe('report publication preflight', () => {
     expect(preview.html).toBe(renderReportHtml(doc));
   });
 
+  it('warns on extended metadata qualifier labels', () => {
+    for (const word of [
+      'breakdown',
+      'average',
+      'growth',
+      'trend',
+      'cap',
+      'threshold',
+      'attempts',
+      'revocation',
+      'escrow',
+      'hygiene',
+      'fingerprint',
+      'lineage',
+      'provenance',
+      'classification',
+      'environment',
+      'region',
+      'endpoint',
+      'latency',
+      'errors',
+      'failures',
+      'samples',
+      'records',
+      'metric',
+      'target',
+      'ceiling',
+      'floor',
+      'median',
+      'health',
+      'grade',
+      'level',
+    ]) {
+      const doc = {
+        ...report,
+        blocks: [
+          {
+            ...table,
+            columns: [
+              { key: 'A', label: `Password ${word}` },
+              table.columns[1],
+            ],
+            rows: [['fixture', 0]],
+          },
+        ],
+      };
+      const preview = new ReportPublicationPreflight().prepare(local, doc);
+      expect(preview.checks.blocks[0].sensitiveColumns).toEqual([0]);
+    }
+  });
+
+  it('blocks two-segment JWT under a neutral column label', () => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [
+          {
+            ...table,
+            columns: [{ key: 'A', label: 'Notes' }, table.columns[1]],
+            rows: [['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0', 0]],
+          },
+        ],
+      }),
+    ).toThrow(/^report-credential$/);
+  });
+
   it.each([
     ['Token budget', '500'],
     ['API key status', 'ok'],
@@ -880,6 +962,16 @@ describe('report publication preflight', () => {
     ['Token — estimated', '500'],
     ['Password (policy)', 'managed'],
     ['API Key (owner)', 'alice'],
+    ['Secret Name', 'my app token'],
+    ['Password Notes', 'reset by support'],
+    ['Credential Notes', 'managed by platform'],
+    ['Token Summary', 'used for embeddings'],
+    ['Secret Description', 'deployment webhook signing'],
+    ['Password Guidance', 'pick something memorable'],
+    ['Token History', 'rotated last month'],
+    ['Password History', 'none, Token usage: 128'],
+    ['Token Lifetime', '30 days, Token usage: 128'],
+    ['Secret Name', 'prod token, Token usage: 128'],
   ])('warns on metadata prose: %s: %s', (label, value) => {
     const doc = { ...report, description: label + ': ' + value };
     const preview = new ReportPublicationPreflight().prepare(local, doc);
