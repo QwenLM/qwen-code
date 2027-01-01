@@ -405,10 +405,42 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
     expect(polled.status).toBe(200);
     expect(polled.json['status']).toBe('pending');
     expect(polled.json['displayName']).toBe('EvilName');
-    // eslint-disable-next-line no-control-regex -- assert ANSI ESC never reaches clients
-    const hiddenChars = /[\u202a-\u202e\u2066-\u2069\u200b\x1b]/u;
-    expect(JSON.stringify(started.json)).not.toMatch(hiddenChars);
-    expect(JSON.stringify(polled.json)).not.toMatch(hiddenChars);
+
+    // Approve so the sanitized platform/clientVersion become observable through
+    // the node list (pairing responses only echo displayName).
+    const approved = await postJson(
+      `${gateway.publicUrl}/v1/personal-workers/device-codes/approve`,
+      { userCode: started.json['userCode'] },
+      actorHeaders('tenant-clean', 'alice', 'mgmt-secret'),
+    );
+    expect(approved.status).toBe(200);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode },
+    );
+    expect(enrolled.status).toBe(200);
+    expect(enrolled.json['status']).toBe('approved');
+    const nodesRes = await fetch(
+      `${gateway.publicUrl}/v1/personal-workers/nodes?includeRevoked=true`,
+      { headers: actorHeaders('tenant-clean', 'alice', 'mgmt-secret') },
+    );
+    expect(nodesRes.status).toBe(200);
+    const nodeList = (await nodesRes.json()) as {
+      nodes: Array<Record<string, unknown>>;
+    };
+    const saved = nodeList.nodes.find(
+      (node) => String(node['nodeId']) === String(enrolled.json['nodeId']),
+    );
+    expect(saved?.['displayName']).toBe('EvilName');
+    expect(saved?.['platform']).toBe('linux');
+    expect(saved?.['clientVersion']).toBe('0.35.0[31m');
+    const serializedNodes = JSON.stringify(nodeList);
+    for (const codePoint of [
+      0x061c, 0x200b, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+      0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff, 0x1b,
+    ]) {
+      expect(serializedNodes).not.toContain(String.fromCharCode(codePoint));
+    }
 
     const fallback = await postJson(
       `${gateway.publicUrl}/v1/worker/v1/pairing/start`,

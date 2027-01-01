@@ -14,6 +14,7 @@ import {
   formatWorkerVersionLabel,
   normalizeWorkerDisplayVersion,
 } from './compute-nodes/personal-worker-workspace-meta';
+import { compareSemver } from '../client-version-mismatch';
 
 interface WorkerStatus {
   paired: boolean;
@@ -238,11 +239,16 @@ export function ManagedLocalWorkerCard({
     ? (runningVersion ?? cliVersion)
     : cliVersion;
   const displayLabel = formatWorkerVersionLabel(displayVersion);
+  // Compare semantics, not raw strings, so `0.36.0+build` vs `0.36.0` (or a
+  // leading `v`) does not demand a restart that can never clear the hint.
+  const versionsDiffer =
+    runningVersion && cliVersion
+      ? runningVersion !== cliVersion
+        ? compareSemver(runningVersion, cliVersion) !== 0
+        : false
+      : false;
   const restartTargetLabel =
-    status?.running &&
-    runningVersion &&
-    cliVersion &&
-    runningVersion !== cliVersion
+    status?.running && versionsDiffer
       ? formatWorkerVersionLabel(cliVersion)
       : undefined;
   return (

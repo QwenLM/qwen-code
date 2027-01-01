@@ -403,7 +403,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                           <Badge
                             variant="outline"
                             title={versionLabel}
-                            className="font-mono tabular-nums"
+                            className="h-auto min-h-5 max-w-full whitespace-normal font-mono tabular-nums [overflow-wrap:anywhere]"
                             data-testid="workspace-remote-node-version"
                           >
                             <bdi dir="ltr">{versionLabel}</bdi>

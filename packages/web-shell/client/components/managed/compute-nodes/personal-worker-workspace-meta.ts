@@ -312,9 +312,12 @@ export function normalizeWorkerDisplayVersion(
   // Reject anything that is not a plain version-like token, so a truncated
   // ANSI escape (e.g. "0.35.1[31m") cannot masquerade as a version.
   if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(cleaned)) return undefined;
-  const stripped = /^[vV]\d/.test(cleaned) ? cleaned.slice(1) : cleaned;
+  // Strip any number of leading `v`/`V` markers so `vv0.35.1` and `vunknown`
+  // are normalized instead of rendering a doubled or bogus prefix.
+  const stripped = cleaned.replace(/^[vV]+(?=[0-9A-Za-z])/, '');
+  if (!stripped || /^[vV]+$/.test(stripped)) return undefined;
   if (isPlaceholderVersion(stripped)) return undefined;
-  if (/^[vV]$/.test(stripped)) return undefined;
+  if (/^(?:v|V)?unknown$/i.test(stripped)) return undefined;
   return stripped;
 }
 

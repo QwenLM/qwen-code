@@ -118,6 +118,20 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
     });
     expect(throwing.runtime?.hostCliVersion).toBe('0.30.8');
 
+    // Resolver returning undefined must fall back to the static value.
+    const resolverUndefined = await collectManagedLocalOpsStatus({
+      ...makeOptions(),
+      localOps: {
+        ...makeOptions().localOps!,
+        runtimeInfo: {
+          ...makeOptions().localOps!.runtimeInfo!,
+          hostCliVersion: '0.30.7',
+          resolveHostCliVersion: () => undefined,
+        },
+      },
+    });
+    expect(resolverUndefined.runtime?.hostCliVersion).toBe('0.30.7');
+
     const absent = await collectManagedLocalOpsStatus({
       ...makeOptions(),
       localOps: {
@@ -153,8 +167,8 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
     );
     const status = await collectManagedLocalOpsStatus(makeOptions());
     const versions = status.workers.items.map((item) => item.version);
-    expect(versions.length).toBeGreaterThan(0);
-    expect(versions.every((v) => Number.isInteger(v) && v >= 1)).toBe(true);
+    expect(versions).toHaveLength(2);
+    expect(versions.every((v) => v === 1)).toBe(true);
   });
 
   it('collects Actuator component details (redacted), Harness suspension/bootId, storage breakdown/backups, worker RSS/startedAt, and runtime config', async () => {

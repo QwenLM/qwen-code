@@ -577,24 +577,28 @@ if (action === 'connect') {
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect((await worker.status()).runningVersion).toBe('0.35.0-ipc');
 
-    // A stale event may still report the (per-child invariant) version, but it
-    // must not move the gateway state backwards.
+    // A stale event must still report the version (per-child invariant) but must
+    // not move the gateway state backwards. Use a NEW value so reverting the
+    // "version before staleness check" ordering fails this assertion.
+    const staleEcho = once(worker['child']!, 'message');
     worker['child']!.send({
       event: 'reconnecting',
       at: 1,
-      clientVersion: '0.35.0-ipc',
+      clientVersion: '0.35.1-stale',
     });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(await worker.status()).toMatchObject({
-      gatewayState: 'online',
-      runningVersion: '0.35.0-ipc',
+    await staleEcho;
+    await vi.waitFor(async () => {
+      expect(await worker.status()).toMatchObject({
+        gatewayState: 'online',
+        runningVersion: '0.35.1-stale',
+      });
     });
 
     currentCliVersion = '0.36.0';
     expect(await worker.status()).toMatchObject({
       running: true,
       cliVersion: '0.36.0',
-      runningVersion: '0.35.0-ipc',
+      runningVersion: '0.35.1-stale',
     });
 
     await worker.stop();
@@ -624,6 +628,28 @@ if (action === 'connect') {
       JSON.stringify({ name: 'other-app', version: '9.9.9' }),
     );
     expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
+
+    // Near-miss names must not be accepted.
+    for (const nearMiss of ['@qwen-code/qwen', '@qwen-code/qwen-code-']) {
+      await writeFile(
+        path.join(pkgRoot, 'package.json'),
+        JSON.stringify({ name: nearMiss, version: '9.9.9' }),
+      );
+      expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
+    }
+
+    // Every allowlisted CLI package name must resolve.
+    for (const allowedName of [
+      '@qwen-code/qwen-code',
+      '@qwen-code/cli',
+      '@qwen-code/qwen-code-next',
+    ]) {
+      await writeFile(
+        path.join(pkgRoot, 'package.json'),
+        JSON.stringify({ name: allowedName, version: '0.35.1' }),
+      );
+      expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
+    }
 
     await writeFile(
       path.join(pkgRoot, 'package.json'),

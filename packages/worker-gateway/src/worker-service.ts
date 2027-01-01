@@ -1289,7 +1289,7 @@ export class WorkerService {
       if (
         !name ||
         name.length > MAX_DISPLAY_NAME_LENGTH ||
-        /\p{Cc}/u.test(displayName)
+        DISALLOWED_DISPLAY_CONTROL_RE.test(displayName)
       ) {
         throw new GatewayError(
           400,
@@ -1732,8 +1732,11 @@ function sanitizeWorkspaceDisplayName(
   return cleanedBase || 'Local Workspace';
 }
 
+// Strips control characters, bidirectional overrides/isolates, and invisible
+// format characters that can spoof UI text. ZWJ/ZWNJ (U+200C/U+200D) and the
+// emoji TAG block are deliberately preserved so joined emoji and scripts survive.
 const DISALLOWED_DISPLAY_CONTROL_RE =
-  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+  /[\p{Cc}\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu;
 
 function sanitizeShort(value: string | undefined, maxLength: number): string {
   if (!value) {

@@ -6,6 +6,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
+import { isPlaceholderVersion } from '../client-version-mismatch';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import {
@@ -344,8 +345,10 @@ function Workers({
     version === 2
       ? t('managedLocalOps.workers.recordFormatCgroupV2')
       : t('managedLocalOps.workers.recordFormatV1', { version });
-  const expectedClientVersion =
-    status?.runtime?.hostCliVersion ?? status?.runtime?.cliVersion;
+  const expectedClientVersion = [
+    status?.runtime?.hostCliVersion,
+    status?.runtime?.cliVersion,
+  ].find((candidate) => !isPlaceholderVersion(candidate));
   const renderRecords = (group: typeof items, showPid: boolean) => (
     <ul className={`divide-y divide-border ${showPid ? 'px-3' : ''}`}>
       {group.map((item, index) => (
