@@ -157,13 +157,12 @@ export function TerminalPanel({
   >('connecting');
   const [exitCode, setExitCode] = useState('?');
   const [attempt, setAttempt] = useState(0);
-  const [runtimeAttempt, setRuntimeAttempt] = useState(0);
   const [term, setTerm] = useState<Terminal | null>(null);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
   const availability = useDaemonAvailabilityController();
-  const runtime = useTerminalRuntime(enabled, runtimeAttempt);
+  const runtime = useTerminalRuntime(enabled);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
@@ -502,7 +501,7 @@ export function TerminalPanel({
         </TerminalToolbar>
       )}
       {runtime === 'failed' && (
-        <Button size="xs" onClick={() => setRuntimeAttempt((n) => n + 1)}>
+        <Button size="xs" onClick={() => window.location.reload()}>
           {t('common.retry')}
         </Button>
       )}

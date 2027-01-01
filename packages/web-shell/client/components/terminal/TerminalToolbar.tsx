@@ -54,11 +54,15 @@ export function TerminalToolbar({
   const { t } = useI18n();
   const [searching, setSearching] = useState(false);
   const [preview, setPreview] = useState('');
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<{
+    key: string;
+    id: number;
+  } | null>(null);
   const [selected, setSelected] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
+  const feedbackSeq = useRef(0);
   const writable = active && status === 'connected';
 
   useLayoutEffect(() => {
@@ -71,7 +75,7 @@ export function TerminalToolbar({
 
   useEffect(() => {
     if (!feedback) return;
-    const timer = setTimeout(() => setFeedback(''), 2000);
+    const timer = setTimeout(() => setFeedback(null), 2000);
     return () => clearTimeout(timer);
   }, [feedback]);
 
@@ -84,23 +88,29 @@ export function TerminalToolbar({
     generation.current++;
   }
 
+  function notifyFeedback(key: string) {
+    feedbackSeq.current += 1;
+    setFeedback({ key, id: feedbackSeq.current });
+  }
+
   async function copy(text: string) {
     if (!text) return;
     try {
       await writeClipboardText(text);
-      setFeedback('terminal.surface.copied');
+      notifyFeedback('terminal.surface.copied');
     } catch {
-      setFeedback('terminal.surface.clipboard');
+      notifyFeedback('terminal.surface.clipboard');
     }
     term.focus();
   }
 
   function paste(text: string) {
-    if (!writable || !text || preview) return;
+    if (!writable || !text) return;
     if (/[\r\n]/.test(text)) {
       setPreview(text);
       return;
     }
+    if (preview) return;
     term.paste(text);
     term.focus();
   }
@@ -113,7 +123,7 @@ export function TerminalToolbar({
       if (request === generation.current) paste(text);
     } catch {
       if (request === generation.current)
-        setFeedback('terminal.surface.clipboard');
+        notifyFeedback('terminal.surface.clipboard');
     }
   }
 
@@ -125,7 +135,8 @@ export function TerminalToolbar({
   useLayoutEffect(() => {
     const element = term.element;
     if (!element || !active) return;
-    const scope = scopeRef?.current ?? element;
+    const terminalElement = element;
+    const scope = scopeRef?.current ?? terminalElement;
     function key(event: KeyboardEvent) {
       if (
         event.isComposing ||
@@ -133,10 +144,18 @@ export function TerminalToolbar({
         !(event.metaKey || (event.ctrlKey && event.shiftKey))
       )
         return;
+      const target = event.target;
+      const textEntryOutsideTerminal =
+        target instanceof HTMLElement &&
+        !terminalElement.contains(target) &&
+        target.closest('input, textarea, [contenteditable="true"]') !== null;
       const letter = event.key.toLowerCase();
       if (letter === 'f' || event.code === 'KeyF') {
         openSearch();
-      } else if (letter === 'c' || event.code === 'KeyC') {
+      } else if (
+        !textEntryOutsideTerminal &&
+        (letter === 'c' || event.code === 'KeyC')
+      ) {
         void copy(term.getSelection());
       } else {
         return;
@@ -159,8 +178,8 @@ export function TerminalToolbar({
   });
 
   useLayoutEffect(() => {
-    if (preview) cancel.current?.focus();
-    else if (searching && active) input.current?.focus();
+    if (searching && active) input.current?.focus();
+    else if (preview) cancel.current?.focus();
   }, [preview, searching, active, term]);
 
   function closeSearch() {
@@ -252,7 +271,7 @@ export function TerminalToolbar({
           </Button>
         </div>
       </div>
-      {feedback && <div role="status">{t(feedback)}</div>}
+      {feedback && <div role="status">{t(feedback.key)}</div>}
       {searching && (
         <TerminalSearch
           term={term}
