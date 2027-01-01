@@ -964,6 +964,7 @@ export const RU_PART3: Record<
   'sidebar.workspaceOrderError':
     'Не удалось загрузить или сохранить порядок рабочих областей. Обновите и повторите.',
   'sidebar.workspaceReadOnly': 'только чтение',
+  'sidebar.workspaceDiff': 'Изменения',
   'sidebar.workspaceTrustToOpen':
     'Чтобы открыть сессию, доверьтесь этой рабочей области.',
   'sidebar.addWorkspace': 'Добавить рабочую область',
@@ -1069,6 +1070,7 @@ export const RU_PART3: Record<
   'workspaceDirectories.removeFailed': 'Не удалось удалить каталог',
   'sidebar.removeWorkspace': 'Удалить рабочую область',
   'sidebar.workspaceActions': 'Действия рабочей области',
+  'sidebar.workerWorkspaceActions': 'Действия удалённой рабочей области',
   'sidebar.renameWorkspace': 'Переименовать…',
   'sidebar.renameWorkspaceTitle': 'Переименовать рабочую область',
   'sidebar.workspaceNamePrompt': 'Отображаемое имя',

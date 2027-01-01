@@ -86,15 +86,8 @@ async function validDiffPath(
   repoRoot: string,
   target: string,
 ): Promise<boolean> {
-  let file = repoRoot;
-  for (const segment of target.split('/')) {
-    file = path.join(file, segment);
-    const info = await stat(file);
-    if (!info || info.isFile()) return true;
-    if (!info.isDirectory() || (await stat(path.join(file, '.git'))))
-      return false;
-  }
-  return true;
+  const { diffFileIdentity } = await import('./workspace-git-read.js');
+  return Boolean(await diffFileIdentity(repoRoot, target));
 }
 
 async function pointer(file: string) {
