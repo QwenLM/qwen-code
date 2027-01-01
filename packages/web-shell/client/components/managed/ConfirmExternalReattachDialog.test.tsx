@@ -444,7 +444,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
       });
     await renderBanner({ recovery: makeRecovery(), onConfirmReattach });
 
-    const openAndConfirm = async () => {
+    const openAndConfirm = async (fillReason = true) => {
       await act(async () => {
         host
           .querySelector<HTMLButtonElement>(
@@ -452,12 +452,14 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
           )!
           .click();
       });
-      const input = portalContainer.querySelector<HTMLInputElement>(
-        '[data-web-shell-external-reattach-reason]',
-      )!;
-      await act(async () => {
-        setInputValue(input, 'laptop rebooted');
-      });
+      if (fillReason) {
+        const input = portalContainer.querySelector<HTMLInputElement>(
+          '[data-web-shell-external-reattach-reason]',
+        )!;
+        await act(async () => {
+          setInputValue(input, 'laptop rebooted');
+        });
+      }
       await act(async () => {
         portalContainer
           .querySelector<HTMLButtonElement>(
@@ -482,7 +484,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
       ),
     ).toBeNull();
 
-    await openAndConfirm();
+    await openAndConfirm(false);
     expect(onConfirmReattach).toHaveBeenCalledTimes(2);
     const second = onConfirmReattach.mock.calls[1]![0];
     expect(second.idempotencyKey).toBe(first.idempotencyKey);

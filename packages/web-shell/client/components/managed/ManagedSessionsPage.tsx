@@ -1184,6 +1184,11 @@ function ManagedSessionsContent({
     turnFailure?.errorKind,
   ];
   const turnOutcomeUnknown = failureCodes.some(executionUnknown);
+  // A generic summary failure with no turn event cannot prove the outcome, so
+  // it must not offer a one-click replay that could repeat an unknown execution.
+  const unprovenTurnFailure =
+    currentSummary?.failure?.code === 'hosted_turn_failed' &&
+    turnFailure?.code === undefined;
   const recoveryOutcomeUnknown =
     recovery.value?.state !== 'ready' &&
     executionUnknown(recovery.value?.reasonCode);
@@ -1632,6 +1637,7 @@ function ManagedSessionsContent({
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
     !replayBlocked &&
+    !unprovenTurnFailure &&
     failureCodes.every((kind) => isRetryableTurnErrorKind(kind, kind)) &&
     !pendingHere &&
     !pendingElsewhere &&

@@ -168,14 +168,17 @@ export function latestManagedTurnFailure(
   events: readonly ManagedAgentSessionEvent[],
   turnId: string | undefined,
 ) {
+  let latestTurnId: string | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
     if (!BOUNDARY_SETTLE_TYPES.has(event.type)) continue;
-    if (
-      event.type !== 'failed' ||
-      (turnId !== undefined && event.turnId !== turnId)
-    )
+    latestTurnId ??= event.turnId;
+    if (event.turnId !== latestTurnId) return undefined;
+    // A later terminal state of the latest turn wins over an earlier failure.
+    if (event.type === 'completed' || event.type === 'cancelled')
       return undefined;
+    if (event.type !== 'failed') continue;
+    if (turnId !== undefined && event.turnId !== turnId) return undefined;
     const data = record(event.data);
     return {
       code: nonEmptyString(data['code']),

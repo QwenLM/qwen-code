@@ -51,6 +51,7 @@ async function installRecovery(
     submitCode?: string;
     reasonCode?: string;
     failedTurn?: { code: string; summaryCode?: string };
+    omitFailedEvent?: boolean;
     sessionCount?: number;
     rejectSessionEnded?: boolean;
     onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
@@ -184,7 +185,9 @@ async function installRecovery(
   if (options.failedTurn) {
     summary.activeTurn!.status = 'failed';
     summary.activeTurn!.errorCode = options.failedTurn.summaryCode;
-    events[5]!.data = { code: options.failedTurn.code, message: 'Stopped' };
+    if (options.omitFailedEvent) events.splice(5, 1);
+    else
+      events[5]!.data = { code: options.failedTurn.code, message: 'Stopped' };
   } else if (options.state) events.splice(3);
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('**/api/agent/web-shell/v1/**', async (route) => {
@@ -482,6 +485,29 @@ for (const { failedTurn, expected } of [
     expect(scenario.errors).toEqual([]);
   });
 }
+
+test('a masked turn failure without its terminal event offers no replay @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    state: 'ready',
+    failedTurn: {
+      code: 'runtime_broker_execution_unknown',
+      summaryCode: 'hosted_turn_failed',
+    },
+    omitFailedEvent: true,
+  });
+  const stream = page.locator('[data-web-shell-message-list]');
+  await expect(stream).toContainText('Apply the checked change');
+  await expect(stream).toContainText('The turn failed');
+  await expect(stream.getByRole('button', { name: /Ctrl\+Y/ })).toHaveCount(0);
+  await page.keyboard.press('Control+y');
+  await page.waitForTimeout(300);
+  expect(scenario.writes).toEqual([]);
+  await expect(
+    page.locator('[data-web-shell-composer-editor] .cm-content'),
+  ).toBeEditable();
+});
 
 test('recovery evidence controls sending even after Java failure @smoke', async ({
   page,

@@ -61,9 +61,17 @@ describe('Managed transcript projection', () => {
     ];
     expect(latestManagedTurnFailure(events, 'p1')).toEqual(failure);
     expect(latestManagedTurnFailure(events, 'p2')).toBeUndefined();
-    events.push(event(4, 'accepted', {}, 'p2'));
+    events.push(event(4, 'tool_completed', {}, 'p1'));
+    expect(latestManagedTurnFailure(events, 'p1')).toEqual(failure);
+    expect(
+      latestManagedTurnFailure(
+        [event(1, 'failed', failure), event(2, 'completed', {}, 'p1')],
+        'p1',
+      ),
+    ).toBeUndefined();
+    events.push(event(5, 'accepted', {}, 'p2'));
     expect(latestManagedTurnFailure(events, undefined)).toBeUndefined();
-    events.push(event(5, 'failed', { code: 'model_request_timeout' }, 'p2'));
+    events.push(event(6, 'failed', { code: 'model_request_timeout' }, 'p2'));
     expect(latestManagedTurnFailure(events, 'p2')?.code).toBe(
       'model_request_timeout',
     );
