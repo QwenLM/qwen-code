@@ -508,6 +508,10 @@ import {
   saveManagedSelection,
 } from './components/managed/managed-session-storage';
 import {
+  AppArtifactsLibraryBody,
+  useAppManagedToolsState,
+} from './App-managed-tools';
+import {
   createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
 } from './components/workspace-agents/useAgentChatEntry';
@@ -670,7 +674,6 @@ import {
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
 } from './components/artifacts/artifactUtils';
-import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
@@ -813,6 +816,10 @@ import {
 import { Button } from './components/ui/button';
 import * as subSessionsTabs from './App-parent-sub-session-overview';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
+import {
+  DESKTOP_PANEL_TAB_KINDS,
+  writeUiPreference,
+} from './config/desktop-ui-preferences';
 import {
   installWebShellShadowStyles,
   resolveWebShellShadowDom,
@@ -2125,10 +2132,7 @@ function readSidebarCollapsed(defaultCollapsed: boolean): boolean {
 
 function writeSidebarCollapsed(collapsed: boolean): void {
   try {
-    window.localStorage.setItem(
-      SIDEBAR_COLLAPSED_STORAGE_KEY,
-      String(collapsed),
-    );
+    writeUiPreference(SIDEBAR_COLLAPSED_STORAGE_KEY, String(collapsed));
   } catch {
     // localStorage can be unavailable in private or embedded contexts.
   }
@@ -2169,7 +2173,7 @@ function writeStoredBooleanMap(
       if (!oldestSessionKey) break;
       delete value[oldestSessionKey];
     }
-    window.localStorage.setItem(key, JSON.stringify({ v: 1, ...value }));
+    writeUiPreference(key, JSON.stringify({ v: 1, ...value }));
   } catch (error) {
     console.warn(
       '[web-shell] failed to persist environment panel state:',
@@ -3054,6 +3058,26 @@ function readStoredArtifactPanelStates(
   return {};
 }
 
+function desktopPanelStates(
+  states: Record<string, ArtifactPanelPersistedState>,
+) {
+  const result: Record<string, ArtifactPanelPersistedState> = {};
+  for (const [key, state] of Object.entries(states)) {
+    const tabs = state.tabs.filter((tab) =>
+      DESKTOP_PANEL_TAB_KINDS.has(tab.kind),
+    );
+    if (!tabs.length) continue;
+    result[key] = {
+      open: state.open,
+      activeTabId: tabs.some((tab) => tab.id === state.activeTabId)
+        ? state.activeTabId
+        : null,
+      tabs,
+    };
+  }
+  return JSON.stringify({ v: 1, ...result });
+}
+
 function writeStoredArtifactPanelStates(
   key: string,
   states: Record<string, ArtifactPanelPersistedState>,
@@ -3065,7 +3089,9 @@ function writeStoredArtifactPanelStates(
     )) {
       delete states[evictedKey];
     }
-    window.localStorage.setItem(key, JSON.stringify({ v: 1, ...states }));
+    writeUiPreference(key, JSON.stringify({ v: 1, ...states }), () =>
+      desktopPanelStates(states),
+    );
   } catch (error) {
     console.warn('[web-shell] failed to persist right panel state:', error);
   }
@@ -3088,7 +3114,7 @@ function readChatWidthMode(): ChatWidthMode {
 
 function writeChatWidthMode(mode: ChatWidthMode): void {
   try {
-    window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, mode);
+    writeUiPreference(CHAT_WIDTH_STORAGE_KEY, mode);
   } catch {
     // localStorage can be unavailable in private or embedded contexts.
   }
@@ -12081,6 +12107,18 @@ export function App({
     if (managedAgentProvider)
       saveManagedSelection(managedMode, managedSessionId);
   }, [managedAgentProvider, managedMode, managedSessionId]);
+  const managedTools = useAppManagedToolsState({
+    managedMode,
+    managedAgentProvider,
+    managedProviderKey,
+    managedSessionId,
+    managedWorkspaceId,
+    managedSidebarSnapshot,
+    managedWorkspaceCatalog,
+    projectFeaturesAvailable,
+    workspaceArtifactLibraryAvailable,
+  });
+  const { activeManagedToolContext, artifactsPageAvailable } = managedTools;
   const chatActive =
     !managedMode &&
     !activePanel &&
@@ -12327,8 +12365,7 @@ export function App({
     }
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
-    if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable)
-      return false;
+    if (!artifactsPageAvailable) return false;
     if (!canLeaveRef.current()) return false;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
@@ -12336,20 +12373,12 @@ export function App({
     setMainView('artifacts');
     navigationRef.current?.openPage('artifacts');
     return true;
-  }, [projectFeaturesAvailable, showChat, workspaceArtifactLibraryAvailable]);
+  }, [artifactsPageAvailable, showChat]);
   useEffect(() => {
-    if (
-      mainView === 'artifacts' &&
-      (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable)
-    ) {
+    if (mainView === 'artifacts' && !artifactsPageAvailable) {
       showChat();
     }
-  }, [
-    mainView,
-    projectFeaturesAvailable,
-    showChat,
-    workspaceArtifactLibraryAvailable,
-  ]);
+  }, [artifactsPageAvailable, mainView, showChat]);
   const returnToChat = useCallback(() => {
     if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
       if (pendingCustomPanelRef.current) closePanel();
@@ -12393,11 +12422,11 @@ export function App({
         sidebarPrimaryNav.items.some((item) => {
           if (item === 'newTask') return false;
           if (item === 'managed') return externalManagedAgentAvailable;
+          if (item === 'artifacts') return artifactsPageAvailable;
           if (!projectFeaturesAvailable) return false;
           if (item === 'live') return sidebarOptions.showLive;
           if (item === 'workflows') return workflowsEnabled;
           if (item === 'prWatches') return prWatchesAvailable;
-          if (item === 'artifacts') return workspaceArtifactLibraryAvailable;
           return true;
         }),
     );
@@ -12600,10 +12629,11 @@ export function App({
         ? settingsAvailable &&
           hostSidebar?.footer !== false &&
           (hostSidebar?.footer?.items?.includes('settings') ?? true)
-        : (projectFeaturesAvailable &&
+        : ((projectFeaturesAvailable ||
+            (page === 'artifacts' && artifactsPageAvailable)) &&
             (page !== 'live' || liveSidebarEnabled) &&
             (page !== 'pr-watches' || prWatchesAvailable) &&
-            (page !== 'artifacts' || workspaceArtifactLibraryAvailable) &&
+            (page !== 'artifacts' || artifactsPageAvailable) &&
             (page !== 'channel-events' || channelEventsRouteAllowed) &&
             (hostSidebar?.primaryNav?.items?.some((item) =>
               page === 'channel-events'
@@ -12656,7 +12686,7 @@ export function App({
     visibleNavigationPage,
     liveSidebarEnabled,
     prWatchesAvailable,
-    workspaceArtifactLibraryAvailable,
+    artifactsPageAvailable,
     channelEventsRouteAllowed,
     workspaceCapabilitiesReady,
   ]);
@@ -30156,7 +30186,7 @@ export function App({
                     if (!openGoals()) return false;
                     closeMobileDrawer();
                   }}
-                  {...(workspaceArtifactLibraryAvailable
+                  {...(artifactsPageAvailable
                     ? {
                         onOpenArtifacts: () => {
                           if (!openArtifacts()) return false;
@@ -30969,15 +30999,18 @@ export function App({
                       }
                       primaryWorkspaceCwd={workspace.capabilities?.workspaceCwd}
                       lockedWorkspace={lockedWorkspaceCapability}
+                      activeManagedContext={activeManagedToolContext}
                       currentSession={
-                        currentSessionSummary
-                          ? {
-                              ...currentSessionSummary,
-                              hasActivePrompt:
-                                currentSessionSummary.hasActivePrompt === true ||
-                                sessionHasActivePrompt,
-                            }
-                          : undefined
+                        managedMode
+                          ? undefined
+                          : currentSessionSummary
+                            ? {
+                                ...currentSessionSummary,
+                                hasActivePrompt:
+                                  currentSessionSummary.hasActivePrompt ===
+                                    true || sessionHasActivePrompt,
+                              }
+                            : undefined
                       }
                       currentSessionSchedulingAvailable={workspace.capabilities?.features?.includes(
                         'scheduled_task_session_reuse',
@@ -31016,37 +31049,41 @@ export function App({
                       onTaskDeleted={(task) =>
                         confirmDurableTaskDeletedRef.current(task)
                       }
-                      onCreateViaChat={() => {
-                        // Start a FRESH session and jump to it so the task-
-                        // creation chat doesn't pile onto the current
-                        // conversation, then prime the composer so the user can
-                        // describe the task in natural language; the agent
-                        // creates it via its cron_create tool. Focus is deferred
-                        // so the new session's composer is mounted/visible first.
-                        const targetCwd =
-                          resolveWorkspaceMaintenanceTargetCwd();
-                        if (!targetCwd) return;
-                        void createNewSession({
-                          kind: 'workspace',
-                          cwd: targetCwd,
-                        }).then((created) => {
-                          // If the new session couldn't be started,
-                          // createNewSession already surfaced the error — do NOT
-                          // prime the (still-current) session with the task
-                          // starter, which would land in the wrong conversation.
-                          if (!created) return;
-                          onSessionIdChange?.(undefined);
-                          expandMobileComposerIfCollapsed();
-                          window.setTimeout(() => {
-                            expandMobileComposerIfCollapsed();
-                            editorRef.current?.insertText(
-                              t('scheduledTasks.chatStarter'),
-                              { mode: 'replace' },
-                            );
-                            editorRef.current?.focus();
-                          }, 0);
-                        });
-                      }}
+                      onCreateViaChat={
+                        managedMode
+                          ? undefined
+                          : () => {
+                              // Start a FRESH session and jump to it so the task-
+                              // creation chat doesn't pile onto the current
+                              // conversation, then prime the composer so the user can
+                              // describe the task in natural language; the agent
+                              // creates it via its cron_create tool. Focus is deferred
+                              // so the new session's composer is mounted/visible first.
+                              const targetCwd =
+                                resolveWorkspaceMaintenanceTargetCwd();
+                              if (!targetCwd) return;
+                              void createNewSession({
+                                kind: 'workspace',
+                                cwd: targetCwd,
+                              }).then((created) => {
+                                // If the new session couldn't be started,
+                                // createNewSession already surfaced the error — do NOT
+                                // prime the (still-current) session with the task
+                                // starter, which would land in the wrong conversation.
+                                if (!created) return;
+                                onSessionIdChange?.(undefined);
+                                expandMobileComposerIfCollapsed();
+                                window.setTimeout(() => {
+                                  expandMobileComposerIfCollapsed();
+                                  editorRef.current?.insertText(
+                                    t('scheduledTasks.chatStarter'),
+                                    { mode: 'replace' },
+                                  );
+                                  editorRef.current?.focus();
+                                }, 0);
+                              });
+                            }
+                      }
                       onOpenSession={(sessionId, workspaceCwd) => {
                         // The task's bound session IS its run history — switch
                         // to the chat view and load that session's transcript,
@@ -31176,12 +31213,16 @@ export function App({
                             : undefined
                         }
                         defaultWorkspaceCwd={defaultAutofixWorkspaceCwd}
+                        primaryWorkspaceCwd={
+                          workspace.capabilities?.workspaceCwd
+                        }
                         workspaces={
                           lockedWorkspaceCwd
                             ? visibleWorkspaces
                             : ordinaryWorkspaces
                         }
                         lockedWorkspace={lockedWorkspaceCapability}
+                        activeManagedContext={activeManagedToolContext}
                         onOpenSession={(sessionId, workspaceCwd) => {
                           showChat();
                           loadSidebarSession(sessionId, workspaceCwd).catch(
@@ -31375,9 +31416,7 @@ export function App({
                   </div>
                 </div>
               )}
-              {projectFeaturesAvailable &&
-                workspaceArtifactLibraryAvailable &&
-                mainView === 'artifacts' && (
+              {artifactsPageAvailable && mainView === 'artifacts' && (
                   <div
                     className={styles.fullPage}
                     data-testid="artifacts-library-page"
@@ -31411,8 +31450,10 @@ export function App({
                       </div>
                     </div>
                     <div className={styles.fullPageBody}>
-                      <WorkspaceArtifactLibraryPage
-                        workspaceCwd={
+                      <AppArtifactsLibraryBody
+                        managedTools={managedTools}
+                        managedAgentProvider={managedAgentProvider}
+                        daemonWorkspaceCwd={
                           resolveWorkspaceMaintenanceTargetCwd() ??
                           workspace.capabilities?.workspaceCwd
                         }

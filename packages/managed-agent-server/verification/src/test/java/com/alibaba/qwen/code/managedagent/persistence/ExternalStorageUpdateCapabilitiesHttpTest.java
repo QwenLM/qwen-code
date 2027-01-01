@@ -20,9 +20,11 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.net.InetAddress;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -118,6 +120,76 @@ class ExternalStorageUpdateCapabilitiesHttpTest {
                         "foregroundShellSupported", false))))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("external_storage_not_found"));
+    }
+
+    @Test
+    void rejectsNonBooleanGrepWithoutChangingEitherCapability() throws Exception {
+        for (Object value : List.of(-1, 0, "true", "false", "")) {
+            mvc.perform(operator().content(json.writeValueAsBytes(Map.of(
+                            "providerId", "worker-gateway",
+                            "tenantWorkspaceId", "pw_ws_http",
+                            "foregroundShellSupported", true,
+                            "grepSupported", value))))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_external_storage_capability_update"));
+        }
+        var stored = store.find("tenant-1", "pw_ws_http").orElseThrow();
+        assertThat(stored.foregroundShellSupported()).isNull();
+        assertThat(stored.grepSupported()).isNull();
+    }
+
+    @Test
+    void acceptsOptionalGrepSupportedWhileRemainingCompatibleWithLegacyRequests() throws Exception {
+        // Legacy request omitting grepSupported succeeds and omits grepSupported from receipt.
+        mvc.perform(operator().content(json.writeValueAsString(Map.of(
+                        "providerId", "worker-gateway",
+                        "tenantWorkspaceId", "pw_ws_http",
+                        "foregroundShellSupported", true))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.foregroundShellSupported").value(true))
+                .andExpect(jsonPath("$.grepSupported").doesNotExist())
+                .andExpect(jsonPath("$.updated").value(true));
+
+        // Upgraded gateway sets grepSupported=true.
+        mvc.perform(operator().content(json.writeValueAsString(Map.of(
+                        "providerId", "worker-gateway",
+                        "tenantWorkspaceId", "pw_ws_http",
+                        "foregroundShellSupported", true,
+                        "grepSupported", true))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.foregroundShellSupported").value(true))
+                .andExpect(jsonPath("$.grepSupported").value(true))
+                .andExpect(jsonPath("$.updated").value(true));
+
+        // Repeating same capabilities is idempotent (updated=false).
+        mvc.perform(operator().content(json.writeValueAsString(Map.of(
+                        "providerId", "worker-gateway",
+                        "tenantWorkspaceId", "pw_ws_http",
+                        "foregroundShellSupported", true,
+                        "grepSupported", true))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grepSupported").value(true))
+                .andExpect(jsonPath("$.updated").value(false));
+
+        // Downgrading grepSupported to false updates persisted state.
+        mvc.perform(operator().content(json.writeValueAsString(Map.of(
+                        "providerId", "worker-gateway",
+                        "tenantWorkspaceId", "pw_ws_http",
+                        "foregroundShellSupported", true,
+                        "grepSupported", false))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grepSupported").value(false))
+                .andExpect(jsonPath("$.updated").value(true));
+
+        // Legacy request omitting grepSupported preserves persisted grepSupported=false.
+        mvc.perform(operator().content(json.writeValueAsString(Map.of(
+                        "providerId", "worker-gateway",
+                        "tenantWorkspaceId", "pw_ws_http",
+                        "foregroundShellSupported", false))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.foregroundShellSupported").value(false))
+                .andExpect(jsonPath("$.grepSupported").value(false))
+                .andExpect(jsonPath("$.updated").value(true));
     }
 
     private static MockHttpServletRequestBuilder operator() {

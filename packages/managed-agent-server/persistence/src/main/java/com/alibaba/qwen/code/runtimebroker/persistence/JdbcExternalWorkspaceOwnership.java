@@ -585,7 +585,7 @@ public final class JdbcExternalWorkspaceOwnership {
                 || saved.getState() != RuntimeSessionRecord.State.RELEASING && saved.getState() != RuntimeSessionRecord.State.RELEASED) {
             throw unavailable();
         }
-        if (IdleBindingCheck.stoppedExternalFileBinding(current) && !owner.empty()
+        if (IdleBindingCheck.stoppedExternalSessionBinding(current) && !owner.empty()
                 && !current.getBindingId().equals(owner.bindingId())
                 && saved.getState() == RuntimeSessionRecord.State.RELEASED
                 && !member(connection, current, saved, owner.registration().ownerKey(), false)) {
