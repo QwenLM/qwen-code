@@ -20415,6 +20415,7 @@ export function App({
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
+      onRestoreAccepted?: () => void,
     ) => {
       if (!canLeaveRef.current()) return;
       // Suppress the generation bump for the jump's own load so a rejection
@@ -20486,7 +20487,7 @@ export function App({
       // Explicit navigation cancels any pending shrink-fold split restore.
       splitFoldedByShrinkRef.current = false;
       try {
-        await sessionActions.loadSession(sessionId, {
+        const loading = sessionActions.loadSession(sessionId, {
           workspaceCwd:
             targetContext?.kind === 'workspace'
               ? targetContext.cwd
@@ -20497,6 +20498,9 @@ export function App({
           artifactCountHint,
           ...(restoredSession ? { restoredSession } : {}),
         });
+        // loadSession owns cleanup even when its promise later rejects.
+        onRestoreAccepted?.();
+        await loading;
         if (
           sessionOpenInvocationRef.current === invocation &&
           pendingSessionContextRef.current === targetContext
@@ -20670,11 +20674,12 @@ export function App({
     sessionOpenInvocationRef,
     navigation?.historyRevision,
     navigationRef,
-    (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
+    { t, setOverloadRefusal, pushToast },
     currentSessionSummary,
     restoredSubmitRef,
     sessionWriteBlocked,
   );
+  const finishOverview = RetainedUi.useOverviewOpen(t, pushToast, reportError);
 
   const retrySessionPreview = () => {
     const { sessionId, workspaceCwd, sessionContext } = connection;
@@ -20970,7 +20975,7 @@ export function App({
       workspaceCwd?: string,
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
-      options?: { historyMode?: 'replace' },
+      options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
     ) => {
       setManagedHome(false);
       splitClassificationGenerationRef.current += 1;
@@ -21009,25 +21014,27 @@ export function App({
         workspaceCwd === undefined && currentContext?.kind !== 'workspace'
           ? currentContext
           : undefined;
-      void loadSidebarSession(
-        sessionId,
-        workspaceCwd,
-        explicitContext ?? inheritedContext,
-        undefined,
-        restoredSession,
-        options?.historyMode,
-      ).catch((error: unknown) => {
-        reportError(error, 'Failed to open session');
-      });
+      return finishOverview(
+        loadSidebarSession(
+          sessionId,
+          workspaceCwd,
+          explicitContext ?? inheritedContext,
+          undefined,
+          restoredSession,
+          options?.historyMode,
+          options?.onRestoreAccepted,
+        ),
+        options?.onRestoreAccepted,
+      );
     },
     [
       closeMobileDrawer,
       closePanel,
+      finishOverview,
       loadSidebarSession,
       mainView,
       notifyControlledSplitClose,
       resumeChatBottomFollow,
-      reportError,
       showChat,
     ],
   );

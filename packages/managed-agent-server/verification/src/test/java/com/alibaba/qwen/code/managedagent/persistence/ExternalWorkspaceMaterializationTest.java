@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
@@ -1338,7 +1339,7 @@ class ExternalWorkspaceMaterializationTest {
             mvc.perform(operator().content(invalid)).andExpect(status().isBadRequest())
                     .andExpect(header().string("Cache-Control", "no-store"));
         }
-        mvc.perform(operator().content(" ".repeat(640 * 1024 + 1))).andExpect(status().isPayloadTooLarge());
+        mvc.perform(operator().content(" ".repeat(1280 * 1024 + 1))).andExpect(status().isPayloadTooLarge());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isZero();
     }
 
@@ -1491,6 +1492,33 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void ruleFilesAreStoredWithTheWorkspaceAndJoinTheRequestDigestOnlyWhenPresent() throws Exception {
+        mvc.perform(operator().content("{\"registeredAliasId\":\"workspace\",\"displayName\":\"Name\","
+                + "\"ownerActorId\":\"owner\",\"idempotencyKey\":\"key\",\"ruleFiles\":["
+                + "{\"name\":\".qwen/rules/b.md\",\"text\":\"B\"},{\"name\":\".qwen/rules/a.md\",\"text\":\"A\"}]}"))
+                .andExpect(status().isOk());
+        var a = new WorkspaceRules.RuleFile(".qwen/rules/a.md", "A");
+        var b = new WorkspaceRules.RuleFile(".qwen/rules/b.md", "B");
+        assertThat(new ManagedRulesStore(jdbc).rules("tenant", "workspace"))
+                .isEqualTo(new ManagedRulesStore.Rules(1L, List.of(a, b)));
+        assertThat(jdbc.queryForObject("SELECT instructions_revision FROM ma_workspace", Long.class)).isNull();
+        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key", null, List.of(a, b)).workspaceId())
+                .isEqualTo("workspace");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null, List.of(a)),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", List.of(), List.of(a, b)),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "idempotency_conflict");
+
+        register("tenant", "plain");
+        store.materialize("tenant", "plain", "Name", "owner", "plain-key", null, null);
+        assertThat(jdbc.queryForObject("SELECT request_digest FROM ma_request_receipt WHERE idempotency_key = 'plain-key'"
+                + " AND namespace = 'EXTERNAL_WORKSPACE'", String.class))
+                .isEqualTo(ManagedSchemaKeys.key("plain", "Name", "owner"));
+        assertThat(new ManagedRulesStore(jdbc).rules("tenant", "plain").revision()).isNull();
+    }
+
+    @Test
     void replaysPreUpgradeRootOnlyMaterializationReceiptWhileRejectingNestedDrift() {
         var rootFiles = List.of(
                 new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."),
@@ -1523,6 +1551,12 @@ class ExternalWorkspaceMaterializationTest {
                 "idempotency_conflict");
         conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", null),
                 "idempotency_conflict");
+
+        // So does adding rules, which that receipt cannot have covered.
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", rootFiles,
+                List.of(new WorkspaceRules.RuleFile(".qwen/rules/base.md", "rule"))), "idempotency_conflict");
+        assertThat(jdbc.queryForObject("SELECT rules_revision FROM ma_workspace WHERE workspace_id = 'workspace'",
+                Long.class)).isNull();
     }
 
     private void register(String tenant, String workspace) {
@@ -1542,7 +1576,7 @@ class ExternalWorkspaceMaterializationTest {
 
     private String body(String alias, String name, String owner, String key, String requestId) throws Exception {
         return json.writeValueAsString(new ExternalStorageRegistrationController.MaterializeRequest(alias, name, owner,
-                key, requestId, null));
+                key, requestId, null, null));
     }
 
     private void assertNoExecution() {
