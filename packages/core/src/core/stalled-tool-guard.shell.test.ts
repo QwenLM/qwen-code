@@ -7,6 +7,7 @@
 import { expect, it, vi } from 'vitest';
 import {
   attachToolOutputProvenance,
+  getExecShellReadKey,
   getShellReadKey,
   recordShellFailure,
 } from '../tools/tool-output-size.js';
@@ -348,4 +349,120 @@ it('restarts a single-command streak when execution or its outcome changes', asy
   await repeat();
   expect(await run('check a')).toBeUndefined();
   expect(await run('check a')).toBe('warn');
+});
+
+function execReadSequence(narrate = true, guard = new StalledToolGuard()) {
+  let serial = 0;
+  return (
+    output: string,
+    opts: { shellReadKey?: string; truncated?: boolean } = {},
+  ) => {
+    const id = `exec-${++serial}`;
+    const name = 'exec';
+    const args = {
+      source: `/* attempt ${id} */ text(${JSON.stringify(output)})`,
+    };
+    const parts = attachToolOutputProvenance(
+      [{ functionResponse: { name, id, response: { output } } }],
+      {
+        callId: id,
+        toolName: name,
+        promptId: 'test',
+        toolType: 'native',
+        truncated: opts.truncated ?? false,
+        ...(opts.shellReadKey !== undefined
+          ? { shellReadKey: opts.shellReadKey }
+          : {}),
+      },
+    );
+    return guard.observe(
+      {
+        role: 'model',
+        parts: [
+          ...(narrate ? [{ text: `Checking again (${id})` }] : []),
+          { functionCall: { name, id, args } },
+        ],
+      },
+      { role: 'user', parts },
+    )?.action;
+  };
+}
+
+it.each([true, false])(
+  'bounds repeated code-mode exec read-only shell reads (narration: %s)',
+  (narrate) => {
+    const guard = new StalledToolGuard();
+    const run = execReadSequence(narrate, guard);
+    const key = getExecShellReadKey(
+      [{ callId: 'exec-1:code:1', key: 'read-key' }],
+      'ready',
+    );
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+    const actions = [];
+    try {
+      for (let round = 1; round <= 20; round++) {
+        const action = run('ready', { shellReadKey: key });
+        if (action) actions.push([round, action]);
+        if (action === 'compact') {
+          clock.mockReturnValue(60_000);
+          guard.resumeAfterCompaction();
+        }
+        if (action === 'stop') break;
+      }
+      expect(actions).toEqual([
+        [7, 'warn'],
+        [9, 'compact'],
+        [11, 'stop'],
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it('bounds repeated empty-output code-mode exec shell reads and preserves exemptions', () => {
+  const guard = new StalledToolGuard();
+  const run = execReadSequence(true, guard);
+  const emptyKey = getExecShellReadKey(
+    [{ callId: 'exec-1:code:1', key: 'read-key' }],
+    '',
+  );
+  const keyA = getExecShellReadKey(
+    [{ callId: 'exec-1:code:1', key: 'read-key' }],
+    'chunk-1',
+  );
+  const keyB = getExecShellReadKey(
+    [{ callId: 'exec-1:code:1', key: 'read-key' }],
+    'chunk-2',
+  );
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    // Empty exec output with verified read-only shell key still escalates.
+    for (let i = 0; i < 6; i++) {
+      expect(run('', { shellReadKey: emptyKey })).toBeUndefined();
+    }
+    expect(run('', { shellReadKey: emptyKey })).toBe('warn');
+
+    // Missing key, truncation, changed key, and 10s pacing break the streak.
+    for (const resetStep of [
+      () => run('chunk-1', { shellReadKey: undefined }),
+      () => run('chunk-1', { shellReadKey: keyA, truncated: true }),
+      () => run('chunk-2', { shellReadKey: keyB }),
+      () => {
+        clock.mockReturnValue(10_000);
+        return run('chunk-1', { shellReadKey: keyA });
+      },
+    ]) {
+      guard.reset();
+      clock.mockReturnValue(0);
+      for (let i = 0; i < 6; i++) {
+        expect(run('chunk-1', { shellReadKey: keyA })).toBeUndefined();
+      }
+      expect(resetStep()).toBeUndefined();
+      // Next identical call must not warn immediately because the streak broke.
+      expect(run('chunk-1', { shellReadKey: keyA })).toBeUndefined();
+    }
+  } finally {
+    clock.mockRestore();
+  }
 });

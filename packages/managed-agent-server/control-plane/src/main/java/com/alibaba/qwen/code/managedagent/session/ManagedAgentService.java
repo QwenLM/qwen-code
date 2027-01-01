@@ -172,6 +172,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     private WorkspaceGitCapabilities gitCapabilities;
     private ManagedSessionPrStore sessionPrStore;
+    private SessionImportService sessionImports;
     private ExtensionPackages extensionPackages;
 
     @Autowired(required = false)
@@ -285,6 +286,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     public void setSessionPrStore(ManagedSessionPrStore value) {
         this.sessionPrStore = value;
+    }
+
+    @Autowired(required = false)
+    public void setSessionImports(SessionImportService value) {
+        this.sessionImports = value;
     }
 
     @Autowired
@@ -530,6 +536,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         var options = store.workspaceSessionOptions(tenantId, agentId);
         List<WebShellModelOption> catalog = store.modelOptions(
                 tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
+        boolean sessionImportSupported = sessionImports != null && sessionImports.isAvailable();
         boolean builtIn = "qwen-code".equals(agentId);
         boolean external = externalFilesConfiguration || externalWorkspaceEnabled;
         String profile = builtIn && workspaceId != null && external
@@ -557,7 +564,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return new WebShellSessionOptions(options.approvalMode(), available, plan,
                 !externalOnly && harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                 modelSelection, modelSelection && harness.supportsReasoningEffort(),
-                modelSelection ? catalog : List.of());
+                modelSelection ? catalog : List.of(), sessionImportSupported);
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
@@ -1483,6 +1490,9 @@ public class ManagedAgentService implements UserMessagePolicy {
      */
     public CommandAdmission submitDelegatedTurn(String tenantId, String actorId, DelegationOrigin origin,
             String sessionId, String prompt, Function<Supplier<Admission>, Admission> admit) {
+        if (origin.localProject() != null && (sessionWorktrees == null || !sessionWorktrees.enabled())) {
+            throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
+        }
         return submitTurn(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 sessionId, List.of(new InputBlock("input_text", prompt)), null, null, null, admit);

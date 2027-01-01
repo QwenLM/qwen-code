@@ -56,6 +56,8 @@ function stateBadgeVariant(
       return 'default';
     case 'DRAINING':
       return 'secondary';
+    case 'UNKNOWN':
+      return 'outline';
     case 'OFFLINE':
       return 'destructive';
     default:
@@ -97,12 +99,10 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
     () => sortedNodes.filter((node) => isPersonalWorkerNodeOnline(node)),
     [sortedNodes],
   );
-  const selectedOnlineNode = useMemo(
-    () =>
-      onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
-      onlineNodes[0],
-    [onlineNodes, selectedNodeId],
-  );
+  // Never move an open directory form to another worker on a status update.
+  const selectedOnlineNode =
+    onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
+    (remoteContent && selectedNodeId ? undefined : onlineNodes[0]);
 
   useEffect(() => {
     if (
@@ -274,7 +274,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
           <p role="status" className="min-w-0 flex-1">
             {copy.nodeLookupFailed}
           </p>
-          {onRefreshNodes && (
+          {onRefreshNodes && target === 'local' && (
             <Button
               type="button"
               variant="ghost"
@@ -335,7 +335,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
               const state = resolvePersonalWorkerNodeState(node);
               const online = state === 'ONLINE';
               const isSelected =
-                online && selectedOnlineNode?.nodeId === node.nodeId;
+                (selectedOnlineNode?.nodeId ?? selectedNodeId) === node.nodeId;
               const nodeName = node.displayName?.trim() || node.nodeId;
               const firstRoot = node.allowedRoots[0];
               const extraRootCount = Math.max(0, node.allowedRoots.length - 1);
@@ -353,7 +353,9 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
-                  tabIndex={isSelected ? 0 : -1}
+                  tabIndex={
+                    node === (selectedOnlineNode ?? onlineNodes[0]) ? 0 : -1
+                  }
                   disabled={disabled || !online}
                   data-testid="workspace-remote-node-option"
                   data-node-id={node.nodeId}
@@ -434,7 +436,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             })}
           </div>
 
-          {onlineNodes.length === 0 && (
+          {!error && onlineNodes.length === 0 && (
             <p
               role="status"
               className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"

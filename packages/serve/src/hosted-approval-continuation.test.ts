@@ -53,6 +53,7 @@ function nativeContinuationFixture(
   definition: Record<string, unknown> = {
     toolProfile: 'hosted-workspace-files/1',
   },
+  argsByTool: Readonly<Record<string, Record<string, unknown>>> = {},
 ) {
   const bytesById = new Map<string, Buffer>();
   const publish = (kind: string, value: unknown): ManagedSessionDurableRef => {
@@ -84,8 +85,9 @@ function nativeContinuationFixture(
       },
     ],
   };
+  const callArgs = (name: string) => argsByTool[name] ?? input;
   const parts = toolNames.map((name, index) => ({
-    functionCall: { id: `call-${index}`, name, args: input },
+    functionCall: { id: `call-${index}`, name, args: callArgs(name) },
   }));
   const definitionRef = publish('managed-definition', definition);
   const rootSnapshotRef = publish('managed-root', {});
@@ -116,10 +118,11 @@ function nativeContinuationFixture(
     actionId: null,
     calls: toolNames.map((name, index) => {
       const callId = `call-${index}`;
-      const payloadJson = JSON.stringify({ toolName: name, input });
+      const args = callArgs(name);
+      const payloadJson = JSON.stringify({ toolName: name, input: args });
       const requestDigest = `sha256:${createHash('sha256').update(payloadJson).digest('hex')}`;
       return {
-        call: { callId, name, args: input, prompt_id: 'prompt' },
+        call: { callId, name, args, prompt_id: 'prompt' },
         runtimeCallId: callId,
         inputRef: publish('managed-tool-input', {
           harnessSessionId: 'session',
@@ -128,7 +131,7 @@ function nativeContinuationFixture(
         }),
         definitionRef: publish('managed-tool-definition', { name }),
         requestDigest,
-        argsDigest: `sha256:${managedToolDigest(input)}`,
+        argsDigest: `sha256:${managedToolDigest(args)}`,
         prepareKey: `prompt:${callId}`,
         prepareReference: {
           sessionId: 'prompt',
@@ -175,6 +178,70 @@ function nativeContinuationFixture(
       ),
   };
 }
+
+it('rejects saved list_sub_sessions inputs with arguments', async () => {
+  const fixture = nativeContinuationFixture(['list_sub_sessions'], {
+    toolProfile: 'hosted-workspace-shell/1',
+  });
+  await expect(fixture.read()).rejects.toThrow(
+    'Saved native request is invalid.',
+  );
+});
+
+it('accepts valid saved wait_sub_sessions inputs', async () => {
+  const fixture = nativeContinuationFixture(
+    ['wait_sub_sessions'],
+    { toolProfile: 'hosted-workspace-shell/1' },
+    {
+      wait_sub_sessions: {
+        taskId: `task_${'a'.repeat(64)}`,
+        timeoutMs: 0,
+      },
+    },
+  );
+  await expect(fixture.read()).resolves.toMatchObject({
+    plan: { promptId: 'prompt' },
+  });
+});
+
+it.each([
+  { taskId: 'bad' },
+  { taskId: `task_${'a'.repeat(64)}`, timeoutMs: 60001 },
+  { taskId: `task_${'a'.repeat(64)}`, timeoutMs: -1 },
+  { taskId: `task_${'a'.repeat(64)}`, timeoutMs: 0, extra: true },
+])('rejects invalid saved wait_sub_sessions input: %o', async (args) => {
+  const fixture = nativeContinuationFixture(
+    ['wait_sub_sessions'],
+    { toolProfile: 'hosted-workspace-shell/1' },
+    { wait_sub_sessions: args },
+  );
+  await expect(fixture.read()).rejects.toThrow(
+    'Saved native request is invalid.',
+  );
+});
+
+it('rejects a saved wait payload that disagrees with its call arguments', async () => {
+  const fixture = nativeContinuationFixture(
+    ['wait_sub_sessions'],
+    { toolProfile: 'hosted-workspace-shell/1' },
+    {
+      wait_sub_sessions: {
+        taskId: `task_${'a'.repeat(64)}`,
+        timeoutMs: 0,
+      },
+    },
+  );
+  const calls = fixture.plan['calls'] as Array<{
+    call: { args: Record<string, unknown> };
+  }>;
+  calls[0]!.call.args = {
+    taskId: `task_${'a'.repeat(64)}`,
+    timeoutMs: 100,
+  };
+  await expect(fixture.read()).rejects.toThrow(
+    'Saved native request is invalid.',
+  );
+});
 
 it('does not borrow another approval continuation when a batch approval has none', async () => {
   const fixture = nativeContinuationFixture(['read_file', 'read_file']);
@@ -524,7 +591,12 @@ it.each(
     )
     .concat(
       ['allow', 'deny'].flatMap((decision) =>
-        ['skill', 'create_sub_session'].map((publicTool) => ({
+        [
+          'skill',
+          'create_sub_session',
+          'list_sub_sessions',
+          'wait_sub_sessions',
+        ].map((publicTool) => ({
           decision,
           promptId: randomUUID(),
           round: 1,
@@ -782,7 +854,10 @@ it.each(
                         delegationEnabled: () => false,
                         worktreeDelegationEnabled: () => true,
                       }
-                    : {}),
+                    : {
+                        worktreeDelegationEnabled: () =>
+                          publicTool === 'wait_sub_sessions',
+                      }),
                 },
               }
             : {}),
@@ -809,14 +884,21 @@ it.each(
                       prompt: 'review the file',
                       completion: 'sent',
                     }
-                : publicTool === 'run_shell_command'
-                  ? { command: 'printf once' }
-                  : publicTool === 'web_fetch'
-                    ? { url: 'https://example.com/docs', prompt: 'Summarize' }
-                    : {
-                        file_path: 'original.txt',
-                        content: 'one original batch',
-                      },
+                : publicTool === 'list_sub_sessions'
+                  ? {}
+                  : publicTool === 'wait_sub_sessions'
+                    ? { taskId: 'task_' + 'a'.repeat(64), timeoutMs: 0 }
+                    : publicTool === 'run_shell_command'
+                      ? { command: 'printf once' }
+                      : publicTool === 'web_fetch'
+                        ? {
+                            url: 'https://example.com/docs',
+                            prompt: 'Summarize',
+                          }
+                        : {
+                            file_path: 'original.txt',
+                            content: 'one original batch',
+                          },
         isClientInitiated: false,
         prompt_id: promptId,
       };
@@ -923,6 +1005,12 @@ it.each(
           promptId,
         });
         expect(saved!.inputs[0].input).toEqual(call.args);
+        if (publicTool === 'wait_sub_sessions') {
+          expect(descriptor).toHaveProperty(
+            'inputRef',
+            saved!.plan.calls[0].inputRef,
+          );
+        }
         if (planMode)
           expect(await hostedPublicPlanActive(replacement, promptId)).toBe(
             decision !== 'allow',
@@ -980,7 +1068,12 @@ it.each(
             expect(commandExecute).toHaveBeenCalledTimes(1);
           }
         }
-        if (publicTool === 'create_sub_session' && decision === 'allow') {
+        if (
+          (publicTool === 'create_sub_session' ||
+            publicTool === 'wait_sub_sessions' ||
+            publicTool === 'list_sub_sessions') &&
+          decision === 'allow'
+        ) {
           const delegate = vi.fn().mockResolvedValue({
             state: 'dispatched',
             targetSessionId: 'target-session',
@@ -1018,7 +1111,10 @@ it.each(
                       delegationEnabled: () => false,
                       worktreeDelegationEnabled: () => true,
                     }
-                  : {}),
+                  : {
+                      worktreeDelegationEnabled: () =>
+                        publicTool === 'wait_sub_sessions',
+                    }),
               },
             },
           );
@@ -1027,10 +1123,28 @@ it.each(
             1,
             new AbortController().signal,
           );
-          expect(JSON.stringify(result)).toContain('target-session');
-          expect(delegate).toHaveBeenCalledExactlyOnceWith(
-            `${promptId}:${call.callId}`,
-          );
+          if (publicTool === 'list_sub_sessions') {
+            expect(descriptor).not.toHaveProperty('inputRef');
+            expect(result[0].functionResponse?.response).toMatchObject({
+              tasks: [],
+              truncated: false,
+              executionStatus: 'success',
+            });
+            expect(delegate).not.toHaveBeenCalled();
+            expect(prepare).not.toHaveBeenCalled();
+            expect(execute).not.toHaveBeenCalled();
+          } else if (publicTool === 'wait_sub_sessions') {
+            expect(result[0].functionResponse?.response).toMatchObject({
+              executionStatus: 'error',
+              error: expect.stringContaining('unavailable'),
+            });
+            expect(delegate).not.toHaveBeenCalled();
+          } else {
+            expect(JSON.stringify(result)).toContain('target-session');
+            expect(delegate).toHaveBeenCalledExactlyOnceWith(
+              `${promptId}:${call.callId}`,
+            );
+          }
         }
         if (publicShell && publicTool === 'run_shell_command') {
           expect(saved!.plan.calls[0].publicationId).toMatch(

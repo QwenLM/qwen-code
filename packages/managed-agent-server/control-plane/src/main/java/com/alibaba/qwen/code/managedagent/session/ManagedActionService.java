@@ -58,7 +58,7 @@ public class ManagedActionService {
             Set.of("web_fetch", "read_file", "write_file", "edit", "run_shell_command", "record_artifact",
                     "todo_write", "loop_wakeup", "cron_create", "cron_list", "cron_delete", "context_search", "context_remember", "context_get", "context_forget",
                     "agent", "send_message", "team_create", "task_create",
-                    "task_update", "workflow", "create_sub_session", "request_shutdown", "exit_plan_mode",
+                    "task_update", "workflow", "create_sub_session", "wait_sub_sessions", "request_shutdown", "exit_plan_mode",
                     "team_plan_approval");
     private final ManagedAgentService sessions;
     private final ManagedActionStore actions;
