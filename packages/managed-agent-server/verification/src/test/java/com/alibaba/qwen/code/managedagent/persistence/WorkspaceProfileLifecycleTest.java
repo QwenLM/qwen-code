@@ -219,8 +219,9 @@ class WorkspaceProfileLifecycleTest {
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
     }
 
-    @Test
-    void aConsumedReservationIsExpiredWhenLifecycleCompletes() {
+    @ParameterizedTest
+    @ValueSource(strings = {"ACTIVE", "QUIESCING"})
+    void aConsumedReservationIsExpiredWhenLifecycleCompletes(String state) {
         var f = fixture();
         var close = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
         f.transactions.executeWithoutResult(ignored -> f.lifecycle.recoverEffects(close));
@@ -228,6 +229,10 @@ class WorkspaceProfileLifecycleTest {
         placements.recordDemand("tenant", f.session);
         var c = placements.findClaimCandidates(1).getFirst();
         var claim = f.transactions.execute(ignored -> placements.claimForLifecycle(c.placement(), c.lifecycle(), "pod", "boot"));
+        if ("QUIESCING".equals(state)) {
+            f.jdbc.update("UPDATE ma_session SET harness_placement_state = 'QUIESCING'"
+                    + " WHERE tenant_id = 'tenant' AND session_id = ?", f.session);
+        }
         f.jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
                 + " WHERE tenant_id = 'tenant' AND session_id = ?", f.session);
         var requests = new JdbcHarnessRequestStore(f.jdbc);
@@ -235,11 +240,18 @@ class WorkspaceProfileLifecycleTest {
         f.transactions.executeWithoutResult(ignored -> requests.enqueue(claim.placement(), "pending", exchange, 60_000));
         assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
                 close.operationId(), close.leaseOwner(), close.claimGeneration(), true))).isTrue();
+        var late = f.transactions.execute(ignored -> {
+            try {
+                requests.enqueue(claim.placement(), "late", exchange, 60_000);
+                return requests.find("tenant", "late").state().name();
+            } catch (ManagedAgentException conflict) {
+                return conflict.getCode();
+            }
+        });
+        assertThat(late).isEqualTo("harness_placement_released");
+        assertThat(requests.find("tenant", "pending").state()).isEqualTo(HarnessRequestStore.State.EXPIRED);
         assertThat(f.jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session"
                 + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, f.session)).isZero();
-        assertThat(requests.find("tenant", "pending").state()).isEqualTo(HarnessRequestStore.State.EXPIRED);
-        assertThatThrownBy(() -> f.transactions.execute(ignored -> requests.enqueue(claim.placement(), "late", exchange, 60_000)))
-                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
     }
 
     @Test

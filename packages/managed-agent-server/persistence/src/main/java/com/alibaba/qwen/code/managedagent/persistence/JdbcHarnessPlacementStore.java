@@ -428,7 +428,7 @@ public class JdbcHarnessPlacementStore
     // Zero predates that read; NULL would mean a writer consumed the reservation.
     static void expireLifecycleClaim(JdbcTemplate jdbc, String tenant, String session) {
         var epochs = jdbc.queryForList("SELECT harness_placement_epoch FROM ma_session"
-                + " WHERE tenant_id = ? AND session_id = ? AND harness_placement_state = 'ACTIVE'"
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_placement_state IN ('ACTIVE', 'QUIESCING')"
                 + " FOR UPDATE", Long.class, tenant, session);
         if (!epochs.isEmpty()) {
             long epoch = epochs.getFirst();
