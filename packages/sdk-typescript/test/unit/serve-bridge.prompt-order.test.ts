@@ -63,6 +63,7 @@ function start(
       | 'disconnect'
       | 'cleanup';
     legacyAnswer?: 'plain' | 'combined' | 'partial' | 'empty';
+    trailer?: 'goal' | 'attribution';
     foreignTerminal?: boolean;
     acceptAfterTerminal?: boolean;
     endAfterTerminal?: boolean;
@@ -83,7 +84,13 @@ function start(
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     if (options.blocking) {
-      return Response.json({ stopReason: 'end_turn' });
+      const cancelled =
+        options.legacyMode === 'cancel' &&
+        options.acceptAfterTerminal &&
+        options.legacyAnswer === 'combined';
+      return Response.json({
+        stopReason: cancelled ? 'cancelled' : 'end_turn',
+      });
     }
     return new Response(
       JSON.stringify({ promptId: 'own-prompt', lastEventId: 0 }),
@@ -133,6 +140,11 @@ function start(
           } else {
             if (options.legacyAnswer !== 'empty') yield textFrame('round one');
             if (options.legacyAnswer !== 'partial') yield textFrame('', meta);
+          }
+          if (options.trailer === 'goal') {
+            yield textFrame('', { goalStatus: { active: false } });
+          } else if (options.trailer === 'attribution') {
+            yield textFrame('', { parentToolCallId: 'child' });
           }
           middle.resolve();
           if (options.legacyMode === 'cancel') await tail.promise;
@@ -385,7 +397,7 @@ it.each([true, false])(
 );
 
 it.each(['eof', 'error', 'disconnect', 'cleanup', 'cancel'] as const)(
-  'keeps a completed legacy reply on %s for both usage frame shapes',
+  'orders legacy %s against the blocking HTTP response for both usage shapes',
   async (legacyMode) => {
     for (const acceptAfterTerminal of [true, false]) {
       for (const legacyAnswer of ['plain', 'combined'] as const) {
@@ -397,18 +409,32 @@ it.each(['eof', 'error', 'disconnect', 'cleanup', 'cancel'] as const)(
         });
         try {
           if (legacyMode === 'cancel') {
-            vi.spyOn(run.state.client, 'cancel').mockResolvedValue(undefined);
+            const cancel = vi
+              .spyOn(run.state.client, 'cancel')
+              .mockResolvedValue(undefined);
             await run.middle.promise;
             await agentTools(run.state)
               .find((entry) => entry.name === 'prompt_cancel')!
               .handler({}, undefined);
+            expect(cancel).toHaveBeenCalledTimes(1);
+            expect(cancel).toHaveBeenCalledWith('session');
             run.tail.resolve();
           }
           const result = await run.result;
-          expect(result.isError).not.toBe(true);
           const payload = JSON.parse(result.content[0]!.text);
+          if (acceptAfterTerminal && legacyMode !== 'eof') {
+            expect(result.isError).toBe(true);
+            expect(payload).toMatchObject({
+              response: 'round one',
+              stop_reason: 'interrupted',
+              warning: expect.stringContaining('closed'),
+            });
+            continue;
+          }
+          expect(result.isError).not.toBe(true);
           expect(payload).toMatchObject({
-            response: 'round one',
+            response:
+              legacyMode === 'cancel' ? 'round onefinal answer' : 'round one',
             stop_reason: 'end_turn',
           });
           expect(payload).not.toHaveProperty('warning');
@@ -420,6 +446,59 @@ it.each(['eof', 'error', 'disconnect', 'cleanup', 'cancel'] as const)(
     }
   },
 );
+
+it.each(['goal', 'attribution'] as const)(
+  'retains a blocking answer across trailing %s metadata',
+  async (trailer) => {
+    for (const acceptAfterTerminal of [true, false]) {
+      const run = start({
+        blocking: true,
+        legacyMode: 'eof',
+        acceptAfterTerminal,
+        trailer,
+      });
+      try {
+        const result = await run.result;
+        expect(result.isError).not.toBe(true);
+        expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+          response: 'round one',
+          stop_reason: 'end_turn',
+        });
+      } finally {
+        stopEventStream(run.state, 'session');
+      }
+    }
+  },
+);
+
+it('drains queued blocking text while a late daemon cancellation is pending', async () => {
+  const run = start({ blocking: true, legacyMode: 'cancel' });
+  const ack = deferred();
+  const cancel = vi
+    .spyOn(run.state.client, 'cancel')
+    .mockReturnValue(ack.promise);
+  try {
+    await run.middle.promise;
+    const pending = agentTools(run.state)
+      .find((entry) => entry.name === 'prompt_cancel')!
+      .handler({}, undefined);
+    run.tail.resolve();
+    const result = await run.result;
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith('session');
+    expect(result.isError).not.toBe(true);
+    expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+      stop_reason: 'end_turn',
+      response: 'round onefinal answer',
+    });
+    ack.resolve();
+    await pending;
+  } finally {
+    ack.resolve();
+    run.tail.resolve();
+    stopEventStream(run.state, 'session');
+  }
+});
 
 it.each(['eof', 'error'] as const)(
   'interrupts an unfinished legacy reply on %s',

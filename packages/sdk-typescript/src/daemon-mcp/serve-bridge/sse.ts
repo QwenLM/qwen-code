@@ -54,8 +54,13 @@ export function interruptPromptCollector(
     collector.pendingEvents.push(cause);
     return;
   }
-  // Buffered and live shutdowns must agree during the blocking reply drain.
-  if (collector.legacyBlockingResponse && collector.legacyAnswerReady) {
+  // A clean EOF can follow the answer before the HTTP reply arrives. A
+  // cancellation or failure before that reply can instead cut off a later
+  // round: usage is emitted per round, not just at the end of the turn.
+  if (
+    collector.legacyAnswerReady &&
+    (cause === null || collector.legacyDraining)
+  ) {
     completePromptCollector(collector);
     return;
   }
@@ -73,11 +78,12 @@ export function bindPromptCollector(
   collector.promptId = promptId;
   for (const event of pending) {
     if (event === 'cancel' || event === null) {
-      interruptPromptCollector(collector);
+      interruptPromptCollector(collector, event);
     } else {
       collectPromptEvent(collector, event);
     }
   }
+  if (collector.legacyBlockingResponse) collector.legacyDraining = true;
 }
 
 function collectPromptEvent(
@@ -152,7 +158,7 @@ function collectPromptEvent(
     (Object.hasOwn(meta, 'parentToolCallId') ||
       Object.hasOwn(meta, 'subagentType'))
   ) {
-    if (collector.legacyBlockingResponse) {
+    if (collector.legacyBlockingResponse && !collector.legacyAnswerReady) {
       collector.legacyHasMainText = false;
       collector.legacyAnswerReady = false;
     }
@@ -183,7 +189,7 @@ function collectPromptEvent(
         typeof meta === 'object' &&
         meta !== null &&
         Object.hasOwn(meta, 'usage');
-      collector.legacyAnswerReady =
+      collector.legacyAnswerReady ||=
         hasText || (usage && collector.legacyHasMainText === true);
     }
   }

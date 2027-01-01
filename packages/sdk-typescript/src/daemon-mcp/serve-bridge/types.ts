@@ -50,6 +50,8 @@ export interface PromptCollector {
   error?: Error;
   /** The daemon has returned a blocking response without a turn ID. */
   legacyBlockingResponse?: boolean;
+  /** All events that preceded the blocking HTTP response have been replayed. */
+  legacyDraining?: boolean;
   /** Main text may precede a separate empty usage frame. */
   legacyHasMainText?: boolean;
   /** A blocking reply has both main text and a collection signal. */
