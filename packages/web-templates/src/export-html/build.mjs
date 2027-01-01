@@ -1038,10 +1038,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
 // with the same 713 / 1,713 margins.
 // This merged tree, also carrying the PR's settings parity keys on top of
-// main's skill editor, Managed PR follow-ups and PR retargeting, measures
-// 2,204,925 injected JS bytes on Node 26.12.1 (component CSS 2,083,553,
-// third-party inputs unchanged, forbidden-input guard passing). Re-track with
-// the same 713 / 1,713 margins.
+// main's skill editor, Managed PR follow-ups, PR retargeting and file preview
+// controls, measures 2,205,350 injected JS bytes on Node 26.12.1 (component
+// CSS 2,083,173, third-party inputs unchanged, forbidden-input guard passing).
+// Re-track with the same 713 / 1,713 margins.
 // Unifying timed-wait presentation across completed summaries, TurnExecution,
 // ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
 // shared sleep parsing/duration helpers, the `waited` summary stat, and four
@@ -1056,7 +1056,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
 // 2,082,381 component CSS bytes. The forbidden-input guard passes and the
 // top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_204_925;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_350;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
