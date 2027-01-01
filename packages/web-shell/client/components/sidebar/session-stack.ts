@@ -245,10 +245,30 @@ const RELATION_PRIORITY: Record<SessionStackRelationSource, number> = {
 const TRUNK_BRANCH_NAMES = new Set([
   'main',
   'master',
+  'develop',
+  'development',
+  'trunk',
+  'staging',
+  'stable',
   'HEAD',
   'origin/main',
   'origin/master',
+  'origin/develop',
+  'origin/development',
+  'origin/trunk',
+  'origin/staging',
+  'origin/stable',
 ]);
+
+/** True when `value` names the repository trunk rather than a stack branch. */
+export function isStackTrunkBranch(value: string | undefined): boolean {
+  const trimmed = value?.trim();
+  if (!trimmed) return false;
+  return (
+    TRUNK_BRANCH_NAMES.has(trimmed) ||
+    TRUNK_BRANCH_NAMES.has(shortBranchName(trimmed))
+  );
+}
 
 export interface SessionStackInfo {
   /** Sessions this one builds on, strongest evidence first. */
@@ -429,6 +449,17 @@ function hasConflictingDeliverySnapshots(
     if (hasConflictingStackSnapshots(list)) return true;
   }
   return false;
+}
+
+/**
+ * True when the session declares dependency metadata (including an explicit
+ * cleared declaration carrying only `dependsOnPrsUpdatedAt`) or conflicting
+ * delivery snapshots, so branch-name inference must not invent a stack edge.
+ */
+export function stackBranchInferenceSuppressed(
+  session: DaemonSessionSummary,
+): boolean {
+  return explicitDeclarationPlan(session).suppressBranch;
 }
 
 function explicitDeclarationPlan(session: DaemonSessionSummary): {

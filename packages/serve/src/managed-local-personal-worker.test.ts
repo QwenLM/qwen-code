@@ -6,10 +6,13 @@
 
 import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import {
+  ManagedLocalPersonalWorker,
+  readCliEntryPackageVersion,
+} from './managed-local-personal-worker.js';
 
 const cli = `
 import { appendFileSync, writeFileSync } from 'node:fs';
@@ -45,7 +48,7 @@ if (action === 'connect') {
       });
     } else if (event === 'disconnect') process.disconnect();
     else if (typeof event === 'string') process.send({ type: 'worker.gateway', event, at: Date.now() });
-    else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at });
+    else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at ?? Date.now(), ...(event.clientVersion ? { clientVersion: event.clientVersion } : {}) });
   });
   appendFileSync('starts', process.pid + '\\n');
   setInterval(() => {}, 1000);
@@ -543,5 +546,161 @@ if (action === 'connect') {
     expect((await worker.status()).serverUrl).toBe(
       'https://gateway.example.test',
     );
+  });
+
+  it('tracks cliVersion and runningVersion across IPC updates, package upgrades, and stop', async () => {
+    await worker.close();
+    let currentCliVersion = '0.35.0';
+    worker = new ManagedLocalPersonalWorker(
+      directory,
+      entry,
+      process.env,
+      undefined,
+      () => currentCliVersion,
+    );
+    expect(await worker.status()).toMatchObject({
+      paired: false,
+      running: false,
+      cliVersion: '0.35.0',
+    });
+    expect((await worker.status()).runningVersion).toBeUndefined();
+
+    await worker.pair(input);
+    await worker.start();
+    expect(await worker.status()).toMatchObject({
+      paired: true,
+      running: true,
+      cliVersion: '0.35.0',
+      runningVersion: '0.35.0',
+    });
+
+    worker['child']!.send({ event: 'ack', clientVersion: 'v0.35.0-ipc' });
+    await vi.waitFor(async () => {
+      expect(await worker.status()).toMatchObject({
+        gatewayState: 'online',
+        runningVersion: '0.35.0-ipc',
+      });
+    });
+
+    // Reject control/BiDi chars and future timestamps without mutating runningVersion.
+    const echoed = once(worker['child']!, 'message');
+    worker['child']!.send({
+      event: 'ack',
+      clientVersion: '0.99.0\u202e\x1b[31m',
+    });
+    await echoed;
+    worker['child']!.send({
+      event: 'ack',
+      at: Date.now() + 60_000,
+      clientVersion: '0.99.9',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect((await worker.status()).runningVersion).toBe('0.35.0-ipc');
+
+    // A stale event must still report the version (per-child invariant) but must
+    // not move the gateway state backwards. Use a NEW value so reverting the
+    // "version before staleness check" ordering fails this assertion.
+    const staleEcho = once(worker['child']!, 'message');
+    worker['child']!.send({
+      event: 'reconnecting',
+      at: 1,
+      clientVersion: '0.35.1-stale',
+    });
+    await staleEcho;
+    await vi.waitFor(async () => {
+      expect(await worker.status()).toMatchObject({
+        gatewayState: 'online',
+        runningVersion: '0.35.1-stale',
+      });
+    });
+
+    currentCliVersion = '0.36.0';
+    expect(await worker.status()).toMatchObject({
+      running: true,
+      cliVersion: '0.36.0',
+      runningVersion: '0.35.1-stale',
+    });
+
+    await worker.stop();
+    const stopped = await worker.status();
+    expect(stopped.running).toBe(false);
+    expect(stopped.cliVersion).toBe('0.36.0');
+    expect(stopped.runningVersion).toBeUndefined();
+  });
+
+  it('reads qwen package version next to, above, or behind a symlinked cliEntry and rejects unrelated/invalid manifests', async () => {
+    expect(readCliEntryPackageVersion('')).toBeUndefined();
+    expect(readCliEntryPackageVersion('   ')).toBeUndefined();
+
+    const pkgRoot = path.join(directory, 'pkg');
+    const distDir = path.join(pkgRoot, 'dist');
+    const binDir = path.join(directory, 'bin');
+    await mkdir(distDir, { recursive: true });
+    await mkdir(binDir, { recursive: true });
+    const distEntry = path.join(distDir, 'cli.js');
+    const symlinkEntry = path.join(binDir, 'qwen');
+    await writeFile(distEntry, '');
+    await symlink(distEntry, symlinkEntry);
+
+    // Unrelated package name must be ignored.
+    await writeFile(
+      path.join(pkgRoot, 'package.json'),
+      JSON.stringify({ name: 'other-app', version: '9.9.9' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
+
+    // Near-miss names must not be accepted. `@qwen-code/cli` is the Harness
+    // kernel shipped as 1.0.0-rc.0; accepting it would mark every 0.x Worker
+    // as outdated.
+    for (const nearMiss of [
+      '@qwen-code/qwen',
+      '@qwen-code/qwen-code-',
+      '@qwen-code/cli',
+    ]) {
+      await writeFile(
+        path.join(pkgRoot, 'package.json'),
+        JSON.stringify({ name: nearMiss, version: '9.9.9' }),
+      );
+      expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
+    }
+
+    // Every allowlisted CLI package name must resolve.
+    for (const allowedName of [
+      '@qwen-code/qwen-code',
+      '@qwen-code/qwen-code-next',
+    ]) {
+      await writeFile(
+        path.join(pkgRoot, 'package.json'),
+        JSON.stringify({ name: allowedName, version: '0.35.1' }),
+      );
+      expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
+    }
+
+    await writeFile(
+      path.join(pkgRoot, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: 'v0.35.1' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
+    expect(readCliEntryPackageVersion(symlinkEntry)).toBe('0.35.1');
+
+    // Sibling package.json takes precedence over parent when valid.
+    await writeFile(
+      path.join(distDir, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.36.2' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBe('0.36.2');
+
+    // Invalid/unknown sibling falls back to parent.
+    await writeFile(
+      path.join(distDir, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: 'UNKNOWN' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
+
+    await writeFile(
+      path.join(pkgRoot, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: 'unknown' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
   });
 });
