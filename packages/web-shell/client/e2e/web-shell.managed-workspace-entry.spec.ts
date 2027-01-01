@@ -522,8 +522,9 @@ for (const managedOnly of [false, true]) {
     await view
       .locator('summary')
       .filter({ hasText: 'Local Worker diagnostics' })
-      .evaluate((el: HTMLDetailsElement) => {
-        if (!el.parentElement?.open) (el as HTMLElement).click();
+      .evaluate((el) => {
+        const d = el.closest('details');
+        if (d && !d.open) (el as HTMLElement).click();
       });
     await expect(view.getByRole('heading', { name: 'PID 42' })).toBeVisible();
     await expect(view.getByRole('article')).toHaveCount(1);
@@ -549,8 +550,9 @@ for (const managedOnly of [false, true]) {
         await view
           .locator('summary')
           .filter({ hasText: 'Local Worker diagnostics' })
-          .evaluate((el: HTMLDetailsElement) => {
-            if (!el.parentElement?.open) (el as HTMLElement).click();
+          .evaluate((el) => {
+            const d = el.closest('details');
+            if (d && !d.open) (el as HTMLElement).click();
           });
         await view.getByText('PID 42').click();
         await expect(view.getByText('binding-8')).toBeVisible();
@@ -607,8 +609,9 @@ for (const managedOnly of [false, true]) {
     await view
       .locator('summary')
       .filter({ hasText: 'Local Worker diagnostics' })
-      .evaluate((el: HTMLDetailsElement) => {
-        if (!el.parentElement?.open) (el as HTMLElement).click();
+      .evaluate((el) => {
+        const d = el.closest('details');
+        if (d && !d.open) (el as HTMLElement).click();
       });
     await expect(
       view.getByText('No persisted durable workers recorded yet.'),
