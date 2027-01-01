@@ -388,6 +388,22 @@ describe('external reattach reason validation and error classification', () => {
       false,
       false,
     ],
+    [
+      503,
+      'ssh_runtime_outcome_unknown',
+      'managed.recovery.explanation.awaiting_evidence',
+      false,
+      false,
+      false,
+    ],
+    [
+      409,
+      'runtime_broker_execution_unknown',
+      'managed.recovery.explanation.awaiting_evidence',
+      false,
+      true,
+      false,
+    ],
     [409, 'unknown_conflict', 'managed.recovery.unknown', false, true, false],
   ] as const)(
     'classifies HTTP %i (%s) accurately',

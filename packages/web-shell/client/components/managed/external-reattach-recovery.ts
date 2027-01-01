@@ -1,5 +1,6 @@
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import {
+  executionUnknown,
   sessionFailureKey,
   type ManagedRecoveryMessageKey,
 } from './managed-recovery-messages';
@@ -171,7 +172,10 @@ export function classifyExternalReattachError(
         clearIdempotencyKey: false,
       };
     }
-    if (error.status === 503 || error.status === 429 || error.status >= 500) {
+    if (
+      !executionUnknown(error.code) &&
+      (error.status === 429 || error.status >= 500)
+    ) {
       return {
         ...base,
         messageKey:
