@@ -7,9 +7,16 @@
 import type React from 'react';
 import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { Box, Text } from 'ink';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
 import { useKeypress } from '../hooks/useKeypress.js';
+import { MouseTarget } from './shared/MouseTarget.js';
+import {
+  ScrollableList,
+  type ScrollableListRef,
+} from './shared/ScrollableList.js';
+import { useSubscriptionUsage } from '../hooks/use-subscription-usage.js';
 import { loadStatsData, type StatsData } from '../utils/statsDataService.js';
 import {
   hasRunActivity,
@@ -23,11 +30,15 @@ import { useConfig } from '../contexts/ConfigContext.js';
 import { t } from '../../i18n/index.js';
 import {
   type StatsTab,
-  TAB_DEFS,
+  statsTabs,
   RANGE_CYCLE,
   getRangeLabel,
 } from './stats-helpers.js';
-import { SessionTab } from './StatsSessionTab.js';
+import {
+  SessionTab,
+  useSessionTabSections,
+  type SessionTabSection,
+} from './StatsSessionTab.js';
 import { ActivityTab } from './StatsActivityTab.js';
 import { EfficiencyTab } from './StatsEfficiencyTab.js';
 
@@ -50,31 +61,64 @@ const MAX_EMBEDDED_TOOL_ROWS = 5;
 // can't overestimate its available space and overflow the host view.
 const CODE_IMPACT_ROWS = 1;
 
-const StatsTabs: React.FC<{ activeTab: StatsTab; hint?: string }> = ({
-  activeTab,
-  hint,
-}) => (
-  <Box flexDirection="row">
-    {TAB_DEFS.map(({ tab, label }) => {
-      const active = tab === activeTab;
-      return (
-        <Box key={tab} marginLeft={tab === 'session' ? 0 : 1}>
-          <Text
-            color={active ? theme.background.primary : theme.text.primary}
-            backgroundColor={active ? theme.text.accent : undefined}
-          >
-            {` ${label()} `}
-          </Text>
+const StatsTabs: React.FC<{
+  tabs: ReturnType<typeof statsTabs>;
+  activeTab: StatsTab;
+  onSelectTab: (tab: StatsTab) => void;
+  hint?: string;
+}> = ({ tabs, activeTab, onSelectTab, hint }) => {
+  const activeTheme = themeManager.getActiveTheme();
+  const activeTabBg =
+    activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#ECEAF8'
+        : '#252236';
+  const hoverBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
+  return (
+    <Box flexDirection="row">
+      {tabs.map(({ tab, label }) => {
+        const active = tab === activeTab;
+        return (
+          <Box key={tab} marginLeft={tab === 'session' ? 0 : 1}>
+            <MouseTarget onClick={() => onSelectTab(tab)}>
+              {({ hovered }) =>
+                active ? (
+                  <Text
+                    bold
+                    color={theme.text.primary}
+                    backgroundColor={activeTabBg}
+                  >
+                    <Text color={theme.text.accent}>{'▏'}</Text>
+                    {` ${label()} `}
+                  </Text>
+                ) : (
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                    backgroundColor={hovered ? hoverBg : undefined}
+                  >
+                    {` ${label()} `}
+                  </Text>
+                )
+              }
+            </MouseTarget>
+          </Box>
+        );
+      })}
+      {hint && (
+        <Box marginLeft={2}>
+          <Text color={theme.ui.comment}>{hint}</Text>
         </Box>
-      );
-    })}
-    {hint && (
-      <Box marginLeft={2}>
-        <Text color={theme.text.secondary}>{hint}</Text>
-      </Box>
-    )}
-  </Box>
-);
+      )}
+    </Box>
+  );
+};
 
 const RangeIndicator: React.FC<{ range: TimeRange }> = ({ range }) => (
   <Box flexDirection="row" marginTop={1}>
@@ -112,6 +156,30 @@ export function buildCurrentSessionRecord(
   );
 }
 
+const SessionScrollableBody: React.FC<{
+  bodyWidth: number;
+  bodyMaxHeight: number;
+  scrollRef: React.RefObject<ScrollableListRef<SessionTabSection> | null>;
+  isFocused: boolean;
+}> = ({ bodyWidth, bodyMaxHeight, scrollRef, isFocused }) => {
+  const sections = useSessionTabSections(bodyWidth);
+  return (
+    <ScrollableList
+      ref={scrollRef}
+      hasFocus={isFocused}
+      showScrollbar={true}
+      scrollbarAutoHide={false}
+      measureAtFullHeight={true}
+      data={sections}
+      containerHeight={bodyMaxHeight}
+      estimatedItemHeight={() => 6}
+      keyExtractor={(item) => item.key}
+      stickToBottom={false}
+      renderItem={({ item }) => item.node}
+    />
+  );
+};
+
 interface StatsDialogProps {
   onClose: () => void;
   width?: number;
@@ -121,6 +189,10 @@ interface StatsDialogProps {
    * only reacts to keys while that tab's content is focused.
    */
   isFocused?: boolean;
+  /** Called when pressing ↑ at the top of the scrollable body in embedded mode. */
+  onReturnToTabs?: () => void;
+  /** Omit outer border when embedded inside SettingsDialog. */
+  embedded?: boolean;
   /**
    * Rows available for the dialog content. When set (embedded mode), the
    * Efficiency tab's model table is capped so it cannot overflow the host view.
@@ -130,14 +202,17 @@ interface StatsDialogProps {
 
 export const StatsDialog: React.FC<StatsDialogProps> = ({
   onClose,
+  onReturnToTabs,
   width,
   isFocused = true,
+  embedded = false,
   availableHeight: requestedHeight,
 }) => {
   const bounds = useDialogSize();
   const availableHeight =
     requestedHeight ?? (bounds.isDialog ? bounds.rows : undefined);
-  const [activeTab, setActiveTab] = useState<StatsTab>('session');
+  const scrollRef = useRef<ScrollableListRef<SessionTabSection>>(null);
+  const [selectedTab, setActiveTab] = useState<StatsTab>('session');
   const [rangeIndex, setRangeIndex] = useState(0);
   const [chartMonthOffset, setChartMonthOffset] = useState(0);
   const [data, setData] = useState<StatsData | null>(null);
@@ -145,12 +220,19 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   const [error, setError] = useState(false);
   const { stats } = useSessionStats();
   const config = useConfig();
+  const usage = useSubscriptionUsage(
+    config.getAuthType?.(),
+    selectedTab === 'usage',
+  );
+  const tabs = statsTabs(!!usage);
+  const activeTab = selectedTab === 'usage' && !usage ? 'session' : selectedTab;
+  const hasRange = activeTab === 'activity' || activeTab === 'efficiency';
 
   const range = RANGE_CYCLE[rangeIndex]!;
   const safeWidth = bounds.isDialog
     ? Math.max(6, Math.min(bounds.columns, width ?? bounds.columns))
     : Math.max(72, width ?? 100);
-  const bodyWidth = safeWidth - 6;
+  const bodyWidth = embedded ? Math.max(10, safeWidth) : safeWidth - 6;
 
   useEffect(() => {
     let stale = false;
@@ -185,11 +267,11 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
 
   const handleTabChange = useCallback(
     (direction: 1 | -1) => {
-      const idx = TAB_DEFS.findIndex((td) => td.tab === activeTab);
-      const next = (idx + direction + TAB_DEFS.length) % TAB_DEFS.length;
-      setActiveTab(TAB_DEFS[next]!.tab);
+      const idx = tabs.findIndex((td) => td.tab === activeTab);
+      const next = (idx + direction + tabs.length) % tabs.length;
+      setActiveTab(tabs[next]!.tab);
     },
-    [activeTab],
+    [activeTab, tabs],
   );
 
   useKeypress(
@@ -198,11 +280,24 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
         onClose();
         return;
       }
+      if (key.name === 'down' || key.name === 'j') {
+        scrollRef.current?.scrollBy(1);
+        return;
+      }
+      if (key.name === 'up' || key.name === 'k') {
+        const scrollTop = scrollRef.current?.getScrollState().scrollTop ?? 0;
+        if (scrollTop > 0) {
+          scrollRef.current?.scrollBy(-1);
+        } else if (key.name === 'up') {
+          onReturnToTabs?.();
+        }
+        return;
+      }
       if (key.name === 'tab') {
         handleTabChange(key.shift ? -1 : 1);
         return;
       }
-      if (key.name === 'r') {
+      if (key.name === 'r' && activeTab !== 'usage') {
         setRangeIndex((i) => (i + 1) % RANGE_CYCLE.length);
         return;
       }
@@ -231,19 +326,186 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
     { isActive: isFocused },
   );
 
+  const scrollHint = availableHeight != null ? '↑↓ scroll · ' : '';
   const hintText = !isFocused
-    ? ''
-    : activeTab === 'session'
-      ? 'tab \xB7 esc'
+    ? embedded
+      ? '↓ focus & scroll · ←/→ switch tabs · esc close'
+      : ''
+    : !hasRange
+      ? `${scrollHint}tab · esc`
       : activeTab === 'activity' && range === 'all'
-        ? 'tab \xB7 r dates \xB7 \u2190\u2192 month \xB7 esc'
-        : 'tab \xB7 r dates \xB7 esc';
+        ? `${scrollHint}tab · r dates · ←→ month · esc`
+        : `${scrollHint}tab · r dates · esc`;
+
+  const chromeRows =
+    (embedded ? 0 : 4) +
+    1 + // StatsTabs
+    (activeTab === 'session' ? 1 : 0) + // context stats line
+    1 + // body marginTop
+    (hasRange ? 2 : 0) + // RangeIndicator
+    (hintText ? 2 : 0); // hint row
+  const bodyMaxHeight =
+    availableHeight != null
+      ? Math.max(3, availableHeight - chromeRows)
+      : undefined;
+  const contentBodyWidth =
+    bodyMaxHeight != null && bodyWidth > 10 ? bodyWidth - 1 : bodyWidth;
+
+  const tabBody = (
+    <>
+      {activeTab === 'session' && <SessionTab bodyWidth={contentBodyWidth} />}
+      {activeTab === 'usage' && (
+        <Box flexDirection="column" width={contentBodyWidth} paddingLeft={1}>
+          {usage?.map(([label, value], index) => (
+            <Box key={label} marginTop={index === 2 ? 1 : 0}>
+              <Box
+                width={Math.min(28, Math.floor(contentBodyWidth / 2))}
+                flexShrink={0}
+                paddingRight={1}
+              >
+                <Text color={theme.text.secondary}>
+                  {value ? `${label}:` : label}
+                </Text>
+              </Box>
+              <Text color={theme.text.primary}>{value}</Text>
+            </Box>
+          ))}
+        </Box>
+      )}
+      {hasRange && loading && (
+        <Text color={theme.text.secondary}>{t('Loading stats...')}</Text>
+      )}
+      {hasRange && !loading && error && (
+        <Text color={theme.status.error}>
+          {t('Failed to load stats. Press r to retry.')}
+        </Text>
+      )}
+      {activeTab === 'activity' && !loading && data && (
+        <ActivityTab
+          data={data}
+          bodyWidth={contentBodyWidth}
+          chartMonthOffset={chartMonthOffset}
+          range={range}
+        />
+      )}
+      {activeTab === 'efficiency' && !loading && data && (
+        <EfficiencyTab
+          data={data}
+          bodyWidth={contentBodyWidth}
+          maxToolRows={
+            availableHeight != null ? MAX_EMBEDDED_TOOL_ROWS : undefined
+          }
+          maxModelRows={
+            availableHeight != null
+              ? Math.max(
+                  3,
+                  availableHeight -
+                    EFFICIENCY_CHROME_ROWS -
+                    (data.toolLeaderboard.length > 0
+                      ? Math.min(
+                          data.toolLeaderboard.length,
+                          MAX_EMBEDDED_TOOL_ROWS,
+                        ) +
+                        TOOL_LEADERBOARD_FIXED_ROWS +
+                        (data.toolLeaderboard.length > MAX_EMBEDDED_TOOL_ROWS
+                          ? 1
+                          : 0)
+                      : 0) -
+                    (data.report.files.linesAdded > 0 ||
+                    data.report.files.linesRemoved > 0
+                      ? CODE_IMPACT_ROWS
+                      : 0),
+                )
+              : undefined
+          }
+        />
+      )}
+    </>
+  );
+
+  const scrollItems: SessionTabSection[] = [{ key: activeTab, node: tabBody }];
+
+  const innerContent = (
+    <>
+      <StatsTabs
+        tabs={tabs}
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        hint={
+          availableHeight != null && isFocused
+            ? t('(Tab to switch)')
+            : undefined
+        }
+      />
+
+      {activeTab === 'session' && (
+        <Text color={theme.text.secondary}>{formatContextStats(config)}</Text>
+      )}
+      <Box
+        marginTop={1}
+        flexDirection="column"
+        maxHeight={bodyMaxHeight}
+        overflow={bodyMaxHeight != null ? 'hidden' : undefined}
+      >
+        {bodyMaxHeight != null ? (
+          activeTab === 'session' ? (
+            <SessionScrollableBody
+              bodyWidth={contentBodyWidth}
+              bodyMaxHeight={bodyMaxHeight}
+              scrollRef={scrollRef}
+              isFocused={isFocused}
+            />
+          ) : (
+            <ScrollableList
+              key={activeTab}
+              ref={scrollRef}
+              hasFocus={isFocused}
+              showScrollbar={true}
+              scrollbarAutoHide={false}
+              measureAtFullHeight={true}
+              data={scrollItems}
+              containerHeight={bodyMaxHeight}
+              estimatedItemHeight={() => 6}
+              keyExtractor={(item) => item.key}
+              stickToBottom={false}
+              renderItem={({ item }) => item.node}
+            />
+          )
+        ) : (
+          tabBody
+        )}
+      </Box>
+
+      {hasRange && <RangeIndicator range={range} />}
+
+      {hintText !== '' && (
+        <Box marginTop={1} paddingLeft={activeTab === 'usage' ? 1 : 0}>
+          <Text italic color={theme.ui.comment}>
+            {hintText}
+          </Text>
+        </Box>
+      )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <Box
+        flexDirection="column"
+        width={safeWidth}
+        maxHeight={availableHeight}
+        overflow={availableHeight != null ? 'hidden' : undefined}
+      >
+        {innerContent}
+      </Box>
+    );
+  }
 
   return (
     <Box flexDirection="column" width={safeWidth} flexShrink={0}>
       <Box
         borderColor={theme.border.default}
-        borderStyle="single"
+        borderStyle="round"
         width={safeWidth}
       >
         <Box
@@ -252,83 +514,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
           paddingY={1}
           width={safeWidth - 2}
         >
-          <StatsTabs
-            activeTab={activeTab}
-            hint={
-              availableHeight != null && isFocused
-                ? t('(Tab to switch)')
-                : undefined
-            }
-          />
-
-          {activeTab === 'session' && (
-            <Text color={theme.text.secondary}>
-              {formatContextStats(config)}
-            </Text>
-          )}
-          <Box marginTop={1}>
-            {activeTab === 'session' && <SessionTab />}
-            {activeTab !== 'session' && loading && (
-              <Text color={theme.text.secondary}>{t('Loading stats...')}</Text>
-            )}
-            {activeTab !== 'session' && !loading && error && (
-              <Text color={theme.status.error}>
-                {t('Failed to load stats. Press r to retry.')}
-              </Text>
-            )}
-            {activeTab === 'activity' && !loading && data && (
-              <ActivityTab
-                data={data}
-                bodyWidth={bodyWidth}
-                chartMonthOffset={chartMonthOffset}
-                range={range}
-              />
-            )}
-            {activeTab === 'efficiency' && !loading && data && (
-              <EfficiencyTab
-                data={data}
-                bodyWidth={bodyWidth}
-                maxToolRows={
-                  availableHeight != null ? MAX_EMBEDDED_TOOL_ROWS : undefined
-                }
-                maxModelRows={
-                  availableHeight != null
-                    ? Math.max(
-                        3,
-                        availableHeight -
-                          EFFICIENCY_CHROME_ROWS -
-                          (data.toolLeaderboard.length > 0
-                            ? // The tool leaderboard is capped in embedded mode,
-                              // so only the visible rows (plus a "+N more" line
-                              // when truncated) consume height here.
-                              Math.min(
-                                data.toolLeaderboard.length,
-                                MAX_EMBEDDED_TOOL_ROWS,
-                              ) +
-                              TOOL_LEADERBOARD_FIXED_ROWS +
-                              (data.toolLeaderboard.length >
-                              MAX_EMBEDDED_TOOL_ROWS
-                                ? 1
-                                : 0)
-                            : 0) -
-                          (data.report.files.linesAdded > 0 ||
-                          data.report.files.linesRemoved > 0
-                            ? CODE_IMPACT_ROWS
-                            : 0),
-                      )
-                    : undefined
-                }
-              />
-            )}
-          </Box>
-
-          {activeTab !== 'session' && <RangeIndicator range={range} />}
-
-          <Box marginTop={1}>
-            <Text italic color={theme.text.secondary}>
-              {hintText}
-            </Text>
-          </Box>
+          {innerContent}
         </Box>
       </Box>
     </Box>

@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 final class ManagedSchemaDdlParser {
     private static final Set<String> SUPPORTED_TYPES = Set.of(
             "VARBINARY", "VARCHAR", "CHAR", "BIGINT", "INT", "TINYINT",
-            "BOOLEAN", "DATETIME", "LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB");
+            "BOOLEAN", "DATETIME", "TEXT", "LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB");
     private static final Pattern INDEX_PREFIX =
             Pattern.compile("/\\*!50000\\s*\\((\\d+)\\)\\s*\\*/");
     private static final Pattern IDENTIFIER_HEAD =

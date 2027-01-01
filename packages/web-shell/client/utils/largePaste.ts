@@ -6,6 +6,10 @@
 
 import type { PromptFile } from '../adapters/promptTypes';
 import {
+  parseDelimitedTable,
+  stripUtf8Bom,
+} from '../components/artifacts/delimited-table-parser';
+import {
   dedupeAttachmentName,
   MAX_FILE_ATTACHMENT_DATA_BYTES,
   sanitizeAttachmentName,
@@ -36,6 +40,109 @@ const FOLDED_PASTE_NAME_STEM = 'pasted-text';
  */
 export const PASTE_FOLD_MIN_LINES = 200;
 export const PASTE_FOLD_MIN_CHARS = 8_000;
+
+const MAX_TABLE_PASTE_BYTES = 1024 * 1024;
+const TSV_MIME = 'text/tab-separated-values';
+
+export function isPastedTable(file: PromptFile): boolean {
+  return file.media_type === TSV_MIME && file.text !== undefined;
+}
+
+export interface TablePaste {
+  text: string;
+  draft: string;
+  caret: number;
+  rows: number;
+  columns: number;
+  sample: string[][];
+}
+
+// The preview parser tolerates broken quotes. An offer to attach a whole
+// table must not silently count the rest of the clipboard as a single field.
+function validFieldQuotes(text: string): boolean {
+  let quoted = false;
+  for (let i = text.indexOf('"'); i !== -1; i = text.indexOf('"', i + 1)) {
+    if (!quoted) {
+      if (i > 0 && !/[\t\r\n]/.test(text[i - 1]!)) return false;
+    } else if (text[i + 1] === '"') {
+      i++;
+      continue;
+    } else if (i + 1 < text.length && !/[\t\r\n]/.test(text[i + 1]!)) {
+      return false;
+    }
+    quoted = !quoted;
+  }
+  return !quoted;
+}
+
+const CODE_LINE =
+  /^(?:```|\/\/|[{}]|(?:const|let|var|def|function|import|return|class|if|for|select|from|where)(?:\s|$)|[\w.]+\s*=)|[;{}]$/i;
+
+export function detectTablePaste(
+  text: string,
+  draft: string,
+  caret: number,
+): TablePaste | undefined {
+  if (
+    text.length > MAX_TABLE_PASTE_BYTES ||
+    !text.includes('\t') ||
+    !/[\r\n]/.test(text) ||
+    text.includes('\0') ||
+    /^[!/]/.test(text.trimStart()) ||
+    pastedTextByteLength(text) > MAX_TABLE_PASTE_BYTES ||
+    !validFieldQuotes(stripUtf8Bom(text))
+  )
+    return;
+  const { rows, columnCount, truncated } = parseDelimitedTable(text, {
+    delimiter: '\t',
+  });
+  if (truncated || rows.length < 2 || columnCount < 2) return;
+  let populatedRows = 0;
+  const populatedColumns = new Set<number>();
+  for (const row of rows) {
+    if (row.length !== columnCount) return;
+    const first = row.findIndex((cell) => cell.trim());
+    if (first < 0) continue;
+    if (
+      CODE_LINE.test(row[first]!.trim()) ||
+      /[;{}]$/.test(row.at(-1)!.trim()) ||
+      row.some((cell) => /^(?:=>|:=|=\s|=$|\/\/)/.test(cell.trimStart()))
+    )
+      return;
+    populatedRows++;
+    row.forEach((cell, i) => {
+      if (cell.trim()) populatedColumns.add(i);
+    });
+  }
+  if (populatedRows < 2 || populatedColumns.size < 2) return;
+  return {
+    text,
+    draft,
+    caret,
+    rows: rows.length,
+    columns: columnCount,
+    sample: rows
+      .slice(0, 4)
+      .map((row) =>
+        row
+          .slice(0, 4)
+          .map((cell) =>
+            cell.length > 48
+              ? `${cell.slice(0, 48).replace(/[\uD800-\uDBFF]$/, '')}…`
+              : cell,
+          ),
+      ),
+  };
+}
+
+export function createPastedTableFile(text: string): PromptFile {
+  return {
+    name: 'pasted-table.tsv',
+    media_type: TSV_MIME,
+    text,
+    size: pastedTextByteLength(text),
+  };
+}
 
 /** How much of the paste the card shows as its title. */
 export const PASTE_TITLE_MAX_CHARS = 24;

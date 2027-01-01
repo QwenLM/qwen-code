@@ -160,15 +160,19 @@ describe('WelcomeSuggestions', () => {
     );
     const buttons = container.querySelectorAll('button');
     expect(buttons).toHaveLength(2);
-    editor.getText.mockReturnValueOnce(' ');
-    buttons[0]!.click();
-    editor.hasInput.mockReturnValueOnce(true);
-    buttons[0]!.click();
-    editor.isShellMode.mockReturnValueOnce(true);
-    buttons[1]!.click();
+    act(() => {
+      editor.getText.mockReturnValueOnce(' ');
+      buttons[0]!.click();
+      editor.hasInput.mockReturnValueOnce(true);
+      buttons[0]!.click();
+      editor.isShellMode.mockReturnValueOnce(true);
+      buttons[1]!.click();
+    });
     expect(editor.setText).not.toHaveBeenCalled();
-    buttons[0]!.click();
-    buttons[1]!.click();
+    act(() => {
+      buttons[0]!.click();
+      buttons[1]!.click();
+    });
     expect(editor.setText).toHaveBeenNthCalledWith(
       1,
       expect.stringContaining('main files'),
@@ -179,7 +183,7 @@ describe('WelcomeSuggestions', () => {
     );
   });
 
-  it('renders rows with decorative icons, inline descriptions, tooltips, and invokes onSelect', () => {
+  it('renders suggestion buttons with decorative icons and inline descriptions', () => {
     const onSelect = vi.fn();
     const suggestions = [
       {
@@ -210,16 +214,13 @@ describe('WelcomeSuggestions', () => {
     const buttons = Array.from(container.querySelectorAll('button'));
     expect(buttons).toHaveLength(2);
 
-    expect(buttons[0]?.getAttribute('title')).toBe(
-      'Start with a plan — Align on implementation before writing code',
-    );
     expect(buttons[0]?.textContent).toBe(
       'Start with a plan Align on implementation before writing code',
     );
-    expect(buttons[1]?.getAttribute('title')).toBe('Debug an issue');
     expect(buttons[1]?.textContent).toBe('Debug an issue');
 
     for (const button of buttons) {
+      expect(button.hasAttribute('title')).toBe(false);
       const icon = button.querySelector('svg');
       expect(icon).not.toBeNull();
       expect(icon?.getAttribute('aria-hidden')).toBe('true');

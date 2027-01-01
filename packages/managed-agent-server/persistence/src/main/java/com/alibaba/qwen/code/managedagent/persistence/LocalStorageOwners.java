@@ -123,8 +123,11 @@ final class LocalStorageOwners {
         }
     }
 
+    static void lockGuards(JdbcTemplate jdbc, String tenantId, StorageIdentityReader.Identity identity) {
+        WorkspaceStorageKindGuard.lockDomains(jdbc, tenantId, "local-storage-host/" + identity.hostId());
+    }
+
     static void requireNonOverlapping(JdbcTemplate jdbc, StorageIdentityReader.Identity identity) {
-        WorkspaceStorageKindGuard.lockDomain(jdbc, "local-storage-host/" + identity.hostId());
         String key = physicalKey(identity);
         var owners = jdbc.queryForList("SELECT physical_id, mount_root FROM ma_storage_owner"
                 + " WHERE mount_host_id = ? AND storage_kind IN ('LOCAL', 'SSH_LOCAL') FOR UPDATE", identity.hostId());
@@ -190,7 +193,7 @@ final class LocalStorageOwners {
                 || !(alias.get("physical_id") instanceof String physical)) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        var owners = WorkspaceOperations.rows(jdbc, "SELECT physical_id, storage_kind, mount_state FROM ma_storage_owner WHERE physical_id = ?"
+        var owners = WorkspaceOperations.rows(jdbc, "SELECT physical_id, storage_kind, mount_state, holder_id FROM ma_storage_owner WHERE physical_id = ?"
                 + lock, physical);
         if (owners.size() != 1 || !physical.equals(owners.getFirst().get("physical_id"))
                 || !"LOCAL".equals(owners.getFirst().get("storage_kind"))) {

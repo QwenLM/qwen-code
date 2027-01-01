@@ -301,6 +301,7 @@ describe('App daemon health wiring', () => {
     [undefined, false, false],
     [false, false, false],
     [true, false, true],
+    [false, true, false],
     [true, true, false],
   ] as const)(
     'gates model health requests for effective=%s, managed=%s',
@@ -317,11 +318,19 @@ describe('App daemon health wiring', () => {
                 default: false,
               },
             ];
-      renderApp(
+      const rendered = renderApp(
         managed ? { managedAgentProvider: managedProviderFixture() } : {},
       );
       await flush();
       expect(loadDaemonModelHealth).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      if (managed) {
+        const managedView = rendered.container.querySelector(
+          '[data-testid="managed-conversation"]',
+        );
+        expect(managedView?.getAttribute('data-model-health-enabled')).toBe(
+          String(effective === true),
+        );
+      }
     },
   );
 

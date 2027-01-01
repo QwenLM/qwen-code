@@ -133,10 +133,16 @@ export const updateCommand: SlashCommand = {
       installInfo.standaloneDir
     ) {
       try {
-        const result = await performStandaloneUpdate(
-          installInfo.standaloneDir,
-          info.update.latest,
-        );
+        const result = info.update.releaseTag
+          ? await performStandaloneUpdate(
+              installInfo.standaloneDir,
+              info.update.latest,
+              { releaseTag: info.update.releaseTag },
+            )
+          : await performStandaloneUpdate(
+              installInfo.standaloneDir,
+              info.update.latest,
+            );
         const message =
           result === 'done'
             ? t(

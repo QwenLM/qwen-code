@@ -14,16 +14,17 @@ The property under gate: a store fault never fires a slot twice, never
 records a slot that is not true, and never settles a slot `skipped`. Only a
 definitive refusal, or a stale, retired or missing definition, may do that.
 
-Six cases ship, all in one boot:
+Seven cases ship, all in one boot:
 
-| Case                | Injection                                                                                  | Expect                                                                                                                                                                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `occurrence-insert` | MySQL refuses the scanner's record of the next slot (`ma_schedule_occurrence` insert)      | Nothing fires while the record is refused, and no row exists; every refusal names the same slot. Once the refusal drops, that slot itself, still timely, is recorded and fires once (`attempts` 0): one run chain, one model Turn. A later minute firing in its place fails the case |
-| `occurrence-settle` | The fire commits on the Harness, and settling its occurrence `fired` is refused            | The occurrence stays `firing` and is re-driven with backoff. Every re-drive names the same occurrence. Once the refusal drops it settles `fired`: one run chain, one accepted input, one model Turn                                                                                  |
-| `watermark`         | The slot fires and settles, and the watermark advance after it is refused                  | Every later tick derives the same slot again, and its recorded decision stands: one occurrence, one fire. The watermark moves once the refusal drops                                                                                                                                 |
-| `receipt-claim`     | MySQL refuses the create's request receipt                                                 | A server failure, not a refusal the caller would not retry. Nothing reaches the Harness. After the refusal drops, the retry creates the definition once                                                                                                                              |
-| `receipt-settle`    | The Harness commits the create, and Spring's settle of the receipt is refused              | A server failure. The retry finds the receipt claimed but unanswered and re-drives the same operation id. It answers revision 1, with one `defineSchedule` commit                                                                                                                    |
-| `revision-race`     | The scanner's fire of revision 1 is parked at the relay while an update commits revision 2 | The Harness answers `409 automation_revision_stale`. The scanner re-pins the occurrence and fires revision 2, which settles `fired`. One run chain, and its one model Turn carries revision 2's prompt                                                                               |
+| Case                    | Injection                                                                                                            | Expect                                                                                                                                                                                                                                                                                                       |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `occurrence-insert`     | MySQL refuses the scanner's record of the next slot (`ma_schedule_occurrence` insert)                                | Nothing fires while the record is refused, and no row exists; every refusal names the same slot. Once the refusal drops, that slot itself, still timely, is recorded and fires once (`attempts` 0): one run chain, one model Turn. A later minute firing in its place fails the case                         |
+| `occurrence-settle`     | The fire commits on the Harness, and settling its occurrence `fired` is refused                                      | The occurrence stays `firing` and is re-driven with backoff. Every re-drive names the same occurrence. Once the refusal drops it settles `fired`: one run chain, one accepted input, one model Turn                                                                                                          |
+| `watermark`             | The slot fires and settles, and the watermark advance after it is refused                                            | Every later tick derives the same slot again, and its recorded decision stands: one occurrence, one fire. The watermark moves once the refusal drops                                                                                                                                                         |
+| `receipt-claim`         | MySQL refuses the create's request receipt                                                                           | A server failure, not a refusal the caller would not retry. Nothing reaches the Harness. After the refusal drops, the retry creates the definition once                                                                                                                                                      |
+| `receipt-settle`        | The Harness commits the create, and Spring's settle of the receipt is refused                                        | A server failure. The retry finds the receipt claimed but unanswered and re-drives the same operation id. It answers revision 1, with one `defineSchedule` commit                                                                                                                                            |
+| `revision-race`         | The scanner's fire of revision 1 is parked at the relay while an update commits revision 2                           | The Harness answers `409 automation_revision_stale`. The scanner re-pins the occurrence and fires revision 2, which settles `fired`. One run chain, and its one model Turn carries revision 2's prompt                                                                                                       |
+| `revision-race-timeout` | The scanner's first fire of revision 1 stays parked past the 10 s request timeout while an update commits revision 2 | The timed-out fire defers (`attempts >= 1`) and re-drives under revision 1 while the original work item is still parked; the re-drive meets `409 automation_revision_stale`, re-pins to revision 2 and fires once (`202`). Releasing the expired original item causes the Harness to skip it; one model Turn |
 
 Every case ends with the tenant holding no `skipped` or `unknown`
 occurrence.
@@ -87,15 +88,18 @@ The cases run in the second test method of `HostedAutomationFaultGatesIT`,
 names the tenant (`fg11-b-…`), the case selector (`-Dqwen.fg11b.case=…`)
 and the evidence directory (`target/fg11-cases/fg11b/`).
 
-- The four clock-bound cases set up while `SchedulerHold` parks the
+- The five clock-bound cases set up while `SchedulerHold` parks the
   scanner, as FG11a's do, so each refusal or hold is in place before the
   boundary.
 - The relay gains a hold rule that parks a matching operation before it
   reaches the Harness. `revision-race` lands its update from a background
-  task the moment the fire is parked, and then lets it go. A fire parked
-  past the connector's 30 s request timeout would be re-driven on its own.
-  An earlier draft that updated from the settle phase showed exactly that:
-  the re-drive fired revision 1 while the parked request was still waiting.
+  task the moment the fire is parked, and then lets it go inside the
+  connector's 10 s request timeout. `revision-race-timeout` lands its
+  update the same way but keeps the first revision-1 work item parked
+  past the 10 s timeout until the scanner defers, re-drives under
+  revision 1, re-pins to revision 2 and settles the occurrence as
+  `fired`, then releases the original item and verifies the Harness
+  skips the expired request.
 - Teardown releases every hold, then drops each trigger on its own (one
   failing drop leaves none of the others behind) and the refusal table, so
   nothing leaks into the classes after it on the shared fork's schema.
@@ -105,14 +109,15 @@ and the evidence directory (`target/fg11-cases/fg11b/`).
 Each witness was run against its own case alone and restored byte for
 byte.
 
-| Witness | Mutation                                                                     | Red at                                                                              |
-| ------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| b1      | A refused record is swallowed, and the decision fires anyway                 | `occurrence-insert`: a fire reached the Harness while the record was refused        |
-| b2      | Each re-drive names a fresh occurrence key instead of the claimed one        | `occurrence-settle`: a second occurrence row appeared beside the one still `firing` |
-| b3      | Neither the recorded decision nor its outcome stops a later tick from firing | `watermark`: the slot was fired again on the ticks after it                         |
-| b4      | A refused receipt claim is swallowed, and the create relays anyway           | `receipt-claim`: the create reached the Harness without a receipt                   |
-| b5      | The re-drive mints a fresh operation id instead of the one the key derives   | `receipt-settle`: the retry's define carried a second operation id                  |
-| b6      | A stale answer is never re-read and re-pinned                                | `revision-race`: the slot settled `skipped` (`revision_stale`)                      |
+| Witness | Mutation                                                                     | Red at                                                                                                                         |
+| ------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| b1      | A refused record is swallowed, and the decision fires anyway                 | `occurrence-insert`: a fire reached the Harness while the record was refused                                                   |
+| b2      | Each re-drive names a fresh occurrence key instead of the claimed one        | `occurrence-settle`: a second occurrence row appeared beside the one still `firing`                                            |
+| b3      | Neither the recorded decision nor its outcome stops a later tick from firing | `watermark`: the slot was fired again on the ticks after it                                                                    |
+| b4      | A refused receipt claim is swallowed, and the create relays anyway           | `receipt-claim`: the create reached the Harness without a receipt                                                              |
+| b5      | The re-drive mints a fresh operation id instead of the one the key derives   | `receipt-settle`: the retry's define carried a second operation id                                                             |
+| b6      | A stale answer is never re-read and re-pinned                                | `revision-race`: the slot settled `skipped` (`revision_stale`)                                                                 |
+| b7      | A timed-out fire gives up immediately (`MAX_FIRE_ATTEMPTS` 1)                | `revision-race-timeout`: the slot settled `unknown` (`answer_unobtainable`) instead of re-driving and re-pinning to revision 2 |
 
 One narrower mutation is equivalent and is not a witness. Removing only the
 lookup of the recorded decision (b3a) stayed green on `watermark`: the
@@ -138,7 +143,7 @@ the step moves to 105 minutes and the job ceiling from 195 to 200 (steps
   witness red before merge.
 - `scripts/tests/hosted-process-ci.test.js` green with the fork budget
   composed.
-- The six cases share one `@Test`, so a first red names one case and the
+- The seven cases share one `@Test`, so a first red names one case and the
   cases after it never run. Re-run each with `-Dqwen.fg11b.case=<case>`.
 - This design ships in both languages with matching structure.
 
@@ -149,7 +154,9 @@ the step moves to 105 minutes and the job ceiling from 195 to 200 (steps
   is answered in [slice 2](2026-10-18-automation-fault-gates-b2.md): the
   public answer is a retryable `503 automation_operation_unknown`, and the
   reloaded Session completes the operation once.
-- Whether `revision-race` should also cover a fire parked past the request
-  timeout. That interleaving re-drives under the old revision while the
-  original request is still in flight. This slice only records that it
-  exists.
+- The fire-parked-past-request-timeout `revision-race` interleaving
+  carried by #15750 is now gated by `revision-race-timeout` in
+  `fg11bStoreFaultsNeverFireTwiceOnMySql` (measured 34.6 s and 42.7 s
+  across all seven cases on Linux JDK 21 + MySQL 8.0.46; +12.0 s
+  incremental past the shared minute boundary, booked alongside
+  `store-transport-before-commit` at +62 s total on the Hosted fork).

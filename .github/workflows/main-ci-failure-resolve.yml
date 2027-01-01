@@ -20,6 +20,8 @@ on:
       - 'SDK Python'
       - 'Qwen Code CI'
       - 'Desktop Checks'
+      - 'Qwen Live Host CI'
+      - 'pnpm Worktree Smoke'
       - 'tui-parity'
     types: ['completed']
 
@@ -91,7 +93,7 @@ jobs:
       ((github.event.workflow_run.head_branch == 'main' &&
       (github.event.workflow_run.event == 'push' ||
       (github.event.workflow_run.event == 'schedule' &&
-      contains(fromJSON('["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification"]'), github.event.workflow.name)))) ||
+      contains(fromJSON('["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification","Qwen Live Host CI","pnpm Worktree Smoke"]'), github.event.workflow.name)))) ||
       (github.event.workflow_run.event == 'workflow_dispatch' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow.name == 'SDK Java') ||
@@ -99,7 +101,11 @@ jobs:
       github.event.workflow_run.event == 'pull_request_review') &&
       github.event.workflow.name == 'Managed Agent gate' &&
       needs.check_pr.outputs.eligible != 'false')) }}
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # Deliberately hosted, matching main-ci-failure-issue.yml's file_issue:
+    # this job shares the main-ci-failure-issue-* concurrency group, so
+    # queueing it on the ECS pool holds the writer lock while waiting for a
+    # self-hosted runner and stalls hosted failure reports behind ECS backlog.
+    runs-on: 'ubuntu-latest'
     timeout-minutes: 10
     concurrency:
       group: 'main-ci-failure-issue-${{ contains(fromJSON(''["SDK Java","Managed Agent gate"]''), github.event.workflow.name) && ''managed-java'' || github.event.workflow.id }}'

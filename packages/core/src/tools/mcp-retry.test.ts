@@ -46,6 +46,14 @@ describe('isTransientNetworkError', () => {
       'returns true for error with ECONNRESET in a longer message',
       'read ECONNRESET at TCPReadWrap.afterCall',
     ],
+    [
+      'returns true when a port contains 401',
+      'connect ECONNREFUSED 127.0.0.1:14013',
+    ],
+    [
+      'returns true when a port contains 403',
+      'connect ECONNREFUSED 127.0.0.1:14030',
+    ],
   ])('%s', (_title, message) => {
     expect(isTransientNetworkError(new Error(message))).toBe(true);
   });

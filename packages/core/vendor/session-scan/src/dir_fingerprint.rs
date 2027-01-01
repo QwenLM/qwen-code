@@ -272,11 +272,16 @@ pub(crate) fn cmd_dir_fingerprint(dir: &str, threads: usize, max_files: usize) -
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[cfg(unix)]
     fn fingerprint_dir_to_writer<W: Write>(
         dir_path: &Path,
         threads: usize,
@@ -287,8 +292,10 @@ mod tests {
         fingerprint_dir_to_writer_with_cancel(dir_path, threads, max_files, out, &cancel)
     }
 
+    #[cfg(unix)]
     struct TestDir(PathBuf);
 
+    #[cfg(unix)]
     impl TestDir {
         fn new(label: &str) -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -306,12 +313,14 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(unix)]
     fn run_fp(dir: &Path, threads: usize, max_files: usize) -> String {
         let mut buf = Vec::new();
         fingerprint_dir_to_writer(dir, threads, max_files, &mut buf).unwrap();
@@ -487,5 +496,25 @@ mod tests {
         assert!(out.contains("\"kind\":\"fingerprinted\""), "{out}");
         assert!(out.contains("[\"ok.jsonl\","), "{out}");
         assert_eq!(out.matches("[\"").count(), 1, "{out}");
+    }
+
+    // The TS layer maps this frame to `undefined`; the worker suites assert
+    // that fallback on Windows, so pin the frame itself here.
+    #[cfg(windows)]
+    #[test]
+    fn windows_dir_fingerprint_reports_unsupported() {
+        let dir = std::env::temp_dir().join(format!(
+            "qwen-dir-fp-win-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut buf = Vec::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        super::fingerprint_dir_to_writer_with_cancel(&dir, 1, 10, &mut buf, &cancel).unwrap();
+        assert_eq!(
+            String::from_utf8(buf).unwrap().trim(),
+            r#"{"version":1,"kind":"unsupported"}"#
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

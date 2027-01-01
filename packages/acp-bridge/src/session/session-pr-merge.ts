@@ -6,6 +6,7 @@
 
 import {
   capSessionPrListByAuthority,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   SESSION_PR_LIST_LIMIT,
   sessionPrSourceAuthority,
@@ -27,8 +28,12 @@ function parseTimestampMs(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
+function prIdentityUrl(url: string): string {
+  return canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
+}
+
 function prIdentityKey(pr: { number: number; url: string }): string {
-  return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
+  return `${pr.number}\0${prIdentityUrl(pr.url)}`;
 }
 
 function mergePrActivity(
@@ -52,10 +57,35 @@ function mergePrActivity(
       ...base,
       commentsObservedAt: other.commentsObservedAt,
     };
+    if (other.approvedBy !== undefined) {
+      merged.approvedBy = [...other.approvedBy];
+    } else {
+      delete merged.approvedBy;
+    }
+    if (other.approvedByTotal !== undefined) {
+      merged.approvedByTotal = other.approvedByTotal;
+    } else {
+      delete merged.approvedByTotal;
+    }
+    if (other.changesRequestedBy !== undefined) {
+      merged.changesRequestedBy = [...other.changesRequestedBy];
+    } else {
+      delete merged.changesRequestedBy;
+    }
+    if (other.changesRequestedByTotal !== undefined) {
+      merged.changesRequestedByTotal = other.changesRequestedByTotal;
+    } else {
+      delete merged.changesRequestedByTotal;
+    }
     if (other.latestComment !== undefined) {
       merged.latestComment = other.latestComment;
     } else {
       delete merged.latestComment;
+    }
+    if (other.verification !== undefined) {
+      merged.verification = other.verification;
+    } else {
+      delete merged.verification;
     }
     if (other.unresolvedReviewThreads !== undefined) {
       merged.unresolvedReviewThreads = other.unresolvedReviewThreads;
@@ -67,6 +97,18 @@ function mergePrActivity(
         other.unresolvedReviewThreadsTruncated;
     } else {
       delete merged.unresolvedReviewThreadsTruncated;
+    }
+    if (other.unresolvedReviewThreadAuthors !== undefined) {
+      merged.unresolvedReviewThreadAuthors =
+        other.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry }));
+    } else {
+      delete merged.unresolvedReviewThreadAuthors;
+    }
+    if (other.unresolvedReviewThreadAuthorsTotal !== undefined) {
+      merged.unresolvedReviewThreadAuthorsTotal =
+        other.unresolvedReviewThreadAuthorsTotal;
+    } else {
+      delete merged.unresolvedReviewThreadAuthorsTotal;
     }
     return { activity: merged, liveActivityNewer };
   }
@@ -93,7 +135,7 @@ function mergeSingleSessionPr(
   // provably fresher in-memory observations; otherwise follow the sidecar. An
   // activity-less sidecar entry cannot be proven older than the live
   // observation, and it names the persisted binding, so it wins.
-  if (canonicalSessionPrUrl(live.url) !== canonicalSessionPrUrl(sidecar.url)) {
+  if (prIdentityUrl(live.url) !== prIdentityUrl(sidecar.url)) {
     if (preserveLiveOnly) return toSessionPrInfo(live);
     if (hasLiveObs && hasSidecarObs && liveObsMs > sidecarObsMs) {
       return toSessionPrInfo(live);
@@ -213,7 +255,9 @@ function mergeSingleSessionPr(
 
   return toSessionPrInfo({
     number: live.number,
-    url: live.url,
+    url: sidecar.dependsOnPrs ? sidecar.url : live.url,
+    dependsOnPrs: sidecar.dependsOnPrs,
+    dependsOnPrsUpdatedAt: sidecar.dependsOnPrsUpdatedAt,
     ...(state !== undefined ? { state } : {}),
     ...(source !== undefined ? { source } : {}),
     ...(activity !== undefined ? { activity } : {}),

@@ -61,6 +61,45 @@ describe('EnhancedErrorHandler', () => {
   });
 
   describe('handle method', () => {
+    it.each(Object.values(AuthType))(
+      'only marks a 402 insufficient_quota as subscription quota for subscription auth (auth=%s)',
+      (authType) => {
+        const handler = new EnhancedErrorHandler(undefined, authType);
+        const message = 'Provider balance exhausted';
+        const error = Object.assign(new Error(message), {
+          status: 402,
+          error: {
+            code: 'insufficient_quota',
+            message,
+            quota: { member_type: 'plus', reset_at: 1800000000 },
+          },
+        });
+
+        try {
+          handler.handle(error, mockContext, mockRequest);
+        } catch (failure) {
+          if (authType === AuthType.QWEN_SUBSCRIPTION) {
+            expect(failure).toMatchObject({
+              subscriptionQuota: {
+                type: 'subscription_quota',
+                memberType: 'plus',
+                resetAt: 1800000000,
+              },
+            });
+          } else {
+            expect(failure).toMatchObject({
+              status: 402,
+              message,
+              error: { code: 'insufficient_quota' },
+            });
+            expect(failure).not.toHaveProperty('subscriptionQuota');
+          }
+          return;
+        }
+        expect.fail('Expected the provider error to propagate');
+      },
+    );
+
     it('preserves retryable timeout markers for statusless subscription stream errors', () => {
       const error = Object.assign(new Error('upstream timed out'), {
         code: 'upstream_timeout',

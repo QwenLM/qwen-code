@@ -7,20 +7,21 @@
 
 import {
   isDeferredMcpTool,
+  patternsMayDeferMcp,
   readDeferredToolPatterns,
   resolveMcpRegistration,
+  type ExposureContext,
   type McpRegistration,
 } from '../../tools/tool-exposure.js';
+import { MCP_CALL_TOOL_NAME } from '../../tools/mcp-lazy/constants.js';
 import { normalizeMcpSegment } from '../tools/mcp-names.js';
 import { namespaceKey } from '../../codemode/tool-search.js';
 import type { McpRegistrationMode } from './types.js';
-import { createHash, randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { dirname } from 'node:path';
+import type { ToolRegistry } from '../../tools/tool-registry.js';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { withoutMcpRuntimeMetadata } from '../mcpServerConfig.js';
 import type { EventEmitter } from 'node:events';
-import stableStringify from 'json-stable-stringify';
 import type {
   GetPromptResult,
   JSONRPCMessage,
@@ -45,7 +46,6 @@ import {
   type McpOAuthBrowserOpenResult,
 } from '../connector/oauth/provider.js';
 import type { OAuthToken } from '../token-storage/types.js';
-import { Storage } from '../../config/storage.js';
 import {
   isManagedResourceLocked,
   isManagedMcpEnabled,
@@ -97,14 +97,16 @@ import type {
 import { pluginMcpRegistrations } from '../pluginMcpRegistrations.js';
 import { isMcpAppToolVisible } from '../tools/mcpAppToolMetadata.js';
 import {
-  fileMcpSourceId,
-  flagMcpSourceId,
   isSessionMcpSource,
   mcpServerKey,
   mcpServerKeyId,
   sessionMcpSourceId,
   type McpServerKey,
 } from '../server-key.js';
+import {
+  createManagedMcpRegistration,
+  createMcpRegistration,
+} from '../mcpRegistration.js';
 import { MCPDiscoveryState } from './types.js';
 import type {
   LazyMcpToolEntry,
@@ -114,32 +116,9 @@ import type {
   SessionMcpStartupSnapshot,
 } from './types.js';
 
-function realpathOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-function mcpConfigFingerprint(config: MCPServerConfig): string {
-  const { scope: _scope, ...rest } = config;
-  return createHash('sha256')
-    .update(stableStringify(rest) ?? '')
-    .digest('hex')
-    .slice(0, 16);
-}
-
 export type McpResourceEntry = Resource & { readonly serverName: string };
 
-interface ServerEntry {
-  readonly key: McpServerKey;
-  readonly config: MCPServerConfig;
-  readonly rootsDir: string;
-  readonly sdkBridge?: SendMcpMessageCallback;
-  /** Present only for session-owned servers. */
-  readonly elicitationHandler?: McpElicitationHandler;
-}
+type ServerEntry = McpServerRegistration;
 
 export interface McpServerView {
   readonly key: McpServerKey;
@@ -175,6 +154,17 @@ function createDeferred<T>(): Deferred<T> {
   });
   promise.catch(() => {});
   return { promise, resolve, reject: reject as (error: Error) => void };
+}
+
+export const MAIN_DECLARED_MCP_LATCH_SCOPE = 'main';
+
+export function formatAgentDeclaredMcpLatchScope(agentId: string): string {
+  return `agent:${agentId}`;
+}
+
+interface DeclaredMcpLatchState {
+  readonly tools: ReadonlySet<string>;
+  readonly canDemote: boolean;
 }
 
 export class SessionMcpManager {
@@ -242,6 +232,25 @@ export class SessionMcpManager {
     string,
     { readonly name: string; readonly pending: Promise<unknown> }
   >();
+  /**
+   * 按独立 Agent 对话作用域（`main` 或 `agent:<agentId>`）维护的首轮直注 MCP 工具锁存表。
+   * 一旦对应对话请求进入实际推理并落锁，非基线晚到工具全部降级走元工具或 CodeMode，保持前缀缓存稳定。
+   */
+  private readonly declaredDirectMcpLatches = new Map<
+    string,
+    DeclaredMcpLatchState
+  >();
+  /**
+   * 请求组装期间（`getToolSchemas` 至进入 `provider.inference` 之前）的临时预锁存表，
+   * 用于抑制组装后半段异步窗口的无效刷新；进入推理时转正，发送前取消或准备失败时回滚。
+   */
+  private readonly pendingDeclaredMcpLatches = new Map<
+    string,
+    DeclaredMcpLatchState
+  >();
+  private lastPublishedDeclaredTools: ReadonlyArray<
+    DiscoveredMCPTool | McpAuthTool
+  > = [];
 
   constructor(
     private readonly context: McpSessionContext,
@@ -280,9 +289,31 @@ export class SessionMcpManager {
     };
   }
 
-  private notifyToolListChange(): void {
-    void this.context.mcpToolListChange();
+  private notifyToolListChange(forceRefresh = false): void {
+    const nextDeclaredTools = this.modelVisibleMcpTools(false).map(
+      (entry) => entry.tool,
+    );
+    const declaredToolsChanged =
+      forceRefresh ||
+      !this.areSameToolInstances(
+        this.lastPublishedDeclaredTools,
+        nextDeclaredTools,
+      );
+    this.lastPublishedDeclaredTools = nextDeclaredTools;
+    if (declaredToolsChanged) {
+      this.context.getToolRegistry?.()?.refreshMcpDeclaredState?.();
+    }
+    void this.context.mcpToolListChange(declaredToolsChanged);
     for (const listener of [...this.toolListListeners]) listener();
+  }
+
+  private areSameToolInstances(
+    a: ReadonlyArray<DiscoveredMCPTool | McpAuthTool>,
+    b: ReadonlyArray<DiscoveredMCPTool | McpAuthTool>,
+  ): boolean {
+    return (
+      a.length === b.length && a.every((tool, index) => tool === b[index])
+    );
   }
 
   /**
@@ -411,20 +442,24 @@ export class SessionMcpManager {
       options?.serverNames !== undefined && options.serverNames.length > 0
         ? new Set(options.serverNames)
         : undefined;
-    for (const [name, config] of Object.entries(servers)) {
-      if (targetNames !== undefined && !targetNames.has(name)) continue;
-      const entry = this.buildEntry(name, config);
+    // Keep the existing stdio priority on a targeted reload, even when a
+    // non-target was removed or reordered on disk. Append new targets last.
+    const configured = Object.keys(servers);
+    const names = targetNames
+      ? new Set([...this.keysByName.keys(), ...configured])
+      : configured;
+    for (const name of names) {
+      let entry: ServerEntry;
+      if (targetNames && !targetNames.has(name)) {
+        const key = this.keysByName.get(name);
+        if (!key) continue;
+        entry = previousEntries.get(mcpServerKeyId(key))!;
+      } else {
+        if (!Object.hasOwn(servers, name)) continue;
+        entry = this.buildEntry(name, servers[name]);
+      }
       nextEntries.set(mcpServerKeyId(entry.key), entry);
       nextKeysByName.set(name, entry.key);
-    }
-    if (targetNames !== undefined) {
-      // Targets are the only servers re-evaluated; every other server keeps
-      // its entry so this reload cannot remove or reconnect it.
-      for (const [id, entry] of previousEntries) {
-        if (targetNames.has(entry.key.name) || nextEntries.has(id)) continue;
-        nextEntries.set(id, entry);
-        nextKeysByName.set(entry.key.name, entry.key);
-      }
     }
     // SDK-hosted and plugin servers are adopted through their own registration
     // paths, not getMcpServers(); carry them across a reload so they survive.
@@ -495,9 +530,13 @@ export class SessionMcpManager {
       // registration cycle and lose their ownership metadata.
       if (preserved.has(id) && previousActiveKeys.has(id)) continue;
       const entry = nextEntries.get(id)!;
-      // A targeted reload must not retry unrelated servers held over above,
-      // including ones currently DISCONNECTED.
-      if (targetNames !== undefined && !targetNames.has(entry.key.name))
+      // Do not retry unrelated connections. A previously suppressed duplicate
+      // needs its first registration when its winner is removed.
+      if (
+        targetNames &&
+        !targetNames.has(entry.key.name) &&
+        previousActiveKeys.has(id)
+      )
         continue;
       const previous = previousEntries.get(id);
       // An unchanged server is already in the pool. Re-registering it would
@@ -515,15 +554,7 @@ export class SessionMcpManager {
       ) {
         continue;
       }
-      registrations.push({
-        key,
-        config: entry.config,
-        rootsDir: entry.rootsDir,
-        ...(entry.sdkBridge ? { sdkBridge: entry.sdkBridge } : {}),
-        ...(entry.elicitationHandler
-          ? { elicitationHandler: entry.elicitationHandler }
-          : {}),
-      });
+      registrations.push(entry);
     }
     const removed: McpServerKey[] = [];
     for (const [id, key] of previousActiveKeys) {
@@ -632,65 +663,22 @@ export class SessionMcpManager {
   private buildEntry(name: string, config: MCPServerConfig): ServerEntry {
     const managed = this.context.getManagedMcpServer?.(name);
     if (managed) {
-      const fingerprint = createHash('sha256')
-        .update(stableStringify([config, this.cwd])!)
-        .digest('hex');
-      return {
-        key: mcpServerKey(`managed:${managed.sourceId}:${fingerprint}`, name),
+      return createManagedMcpRegistration(
+        name,
         config,
-        rootsDir: this.cwd,
-      };
+        managed.sourceId,
+        this.cwd,
+      );
     }
-    const cwd = this.cwd;
-    const configPath = this.mcpConfigPaths[0];
-    const scope = config.scope;
-    if (scope === 'dynamic') {
-      return {
-        key: mcpServerKey(
-          sessionMcpSourceId(this.context.getSessionId()),
-          name,
-        ),
-        config,
-        rootsDir: cwd,
-        elicitationHandler: this.buildElicitationHandler(name),
-      };
+    const entry = createMcpRegistration(name, config, {
+      cwd: this.cwd,
+      configPath: this.mcpConfigPaths[0],
+      sessionId: this.context.getSessionId(),
+    });
+    if (config.scope === 'dynamic') {
+      return { ...entry, elicitationHandler: this.buildElicitationHandler(name) };
     }
-    if (scope === 'user') {
-      // Match the startup prewarm's key so the session reuses the pooled
-      // user-level connection instead of opening a second one.
-      const settingsPath = realpathOrSelf(Storage.getGlobalSettingsPath());
-      return {
-        key: mcpServerKey(fileMcpSourceId(settingsPath), name),
-        config,
-        rootsDir: dirname(settingsPath),
-      };
-    }
-    const projectPath = configPath
-      ? realpathOrSelf(configPath)
-      : realpathOrSelf(cwd);
-    if (scope === 'flag') {
-      // `--mcp-config` / the brand-prefixed `MCP_CONFIG` env var arrive with
-      // the process argv, which the daemon owns per session. The same name can
-      // therefore be injected with a different endpoint or credential by
-      // another session, so the pool identity includes the injected config
-      // instead of only the workspace. An identical injection still shares one
-      // connection.
-      return {
-        key: mcpServerKey(
-          flagMcpSourceId(projectPath, mcpConfigFingerprint(config)),
-          name,
-        ),
-        config,
-        rootsDir: configPath ? dirname(projectPath) : cwd,
-      };
-    }
-    // project / local / untagged all root at the session's project or the
-    // first disk MCP config file visible to this session.
-    return {
-      key: mcpServerKey(fileMcpSourceId(projectPath), name),
-      config,
-      rootsDir: configPath ? dirname(projectPath) : cwd,
-    };
+    return entry;
   }
 
   private evaluateGate(
@@ -943,21 +931,279 @@ export class SessionMcpManager {
    * callers register the returned tools and meta-tool flag without knowing
    * which mode produced them.
    */
-  getInjectedMcpTools(): {
+  getInjectedMcpTools(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): {
     readonly tools: readonly LazyMcpToolEntry[];
     readonly includeMetaTools: boolean;
   } {
     // App-only tools are not offered to the model; the app reaches them
     // through its own connection path.
+    const context = this.deferralContext(scopeId);
     const tools = this.getAllDiscoveredMcpTools().filter((entry) =>
       isMcpAppToolVisible(entry.tool, 'model'),
     );
     return this.appliedRegistration.mode === 'lazy'
       ? {
-          tools: tools.filter((entry) => entry.alwaysLoad),
+          tools: tools.filter(
+            (entry) => !this.isReachedThroughMetaTools(entry, context),
+          ),
           includeMetaTools: true,
         }
-      : { tools, includeMetaTools: true };
+      : {
+          tools: context.declaredMcpTools
+            ? tools.filter(
+                (entry) =>
+                  entry.source !== 'auth' ||
+                  context.declaredMcpTools!.has(entry.qualifiedName),
+              )
+            : tools,
+          includeMetaTools: true,
+        };
+  }
+
+  /**
+   * 返回任意 Agent 注册表可能直接暴露的模型可见 MCP 工具，供会话权限层同步直接工具检查器。
+   */
+  getDirectPermissionMcpTools(): readonly LazyMcpToolEntry[] {
+    const naturalContext = this.naturalDeferralContext();
+    const tools = this.getAllDiscoveredMcpTools().filter((entry) =>
+      isMcpAppToolVisible(entry.tool, 'model'),
+    );
+    if (this.appliedRegistration.mode === 'lazy') {
+      return tools.filter(
+        (entry) =>
+          !this.isNaturallyReachedThroughMetaTools(entry, naturalContext),
+      );
+    }
+    return tools.filter(
+      (entry) =>
+        entry.source !== 'auth' ||
+        [
+          ...this.declaredDirectMcpLatches.values(),
+          ...this.pendingDeclaredMcpLatches.values(),
+        ].some((state) => state.tools.has(entry.qualifiedName)),
+    );
+  }
+
+  /** 指定对话作用域是否已完成首轮直注 MCP 工具正式锁存。 */
+  isDeclaredMcpToolsLatched(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): boolean {
+    return this.declaredDirectMcpLatches.has(scopeId);
+  }
+
+  /** 指定对话作用域是否处于预锁存或已锁存保护期（供 Config 判断是否仅在直注变更时刷新上下文）。 */
+  hasDeclaredMcpLatch(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): boolean {
+    return (
+      this.declaredDirectMcpLatches.has(scopeId) ||
+      this.pendingDeclaredMcpLatches.has(scopeId)
+    );
+  }
+
+  /**
+   * 返回指定对话作用域当前生效的直注 MCP 工具锁存集合；未锁存或无可用降级通道时返回 `undefined`。
+   */
+  getActiveDeclaredLatch(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): ReadonlySet<string> | undefined {
+    const state =
+      this.declaredDirectMcpLatches.get(scopeId) ??
+      this.pendingDeclaredMcpLatches.get(scopeId);
+    return state?.canDemote ? state.tools : undefined;
+  }
+
+  /**
+   * 在请求组装阶段建立预锁存快照以冻结当前请求的直注 MCP 工具集；
+   * 进入实际推理调用时通过 `commit()` 正式落锁，发送前取消或准备失败时通过 `cancel()` 回滚。
+   */
+  prepareDeclaredMcpToolsLatch(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+    registry?: ToolRegistry,
+  ): { commit(): void; cancel(): void } | undefined {
+    if (this.declaredDirectMcpLatches.has(scopeId)) return undefined;
+    const hadPending = this.pendingDeclaredMcpLatches.has(scopeId);
+    if (scopeId === MAIN_DECLARED_MCP_LATCH_SCOPE && !hadPending) {
+      // 确保预锁存生效前已对齐当前未锁存的直注基线，避免外部直接调 config.mcpToolListChange 后首次对比失真。
+      this.lastPublishedDeclaredTools = this.modelVisibleMcpTools(false).map(
+        (entry) => entry.tool,
+      );
+    }
+    const naturalContext = this.naturalDeferralContext();
+    const directNames = this.getAllDiscoveredMcpTools()
+      .filter(
+        (entry) =>
+          isMcpAppToolVisible(entry.tool, 'model') &&
+          !this.isNaturallyReachedThroughMetaTools(entry, naturalContext),
+      )
+      .map((entry) => entry.qualifiedName);
+    const canDemote = this.canDemoteDirectTools(registry);
+    const snapshot: DeclaredMcpLatchState = {
+      tools: new Set(directNames),
+      canDemote,
+    };
+    this.pendingDeclaredMcpLatches.set(scopeId, snapshot);
+    if (hadPending) {
+      registry?.refreshMcpDeclaredState?.();
+      if (scopeId === MAIN_DECLARED_MCP_LATCH_SCOPE) {
+        this.notifyToolListChange();
+      } else {
+        for (const listener of [...this.toolListListeners]) listener();
+      }
+    }
+    return {
+      commit: () => {
+        if (this.declaredDirectMcpLatches.has(scopeId)) {
+          if (this.pendingDeclaredMcpLatches.get(scopeId) === snapshot) {
+            this.pendingDeclaredMcpLatches.delete(scopeId);
+          }
+          return;
+        }
+        const wasActivePending =
+          this.pendingDeclaredMcpLatches.get(scopeId) === snapshot;
+        if (wasActivePending) {
+          this.pendingDeclaredMcpLatches.delete(scopeId);
+        }
+        const beforeCommitDeclared =
+          !wasActivePending && scopeId === MAIN_DECLARED_MCP_LATCH_SCOPE
+            ? this.modelVisibleMcpTools(false).map((entry) => entry.tool)
+            : undefined;
+        this.declaredDirectMcpLatches.set(scopeId, snapshot);
+        runLogger.log(
+          `[session-mcp] declared tools latched session=${this.context.getSessionId()} scope=${scopeId} count=${snapshot.tools.size} mode=${this.appliedRegistration.mode} canDemote=${canDemote}`,
+        );
+        if (!wasActivePending) {
+          registry?.refreshMcpDeclaredState?.();
+          if (scopeId === MAIN_DECLARED_MCP_LATCH_SCOPE) {
+            const latchedDeclared = this.modelVisibleMcpTools(false).map(
+              (entry) => entry.tool,
+            );
+            if (
+              beforeCommitDeclared &&
+              this.areSameToolInstances(beforeCommitDeclared, latchedDeclared)
+            ) {
+              this.lastPublishedDeclaredTools = latchedDeclared;
+            } else {
+              if (beforeCommitDeclared) {
+                this.lastPublishedDeclaredTools = beforeCommitDeclared;
+              }
+              this.notifyToolListChange();
+            }
+          } else {
+            for (const listener of [...this.toolListListeners]) listener();
+          }
+        }
+      },
+      cancel: () => {
+        if (this.pendingDeclaredMcpLatches.get(scopeId) !== snapshot) return;
+        this.pendingDeclaredMcpLatches.delete(scopeId);
+        registry?.refreshMcpDeclaredState?.();
+        if (scopeId === MAIN_DECLARED_MCP_LATCH_SCOPE) {
+          const restoredDeclared = this.modelVisibleMcpTools(false).map(
+            (entry) => entry.tool,
+          );
+          if (
+            !this.areSameToolInstances(
+              this.lastPublishedDeclaredTools,
+              restoredDeclared,
+            )
+          ) {
+            this.notifyToolListChange();
+          }
+        } else {
+          for (const listener of [...this.toolListListeners]) listener();
+        }
+      },
+    };
+  }
+
+  /**
+   * 立即锁存指定对话作用域的直注 MCP 工具基线（幂等，直至会话切换或显式重置）。
+   */
+  latchDeclaredMcpTools(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+    registry?: ToolRegistry,
+  ): void {
+    this.prepareDeclaredMcpToolsLatch(scopeId, registry)?.commit();
+  }
+
+  /**
+   * 重置指定作用域或整个会话的直注 MCP 工具锁存（用于 `/clear`、`/resume` 切换会话等边界）。
+   */
+  resetDeclaredMcpToolsLatch(scopeId?: string): void {
+    if (scopeId !== undefined) {
+      const deletedCommitted = this.declaredDirectMcpLatches.delete(scopeId);
+      const deletedPending = this.pendingDeclaredMcpLatches.delete(scopeId);
+      if (!deletedCommitted && !deletedPending) return;
+      runLogger.log(
+        `[session-mcp] declared tools latch reset session=${this.context.getSessionId()} scope=${scopeId}`,
+      );
+      if (scopeId === MAIN_DECLARED_MCP_LATCH_SCOPE) {
+        this.notifyToolListChange(true);
+      } else {
+        for (const listener of [...this.toolListListeners]) listener();
+      }
+      return;
+    }
+    if (
+      this.declaredDirectMcpLatches.size === 0 &&
+      this.pendingDeclaredMcpLatches.size === 0
+    ) {
+      return;
+    }
+    const previousScopes = new Set([
+      ...this.declaredDirectMcpLatches.keys(),
+      ...this.pendingDeclaredMcpLatches.keys(),
+    ]).size;
+    this.declaredDirectMcpLatches.clear();
+    this.pendingDeclaredMcpLatches.clear();
+    runLogger.log(
+      `[session-mcp] declared tools latch reset session=${this.context.getSessionId()} scopes=${previousScopes}`,
+    );
+    this.notifyToolListChange(true);
+  }
+
+  private canDemoteDirectTools(registry?: ToolRegistry): boolean {
+    const targetRegistry = registry ?? this.context.getToolRegistry?.();
+    const hasCodeMode =
+      typeof targetRegistry?.getCodeModeExposure === 'function'
+        ? targetRegistry.getCodeModeExposure() !== undefined
+        : this.appliedRegistration.mcpViaCodeMode;
+    if (hasCodeMode) return true;
+    const mcpCallAvailable = this.isMcpCallAvailable(targetRegistry);
+    return this.appliedRegistration.mode === 'lazy' ||
+      this.appliedRegistration.mcpViaCodeMode
+      ? mcpCallAvailable
+      : this.fullModeConfigMayDefer() && mcpCallAvailable;
+  }
+
+  private isMcpCallAvailable(
+    registry = this.context.getToolRegistry?.(),
+  ): boolean {
+    if (
+      !registry ||
+      typeof registry.getKnownTool !== 'function' ||
+      !registry.getKnownTool(MCP_CALL_TOOL_NAME)
+    ) {
+      return true;
+    }
+    return typeof registry.hasToolEnabled === 'function'
+      ? registry.hasToolEnabled(MCP_CALL_TOOL_NAME)
+      : true;
+  }
+
+  private fullModeConfigMayDefer(): boolean {
+    const patterns = readDeferredToolPatterns(
+      this.context.getSetting?.('codeMode'),
+    );
+    return (
+      patternsMayDeferMcp(patterns) ||
+      Object.values(this.context.getMcpServers?.() ?? {}).some(
+        (server) => server.deferred === true,
+      )
+    );
   }
 
   /** Updates the session-owned lazy mode and re-announces the injection set. */
@@ -971,17 +1217,33 @@ export class SessionMcpManager {
     this.syncLazyMode();
   }
 
-  getLazyDiscoveredMcpTools(): readonly LazyMcpToolEntry[] {
-    return this.modelVisibleMcpTools(true);
+  getLazyDiscoveredMcpTools(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): readonly LazyMcpToolEntry[] {
+    return this.modelVisibleMcpTools(true, scopeId);
+  }
+
+  /** 返回所有可通过 `mcp_list` / `mcp_get` / `mcp_call` 元工具访问的模型可见 MCP 工具。 */
+  getMetaCallableMcpTools(): readonly LazyMcpToolEntry[] {
+    return this.getAllDiscoveredMcpTools().filter((entry) =>
+      isMcpAppToolVisible(entry.tool, 'model'),
+    );
   }
 
   /** Model-visible MCP tools declared directly: the complement of the lazy catalog. */
-  getDeclaredMcpToolNames(): string[] {
-    return this.modelVisibleMcpTools(false).map((entry) => entry.qualifiedName);
+  getDeclaredMcpToolNames(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): string[] {
+    return this.modelVisibleMcpTools(false, scopeId).map(
+      (entry) => entry.qualifiedName,
+    );
   }
 
-  private modelVisibleMcpTools(deferred: boolean): LazyMcpToolEntry[] {
-    const context = this.deferralContext();
+  private modelVisibleMcpTools(
+    deferred: boolean,
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): LazyMcpToolEntry[] {
+    const context = this.deferralContext(scopeId);
     return this.getAllDiscoveredMcpTools().filter(
       (entry) =>
         isMcpAppToolVisible(entry.tool, 'model') &&
@@ -1001,26 +1263,61 @@ export class SessionMcpManager {
     qualifiedName: string,
   ): LazyMcpToolEntry | undefined {
     const entry = this.getDiscoveredMcpToolByQualifiedName(qualifiedName);
-    return entry &&
-      isMcpAppToolVisible(entry.tool, 'model') &&
-      this.isReachedThroughMetaTools(entry)
+    return entry && isMcpAppToolVisible(entry.tool, 'model')
       ? entry
       : undefined;
   }
 
-  private isReachedThroughMetaTools(
+  private isNaturallyReachedThroughMetaTools(
     entry: LazyMcpToolEntry,
-    context = this.deferralContext(),
+    context: Pick<
+      ExposureContext,
+      'patterns' | 'mcpViaCodeMode'
+    > = this.naturalDeferralContext(),
   ): boolean {
     return this.appliedRegistration.mode === 'full'
       ? isDeferredMcpTool(entry.tool, context)
       : !entry.alwaysLoad;
   }
 
-  private deferralContext() {
+  private isReachedThroughMetaTools(
+    entry: LazyMcpToolEntry,
+    context = this.deferralContext(),
+  ): boolean {
+    if (this.appliedRegistration.mode === 'full') {
+      if (
+        entry.source === 'auth' &&
+        context.declaredMcpTools !== undefined &&
+        !context.declaredMcpTools.has(entry.qualifiedName)
+      ) {
+        return true;
+      }
+      return isDeferredMcpTool(entry.tool, context);
+    }
+    if (!entry.alwaysLoad) return true;
+    return (
+      context.declaredMcpTools !== undefined &&
+      !context.declaredMcpTools.has(entry.qualifiedName)
+    );
+  }
+
+  private naturalDeferralContext(): Pick<
+    ExposureContext,
+    'patterns' | 'mcpViaCodeMode'
+  > {
     return {
       patterns: readDeferredToolPatterns(this.context.getSetting?.('codeMode')),
       mcpViaCodeMode: this.appliedRegistration.mcpViaCodeMode,
+    };
+  }
+
+  private deferralContext(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): Pick<ExposureContext, 'patterns' | 'mcpViaCodeMode' | 'declaredMcpTools'> {
+    const declaredMcpTools = this.getActiveDeclaredLatch(scopeId);
+    return {
+      ...this.naturalDeferralContext(),
+      ...(declaredMcpTools ? { declaredMcpTools } : {}),
     };
   }
 
@@ -1419,8 +1716,16 @@ export class SessionMcpManager {
     )
       return;
     this.appliedRegistration = next;
+    this.pendingDeclaredMcpLatches.clear();
+    if (this.declaredDirectMcpLatches.size > 0) {
+      const scopes = [...this.declaredDirectMcpLatches.keys()];
+      this.declaredDirectMcpLatches.clear();
+      for (const scopeId of scopes) {
+        this.latchDeclaredMcpTools(scopeId);
+      }
+    }
     this.context.getToolRegistry()?.invalidateSchemaCache?.();
-    this.notifyToolListChange();
+    this.notifyToolListChange(true);
   }
 
   peekAppliedRegistration(): McpRegistration {
@@ -1444,9 +1749,22 @@ export class SessionMcpManager {
     );
   }
 
-  getLazyMcpServerSnapshot(): LazyMcpServerSnapshot[] | null {
+  getLazyMcpServerSnapshot(
+    scopeId: string = MAIN_DECLARED_MCP_LATCH_SCOPE,
+  ): LazyMcpServerSnapshot[] | null {
+    return this.buildMcpServerSnapshot(this.getLazyDiscoveredMcpTools(scopeId));
+  }
+
+  /** 返回所有可通过元工具访问的 MCP Server 快照（含仅包含原生直注工具的 Server 描述与指令元数据）。 */
+  getMetaCallableMcpServerSnapshot(): LazyMcpServerSnapshot[] | null {
+    return this.buildMcpServerSnapshot(this.getMetaCallableMcpTools());
+  }
+
+  private buildMcpServerSnapshot(
+    entries: readonly LazyMcpToolEntry[],
+  ): LazyMcpServerSnapshot[] {
     const byServer = new Map<string, LazyMcpServerSnapshot>();
-    for (const entry of this.getLazyDiscoveredMcpTools()) {
+    for (const entry of entries) {
       let snap = byServer.get(entry.serverName);
       if (!snap) {
         snap = { serverName: entry.serverName, toolNames: [] };
@@ -1687,7 +2005,8 @@ export class SessionMcpManager {
    */
   async syncPluginsFromSnapshot(): Promise<void> {
     if (this.context.getPluginMcpServersEnabled?.() === false) return;
-    const snapshot = this.context.getEnabledPlugins?.();
+    const snapshot =
+      this.context.getEnabledMcpPlugins?.() ?? this.context.getEnabledPlugins?.();
     if (!snapshot) return;
     const startedAt = Date.now();
     const owners: McpPluginOwner[] = [];
@@ -1699,9 +2018,17 @@ export class SessionMcpManager {
       owners.push(toMcpPluginOwner(plugin));
     }
 
-    const snapshotIds = new Set(owners.map((owner) => owner.id));
-    for (const pluginId of [...this.pluginKeys.keys()]) {
-      if (snapshotIds.has(pluginId)) continue;
+    // A sibling can gain or lose a colliding server while keeping its plugin id.
+    const next = new Map(owners.map((owner) => [owner.id, owner]));
+    for (const [pluginId, keys] of this.pluginKeys) {
+      const current = next.get(pluginId);
+      if (current) {
+        const wanted = new Set(
+          pluginMcpRegistrations(current, this.context.getTargetDir())
+            .map((entry) => mcpServerKeyId(entry.key)),
+        );
+        if (keys.length === wanted.size && keys.every((id) => wanted.has(id))) continue;
+      }
       const owner = this.pluginOwnerFromEntries(pluginId);
       if (owner) await this.stopPlugin(owner);
     }

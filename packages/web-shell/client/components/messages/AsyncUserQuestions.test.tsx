@@ -5,16 +5,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { parseAskUserQuestionParams } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import type {
   DaemonTranscriptBlock,
   DaemonToolTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
-import { useAsyncUserQuestionTail } from './AsyncUserQuestions';
+import {
+  useAsyncUserQuestionTail,
+  type PendingAsyncUserQuestion,
+} from './AsyncUserQuestions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -48,9 +52,13 @@ const enqueuePrompt = vi.fn(() => true);
 function Tail({
   blocks,
   queued,
+  onAskDetails,
+  disabled,
 }: {
   blocks: DaemonTranscriptBlock[];
   queued: boolean;
+  onAskDetails?: (request: PendingAsyncUserQuestion) => void;
+  disabled?: boolean;
 }) {
   return useAsyncUserQuestionTail({
     sessionId: 'session',
@@ -58,6 +66,8 @@ function Tail({
     queuedPrompts: queued ? [{ id: 1, text }] : [],
     enqueuePrompt,
     onError: vi.fn(),
+    onAskDetails,
+    disabled,
     tail: null,
   });
 }
@@ -75,11 +85,23 @@ afterEach(() => {
   container.remove();
 });
 
-function render(blocks: DaemonTranscriptBlock[], queued = false) {
+function render(
+  blocks: DaemonTranscriptBlock[],
+  queued = false,
+  options?: {
+    onAskDetails?: (request: PendingAsyncUserQuestion) => void;
+    disabled?: boolean;
+  },
+) {
   act(() =>
     root.render(
       <I18nProvider language="en">
-        <Tail blocks={blocks} queued={queued} />
+        <Tail
+          blocks={blocks}
+          queued={queued}
+          onAskDetails={options?.onAskDetails}
+          disabled={options?.disabled}
+        />
       </I18nProvider>,
     ),
   );
@@ -151,4 +173,69 @@ it('unwraps an idle reply once, preserving a later paste of the same text', () =
     { role: 'user', content: 'June' },
     { role: 'user', content: text },
   ]);
+});
+
+it('renders Ask for details only when onAskDetails is provided and passes each card request', () => {
+  const findDetailsButtons = () =>
+    [...container.querySelectorAll('button')].filter(
+      (btn) => btn.textContent === 'Ask for details',
+    );
+
+  render([question]);
+  expect(findDetailsButtons()).toHaveLength(0);
+
+  const secondQuestion: DaemonToolTranscriptBlock = {
+    ...question,
+    id: 'ask-2',
+    toolCallId: 'question-2',
+    rawInput: {
+      questions: [
+        {
+          header: 'Format',
+          question: 'Which format?',
+          options: [
+            { label: 'CSV', description: 'Spreadsheet rows' },
+            { label: 'JSON', description: 'Structured objects' },
+          ],
+        },
+      ],
+    },
+  };
+  const onAskDetails = vi.fn();
+  render([question, secondQuestion], false, { onAskDetails });
+
+  const buttons = findDetailsButtons();
+  expect(buttons).toHaveLength(2);
+
+  act(() => {
+    buttons[0].click();
+    buttons[1].click();
+  });
+
+  expect(onAskDetails).toHaveBeenCalledTimes(2);
+  expect(onAskDetails).toHaveBeenNthCalledWith(1, {
+    id: 'question-1',
+    rawInput: question.rawInput,
+  });
+  expect(onAskDetails).toHaveBeenNthCalledWith(2, {
+    id: 'question-2',
+    rawInput: secondQuestion.rawInput,
+  });
+  expect(enqueuePrompt).not.toHaveBeenCalled();
+
+  render([question], false, { onAskDetails, disabled: true });
+  const [disabledButton] = findDetailsButtons();
+  expect(disabledButton.disabled).toBe(true);
+  act(() => {
+    disabledButton.click();
+  });
+  expect(onAskDetails).toHaveBeenCalledTimes(2);
+});
+
+it('keeps PendingAsyncUserQuestion structurally identical to core AskUserQuestionParams', () => {
+  expectTypeOf<
+    PendingAsyncUserQuestion['rawInput']['questions']
+  >().toEqualTypeOf<
+    NonNullable<ReturnType<typeof parseAskUserQuestionParams>>['questions']
+  >();
 });

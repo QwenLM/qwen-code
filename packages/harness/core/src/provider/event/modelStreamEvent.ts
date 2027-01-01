@@ -28,6 +28,10 @@ export interface ModelReasoningMetadata {
  *
  * All counters are optional because providers expose different usage details
  * at different stages of the stream.
+ *
+ * `inputTokens` is the complete prompt size. The two cache counters are
+ * subsets of it, so transports whose wire format reports them as separate
+ * terms must fold them into `inputTokens`.
  */
 export interface ModelStreamUsage {
   readonly inputTokens?: number;

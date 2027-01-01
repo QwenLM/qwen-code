@@ -18,6 +18,7 @@ import {
   pruneRunFrames,
   settledAgentRunKey,
   useSessionAgentRuns,
+  useSessionRunStream,
 } from './use-session-agent-runs';
 
 (
@@ -196,6 +197,233 @@ describe('useSessionAgentRuns', () => {
     };
   }
 
+  it('activates only the selected session and restores a live run after reload', async () => {
+    const root = createRoot(document.createElement('div'));
+    mounted.push({ root });
+    const { api } = fakeApi([]);
+    let current!: ReturnType<typeof useSessionRunStream>;
+    function Stream({ id }: { id: string }) {
+      current = useSessionRunStream(api, id, false);
+      return null;
+    }
+    await act(async () => root.render(<Stream id="s1" />));
+    expect(current.streamApi).toBeUndefined();
+    act(() => current.activate('s1'));
+    expect(current.streamApi).toBe(api);
+    await act(async () => root.render(<Stream id="s2" />));
+    expect(current.streamApi).toBeUndefined();
+    vi.mocked(api.listRuns).mockResolvedValue({
+      frames: [frame('r1')],
+      authoritative: true,
+    });
+    await act(async () => root.render(<Stream key="reload" id="s1" />));
+    expect(current.streamApi).toBe(api);
+  });
+
+  it('does not probe runs until local Codex diagnostics are advertised', async () => {
+    const root = createRoot(document.createElement('div'));
+    mounted.push({ root });
+    const { api } = fakeApi([frame('r1')]);
+    let current!: ReturnType<typeof useSessionRunStream>;
+    function Stream({ enabled }: { enabled: boolean }) {
+      current = useSessionRunStream(api, 's1', false, enabled);
+      return null;
+    }
+    await act(async () => root.render(<Stream enabled={false} />));
+    expect(api.listRuns).not.toHaveBeenCalled();
+    expect(current.streamApi).toBeUndefined();
+
+    await act(async () => root.render(<Stream enabled={true} />));
+    expect(api.listRuns).toHaveBeenCalledTimes(1);
+    expect(current.streamApi).toBe(api);
+
+    await act(async () => root.render(<Stream enabled={false} />));
+    expect(current.streamApi).toBeUndefined();
+  });
+
+  it('retries a failed initial probe with backoff and activates on success', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns)
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValue({ frames: [frame('r1')], authoritative: true });
+      let current!: ReturnType<typeof useSessionRunStream>;
+      function Stream({ id }: { id: string }) {
+        current = useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      expect(current.streamApi).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      expect(current.streamApi).toBe(api);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops retrying after the backoff budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns).mockRejectedValue(new Error('offline'));
+      function Stream({ id }: { id: string }) {
+        useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(7);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending retries after switching sessions', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns)
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({
+          frames: [frame('r1')],
+          authoritative: true,
+        });
+      function Stream({ id }: { id: string }) {
+        useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      await act(async () => root.render(<Stream id="s2" />));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries an unready empty snapshot until a run appears', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns)
+        .mockResolvedValueOnce({ frames: [], authoritative: false })
+        .mockResolvedValue({ frames: [frame('r1')], authoritative: true });
+      let current!: ReturnType<typeof useSessionRunStream>;
+      function Stream({ id }: { id: string }) {
+        current = useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      expect(current.streamApi).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      expect(current.streamApi).toBe(api);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-probes after an authoritative empty snapshot and activates on a new run', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns)
+        .mockResolvedValueOnce({ frames: [], authoritative: true })
+        .mockResolvedValue({ frames: [frame('r1')], authoritative: true });
+      let current!: ReturnType<typeof useSessionRunStream>;
+      function Stream({ id }: { id: string }) {
+        current = useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      expect(current.streamApi).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      expect(current.streamApi).toBe(api);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('probes again when the daemon recovers', async () => {
+    vi.useFakeTimers();
+    const { server, availability } = offlineDaemon();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns).mockRejectedValueOnce(new Error('offline'));
+      let current!: ReturnType<typeof useSessionRunStream>;
+      function Stream({ id }: { id: string }) {
+        current = useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () =>
+        root.render(
+          <DaemonAvailabilityContext.Provider value={availability}>
+            <Stream id="s1" />
+          </DaemonAvailabilityContext.Provider>,
+        ),
+      );
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      server.healthy = false;
+      await act(async () => {
+        await availability.check(true);
+      });
+      vi.mocked(api.listRuns).mockResolvedValue({
+        frames: [frame('r1')],
+        authoritative: true,
+      });
+      server.healthy = true;
+      await act(async () => {
+        await availability.check(true);
+        await availability.check(true);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      expect(current.streamApi).toBe(api);
+    } finally {
+      act(() => availability.dispose());
+      vi.useRealTimers();
+    }
+  });
+
   function Probe(props: Parameters<typeof useSessionAgentRuns>[0]) {
     latest = useSessionAgentRuns(props);
     return null;
@@ -358,6 +586,48 @@ describe('useSessionAgentRuns', () => {
     expect(latest.runs).toEqual([]);
   });
 
+  it('reconnects and reloads when collaboration turns on for a Codex stream', async () => {
+    const codex = frame('codex', {
+      author: { agentId: 'builtin:codex', name: 'Codex' },
+      status: 'failed',
+      recorded: false,
+      retryable: true,
+    });
+    const stream = fakeApi([codex]);
+    const rerender = mount({
+      api: stream.api,
+      sessionId: 's1',
+      settledRunIds: new Set(),
+      collaboration: false,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(stream.api.listRuns).toHaveBeenCalledTimes(1);
+    expect(stream.api.subscribe).toHaveBeenCalledTimes(1);
+
+    const alice = frame('alice', {
+      author: { agentId: 'ag_alice', name: 'alice' },
+    });
+    vi.mocked(stream.api.listRuns).mockResolvedValueOnce({
+      frames: [alice],
+      authoritative: true,
+    });
+    await act(async () => {
+      rerender({
+        api: stream.api,
+        sessionId: 's1',
+        settledRunIds: new Set(),
+        collaboration: true,
+      });
+      await Promise.resolve();
+    });
+    expect(stream.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(stream.api.subscribe).toHaveBeenCalledTimes(2);
+    expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
+    expect(latest.runs.map((run) => run.runId)).toEqual(['alice']);
+  });
+
   it.each([false, undefined])(
     'keeps a live run through an uninitialized daemon snapshot (authority %s)',
     async (authoritative) => {
@@ -488,6 +758,35 @@ describe('useSessionAgentRuns', () => {
       expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
     } finally {
       act(() => availability.dispose());
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a failed snapshot while the event stream stays open', async () => {
+    vi.useFakeTimers();
+    try {
+      const stream = fakeApi([]);
+      const pending = frame('r1', {
+        status: 'failed',
+        retryable: true,
+        recorded: false,
+      });
+      vi.mocked(stream.api.listRuns)
+        .mockRejectedValueOnce(new Error('workspace_busy'))
+        .mockResolvedValue({ frames: [pending], authoritative: true });
+      mount({ api: stream.api, sessionId: 's1', settledRunIds: new Set() });
+      stream.setState('open');
+      await act(async () => {});
+      expect(stream.api.listRuns).toHaveBeenCalledTimes(1);
+      expect(latest.runs).toEqual([]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_500);
+      });
+      expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
+      expect(latest.runs.map((run) => run.runId)).toEqual(['r1']);
+      expect(latest.runs[0]?.retryable).toBe(true);
+    } finally {
       vi.useRealTimers();
     }
   });

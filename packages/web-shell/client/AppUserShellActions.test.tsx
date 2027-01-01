@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react';
 import {
   editorClear,
@@ -8,6 +8,7 @@ import {
   editorSaveDraftHistory,
   flush,
   mockConnection,
+  mockReleaseWebTerminal,
   mockSessionActions,
   mockWorkspace,
   renderApp,
@@ -31,6 +32,26 @@ function latestShellActions(): ShellActions | undefined {
 }
 
 describe('App user shell card actions', () => {
+  beforeEach(() => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
+  });
+  it('hides shell rerun and edit actions when the capability is off', () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [],
+    } as typeof mockWorkspace.capabilities;
+    renderApp();
+    const actions = latestShellActions();
+    expect(actions?.onRerunCommand).toBeUndefined();
+    expect(actions?.onEditCommand).toBeUndefined();
+    expect(actions?.onCancelCommand).toEqual(expect.any(Function));
+  });
   it('runs again directly without consuming the draft or attached image', async () => {
     renderApp();
     const actions = latestShellActions();
@@ -55,6 +76,17 @@ describe('App user shell card actions', () => {
     expect(editorClear).not.toHaveBeenCalled();
   });
 
+  it('reruns a multiline shell command through sendShellCommand', async () => {
+    renderApp();
+    await act(async () => {
+      latestShellActions()?.onRerunCommand?.('git\nstatus');
+    });
+    await flush();
+    expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+      'git\nstatus',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
   it('saves the current draft to history before filling a command for editing', async () => {
     renderApp();
     const actions = latestShellActions();
@@ -174,7 +206,68 @@ describe('App user shell card actions', () => {
     act(() => {
       actions?.onOpenTerminal?.();
     });
-    expect(container.querySelector('[data-terminal-id]')).not.toBeNull();
+    const terminal = container.querySelector('[data-terminal-id]');
+    expect(terminal).not.toBeNull();
+    act(() => actions?.onOpenTerminal?.());
+    expect(container.querySelectorAll('[data-terminal-id]')).toHaveLength(1);
+    expect(container.querySelector('[data-terminal-id]')).toBe(terminal);
+    const id = terminal!.getAttribute('data-terminal-id')!;
+    act(() =>
+      testState.latestArtifactPanelProps!.onTerminalUnavailable!(id, true),
+    );
+    act(() => actions?.onOpenTerminal?.());
+    expect(container.querySelectorAll('[data-terminal-id]')).toHaveLength(2);
+  });
+
+  it('toggles the same terminal without taking shortcuts from focused controls', async () => {
+    mockConnection.capabilities.features = ['web_terminal'];
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const { container } = renderApp({
+      rightPanel: { items: ['files', 'terminal'] },
+    });
+    await flush();
+    const toggle = (target: EventTarget) => {
+      const event = new KeyboardEvent('keydown', {
+        code: 'Backquote',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        target.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    const input = document.createElement('input');
+    container.append(input);
+    expect(toggle(input)).toBe(false);
+    input.remove();
+    expect(toggle(document.body)).toBe(true);
+    const terminal = container.querySelector('[data-web-terminal]')!;
+    const id = terminal.getAttribute('data-terminal-id');
+    expect(id).toBeTruthy();
+    const panel = () => testState.latestArtifactPanelProps!;
+    act(() => panel().onOpenFiles!());
+    expect(panel().activeTabId).not.toBe(id);
+    expect(toggle(document.body)).toBe(true);
+    expect(panel().activeTabId).toBe(id);
+    act(() => panel().onToggleFullscreen!());
+    expect(panel().fullscreen).toBe(true);
+    expect(toggle(terminal)).toBe(true);
+    expect(container.querySelector('[data-web-terminal]')).toBeNull();
+    expect(toggle(document.body)).toBe(true);
+    expect(
+      container
+        .querySelector('[data-web-terminal]')
+        ?.getAttribute('data-terminal-id'),
+    ).toBe(id);
+    expect(panel().fullscreen).toBe(false);
+    expect(mockReleaseWebTerminal).not.toHaveBeenCalled();
   });
 
   it('omits terminal opening when the web terminal is unavailable', async () => {

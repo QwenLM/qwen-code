@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
+  ManagedSessionResourceUnreadableError,
   assertManagedSessionStableId,
   parseManagedSessionRecordJson,
   type ManagedSessionEventInterner,
@@ -26,11 +27,21 @@ export interface WriterGrant {
   readonly backgroundActionParking: boolean;
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
+  readonly stepHandOver: boolean;
+  readonly shellEnvironment: boolean;
+  /** The Store answers `turn-settings:query`. */
+  readonly turnSettings: boolean;
+  /** `turn-settings:query` also answers the Session's model. */
+  readonly wakeModelSelection: boolean;
   readonly ephemeralTextDeltas: boolean;
   /** The Store binds recovery images published at seal. */
   readonly recoveryImages: boolean;
   /** The writer's boot holds a live boot lease, so the writer may take the longest lease. */
   readonly bootLease: boolean;
+  /** The Store applies `transactions:commit-batch`. */
+  readonly commitBatches?: boolean;
+  /** The Store accepts pre-model hook, MCP and extension commits in `transactions:commit-batch`. */
+  readonly extendedCommitBatches?: boolean;
   /** The Store externalizes oversized private Session resources to OSS. */
   readonly sessionResourceObjects: boolean;
   readonly actionParkIdleMs?: number;
@@ -67,9 +78,17 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     backgroundActionParking: record['backgroundActionParking'] === true,
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
+    stepHandOver: record['stepHandOver'] === true,
+    shellEnvironment: record['shellEnvironment'] === true,
+    turnSettings: record['turnSettings'] === true,
+    wakeModelSelection: record['wakeModelSelection'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
+    ...(record['commitBatches'] === true ? { commitBatches: true } : {}),
+    ...(record['extendedCommitBatches'] === true
+      ? { extendedCommitBatches: true }
+      : {}),
     sessionResourceObjects: record['sessionResourceObjects'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&
@@ -271,6 +290,47 @@ export function corrupt(message: string): ManagedSessionRecordError {
   return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
 }
 
+export function unreadableResource(
+  message: string,
+): ManagedSessionResourceUnreadableError {
+  return new ManagedSessionResourceUnreadableError(
+    `Managed Session Store: ${message}`,
+  );
+}
+
+/** What became of a dispatched delegation; asking again answers the same. */
+export type ManagedDelegationAnswer =
+  | {
+      readonly state: 'dispatched';
+      readonly targetSessionId: string;
+      readonly targetTurnId: string;
+    }
+  | {
+      readonly state: 'refused' | 'cancelled';
+      readonly code: string;
+      readonly message: string;
+    };
+
+export function parseDelegationAnswer(value: unknown): ManagedDelegationAnswer {
+  const record = asRecord(value, 'delegation answer');
+  const { state, targetSessionId, targetTurnId, code, message } = record;
+  if (state === 'dispatched')
+    return {
+      state,
+      targetSessionId: string(targetSessionId, 'targetSessionId'),
+      targetTurnId: string(targetTurnId, 'targetTurnId'),
+    };
+  if (state === 'refused' || state === 'cancelled') {
+    const reason = string(code, 'code');
+    return {
+      state,
+      code: reason,
+      message: typeof message === 'string' ? message : reason,
+    };
+  }
+  throw corrupt('invalid delegation answer.');
+}
+
 export class ManagedSessionStoreHttpError extends ManagedSessionRecordError {
   constructor(
     readonly status: number,
@@ -320,8 +380,9 @@ export async function readBoundedBody(
   response: Response,
   limit: number,
   label: string,
+  onCorrupt: (message: string) => ManagedSessionRecordError = corrupt,
 ): Promise<Buffer> {
-  if (!response.body) throw corrupt(`${label} response has no body.`);
+  if (!response.body) throw onCorrupt(`${label} response has no body.`);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -342,7 +403,7 @@ export async function readBoundedBody(
       length += chunk.value.byteLength;
       if (length > limit) {
         await reader.cancel();
-        throw corrupt(`${label} response exceeds its declared length.`);
+        throw onCorrupt(`${label} response exceeds its declared length.`);
       }
       chunks.push(chunk.value);
     }
@@ -350,4 +411,29 @@ export async function readBoundedBody(
     reader.releaseLock();
   }
   return Buffer.concat(chunks);
+}
+
+/** The Store refused this writer only because its boot's lease lapsed. */
+export function isBootLapsed(error: unknown): boolean {
+  return (
+    error instanceof ManagedSessionStoreHttpError &&
+    error.status === 409 &&
+    error.remoteCode === 'managed_session_writer_boot_lapsed'
+  );
+}
+
+/**
+ * Failures that leave the commit's outcome unknown: the request may have
+ * reached the store. A retry is safe only against a proved head, which the
+ * writer re-establishes after its lease lapses.
+ */
+export function isUncertainStoreFailure(error: unknown): boolean {
+  return (
+    (error instanceof ManagedSessionStoreHttpError &&
+      (error.status === 429 || error.status >= 500)) ||
+    error instanceof ManagedSessionStoreTransportError ||
+    error instanceof TypeError ||
+    (error instanceof DOMException &&
+      ['AbortError', 'TimeoutError'].includes(error.name))
+  );
 }

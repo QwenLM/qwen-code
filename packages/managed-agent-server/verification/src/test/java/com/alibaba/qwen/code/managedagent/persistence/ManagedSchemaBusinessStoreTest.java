@@ -128,7 +128,7 @@ public class ManagedSchemaBusinessStoreTest {
         JdbcSessionMessageRelayStore relay = new JdbcSessionMessageRelayStore(jdbc);
         var foreignClaim = relay.claim(foreignTenant, session, "message", "worker", 1000, 1);
         relay.classify(foreignClaim, "worker", "done", null, 2);
-        assertThat(relay.findPendingMessages("worker", 3, 10)).singleElement()
+        assertThat(relay.findPendingMessages("worker", 10)).singleElement()
                 .extracting(JdbcSessionMessageRelayStore.PendingMessage::tenantId).isEqualTo(tenant);
         assertThat(relay.currentRecord(tenant, session, "session_message", "message").deliveryState()).isEqualTo("planned");
     }
@@ -175,11 +175,11 @@ public class ManagedSchemaBusinessStoreTest {
     void childCloseDebtSurvivesResultDeliveryCompletionInItsOwnOperation() {
         JdbcChildResultRelayStore relay = new JdbcChildResultRelayStore(jdbc);
         var start = relay.claim(tenant, session, "run", "creation", "worker", 1000, 1);
-        relay.advance(start, "worker", "close_debt", "child", 10, "close unavailable", 1000, 2);
+        relay.advance(start, "worker", "close_debt", "child", 0, "close unavailable", 1000, 2);
         var debt = relay.find(tenant, session, "run");
         assertThat(debt.operationKind()).isEqualTo("CHILD_SESSION_CLOSE");
         assertThat(debt.state()).isEqualTo("close_debt");
-        assertThat(relay.findPendingChildren("worker", 11, 10)).singleElement()
+        assertThat(relay.findPendingChildren("worker", 10)).singleElement()
                 .extracting(JdbcChildResultRelayStore.PendingChild::childRunId).isEqualTo("run");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation WHERE tenant_id = ?",
                 Long.class, tenant)).isEqualTo(2);

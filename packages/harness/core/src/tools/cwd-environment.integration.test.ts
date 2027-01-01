@@ -173,7 +173,7 @@ describe.skipIf(process.platform === 'win32')(
       ).toBe(child);
     });
 
-    it('registers a leading long sleep as a real background task', async () => {
+    it('rejects a long foreground sleep without starting a process', async () => {
       config = makeFakeConfig({ sessionId: randomUUID(), targetDir: root, cwd: root });
       const shell = new ShellTool(config);
       let pid: number | undefined;
@@ -184,11 +184,9 @@ describe.skipIf(process.platform === 'win32')(
           undefined,
           { setExecutionIdCallback: (executionId) => { pid = executionId; } },
         );
-        expect(result.toolUseResult).toMatchObject({
-          kind: 'backgrounded',
-          backgroundReason: 'auto',
-          pid: expect.any(Number),
-        });
+        expect(result.isError).toBe(true);
+        expect(result.error?.message).toContain('Blocked: standalone sleep 25');
+        expect(pid).toBeUndefined();
       } finally {
         if (pid !== undefined) await ShellExecutionService.kill(pid);
       }
@@ -219,9 +217,9 @@ describe.skipIf(process.platform === 'win32')(
             (command) => command.sessionId === sessionId,
           );
           expect(notifications).toHaveLength(1);
-          expect(notifications[0]?.prompt).toContain('<status>failed</status>');
+          expect(notifications[0]?.prompt).toContain('<status>killed</status>');
           expect(notifications[0]?.prompt).toContain(
-            'timed out after 1500 ms. The command was stopped.',
+            'was stopped after reaching its background time limit',
           );
         },
         { timeout: 10000 },

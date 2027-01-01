@@ -21,20 +21,25 @@ import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.TransientDataAccessResourceException;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SessionLifecycleCoordinatorTraceTest {
@@ -121,6 +126,53 @@ class SessionLifecycleCoordinatorTraceTest {
         SpanData doneSpan = spans.get(3);
         assertThat(SpanRecorder.attribute(doneSpan, "managed_agent.outcome")).isEqualTo("completed");
         assertThat(doneSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
+    }
+
+    @Test
+    void aFailedRenewalOfALiveLeaseStillCompletesTheSettledOperation() throws Exception {
+        var store = mock(AgentStateStore.class);
+        var warmer = mock(RuntimeWarmer.class);
+        var session = new SessionRecord("tenant", "session", "agent", "1", "title", "ACTIVE",
+                null, null, 0L, 0L, 0L, 1L, 1L, null, 1L, null, null, null, null, 0, null);
+        when(store.requireSession("tenant", "session")).thenReturn(session);
+        var close = new OperationRecord("tenant", "session", "op-close", OperationKind.CLOSE, "digest",
+                "RUNNING", "ADMITTED", "DISPATCHED", "ACTIVE", null, "owner", 1L, 0, null,
+                1L, null, null, 0, 1, null, null, ADMITTED);
+        when(store.claimOperation(eq("tenant"), eq("session"), eq("op-close"), any(), any()))
+                .thenReturn(Optional.of(close));
+        // The settle ends once a renewal succeeded after the failed one.
+        var drained = new CompletableFuture<Void>();
+        when(warmer.drain("session")).thenReturn(drained);
+        when(store.renewLifecycleOperation(any(), any(), any(), any(), anyLong(), any()))
+                .thenThrow(new TransientDataAccessResourceException("database unavailable"))
+                .thenAnswer(invocation -> {
+                    drained.complete(null);
+                    return true;
+                });
+        when(store.completeOperation(any(), any(), any(), any(), anyLong(), anyBoolean())).thenReturn(true);
+
+        var properties = new ManagedAgentProperties();
+        properties.getDispatch().setLeaseDuration(Duration.ofMillis(1_500));
+        var recorder = new SpanRecorder();
+        var executor = Executors.newSingleThreadExecutor();
+        @SuppressWarnings("unchecked")
+        ObjectProvider<RuntimeBrokerOperations> provider = mock(ObjectProvider.class);
+        var coordinator = new SessionLifecycleCoordinator(
+                store, mock(ManagedSessionStore.class), mock(HarnessConnector.class), warmer,
+                mock(ChildResultRelayStore.class), new ObjectMapper(), mock(ChildLifecycleAdmissions.class),
+                mock(ManagedAgentService.class), provider, executor, Clock.systemUTC(), properties);
+        coordinator.configureTracer(recorder.tracer);
+        try {
+            coordinator.dispatch("tenant", "session", "op-close");
+            executor.shutdown();
+            assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            coordinator.stopRenewals();
+        }
+
+        verify(store).completeOperation(eq("tenant"), eq("session"), eq("op-close"), any(), eq(1L), eq(false));
+        assertThat(SpanRecorder.attribute(recorder.spans("managed_agent.operation.execute").getFirst(),
+                "managed_agent.outcome")).isEqualTo("completed");
     }
 
     private static OperationRecord cwdOp(String operationId, int attemptCount, String targetCwd) {

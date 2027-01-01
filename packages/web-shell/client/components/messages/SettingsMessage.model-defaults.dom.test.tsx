@@ -29,31 +29,66 @@ function sessionModelSetting(
   key: string,
   label: string,
   extraOption: { value: string; label: string },
+  writableScopes: ReadonlyArray<'workspace' | 'user'> = ['workspace', 'user'],
 ): DaemonSettingDescriptor {
   return {
     key,
-    type: 'string',
+    type: 'enum',
     label,
     category: 'Model',
     requiresRestart: false,
-    writableScopes: ['workspace'],
-    default: '',
-    options: [{ value: '', label: 'Agent default' }, extraOption],
-    values: { effective: '', workspace: '' },
+    writableScopes,
+    default: 'default',
+    options: [{ value: 'default', label: 'Agent default' }, extraOption],
+    values: { effective: 'default', workspace: 'default' },
   };
 }
 
-const newSessionModelSetting = () =>
-  sessionModelSetting('serve.newSessionModel', 'New session model', {
-    value: 'gpt-4o(openai)',
-    label: 'GPT-4o',
-  });
+const newSessionModelSetting = (
+  writableScopes: ReadonlyArray<'workspace' | 'user'> = ['workspace', 'user'],
+) =>
+  sessionModelSetting(
+    'serve.newSessionModel',
+    'New session model',
+    {
+      value: 'gpt-4o(openai)',
+      label: 'GPT-4o',
+    },
+    writableScopes,
+  );
 
-const subSessionModelSetting = () =>
-  sessionModelSetting('serve.subSessionModel', 'Sub-session model', {
-    value: 'inherit',
-    label: 'Parent’s current model',
-  });
+const subSessionModelSetting = (
+  writableScopes: ReadonlyArray<'workspace' | 'user'> = ['workspace', 'user'],
+) =>
+  sessionModelSetting(
+    'serve.subSessionModel',
+    'Sub-session model',
+    {
+      value: 'inherit',
+      label: 'Parent’s current model',
+    },
+    writableScopes,
+  );
+
+const newSessionEffortSetting = () =>
+  sessionModelSetting(
+    'serve.newSessionEffort',
+    'New session reasoning effort',
+    {
+      value: 'balanced',
+      label: 'Balanced',
+    },
+  );
+
+const subSessionEffortSetting = () =>
+  sessionModelSetting(
+    'serve.subSessionEffort',
+    'Sub-session reasoning effort',
+    {
+      value: 'lowest',
+      label: 'Lowest',
+    },
+  );
 
 function advancedModelSetting(
   key: string,
@@ -103,10 +138,12 @@ function renderModelPanel(
 }
 
 describe('SettingsMessage Model category session defaults promotion', () => {
-  it('shows New session model and Sub-session model by default in Session defaults above Auxiliary models while keeping low-frequency rows in Advanced settings', () => {
+  it('shows all 4 session model and effort policies by default in Session defaults above Auxiliary models while keeping low-frequency rows in Advanced settings', () => {
     const settings: DaemonSettingDescriptor[] = [
       newSessionModelSetting(),
       subSessionModelSetting(),
+      newSessionEffortSetting(),
+      subSessionEffortSetting(),
       subDialogSetting(),
       advancedModelSetting('modelFallbacks', 'Model Fallbacks'),
       advancedModelSetting('visionBridgeTimeoutMs', 'Vision Bridge Timeout', {
@@ -123,6 +160,8 @@ describe('SettingsMessage Model category session defaults promotion', () => {
     expect(text).toContain('Session defaults');
     expect(text).toContain('New session model');
     expect(text).toContain('Sub-session model');
+    expect(text).toContain('New session reasoning effort');
+    expect(text).toContain('Sub-session reasoning effort');
     expect(text).toContain('Auxiliary models');
     expect(text).toContain('Fast Model');
     // Session defaults appears before Auxiliary models.
@@ -142,30 +181,54 @@ describe('SettingsMessage Model category session defaults promotion', () => {
     expect(container.textContent).toContain('Default reasoning effort');
   });
 
-  it('omits Session defaults in User scope and when workspace settings are not writable', () => {
+  it('shows Session defaults in User scope (even when workspace is read-only) and hides it for legacy workspace-only descriptors', () => {
     const settings = [
       newSessionModelSetting(),
       subSessionModelSetting(),
+      newSessionEffortSetting(),
+      subSessionEffortSetting(),
       subDialogSetting(),
       advisorLimitSetting(),
     ];
 
-    const userContainer = renderModelPanel(settings, { initialScope: 'user' });
-    const userText = userContainer.textContent;
-    expect(userText).not.toContain('Session defaults');
-    expect(userText).not.toContain('New session model');
-    expect(userText).not.toContain('Sub-session model');
+    const userContainer = renderModelPanel(settings, {
+      initialScope: 'user',
+      workspaceSettingsWritable: false,
+    });
+    const userText = userContainer.textContent ?? '';
+    expect(userText).toContain('Session defaults');
+    expect(userText).toContain('New session model');
+    expect(userText).toContain('Sub-session model');
+    expect(userText).toContain('New session reasoning effort');
+    expect(userText).toContain('Sub-session reasoning effort');
     expect(userText).toContain('Auxiliary models');
     // Advisor call limit stays collapsed in Advanced settings in User scope.
     expect(userText).not.toContain('Advisor Session Call Limit');
     act(() => findAdvancedTrigger(userContainer)!.click());
     expect(userContainer.textContent).toContain('Advisor Session Call Limit');
 
-    const readOnlyContainer = renderModelPanel(settings, {
+    // When workspace is not writable, the panel lands on User scope; legacy
+    // workspace-only descriptors stay hidden in both cases.
+    const legacySettings = [
+      newSessionModelSetting(['workspace']),
+      subSessionModelSetting(['workspace']),
+      subDialogSetting(),
+    ];
+    const readOnlyLegacyContainer = renderModelPanel(legacySettings, {
       workspaceSettingsWritable: false,
     });
-    expect(readOnlyContainer.textContent).not.toContain('Session defaults');
-    expect(readOnlyContainer.textContent).not.toContain('New session model');
+    expect(readOnlyLegacyContainer.textContent).not.toContain(
+      'Session defaults',
+    );
+    expect(readOnlyLegacyContainer.textContent).not.toContain(
+      'New session model',
+    );
+
+    const legacyUserContainer = renderModelPanel(legacySettings, {
+      initialScope: 'user',
+    });
+    expect(legacyUserContainer.textContent).not.toContain('Session defaults');
+    expect(legacyUserContainer.textContent).not.toContain('New session model');
   });
 
   it('handles workspace scope when all auxiliary models are excluded while Session defaults and Advanced settings remain', () => {

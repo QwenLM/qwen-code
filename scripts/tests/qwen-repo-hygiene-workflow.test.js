@@ -291,6 +291,9 @@ describe('repo-hygiene workflow structure', () => {
     expect(verify).toContain(
       'cp .github/scripts/resolve-owning-packages.sh "${RUNNER_TEMP}/resolve-owning-packages.sh"',
     );
+    expect(verify).toContain(
+      "bash '${RUNNER_TEMP}/resolve-owning-packages.sh' --tests",
+    );
     // WORKDIR holds the PR title/body and findings.json the publish and issue
     // steps consume after verification, so it is mounted read-only: sandboxed
     // code must not rewrite the prose the bot later publishes. HOME and the npm
@@ -690,7 +693,6 @@ describe('repo-hygiene size gate', () => {
         expect(prBody).not.toContain('fix: small [A]');
       });
     },
-    60_000,
   );
 });
 
@@ -1025,7 +1027,7 @@ describe('repo-hygiene runner', () => {
         'timeout (100ms)',
       );
     });
-  }, 15_000);
+  });
 
   it('settles the log stream without hanging on a stream error', () => {
     const runner = readFileSync(runnerScriptPath, 'utf8');

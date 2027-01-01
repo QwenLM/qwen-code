@@ -93,6 +93,7 @@ function liveSnapshot(): ConfigSnapshot {
     cwd: '/repo',
     additionalDirectories: ['/repo/a'],
     toolCheckVersion: 0,
+    directoryTargets: new Map(),
   };
 }
 

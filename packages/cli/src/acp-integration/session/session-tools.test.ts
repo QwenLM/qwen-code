@@ -44,7 +44,7 @@ import * as core from '@qwen-code/qwen-code-core';
 
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
 
-import type { PermissionOption } from '@agentclientprotocol/sdk';
+import { RequestError, type PermissionOption } from '@agentclientprotocol/sdk';
 
 import * as nonInteractiveCliCommands from '../../nonInteractiveCliCommands.js';
 
@@ -1788,7 +1788,7 @@ describe('Session', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ header: 'Continue?', question: 'Continue?' }],
+          questions: trustedAnswerQuestions,
         },
         respond,
         timestamp: Date.now(),
@@ -1914,6 +1914,35 @@ describe('Session', () => {
         ],
       );
     }
+
+    it('confirms and records the same answer from a standard ACP choice', async () => {
+      recreateStandaloneSession();
+      const tool = new AskUserQuestionTool();
+      mockToolRegistry.getTool.mockReturnValue(tool);
+      const { onConfirm } = await tool.build().getConfirmationDetails();
+      vi.mocked(mockClient.requestPermission).mockImplementation(
+        async ({ options }) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find(
+              (option: PermissionOption) => option.name === 'No',
+            )!.optionId,
+          },
+        }),
+      );
+
+      await runAskUserQuestion();
+
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+        core.ToolConfirmationOutcome.ProceedOnce,
+        { answers: { '0': 'No' } },
+      );
+      expect(
+        mockLlmClient.recordTrustedUserAnswers,
+      ).toHaveBeenCalledExactlyOnceWith('call-auq', trustedAnswerQuestions, {
+        '0': 'No',
+      });
+    });
 
     it('records an accepted built-in ask_user_question host answer', async () => {
       useBuiltinAskUserQuestionTool();
@@ -5170,6 +5199,34 @@ describe('Session', () => {
           errorType: core.ToolErrorType.UNHANDLED_EXCEPTION,
         }),
       );
+    });
+
+    it('surfaces the daemon safe hint the channel kept in data', async () => {
+      vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
+      mockToolRegistry.getTool.mockImplementation((name: string) =>
+        mockConfirmingTool(name, vi.fn(), 'exec'),
+      );
+      vi.mocked(mockClient.requestPermission).mockRejectedValueOnce(
+        new RequestError(-32602, 'Invalid params', {
+          errorKind: 'desktop_project_request',
+          hint: 'Already registered as "Saved Name".',
+        }),
+      );
+
+      const result = await (
+        session as unknown as ToolCallInternals
+      ).runToolCalls(new AbortController().signal, 'prompt-shell-hint', [
+        {
+          id: 'shell_call',
+          name: core.ToolNames.SHELL,
+          args: { command: 'echo denied' },
+        },
+      ]);
+
+      expect(result.parts[0]?.functionResponse?.response).toEqual({
+        error:
+          'Permission request failed for "run_shell_command": Invalid params: Already registered as "Saved Name".',
+      });
     });
 
     it.each([false, true])(

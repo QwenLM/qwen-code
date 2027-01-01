@@ -1,8 +1,6 @@
 name: 'Release Managed server runtime'
 
 on:
-  release:
-    types: ['published']
   workflow_dispatch:
     inputs:
       tag:
@@ -16,18 +14,18 @@ on:
         default: true
 
 concurrency:
-  group: 'managed-runtime-${{ github.event.release.tag_name || inputs.tag }}'
+  group: 'managed-runtime-${{ inputs.tag }}'
   cancel-in-progress: false
 
 permissions:
   contents: 'read'
 
 env:
-  RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
+  RELEASE_TAG: '${{ inputs.tag }}'
 
 jobs:
   prepare:
-    if: "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}"
+    if: "${{ github.repository == 'QwenLM/qwen-code' && github.event_name == 'workflow_dispatch' }}"
     # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 10
@@ -41,25 +39,46 @@ jobs:
         id: 'gate'
         env:
           GH_TOKEN: '${{ github.token }}'
-          EVENT_NAME: '${{ github.event_name }}'
           WORKFLOW_REF: '${{ github.ref }}'
         run: |-
           set -euo pipefail
-          if [[ "${EVENT_NAME}" == 'workflow_dispatch' && "${WORKFLOW_REF}" != 'refs/heads/main' ]]; then
+          if [[ "${WORKFLOW_REF}" != 'refs/heads/main' ]]; then
             echo 'Manual Managed runtime releases must run from main.' >&2
             exit 1
           fi
           if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]; then
-            if [[ "${EVENT_NAME}" == 'release' ]]; then
-              echo 'eligible=false' >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
             echo 'An exact CLI release tag is required.' >&2
             exit 1
           fi
           gh api "repos/QwenLM/qwen-code/releases/tags/${RELEASE_TAG}" > "${RUNNER_TEMP}/managed-release.json"
           jq --exit-status --arg tag "${RELEASE_TAG}" '.draft == false and .tag_name == $tag' "${RUNNER_TEMP}/managed-release.json"
           echo 'eligible=true' >> "${GITHUB_OUTPUT}"
+
+      - name: 'Prepare isolated release runner'
+        if: "${{ runner.environment == 'self-hosted' && steps.gate.outputs.eligible == 'true' }}"
+        working-directory: '${{ runner.temp }}'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
+          trap 'rm -rf -- "$bootstrap"' EXIT
+          export GH_CONFIG_DIR="$bootstrap/gh"
+          mkdir -p "$GH_CONFIG_DIR"
+          for script in prepare-release-runner.sh check-disk-floor.sh; do
+            for attempt in 1 2 3; do
+              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
+                break
+              fi
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 2
+            done
+          done
+          bash "$bootstrap/prepare-release-runner.sh"
+          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
+          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
       - name: 'Checkout the existing release tag'
         if: "${{ steps.gate.outputs.eligible == 'true' }}"
@@ -85,7 +104,10 @@ jobs:
     needs: ['prepare']
     if: "${{ needs.prepare.outputs.eligible == 'true' }}"
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 90
+    # Full isolated verification (-DforkCount=1 -DreuseForks=false) reached ~87m on
+    # v0.30.9 and timed out at 90m on v0.30.9-nightly; keep 2x headroom without
+    # loosening per-class fork isolation or risking OOM on older release tags.
+    timeout-minutes: 180
     permissions:
       contents: 'read'
     env:
@@ -170,8 +192,8 @@ jobs:
 
   publish:
     needs: ['prepare', 'release']
-    if: "${{ needs.prepare.outputs.eligible == 'true' && (github.event_name == 'release' || !inputs.dry_run) }}"
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    if: "${{ needs.prepare.outputs.eligible == 'true' && github.event_name == 'workflow_dispatch' && !inputs.dry_run }}"
+    runs-on: 'ubuntu-latest'
     timeout-minutes: 90
     environment:
       name: 'production-release'
@@ -184,32 +206,6 @@ jobs:
       ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
       OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}"
     steps:
-      - name: 'Prepare isolated release runner'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        working-directory: '${{ runner.temp }}'
-        env:
-          GH_TOKEN: '${{ github.token }}'
-          WORKFLOW_SHA: '${{ github.workflow_sha }}'
-        shell: 'bash'
-        run: |-
-          set -euo pipefail
-          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
-          trap 'rm -rf -- "$bootstrap"' EXIT
-          export GH_CONFIG_DIR="$bootstrap/gh"
-          mkdir -p "$GH_CONFIG_DIR"
-          for script in prepare-release-runner.sh check-disk-floor.sh; do
-            for attempt in 1 2 3; do
-              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
-                break
-              fi
-              [ "$attempt" -lt 3 ] || exit 1
-              sleep 2
-            done
-          done
-          bash "$bootstrap/prepare-release-runner.sh"
-          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
-          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-
       - name: 'Checkout upload scripts from the pinned source'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:

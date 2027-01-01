@@ -692,4 +692,71 @@ describe('GitDialog Worktrees workspace switcher', () => {
       '/work/web/repo',
     );
   });
+
+  it.each([
+    {
+      label: 'hides',
+      features: ['workspace_git_worktrees'],
+      expectedVisible: false,
+    },
+    {
+      label: 'shows',
+      features: [
+        'workspace_git_worktrees',
+        'workspace_git_worktree_artifact_release',
+      ],
+      expectedVisible: true,
+    },
+  ])(
+    '$label release triggers based on workspace_git_worktree_artifact_release capability',
+    async ({ features, expectedVisible }) => {
+      const previousFeatures = mockState.capabilities.features;
+      try {
+        workspaceGitWorktrees.mockResolvedValue({
+          v: 1,
+          workspaceCwd: '/work/core/repo',
+          available: true,
+          worktrees: [
+            {
+              path: '/work/core/repo',
+              branch: 'main',
+              head: '1111111',
+              isMain: true,
+              isCurrent: true,
+              bare: false,
+              detached: false,
+              locked: false,
+              prunable: false,
+              isWorkspace: true,
+              ownerWorkspaceCwd: '/work/core/repo',
+            },
+            {
+              path: '/work/core/repo/.qwen/worktrees/feat-a',
+              branch: 'feat/a',
+              head: '2222222',
+              isMain: false,
+              isCurrent: false,
+              bare: false,
+              detached: false,
+              locked: false,
+              prunable: false,
+              isWorkspace: false,
+              ownerWorkspaceCwd: '/work/core/repo',
+            },
+          ],
+        });
+        listWorkspaceSessions.mockResolvedValue([]);
+        mockState.capabilities.features = features;
+        mount();
+        await flush();
+        expect(
+          portalRoot.querySelector(
+            '[data-testid="worktree-release-preview-trigger"]',
+          ) !== null,
+        ).toBe(expectedVisible);
+      } finally {
+        mockState.capabilities.features = previousFeatures;
+      }
+    },
+  );
 });

@@ -47,12 +47,12 @@ import {
   Storage,
   type ChatRecord,
 } from '@qwen-code/qwen-code-core';
-import { isNativeDirectoryPickerAvailable } from '../../packages/cli/src/serve/native-directory-picker.js';
+import { isNativeDirectoryPickerAvailable } from '@qwen-code/serve/native-directory-picker.js';
 import {
   isLocalPathOpenAvailable,
   isLocalTerminalAvailable,
-} from '../../packages/cli/src/serve/local-path-open.js';
-import { isGitAvailable } from '../../packages/cli/src/serve/git-availability.js';
+} from '@qwen-code/serve/local-path-open.js';
+import { isGitAvailable } from '@qwen-code/serve/git-availability.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Match the rest of the integration suite: prefer the bundled CLI
@@ -359,7 +359,7 @@ describe('qwen serve — capabilities envelope', () => {
     expect(caps.mode).toBe('http-bridge');
     // Order must match `SERVE_CAPABILITY_REGISTRY` in
     // `packages/sdk-typescript/src/daemon/capabilities.ts` and the unit-level
-    // baseline features in `packages/cli/src/serve/server.test.ts`.
+    // baseline features in `packages/serve/src/server.test.ts`.
     //
     // Conditional tags absent under this suite's spawn flags (no
     // `--require-auth` / `--allow-origin` / deadline env vars /
@@ -373,6 +373,9 @@ describe('qwen serve — capabilities envelope', () => {
     // was spawned rather than a fresh probe at assertion time.
     // `git_workspace_clone` is host-conditional too (the daemon host's
     // `git` binary) and is spliced the same way.
+    // `workspace_git_worktree_artifact_release` is Linux-only (owner-process
+    // verification relies on `/proc`) and is expected only on Linux, so a
+    // non-Linux daemon that unexpectedly advertises it fails this assertion.
     // Pool tags (`mcp_workspace_pool`, `mcp_pool_restart`) ARE present
     // because the workspace MCP pool is on by default, as are
     // `workspace_settings`, `workspace_permissions`, `workspace_voice`,
@@ -385,7 +388,7 @@ describe('qwen serve — capabilities envelope', () => {
     // cannot see, so the tag appears only once the runtime app serves the
     // envelope.
     // `channel_reload` also appears once the runtime channel manager mounts.
-    // `turn_skill_file_snapshot`, `turn_skill_session_effects_check`,
+    // `turn_extension_lease_only`,
     // `turn_extension_store_lease`, and `session_retire_if_idle` skew the same
     // way: each depends on the mounted runtime's trusted local bridge, which
     // the bootstrap envelope cannot inspect.
@@ -395,8 +398,7 @@ describe('qwen serve — capabilities envelope', () => {
           feature !== 'scheduled_task_session_reuse' &&
           feature !== 'workspace_runtime_stop' &&
           feature !== 'channel_reload' &&
-          feature !== 'turn_skill_file_snapshot' &&
-          feature !== 'turn_skill_session_effects_check' &&
+          feature !== 'turn_extension_lease_only' &&
           feature !== 'turn_extension_store_lease' &&
           feature !== 'session_retire_if_idle',
       ),
@@ -446,6 +448,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_artifact_library',
       'workspace_artifact_library_stream',
       'session_sources',
+      'session_source_sessions',
       'generated_ui_state',
       'slow_client_warning',
       'typed_event_schema',
@@ -492,6 +495,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_archive',
       'session_archive_idle_guard',
       'session_delete_idle_guard',
+      'session_delete_include_children',
       'session_storage_conflict_repair',
       'session_metadata',
       'session_organization',
@@ -525,6 +529,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_skill_manage',
       'skill_archive_install',
       'skill_zip_file_source',
+      'workspace_skill_files',
       'web_shell_brand',
       'workspace_settings',
       'workspace_model_preferences',
@@ -538,12 +543,21 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_prs',
       'workspace_github_prs_refresh',
       'workspace_github_pr_files',
+      'workspace_github_pr_discussion_summary',
       'workspace_github_pr_resolve',
       'workspace_github_pr_decision',
       'workspace_github_pr_actions',
+      'workspace_github_pr_retarget',
       'workspace_github_pr_discussion',
+      'workspace_github_pr_discussion_actions',
+      'workspace_github_pr_file_diff',
+      'workspace_github_pr_viewed_files',
+      'workspace_github_pr_review_guide',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
+      ...(process.platform === 'linux'
+        ? ['workspace_git_worktree_artifact_release']
+        : []),
       'workspace_git_check_ignore',
       'workspace_input_history',
       'workspace_input_history_metadata',
@@ -562,6 +576,7 @@ describe('qwen serve — capabilities envelope', () => {
       'auth_device_flow',
       'permission_mediation',
       'non_blocking_prompt',
+      'caller_prompt_id',
       'session_language',
       'user_language_sync',
       'session_message_deletion',
@@ -589,7 +604,9 @@ describe('qwen serve — capabilities envelope', () => {
       ...(nativeDirectoryPickerAtBoot ? ['native_directory_picker'] : []),
       'workspace_runtime',
       'workspace_directories',
-      ...(localPathOpenAtBoot ? ['workspace_local_open'] : []),
+      ...(localPathOpenAtBoot
+        ? ['workspace_local_open', 'workspace_local_file_open']
+        : []),
       ...(localTerminalOpenAtBoot ? ['workspace_local_terminal'] : []),
       'workspace_qualified_rest_core',
       'extension_management_v2',
@@ -601,6 +618,11 @@ describe('qwen serve — capabilities envelope', () => {
       'versioned_workspace_extensions',
       'workspace_persisted_transcript',
       'workspace_session_export',
+      'workspace_session_bundle_export_v1',
+      'workspace_session_bundle_export_files_v1',
+      'workspace_session_import_v1',
+      'workspace_session_import_files_v1',
+      'workspace_session_transfer_v1',
       'workspace_archived_session_export',
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
@@ -610,6 +632,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_pr_refresh',
       'session_pr_actions',
       'session_pr_merge',
+      'session_pr_retarget',
       'session_pr_unbind',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
@@ -617,11 +640,13 @@ describe('qwen serve — capabilities envelope', () => {
       'session_worktree_branch_v1',
       'session_worktree_handoff_v1',
       'session_move_v1',
+      'session_move_worktree_v1',
       'voice_transcribe',
       'web_terminal',
       'session_search_stream',
       'session_automatic_memory_opt_out',
       'session_external_records',
+      'scheduled_task_webhooks',
     ]);
   });
 
@@ -1196,9 +1221,10 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
   it.each([
     { saved: 'none', first: 'picker' },
     { saved: undefined, first: 'picker' },
+    { saved: undefined, first: 'persist' },
     { saved: undefined, first: 'command' },
   ] as const)(
-    'keeps reasoning effort scoped with default $saved and $first first',
+    'remembers the last reasoning effort per model with default $saved and $first first',
     async ({ saved, first }) => {
       const settingsPath = path.join(homeDir, '.qwen', 'settings.json');
       const original = readFileSync(settingsPath, 'utf-8');
@@ -1229,22 +1255,36 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
             currentValue: value,
           }),
         ]);
+      const readSavedModelPreference = () => {
+        const prefs = JSON.parse(readFileSync(settingsPath, 'utf-8')).model
+          ?.preferences as
+          | Record<
+              string,
+              { reasoning?: { enabled?: boolean; effort?: string } }
+            >
+          | undefined;
+        const entry = Object.entries(prefs ?? {}).find(([key]) =>
+          key.includes('qwen-startup-test'),
+        );
+        return entry?.[1]?.reasoning;
+      };
       const choose = async (
         session: Awaited<ReturnType<typeof create>>,
-        entry: 'picker' | 'command',
+        entry: 'picker' | 'persist' | 'command',
         value: 'high' | 'low',
       ) => {
-        const shouldPersist = saved === undefined && value === 'high';
-        if (entry === 'picker') {
+        if (entry === 'picker' || entry === 'persist') {
           const result = await client.setSessionConfigOption(
             session.sessionId,
             'reasoning_effort',
             value,
-            { clientId: session.clientId, persistIfUnset: true },
+            entry === 'picker'
+              ? { clientId: session.clientId, persistModelPreference: true }
+              : { clientId: session.clientId, persist: true },
           );
           expect(result).toMatchObject({
             configOptions: option(value),
-            persisted: shouldPersist,
+            persisted: true,
           });
         } else {
           const signal = AbortSignal.timeout(15_000);
@@ -1280,13 +1320,9 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
               update: expect.objectContaining({
                 sessionUpdate: 'config_option_update',
                 configOptions: option(value),
-                ...(shouldPersist
-                  ? {
-                      _meta: expect.objectContaining({
-                        'qwenCode/reasoningSelectionPersisted': true,
-                      }),
-                    }
-                  : {}),
+                _meta: expect.objectContaining({
+                  'qwenCode/reasoningSelectionPersisted': true,
+                }),
               }),
             }),
           );
@@ -1296,14 +1332,8 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
       try {
         const firstTask = await create();
         const secondTask = await create();
-        const beforeFirst = readFileSync(settingsPath, 'utf-8');
         await choose(firstTask, first, 'high');
-        const afterFirst = readFileSync(settingsPath, 'utf-8');
-        if (saved === undefined) {
-          expect(JSON.parse(afterFirst).model.reasoningEffort).toBe('high');
-        } else {
-          expect(afterFirst).toBe(beforeFirst);
-        }
+        expect(readSavedModelPreference()).toEqual({ effort: 'high' });
 
         await choose(
           secondTask,
@@ -1312,9 +1342,9 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
         );
         await expect(readOptions(firstTask)).resolves.toEqual(option('high'));
         await expect(readOptions(secondTask)).resolves.toEqual(option('low'));
-        expect(readFileSync(settingsPath, 'utf-8')).toBe(afterFirst);
+        expect(readSavedModelPreference()).toEqual({ effort: 'low' });
         await expect(readOptions(await create())).resolves.toEqual(
-          option(saved ?? 'high'),
+          option('low'),
         );
       } finally {
         writeFileSync(settingsPath, original);
@@ -1925,15 +1955,21 @@ describe('qwen serve — archive coordinator over real HTTP', () => {
     expect(existsSync(archivedPath)).toBe(false);
   });
 
+  // Serve defers the first sweep by 30s. A focused test can reach this
+  // prerequisite immediately after boot, before any other route ran.
+  async function waitForInitialRetentionSweep() {
+    await expect
+      .poll(() => daemonStderr, { timeout: 45_000 })
+      .toMatch(
+        /retention candidates|worktree retention (?:preserved state|paused)/,
+      );
+  }
+
   it('warns and unlinks a dangling sidecar symlink on real HTTP delete', async () => {
     // Wait for the boot-time retention sweep to finish before planting the
     // dangling symlink so the preserve warning below can only come from
     // POST /sessions/delete, not from the background startup sweep.
-    await expect
-      .poll(() => daemonStderr, { timeout: 10_000 })
-      .toMatch(
-        /retention candidates|worktree retention (?:preserved state|paused)/,
-      );
+    await waitForInitialRetentionSweep();
 
     const sessionId = randomUUID();
     const activePath = writePersistedTranscript(sessionId, [
@@ -1960,11 +1996,7 @@ describe('qwen serve — archive coordinator over real HTTP', () => {
   });
 
   it('logs worktree sidecar unlink failures to daemon stderr on real HTTP delete', async () => {
-    await expect
-      .poll(() => daemonStderr, { timeout: 10_000 })
-      .toMatch(
-        /retention candidates|worktree retention (?:preserved state|paused)/,
-      );
+    await waitForInitialRetentionSweep();
 
     const sessionId = randomUUID();
     const activePath = writePersistedTranscript(sessionId, [

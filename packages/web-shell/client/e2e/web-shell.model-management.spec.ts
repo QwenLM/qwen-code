@@ -17,6 +17,7 @@ async function openHarness(
   testInfo: TestInfo,
   policy: { allowAdd?: boolean; allowDelete?: boolean } = {},
   supportedCommands?: Record<string, unknown>,
+  extraModels = 0,
 ) {
   const scenario = createWebShellDaemonScenario();
   if (supportedCommands) scenario.supportedCommands = supportedCommands;
@@ -34,6 +35,13 @@ async function openHarness(
         isCurrent: false,
         isRuntime: false,
       },
+      ...Array.from({ length: extraModels }, (_, i) => ({
+        modelId: `catalog-${i}`,
+        baseModelId: `catalog-${i}`,
+        name: `Catalog model ${i}`,
+        isCurrent: false,
+        isRuntime: false,
+      })),
     ],
   });
   const daemon = await installMockDaemon(page, scenario, {
@@ -107,6 +115,34 @@ async function evidence(page: Page, name: string) {
     });
   }
 }
+test('long model lists keep headers and row actions accessible while filtering', async ({
+  page,
+}, testInfo) => {
+  await openHarness(page, testInfo, {}, undefined, 24);
+  await openModels(page);
+  const section = page.getByTestId('model-management');
+  const table = section.getByRole('table');
+  const header = table.getByRole('columnheader').first();
+  const top = await header.evaluate((node) => node.getBoundingClientRect().top);
+  await table.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  expect(await table.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  expect(
+    await header.evaluate((node) => node.getBoundingClientRect().top),
+  ).toBeCloseTo(top);
+  await expect(await openModelActions(page, 'Catalog model 23')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await section.getByRole('searchbox').fill('Catalog model');
+  await expect(table.getByRole('rowheader')).toHaveCount(24);
+  await expect.poll(() => table.evaluate((node) => node.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(header).toBeHidden();
+  expect(
+    await table.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+});
+
 test('default host retains add and delete controls @smoke', async ({
   page,
 }, testInfo) => {
@@ -125,7 +161,7 @@ test('default host retains add and delete controls @smoke', async ({
 });
 for (const allowAdd of [true, false]) {
   for (const allowDelete of [true, false]) {
-    test(`host controls add=${allowAdd} delete=${allowDelete} @smoke`, async ({
+    test(`host controls add=${allowAdd} delete=${allowDelete}`, async ({
       page,
     }, testInfo) => {
       await openHarness(page, testInfo, {
@@ -159,9 +195,7 @@ for (const allowAdd of [true, false]) {
   }
 }
 for (const allowAdd of [true, false]) {
-  test(`auth command respects add=${allowAdd} @smoke`, async ({
-    page,
-  }, testInfo) => {
+  test(`auth command respects add=${allowAdd}`, async ({ page }, testInfo) => {
     const daemon = await openHarness(page, testInfo, { allowAdd });
     await fillComposer(page, '/');
     const menu = page.locator('[data-web-shell-slash-menu]');
@@ -200,7 +234,7 @@ for (const allowAdd of [true, false]) {
     }
   });
 }
-test('config provisioning writes respect allowAdd=false @smoke', async ({
+test('config provisioning writes respect allowAdd=false', async ({
   page,
 }, testInfo) => {
   const daemon = await openHarness(
@@ -260,7 +294,7 @@ test('config provisioning writes respect allowAdd=false @smoke', async ({
   await submitLocalCommand(page, '/config general.vimMode=true');
   await expect(page.getByText('/config general.vimMode=true')).toBeVisible();
 });
-test('closing add permission dismisses an open provider dialog @smoke', async ({
+test('closing add permission dismisses an open provider dialog', async ({
   page,
 }, testInfo) => {
   await openHarness(page, testInfo);
@@ -277,7 +311,7 @@ test('closing add permission dismisses an open provider dialog @smoke', async ({
   await expect(dialog).toHaveCount(0);
 });
 
-test('disabled model management preserves model switching @smoke', async ({
+test('disabled model management preserves model switching', async ({
   page,
 }, testInfo) => {
   const daemon = await openHarness(page, testInfo, {
@@ -293,7 +327,7 @@ test('disabled model management preserves model switching @smoke', async ({
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
 });
 
-test('closing deletion permission clears pending confirmation @smoke', async ({
+test('closing deletion permission clears pending confirmation', async ({
   page,
 }, testInfo) => {
   await openHarness(page, testInfo);

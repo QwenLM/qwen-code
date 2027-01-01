@@ -34,6 +34,8 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import type { HistoryItem, HistoryItemWithoutId } from '../types.js';
 import { isCollapsibleTool } from '../utils/tool-group-summary.js';
+import { unescapeMarkdownLinkLabel } from '../utils/inline-math.js';
+import { MD_LINK_CAPTURE, MD_LINK_PATTERN } from '../utils/osc8.js';
 import { ToolCallStatus } from '../types.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
 import {
@@ -1182,6 +1184,7 @@ export function projectItemToStreamEvent(
       return {
         type: 'user',
         text: item.text,
+        ...(item.skillActivation && { skillActivation: item.skillActivation }),
         sentToModel: item.sentToModel ?? false,
         ...(item.promptId ? { promptId: item.promptId } : {}),
       };
@@ -1201,9 +1204,29 @@ export function projectItemToStreamEvent(
     // ink draws a notice (a Mod's own prompt, a background agent that
     // finished, a cron that fired) as an info row.
     case 'notification':
-      return { type: 'info', text: item.text };
+      // OpenTUI renders info rows as plain text, so fold Markdown session
+      // links into the same `label (url)` text Ink prints on non-OSC 8 terminals.
+      // Non-session links (e.g. URLs inside inline code in notices) are left as-is.
+      return {
+        type: 'info',
+        text: item.text.replace(new RegExp(MD_LINK_PATTERN, 'g'), (token) => {
+          const captured = token.match(MD_LINK_CAPTURE);
+          if (
+            !captured ||
+            (!captured[2].startsWith('qwen-session:') &&
+              !captured[2].startsWith('qwen-remote-session:'))
+          ) {
+            return token;
+          }
+          return `${unescapeMarkdownLinkLabel(captured[1])} (${captured[2]})`;
+        }),
+      };
     case 'warning':
-      return { type: 'warning', text: item.text };
+      return {
+        type: 'warning',
+        text: item.text,
+        ...(item.presentation ? { presentation: item.presentation } : {}),
+      };
     // No success row in the live model yet; ink's green SuccessMessage
     // renders as the info row. Reachable here only through /arena.
     case 'success':
@@ -1316,6 +1339,9 @@ export function projectHistoryToStreamEvents(
           historyId: item.id,
           text: item.text,
           promptId: item.promptId,
+          ...(item.skillActivation && {
+            skillActivation: item.skillActivation,
+          }),
           sentToModel: item.sentToModel,
         });
         break;
@@ -1358,6 +1384,9 @@ export function projectHistoryToStreamEvents(
             type: 'tool-start',
             id: tool.callId,
             tool: tool.name,
+            ...(tool.skillActivation && {
+              skillActivation: tool.skillActivation,
+            }),
             title: tool.name,
           });
           if (tool.description) {

@@ -12,9 +12,12 @@ import {
   type SessionCard,
 } from '../overview/overview-model';
 import {
+  ACK_STORAGE_KEY,
   createInitialEventInboxEngineState,
   readInboxAckMap,
   reconcileEventInbox,
+  writeInboxAckMap,
+  type EventInboxAckMap,
 } from './event-inbox-model';
 import { matchesInboxBinding } from './InboxBindingFilter';
 import { restorableIds, useInboxLocalActions } from './InboxLocalActions';
@@ -132,7 +135,7 @@ it('uses the last merged binding, with review provenance as a fallback only', ()
   );
 });
 
-it('undo only removes still-live members of the original batch, never a later ack or a disappeared event', () => {
+it('rollbackAck only removes still-live members of the original patch, never a later ack or a disappeared event', () => {
   const { result } = renderHook(useInboxLocalActions);
   const update = (cards: SessionCard[]) =>
     act(() =>
@@ -148,24 +151,37 @@ it('undo only removes still-live members of the original batch, never a later ac
   update(original);
   const initial = result.current.engineState.activeItems;
   expect(initial).toHaveLength(3);
-  act(() => result.current.mark(initial, true));
-  expect(result.current.undoCount).toBe(3);
+  let batchPatch: EventInboxAckMap = {};
+  act(() => {
+    batchPatch = result.current.mark(initial);
+  });
+  expect(Object.keys(batchPatch)).toHaveLength(3);
   const { engineState, ackMap } = result.current;
   const { id } = initial[0];
   // A second click can land within the same millisecond as the batch.
   const later = { ...ackMap, [id]: { ...ackMap[id] } };
-  expect(restorableIds(engineState, later, ackMap)).not.toContain(id);
+  expect(restorableIds(engineState, later, batchPatch)).not.toContain(id);
   const latest = [
     { ...original[0], updatedAt: '2026-12-14T11:00:00Z' },
     original[2],
   ];
   update(latest);
-  expect(result.current.undoCount).toBe(1);
+  expect(
+    restorableIds(
+      result.current.engineState,
+      result.current.ackMap,
+      batchPatch,
+    ),
+  ).toHaveLength(1);
   const [fresh] = result.current.engineState.activeItems;
   expect(fresh.card?.sessionId).toBe('changed');
-  act(() => result.current.mark([fresh], false));
+  act(() => {
+    result.current.mark([fresh]);
+  });
   const saved = readInboxAckMap();
-  act(() => result.current.undo());
+  act(() => {
+    result.current.rollbackAck(batchPatch);
+  });
   update(latest);
   expect(
     result.current.engineState.activeItems.map((item) => item.card?.sessionId),
@@ -177,4 +193,137 @@ it('undo only removes still-live members of the original batch, never a later ac
   update(latest);
   expect(result.current.engineState.activeItems).toHaveLength(2);
   expect(readInboxAckMap()).toEqual({});
+});
+
+it('syncs mounted useInboxLocalActions immediately when acks change externally or via storage event', () => {
+  const { result } = renderHook(() => useInboxLocalActions());
+  expect(result.current.ackMap).toEqual({});
+
+  act(() => {
+    writeInboxAckMap({
+      '/repo\0s1\0pr_attention': {
+        fingerprint: 'pr:github.com/o/r#42:failingCi:1',
+        ackedAt: 100,
+      },
+    });
+  });
+  expect(result.current.ackMap['/repo\0s1\0pr_attention']).toEqual({
+    fingerprint: 'pr:github.com/o/r#42:failingCi:1',
+    ackedAt: 100,
+  });
+
+  // Simulate another browser tab updating ACK_STORAGE_KEY directly.
+  window.localStorage.setItem(
+    ACK_STORAGE_KEY,
+    JSON.stringify({
+      '/repo\0s2\0pr_attention': {
+        fingerprint: 'pr:github.com/o/r#99:failingCi:2',
+        ackedAt: 200,
+      },
+    }),
+  );
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: ACK_STORAGE_KEY }));
+  });
+  expect(result.current.ackMap['/repo\0s2\0pr_attention']).toEqual({
+    fingerprint: 'pr:github.com/o/r#99:failingCi:2',
+    ackedAt: 200,
+  });
+});
+
+it('restores A alone via rollbackAck after an unrelated B write while protecting a newer ack of A', () => {
+  const { result } = renderHook(useInboxLocalActions);
+  act(() => {
+    result.current.setEngineState((prev) =>
+      reconcileEventInbox(prev, {
+        cards: [card('sess-a'), card('sess-b')],
+        ackMap: result.current.ackMap,
+        now: 10,
+      }),
+    );
+  });
+  const [itemA, itemB] = result.current.engineState.activeItems;
+  let patch: EventInboxAckMap = {};
+  act(() => {
+    patch = result.current.mark([itemA!]);
+  });
+  expect(Object.keys(patch)).toEqual([itemA!.id]);
+
+  // Another component/tab rewrites localStorage with A (new object identity) plus B.
+  act(() => {
+    const current = readInboxAckMap();
+    writeInboxAckMap({
+      [itemA!.id]: { ...current[itemA!.id]! },
+      [itemB!.id]: { fingerprint: itemB!.fingerprint, ackedAt: 500 },
+    });
+  });
+
+  let restored: string[] = [];
+  act(() => {
+    restored = result.current.rollbackAck(patch);
+  });
+  expect(restored).toEqual([itemA!.id]);
+  expect(readInboxAckMap()[itemA!.id]).toBeUndefined();
+  expect(readInboxAckMap()[itemB!.id]?.fingerprint).toBe(itemB!.fingerprint);
+  expect(result.current.ackMap[itemA!.id]).toBeUndefined();
+  expect(result.current.ackMap[itemB!.id]?.fingerprint).toBe(
+    itemB!.fingerprint,
+  );
+
+  // Now a newer acknowledgement of A (new ackedAt) must not be removed by rollbackAck.
+  let patch2: EventInboxAckMap = {};
+  act(() => {
+    patch2 = result.current.mark([itemA!]);
+  });
+  expect(Object.keys(patch2)).toEqual([itemA!.id]);
+  const previousAt = readInboxAckMap()[itemA!.id]!.ackedAt;
+  act(() => {
+    writeInboxAckMap({
+      ...readInboxAckMap(),
+      [itemA!.id]: {
+        fingerprint: itemA!.fingerprint,
+        ackedAt: previousAt + 100,
+      },
+    });
+  });
+  let restored2: string[] = ['sentinel'];
+  act(() => {
+    restored2 = result.current.rollbackAck(patch2);
+  });
+  expect(restored2).toEqual([]);
+  expect(readInboxAckMap()[itemA!.id]?.ackedAt).toBe(previousAt + 100);
+  expect(result.current.ackMap[itemA!.id]?.ackedAt).toBe(previousAt + 100);
+});
+
+it('mark preserves unrelated acks already written to the shared store', () => {
+  const { result } = renderHook(useInboxLocalActions);
+  act(() => {
+    result.current.setEngineState((prev) =>
+      reconcileEventInbox(prev, {
+        cards: [card('sess-a')],
+        ackMap: result.current.ackMap,
+        now: 10,
+      }),
+    );
+  });
+  const [itemA] = result.current.engineState.activeItems;
+  const externalId = '/tmp/inbox\0other\0pr_attention';
+  const external = {
+    fingerprint: 'pr:github.com/o/r#7:failingCi:1',
+    ackedAt: Date.now(),
+  };
+  // Another tab wrote an unrelated ack straight to storage (no in-memory sync).
+  act(() => {
+    window.localStorage.setItem(
+      ACK_STORAGE_KEY,
+      JSON.stringify({ [externalId]: external }),
+    );
+  });
+  let patch: EventInboxAckMap = {};
+  act(() => {
+    patch = result.current.mark([itemA!]);
+  });
+  expect(Object.keys(patch)).toEqual([itemA!.id]);
+  expect(readInboxAckMap()[externalId]).toEqual(external);
+  expect(readInboxAckMap()[itemA!.id]?.fingerprint).toBe(itemA!.fingerprint);
 });

@@ -13,9 +13,11 @@ import {
 import {
   CHILD_AGENT_STOP_REASONS,
   CHILD_RUN_STOP_REASONS,
+  SESSION_DELEGATION_STOP_REASONS,
   isChildSessionRun,
   parseChildRun,
   parseChildShellRun,
+  returnsAcceptedResult,
   type AnyChildRun,
 } from './managed-child-run-record.js';
 import {
@@ -52,6 +54,9 @@ const fixtures = JSON.parse(
   childAgentKeys: readonly string[];
   childAgentFixedKeys: readonly string[];
   childAgentStopReasons: Record<string, readonly string[]>;
+  sessionDelegationKeys: readonly string[];
+  sessionDelegationFixedKeys: readonly string[];
+  sessionDelegationStopReasons: Record<string, readonly string[]>;
   templates: Record<string, Record<string, unknown>>;
   cases: Fixture[];
   successors: Array<
@@ -98,8 +103,8 @@ function templateOf(fixture: {
 describe('managed-child-run-record/1 shared contract', () => {
   it('projects per-kind tasks behind a per-kind enablement gate', () => {
     // H4b admitted the child_agent kind, H3's enablement (#13856) admitted
-    // shell and the workflow runtime slice (#13803) admits the workflow
-    // kind with its runtime in place; the domain itself still stays off the
+    // shell, the workflow runtime slice (#13803) admits the workflow kind
+    // and #22906 the delegation kind; the domain itself still stays off the
     // plain enabled list.
     const body = MANAGED_EXTENSION_RECORD_BODIES.child_run!;
     expect(
@@ -119,6 +124,7 @@ describe('managed-child-run-record/1 shared contract', () => {
       'child_agent',
       'shell',
       'workflow',
+      'session_delegation',
     ]);
     expect(() =>
       assertManagedSessionChildRunKindEnabled('child_agent'),
@@ -134,8 +140,22 @@ describe('managed-child-run-record/1 shared contract', () => {
     );
     // Only child Sessions post acceptance notifications: an enabled
     // background shell run never rides the child wake predicates.
-    expect(CHILD_NOTIFICATION_SOURCES).toEqual(['child_agent', 'workflow']);
+    expect(CHILD_NOTIFICATION_SOURCES).toEqual([
+      'child_agent',
+      'workflow',
+      'session_delegation',
+    ]);
     expect(isChildNotificationSource('shell')).toBe(false);
+  });
+
+  it('projects a delegation as its own Task kind', () => {
+    const delegation = parseChildRun(fixtures.templates['session_delegation']);
+    expect(
+      MANAGED_EXTENSION_RECORD_BODIES.child_run!.taskKindOf(delegation),
+    ).toBe('session_delegation');
+    expect(() =>
+      assertManagedSessionChildRunKindEnabled('session_delegation'),
+    ).not.toThrow();
   });
 
   it('pins the closed keys and the closed stop-reason vocabulary', () => {
@@ -202,6 +222,22 @@ describe('managed-child-run-record/1 shared contract', () => {
       failed: [...CHILD_AGENT_STOP_REASONS.failed],
       cancelled: [...CHILD_AGENT_STOP_REASONS.cancelled],
     });
+    expect(fixtures.sessionDelegationKeys).toEqual(
+      Object.keys(fixtures.templates['session_delegation']!).sort(),
+    );
+    expect(fixtures.sessionDelegationFixedKeys).toEqual([
+      'childRunId',
+      'completion',
+      'inputRef',
+      'kind',
+      'ownerScopeId',
+      'targetWorkspaceId',
+    ]);
+    expect(fixtures.sessionDelegationStopReasons).toEqual({
+      settled: [...SESSION_DELEGATION_STOP_REASONS.settled],
+      failed: [...SESSION_DELEGATION_STOP_REASONS.failed],
+      cancelled: [...SESSION_DELEGATION_STOP_REASONS.cancelled],
+    });
   });
 
   it.each(fixtures.cases)('$id', (fixture) => {
@@ -250,6 +286,17 @@ describe('managed-child-run-record/1 shared contract', () => {
     ).toBe(true);
     expect(
       isChildSessionRun(parseChildRun(fixtures.templates['child_run'])),
+    ).toBe(false);
+    // A delegation's target is no child Session, but its result comes back
+    // through the same acceptance.
+    const delegation = parseChildRun(fixtures.templates['session_delegation']);
+    expect(isChildSessionRun(delegation)).toBe(false);
+    expect(returnsAcceptedResult(delegation)).toBe(true);
+    expect(
+      returnsAcceptedResult(parseChildRun(fixtures.templates['child_agent'])),
+    ).toBe(true);
+    expect(
+      returnsAcceptedResult(parseChildRun(fixtures.templates['child_run'])),
     ).toBe(false);
     // The parse refuses any other kind before this runs; past it, an
     // unlisted kind still joins no child Session rule by default.

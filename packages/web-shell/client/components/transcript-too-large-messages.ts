@@ -43,6 +43,37 @@ export const TRANSCRIPT_TOO_LARGE_MESSAGES_EN: Record<string, MessageEntry> = {
   'transcriptTooLarge.transientHint':
     'Indexing is temporarily unavailable; reopening may succeed.',
 };
+export const TRANSCRIPT_TOO_LARGE_MESSAGES_JA: Record<string, MessageEntry> = {
+  'transcriptTooLarge.title': 'セッション履歴が大きすぎて開けません',
+  'transcriptTooLarge.description':
+    'このセッションの履歴がデーモンのインデックス作成の上限を超えているため、そのままでは開けません。',
+  'transcriptTooLarge.sizeCaption': '履歴サイズ / インデックス上限',
+  'transcriptTooLarge.measuredSizeCaption': '実測サイズ / 上限',
+  'transcriptTooLarge.compact': '損失なしで圧縮して開き直す',
+  'transcriptTooLarge.compacting': '圧縮中…',
+  'transcriptTooLarge.compacted': (v) =>
+    `圧縮済み: ${v?.['before'] ?? ''} → ${v?.['after'] ?? ''}。再開しています…`,
+  'transcriptTooLarge.alreadyCompact':
+    'このセッションには自動で回収できる冗長なスナップショットがなく、インデックス作成の上限を超えたままです。',
+  'transcriptTooLarge.busy':
+    'このセッションは現在別のクライアントが書き込み中です。しばらくしてから再試行してください。',
+  'transcriptTooLarge.notFound':
+    'セッションはデーモン上に存在しなくなりました。',
+  'transcriptTooLarge.failed': (v) =>
+    `圧縮に失敗しました: ${v?.['reason'] ?? ''}`,
+  'transcriptTooLarge.reopenFailed': (v) =>
+    `再オープンに失敗しました: ${v?.['reason'] ?? ''}`,
+  'transcriptTooLarge.retry': '再試行',
+  'transcriptTooLarge.reopen': '再度開いてみる',
+  'transcriptTooLarge.upgradeHint':
+    'このデーモンはオンライン圧縮に対応していません。デーモンをアップグレードするか、以下のトランスクリプトをダウンロードしてオフラインで続行してください。',
+  'transcriptTooLarge.download': 'トランスクリプトをダウンロード',
+  'transcriptTooLarge.downloading': 'ダウンロード中…',
+  'transcriptTooLarge.downloadFailed': (v) =>
+    `ダウンロードに失敗しました: ${v?.['reason'] ?? ''}`,
+  'transcriptTooLarge.transientHint':
+    'インデックス作成が一時的に利用できません。再度開くと成功する場合があります。',
+};
 
 export const TRANSCRIPT_TOO_LARGE_MESSAGES_ZH: Record<string, MessageEntry> = {
   'transcriptTooLarge.title': '会话历史过大，无法打开',

@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { cleanupReact, flushReact, mountReact } from '../../test/reactHarness';
-import { UpdateControl } from './UpdateControl';
+import {
+  MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
+  UpdateControl,
+} from './UpdateControl';
 
 const available: DaemonUpdateStatus = {
   state: 'available',
@@ -35,7 +38,8 @@ const manual: DaemonUpdateStatus = {
 };
 const client = {
   daemonUpdateStatus: vi.fn<() => Promise<DaemonUpdateStatus>>(),
-  prepareDaemonUpdate: vi.fn<() => Promise<DaemonUpdateStatus>>(),
+  prepareDaemonUpdate:
+    vi.fn<(options?: { adoptRuntime: true }) => Promise<DaemonUpdateStatus>>(),
   restartDaemonForUpdate: vi.fn<() => Promise<DaemonUpdateStatus>>(),
 };
 const onError = vi.fn();
@@ -89,7 +93,7 @@ describe('UpdateControl', () => {
     expect(client.restartDaemonForUpdate).not.toHaveBeenCalled();
   });
 
-  it.each(['up-to-date', 'unavailable', 'error', 'available'] as const)(
+  it.each(['up-to-date', 'unavailable', 'available'] as const)(
     'hides unsupported or unprepared updates (%s)',
     async (state) => {
       client.daemonUpdateStatus.mockResolvedValue({
@@ -104,6 +108,58 @@ describe('UpdateControl', () => {
       expect(onError).not.toHaveBeenCalled();
     },
   );
+
+  it('surfaces an existing update error with a version after reload', async () => {
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...available,
+      state: 'error',
+      canInstall: false,
+      message: 'prepare failed before reload',
+    });
+    const container = render();
+    await flushReact();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]![0] as Error).message).toBe(
+      'prepare failed before reload',
+    );
+    expect(getByRole(container, 'button', { name: 'Update' }).title).toBe(
+      'Retry update to v0.24.6',
+    );
+  });
+
+  it('requires explicit runtime consent before preparing and a separate restart click', async () => {
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...available,
+      canInstall: false,
+      canAdoptRuntime: true,
+    });
+    const container = render();
+    await flushReact();
+    expect(getByRole(container, 'button', { name: 'Update' }).title).toBe(
+      'Update to v0.24.6 (approval needed)',
+    );
+    await act(async () => {
+      getByRole(container, 'button', { name: 'Update' }).click();
+    });
+    expect(document.body.textContent).toContain('versioned cache');
+    expect(document.body.textContent).toContain(
+      'original runtime will not be modified',
+    );
+    expect(client.prepareDaemonUpdate).not.toHaveBeenCalled();
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    await act(async () => {
+      getByRole(document.body, 'button', {
+        name: 'Allow and prepare update',
+      }).click();
+    });
+    expect(client.prepareDaemonUpdate).toHaveBeenCalledExactlyOnceWith({
+      adoptRuntime: true,
+    });
+    expect(getByRole(container, 'button').title).toBe(
+      'Update to v0.24.6 and restart',
+    );
+    expect(client.restartDaemonForUpdate).not.toHaveBeenCalled();
+  });
 
   it('shows manual instructions when one-click is unavailable and never restarts', async () => {
     client.daemonUpdateStatus.mockResolvedValue(manual);
@@ -464,7 +520,7 @@ describe('UpdateControl', () => {
     // Reachable throughout, so the unreachability deadline never starts. Only
     // the absolute backstop above the daemon's own staging chain can end this,
     // and it must not fire during a slow but progressing update.
-    await act(async () => vi.advanceTimersByTimeAsync(19 * 60_000));
+    await act(async () => vi.advanceTimersByTimeAsync(59 * 60_000));
     expect(onError).not.toHaveBeenCalled();
     expect(
       getByRole(container, 'button', { name: 'Restarting…' }).hasAttribute(
@@ -484,6 +540,119 @@ describe('UpdateControl', () => {
         'disabled',
       ),
     ).toBe(false);
+    expect(client.restartDaemonForUpdate).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      getByRole(container, 'button', { name: 'Update' }).click();
+    });
+    expect(client.restartDaemonForUpdate).toHaveBeenCalledTimes(2);
+    expect(
+      getByRole(container, 'button', { name: 'Restarting…' }).hasAttribute(
+        'disabled',
+      ),
+    ).toBe(true);
+  });
+
+  it('surfaces a background prepare rejection and pauses retries for the same version', async () => {
+    client.daemonUpdateStatus.mockResolvedValue(available);
+    client.prepareDaemonUpdate.mockRejectedValueOnce(
+      new Error('prepare rejected'),
+    );
+    const container = render();
+    await flushReact();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]![0] as Error).message).toBe(
+      'prepare rejected',
+    );
+    const retry = getByRole(container, 'button', { name: 'Update' });
+    expect(retry.title).toBe('Retry update to v0.24.6');
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(client.prepareDaemonUpdate).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      getByRole(container, 'button', { name: 'Update' }).click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.daemonUpdateStatus).toHaveBeenLastCalledWith(true);
+    expect(client.prepareDaemonUpdate).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps retry visible and reports failure when a retry refresh still errors', async () => {
+    client.daemonUpdateStatus.mockResolvedValueOnce(available);
+    client.prepareDaemonUpdate.mockRejectedValueOnce(
+      new Error('prepare rejected'),
+    );
+    const container = render();
+    await flushReact();
+    expect(onError).toHaveBeenCalledTimes(1);
+    const retry = getByRole(container, 'button', { name: 'Update' });
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...available,
+      state: 'error',
+      message: 'still failing',
+    });
+    await act(async () => {
+      retry.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.daemonUpdateStatus).toHaveBeenLastCalledWith(true);
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect((onError.mock.calls[1]![0] as Error).message).toBe('still failing');
+    expect(getByRole(container, 'button', { name: 'Update' }).title).toBe(
+      'Retry update to v0.24.6',
+    );
+  });
+
+  it('surfaces an error reported after background update preparation starts', async () => {
+    client.daemonUpdateStatus.mockResolvedValue(available);
+    const container = render();
+    await flushReact();
+    expect(client.prepareDaemonUpdate).toHaveBeenCalledTimes(1);
+    expect(queryByRole(container, 'button')).toBeNull();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...available,
+      state: 'error',
+      message: 'Managed runtime verification failed',
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]![0] as Error).message).toBe(
+      'Managed runtime verification failed',
+    );
+    const retry = getByRole(container, 'button', { name: 'Update' });
+    expect(retry.title).toBe('Retry update to v0.24.6');
+    client.daemonUpdateStatus.mockResolvedValue(available);
+    await act(async () => {
+      retry.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.daemonUpdateStatus).toHaveBeenLastCalledWith(true);
+    expect(client.prepareDaemonUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps background check errors quiet when no update version exists', async () => {
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    const container = render();
+    await flushReact();
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'error',
+      currentVersion: '0.24.6',
+      canInstall: false,
+      message: 'registry offline',
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onError).not.toHaveBeenCalled();
+    expect(queryByRole(container, 'button')).toBeNull();
   });
 
   it('keeps a retryable entry when the daemon itself reports an error', async () => {
@@ -692,5 +861,133 @@ describe('UpdateControl', () => {
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(onDaemonVersionChanged).toHaveBeenCalledTimes(2);
     expect(onDaemonVersionChanged).toHaveBeenLastCalledWith('0.24.6');
+  });
+
+  it('honors custom restartUnreachableCapMs beyond the 60s default for slow Managed restarts', async () => {
+    expect(MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS).toBe(180_000);
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    client.restartDaemonForUpdate.mockResolvedValue(restarting);
+    const container = mountReact(
+      <I18nProvider language="en">
+        <UpdateControl
+          client={client}
+          collapsed={false}
+          currentVersion="0.24.5"
+          onError={onError}
+          onRestarted={onRestarted}
+          restartUnreachableCapMs={MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS}
+        />
+      </I18nProvider>,
+    );
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    client.daemonUpdateStatus.mockRejectedValue(new Error('offline'));
+    await act(async () => {
+      getByRole(container, 'button', { name: 'Update' }).click();
+    });
+    // Still restarting past the 60s default cap without firing an error.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000);
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(onRestarted).not.toHaveBeenCalled();
+
+    // Server comes back on the new version at 92s -> reloads cleanly.
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(onRestarted).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('triggers an immediate poll when refreshTrigger increments while idle', async () => {
+    client.daemonUpdateStatus.mockResolvedValueOnce({
+      state: 'up-to-date',
+      currentVersion: '0.24.5',
+      canInstall: false,
+    });
+    let bump: () => void = () => {};
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bump = () => setTick((n) => n + 1);
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion="0.24.5"
+            onError={onError}
+            onRestarted={onRestarted}
+            refreshTrigger={tick}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(queryByRole(container, 'button', { name: 'Update' })).toBeNull();
+
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    await act(async () => bump());
+    await flushReact();
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
+  });
+
+  it('serializes refreshTrigger polls behind an in-flight poll and runs the pending check after it settles', async () => {
+    let resolveFirst: (value: DaemonUpdateStatus) => void = () => {};
+    client.daemonUpdateStatus
+      .mockReturnValueOnce(
+        new Promise<DaemonUpdateStatus>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(ready);
+    let bump: () => void = () => {};
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bump = () => setTick((n) => n + 1);
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion="0.24.4"
+            onError={onError}
+            onRestarted={onRestarted}
+            refreshTrigger={tick}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => bump());
+    await flushReact();
+    // The in-flight poll still owns the check loop; no concurrent request.
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirst({
+        state: 'up-to-date',
+        currentVersion: '0.24.4',
+        canInstall: false,
+      });
+    });
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
   });
 });

@@ -18,10 +18,7 @@
       "mirrorRepo": "node",
       "mirrorTag": "22-bookworm-pr-review",
       "digest": "sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e",
-      "consumers": [
-        ".github/workflows/qwen-code-pr-review.yml",
-        ".github/workflows/qwen-issue-followup-bot.yml"
-      ]
+      "consumers": [".github/workflows/qwen-issue-followup-bot.yml"]
     },
     {
       "id": "node-22-slim",

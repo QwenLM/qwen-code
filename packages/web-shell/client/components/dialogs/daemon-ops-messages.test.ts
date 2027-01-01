@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * @license
  * Copyright 2026 Qwen Team
@@ -43,6 +42,7 @@ describe('daemon-ops i18n catalog parity & transcript stub', () => {
       ['ZH_TW', daemonOpsReal.DAEMON_OPS_MESSAGES_ZH_TW],
       ['RU', daemonOpsReal.DAEMON_OPS_MESSAGES_RU],
       ['AR', daemonOpsReal.DAEMON_OPS_MESSAGES_AR],
+      ['JA', daemonOpsReal.DAEMON_OPS_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -77,7 +77,7 @@ describe('daemon-ops i18n catalog parity & transcript stub', () => {
     for (const key of Object.keys(daemonOpsReal.DAEMON_OPS_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(`${language}:${key}`).not.toBe(`${language}:${translated}`);

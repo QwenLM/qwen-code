@@ -82,17 +82,14 @@ describe('assign-pr-owner: pure routing', () => {
       'core-agents': ['packages/core/src/agents/'],
       harness: ['packages/harness/', 'packages/qwen/'],
       ci: ['.github/', 'scripts/', 'integration-tests/'],
-      'acp-bridge': ['packages/acp-bridge/'],
+      'acp-bridge': ['packages/acp-bridge/', 'packages/acp-protocol/'],
       'browser-use': ['packages/browser-use/'],
       channels: ['packages/channels/'],
       'cli-acp-integration': [
         'packages/cli/src/acp-integration/',
         'packages/serve/src/support/acp-integration/',
       ],
-      'cli-serve': [
-        'packages/cli/src/serve/',
-        'packages/serve/src/support/serve/',
-      ],
+      'cli-serve': ['packages/serve/src/', 'packages/serve/src/support/serve/'],
       'cli-ui': ['packages/cli/src/ui/', 'packages/serve/src/support/ui/'],
       'cli-opentui': ['packages/cli/src/ui/opentui/'],
       'core-auth': ['packages/core/src/auth/', 'packages/cli/src/auth/'],
@@ -619,7 +616,7 @@ describe('assign-pr-owner: apply boundary', () => {
 
   it('routes #20705 to managed runtime before serve and generic core', () => {
     const fileList = [
-      'packages/cli/src/serve/managed-extension-cache.ts',
+      'packages/serve/src/managed-extension-cache.ts',
       'packages/core/src/managed-runtime/http-managed-session-store.ts',
       'packages/managed-agent-server/contracts/ExtensionPackages.java',
     ];

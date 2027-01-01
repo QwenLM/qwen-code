@@ -5,7 +5,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { ApprovalMode, type Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   stableJson,

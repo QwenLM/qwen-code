@@ -26,6 +26,10 @@ import {
   sessionScanProductionSource,
   listSessionScanSourceFiles,
 } from '../build_session_scan.mjs';
+import {
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -783,18 +787,26 @@ describe('committed session-scan helpers', () => {
     const expected = computeSessionScanSourceSha256(
       DEFAULT_SESSION_SCAN_CRATE_DIR,
     );
-    for (const target of [
-      'x64-linux',
-      'arm64-linux',
-      'riscv64-linux',
-      'arm64-darwin',
-    ]) {
+    const leafFor = NATIVE_VENDOR_TOOLS.find(
+      (entry) => entry.tool === 'session-scan',
+    ).binaryName;
+    // Derived from the release matrix so a new target can never slip past this
+    // guard the way x64-darwin/x64-win32 did when the list was hardcoded.
+    const shipped = NATIVE_PLATFORM_SPECS.filter((spec) =>
+      spec.requiredTools.includes('session-scan'),
+    );
+    expect(shipped.length).toBeGreaterThan(0);
+    for (const spec of shipped) {
       const blob = readFileSync(
-        path.join(DEFAULT_SESSION_SCAN_CRATE_DIR, target, 'qwen-session-scan'),
+        path.join(
+          DEFAULT_SESSION_SCAN_CRATE_DIR,
+          spec.vendorDir,
+          leafFor(spec.os),
+        ),
       );
       expect(
         blob.includes(Buffer.from(expected, 'utf8')),
-        `${target}: committed helper does not embed ${expected}`,
+        `${spec.vendorDir}: committed helper does not embed ${expected}`,
       ).toBe(true);
     }
   });

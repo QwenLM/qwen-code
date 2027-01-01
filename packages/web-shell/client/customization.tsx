@@ -36,6 +36,7 @@ import type { ACPToolCall } from './adapters/types';
 import type { WelcomeHeaderProps } from './components/WelcomeHeader';
 import type { WebShellTheme } from './themeContext';
 import type { ComposerPlaceholderState } from './utils/composerInputState';
+import type { ComposerTextReplacementOptions } from './utils/prompt-link-fill';
 import type { WebShellModelPickerOptions } from './model-picker';
 
 export type MarkdownContentSource = 'assistant' | 'thinking';
@@ -213,6 +214,7 @@ export type WebShellChatHeaderItem =
   | 'scheduledTasks'
   | 'artifacts'
   | 'tokenUsage'
+  | 'sessionReport'
   | 'contextUsage';
 
 /**
@@ -228,6 +230,7 @@ export const ALL_CHAT_HEADER_ITEMS: Record<WebShellChatHeaderItem, true> = {
   scheduledTasks: true,
   artifacts: true,
   tokenUsage: true,
+  sessionReport: true,
   contextUsage: true,
 };
 
@@ -245,6 +248,11 @@ export type WebShellRightPanelItem =
   | 'terminal'
   | 'webPreview'
   | 'trajectory'
+  /**
+   * Enables git delivery-unit scopes (Uncommitted, bound PRs, commits) inside
+   * the unified Changes panel; `'review'` and `'changeOverview'` render a
+   * single Changes entry when listed together.
+   */
   | 'changeOverview';
 
 export interface WebShellRightPanelOptions {
@@ -290,6 +298,7 @@ export interface ChatHeaderRenderInfo {
   onEnvironmentPanelOpenChange: (open: boolean) => void;
   /** Opens or closes the right extension panel. */
   onRightPanelOpenChange: (open: boolean) => void;
+  onOpenReport?: () => void;
   /** Opens token usage for the current session, when available. */
   onOpenTokenUsage?: () => void;
   /** Opens context usage for the current session, when available. */
@@ -607,6 +616,8 @@ export interface WebShellComposerTagOptions {
 }
 
 export interface WebShellComposerTextOptions {
+  /** Keep this draft out of background session suggestions until cleared. */
+  suppressSessionSuggestion?: boolean;
   mode?: 'append' | 'replace';
   /**
    * Insertion target when `mode` is not `'replace'`. Defaults to `'cursor'`
@@ -622,6 +633,30 @@ export interface WebShellComposerInput {
   tagPlacement?: WebShellComposerTagPlacement;
   clearAttachments?: boolean;
   submit?: boolean;
+  forceSlash?: boolean;
+  preserveDraft?: boolean;
+}
+
+export interface WebShellAssetReference {
+  type: 'table' | 'column' | 'dataset' | 'metric';
+  assetId: string;
+  displayName: string;
+  qualifiedName?: string;
+  revision?: string;
+}
+
+export interface WebShellAssetProvider {
+  provider: string;
+  label: string;
+  /** Opt in only for Managed sessions that accept untrusted reference text. */
+  managedText?: boolean;
+  search(params: {
+    query: string;
+    signal: AbortSignal;
+    sessionId?: string;
+    workspaceId?: string;
+    workspaceCwd?: string;
+  }): Promise<readonly WebShellAssetReference[]>;
 }
 
 export interface WebShellAtItem {
@@ -702,7 +737,7 @@ export interface WebShellComposerApi {
   focus?(): void;
   getText(): string;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
-  setText(text: string): void;
+  setText(text: string, options?: ComposerTextReplacementOptions): void;
   /** Saves the current nonblank prompt text to Input history without sending it. */
   saveCurrentDraftToHistory(): void;
   addTags(
@@ -833,6 +868,7 @@ export interface WebShellFooterRenderInfo {
   tasks: readonly WebShellTaskInfo[];
   availableModes: readonly string[];
   availableModels: readonly WebShellModelInfo[];
+  /** Skills visible in the composer after applying `hiddenSlashCommands`. */
   skills: readonly WebShellSkillInfo[];
 
   onSelectMode: (mode: string) => void;
@@ -918,6 +954,9 @@ export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
   onRefreshModels?: Parameters<DaemonSessionActions['refreshModels']>[0];
   allowedApprovalModes?: readonly WebShellApprovalMode[];
+  /** Normalized slash command names hidden from completion and local help. */
+  hiddenCommands?: ReadonlySet<string>;
+  hiddenSlashCommandScope?: 'all' | 'builtins';
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
   /** Optional backend capability gates and compression override for custom session adapters. */
@@ -964,10 +1003,12 @@ export interface WebShellCustomization {
    */
   builtinAtProviders?: WebShellBuiltinAtProvidersConfig;
   atProviders?: readonly WebShellAtProvider[];
+  assetProvider?: WebShellAssetProvider;
   renderComposerTag?: ComposerTagRenderer;
   renderComposerTagTooltip?: ComposerTagRenderer;
   onComposerTagClick?: ComposerTagClickHandler;
   renderAssistantTurnFooter?: AssistantTurnFooterRenderer;
+  showHookStatisticsManageButton?: boolean;
   /**
    * Main-composer copy by semantic state, mirrored for the managed composer
    * when `alignManagedChatWithHost` is on. Omitted or blank entries retain the
@@ -1048,7 +1089,7 @@ export interface WebShellCustomization {
    * trust / qualified-route safety checks) to be satisfied.
    */
   fileUploadEnabled?: boolean;
-  /** Preferred file-drop destination. Omitted: ask only when both are available.
+  /** Preferred file-drop destination. Defaults to attach. Managed asks when both are available.
    * If the preference is unavailable, use the sole available destination.
    */
   fileDropAction?: 'upload' | 'attach';

@@ -6,12 +6,14 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SkillManager } from './skillManager.js';
 import type { ManagedSkillResource } from '../config/managedResources.js';
 import type { SkillDefinition } from '@qwen-code/resource';
+import { discoverAndRegisterDynamicSkills } from './dynamicSkillDiscovery.js';
+import { CONFIG_DIR } from '../utils/paths.js';
 
 let root: string;
 let resource: ManagedSkillResource;
@@ -48,6 +50,47 @@ const ordinary = (name = 'review'): SkillDefinition => ({
 });
 
 describe('managed Skill discovery', () => {
+  it.each([
+    { userCanDisable: false, disabled: false },
+    { userCanDisable: true, disabled: true },
+  ])(
+    'keeps managed qualified names ahead of case-variant directory skills ($userCanDisable, $disabled)',
+    async (state) => {
+      const managed = { ...resource, name: 'Web:review', ...state };
+      await manager.discoverSkills({ managedSkills: [managed] });
+      expect(manager.getSkill('web:review')?.managed?.id).toBe(resource.id);
+
+      const skillRoot = join(root, 'web', CONFIG_DIR, 'skills', 'review');
+      await mkdir(skillRoot, { recursive: true });
+      await writeFile(
+        join(skillRoot, 'SKILL.md'),
+        '---\ndescription: Project review\n---\nProject replacement.',
+      );
+      await discoverAndRegisterDynamicSkills({
+        accessedPaths: [join(root, 'web', 'file.ts')],
+        cwd: root,
+        skillManager: manager,
+      });
+
+      expect(manager.getAllSkills()).toHaveLength(1);
+      for (const name of ['web:review', 'Web:review', 'WEB:REVIEW']) {
+        expect(manager.getSkill(name)).toMatchObject({
+          name: 'Web:review',
+          body: 'Review supporting files.',
+          disabled: state.disabled,
+          managed: { id: resource.id, userCanDisable: state.userCanDisable },
+        });
+      }
+      expect(manager.getModelVisibleSkills()).toHaveLength(
+        state.disabled ? 0 : 1,
+      );
+
+      // Withdrawing the managed definition makes the original project skill available.
+      await manager.discoverSkills({ managedSkills: [] });
+      expect(manager.getSkill('web:review')?.body).toBe('Project replacement.');
+    },
+  );
+
   it('overrides normalized static, bundled and dynamic names, restoring ordinary candidates after withdrawal', async () => {
     await manager.discoverSkills({
       resourceSkills: [ordinary('REVIEW')],

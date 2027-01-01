@@ -134,7 +134,7 @@ export interface A2ARecordedReply {
 
 /**
  * What A2A needs from the daemon's session multi-agent orchestrator. The
- * daemon implements it (`cli/src/serve/session-agents/a2a-sessions.ts`);
+ * daemon implements it (`serve/src/session-agents/a2a-sessions.ts`);
  * tests fake it. Refusals are an {@link A2ASessionError}; anything else is an
  * internal failure.
  */

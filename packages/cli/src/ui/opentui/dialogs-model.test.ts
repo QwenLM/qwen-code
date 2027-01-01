@@ -146,27 +146,30 @@ describe('formatModelOptionLabel', () => {
     modelId: 'gpt-x',
   };
 
-  it('shows the authType tag, label, and model id suffix', () => {
-    expect(formatModelOptionLabel(base)).toBe('[use-openai] GPT X (gpt-x)');
+  it('shows the label, model id, and authType as a single metadata suffix', () => {
+    expect(formatModelOptionLabel(base)).toBe('GPT X  gpt-x · use-openai');
   });
 
-  it('omits the id suffix when id equals the label', () => {
+  it('omits the id suffix when the label already contains the model id', () => {
     expect(formatModelOptionLabel({ ...base, label: 'gpt-x' })).toBe(
-      '[use-openai] gpt-x',
+      'gpt-x  use-openai',
+    );
+    expect(formatModelOptionLabel({ ...base, label: 'Qwen (gpt-x)' })).toBe(
+      'Qwen (gpt-x)  use-openai',
     );
   });
 
   it('marks runtime and discontinued rows', () => {
     expect(formatModelOptionLabel({ ...base, isRuntime: true })).toBe(
-      '[use-openai] GPT X (gpt-x) (Runtime)',
+      'GPT X  gpt-x · use-openai · Runtime',
     );
     expect(formatModelOptionLabel({ ...base, isQwenOAuth: true })).toBe(
-      '[use-openai] GPT X (gpt-x) (Discontinued)',
+      'GPT X  gpt-x · use-openai · Discontinued',
     );
     // Runtime wins over the discontinued marker (original behavior).
     expect(
       formatModelOptionLabel({ ...base, isRuntime: true, isQwenOAuth: true }),
-    ).toBe('[use-openai] GPT X (gpt-x) (Runtime)');
+    ).toBe('GPT X  gpt-x · use-openai · Runtime');
   });
 });
 
@@ -178,24 +181,24 @@ describe('computeModelDialogMaxItems (availableTerminalHeight parity)', () => {
   });
 
   it('caps the list so the detail panel and footer stay visible', () => {
-    // 24-row terminal, no descriptions: (24 - 14 fixed) / 1 row = 10, but
-    // never more than MAX_MODEL_ITEMS_TO_SHOW.
+    // 24-row terminal, no descriptions: (24 - 12 fixed) / 1 row = 12, never
+    // more than MAX_MODEL_ITEMS_TO_SHOW.
     expect(computeModelDialogMaxItems(24, false, 0)).toBeLessThanOrEqual(
       MAX_MODEL_ITEMS_TO_SHOW,
     );
     // Short terminal shrinks the window below the default.
-    expect(computeModelDialogMaxItems(18, false, 0)).toBe(4);
+    expect(computeModelDialogMaxItems(18, false, 0)).toBe(6);
   });
 
   it('counts two rows for entries with descriptions', () => {
     expect(computeModelDialogMaxItems(24, true, 0)).toBe(
-      Math.floor((24 - 14) / 2),
+      Math.floor((24 - 12) / 2),
     );
   });
 
   it('reserves rows for a visible error box', () => {
     expect(computeModelDialogMaxItems(24, false, 4)).toBe(
-      Math.floor((24 - 14 - 4) / 1),
+      Math.floor((24 - 12 - 4) / 1),
     );
   });
 

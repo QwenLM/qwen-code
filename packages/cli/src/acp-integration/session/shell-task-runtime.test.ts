@@ -284,4 +284,32 @@ describe('buildShellTaskRuntimeStatus', () => {
       expect(res.runtime?.outputBytes).toBeUndefined();
     },
   );
+
+  it('omits a truncated toolUseId when hydrating an evicted shell sidecar', async () => {
+    const temp = await makeTempDir();
+    const shellDir = path.join(temp, 'background-shells', 'session-1');
+    await fs.mkdir(shellDir, { recursive: true });
+    const writer = new BackgroundShellRegistry();
+    writer.register({
+      shellId: 'bg_trunc01',
+      command: 'sleep 1',
+      cwd: temp,
+      status: 'running',
+      startTime: Date.now(),
+      outputPath: path.join(shellDir, 'shell-bg_trunc01.output'),
+      abortController: new AbortController(),
+      toolUseId: 't'.repeat(70 * 1024),
+    });
+    writer.complete('bg_trunc01', 0, Date.now());
+
+    const emptyRegistry = new BackgroundShellRegistry();
+    const res = await buildShellTaskRuntimeStatus(
+      'session-1',
+      makeConfig(emptyRegistry, temp),
+      'bg_trunc01',
+    );
+    expect(res.task?.id).toBe('bg_trunc01');
+    expect(res.task?.status).toBe('completed');
+    expect(res.task?.toolUseId).toBeUndefined();
+  });
 });

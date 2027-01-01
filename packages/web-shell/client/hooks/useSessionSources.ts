@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   useActions,
   useConnection,
@@ -20,6 +20,9 @@ export function useSessionSources() {
   const signals = useWorkspaceEventSignals();
   const supported =
     connection.capabilities?.features.includes('session_sources') === true;
+  const includeSessions =
+    connection.capabilities?.features.includes('session_source_sessions') ===
+    true;
   const enabled =
     supported &&
     connection.status === 'connected' &&
@@ -62,7 +65,7 @@ export function useSessionSources() {
       error: null,
     }));
     try {
-      const result = await actions.listSources();
+      const result = await actions.listSources({ includeSessions });
       if (request.current !== id || !owner.isCurrent()) return;
       setState((previous) => ({
         ...(previous.owner === owner && previous.revision > result.revision
@@ -80,7 +83,7 @@ export function useSessionSources() {
         error: error instanceof Error ? error.message : String(error),
       }));
     }
-  }, [actions, enabled, owner]);
+  }, [actions, enabled, includeSessions, owner]);
 
   useEffect(() => {
     if (
@@ -159,9 +162,15 @@ export function useSessionSources() {
   );
   const current =
     state.owner === owner && owner.isCurrent() ? state : undefined;
+  const sources = useMemo(() => {
+    const entries = current?.sources ?? [];
+    return includeSessions
+      ? entries
+      : entries.filter((entry) => entry.kind !== 'session');
+  }, [current?.sources, includeSessions]);
   return {
     supported,
-    sources: current?.sources ?? [],
+    sources,
     revision: current?.revision ?? -1,
     hydrated: current?.hydrated ?? false,
     loading: enabled && (current?.loading ?? true),

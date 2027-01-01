@@ -41,6 +41,7 @@ import type OpenAI from 'openai';
 import { APIUserAbortError } from 'openai';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { withModelObservationScope } from '../../telemetry/model-observation.js';
+import { subagentNameContext } from '../../utils/subagentNameContext.js';
 import { retryContext } from '../../utils/retryContext.js';
 import {
   collect,
@@ -63,6 +64,8 @@ const loggingSpanRecords = vi.hoisted(
     endMetadata?: {
       success?: boolean;
       cancelled?: boolean;
+      interrupted?: boolean;
+      subagentName?: string;
       inputTokens?: number;
       outputTokens?: number;
       cachedInputTokens?: number;
@@ -90,10 +93,7 @@ const genAiExchangeState = vi.hoisted(
   (): {
     controllers: Array<{ finalize: ReturnType<typeof vi.fn> }>;
     finalizeResult: string[] | undefined;
-  } => ({
-    controllers: [],
-    finalizeResult: undefined,
-  }),
+  } => ({ controllers: [], finalizeResult: undefined }),
 );
 
 vi.mock('@opentelemetry/api', async (importOriginal) => {
@@ -186,6 +186,7 @@ vi.mock('../../telemetry/index.js', () => {
         metadata?: {
           success: boolean;
           cancelled?: boolean;
+          interrupted?: boolean;
           inputTokens?: number;
           outputTokens?: number;
           cachedInputTokens?: number;
@@ -211,7 +212,12 @@ vi.mock('../../telemetry/index.js', () => {
           record.endMetadata = metadata;
         }
         try {
-          if (metadata && !metadata.success && !metadata.cancelled) {
+          if (
+            metadata &&
+            !metadata.success &&
+            !metadata.cancelled &&
+            !metadata.interrupted
+          ) {
             span.setStatus({
               code: 2,
               message: metadata.error ?? 'unknown error',
@@ -389,10 +395,7 @@ const createResponse = (
   response.usageMetadata = usageMetadata;
   response.candidates = [
     {
-      content: {
-        role: 'model',
-        parts: parts as never[],
-      },
+      content: { role: 'model', parts: parts as never[] },
       finishReason: finishReason as never,
       index: 0,
       safetyRatings: [],
@@ -491,11 +494,7 @@ const makeGenerator = (
   new LoggingContentGenerator(
     createWrappedGenerator(generate, stream),
     config,
-    {
-      model: 'test-model',
-      authType: AuthType.USE_OPENAI,
-      ...overrides,
-    },
+    { model: 'test-model', authType: AuthType.USE_OPENAI, ...overrides },
   );
 
 type RunOptions = {
@@ -838,11 +837,14 @@ describe('LoggingContentGenerator', () => {
           'lifecycle-return',
           { config },
         );
-        if (iterated) await iterator.next();
-        await iterator.return(undefined);
-        await iterator.return(undefined);
+        await subagentNameContext.run('Explore', async () => {
+          if (iterated) await iterator.next();
+          await iterator.return(undefined);
+          await iterator.return(undefined);
+        });
         expect(close).toHaveBeenCalled();
         expectEnded(config, 'interrupted');
+        expect(llmSpan().endMetadata?.subagentName).toBe('Explore');
         expect(events(config)[1]).toMatchObject({ reason: 'consumer_closed' });
         expect(logApiError).not.toHaveBeenCalled();
       },
@@ -1218,9 +1220,7 @@ describe('LoggingContentGenerator', () => {
     await runContent(
       resolving(resp('resp-context')),
       'context-disabled-prompt',
-      {
-        request: textRequest('hello'),
-      },
+      { request: textRequest('hello') },
     );
 
     expect(spanOptions()?.contextUsage).toBeUndefined();
@@ -1448,6 +1448,17 @@ describe('LoggingContentGenerator', () => {
     expect(logApiResponse).toHaveBeenCalledTimes(1);
     expect(loggedResponse().response_text).toBeUndefined();
   });
+
+  it.each([false, true])(
+    'does not serialize request_text without a telemetry SDK (stream: %s)',
+    async (stream) => {
+      vi.mocked(isTelemetrySdkInitialized).mockReturnValue(false);
+      await runWithLogPrompts(stream, true);
+
+      expect(logApiRequest).toHaveBeenCalledTimes(1);
+      expect(loggedRequest().request_text).toBeUndefined();
+    },
+  );
 
   it.each([
     [
@@ -1800,7 +1811,7 @@ describe('LoggingContentGenerator', () => {
     });
   });
 
-  it('separates standard first-chunk timing from user-visible TTFT', async () => {
+  it('skips usage-only chunks when timing first chunk and user-visible TTFT', async () => {
     let wallClockMs = 0;
     let monotonicClockMs = 0;
     const dateNowSpy = vi
@@ -1813,14 +1824,15 @@ describe('LoggingContentGenerator', () => {
       wallClockMs = 40;
       monotonicClockMs = 40;
       return (async function* () {
-        // The wall clock is deliberately driven apart from the monotonic
-        // clock: time_to_first_chunk must come from performance.now()
-        // (100ms -> 0.1s), so a mutant reading Date.now() (900ms -> 0.9s)
-        // fails the toBeCloseTo(0.1) assertion below instead of passing.
-        wallClockMs = 900;
+        // Usage-only chunk at 100ms must not set time_to_first_chunk or ttftMs.
+        wallClockMs = 100;
         monotonicClockMs = 100;
         yield createResponse('r1', 'test-model', [], usage(10, 0));
-        wallClockMs = 300;
+        // The wall clock is deliberately driven apart from the monotonic
+        // clock on the first output chunk: time_to_first_chunk must come from
+        // performance.now() (300ms -> 0.3s), while ttftMs comes from Date.now()
+        // (900ms), so mutants reading the wrong clock or counting r1 fail.
+        wallClockMs = 900;
         monotonicClockMs = 300;
         yield createResponse(
           'r2',
@@ -1835,9 +1847,9 @@ describe('LoggingContentGenerator', () => {
       await runStream(streamFn, 'prompt-ttft');
 
       const spanRecord = llmSpan();
-      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.1);
-      expect(spanRecord.endMetadata?.ttftMs).toBe(300);
-      expect(loggedResponse().ttft_ms).toBe(300);
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.3);
+      expect(spanRecord.endMetadata?.ttftMs).toBe(900);
+      expect(loggedResponse().ttft_ms).toBe(900);
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();
@@ -2153,9 +2165,9 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata!.cacheCreationInputTokens).toBeUndefined();
   });
 
-  it('leaves ttftMs undefined when stream yields no user-visible chunks (Phase 4a)', async () => {
-    // Only usage-metadata chunks (no text/functionCall/etc): TTFT is only
-    // meaningful when content arrives.
+  it('omits ttftMs and time_to_first_chunk when stream yields no output chunks (Phase 4a)', async () => {
+    // Only usage-metadata chunks (no text/functionCall/etc): both TTFT and
+    // gen_ai.response.time_to_first_chunk are omitted when no output arrives.
     await runStream(
       streams(createResponse('r1', 'test-model', [], usage(5, 0))),
       'prompt-no-content',
@@ -2163,8 +2175,21 @@ describe('LoggingContentGenerator', () => {
 
     const spanRecord = llmSpan();
     expect(spanRecord.endMetadata!.ttftMs).toBeUndefined();
-    expect(spanRecord.attributes[TTFC]).toBeGreaterThanOrEqual(0);
+    expect(spanRecord.attributes[TTFC]).toBeUndefined();
     expect(loggedResponse().ttft_ms).toBeUndefined();
+  });
+
+  it('omits first-chunk timing when a stream fails after only usage chunks', async () => {
+    const stream = await openStream(
+      failingStream(
+        new Error('stream-fail-before-output'),
+        createResponse('r1', 'test-model', [], usage(5, 0)),
+      ),
+      'prompt-usage-then-error',
+    );
+
+    await expect(drain(stream)).rejects.toThrow('stream-fail-before-output');
+    expect(llmSpan().attributes[TTFC]).toBeUndefined();
   });
 
   it('omits first-chunk timing when a stream yields no chunks', async () => {
@@ -2177,7 +2202,8 @@ describe('LoggingContentGenerator', () => {
     loggingSpanAttributeFailures.add(TTFC);
     const responses = [
       createResponse('r1', 'test-model', [], usage(5, 0)),
-      resp('r2'),
+      resp('r2', 'first'),
+      resp('r3', 'second'),
     ];
 
     const seen = await runStream(
@@ -2935,6 +2961,7 @@ describe('LoggingContentGenerator', () => {
 
     const spanRecord = llmSpan();
     expect(spanRecord.attributes[TTFC]).toBeGreaterThanOrEqual(0);
+    expect(spanRecord.endMetadata).toMatchObject({ interrupted: true });
     expect(spanRecord.statuses).toEqual([]);
     expect(spanRecord.ended).toBe(true);
     expect(lastFinalize()).toHaveBeenCalledWith(false);
@@ -3041,10 +3068,7 @@ describe('LoggingContentGenerator', () => {
         model: 'test-model',
         contents: [
           content('user', {
-            inlineData: {
-              mimeType: 'audio/wav',
-              data: 'UklGRg==',
-            },
+            inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' },
           }),
         ],
       } as unknown as GenerateContentParameters;
@@ -3060,9 +3084,7 @@ describe('LoggingContentGenerator', () => {
 
       expect(convertLlmRequestToOpenAISpy).toHaveBeenCalledWith(
         request,
-        expect.objectContaining({
-          useAudioDataUri: expectedUseAudioDataUri,
-        }),
+        expect.objectContaining({ useAudioDataUri: expectedUseAudioDataUri }),
         { cleanOrphanToolCalls: false },
       );
       expect(loggedOpenAIRequest().messages).toEqual([
@@ -3071,10 +3093,7 @@ describe('LoggingContentGenerator', () => {
           content: [
             {
               type: 'input_audio',
-              input_audio: {
-                data: expectedAudioData,
-                format: 'wav',
-              },
+              input_audio: { data: expectedAudioData, format: 'wav' },
             },
           ],
         },

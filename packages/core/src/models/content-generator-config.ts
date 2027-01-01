@@ -96,6 +96,13 @@ export function buildAgentContentGeneratorConfig(
     modelId,
     authOverrides,
   );
+  const parentConfig = base.getContentGeneratorConfig();
+  if (
+    nextConfig.model !== parentConfig.model ||
+    nextConfig.authType !== parentConfig.authType ||
+    nextConfig.baseUrl !== parentConfig.baseUrl
+  )
+    delete nextConfig.thinkingOffRequired;
   if (options.reasoningEffort !== undefined) {
     applyAgentReasoningEffort(base, nextConfig, options.reasoningEffort);
   }
@@ -239,12 +246,13 @@ function buildInheritedAgentContentGeneratorConfig(
     );
   }
   if (
+    resolvedModel?.videoOnly ||
     resolvedModel?.imageOnly ||
     resolvedModel?.voiceOnly ||
     resolvedModel?.realtimeOnly
   ) {
     throw new Error(
-      `${resolvedModel.imageOnly ? 'Image' : resolvedModel.voiceOnly ? 'Voice' : 'Realtime'}-only model '${resolvedModel.id}' cannot be used for content generation`,
+      `${resolvedModel.videoOnly ? 'Video' : resolvedModel.imageOnly ? 'Image' : resolvedModel.voiceOnly ? 'Voice' : 'Realtime'}-only model '${resolvedModel.id}' cannot be used for content generation`,
     );
   }
 

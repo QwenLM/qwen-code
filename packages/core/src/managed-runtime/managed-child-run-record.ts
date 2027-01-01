@@ -27,12 +27,15 @@ import { MANAGED_TOOL_RESULT_KINDS } from './managed-tool-result.js';
 // own `kind` field. H3 of #12827 defined `kind: "shell"` (one background
 // Shell per record); H4 of #12827 adds the two child Session kinds,
 // `kind: "child_agent"` (H4a) and `kind: "workflow"` (H4c), one child
-// Session per record under one shared shape. The shared fixtures in
+// Session per record under one shared shape; #22906 adds
+// `kind: "session_delegation"`, one Turn in a Session of another Workspace.
+// The shared fixtures in
 // contracts/managed-child-run-record-v1.fixtures.json pin every shape, and
 // ManagedExtensionRecords in packages/managed-agent-server replays
 // the same cases. See docs/design/2026-10-03-managed-shell-monitor-runtime.md,
-// docs/design/2026-10-06-managed-child-agent-runtime.md and
-// docs/design/2026-10-09-managed-workflow-child-kind.md.
+// docs/design/2026-10-06-managed-child-agent-runtime.md,
+// docs/design/2026-10-09-managed-workflow-child-kind.md and
+// docs/design/2026-12-29-managed-cross-workspace-delegation.md.
 
 /** Why a background Shell ended, by the state its run ended in. */
 export const CHILD_RUN_STOP_REASONS = Object.freeze({
@@ -61,6 +64,20 @@ export const CHILD_AGENT_STOP_REASONS = Object.freeze({
 
 export type ChildAgentStopReason =
   (typeof CHILD_AGENT_STOP_REASONS)[keyof typeof CHILD_AGENT_STOP_REASONS][number];
+
+/** Why a delegation ended, by the state its run ended in. */
+export const SESSION_DELEGATION_STOP_REASONS = Object.freeze({
+  settled: Object.freeze(['completed'] as const),
+  failed: Object.freeze([
+    'target_refused',
+    'target_failed',
+    'quota_exceeded',
+  ] as const),
+  cancelled: Object.freeze(['stop_requested'] as const),
+});
+
+export type SessionDelegationStopReason =
+  (typeof SESSION_DELEGATION_STOP_REASONS)[keyof typeof SESSION_DELEGATION_STOP_REASONS][number];
 
 /** The body of a `managed-child_run` schema version 1 (`kind: "shell"`). */
 export interface ChildRun {
@@ -135,11 +152,40 @@ export interface WorkflowRun extends ChildSessionRunFields {
 export type ChildSessionRun = ChildAgentRun | WorkflowRun;
 
 /**
+ * The body of a `managed-child_run` schema version 1
+ * (`kind: "session_delegation"`): one Turn in an ordinary Session of another
+ * Workspace. That Session is not a child of this one, so the record names it
+ * and its Turn but holds no lineage, no definition and no Runtime binding.
+ */
+export interface SessionDelegationRun {
+  readonly kind: 'session_delegation';
+  readonly childRunId: string;
+  /** The Session that delegates and receives the result. */
+  readonly ownerScopeId: string;
+  readonly completion: ChildCompletion;
+  readonly targetWorkspaceId: string;
+  /** The launch input, held by the delegating Session. */
+  readonly inputRef: ManagedSessionDurableRef;
+  /** The target Session and its one Turn, set together once they exist. */
+  readonly targetSessionId: string | null;
+  readonly targetTurnId: string | null;
+  /** The logical result version; exactly 1 in schema version 1. */
+  readonly resultVersion: number;
+  /** The delegating Session's copy of the result and its terminal receipt. */
+  readonly resultRef: ManagedSessionDurableRef | null;
+  readonly terminalReceiptRef: ManagedSessionDurableRef | null;
+  readonly stopReason: SessionDelegationStopReason | null;
+  /** Set once and never cleared. */
+  readonly stopRequested: boolean;
+  readonly run: ExtensionRun;
+}
+
+/**
  * The body of any `managed-child_run` schema version 1 record. `ChildRun`
  * keeps the meaning H3 shipped — a background Shell — and the dispatching
  * parse returns it for `kind: "shell"`.
  */
-export type AnyChildRun = ChildRun | ChildSessionRun;
+export type AnyChildRun = ChildRun | ChildSessionRun | SessionDelegationRun;
 
 /**
  * Whether a child Session of its own executes `record`. Every rule that
@@ -156,6 +202,7 @@ export function isChildSessionRun(
     case 'workflow':
       return true;
     case 'shell':
+    case 'session_delegation':
       return false;
     default: {
       const unclassified: never = record;
@@ -163,6 +210,19 @@ export function isChildSessionRun(
       return false;
     }
   }
+}
+
+/** A run whose result this Session accepts through a `child_acceptance`. */
+export type AcceptedResultRun = ChildSessionRun | SessionDelegationRun;
+
+/**
+ * Whether `record` returns a result that this Session accepts through a
+ * `child_acceptance` record: both child Session kinds and a delegation.
+ */
+export function returnsAcceptedResult(
+  record: AnyChildRun,
+): record is AcceptedResultRun {
+  return isChildSessionRun(record) || record.kind === 'session_delegation';
 }
 
 const SHELL_KEYS = [
@@ -222,6 +282,48 @@ const CHILD_AGENT_FIXED_KEYS = [
   'workspaceMode',
   'workingDirectory',
 ] as const;
+const SESSION_DELEGATION_KEYS = [
+  'childRunId',
+  'completion',
+  'inputRef',
+  'kind',
+  'ownerScopeId',
+  'resultRef',
+  'resultVersion',
+  'run',
+  'stopReason',
+  'stopRequested',
+  'targetSessionId',
+  'targetTurnId',
+  'targetWorkspaceId',
+  'terminalReceiptRef',
+] as const;
+/** The fields that no revision of a delegation may change. */
+const SESSION_DELEGATION_FIXED_KEYS = [
+  'childRunId',
+  'completion',
+  'inputRef',
+  'kind',
+  'ownerScopeId',
+  'targetWorkspaceId',
+] as const;
+// Every step of a delegation. The target runs elsewhere, so its execution
+// here is only ever known or not yet known: an unknown dispatch stays at
+// `dispatch_started` until the control plane's ledger answers it.
+const SESSION_DELEGATION_EXECUTIONS: Partial<
+  Record<ExtensionRunState, ReadonlyArray<ExtensionExecutionState | null>>
+> = {
+  admitted: ['intent', 'dispatch_started'],
+  running: ['running_attached'],
+  settled: ['settled'],
+  failed: ['not_started_proven', 'settled'],
+  cancelled: ['not_started_proven', 'settled'],
+};
+/** The control plane keys the delegation's ledger row by this identity. */
+const MAX_SESSION_DELEGATION_ID_LENGTH = 128;
+/** The Task API publishes both target IDs with these bounds. */
+const MAX_TARGET_WORKSPACE_ID_LENGTH = 128;
+const MAX_TARGET_TURN_ID_LENGTH = 64;
 const TERMINAL_RUN_STATES: readonly ExtensionRunState[] = [
   'settled',
   'failed',
@@ -259,6 +361,18 @@ function closed<Key extends string>(
 
 function id(value: ManagedSessionJsonValue, label: string): string {
   return assertManagedSessionStableId(value, label);
+}
+
+function boundedId(
+  value: ManagedSessionJsonValue,
+  label: string,
+  maxLength: number,
+): string {
+  const bounded = id(value, label);
+  if (bounded.length > maxLength) {
+    fail(`${label} exceeds ${maxLength} characters.`);
+  }
+  return bounded;
 }
 
 function ref(value: ManagedSessionJsonValue, label: string) {
@@ -351,8 +465,9 @@ export function parseChildRun(value: unknown): AnyChildRun {
   if (kind === 'child_agent' || kind === 'workflow') {
     return parseChildSessionRun(value, kind);
   }
+  if (kind === 'session_delegation') return parseSessionDelegation(value);
   fail(
-    'Child run kind must be one of shell, child_agent, workflow in schema version 1.',
+    'Child run kind must be one of shell, child_agent, workflow, session_delegation in schema version 1.',
   );
 }
 
@@ -693,6 +808,115 @@ function parseChildSessionRun(
   });
 }
 
+function parseSessionDelegation(value: unknown): SessionDelegationRun {
+  const body = closed(value, SESSION_DELEGATION_KEYS);
+  // The shared parser allows one physical identity, and a deliveryId only for
+  // a channel delivery, so the two checks below also exclude both of those.
+  const run = parseExtensionRun(body.run);
+  if (
+    run.executionCallId === null ||
+    run.dispatchId !== null ||
+    run.definition !== null ||
+    run.runtime !== null
+  ) {
+    fail('Session delegation must name its start call and nothing else.');
+  }
+  const delivery = run.delivery;
+  if (delivery === null || delivery.target !== 'session') {
+    fail('Session delegation delivery must target the delegating session.');
+  }
+  if (!SESSION_DELEGATION_EXECUTIONS[run.state]?.includes(run.execution)) {
+    fail(
+      `Session delegation cannot be ${run.state} with execution ${run.execution}.`,
+    );
+  }
+  const completion = body.completion;
+  if (completion !== 'tool' && completion !== 'sent') {
+    fail(`Session delegation completion must be 'tool' or 'sent'.`);
+  }
+  const inputRef = ref(body.inputRef, 'inputRef');
+  const targetSessionId = nullable(body.targetSessionId, (each) =>
+    id(each, 'targetSessionId'),
+  );
+  const targetTurnId = nullable(body.targetTurnId, (each) =>
+    boundedId(each, 'targetTurnId', MAX_TARGET_TURN_ID_LENGTH),
+  );
+  const targeted =
+    run.execution === 'running_attached' || run.execution === 'settled';
+  if (
+    (targetSessionId !== null) !== targeted ||
+    (targetTurnId !== null) !== targeted
+  ) {
+    fail(
+      'Session delegation targetSessionId and targetTurnId are set exactly once the target exists.',
+    );
+  }
+  const resultVersion = body.resultVersion;
+  if (resultVersion !== 1) {
+    fail('Session delegation resultVersion must be 1 in schema version 1.');
+  }
+  const resultRef = nullable(body.resultRef, (each) => ref(each, 'resultRef'));
+  const terminalReceiptRef = nullable(body.terminalReceiptRef, (each) =>
+    ref(each, 'terminalReceiptRef'),
+  );
+  const settled = run.state === 'settled';
+  if (
+    (resultRef !== null) !== settled ||
+    (terminalReceiptRef !== null) !== settled
+  ) {
+    fail(
+      'Session delegation resultRef and terminalReceiptRef are set exactly when the run settles.',
+    );
+  }
+  if (
+    (run.state === 'failed' || run.state === 'cancelled') !==
+    (delivery.state === 'cancelled')
+  ) {
+    fail(
+      'Session delegation delivery is cancelled exactly when the run ends without a result.',
+    );
+  }
+  const stopReason = stopReasonOf(
+    body.stopReason,
+    SESSION_DELEGATION_STOP_REASONS,
+    run,
+  );
+  const stopRequested = stopFlags(stopReason, body.stopRequested, run);
+  if (
+    run.state === 'failed' &&
+    (stopReason === 'target_refused') !==
+      (run.execution === 'not_started_proven')
+  ) {
+    fail(
+      'Session delegation stopReason is target_refused exactly when no target ever started.',
+    );
+  }
+  return Object.freeze({
+    kind: 'session_delegation',
+    childRunId: boundedId(
+      body.childRunId,
+      'childRunId',
+      MAX_SESSION_DELEGATION_ID_LENGTH,
+    ),
+    ownerScopeId: id(body.ownerScopeId, 'ownerScopeId'),
+    completion,
+    targetWorkspaceId: boundedId(
+      body.targetWorkspaceId,
+      'targetWorkspaceId',
+      MAX_TARGET_WORKSPACE_ID_LENGTH,
+    ),
+    inputRef,
+    targetSessionId,
+    targetTurnId,
+    resultVersion,
+    resultRef,
+    terminalReceiptRef,
+    stopReason,
+    stopRequested,
+    run,
+  });
+}
+
 /** A normalized relative directory: `.` or NFC text without `.`/`..` segments. */
 function isRelativeDirectory(value: string): boolean {
   if (value === '.') return true;
@@ -725,13 +949,15 @@ function isRelativeDirectory(value: string): boolean {
 /**
  * Whether `value` may open its chain: a Shell's run opens with no stop
  * request and no output; a child Session run (either kind) opens with the
- * delivery planned, no Session created, no result and no stop request.
+ * delivery planned, no Session created, no result and no stop request; a
+ * delegation opens the same way, which its admitted intent already implies.
  */
 export function isChildRunStart(value: unknown): boolean {
   return accepts(() => {
     const record = parseChildRun(value);
     if (!isExtensionRunStart(record.run) || record.stopRequested) return false;
     if (record.kind === 'shell') return record.outputRef === null;
+    if (record.kind === 'session_delegation') return true;
     return (
       isChildSessionRun(record) &&
       record.run.delivery !== null &&
@@ -747,9 +973,10 @@ export function isChildRunStart(value: unknown): boolean {
  * Whether `next` may follow `previous` as a later revision of the same
  * record, per kind: the identity is fixed, the run moves forward, a Shell's
  * start receipt is set once and never changes while its output may only
- * grow, a child Session run's Session is created once, every kind's stop
- * request is set but never cleared, and once the run is terminal the
- * remaining rules freeze everything but a child Session run's delivery line.
+ * grow, a child Session run's Session and a delegation's target are set
+ * once, every kind's stop request is set but never cleared, and once the run
+ * is terminal the remaining rules freeze everything but the delivery line of
+ * a run that returns an accepted result.
  * The result and its receipt need no set-once rule here: they appear
  * exactly at the settling revision, and the terminal freeze forbids any
  * restatement from then on.
@@ -774,7 +1001,9 @@ export function isChildRunSuccessor(previous: unknown, next: unknown): boolean {
       }
       return true;
     }
-    if (!isChildSessionRun(before) || !isChildSessionRun(after)) return false;
+    if (!returnsAcceptedResult(before) || !returnsAcceptedResult(after)) {
+      return false;
+    }
     // Once the run is terminal the record changes only its delivery line:
     // the run's own freeze confines movement to the delivery, and nothing
     // outside the run may change at all.
@@ -786,6 +1015,21 @@ export function isChildRunSuccessor(previous: unknown, next: unknown): boolean {
         isExtensionRunSuccessor(before.run, after.run)
       );
     }
+    if (
+      before.kind === 'session_delegation' &&
+      after.kind === 'session_delegation'
+    ) {
+      return (
+        SESSION_DELEGATION_FIXED_KEYS.every((key) =>
+          same(before[key], after[key]),
+        ) &&
+        isExtensionRunSuccessor(before.run, after.run) &&
+        (!before.stopRequested || after.stopRequested) &&
+        setOnce(before.targetSessionId, after.targetSessionId) &&
+        setOnce(before.targetTurnId, after.targetTurnId)
+      );
+    }
+    if (!isChildSessionRun(before) || !isChildSessionRun(after)) return false;
     return (
       CHILD_AGENT_FIXED_KEYS.every((key) => same(before[key], after[key])) &&
       isExtensionRunSuccessor(before.run, after.run) &&

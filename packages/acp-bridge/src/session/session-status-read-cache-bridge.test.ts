@@ -518,7 +518,7 @@ describe('bridge session status read cache (context, stats, sources)', () => {
       );
       await bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceReload,
-        {},
+        { cwd: WS_A },
       );
       expect(readModelId(await bridge.getSessionContextStatus(sid))).toBe(
         'qwen-reloaded',

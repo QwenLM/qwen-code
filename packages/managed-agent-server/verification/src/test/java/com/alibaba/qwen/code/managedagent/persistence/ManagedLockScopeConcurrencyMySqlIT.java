@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.PublishToolResultRequest;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
@@ -520,6 +521,40 @@ class ManagedLockScopeConcurrencyMySqlIT {
                         + " AND is_publication_retention_registered = 1", Long.class, TENANT)
                 : jdbc.queryForObject("SELECT COUNT(*) FROM ma_tenant_guard WHERE tenant_id = 'key-1'", Long.class))
                 .isEqualTo(1);
+    }
+
+    /**
+     * A tenant guard and its local-storage host sentinel are adjacent keys in the
+     * unique business-key index. Acquiring them in sorted order keeps concurrent
+     * cold inserts from forming the record/gap lock cycle that deadlocked
+     * concurrent first workspace creation.
+     */
+    @Test
+    void concurrentTenantAndHostSentinelColdCreationDoesNotDeadlock() throws Exception {
+        var identity = new StorageIdentityReader.Identity("/workspace", "test-host", "1", "1", "1970-01-01T00:00:00Z");
+        DataSource source = pausedAfterFirstProbes(database.source(), new CyclicBarrier(2));
+        var probing = new ManagedSchemaJdbcTemplate(source);
+        var locking = isolated("READ_COMMITTED", source);
+        List<Throwable> failures = new ArrayList<>();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> callers = List.of(
+                    executor.submit(() -> locking.executeWithoutResult(status ->
+                            LocalStorageOwners.lockGuards(probing, TENANT, identity))),
+                    executor.submit(() -> locking.executeWithoutResult(status ->
+                            LocalStorageOwners.lockGuards(probing, TENANT, identity))));
+            for (Future<?> caller : callers) {
+                try {
+                    caller.get(10, TimeUnit.SECONDS);
+                } catch (ExecutionException failure) {
+                    failures.add(failure.getCause());
+                }
+            }
+        }
+        assertThat(failures).isEmpty();
+        assertThat(jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard"
+                + " WHERE guard_domain = 'placement' AND tenant_id IN (?, ?)", String.class,
+                TENANT, "local-storage-host/test-host"))
+                .containsExactlyInAnyOrder(TENANT, "local-storage-host/test-host");
     }
 
     /**

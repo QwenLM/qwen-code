@@ -252,7 +252,7 @@ describe('SessionActionSheet', () => {
         item.getAttribute('data-web-shell-session-pr-primary'),
       ),
     ).toEqual(['ci_pending', 'ci']);
-    expect(sheet.textContent).toContain('CI failing (2)');
+    expect(sheet.textContent).toContain('Checks failing (2)');
     expect(sheet.textContent).toContain('Checks pending (3)');
     expect(sheet.textContent).toContain('CI / browser');
     expect(sheet.textContent).toContain('Remote head aaaaaaa');
@@ -909,9 +909,14 @@ describe('SessionActionSheet', () => {
     ).not.toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+        `[data-web-shell-session-pr-dismiss-review="${prUrl}"]`,
       ),
     ).not.toBeNull();
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+      ),
+    ).toBeNull();
 
     // Without prActions (capability off), controls are omitted.
     renderSheet({
@@ -926,7 +931,7 @@ describe('SessionActionSheet', () => {
     ).toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+        `[data-web-shell-session-pr-dismiss-review="${prUrl}"]`,
       ),
     ).toBeNull();
   });

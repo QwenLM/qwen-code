@@ -1,10 +1,13 @@
 import type {
+  ChannelInputSource,
   Envelope,
   GroupPolicy,
   PrBindingRole,
 } from '@qwen-code/channel-base';
 import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
 import process from 'node:process';
+import { isConfiguredCiBotAuthor } from './github-input-source.js';
+import { isPrCiFailure } from './pr-ci-failure.js';
 
 export type StaticGroupDenialReason =
   | 'group_disabled'
@@ -167,6 +170,61 @@ function isBoundDeliveryShape(value: unknown): boolean {
       (typeof delivery.role === 'string' &&
         (PR_BINDING_ROLES as readonly string[]).includes(delivery.role)))
   );
+}
+
+type StoredEnvelope = Omit<Envelope, 'inputSource'> & {
+  automated?: unknown;
+  inputSource?: unknown;
+  ciFailure?: unknown;
+};
+
+function isChannelInputSource(value: unknown): value is ChannelInputSource {
+  return (
+    value === 'human' || value === 'human-mention' || value === 'automated'
+  );
+}
+
+export function normalizeInboundTaskSource(
+  task: InboundTaskRecord,
+  trustedCiBotLogin?: string,
+): InboundTaskRecord {
+  const stored: StoredEnvelope | undefined = task.envelope;
+  if (!stored) return task;
+  const storedSource = isChannelInputSource(stored.inputSource)
+    ? stored.inputSource
+    : undefined;
+  // In a mixed aggregate, senderId names only the first member.
+  const misclassifiedCiAuthor =
+    (storedSource === 'human' || storedSource === 'human-mention') &&
+    (!stored.messageId?.startsWith('agg:') ||
+      task.dedupe.dispatchedComments?.length === 1) &&
+    isConfiguredCiBotAuthor(stored.senderId, trustedCiBotLogin);
+  const source = misclassifiedCiAuthor ? 'automated' : storedSource;
+  const legacyNotice = !source && isPrCiFailure(stored.ciFailure);
+  if (
+    !('automated' in stored) &&
+    stored.inputSource === source &&
+    !legacyNotice
+  ) {
+    return task;
+  }
+
+  const { automated, inputSource, ...envelope } = stored;
+  const malformedSource =
+    !source &&
+    (inputSource !== undefined ||
+      (automated !== undefined && typeof automated !== 'boolean'));
+  const normalizedSource =
+    automated === true || legacyNotice || malformedSource
+      ? 'automated'
+      : source;
+  return {
+    ...task,
+    envelope: {
+      ...envelope,
+      ...(normalizedSource ? { inputSource: normalizedSource } : {}),
+    },
+  };
 }
 
 function isInboundEnvelope(value: unknown): value is Envelope | undefined {

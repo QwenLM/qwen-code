@@ -7,6 +7,7 @@
 import nodePath from 'node:path';
 import chalk from 'chalk';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core';
+import { tildeifyPath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { StreamingState } from './types.js';
 import type { SemanticColors } from './themes/semantic-tokens.js';
 import { resolveColor } from './themes/color-utils.js';
@@ -378,6 +379,9 @@ export function buildStatusLinePresetData(params: {
   };
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function formatPresetItem(
   item: StatusLinePresetItemId,
   data: StatusLinePresetData,
@@ -393,7 +397,7 @@ function formatPresetItem(
       }
       return undefined;
     case 'current-dir':
-      return data.currentDir;
+      return data.currentDir ? tildeifyPath(data.currentDir) : undefined;
     case 'context-used':
       if (data.contextWindowSize > 0 && data.usedPercentage > 0) {
         return `${formatTokenCount(data.contextWindowSize)} Context ${formatPercent(data.usedPercentage)} used`;
@@ -401,7 +405,7 @@ function formatPresetItem(
       return undefined;
     case 'git-branch':
       if (data.branch) {
-        return `git:(${data.branch})`;
+        return data.branch;
       }
       return undefined;
     case 'project-name':
@@ -441,7 +445,10 @@ function formatPresetItem(
     case 'total-output-tokens':
       return `${formatTokenCount(data.totalOutputTokens)} total out`;
     case 'session-id':
-      return data.sessionId || undefined;
+      if (!data.sessionId) return undefined;
+      return UUID_RE.test(data.sessionId)
+        ? data.sessionId.slice(0, 7)
+        : data.sessionId;
     default: {
       item satisfies never;
       return undefined;
@@ -460,8 +467,15 @@ export function buildStatusLinePresetParts(
     context: colors.text.link,
     session: colors.status.warning,
   };
+  const ordered = orderStatusLinePresetItems(config.items);
+  const skipDuplicateProject =
+    ordered.includes('project-name') &&
+    ordered.includes('current-dir') &&
+    Boolean(data.projectName) &&
+    nodePath.basename(data.currentDir) === data.projectName;
   const parts: string[] = [];
-  for (const item of orderStatusLinePresetItems(config.items)) {
+  for (const item of ordered) {
+    if (skipDuplicateProject && item === 'project-name') continue;
     const text = formatPresetItem(item, data);
     if (text) {
       const color =

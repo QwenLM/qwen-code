@@ -3,6 +3,27 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import type { ManagedToolResult } from './managed-tool-result-types';
 
+export function ManagedToolResultBadges({
+  result,
+}: {
+  result: ManagedToolResult;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      <Badge variant="outline">
+        {t(`managed.result.execution.${result.execution_status}`)}
+      </Badge>
+      <Badge variant="outline">
+        {t(`managed.result.capture.${result.capture_status ?? 'none'}`)}
+      </Badge>
+      <Badge variant="outline">
+        {t(`managed.result.delivery.${result.delivery_status}`)}
+      </Badge>
+    </>
+  );
+}
+
 export function ManagedToolResultSummary({
   result,
   onOpen,
@@ -16,15 +37,7 @@ export function ManagedToolResultSummary({
       className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
       data-managed-tool-result={result.id}
     >
-      <Badge variant="outline">
-        {t(`managed.result.execution.${result.execution_status}`)}
-      </Badge>
-      <Badge variant="outline">
-        {t(`managed.result.capture.${result.capture_status ?? 'none'}`)}
-      </Badge>
-      <Badge variant="outline">
-        {t(`managed.result.delivery.${result.delivery_status}`)}
-      </Badge>
+      <ManagedToolResultBadges result={result} />
       {onOpen && (
         <Button
           size="sm"

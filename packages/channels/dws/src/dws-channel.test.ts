@@ -4241,7 +4241,11 @@ describe('DwsChannel', () => {
           { eventTime: Date.now() },
         ),
       ];
-      channel.inboundHandler = async () => {
+      const attempts: Array<
+        Pick<Envelope, 'inputSource' | 'attendanceEventId'>
+      > = [];
+      channel.inboundHandler = async ({ inputSource, attendanceEventId }) => {
+        attempts.push({ inputSource, attendanceEventId });
         throw new Error('agent unavailable');
       };
 
@@ -4251,6 +4255,12 @@ describe('DwsChannel', () => {
       }
 
       expect(channel.inboundAttempts).toBe(5);
+      expect(attempts).toEqual(
+        Array.from({ length: 5 }, () => ({
+          inputSource: undefined,
+          attendanceEventId: `document-notification\0doc-stuck\0${'d'.repeat(45)}`,
+        })),
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -5140,7 +5150,16 @@ describe('DwsChannel', () => {
 
     await channel.poll();
 
-    expect(bridge.prompt).toHaveBeenCalledOnce();
+    expect(bridge.prompt).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({
+        workflowOrigin: expect.objectContaining({ userInitiated: true }),
+      }),
+    );
+    expect(vi.mocked(bridge.prompt).mock.calls[0]?.[2]).not.toHaveProperty(
+      'attendance',
+    );
     expect(client.addTodoComment).toHaveBeenCalledWith('task-new', 'response');
   });
 
@@ -8239,6 +8258,7 @@ describe('DwsChannel', () => {
         messageId: 'direct-retry',
       }),
     ]);
+    expect(channel.inbound[0]?.inputSource).toBeUndefined();
   });
 
   it('replays a failed direct message after restart', async () => {
@@ -8269,6 +8289,7 @@ describe('DwsChannel', () => {
         messageId: 'direct-restart-retry',
       }),
     ]);
+    expect(restarted.inbound[0]?.inputSource).toBeUndefined();
   });
 
   it('caps retries for a persistently failing direct message', async () => {

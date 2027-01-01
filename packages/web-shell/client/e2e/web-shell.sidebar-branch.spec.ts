@@ -8,6 +8,7 @@ import {
   userTextEvent,
   type MockDaemonController,
 } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/web-shell-branch-project';
 const currentSessionId = 'current-chat';
@@ -124,7 +125,7 @@ async function setupSidebar(
 }
 
 for (const source of ['current', 'saved', 'saved Worktree'] as const) {
-  test(`branches the latest history of the ${source} chat from the sidebar @smoke`, async ({
+  test(`branches the latest history of the ${source} chat from the sidebar`, async ({
     page,
   }, testInfo) => {
     const sourceId = source === 'current' ? currentSessionId : savedSessionId;
@@ -168,9 +169,10 @@ test('opens Recent chat actions for a mouse click and a finger tap @smoke', asyn
   page,
 }, testInfo) => {
   await setupSidebar(page, testInfo, savedTitle);
-  const row = page
-    .getByTestId('recent-sessions')
-    .getByRole('button', { name: new RegExp(`^${savedTitle}`) });
+  const recent = await openRecentActivity(page);
+  const row = recent.getByRole('button', {
+    name: new RegExp(`^${savedTitle}`),
+  });
   const more = row.getByRole('button', { name: 'More actions', exact: true });
   await row.hover();
   await more.click();
@@ -210,7 +212,7 @@ async function holdSavedBranch(page: Page, daemon: MockDaemonController) {
   return { requested: requested.promise, release: ready.resolve };
 }
 
-test('keeps navigation after a pending sidebar branch completes @smoke', async ({
+test('keeps navigation after a pending sidebar branch completes', async ({
   page,
 }, testInfo) => {
   const { daemon } = await setupSidebar(page, testInfo, savedTitle);
@@ -244,7 +246,7 @@ test('keeps navigation after a pending sidebar branch completes @smoke', async (
   ).toBe(false);
 });
 
-test('preserves browser Back while a branch from a draft is pending @smoke', async ({
+test('preserves browser Back while a branch from a draft is pending', async ({
   page,
 }, testInfo) => {
   const { daemon } = await setupSidebar(page, testInfo, savedTitle);
@@ -283,7 +285,7 @@ test('preserves browser Back while a branch from a draft is pending @smoke', asy
   }
 });
 
-test('keeps a published branch in the sidebar if it cannot be opened @smoke', async ({
+test('keeps a published branch in the sidebar if it cannot be opened', async ({
   page,
 }, testInfo) => {
   const { daemon } = await setupSidebar(page, testInfo, savedTitle);

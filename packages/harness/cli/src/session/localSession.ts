@@ -14,6 +14,7 @@ import type {
   ToolCallSnapshotSubscriber,
 } from '@qwen-code/core';
 import type { SessionHandle } from './session.js';
+import type { SessionMessageInput } from './sessionPort.js';
 import type { SessionArtifactRuntime } from './artifacts/sessionArtifactRuntime.js';
 
 /** Current local execution facts, independent of any remote connection. */
@@ -45,6 +46,11 @@ export type LocalSessionArtifacts = Pick<
   'snapshot' | 'subscribe' | 'present'
 >;
 
+export interface EnqueueBridgeMessageResult {
+  readonly queueId: string;
+  readonly disposition: 'queued';
+}
+
 /** A local executor exposes its existing events; it creates no second runner. */
 export interface LocalSessionHandle extends SessionHandle {
   /** Uses the existing native title generator; the caller owns scheduling. */
@@ -65,4 +71,16 @@ export interface LocalSessionHandle extends SessionHandle {
   readonly toolRegistry: Pick<ToolRegistry, 'registerTool' | 'unregisterTool'>;
   /** Reuse the owner's tool snapshots; the subscriber owns its unsubscribe. */
   readonly toolCallSnapshots: ToolCallSnapshotSubscriber;
+  /**
+   * Accepts an external bridge message into the session's shared command queue
+   * so idle sessions drain immediately through the queue processor and busy
+   * sessions absorb or drain in order.
+   */
+  enqueueBridgeMessage(
+    message: SessionMessageInput,
+    options: {
+      origin: { kind: 'bridge'; sessionId?: string };
+      timestamp?: string;
+    },
+  ): Promise<EnqueueBridgeMessageResult>;
 }

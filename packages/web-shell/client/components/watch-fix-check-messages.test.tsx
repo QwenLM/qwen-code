@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   WATCH_FIX_CHECK_MESSAGES_AR,
   WATCH_FIX_CHECK_MESSAGES_EN,
+  WATCH_FIX_CHECK_MESSAGES_JA,
   WATCH_FIX_CHECK_MESSAGES_RU,
   WATCH_FIX_CHECK_MESSAGES_ZH,
   WATCH_FIX_CHECK_MESSAGES_ZH_TW,
@@ -30,6 +31,7 @@ const CATALOGS = {
   'zh-TW': WATCH_FIX_CHECK_MESSAGES_ZH_TW,
   ru: WATCH_FIX_CHECK_MESSAGES_RU,
   ar: WATCH_FIX_CHECK_MESSAGES_AR,
+  ja: WATCH_FIX_CHECK_MESSAGES_JA,
 } as const;
 
 function renderEntry(
@@ -56,7 +58,7 @@ describe('watch-fix-check-messages', () => {
         pr: 20820,
         count: 3,
       });
-      for (const locale of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const locale of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const val = renderEntry(CATALOGS[locale], key, { pr: 20820, count: 3 });
         expect(val.trim().length, `${locale}:${key}`).toBeGreaterThan(0);
         expect(val, `${locale}:${key}`).not.toBe(enVal);
@@ -133,7 +135,7 @@ describe('watch-fix-check-messages', () => {
     ).toContain('11 فحصًا');
   });
 
-  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as WebShellLanguage[])(
+  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as WebShellLanguage[])(
     'wires keys into live I18nProvider for %s',
     (language) => {
       const container = document.createElement('div');

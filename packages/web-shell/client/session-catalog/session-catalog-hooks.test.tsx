@@ -33,6 +33,12 @@ const mocks = vi.hoisted(() => ({
   workspace: {
     client: undefined as unknown,
     workspaceCwd: '/primary',
+    capabilities: undefined as
+      | {
+          features?: readonly string[];
+          workspaces?: readonly { cwd: string; trusted: boolean }[];
+        }
+      | undefined,
     actions: {
       deleteSession: vi.fn(),
       deleteSessions: vi.fn(),
@@ -83,6 +89,7 @@ beforeEach(() => {
   mocks.workspace.actions.deleteSessions.mockReset();
   mocks.workspace.actions.archiveSession.mockReset();
   mocks.workspace.actions.unarchiveSession.mockReset();
+  mocks.workspace.capabilities = undefined;
   mocks.workspace.client = {
     listWorkspaceSessionsPage: legacy,
     workspaceByCwd: vi.fn(() => ({
@@ -187,6 +194,38 @@ describe('session catalog hooks', () => {
     expect(container.textContent).toBe('primary:next:true:true');
   });
 
+  it('resolves the qualified workspace route when capabilities advertise it', async () => {
+    const qualified = vi.fn().mockResolvedValue({
+      sessions: [{ sessionId: 'qualified-session' }],
+    } satisfies DaemonSessionListPage);
+    const workspaceByCwd = vi.fn(() => ({
+      listWorkspaceSessionsPage: qualified,
+    }));
+    mocks.workspace.client = {
+      listWorkspaceSessionsPage: legacy,
+      workspaceByCwd,
+    } as unknown as DaemonClient;
+    mocks.workspace.capabilities = {
+      features: ['workspace_qualified_rest_core'],
+      workspaces: [{ cwd: '/primary', trusted: true }],
+    };
+
+    function FacadeProbe() {
+      const result = useWebShellSessions({ autoLoad: true, pageSize: 25 });
+      return <span>{result.sessions[0]?.sessionId}</span>;
+    }
+
+    await act(async () => {
+      root.render(<FacadeProbe />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(legacy).not.toHaveBeenCalled();
+    expect(workspaceByCwd).toHaveBeenCalledWith('/primary');
+    expect(qualified).toHaveBeenCalledWith({ pageSize: 25 });
+    expect(container.textContent).toBe('qualified-session');
+  });
+
   it('runs mutations directly and performs only the Store resynchronization', async () => {
     legacy.mockResolvedValue({ sessions: [{ sessionId: 'primary' }] });
     mocks.workspace.actions.deleteSession.mockResolvedValue(true);
@@ -266,6 +305,35 @@ describe('session catalog hooks', () => {
       );
     });
     expect(invalidateDeleted).not.toHaveBeenCalled();
+  });
+
+  it('marks and clears only successful archives in the owning workspace', async () => {
+    const store = getSessionCatalogStore(
+      mocks.workspace.client as DaemonClient,
+    );
+    let facade!: ReturnType<typeof useWebShellSessions>;
+    function FacadeProbe() {
+      facade = useWebShellSessions();
+      return null;
+    }
+    legacy.mockResolvedValue({ sessions: [] });
+    act(() => root.render(<FacadeProbe />));
+    const { archiveSession, unarchiveSession } = mocks.workspace.actions;
+    archiveSession.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    unarchiveSession.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await act(async () => {
+      await facade.archiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(false);
+      await facade.archiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(true);
+      expect(store.isSessionArchived('same')).toBe(false);
+      store.markSessionsArchived(['same']);
+      await facade.unarchiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(true);
+      await facade.unarchiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(false);
+      expect(store.isSessionArchived('same')).toBe(true);
+    });
   });
 
   it('forwards a page that is stale mid-refresh without an error', async () => {

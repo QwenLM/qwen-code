@@ -22,11 +22,107 @@ export class SseFramingError extends Error {
 }
 
 /**
+ * Default read-idle watchdog threshold (45s = 3x the daemon's 15s
+ * `: heartbeat` interval) used by SSE transports to break out of silent
+ * half-open TCP connections after network switches or mobile suspension.
+ */
+export const DEFAULT_SSE_READ_IDLE_TIMEOUT_MS = 45_000;
+
+/**
+ * Transient transport error raised when an SSE stream receives zero bytes
+ * (including `: heartbeat` comments) for longer than `readIdleTimeoutMs`.
+ *
+ * Intentionally does NOT extend `DaemonTransportClosedError`: callers must
+ * treat it as a retryable stream interruption and reconnect with their latest
+ * `Last-Event-ID` cursor rather than replacing the transport or tripping a
+ * global outage immediately.
+ */
+const SSE_IDLE_TIMEOUT_ERROR_BRAND = Symbol.for(
+  '@qwen-code/sdk/DaemonSseIdleTimeoutError',
+);
+
+export class DaemonSseIdleTimeoutError extends Error {
+  readonly timeoutMs: number;
+  readonly retryable = true as const;
+  readonly [SSE_IDLE_TIMEOUT_ERROR_BRAND] = true as const;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      SSE_IDLE_TIMEOUT_ERROR_BRAND in value
+    );
+  }
+
+  constructor(timeoutMs: number, message?: string) {
+    super(
+      message ??
+        `SSE stream idle timeout after ${timeoutMs}ms with no bytes received`,
+    );
+    this.name = 'DaemonSseIdleTimeoutError';
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+const SSE_MULTIPLEX_UNAVAILABLE_ERROR_BRAND = Symbol.for(
+  '@qwen-code/sdk/SseMultiplexUnavailableError',
+);
+
+/**
+ * Transient error raised when the multiplexed SSE endpoint is temporarily
+ * unavailable and the subscription cannot safely fall back to the legacy
+ * per-session endpoint (for example, when an explicit `workspaceCwd` selector
+ * must be preserved).
+ */
+export class SseMultiplexUnavailableError extends Error {
+  readonly retryable = true as const;
+  readonly [SSE_MULTIPLEX_UNAVAILABLE_ERROR_BRAND] = true as const;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      SSE_MULTIPLEX_UNAVAILABLE_ERROR_BRAND in value
+    );
+  }
+
+  constructor(
+    message = 'Multiplexed SSE stream is temporarily unavailable; retry to preserve workspace selection',
+  ) {
+    super(message);
+    this.name = 'SseMultiplexUnavailableError';
+  }
+}
+
+export interface SseStreamOptions {
+  /**
+   * Maximum duration (in ms) allowed between non-empty chunks from the
+   * underlying `ReadableStream` (including `: heartbeat` comment frames).
+   * Pass `0` or omit to disable the watchdog.
+   */
+  readIdleTimeoutMs?: number;
+  /**
+   * Invoked whenever non-empty bytes arrive from the stream (including
+   * `: heartbeat` comments).
+   */
+  onActivity?: () => void;
+}
+
+/** Normalize an optional idle timeout; non-positive / non-finite values disable it. */
+export function normalizeSseReadIdleTimeoutMs(
+  value: number | undefined,
+  fallbackMs: number,
+): number {
+  const raw = value !== undefined ? value : fallbackMs;
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+/**
  * Parse an SSE-encoded event-stream `Response.body` into a stream of
  * `DaemonEvent`s.
  *
  * Field handling follows the EventSource spec subset the daemon emits
- * (`packages/cli/src/serve/server.ts` `formatSseFrame`):
+ * (`packages/serve/src/server.ts` `formatSseFrame`):
  *   - Frames are separated by a blank line. Both `\n\n` and `\r\n\r\n`
  *     are accepted; CRLF can show up when an intermediary (corporate
  *     proxy, some Node http servers) normalizes line endings.
@@ -77,10 +173,36 @@ async function* walkSseFrames<T>(
   signal: AbortSignal | undefined,
   parse: (raw: string) => T | undefined,
   label: string,
+  options?: SseStreamOptions,
 ): AsyncGenerator<T> {
+  const readIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+    options?.readIdleTimeoutMs,
+    0,
+  );
+  const onActivity = options?.onActivity;
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
+  let streamDone = false;
+  let cancelPromise: Promise<void> | undefined;
+  let activeIdleTimer: ReturnType<typeof setTimeout> | undefined;
+  let remainingIdleMs = readIdleTimeoutMs;
+
+  const clearIdleTimer = () => {
+    if (activeIdleTimer !== undefined) {
+      clearTimeout(activeIdleTimer);
+      activeIdleTimer = undefined;
+    }
+  };
+
+  const cancelReader = (): Promise<void> => {
+    if (!cancelPromise) {
+      cancelPromise = Promise.resolve(reader.cancel()).catch(() => {
+        /* already cancelled or detached */
+      });
+    }
+    return cancelPromise;
+  };
 
   // Wire abort to `reader.cancel()` so an idle/stalled upstream
   // doesn't trap the generator inside `await reader.read()`. Polling
@@ -95,13 +217,72 @@ async function* walkSseFrames<T>(
   let onAbort: (() => void) | undefined;
   if (signal) {
     onAbort = () => {
-      reader.cancel().catch(() => {
-        /* already cancelled or detached */
-      });
+      clearIdleTimer();
+      void cancelReader();
     };
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
   }
+
+  const readNext = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (readIdleTimeoutMs <= 0) {
+      return await reader.read();
+    }
+    if (remainingIdleMs <= 0) {
+      void cancelReader();
+      throw new DaemonSseIdleTimeoutError(readIdleTimeoutMs);
+    }
+    const readPromise = reader.read();
+    // Prevent an unhandled rejection if the watchdog rejects first and the
+    // ensuing reader.cancel() causes readPromise to reject later.
+    void readPromise.catch(() => {});
+    try {
+      return await new Promise<ReadableStreamReadResult<Uint8Array>>(
+        (resolve, reject) => {
+          const settle = (fn: () => void) => {
+            clearIdleTimer();
+            signal?.removeEventListener('abort', onSignalAbort);
+            fn();
+          };
+          const onSignalAbort = () => {
+            settle(() => resolve({ value: undefined, done: true }));
+          };
+          if (signal) {
+            if (signal.aborted) {
+              onSignalAbort();
+              return;
+            }
+            signal.addEventListener('abort', onSignalAbort, { once: true });
+          }
+          activeIdleTimer = setTimeout(() => {
+            activeIdleTimer = undefined;
+            if (signal?.aborted) {
+              settle(() => resolve({ value: undefined, done: true }));
+              return;
+            }
+            void cancelReader();
+            settle(() =>
+              reject(new DaemonSseIdleTimeoutError(readIdleTimeoutMs)),
+            );
+          }, remainingIdleMs);
+          if (
+            typeof activeIdleTimer === 'object' &&
+            activeIdleTimer !== null &&
+            'unref' in activeIdleTimer &&
+            typeof activeIdleTimer.unref === 'function'
+          ) {
+            activeIdleTimer.unref();
+          }
+          readPromise.then(
+            (result) => settle(() => resolve(result)),
+            (err) => settle(() => reject(err)),
+          );
+        },
+      );
+    } finally {
+      clearIdleTimer();
+    }
+  };
 
   try {
     while (true) {
@@ -124,14 +305,16 @@ async function* walkSseFrames<T>(
       // unexpected close, etc.) on streams they didn't abort.
       let value: Uint8Array | undefined;
       let done: boolean;
+      const readStartedAt = readIdleTimeoutMs > 0 ? Date.now() : 0;
       try {
-        ({ value, done } = await reader.read());
+        ({ value, done } = await readNext());
       } catch (err) {
         if (signal?.aborted) return;
         throw err;
       }
       if (signal?.aborted) return;
       if (done) {
+        streamDone = true;
         // Flush any bytes the decoder is still holding for an incomplete
         // multi-byte UTF-8 sequence at the tail. Without this, the last
         // character of the last frame can be silently dropped.
@@ -158,6 +341,19 @@ async function* walkSseFrames<T>(
         }
         return;
       }
+      if (value && value.byteLength > 0) {
+        if (readIdleTimeoutMs > 0) {
+          remainingIdleMs = readIdleTimeoutMs;
+        }
+        onActivity?.();
+      } else if (readIdleTimeoutMs > 0) {
+        const elapsed = Math.max(0, Date.now() - readStartedAt);
+        remainingIdleMs = Math.max(0, remainingIdleMs - elapsed);
+        if (remainingIdleMs === 0) {
+          void cancelReader();
+          throw new DaemonSseIdleTimeoutError(readIdleTimeoutMs);
+        }
+      }
       buf += decoder.decode(value, { stream: true });
       // Unbounded buffer is a memory-pressure vector — see MAX_BUF_CHARS.
       if (buf.length > MAX_BUF_CHARS) {
@@ -177,16 +373,23 @@ async function* walkSseFrames<T>(
       buf = consumed.tail;
     }
   } finally {
+    clearIdleTimer();
     if (signal && onAbort) {
       signal.removeEventListener('abort', onAbort);
     }
-    // `reader.cancel()` cancels the body stream and unblocks pending reads. It
-    // does not reliably close a fetch socket in every runtime (notably Bun),
-    // so the transport that owns the request must also abort its fetch signal.
+    // `reader.cancel()` cancels the body stream and unblocks pending reads. Do
+    // not await its settlement here: an unconsumed `Response.clone()` tee
+    // branch pins `branch.cancel()` pending per the Streams spec, which would
+    // block idle-timeout errors and caller aborts from reaching the outer
+    // transport's `requestCtrl.abort()`. `cancelReader()` deduplicates the call
+    // and swallows rejections.
+    if (!streamDone) {
+      void cancelReader();
+    }
     try {
-      await reader.cancel();
+      reader.releaseLock();
     } catch {
-      /* already cancelled or detached */
+      /* already released */
     }
   }
 }
@@ -194,8 +397,9 @@ async function* walkSseFrames<T>(
 export function parseSseStream(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  options?: SseStreamOptions,
 ): AsyncGenerator<DaemonEvent> {
-  return walkSseFrames(body, signal, parseFrame, 'parseSseStream');
+  return walkSseFrames(body, signal, parseFrame, 'parseSseStream', options);
 }
 
 /**
@@ -208,8 +412,15 @@ export function parseSseStream(
 export function parseNamedSseStream(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  options?: SseStreamOptions,
 ): AsyncGenerator<NamedSseFrame> {
-  return walkSseFrames(body, signal, parseNamedFrame, 'parseNamedSseStream');
+  return walkSseFrames(
+    body,
+    signal,
+    parseNamedFrame,
+    'parseNamedSseStream',
+    options,
+  );
 }
 
 /**

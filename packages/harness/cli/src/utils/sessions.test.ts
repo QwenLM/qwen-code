@@ -38,6 +38,7 @@ vi.mock('@qwen-code/core', async () => {
   const actual = await vi.importActual('@qwen-code/core');
   return {
     ...actual,
+    deleteFileCheckpointSession: vi.fn().mockResolvedValue(undefined),
     writeToStdout: mocks.writeToStdout,
     writeToStderr: mocks.writeToStderr,
     releasePersistedWorktreeOwnerHandoff:

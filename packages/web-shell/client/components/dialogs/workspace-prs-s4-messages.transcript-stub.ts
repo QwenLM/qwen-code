@@ -9,3 +9,4 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH = {};
 export const WORKSPACE_PRS_S4_MESSAGES_ZH_TW = {};
 export const WORKSPACE_PRS_S4_MESSAGES_RU = {};
 export const WORKSPACE_PRS_S4_MESSAGES_AR = {};
+export const WORKSPACE_PRS_S4_MESSAGES_JA = {};

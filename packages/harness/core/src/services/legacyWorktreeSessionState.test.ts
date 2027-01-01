@@ -243,4 +243,25 @@ describe('legacyWorktreeSessionState', () => {
       }
     },
   );
+
+  it.each(['', '{"truncated', '{}'])(
+    'treats a 0-byte, truncated, or malformed-shape state.json sidecar (%j) as unavailable so session resume and deletion remain unblocked',
+    async (corruptJson) => {
+      const statePath = store.getSessionStatePath();
+      await fs.mkdir(path.dirname(statePath), { recursive: true });
+      await fs.writeFile(statePath, corruptJson, 'utf8');
+      const sessionPath = path.join(tempDir, 'session-legacy.jsonl');
+      await fs.writeFile(sessionPath, '', 'utf8');
+
+      await expect(getLegacyWorktreeState(store)).resolves.toBeNull();
+      await expect(
+        resolveSessionWorktreeState(
+          sessionPath,
+          'session-legacy',
+          store,
+          { failOnDecryptionError: true },
+        ),
+      ).resolves.toBeUndefined();
+    },
+  );
 });

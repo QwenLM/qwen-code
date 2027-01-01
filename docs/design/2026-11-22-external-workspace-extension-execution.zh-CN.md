@@ -50,6 +50,14 @@ Worker 复用既有扩展进程归属、MCP、hook runtime 和 Session 范围的
 明确扩展上下文和 `$QWEN_EXTENSION_ROOT`。禁用 Python 字节码写入，避免 import
 修改已固定的扩展包。子 Agent 的降级在生效组件契约中明确表达。
 
+该档案无需任何设置即可运行后台 Shell 命令和 Monitor。Worker 声明自己能对调用结束后继续
+运行的工作负责，Broker 只有在收到该声明后才受理这类调用。在 Worker 上设置
+`QWEN_MANAGED_RUNTIME_OBSERVATION=0` 可以关闭，见
+[外部 Worker 上的后台工作](2026-12-30-managed-external-background-work.zh-CN.md)。
+没有声明时，要求这类工作的调用在 Runtime 确定后得到工具错误，同一批次的其他调用仍会执行。
+以前 Harness 先受理后台命令，Broker 随后才拒绝，Turn 因此一直受阻（#22942）。工具声明不随
+Worker 变化，因为已保存的审批在恢复时会与声明核对。
+
 ## 约束与验收
 
 `developer-process-group` 在 macOS 之外新增允许 Linux。它监管已登记的进程组，

@@ -189,6 +189,58 @@ export function markManagedPanelClosed(sessionKey: string): void {
   });
 }
 
+export function managedPanelFiles(
+  provider: ManagedAgentProvider,
+  sessionId: string | undefined,
+  summary: ManagedAgentSessionSummary | undefined,
+) {
+  const workspace = summary?.workspace;
+  const worktree = summary?.worktree;
+  const readOnly = workspace?.filePreviewSupported === true;
+  if (
+    typeof provider.workspaceFiles?.query !== 'function' ||
+    typeof provider.workspaceFiles.read !== 'function' ||
+    !sessionId?.trim() ||
+    sessionId === 'new' ||
+    summary?.sessionId !== sessionId ||
+    (summary.lifecycleStatus !== undefined &&
+      summary.lifecycleStatus !== 'active') ||
+    !workspace?.workspaceId?.trim() ||
+    !workspace.cwdRelative ||
+    (!readOnly &&
+      (workspace.filesSupported === false ||
+        summary.capabilities.workspaceTurns !== true)) ||
+    (readOnly && worktree) ||
+    (workspace.state !== undefined && workspace.state !== 'ready') ||
+    (worktree &&
+      (worktree.state !== 'ready' ||
+        worktree.sessionId !== sessionId ||
+        worktree.workspaceId !== workspace.workspaceId ||
+        worktree.cwdRelative !== workspace.cwdRelative))
+  )
+    return undefined;
+
+  return {
+    api: provider.workspaceFiles,
+    sessionId,
+    readOnly,
+    key: JSON.stringify([
+      provider.storageKey,
+      sessionId,
+      workspace.workspaceId,
+      workspace.cwdRelative,
+      workspace.contextRevision,
+      worktree?.id,
+      worktree?.revision,
+      ...(readOnly ? ['preview'] : []),
+    ]),
+  };
+}
+
+export type ManagedPanelFiles = NonNullable<
+  ReturnType<typeof managedPanelFiles>
+>;
+
 export function hasAnyManagedRightPanelSurface(
   provider: ManagedAgentProvider,
 ): boolean {
@@ -196,17 +248,20 @@ export function hasAnyManagedRightPanelSurface(
     provider.toolResults ||
       provider.diagnostics ||
       typeof provider.getTranscript === 'function' ||
-      provider.terminal,
+      provider.terminal ||
+      provider.workspaceFiles,
   );
 }
 
 export function isManagedRightPanelAvailable(
   provider: ManagedAgentProvider,
   capabilities: ManagedAgentSessionSummary['capabilities'] | undefined,
+  files?: ManagedPanelFiles,
 ): boolean {
   return Boolean(
     (capabilities?.artifacts && provider.toolResults) ||
       (capabilities?.diagnostics && provider.diagnostics) ||
+      files ||
       typeof provider.getTranscript === 'function' ||
       (capabilities?.terminal === true && provider.terminal),
   );
@@ -215,9 +270,11 @@ export function isManagedRightPanelAvailable(
 export function defaultManagedRightPanelKind(
   provider: ManagedAgentProvider,
   capabilities: ManagedAgentSessionSummary['capabilities'] | undefined,
-): 'tool_results' | 'usage' | 'trajectory' | 'terminal' {
+  files?: ManagedPanelFiles,
+): 'tool_results' | 'usage' | 'files' | 'trajectory' | 'terminal' {
   if (capabilities?.artifacts && provider.toolResults) return 'tool_results';
   if (capabilities?.diagnostics && provider.diagnostics) return 'usage';
+  if (files) return 'files';
   if (typeof provider.getTranscript === 'function') return 'trajectory';
   return 'terminal';
 }
@@ -225,14 +282,17 @@ export function defaultManagedRightPanelKind(
 export function defaultManagedRightPanelLabelKey(
   provider: ManagedAgentProvider,
   capabilities: ManagedAgentSessionSummary['capabilities'] | undefined,
+  files?: ManagedPanelFiles,
 ):
   | 'managed.result.outputs'
   | 'tokenUsage.title'
+  | 'files.title'
   | 'trajectory.title'
   | 'terminal.title' {
-  const kind = defaultManagedRightPanelKind(provider, capabilities);
+  const kind = defaultManagedRightPanelKind(provider, capabilities, files);
   if (kind === 'tool_results') return 'managed.result.outputs';
   if (kind === 'usage') return 'tokenUsage.title';
+  if (kind === 'files') return 'files.title';
   if (kind === 'trajectory') return 'trajectory.title';
   return 'terminal.title';
 }

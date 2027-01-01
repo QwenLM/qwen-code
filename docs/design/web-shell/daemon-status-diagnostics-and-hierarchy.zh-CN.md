@@ -84,7 +84,7 @@
 #### Native Scanner 健康态（`NativeScannerRow`）
 
 - 仅当 `runtime.nativeScanner` 存在时在 Runtime 卡片内展示。
-- 区分五种状态：`disabled`（已禁用，中性）、`available`（原生可用，正常）、`retired`（已退役并回退 JS，警告）、`!available && sessionScanShipped`（回退 JS，警告），以及 `!available && !sessionScanShipped`（该平台未随包提供原生扫描器，使用 JS 扫描器，中性样式，遵循 SDK 对仅 ripgrep 平台的契约）。
+- 区分五种状态：`disabled`（已禁用，中性）、`available`（原生可用，正常）、`retired`（已退役并回退 JS，警告）、`!available && sessionScanShipped`（回退 JS，警告），以及 `!available && !sessionScanShipped`（该 OS/arch 在原生平台矩阵之外，JS 扫描是正常路径而非退化，中性样式）。
 - 附带展示 `expectedPackage` 与 `retiredReason`（存在时）。
 
 #### 多 Workspace 与分 Workspace Channel Workers（`WorkspacesCard`、`ChannelWorkersCard`）

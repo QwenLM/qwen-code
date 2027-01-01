@@ -21,11 +21,17 @@ const STUB_PATH = normalizePath(
 );
 
 describe('live-command i18n catalog parity & transcript stub', () => {
-  it('defines the exact same keys across all five locale packs directly', () => {
+  it('defines the exact same keys across all six locale packs directly', () => {
     const enKeys = Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en).sort();
     expect(enKeys).toEqual([
+      'runningCommands.live.background',
+      'runningCommands.live.currentTest',
+      'runningCommands.live.failed',
+      'runningCommands.live.outputAge',
+      'runningCommands.live.packages',
       'runningCommands.live.remaining',
       'runningCommands.live.running',
+      'runningCommands.live.tests',
       'runningCommands.live.waiting',
     ]);
     for (const [name, pack] of [
@@ -33,6 +39,7 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       ['zh-TW', liveCommandReal.LIVE_COMMAND_MESSAGES['zh-TW']],
       ['ru', liveCommandReal.LIVE_COMMAND_MESSAGES.ru],
       ['ar', liveCommandReal.LIVE_COMMAND_MESSAGES.ar],
+      ['ja', liveCommandReal.LIVE_COMMAND_MESSAGES.ja],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -47,6 +54,7 @@ describe('live-command i18n catalog parity & transcript stub', () => {
     expect(Object.keys(liveCommandStub.LIVE_COMMAND_MESSAGES).sort()).toEqual([
       'ar',
       'en',
+      'ja',
       'ru',
       'zh-CN',
       'zh-TW',
@@ -55,15 +63,24 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       expect(value).toEqual({});
     }
     expect(TRANSCRIPT_STUBS.get(MODULE_PATH)).toBe(STUB_PATH);
+    expect(
+      TRANSCRIPT_STUBS.get(
+        normalizePath(resolve(import.meta.dirname, './LiveCommandSummary.tsx')),
+      ),
+    ).toBe(
+      normalizePath(
+        resolve(import.meta.dirname, './LiveCommandSummary.transcript-stub.ts'),
+      ),
+    );
   });
 
   it('translates every key away from English', () => {
-    const vars = { time: '1:47' };
+    const vars = { time: '1:47', count: 2 };
     for (const key of Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
       expect(en).not.toContain('undefined');
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);

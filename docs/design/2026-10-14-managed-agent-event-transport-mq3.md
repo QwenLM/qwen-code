@@ -61,9 +61,9 @@ Read on `a6af39188a` (2026-10-14).
   fails startup fast.
 - **Clocks.** The wake decisions and the journal writer lease read the
   database clock. The Turn dispatch lease and the relay ledgers' leases are
-  stamped with the JVM clock. The Turn dispatch lease has since moved to
-  database time
-  ([2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md)).
+  stamped with the JVM clock. Both have since moved to database time
+  ([2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md),
+  [2026-12-22-managed-claim-database-clock](2026-12-22-managed-claim-database-clock.md)).
 - **Fence.** No epoch travels with a wake. Past the checks every wake meets
   (a known Session, the journal's workspace, a committed sequence, a Session
   and journal not settled), a stale wake is refused only by a live writer or

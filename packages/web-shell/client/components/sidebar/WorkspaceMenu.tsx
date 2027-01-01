@@ -22,6 +22,7 @@ import {
   FolderClosedIcon,
   FolderGit2Icon,
   FolderOpenIcon,
+  FolderInputIcon,
   GitBranchIcon,
   GitForkIcon,
   GitPullRequestIcon,
@@ -64,6 +65,7 @@ export interface WorkspaceMenuActions {
   openFolder?: () => void;
   openTerminal?: () => void;
   newSession?: () => void;
+  importSessions?: () => void;
   newWorktreeSession?: () => void;
   openInManaged?: () => void;
   openInManagedState?: 'open' | 'import' | 'importing';
@@ -118,6 +120,7 @@ export function hasWorkspaceMenuActions(
       actions.openFolder ||
       actions.openTerminal ||
       actions.newSession ||
+      actions.importSessions ||
       actions.newWorktreeSession ||
       actions.openInManaged ||
       actions.openPullRequests ||
@@ -209,6 +212,22 @@ export function WorkspaceMenu({
     ]);
   }
   const primary: ReactNode[] = [];
+  if (actions.newSession) {
+    primary.push(
+      <DropdownMenuItem key="new" onSelect={actions.newSession}>
+        <SquarePenIcon />
+        {t('sidebar.newTask')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.newWorktreeSession) {
+    primary.push(
+      <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
+        <GitForkIcon />
+        {t('sidebar.newWorktreeTask')}
+      </DropdownMenuItem>,
+    );
+  }
   if (actions.rename) {
     primary.push(
       <DropdownMenuItem key="rename" onSelect={actions.rename}>
@@ -241,19 +260,11 @@ export function WorkspaceMenu({
       </DropdownMenuItem>,
     );
   }
-  if (actions.newSession) {
+  if (actions.importSessions) {
     primary.push(
-      <DropdownMenuItem key="new" onSelect={actions.newSession}>
-        <SquarePenIcon />
-        {t('sidebar.newTask')}
-      </DropdownMenuItem>,
-    );
-  }
-  if (actions.newWorktreeSession) {
-    primary.push(
-      <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
-        <GitForkIcon />
-        {t('sidebar.newWorktreeTask')}
+      <DropdownMenuItem key="import-sessions" onSelect={actions.importSessions}>
+        <FolderInputIcon />
+        {t('portable.import')}
       </DropdownMenuItem>,
     );
   }

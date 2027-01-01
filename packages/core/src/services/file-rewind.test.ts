@@ -5,11 +5,13 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import * as atomic from '../utils/atomicFileWrite.js';
+import * as rewind from './file-rewind.js';
 import {
   FileHistoryService,
   serializeSnapshot,
@@ -49,6 +51,70 @@ describe('local file rewind', () => {
     await writeFile(path, after);
     await record?.(before, after, undefined);
   }
+
+  it('keeps the winning edit rewindable without saving a stale output', async () => {
+    await writeFile(file, original);
+    const first = await service.trackEdit(file);
+    const second = await service.trackEdit(file);
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const describeEdit = rewind.describeEdit;
+    vi.spyOn(rewind, 'describeEdit').mockImplementationOnce(async (...args) => {
+      await gate;
+      return describeEdit(...args);
+    });
+    await writeFile(file, after);
+    const pending = first!(original, after, undefined);
+    await writeFile(file, other);
+    await second!(original, other, undefined);
+    const history = join(dir, 'file-history', 'test');
+    const files = await readdir(history);
+    expect(files).toHaveLength(2);
+    resume();
+    await pending;
+    expect(await readdir(history)).toEqual(files);
+    expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+    expect(await readFile(file, 'utf8')).toBe(original);
+  });
+
+  it('keeps the first recorded edit when the newer callback finishes last', async () => {
+    await writeFile(file, original);
+    const first = await service.trackEdit(file);
+    const second = await service.trackEdit(file);
+    await writeFile(file, after);
+    const pending = first!(original, after, undefined);
+    const describeEdit = rewind.describeEdit;
+    vi.spyOn(rewind, 'describeEdit').mockImplementationOnce(async (...args) => {
+      await pending;
+      return describeEdit(...args);
+    });
+    await second!(original, other, undefined);
+
+    expect((await service.getDiffStats('first'))?.filesChanged).toEqual([file]);
+    expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+    expect(await readFile(file, 'utf8')).toBe(original);
+  });
+
+  it('keeps an in-flight edit rewindable when an older output save fails', async () => {
+    await writeFile(file, original);
+    const first = await service.trackEdit(file);
+    const second = await service.trackEdit(file);
+    await writeFile(file, after);
+    let pending!: Promise<void>;
+    vi.spyOn(atomic, 'atomicWriteFile').mockImplementationOnce(async () => {
+      await writeFile(file, other);
+      pending = second!(original, other, undefined);
+      throw new Error('Failed to save older output');
+    });
+    await first!(original, after, undefined);
+    await expect(pending).resolves.toBeUndefined();
+
+    expect((await service.getDiffStats('first'))?.filesChanged).toEqual([file]);
+    expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+    expect(await readFile(file, 'utf8')).toBe(original);
+  });
 
   it('previews and restores only the recorded edit, including after resume', async () => {
     await edit(original, after);

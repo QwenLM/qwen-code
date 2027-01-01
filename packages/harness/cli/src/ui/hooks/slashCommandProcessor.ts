@@ -85,7 +85,6 @@ interface SlashCommandProcessorActions {
   quit: (messages: HistoryItem[]) => void;
   setDebugMessage: (message: string) => void;
   toggleCorgiMode: () => void;
-  toggleDebugProfiler: () => void;
   dispatchExtensionStateUpdate: (action: ExtensionUpdateAction) => void;
   addConfirmUpdateExtensionRequest: (
     request: ConfirmationRequest | null,
@@ -105,6 +104,7 @@ interface SlashCommandProcessorActions {
 const COMMAND_CATALOG_WAIT_TIMEOUT_MS = 10_000;
 interface SlashCommandTelemetryContext {
   invocationId: string;
+  sessionId?: string;
   startedAtMs: number;
   source: SlashCommandSource;
   terminalStatus?: SlashCommandStatus;
@@ -321,7 +321,6 @@ export const useSlashCommandProcessor = (
         pendingItem,
         setPendingItem,
         toggleCorgiMode: actions.toggleCorgiMode,
-        toggleDebugProfiler: actions.toggleDebugProfiler,
         toggleVimEnabled,
         reloadCommands,
         openAgentConfigDialog: actions.openAgentConfigDialog,
@@ -351,6 +350,7 @@ export const useSlashCommandProcessor = (
       },
       // Conversation history from the local session owner (for slash commands)
       messages: getMessages?.(),
+      getMessages,
       setMessages,
       recordMessage,
       runManualCompress,
@@ -583,20 +583,14 @@ export const useSlashCommandProcessor = (
       }
 
       const trimmed = rawQuery.trim();
-      // Nested paths and source-code comments are unambiguously plain text.
-      // Existing root paths remain candidates until the command catalog is
-      // available, because a registered command must win over a same-named
-      // filesystem entry.
-      if (
-        !isCommandStyleUserPromptText(trimmed, {
-          commandCatalogReady: false,
-        })
-      ) {
+      if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
         return false;
       }
       const ownsTelemetryLifecycle = telemetryContext === undefined;
       const commandTelemetryContext = telemetryContext ?? {
         invocationId: randomUUID(),
+        // Commands such as /resume can switch sessions before the terminal event.
+        sessionId: config?.getSessionId(),
         startedAtMs: Date.now(),
         source: slashCommandSource,
       };
@@ -623,7 +617,10 @@ export const useSlashCommandProcessor = (
       // Everything below this block may assume `activeCommands` is defined.
       let activeCommands = commands ?? commandsRef.current;
       if (activeCommands === undefined) {
-        if (!config) {
+        if (
+          !config ||
+          !isCommandStyleUserPromptText(trimmed, { commandCatalogReady: false })
+        ) {
           return false;
         }
 
@@ -877,6 +874,9 @@ export const useSlashCommandProcessor = (
           {
             type: MessageType.USER,
             text: trimmed,
+            ...(commandToExecute.name.includes(' ')
+              ? { slashCommandName: commandToExecute.name }
+              : {}),
             ...(commandToExecute.omitInputFromTranscript
               ? { omitFromTranscript: true }
               : {}),

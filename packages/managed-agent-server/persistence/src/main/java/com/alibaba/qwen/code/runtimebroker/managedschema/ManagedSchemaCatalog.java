@@ -33,6 +33,8 @@ final class ManagedSchemaCatalog {
     private static final Pattern PORTABLE_LITERAL = Pattern.compile(
             "(?i)x'([0-9a-f]*)'|0x([0-9a-f]+)|'(?:[^']|'')*'|_[a-zA-Z0-9]+(?=')");
 
+    private static final String COMPATIBLE_DESCRIPTION = "compat ";
+
     private ManagedSchemaCatalog() {}
 
     static void requireApplicationCatalog(Connection connection) throws SQLException {
@@ -99,7 +101,22 @@ final class ManagedSchemaCatalog {
                 || version != null && lower(version).contains("mariadb");
     }
 
+    record CatalogTables(Map<String, String> tables, boolean hasHistory) {}
+
+    record FutureHistory(boolean compatible, boolean incompatible, String message) {
+        static final FutureHistory NONE = new FutureHistory(false, false, null);
+        static final FutureHistory COMPATIBLE = new FutureHistory(true, false, null);
+
+        static FutureHistory incompatible(String message) {
+            return new FutureHistory(false, true, message);
+        }
+    }
+
     static Map<String, String> tables(Connection connection) throws SQLException {
+        return catalogTables(connection).tables();
+    }
+
+    static CatalogTables catalogTables(Connection connection) throws SQLException {
         requireApplicationCatalog(connection);
         Map<String, String> tables = new LinkedHashMap<>();
         try (var result =
@@ -118,7 +135,7 @@ final class ManagedSchemaCatalog {
         if (history != null && history.toUpperCase(Locale.ROOT).contains("VIEW")) {
             throw new SQLException("Flyway history must be a table");
         }
-        return tables;
+        return new CatalogTables(tables, history != null);
     }
 
     static boolean hasHistory(Connection connection) throws SQLException {
@@ -134,35 +151,119 @@ final class ManagedSchemaCatalog {
         }
     }
 
-    static List<String> appliedHistoryVersions(Connection connection) throws SQLException {
-        if (!hasHistory(connection)) {
-            return List.of();
-        }
-        List<String> versions = new ArrayList<>();
+    record HistoryReport(
+            List<String> applied, FutureHistory future, String unsupportedVersionless,
+            String incompatibleFutureVersion) {}
+
+    static boolean newerMigrationsCompatible(Connection connection, String latestVersion)
+            throws SQLException {
+        return hasHistory(connection) && inspectFutureHistory(connection, latestVersion).compatible();
+    }
+
+    static FutureHistory inspectFutureHistory(Connection connection, String latestVersion)
+            throws SQLException {
+        return readHistory(connection, latestVersion).future();
+    }
+
+    static HistoryReport readHistory(Connection connection, String latestVersion)
+            throws SQLException {
+        List<String> applied = new ArrayList<>();
+        boolean newer = false;
+        String incompatibleMessage = null;
+        String incompatibleFutureVersion = null;
+        String unsupportedVersionless = null;
         try (var statement =
-                connection.prepareStatement(
-                        "SELECT version FROM flyway_schema_history"
-                                + " WHERE success = TRUE AND version IS NOT NULL"
-                                + " ORDER BY installed_rank")) {
-            try (var rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    String version = rows.getString(1);
-                    if (version != null && !version.isBlank()) {
-                        versions.add(version.trim());
+                        connection.prepareStatement(
+                                "SELECT version, description, type, success"
+                                        + " FROM flyway_schema_history ORDER BY installed_rank");
+                var rows = statement.executeQuery()) {
+            while (rows.next()) {
+                String rawVersion = rows.getString(1);
+                String description = rows.getString(2);
+                String type = rows.getString(3);
+                boolean success = rows.getBoolean(4);
+                if (rawVersion == null) {
+                    if (success
+                            && ("SCHEMA".equalsIgnoreCase(type) || "TABLE".equalsIgnoreCase(type))) {
+                        continue;
                     }
+                    String message =
+                            "Managed schema history contains unsupported versionless migration: "
+                                    + (type == null ? "unknown" : type)
+                                    + (description == null ? "" : " (" + description + ")");
+                    unsupportedVersionless = firstMessage(unsupportedVersionless, message);
+                    incompatibleMessage = firstMessage(incompatibleMessage, message);
+                    continue;
+                }
+                if (!rawVersion.isBlank() && success) {
+                    applied.add(rawVersion.trim());
+                }
+                String normalized;
+                int order;
+                try {
+                    normalized = ManagedSchema.normalizeVersion(rawVersion);
+                    order = ManagedSchema.compareVersionStrings(normalized, latestVersion);
+                } catch (IllegalArgumentException invalid) {
+                    incompatibleMessage =
+                            firstMessage(
+                                    incompatibleMessage,
+                                    "Managed schema history contains invalid version: " + rawVersion);
+                    continue;
+                }
+                if (order <= 0) {
+                    continue;
+                }
+                if (success && "SQL".equalsIgnoreCase(type)
+                        && description != null && description.startsWith(COMPATIBLE_DESCRIPTION)) {
+                    newer = true;
+                    continue;
+                }
+                if (incompatibleFutureVersion == null) {
+                    incompatibleFutureVersion = normalized;
+                }
+                if (!success) {
+                    incompatibleMessage =
+                            firstMessage(
+                                    incompatibleMessage,
+                                    "Database schema version "
+                                            + normalized
+                                            + " failed and cannot be served by this distribution"
+                                            + " (latest supported: "
+                                            + latestVersion
+                                            + ")");
+                } else {
+                    incompatibleMessage =
+                            firstMessage(
+                                    incompatibleMessage,
+                                    "Database schema version "
+                                            + normalized
+                                            + " is newer than or unsupported by this server"
+                                            + " distribution (latest supported: "
+                                            + latestVersion
+                                            + "); an older distribution starts only when every"
+                                            + " newer migration is marked compatible");
                 }
             }
         }
-        return versions;
+        FutureHistory future =
+                incompatibleMessage != null
+                        ? FutureHistory.incompatible(incompatibleMessage)
+                        : (newer ? FutureHistory.COMPATIBLE : FutureHistory.NONE);
+        return new HistoryReport(applied, future, unsupportedVersionless, incompatibleFutureVersion);
     }
 
-    static void validatePreMigrationCatalog(
+    private static String firstMessage(String existing, String candidate) {
+        return existing != null ? existing : candidate;
+    }
+
+    static boolean validatePreMigrationCatalog(
             Connection connection,
             Set<String> allowedTables,
             Set<String> knownVersions,
             String latestVersion)
             throws SQLException {
-        Map<String, String> actual = tables(connection);
+        CatalogTables catalog = catalogTables(connection);
+        Map<String, String> actual = catalog.tables();
         if (actual.isEmpty()) {
             throw new SQLException("A history-only catalog is not a fresh Managed database");
         }
@@ -181,12 +282,20 @@ final class ManagedSchemaCatalog {
             throw new SQLException(
                     "Managed schema contains unexpected tables before migration: " + unexpected);
         }
-        List<String> applied = appliedHistoryVersions(connection);
-        if (applied.isEmpty()) {
+        if (!catalog.hasHistory()) {
             throw new SQLException(
                     "Managed schema history has no successfully applied migration version");
         }
-        for (String rawVersion : applied) {
+        HistoryReport report = readHistory(connection, latestVersion);
+        if (report.applied().isEmpty()) {
+            throw new SQLException(
+                    "Managed schema history has no successfully applied migration version");
+        }
+        if (report.unsupportedVersionless() != null) {
+            throw new SQLException(report.unsupportedVersionless());
+        }
+        boolean compatibleNewer = report.future().compatible();
+        for (String rawVersion : report.applied()) {
             String normalized;
             try {
                 normalized = ManagedSchema.normalizeVersion(rawVersion);
@@ -194,34 +303,62 @@ final class ManagedSchemaCatalog {
                 throw new SQLException(
                         "Managed schema history contains invalid version: " + rawVersion, error);
             }
-            if (!knownVersions.contains(normalized)
-                    || ManagedSchema.compareVersionStrings(normalized, latestVersion) > 0) {
+            boolean newer = ManagedSchema.compareVersionStrings(normalized, latestVersion) > 0;
+            if (newer && compatibleNewer) {
+                continue;
+            }
+            if (!knownVersions.contains(normalized) || newer) {
                 throw new IllegalStateException(
                         "Database schema version "
                                 + normalized
                                 + " is newer than or unsupported by this server distribution"
                                 + " (latest supported: "
                                 + latestVersion
-                                + ")");
+                                + ")"
+                                + (newer
+                                        ? "; an older distribution starts only when every newer"
+                                                + " migration is marked compatible"
+                                        : ""));
             }
         }
-        if (!unexpected.isEmpty()) {
+        if (!unexpected.isEmpty() && !compatibleNewer) {
             throw new SQLException(
                     "Managed schema contains unexpected tables before migration: " + unexpected);
         }
+        if (report.future().incompatible()) {
+            throw new SQLException(report.future().message());
+        }
+        return compatibleNewer;
     }
 
     static void validate(Connection connection, String ddl) throws SQLException {
-        validate(connection, ManagedSchemaDdlParser.parse(ddl), ManagedSchemaContract.TABLES);
+        validate(connection, ManagedSchemaDdlParser.parse(ddl), ManagedSchemaContract.TABLES, false);
     }
 
     static void validate(
-            Connection connection, ParsedDdl parsed, Set<String> expectedTables)
+            Connection connection, ParsedDdl parsed, Set<String> expectedTables, boolean allowNewer)
             throws SQLException {
-        Map<String, String> actual = tables(connection);
-        if (!actual.keySet().equals(expectedTables)
-                || actual.values().stream()
-                        .anyMatch(type -> type.toUpperCase(Locale.ROOT).contains("VIEW"))) {
+        validate(connection, parsed, expectedTables, allowNewer, catalogTables(connection).tables());
+    }
+
+    static void validate(
+            Connection connection,
+            ParsedDdl parsed,
+            Set<String> expectedTables,
+            boolean allowNewer,
+            Map<String, String> actual)
+            throws SQLException {
+        boolean views = actual.values().stream()
+                .anyMatch(type -> type.toUpperCase(Locale.ROOT).contains("VIEW"));
+        if (allowNewer) {
+            if (views || !actual.keySet().containsAll(expectedTables)
+                    || actual.keySet().stream()
+                            .anyMatch(table -> !expectedTables.contains(table) && !table.startsWith("ma_"))) {
+                throw new SQLException(
+                        "Managed schema must contain the " + expectedTables.size()
+                                + " target tables and only newer ma_ tables: " + actual.keySet());
+            }
+        } else if (views || !actual.keySet().equals(expectedTables)) {
             throw new SQLException(
                     "Managed schema must contain exactly the " + expectedTables.size()
                             + " target tables: " + actual.keySet());
@@ -257,7 +394,7 @@ final class ManagedSchemaCatalog {
         ManagedSchemaCatalogSnapshot snapshot = ManagedSchemaCatalogSnapshot.load(
                 connection, expectedTables, schema, product, mariaDb);
         for (TableSpec table : parsed.tables().values()) {
-            validateColumns(snapshot, table);
+            validateColumns(snapshot, table, allowNewer);
             verifyGeneratedColumns(table.name(), table.columns(), snapshot.generatedExpressions(table.name()));
             validateKeys(snapshot, table, externalIndexes.getOrDefault(table.name(), List.of()));
             verifyChecks(product, table.name(), table.checks(), snapshot.checks(table.name()));
@@ -267,7 +404,8 @@ final class ManagedSchemaCatalog {
         }
     }
 
-    private static void validateColumns(ManagedSchemaCatalogSnapshot snapshot, TableSpec table)
+    private static void validateColumns(
+            ManagedSchemaCatalogSnapshot snapshot, TableSpec table, boolean allowNewer)
             throws SQLException {
         String name = table.name();
         Map<String, ColumnMeta> actual = snapshot.columns(name);
@@ -310,8 +448,11 @@ final class ManagedSchemaCatalog {
                     && meta.size() < 1_048_576) {
                 throw new SQLException("Managed schema body capacity differs: " + name + "." + key);
             }
+            if ("TEXT".equals(column.type()) && meta.size() < 16_383) {
+                throw new SQLException("Managed schema body capacity differs: " + name + "." + key);
+            }
             if ("MySQL".equals(snapshot.product())
-                    && Set.of("LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB")
+                    && Set.of("TEXT", "LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB")
                             .contains(column.type())
                     && !column.type().equalsIgnoreCase(meta.typeName())) {
                 throw new SQLException(
@@ -330,14 +471,24 @@ final class ManagedSchemaCatalog {
                         "Managed schema identity width differs: " + name + "." + key);
             }
         }
-        if (!actual.keySet().equals(expected)) {
-            throw new SQLException(
-                    "Managed schema columns differ: "
-                            + name
-                            + " expected="
-                            + expected
-                            + " actual="
-                            + actual.keySet());
+        for (Map.Entry<String, ColumnMeta> column : actual.entrySet()) {
+            if (expected.contains(column.getKey())) {
+                continue;
+            }
+            if (!allowNewer) {
+                throw new SQLException(
+                        "Managed schema columns differ: "
+                                + name
+                                + " expected="
+                                + expected
+                                + " actual="
+                                + actual.keySet());
+            }
+            if (column.getValue().notNull() && !column.getValue().hasDefault()) {
+                throw new SQLException(
+                        "Managed schema column added by a newer migration must be nullable or have"
+                                + " a default: " + name + "." + column.getKey());
+            }
         }
     }
 
@@ -400,7 +551,7 @@ final class ManagedSchemaCatalog {
                             || type == Types.BIT
                             || type == Types.TINYINT;
             case "DATETIME" -> type == Types.TIMESTAMP;
-            case "LONGTEXT", "MEDIUMTEXT" ->
+            case "TEXT", "LONGTEXT", "MEDIUMTEXT" ->
                     type == Types.LONGVARCHAR
                             || type == Types.CLOB
                             || type == Types.VARCHAR;

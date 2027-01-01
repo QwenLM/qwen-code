@@ -20,7 +20,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.875rem 1rem;
+  padding: 0.75rem 1rem;
 }
 
 .headerActions {
@@ -83,8 +83,11 @@
 
 .table {
   display: grid;
+  max-block-size: clamp(16rem, 42dvh, 24rem);
+  overflow-y: auto;
+  scroll-padding-block-start: 3.5rem;
   grid-template-columns:
-    minmax(0, 1.7fr) minmax(0, 1.04fr) minmax(12rem, 1.42fr)
+    minmax(0, 1fr) minmax(7rem, 18%) minmax(12rem, 26%)
     minmax(3.5rem, min-content);
 }
 
@@ -97,15 +100,18 @@
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
-  gap: 1rem;
-  padding: 0.875rem 1rem;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem;
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
 
 .columns {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
   align-items: center;
-  padding-block: 0.625rem;
+  padding-block: 0.5rem;
   background: var(--muted);
   color: var(--model-secondary);
   font-size: 0.75rem;
@@ -266,6 +272,7 @@
 @container models (max-width: 38rem) {
   .table {
     display: block;
+    scroll-padding-block-start: 0;
   }
 
   .columns,
@@ -275,7 +282,7 @@
 
   .row {
     grid-template-columns: minmax(0, 1fr) minmax(3rem, min-content);
-    gap: 0.75rem;
+    gap: 0.5rem;
   }
 
   .table[data-defaults='true'] .rowMain {

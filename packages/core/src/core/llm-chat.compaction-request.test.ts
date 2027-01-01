@@ -175,7 +175,7 @@ describe('Live conversation transitions', () => {
           isSessionTurn,
           preparedRequest,
           onPreparedRequest: async (prepared) => {
-            requests.push(prepared);
+            requests.push(structuredClone(prepared));
           },
         },
       );
@@ -804,4 +804,53 @@ describe('the request sent after a compaction', () => {
       }
     },
   );
+});
+
+describe('Queued request route configuration', () => {
+  it('re-reads threshold settings refreshed while waiting for the previous send', async () => {
+    let available = true;
+    let generationConfig: Record<string, unknown> = {
+      authType: 'gemini',
+      model: 'test-model',
+      samplingParams: { max_tokens: 500 },
+    };
+    const generateContentStream = vi.fn().mockImplementation(answer);
+    const config = makeConfig(generateContentStream);
+    Object.assign(config, {
+      getContentGenerator: () =>
+        available ? { generateContentStream } : undefined,
+      getContentGeneratorConfig: () =>
+        available ? generationConfig : undefined,
+    });
+    const chat = new LlmChat(config, {});
+    const first = await chat.sendMessageStream(
+      'test-model',
+      { message: 'first', config: { maxOutputTokens: 500 } },
+      'first',
+    );
+    available = false;
+    const queued = chat.sendMessageStream(
+      'test-model',
+      { message: 'second' },
+      'second',
+    );
+    generationConfig = {
+      authType: 'gemini',
+      model: 'test-model',
+      contextWindowSize: 1_000_000,
+      samplingParams: { max_tokens: 123 },
+    };
+    available = true;
+    for await (const _ of first) {
+      // Drain the first send so the queued one resumes.
+    }
+    for await (const _ of await queued) {
+      // Drain the queued send to record its request parameters.
+    }
+    expect(
+      generateContentStream.mock.calls.map(
+        (call) => call[0].config.maxOutputTokens,
+      ),
+    ).toEqual([500, 123]);
+  });
 });

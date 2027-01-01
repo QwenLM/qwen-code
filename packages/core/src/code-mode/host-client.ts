@@ -31,6 +31,7 @@ import {
   type CodeModeContentItem,
   type HostMessage,
   type ParentMessage,
+  type ToolCallMessage,
 } from './protocol.js';
 
 // Startup grace must cover host spawn + QuickJS WASM init, which takes
@@ -284,10 +285,62 @@ async function executeInHost(
     if (options.session) finish();
     else child.stdin.end();
   };
+  const dispatchToolCall = (message: ToolCallMessage): void => {
+    if (!active || terminating) return;
+    const actualName = byJsName.get(message.name);
+    if (!actualName) {
+      send({
+        type: 'tool_result',
+        id: message.id,
+        ok: false,
+        error: `Tool "${message.name}" is not available in code mode.`,
+      });
+      return;
+    }
+    const controller = new AbortController();
+    if (nestedControllers.size === 0) pauseWallTimer();
+    nestedControllers.set(message.id, controller);
+    void runtime
+      .dispatch(actualName, message.args, controller.signal)
+      .then((result) =>
+        send({
+          type: 'tool_result',
+          id: message.id,
+          ok: true,
+          result: boundedToolResult(message.id, result),
+        }),
+      )
+      .catch((error) => {
+        if (error instanceof CodeModeTurnTerminated) {
+          if (!terminating) {
+            terminating = true;
+            send({ type: 'terminate' });
+          }
+          return;
+        }
+        send({
+          type: 'tool_result',
+          id: message.id,
+          ok: false,
+          error: (error instanceof Error ? error.message : String(error)).slice(
+            0,
+            CODE_MODE_MAX_OUTPUT_CHARS,
+          ),
+        });
+      })
+      .finally(() => {
+        nestedControllers.delete(message.id);
+        if (nestedControllers.size === 0) resumeWallTimer();
+      });
+  };
   const onStdout = (chunk: Buffer) => {
     try {
       for (const message of decoder.push(chunk)) {
-        if (options.session && message.type !== 'tool_call') {
+        if (
+          options.session &&
+          message.type !== 'tool_call' &&
+          message.type !== 'tool_call_batch'
+        ) {
           options.session.bindingNames = message.bindingNames ?? '';
         }
         if (message.type === 'complete') {
@@ -310,52 +363,13 @@ async function executeInHost(
           endCell();
           continue;
         }
-        if (!active || terminating) continue;
-        const actualName = byJsName.get(message.name);
-        if (!actualName) {
-          send({
-            type: 'tool_result',
-            id: message.id,
-            ok: false,
-            error: `Tool "${message.name}" is not available in code mode.`,
-          });
+        if (message.type === 'tool_call_batch') {
+          for (const call of message.calls) {
+            dispatchToolCall({ type: 'tool_call', ...call });
+          }
           continue;
         }
-        const controller = new AbortController();
-        if (nestedControllers.size === 0) pauseWallTimer();
-        nestedControllers.set(message.id, controller);
-        void runtime
-          .dispatch(actualName, message.args, controller.signal)
-          .then((result) =>
-            send({
-              type: 'tool_result',
-              id: message.id,
-              ok: true,
-              result: boundedToolResult(message.id, result),
-            }),
-          )
-          .catch((error) => {
-            if (error instanceof CodeModeTurnTerminated) {
-              if (!terminating) {
-                terminating = true;
-                send({ type: 'terminate' });
-              }
-              return;
-            }
-            send({
-              type: 'tool_result',
-              id: message.id,
-              ok: false,
-              error: (error instanceof Error
-                ? error.message
-                : String(error)
-              ).slice(0, CODE_MODE_MAX_OUTPUT_CHARS),
-            });
-          })
-          .finally(() => {
-            nestedControllers.delete(message.id);
-            if (nestedControllers.size === 0) resumeWallTimer();
-          });
+        dispatchToolCall(message);
       }
     } catch (error) {
       protocolError = error instanceof Error ? error : new Error(String(error));

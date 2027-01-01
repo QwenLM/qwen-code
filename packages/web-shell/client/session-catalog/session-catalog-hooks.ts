@@ -24,6 +24,7 @@ import type {
 import {
   getSessionCatalogQueryKey,
   getSessionCatalogStore,
+  resolveSessionCatalogRouteKind,
   SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
   type OptimisticCreatedSessionInput,
   type SessionCatalogQuery,
@@ -695,16 +696,21 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
       view,
     ],
   );
+  const routeKind = resolveSessionCatalogRouteKind(
+    workspace.client,
+    workspace.capabilities,
+    workspaceCwd,
+  );
   const query = useMemo<SessionCatalogQuery | undefined>(
     () =>
       workspaceCwd
         ? {
-            routeKind: 'legacy',
+            routeKind,
             workspaceCwd,
             options: listOptions,
           }
         : undefined,
-    [listOptions, workspaceCwd],
+    [listOptions, routeKind, workspaceCwd],
   );
   const result = useSessionCatalogQuery(workspace.client, query, {
     autoLoad,
@@ -714,10 +720,13 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   });
   const reloadPage = result.reload;
   const reload = useCallback(
-    async (reloadOptions: { interactive?: boolean } = {}) => {
+    async (
+      reloadOptions: { interactive?: boolean; failOnError?: boolean } = {},
+    ) => {
       try {
         return (await reloadPage(reloadOptions))?.sessions;
-      } catch {
+      } catch (error) {
+        if (reloadOptions.failOnError) throw error;
         return undefined;
       }
     },
@@ -757,22 +766,36 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   const archiveSession = useCallback(
     async (sessionId: string) => {
       try {
-        return await workspace.actions.archiveSession(sessionId);
+        const archived = await workspace.actions.archiveSession(sessionId);
+        if (archived && workspaceCwd) {
+          getSessionCatalogStore(workspace.client).markSessionsArchived(
+            [sessionId],
+            workspaceCwd,
+          );
+        }
+        return archived;
       } finally {
         invalidate();
       }
     },
-    [invalidate, workspace.actions],
+    [invalidate, workspace.actions, workspace.client, workspaceCwd],
   );
   const unarchiveSession = useCallback(
     async (sessionId: string) => {
       try {
-        return await workspace.actions.unarchiveSession(sessionId);
+        const unarchived = await workspace.actions.unarchiveSession(sessionId);
+        if (unarchived && workspaceCwd) {
+          getSessionCatalogStore(workspace.client).unmarkSessionsArchived(
+            [sessionId],
+            workspaceCwd,
+          );
+        }
+        return unarchived;
       } finally {
         invalidate();
       }
     },
-    [invalidate, workspace.actions],
+    [invalidate, workspace.actions, workspace.client, workspaceCwd],
   );
   const releaseSession = useCallback(
     async (sessionId: string) => {

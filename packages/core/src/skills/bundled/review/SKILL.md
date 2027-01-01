@@ -367,14 +367,16 @@ Run `qwen review load-rules` to read project-specific rules. **For PR reviews, r
 
 ```bash
 "${QWEN_CODE_CLI:-qwen}" review load-rules <resolved_base_ref> \
+  --plan <absolute-plan-path> \
   --out .qwen/tmp/qwen-review-<target>-rules.md
+# Omit --plan and pass --path <repo-relative-file> on a planless review of a single unmodified file.
 ```
 
-`<resolved_base_ref>` is the base ref to load from: for a PR review pass `<remote>/<base>` — the ref `fetch-pr` just updated, no local-existence probe — and only when the fetch report recorded `baseFetchFailed: true` (the could-not-fetch-base warning is its print), run `git fetch <remote> <base>` first (Step 1 keeps the rules load out of the batch in that case). For local-uncommitted or file-path reviews use `HEAD`.
+`<resolved_base_ref>` is the base ref to load from: for a PR review pass `<remote>/<base>` — the ref `fetch-pr` just updated, no local-existence probe — and only when the fetch report recorded `baseFetchFailed: true` (the could-not-fetch-base warning is its print), run `git fetch <remote> <base>` first (Step 1 keeps the rules load out of the batch in that case). For local-uncommitted or file-path reviews use `HEAD`. Pass the Step 1 plan's **absolute** path: in a PR review that report was written before `cd <worktreePath>`, so a relative path breaks after the directory change. If a side-file `fetch-pr --since` re-run replaces the plan, repeat `load-rules` with the new report and base ref before `emit-workflow`, even if the first load found no rules. Surface incomplete or truncated scans as coverage gaps.
 
-The subcommand reads (in order, all sources combined): `.qwen/review-rules.md`, then either `.github/copilot-instructions.md` or root-level `copilot-instructions.md` (only one — preferred wins), then the `## Code Review` section of `AGENTS.md`, then the `## Code Review` section of `QWEN.md`. Missing files are silently skipped. The output file is empty when no rules are found — the subcommand reports `No review rules found on <ref>` to stdout in that case; skip rule injection in Step 3.
+The subcommand reads (in order, all sources combined): `.qwen/review-rules.md`, then either `.github/copilot-instructions.md` or root-level `copilot-instructions.md` (only one — preferred wins), then the `## Code Review` section of root `AGENTS.md`, then the `## Code Review` section of root `QWEN.md`, and — when `--plan` or `--path` is given — the `## Code Review` section of any nested `<dir>/AGENTS.md` and `<dir>/QWEN.md` in ancestor directories of the reviewed files (read from `<resolved_base_ref>`, shallow-to-deep). Each nested section is labeled with its directory scope so `agent-prompt` injects it only into briefs covering matching files. Missing files are silently skipped. The output file is empty when no rules are found — the subcommand reports `No review rules found on <ref>` to stdout in that case; skip rule injection in Step 3.
 
-If the output file is non-empty, pass it as `--rules` to the emitter and every later prompt builder. They prepend its content to each **LLM-based review agent's** instructions; manual Agent 8 specialists must receive the same rule block:
+If the output file is non-empty, pass it as `--rules` to the emitter and every later prompt builder. They prepend its content to each **LLM-based review agent's** instructions — nested sections are filtered to the brief's own file territory when a plan is available — and manual Agent 8 specialists must receive the same rule block:
 "In addition to the standard review criteria, you MUST also enforce these project-specific rules:
 [contents of the rules file]
 Only report a rule violation when you can quote the exact rule text and cite the exact diff line that breaks it — name the rule's source file (e.g. `AGENTS.md § Code Review`) in the finding. No style preferences, no 'spirit of the doc' inferences."

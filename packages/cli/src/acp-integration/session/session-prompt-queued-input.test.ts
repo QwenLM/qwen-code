@@ -7,7 +7,6 @@
 import {
   setupSessionTests,
   runVisionBridgeSpy,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   createEmptyStream,
   createStreamWithChunks,
   createPreparationResponse,
@@ -355,7 +354,7 @@ describe('Session', () => {
             },
           );
 
-          it('lets the Todo Stop Guard yield to input taken as the response finished', async () => {
+          it('answers input taken as the response finished and does not start the proposed Goal', async () => {
             let markStreaming!: () => void;
             const streaming = new Promise<void>((resolve) => {
               markStreaming = resolve;
@@ -404,13 +403,19 @@ describe('Session', () => {
                   }),
               )
               .mockResolvedValue({ messages: [] });
-            const decide = vi.spyOn(
-              (session as unknown as { todoStopGuard: { decide: () => void } })
-                .todoStopGuard,
-              'decide',
-            );
+            mockConfig.getGoalProposalHostSupported = vi
+              .fn()
+              .mockReturnValue(true);
+            mockConfig.takePendingGoalProposal = vi.fn().mockReturnValue({
+              objective: 'make the tests pass',
+              turnKey: 'test-session-id########1',
+            });
 
-            const done = startPrompt();
+            const done = session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'do it' }],
+              _meta: { 'qwen.goalProposalApproval': true },
+            });
             await streaming;
             session.sendMidTurnInputNow();
             await nextTick();
@@ -419,17 +424,9 @@ describe('Session', () => {
             answerDrain({ messages: ['also check tests'] });
 
             await expect(done).resolves.toEqual({ stopReason: 'end_turn' });
-            // The guard neither decided nor claimed a continuation.
             expect(policyResult).toBeUndefined();
-            expect(decide).not.toHaveBeenCalled();
-            expect(
-              vi
-                .mocked(mockClient.extMethod)
-                .mock.calls.some(
-                  ([method]) =>
-                    method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-                ),
-            ).toBe(false);
+            expect(mockConfig.takePendingGoalProposal).toHaveBeenCalled();
+            expect(mockConfig.getGoalRuntimeReady).not.toHaveBeenCalled();
             expect(sends).toHaveLength(2);
             expect(sends[1][0]).toEqual([
               { text: `${responsePrefix}also check tests` },

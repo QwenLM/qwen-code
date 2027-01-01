@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createScheduledTaskCancellation,
@@ -56,6 +56,14 @@ function makeTask(
 }
 
 describe('runScheduledTaskManually owner matching', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
   it.each([
     [
       'a different session',
@@ -667,6 +675,173 @@ describe('runScheduledTaskManually owner matching', () => {
       expect(onError).not.toHaveBeenCalled();
     },
   );
+
+  it('does not confirm or dispatch a persistent one-shot once the caller is gone', async () => {
+    const task = makeTask({ sessionMode: 'persistent', recurring: false });
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn().mockResolvedValue(task),
+      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    };
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const onRunPrompt = vi.fn();
+    const onError = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload: vi.fn(),
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => false,
+      isStale: () => false,
+    });
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+    expect(onRunPrompt).not.toHaveBeenCalled();
+  });
+
+  it('does not run refusal callbacks after the caller is gone during owner selection', async () => {
+    const task = makeTask({ recurring: false });
+    let directCurrent = true;
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn().mockResolvedValue(task),
+      assertScheduledTaskOwnerSelection: vi.fn(async () => {
+        directCurrent = false;
+      }),
+    };
+    const onOverloadRefused = vi.fn();
+    const onError = vi.fn();
+    const onRunPrompt = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload: vi.fn(),
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      shouldRefuseManualRun: () => true,
+      onOverloadRefused,
+      isStale: () => false,
+    });
+
+    expect(onOverloadRefused).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+    expect(onRunPrompt).not.toHaveBeenCalled();
+  });
+
+  it('reports a consumed one-shot instead of resuming its prompt when unmounted during reload', async () => {
+    const task = makeTask({ recurring: false });
+    let directCurrent = true;
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn().mockResolvedValue(task),
+      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    };
+    const reload = vi.fn(async () => {
+      directCurrent = false;
+    });
+    const onRunPrompt = vi.fn();
+    const onError = vi.fn();
+    const onOneShotError = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload,
+      onError,
+      onOneShotError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      isStale: () => false,
+    });
+
+    expect(reload).toHaveBeenCalledOnce();
+    expect(onOneShotError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'scheduledTasks.error.oneShotConsumedButFailed',
+    );
+    expect(onRunPrompt).not.toHaveBeenCalled();
+  });
+
+  it('does not reload or report when the caller unmounts while refreshing a disabled task', async () => {
+    const task = makeTask({ enabled: false });
+    let directCurrent = true;
+    const reload = vi.fn();
+    const onError = vi.fn();
+    const actions = {
+      listScheduledTasks: vi.fn().mockImplementation(async () => {
+        directCurrent = false;
+        return [task];
+      }),
+      runScheduledTask: vi.fn(),
+      assertScheduledTaskOwnerSelection: vi.fn(),
+    };
+
+    await runScheduledTaskManually(task, actions, vi.fn(), (key) => key, {
+      reload,
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      isStale: () => false,
+    });
+
+    expect(reload).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+  });
+
+  it('does not report when the caller unmounts while reloading a disabled task', async () => {
+    const task = makeTask({ enabled: false });
+    let directCurrent = true;
+    const reload = vi.fn(async () => {
+      directCurrent = false;
+    });
+    const onError = vi.fn();
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn(),
+      assertScheduledTaskOwnerSelection: vi.fn(),
+    };
+
+    await runScheduledTaskManually(task, actions, vi.fn(), (key) => key, {
+      reload,
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      isStale: () => false,
+    });
+
+    expect(reload).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+  });
+
+  it('returns without recording or prompting when a one-shot confirmation is cancelled', async () => {
+    const task = makeTask({ recurring: false });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    const reload = vi.fn();
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn(),
+      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    };
+    const onRunPrompt = vi.fn();
+    const onError = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload,
+      onError,
+      isCurrent: () => true,
+      isStale: () => false,
+    });
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(onRunPrompt).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
 
   it.each([
     { ownerRemainsCurrent: true, expectedRuns: 1, expectedPrompts: 1 },

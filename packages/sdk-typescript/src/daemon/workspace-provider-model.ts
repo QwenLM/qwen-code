@@ -7,6 +7,7 @@
 import type { DaemonModelConfigurationPurpose } from './model-configuration-types.js';
 
 export interface DaemonWorkspaceProviderModel {
+  channelKey?: string;
   configurationKey?: string;
   /** Registry-effective purpose of this route (first registration wins). */
   purpose?: DaemonModelConfigurationPurpose;

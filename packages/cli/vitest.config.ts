@@ -119,6 +119,11 @@ export default defineConfig({
         find: /^@qwen-code\/serve\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../serve/src')}/$1`,
       },
+      // The same for `"@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"]`.
+      {
+        find: /^@qwen-code\/acp-protocol\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../acp-protocol/src')}/$1`,
+      },
       // The same for `"@qwen-code/settings/*": ["../settings/src/*"]`.
       {
         find: /^@qwen-code\/settings\/(.*)$/,
@@ -302,7 +307,7 @@ export default defineConfig({
     // also loads when vitest is launched from elsewhere with --config.
     globalSetup: [
       path.resolve(__dirname, '../../scripts/vitest-global-setup.js'),
-      path.resolve(__dirname, './vitest-global-setup.ts'),
+      path.resolve(__dirname, '../../scripts/vitest-qwen-home-pin.ts'),
     ],
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',

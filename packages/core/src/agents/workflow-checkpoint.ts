@@ -286,7 +286,9 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === 'string';
 }
 
-function isWorkflowCheckpoint(value: unknown): value is WorkflowCheckpoint {
+export function isWorkflowCheckpoint(
+  value: unknown,
+): value is WorkflowCheckpoint {
   if (!isRecord(value)) return false;
   const startMode = value['startMode'];
   const budget = value['tokenBudgetTotal'];

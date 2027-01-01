@@ -79,7 +79,20 @@ public final class ManagedSchemaContract {
     public static final Set<String> TABLES =
             Stream.concat(
                             TABLES_V1.stream(),
-                            Stream.of("ma_session_deliverable", "ma_session_deliverable_turn"))
+                            Stream.of(
+                                    "ma_session_deliverable",
+                                    "ma_session_deliverable_turn",
+                                    "ma_tenant_quota",
+                                    "ma_usage_rollup_hourly",
+                                    "ma_ops_audit_log",
+                                    "ma_ops_harness_drain",
+                                    "ma_ops_tenant_throttle",
+                                    "ma_workspace_git_journal",
+                                    "ma_model_catalog",
+                                    "ma_clone_gate",
+                                    "ma_clone_claim",
+                                    "ma_actor_workspace_order",
+                                    "ma_automation_scheduler"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
@@ -113,7 +126,8 @@ public final class ManagedSchemaContract {
         CHANNEL_INGRESS,
         PR_WATCH_INJECT,
         SUBMIT_INPUT,
-        CANCEL
+        CANCEL,
+        SESSION_IMPORT
     }
 
     public enum ReceiptNamespace {
@@ -131,7 +145,8 @@ public final class ManagedSchemaContract {
         EXTERNAL_WORKSPACE,
         MEMORY,
         SIDE_QUERY,
-        RESOURCE_ALLOCATE
+        RESOURCE_ALLOCATE,
+        SESSION_IMPORT
     }
 
     public enum ReceiptScope {

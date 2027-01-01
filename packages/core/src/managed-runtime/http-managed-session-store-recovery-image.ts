@@ -39,7 +39,6 @@ import {
   assertManagedSessionStableId,
   createManagedSessionEventInterner,
   type ManagedSessionCommitMarker,
-  type ManagedSessionEvent,
   type ManagedSessionKey,
 } from './managed-session-records.js';
 import {
@@ -49,6 +48,7 @@ import {
   type ManagedSessionJournalScan,
   type ManagedSessionParsedTransaction,
 } from './managed-session-storage.js';
+import { ManagedSessionEventLog } from './managed-session-event-log.js';
 
 const debugLogger = createDebugLogger('MANAGED_SESSION_STORE');
 
@@ -157,7 +157,9 @@ export async function restoreWithRecoveryImage(
  * coverage. It stops when an append bypasses it and then publishes nothing.
  */
 export class RecoveryImageTracker {
-  private base: ManagedSessionJournalScan;
+  private base!: Omit<ManagedSessionJournalScan, 'events'>;
+  /** The events of `base` and `pending`, compressed as they age. */
+  private events!: ManagedSessionEventLog;
   private pending: RecoveryImageAppend[] = [];
   private revision: number;
   private latestCheckpointResourceId: string | null;
@@ -169,9 +171,27 @@ export class RecoveryImageTracker {
     head: RestoreHead,
     private coverage: number,
   ) {
-    this.base = evictedScan(scan);
+    this.rebase(scan);
     this.revision = head.journalRevision;
     this.latestCheckpointResourceId = head.latestCheckpointResourceId;
+  }
+
+  private rebase(scan: ManagedSessionJournalScan): void {
+    const { events, ...base } = evictedScan(scan);
+    this.base = base;
+    this.events = new ManagedSessionEventLog(
+      createManagedSessionEventInterner(this.sessionKey),
+    );
+    for (const event of events) this.events.push(event);
+    this.events.seal(Infinity);
+    this.pending = [];
+  }
+
+  private scan(): ManagedSessionJournalScan {
+    return continuedScan(
+      { ...this.base, events: this.events.range(1, Infinity) },
+      this.pending,
+    );
   }
 
   /** Records a committed append. It never throws: the append has landed. */
@@ -216,7 +236,7 @@ export class RecoveryImageTracker {
         this.sessionKey,
       );
       // The header has no marker; the next marker counts its bytes.
-      this.base = evictedScan({
+      this.rebase({
         ...scan,
         committedBytes: recordBytes.byteLength,
         uncommittedBytes: 0,
@@ -228,8 +248,15 @@ export class RecoveryImageTracker {
       const uuid = (record as { uuid?: unknown }).uuid;
       if (typeof uuid === 'string') lastRecordUuid = uuid;
     }
+    let activation: RecoveryImageAppend['activation'];
+    for (const event of parsed.events) {
+      this.events.push(event);
+      if (event.kind === 'activation.changed')
+        activation = managedSessionActivationStateFrom(event);
+    }
+    this.events.seal(Infinity);
     this.pending.push({
-      events: parsed.events,
+      activation,
       marker: parsed.marker,
       commitDigest: parsed.commitDigest,
       lastRecordUuid,
@@ -239,8 +266,7 @@ export class RecoveryImageTracker {
       descriptor.latestCheckpointResourceId ?? this.latestCheckpointResourceId;
     // Folding bounds what a long-lived writer holds between seals.
     if (this.pending.length >= RECOVERY_IMAGE_FOLD_TRANSACTIONS) {
-      this.base = evictedScan(continuedScan(this.base, this.pending));
-      this.pending = [];
+      this.rebase(this.scan());
     }
   }
 
@@ -267,7 +293,7 @@ export class RecoveryImageTracker {
     const revision = this.revision;
     try {
       const bytes = encodeManagedRecoveryImage(
-        continuedScan(this.base, this.pending),
+        this.scan(),
         {
           coveredJournalRevision: revision,
           committedSequence: grant.committedSequence,
@@ -332,7 +358,8 @@ const RECOVERY_IMAGE_PUBLISH_BUDGET_MS = 2_000;
 const RECOVERY_IMAGE_PUBLISH_BYTES_PER_MS = 2_048;
 
 interface RecoveryImageAppend {
-  readonly events: readonly ManagedSessionEvent[];
+  /** The state the transaction's last activation change left, if any. */
+  readonly activation: ManagedSessionJournalScan['activation'];
   readonly marker: ManagedSessionCommitMarker;
   readonly commitDigest: string;
   /** Null when no record of the transaction carries one. */
@@ -406,24 +433,22 @@ function evictedScan(
   };
 }
 
-/** A committed scan continued by transactions this writer appended. */
+/**
+ * A committed scan whose `events` already hold those of the transactions this
+ * writer appended, with the rest of the scan continued by them.
+ */
 function continuedScan(
   base: ManagedSessionJournalScan,
   appended: readonly RecoveryImageAppend[],
 ): ManagedSessionJournalScan {
   const last = appended.at(-1);
   if (last === undefined) return base;
-  const events = [...base.events];
   const transactions = new Map(base.transactions);
   let { activation, committedBytes, lastRecordUuid } = base;
   for (const append of appended) {
-    const { events: added, marker, byteLength } = append;
+    const { marker, byteLength } = append;
     lastRecordUuid = append.lastRecordUuid ?? lastRecordUuid;
-    for (const event of added) {
-      events.push(event);
-      if (event.kind === 'activation.changed')
-        activation = managedSessionActivationStateFrom(event);
-    }
+    activation = append.activation ?? activation;
     transactions.set(
       managedSessionCommandKey(marker.operation, marker.commandId),
       {
@@ -443,7 +468,6 @@ function continuedScan(
   }
   return {
     ...base,
-    events,
     transactions,
     committed: last.marker.lastSequence,
     lastMarkerDigest: last.commitDigest,

@@ -62,9 +62,11 @@ async function openGroupBy(page: Page) {
   await displayOptions.locator('../..').hover();
   await displayOptions.click();
   await page.getByRole('menuitem', { name: /^Group by/ }).hover();
+  const submenu = page.getByRole('menu', { name: /^Group by/ });
   await expect(
-    page.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
+    submenu.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
   ).toBeVisible();
+  return submenu;
 }
 
 async function startDrag(page: Page, index: number) {
@@ -160,12 +162,12 @@ test('activity date grouping filters, persists, and restores workspace grouping'
 }, testInfo) => {
   await bootSidebar(page, testInfo);
   await page.clock.setFixedTime(new Date(2026, 0, 2, 12));
-  await openGroupBy(page);
+  const groupBy = await openGroupBy(page);
   await expect(
-    page.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
+    groupBy.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
   ).toHaveAttribute('aria-checked', 'true');
   await page.screenshot({ path: testInfo.outputPath('group-by-menu.png') });
-  await page
+  await groupBy
     .getByRole('menuitemradio', { name: 'Activity date', exact: true })
     .click();
   await expect.poll(() => order(page)).toEqual([]);
@@ -211,7 +213,7 @@ test('activity date grouping filters, persists, and restores workspace grouping'
   await expect(thisWeek).toContainText('sidebar-second session 7');
   await openGroupBy(page);
   await expect(
-    page.getByRole('menuitemradio', { name: 'Activity date', exact: true }),
+    groupBy.getByRole('menuitemradio', { name: 'Activity date', exact: true }),
   ).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
   await openWorkspaceFilter(page);
@@ -306,7 +308,7 @@ test('drag sorts, temporarily collapses and restores mixed expansion and Show mo
     .toEqual([workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd]);
 });
 
-test('saved server workspace order loads when local storage is empty @smoke', async ({
+test('saved server workspace order loads when local storage is empty', async ({
   page,
 }, testInfo) => {
   const saved = [workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd];
@@ -321,7 +323,7 @@ test('saved server workspace order loads when local storage is empty @smoke', as
   ).toBeNull();
 });
 
-test('saved server workspace order overrides conflicting local storage @smoke', async ({
+test('saved server workspace order overrides conflicting local storage', async ({
   page,
 }, testInfo) => {
   const saved = [workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd];
@@ -345,7 +347,7 @@ test('saved server workspace order overrides conflicting local storage @smoke', 
   ).toBe(JSON.stringify(conflicting));
 });
 
-test('menu sorting saves on the server and a failed save restores the previous order @smoke', async ({
+test('menu sorting saves on the server and a failed save restores the previous order', async ({
   page,
 }, testInfo) => {
   await bootSidebar(page, testInfo);

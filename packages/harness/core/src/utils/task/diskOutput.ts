@@ -21,6 +21,7 @@ import { dirname, join } from 'node:path';
 import { readFileRange, tailFile } from '../fsOperations.js';
 import { BRAND_CLI_SLUG } from '../../config/brand.js';
 import { runLogger } from '../runLogger.js';
+import { getSessionIdFromContext } from '../sessionIdContext.js';
 
 // SECURITY: O_NOFOLLOW prevents following symlinks when opening task output files.
 // A symlink in the tasks directory could redirect writes to an unrelated file.
@@ -37,21 +38,48 @@ const DEFAULT_MAX_READ_BYTES = 8 * 1024 * 1024; // 8MB
 export const MAX_TASK_OUTPUT_BYTES = 5 * 1024 * 1024 * 1024;
 export const MAX_TASK_OUTPUT_BYTES_DISPLAY = '5GB';
 
-// Module-level task output directory. Must be set via setTaskOutputDir() before use.
+// Module-level fallback task output directory for single-session callers/tests.
 let _taskOutputDir: string | undefined;
+// 共享多会话 Worker 场景下按 sessionId 隔离任务输出目录，避免并发会话互相覆盖。
+const _sessionTaskOutputDirs = new Map<string, string>();
 
 /**
  * Sets the task output directory for subsequent task output operations.
+ * When `sessionId` is provided, scopes the directory to that session so
+ * concurrent sessions in a shared worker process do not overwrite each other.
  */
-export function setTaskOutputDir(dir: string): void {
+export function setTaskOutputDir(dir: string, sessionId?: string): void {
+  if (sessionId) {
+    _sessionTaskOutputDirs.set(sessionId, dir);
+    // 保留首次目录作为进程级回退（兼容单会话 CLI 无上下文调用如日志清理）。
+    if (_taskOutputDir === undefined) {
+      _taskOutputDir = dir;
+    }
+    return;
+  }
   _taskOutputDir = dir;
 }
 
 /**
- * Gets the task output directory.
- * Falls back to a default temp directory if not explicitly initialized.
+ * Clears the session-scoped task output directory registration on disposal.
  */
-export function getTaskOutputDir(): string {
+export function clearTaskOutputDir(sessionId: string): void {
+  _sessionTaskOutputDirs.delete(sessionId);
+}
+
+/**
+ * Gets the task output directory.
+ * Prefers the session-scoped directory (explicit `sessionId` or current async
+ * `sessionIdContext`), falling back to the process-level directory.
+ */
+export function getTaskOutputDir(sessionId?: string): string {
+  const effectiveSessionId = sessionId ?? getSessionIdFromContext();
+  if (effectiveSessionId) {
+    const sessionDir = _sessionTaskOutputDirs.get(effectiveSessionId);
+    if (sessionDir !== undefined) {
+      return sessionDir;
+    }
+  }
   if (_taskOutputDir === undefined) {
     _taskOutputDir = join(os.tmpdir(), `${BRAND_CLI_SLUG}-tasks`);
   }
@@ -109,6 +137,7 @@ export function computeIsolatedTaskOutputDir(
 /** Test helper — clears the configured dir. */
 export function _resetTaskOutputDirForTest(): void {
   _taskOutputDir = undefined;
+  _sessionTaskOutputDirs.clear();
   _cachedBaseTmpDir = undefined;
 }
 
@@ -124,8 +153,8 @@ async function ensureOutputDir(
 /**
  * Get the output file path for a task.
  */
-export function getTaskOutputPath(taskId: string): string {
-  return join(getTaskOutputDir(), `${taskId}.output`);
+export function getTaskOutputPath(taskId: string, sessionId?: string): string {
+  return join(getTaskOutputDir(sessionId), `${taskId}.output`);
 }
 
 /**
@@ -133,6 +162,7 @@ export function getTaskOutputPath(taskId: string): string {
  *
  * Uses a flat array as a write queue processed by a single drain loop,
  * so each chunk can be GC'd immediately after its write completes.
+ * This avoids the memory retention problem of chained .then() closures.
  */
 export class DiskTaskOutput {
   #path: string;
@@ -143,8 +173,8 @@ export class DiskTaskOutput {
   #flushPromise: Promise<void> | null = null;
   #flushResolve: (() => void) | null = null;
 
-  constructor(taskId: string) {
-    this.#path = getTaskOutputPath(taskId);
+  constructor(taskId: string, sessionId?: string) {
+    this.#path = getTaskOutputPath(taskId, sessionId);
   }
 
   append(content: string): void {
@@ -182,7 +212,7 @@ export class DiskTaskOutput {
     while (true) {
       try {
         if (!this.#fileHandle) {
-          await ensureOutputDir();
+          await ensureOutputDir(dirname(this.#path));
           this.#fileHandle = await open(
             this.#path,
             process.platform === 'win32'

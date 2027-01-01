@@ -167,17 +167,15 @@ export class ManagedShellResultSession {
         'Original Shell execution was not committed before dispatch.',
       );
     }
-    const intent = this.session.authority
-      .eventsInSequenceRange(1, this.session.authority.committedSequence)
-      .find(
-        (event) =>
-          event.kind === 'tool.intent' &&
-          event.payload['executionCallId'] === capture.executionCallId &&
-          event.sequence <= checkpoint.identity.coveredSequence &&
-          event.subject?.type === 'activation' &&
-          event.subject.activationId === checkpoint.identity.activationId &&
-          (recovering || event.subject.epoch === this.activation.epoch),
-      );
+    const intent = this.session.authority.findLastEvent(
+      (event) =>
+        event.kind === 'tool.intent' &&
+        event.payload['executionCallId'] === capture.executionCallId &&
+        event.sequence <= checkpoint.identity.coveredSequence &&
+        event.subject?.type === 'activation' &&
+        event.subject.activationId === checkpoint.identity.activationId &&
+        (recovering || event.subject.epoch === this.activation.epoch),
+    );
     if (!intent) throw new Error('Original tool intent is missing.');
     if (modelCallId !== reference.callId) {
       const binding = checkpoint.runtime?.bindings.find(
@@ -304,7 +302,7 @@ export class ManagedShellResultSession {
     return this.acceptPrepared(identity, candidate, false);
   }
 
-  async acceptRecoveredCancelled(
+  async acceptRecovered(
     request: LocalShellCaptureRequest,
     modelCallId: string,
     candidate: ToolResultEnvelope | undefined,
@@ -315,13 +313,13 @@ export class ManagedShellResultSession {
     const envelope = parseToolResultEnvelope(candidate);
     const capture = envelope.capture;
     if (
-      envelope.executionStatus !== 'cancelled' ||
+      envelope.executionStatus === 'not_started' ||
       capture?.deliveryStatus !== 'blocked' ||
       (!capture.manifest &&
         (capture.captureStatus !== 'unavailable' ||
           capture.captureReason !== 'producer_lost'))
     ) {
-      throw new Error('Recovered Shell result is not a blocked cancellation.');
+      throw new Error('Recovered Shell result has no blocked capture.');
     }
     return this.acceptPrepared(
       identity,

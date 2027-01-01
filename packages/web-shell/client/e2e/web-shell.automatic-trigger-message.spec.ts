@@ -244,7 +244,7 @@ test('cron and loop prompts use compact expandable cards @smoke', async ({
   expect(pageErrors).toEqual([]);
 });
 
-test('preserves an unknown tasks-from source label @smoke', async ({
+test('preserves an unknown tasks-from source label', async ({
   page,
 }, testInfo) => {
   const content = 'Loop tick — tasks from an unrecognized future source';
@@ -266,7 +266,7 @@ test('preserves an unknown tasks-from source label @smoke', async ({
   ).toHaveText(content);
 });
 
-test('keeps complete runtime echoes readable on a narrow phone @smoke', async ({
+test('keeps complete runtime echoes readable on a narrow phone', async ({
   page,
 }, testInfo) => {
   const labels = [
@@ -323,7 +323,7 @@ test('keeps complete runtime echoes readable on a narrow phone @smoke', async ({
   });
 });
 
-test('canceling automatic-input edit restores the compact card @smoke', async ({
+test('canceling automatic-input edit restores the compact card', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1000, height: 800 });
@@ -419,7 +419,7 @@ async function expectAutomaticHeaderOnOneRow(card: Locator): Promise<void> {
   }
 }
 
-test('keeps the automatic-trigger calendar with its summary @smoke', async ({
+test('keeps the automatic-trigger calendar with its summary', async ({
   page,
 }, testInfo) => {
   await openFixture(page, String(testInfo.project.use.baseURL), [

@@ -8,7 +8,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
-test('returns real keyboard focus after sheet navigation and Escape @smoke', async ({
+test('returns real keyboard focus after sheet navigation and Escape', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

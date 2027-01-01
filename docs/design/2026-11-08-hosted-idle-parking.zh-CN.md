@@ -307,6 +307,8 @@ prompt 准入会对照 journal 去重，而已 park 的 Session 没有待处理�
 
      - 资源丢失时，失败的是某个 Turn，而不是 load 回 `409 hosted_turn_recovery_required`、reason 为 `restore_verification_failed`。
 
+   - (d) **跳过恢复不会再用到的已存模型请求。** 已完成。已存的模型请求只用于恢复未完成的 Turn，而每一份都包含到该轮为止的全部历史，所以总量随轮数按平方增长。因此 load 不再读取已完成 Turn 的模型请求。这类请求丢失或损坏时，load 不再失败，因为恢复本来就不会读取它们。未完成 Turn 的请求仍会校验。
+
    这些方案都不能让 load 与历史长度无关，因为 Session 需要的状态（它的消息和扩展记录）会随历史增长。它们降低的是每个历史 Turn 的成本。问题 5 问选哪些。
 
 4. **为没有 MCP、Hooks 或活动后台运行的 Session 实现 parking。** 包括：

@@ -194,20 +194,20 @@ describe('WorkspaceMenu', () => {
     await render(<WorkspaceMenu workspace={workspace} actions={actions} />);
     const items = await open();
     expect(labels(items)).toEqual([
+      'New session',
       'Copy path',
       'Open folder',
       'Open terminal',
-      'New session',
     ]);
     await act(async () => {
-      click(items[1]!);
+      click(items[2]!);
       await Promise.resolve();
     });
     expect(openFolder).toHaveBeenCalledTimes(1);
     // Selecting an item closes the menu; reopen for the next one.
     const reopened = await open();
     await act(async () => {
-      click(reopened[2]!);
+      click(reopened[3]!);
       await Promise.resolve();
     });
     expect(openTerminal).toHaveBeenCalledTimes(1);
@@ -277,9 +277,9 @@ describe('WorkspaceMenu', () => {
     );
     const items = await open();
     expect(onOpenChange).toHaveBeenLastCalledWith(true);
-    expect(labels(items)).toEqual(['Rename…', 'New worktree session']);
+    expect(labels(items)).toEqual(['New worktree session', 'Rename…']);
     await act(async () => {
-      click(items[0]!);
+      click(items[1]!);
     });
     expect(rename).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
@@ -342,32 +342,26 @@ describe('WorkspaceMenu', () => {
     expect(document.body.textContent).toContain('Manage');
   });
 
-  it('keeps the full action set in its documented order', async () => {
-    await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{
-          rename: vi.fn(),
-          copyPath: vi.fn(),
-          openFolder: vi.fn(),
-          openTerminal: vi.fn(),
-          newSession: vi.fn(),
-          newWorktreeSession: vi.fn(),
-          createGroup: vi.fn(),
-          openManagement: vi.fn(),
-          reload: vi.fn(),
-          remove: vi.fn(),
-        }}
-      />,
-    );
-    const items = await open();
-    expect(labels(items)).toEqual([
+  it('keeps the full action set in its documented order on desktop and touch', async () => {
+    const allActions: WorkspaceMenuActions = {
+      rename: vi.fn(),
+      copyPath: vi.fn(),
+      openFolder: vi.fn(),
+      openTerminal: vi.fn(),
+      newSession: vi.fn(),
+      newWorktreeSession: vi.fn(),
+      createGroup: vi.fn(),
+      openManagement: vi.fn(),
+      reload: vi.fn(),
+      remove: vi.fn(),
+    };
+    const expectedOrder = [
+      'New session',
+      'New worktree session',
       'Rename…',
       'Copy path',
       'Open folder',
       'Open terminal',
-      'New session',
-      'New worktree session',
       'Create group',
       'MCP',
       'Skills',
@@ -376,7 +370,12 @@ describe('WorkspaceMenu', () => {
       'Settings',
       'Reload runtime',
       'Remove workspace',
-    ]);
+    ];
+    await render(<WorkspaceMenu workspace={workspace} actions={allActions} />);
+    expect(labels(await open())).toEqual(expectedOrder);
+
+    await render(touchMenu(allActions));
+    expect(labels(await open())).toEqual(expectedOrder);
   });
 
   it('disables the trigger', async () => {

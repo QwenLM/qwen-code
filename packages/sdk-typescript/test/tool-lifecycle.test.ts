@@ -210,4 +210,37 @@ describe('tool lifecycle', () => {
       );
     expect(state.entries.size).toBe(256);
   });
+
+  it('forwards subagentId and caps oversized toolName on name-only lifecycle events', () => {
+    const longName = `mcp__server__${'a'.repeat(500)}`;
+    const events = normalizeDaemonEvent({
+      id: 1,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c',
+          _meta: {
+            parentToolCallId: 'parent-1',
+            toolLifecycle: {
+              ...started,
+              subagentId: 'subagent-9',
+              toolName: longName,
+            },
+          },
+        },
+      },
+    });
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'tool.update',
+        toolCallId: 'c',
+        subagentId: 'subagent-9',
+        parentToolCallId: 'parent-1',
+        nameOnly: true,
+        toolName: longName.slice(0, 256),
+      }),
+    ]);
+  });
 });

@@ -13,12 +13,30 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isMainModule, parseArgs, sha256File } from './release-script-utils.js';
 
+const EXACT_SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/;
+
+function isExactReleaseVersion(version) {
+  if (
+    typeof version !== 'string' ||
+    version.length === 0 ||
+    version.length > 256 ||
+    !EXACT_SEMVER_RE.test(version)
+  ) {
+    return false;
+  }
+  const dashIndex = version.indexOf('-');
+  const core = dashIndex === -1 ? version : version.slice(0, dashIndex);
+  for (const part of core.split('.')) {
+    if (Number(part) > Number.MAX_SAFE_INTEGER) return false;
+  }
+  return true;
+}
+
 export async function stageManagedRuntimeRelease({ jar, version, outDir }) {
-  // `semver` is only needed on the staging path, which runs in the build job
-  // with dependencies installed. The publish job runs the check paths from a
-  // sparse checkout with no install, so the dependency is loaded lazily here.
-  const { valid } = await import('semver');
-  if (valid(version) !== version)
+  // Keep staging dependency-free (Node built-ins only) so isolated build jobs
+  // and sparse workflow checkouts never depend on node_modules.
+  if (!isExactReleaseVersion(version))
     throw new Error('An exact CLI release version is required.');
   const input = fs.openSync(jar, 'r');
   try {

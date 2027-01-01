@@ -54,6 +54,11 @@ public final class WorkspaceToolProfiles {
         return isPublicShell(profile) || CONFINED_SHELL.equals(profile);
     }
 
+    public static boolean isFiles(String profile) {
+        return FILES.equals(profile) || FILES_V3.equals(profile)
+                || FILES_V4.equals(profile) || EXTERNAL_FILES.equals(profile);
+    }
+
     /** The external profiles: registered storage, one worker per Session. */
     public static boolean isExternal(String profile) {
         return EXTERNAL_FILES.equals(profile) || EXTERNAL_SHELL.equals(profile);
@@ -111,8 +116,7 @@ public final class WorkspaceToolProfiles {
         return session.workspace() != null
                 && hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
                 && (isExternal(session.toolProfile())
-                        ? "qwen-code".equals(session.agentId()) && session.agentDefinitionDigest() == null
-                                && session.publicChildAgentsVersion() == 0
+                        ? session.publicChildAgentsVersion() == 0
                         : FILES.equals(session.toolProfile()) || FILES_V3.equals(session.toolProfile())
                                 || FILES_V4.equals(session.toolProfile())
                         || isPublicShell(session.toolProfile()));
@@ -123,10 +127,19 @@ public final class WorkspaceToolProfiles {
     }
 
     /**
-     * The approval modes a profile may publish. Foreground Shell on registered
-     * storage needs a policy that actually asks, so the modes that never prompt
-     * are unavailable to it — including the deployment's configured default,
-     * not only an explicit selection. The files profile keeps every mode.
+     * Whether an external foreground Shell Session holding this mode requires
+     * Harness {@code external-shell-approval-selection/1} support.
+     */
+    public static boolean requiresExternalShellApprovalSelection(String profile, String mode) {
+        return isExternalShell(profile) && ("yolo".equals(mode) || "auto".equals(mode));
+    }
+
+    /**
+     * The baseline approval modes a profile may publish without Harness
+     * per-session approval-selection negotiation. Public and external Shell
+     * profiles default to asking modes ({@code default}, {@code auto-edit}) for
+     * deployment defaults and older Harness generations; file profiles keep
+     * every creation mode.
      */
     public static List<String> approvalModes(String profile) {
         return isPublicShell(profile) || isExternalShell(profile)
@@ -139,16 +152,17 @@ public final class WorkspaceToolProfiles {
      *
      * <p>Pinned AgentDefinitions expose only their compiled
      * {@code permission_policy.approval_mode}; creation cannot override it.
-     * Built-in public Shell sessions admit {@code yolo} only when Harness
-     * {@code approval-selection/1} is active; external foreground Shell always
-     * stays on asking modes ({@code default}, {@code auto-edit}).
+     * Built-in public Shell sessions admit {@code yolo} when Harness
+     * {@code approval-selection/1} is active; built-in external foreground
+     * Shell sessions admit {@code yolo} when Harness
+     * {@code external-shell-approval-selection/1} is active.
      */
     public static List<String> creationApprovalModes(String profile, boolean pinnedDefinition,
             String compiledApprovalMode, boolean approvalSelectionSupported) {
         if (pinnedDefinition) {
             return compiledApprovalMode == null ? List.of() : List.of(compiledApprovalMode);
         }
-        if (approvalSelectionSupported && isPublicShell(profile)) {
+        if (approvalSelectionSupported && (isPublicShell(profile) || isExternalShell(profile))) {
             return List.of("default", "auto-edit", "yolo");
         }
         return approvalModes(profile);
@@ -156,12 +170,13 @@ public final class WorkspaceToolProfiles {
 
     /**
      * The approval modes an eligible existing Workspace Session may switch to.
-     * External foreground Shell stays on asking modes ({@code default},
-     * {@code auto-edit}) even when classifier {@code auto} or Full Access
-     * selection is available elsewhere.
+     * When {@code externalShellFullApprovalSupported} is {@code false},
+     * external foreground Shell falls back to asking modes ({@code default},
+     * {@code auto-edit}) for older Harness generations.
      */
-    public static List<String> selectableApprovalModes(String profile, boolean autoSupported) {
-        if (isExternalShell(profile)) {
+    public static List<String> selectableApprovalModes(String profile, boolean autoSupported,
+            boolean externalShellFullApprovalSupported) {
+        if (isExternalShell(profile) && !externalShellFullApprovalSupported) {
             return approvalModes(profile);
         }
         return autoSupported
@@ -173,18 +188,30 @@ public final class WorkspaceToolProfiles {
      * The approval modes published by existing-Session readback
      * ({@code session-approval/query} and ACP config options). When approval
      * changes are unsupported, only the Session's current mode is reported.
-     * Otherwise consults {@link #selectableApprovalModes(String, boolean)} and
-     * keeps an already-selected {@code auto} mode listed after the Harness
-     * drops {@code auto} support: the WebShell approval contract requires the
-     * effective mode to be one of the available modes, while a change back to
-     * it is still refused with the mutation-eligible list.
+     * Otherwise consults {@link #selectableApprovalModes(String, boolean, boolean)}
+     * and keeps an already-selected mode listed even after the Harness drops
+     * {@code auto-approval/1} or {@code external-shell-approval-selection/1}:
+     * the WebShell approval contract requires the effective mode to be one of
+     * the available modes, while a change back to a withdrawn mode is still
+     * refused with the mutation-eligible list.
      */
     public static List<String> sessionApprovalModes(String profile, boolean supported,
-            boolean autoSupported, String currentMode) {
+            boolean autoSupported, boolean externalShellFullApprovalSupported, String currentMode) {
         if (!supported) {
             return currentMode == null ? List.of() : List.of(currentMode);
         }
-        return selectableApprovalModes(profile, autoSupported || "auto".equals(currentMode));
+        if (isExternalShell(profile) && !externalShellFullApprovalSupported) {
+            List<String> modes = approvalModes(profile);
+            if (currentMode == null || modes.contains(currentMode)) {
+                return modes;
+            }
+            return switch (currentMode) {
+                case "auto" -> List.of("default", "auto", "auto-edit");
+                case "yolo" -> List.of("default", "auto-edit", "yolo");
+                default -> modes;
+            };
+        }
+        return selectableApprovalModes(profile, autoSupported || "auto".equals(currentMode), true);
     }
 
     /**
@@ -202,14 +229,12 @@ public final class WorkspaceToolProfiles {
 
     /**
      * Whether an external profile that already holds this mode may keep it.
-     * Foreground Shell must not hold a mode that never prompts; external files
-     * is unconstrained, including the {@code auto} mode a live selection may
-     * install, which {@link #approvalModes} does not offer as a creation choice.
-     *
-     * <p>This is narrower than {@link #approvalModes} on purpose: it gates a
-     * stored mode on the external lane only, not the modes a caller may pick.
+     * Both external files and external foreground Shell admit all supported
+     * execution approval modes ({@code default}, {@code auto}, {@code auto-edit},
+     * {@code yolo}); Harness capability enforcement for non-asking modes on
+     * external Shell happens at dispatch and capability verification.
      */
     public static boolean admitsExternalApprovalMode(String profile, String mode) {
-        return !isExternalShell(profile) || approvalModes(profile).contains(mode);
+        return !isExternalShell(profile) || supportsApprovalMode(mode);
     }
 }

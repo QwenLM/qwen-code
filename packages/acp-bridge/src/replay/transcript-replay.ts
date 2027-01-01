@@ -5,6 +5,10 @@
  */
 
 import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
+import {
   parseHookLifecycle,
   type HookLifecycleEvent,
 } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -29,6 +33,12 @@ import {
   type TranscriptRecordInput,
   type TranscriptReplayGapInput,
 } from '@qwen-code/qwen-code-core/transcriptRecords';
+// Pure enum module so the browser replay bundle stays Node-free.
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import {
+  resolveBuiltinToolName,
+  ToolNames,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
 // Telemetry event names, matched against the `ui_telemetry` records this
 // module projects. Its own Node-free subpath: `constants.ts` imports nothing,
 // and core's `utils/` layer may not re-export a value from outside itself.
@@ -61,6 +71,10 @@ import type {
   SessionAgentTerminalStatus,
   ToolResultDisplay,
 } from '@qwen-code/qwen-code-core';
+import {
+  META_KEYS,
+  QWEN_AGENT_MESSAGE_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export const MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE =
   'Tool result missing from saved history; the previous run likely ended ' +
@@ -103,12 +117,30 @@ export interface PendingTranscriptToolCall {
   readonly toolLifecycleExecutionId?: string;
 }
 
+function pendingBuiltinName(pending: PendingTranscriptToolCall) {
+  const target = pending.resolvedToolName;
+  return target
+    ? (resolveBuiltinToolName(target) ??
+        resolveBuiltinToolName(target.toLowerCase()))
+    : resolveBuiltinToolName(pending.toolName);
+}
+
+const MAX_AMBIGUOUS_IDS = 32;
+const MAX_AMBIGUOUS_ID_LENGTH = 128;
+
 export interface TranscriptReplayStateV1 {
   readonly v: 1;
+  /** Forward cursor only. On overflow, do not bind any unmatched timing by ID. */
+  readonly ambiguousTimingIds?: readonly string[] | true;
   readonly pendingToolCalls: readonly PendingTranscriptToolCall[];
   readonly cumulativeUsage: TranscriptReplayUsageState;
   readonly goalState?: GoalSnapshotV2;
   readonly goalCause?: GoalStateCause;
+  readonly hasConversationContent?: boolean;
+  readonly lastModelId?: string;
+  readonly lastReasoningEffort?: string;
+  readonly hasRecordedSessionModel?: boolean;
+  readonly rewindRebindActive?: boolean;
 }
 
 export interface TranscriptReplayToolMetadata {
@@ -307,7 +339,9 @@ function buildUpdateMeta(
   const meta: Record<string, unknown> = {
     ...(options.extra ?? {}),
     ...(timestamp !== undefined ? { timestamp } : {}),
-    ...(Object.keys(qwenTranscript).length > 0 ? { qwenTranscript } : {}),
+    ...(Object.keys(qwenTranscript).length > 0
+      ? { [META_KEYS.transcript]: qwenTranscript }
+      : {}),
   };
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
@@ -569,8 +603,8 @@ export function createAgentRecordTranscriptUpdate(
       segmentId: runId ? `agent:${runId}` : `agent-record:${input.recordId}`,
       extra: {
         source: 'agent_message',
-        qwenAgentMessage: agentMeta,
-        qwenDiscreteMessage: true,
+        [QWEN_AGENT_MESSAGE_META_KEY]: agentMeta,
+        [META_KEYS.discreteMessage]: true,
       },
     });
   }
@@ -626,8 +660,8 @@ export function createAgentRecordTranscriptUpdate(
     segmentId: `mention:${input.recordId}`,
     extra: {
       source: 'agent_mention',
-      qwenAgentMessage: mentionMeta,
-      qwenDiscreteMessage: true,
+      [QWEN_AGENT_MESSAGE_META_KEY]: mentionMeta,
+      [META_KEYS.discreteMessage]: true,
     },
   });
 }
@@ -1170,6 +1204,7 @@ export function createTranscriptToolCallStartUpdate(
       ...options,
       extra: {
         toolName: options.toolName,
+        ...toolSkillActivation(options.toolName, options.args),
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
@@ -1320,6 +1355,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     PendingTranscriptToolCall
   >();
   private readonly usedToolCallIds = new Set<string>();
+  private ambiguousTimingIds: Set<string> | true = new Set();
   private readonly gapByChild = new Map<string, TranscriptReplayGapInput>();
   private readonly usage: {
     promptTokens: number;
@@ -1330,15 +1366,30 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   private finalized = false;
   private goalState: GoalSnapshotV2 | undefined;
   private goalCause: GoalStateCause | undefined;
+  private hasConversationContent = false;
+  private lastModelId: string | undefined;
+  private lastReasoningEffort: string | undefined;
+  private hasRecordedSessionModel = false;
+  private rewindRebindActive = false;
 
   constructor(private readonly options: TranscriptReplayMachineOptions) {
     const initialState = parseInitialState(
       options.initialState,
       options.onDiagnostic,
     );
+    const ambiguous = initialState.ambiguousTimingIds;
+    if (ambiguous) {
+      this.ambiguousTimingIds = ambiguous === true ? true : new Set(ambiguous);
+    }
     this.usage = { ...initialState.cumulativeUsage };
     this.goalState = initialState.goalState;
     this.goalCause = initialState.goalCause;
+    this.hasConversationContent = initialState.hasConversationContent === true;
+    this.lastModelId = initialState.lastModelId;
+    this.lastReasoningEffort = initialState.lastReasoningEffort;
+    this.hasRecordedSessionModel =
+      initialState.hasRecordedSessionModel === true;
+    this.rewindRebindActive = initialState.rewindRebindActive === true;
     for (const pending of initialState.pendingToolCalls) {
       this.pendingToolCalls.set(pending.callId, pending);
       this.usedToolCallIds.add(pending.callId);
@@ -1400,7 +1451,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         ? {
             extra: {
               source: 'realtime_voice',
-              qwenDiscreteMessage: true,
+              [META_KEYS.discreteMessage]: true,
             },
           }
         : {}),
@@ -1413,25 +1464,54 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           role: 'assistant',
           text: this.formatGap(gap),
           ...meta,
-          extra: { source: 'history_gap', qwenDiscreteMessage: true },
+          extra: { source: 'history_gap', [META_KEYS.discreteMessage]: true },
         }),
       );
     }
 
+    // `rewindRecording` and `restoreToolBranch` re-append the live
+    // session-model binding (directly or after the restored tool result and
+    // other metadata) so a cold restore still sees it. Those re-appends carry
+    // no transition metadata, so without this the inference in
+    // `projectSystemRecord` would rebuild the divider the rewind removed.
+    if (record.type === 'system' && record.subtype === 'rewind') {
+      this.rewindRebindActive = true;
+    } else if (record.type === 'user' || record.type === 'assistant') {
+      this.rewindRebindActive = false;
+    }
+    const isRewindRebind = this.rewindRebindActive;
+
     switch (record.type) {
       case 'user':
+        this.hasConversationContent = true;
         yield* this.projectUserRecord(record, emit, meta);
         break;
-      case 'assistant':
+      case 'assistant': {
+        this.hasConversationContent = true;
+        const assistantRecord = record as {
+          model?: unknown;
+          sessionModelId?: unknown;
+        };
+        // `model` is the serving model (may be a fallback); only
+        // `sessionModelId` reflects the live session binding.
+        const seedModel = (value: unknown): string =>
+          typeof value === 'string' ? value.trim() : '';
+        const seedModelId =
+          seedModel(assistantRecord.sessionModelId) ||
+          seedModel(assistantRecord.model);
+        if (!this.hasRecordedSessionModel && seedModelId) {
+          this.lastModelId = seedModelId;
+        }
         yield* this.projectAssistantRecord(record, emit, meta);
         break;
+      }
       case 'tool_result':
         if (!isInternalCodeModeToolResult(record)) {
           yield* this.projectToolResult(record, emit, meta);
         }
         break;
       case 'system':
-        yield* this.projectSystemRecord(record, emit, meta);
+        yield* this.projectSystemRecord(record, emit, meta, isRewindRebind);
         break;
       default:
         this.report(
@@ -1481,12 +1561,26 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   snapshot(): TranscriptReplayStateV1 {
     return {
       v: 1,
+      ...(this.ambiguousTimingIds === true
+        ? { ambiguousTimingIds: true as const }
+        : this.ambiguousTimingIds.size
+          ? { ambiguousTimingIds: [...this.ambiguousTimingIds] }
+          : {}),
       pendingToolCalls: [...this.pendingToolCalls.values()].map((pending) => ({
         ...pending,
       })),
       cumulativeUsage: { ...this.usage },
       ...(this.goalState ? { goalState: this.goalState } : {}),
       ...(this.goalCause ? { goalCause: this.goalCause } : {}),
+      ...(this.hasConversationContent ? { hasConversationContent: true } : {}),
+      ...(this.lastModelId ? { lastModelId: this.lastModelId } : {}),
+      ...(this.lastReasoningEffort
+        ? { lastReasoningEffort: this.lastReasoningEffort }
+        : {}),
+      ...(this.hasRecordedSessionModel
+        ? { hasRecordedSessionModel: true }
+        : {}),
+      ...(this.rewindRebindActive ? { rewindRebindActive: true } : {}),
     };
   }
 
@@ -1510,10 +1604,28 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       : [];
     const replayedInputAnnotations =
       savedInputAnnotationList.filter(isObjectRecord);
+    const omitted = payload?.['omittedArtifacts'];
+    const sessionArtifacts = Array.isArray(omitted)
+      ? omitted.flatMap((item: unknown) => {
+          if (!isObjectRecord(item)) return [];
+          const { title, artifactId, reason } = item;
+          return typeof title === 'string' &&
+            typeof artifactId === 'string' &&
+            typeof reason === 'string'
+            ? [{ title, metadata: { artifactId, portableStatus: reason } }]
+            : [];
+        })
+      : [];
+    const activation = record.subtype ? {} : recordedSkillActivation(payload);
     const userMeta: UpdateMetaOptions = {
       ...meta,
       extra: {
         ...meta.extra,
+        ...activation,
+        ...('skillActivation' in activation && record.promptId
+          ? { promptId: record.promptId }
+          : {}),
+        ...(sessionArtifacts.length ? { sessionArtifacts } : {}),
         ...(typeof record.daemonPromptId === 'string' &&
         record.daemonPromptId.trim().length > 0
           ? { promptId: record.daemonPromptId }
@@ -1548,7 +1660,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             extra: {
               ...userMeta.extra,
               source: 'mid_turn_message_injected',
-              qwenDiscreteMessage: true,
+              [META_KEYS.discreteMessage]: true,
             },
           }
         : userMeta;
@@ -1586,7 +1698,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
               ? {
                   extra: {
                     source: 'background_notification',
-                    qwenDiscreteMessage: true,
+                    [META_KEYS.discreteMessage]: true,
                     ...(backgroundTask ? { backgroundTask } : {}),
                   },
                 }
@@ -1830,9 +1942,36 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       );
     }
     const explicitCallId = extractToolResultCallId(record, result);
+    const pending = explicitCallId
+      ? this.findPendingCall(explicitCallId, toolName)
+      : undefined;
+    // A page can start at a result, and todo_write starts are intentionally omitted.
+    if (explicitCallId && !pending && toolName !== 'todo_write') {
+      this.report(
+        'ambiguous_tool_call_correlation',
+        'No matching pending tool call for this recorded result.',
+        record.uuid,
+        undefined,
+        false,
+      );
+    }
     const callId = explicitCallId
-      ? this.allocateToolCallId(explicitCallId, true)
+      ? (pending?.callId ?? this.allocateToolCallId(explicitCallId))
       : this.correlateResultCallId(toolName, record.uuid);
+    const closed = this.pendingToolCalls.get(callId);
+    if (
+      this.options.includeTiming &&
+      closed?.rawCallId &&
+      this.ambiguousTimingIds !== true
+    ) {
+      this.ambiguousTimingIds.add(closed.rawCallId);
+      if (
+        closed.rawCallId.length > MAX_AMBIGUOUS_ID_LENGTH ||
+        this.ambiguousTimingIds.size > MAX_AMBIGUOUS_IDS
+      ) {
+        this.ambiguousTimingIds = true;
+      }
+    }
     this.pendingToolCalls.delete(callId);
 
     const resultDisplay = result?.['resultDisplay'];
@@ -1884,6 +2023,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ? { agent: agentIdentityFromTaskExecution(resultDisplay) }
           : {}),
         ...meta,
+        ...(result?.['status'] === 'cancelled' && toolName.startsWith('mcp__')
+          ? { extra: { ...meta.extra, wasCancelled: true } }
+          : {}),
       }),
     );
 
@@ -1905,6 +2047,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     record: TranscriptRecordInput,
     emit: (update: SessionUpdate) => TranscriptReplayEmission,
     meta: UpdateMetaOptions,
+    isRewindRebind: boolean,
   ): Iterable<TranscriptReplayEmission> {
     if (record.subtype === 'ui_telemetry') {
       // Emitted in place, at the telemetry record's own position, rather than
@@ -2001,7 +2144,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           text: '',
           ...meta,
           extra: {
-            qwenDiscreteMessage: true,
+            [META_KEYS.discreteMessage]: true,
             promptCancelled: {
               promptId,
               cancelledAt,
@@ -2025,7 +2168,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ...meta,
           extra: {
             source: 'background_task_completed',
-            qwenDiscreteMessage: true,
+            [META_KEYS.discreteMessage]: true,
             ...(isObjectRecord(payload['backgroundTask'])
               ? { backgroundTask: payload['backgroundTask'] }
               : {}),
@@ -2051,8 +2194,22 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         );
         return;
       }
-      const callId = payload['callId'];
-      if (!this.pendingToolCalls.has(callId)) {
+      const agents = [...this.pendingToolCalls.values()].filter(
+        (pending) =>
+          (pending.rawCallId ?? pending.callId) === payload['callId'] &&
+          pendingBuiltinName(pending) === ToolNames.AGENT,
+      );
+      if (agents.length > 1) {
+        this.report(
+          'ambiguous_tool_call_correlation',
+          'Skipped subagent readiness matching multiple pending Agent calls.',
+          record.uuid,
+          'systemPayload.callId',
+        );
+        return;
+      }
+      const [pending] = agents;
+      if (!pending) {
         this.report(
           'orphan_agent_session_ready',
           'Skipped subagent readiness without a matching pending tool call.',
@@ -2063,7 +2220,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       }
       yield emit({
         sessionUpdate: 'tool_call_update',
-        toolCallId: callId,
+        toolCallId: pending.callId,
         _meta: buildUpdateMeta({
           ...meta,
           extra: {
@@ -2106,7 +2263,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             ...meta,
             extra: {
               source: 'goal_control',
-              'qwen.session.recordId': record.uuid,
+              [META_KEYS.recordId]: record.uuid,
             },
           }),
         );
@@ -2119,10 +2276,171 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           extra: {
             goalState: payload.snapshot,
             goalStatus,
-            'qwen.session.recordId': record.uuid,
+            [META_KEYS.recordId]: record.uuid,
           },
         }),
       );
+      return;
+    }
+    if (record.subtype === 'chat_compression') {
+      const payload = isObjectRecord(record.systemPayload)
+        ? record.systemPayload
+        : undefined;
+      const info = isObjectRecord(payload?.['info'])
+        ? payload['info']
+        : undefined;
+      if (
+        !info ||
+        info['compressionStatus'] !== CompressionStatus.COMPRESSED ||
+        info['triggerReason'] === 'manual'
+      ) {
+        return;
+      }
+      const originalTokenCount = info['originalTokenCount'];
+      const newTokenCount = info['newTokenCount'];
+      if (
+        typeof originalTokenCount !== 'number' ||
+        !Number.isInteger(originalTokenCount) ||
+        originalTokenCount < 0 ||
+        typeof newTokenCount !== 'number' ||
+        !Number.isInteger(newTokenCount) ||
+        newTokenCount < 0
+      ) {
+        return;
+      }
+      const originalTokenCountIsEstimated =
+        info['originalTokenCountIsEstimated'] === true;
+      const newTokenCountIsEstimated =
+        info['newTokenCountIsEstimated'] === true;
+      const warning =
+        typeof info['warning'] === 'string' && info['warning'].length > 0
+          ? info['warning']
+          : undefined;
+      const fromText = `${originalTokenCountIsEstimated ? '~' : ''}${originalTokenCount}`;
+      const toText = `${newTokenCountIsEstimated ? '~' : ''}${newTokenCount}`;
+      yield emit(
+        createTranscriptMessageUpdate({
+          role: 'assistant',
+          text:
+            `Context compressed (${fromText} -> ${toText}).` +
+            (warning ? `  \n⚠️ ${warning}` : ''),
+          ...meta,
+          extra: {
+            [META_KEYS.discreteMessage]: true,
+            source: 'chat_compression',
+            contextCompression: {
+              phase: 'done',
+              originalTokenCount,
+              newTokenCount,
+              originalTokenCountIsEstimated,
+              newTokenCountIsEstimated,
+              ...(warning ? { warning } : {}),
+            },
+          },
+        }),
+      );
+      return;
+    }
+    if (record.subtype === 'session_model') {
+      const payload = isObjectRecord(record.systemPayload)
+        ? record.systemPayload
+        : undefined;
+      const modelId =
+        typeof payload?.['modelId'] === 'string'
+          ? payload['modelId'].trim()
+          : '';
+      if (!modelId) return;
+      const readNonEmpty = (value: unknown): string | undefined =>
+        typeof value === 'string' && value.trim() ? value.trim() : undefined;
+      const explicitPrevModel = readNonEmpty(payload?.['previousModelId']);
+      const explicitPrevEffort = readNonEmpty(
+        payload?.['previousReasoningEffort'],
+      );
+      const explicitNextEffort = readNonEmpty(payload?.['nextReasoningEffort']);
+      const recordedEffort = readNonEmpty(payload?.['reasoningEffort']);
+      const effectivePrevModel =
+        explicitPrevModel ??
+        (this.hasConversationContent && !isRewindRebind
+          ? this.lastModelId
+          : undefined);
+      if (
+        this.hasConversationContent &&
+        !isRewindRebind &&
+        effectivePrevModel &&
+        effectivePrevModel !== modelId
+      ) {
+        yield emit(
+          createTranscriptMessageUpdate({
+            role: 'assistant',
+            text: `Model switched: ${modelId}`,
+            ...meta,
+            extra: {
+              [META_KEYS.discreteMessage]: true,
+              source: 'model_change',
+              modelChange: {
+                previousModelId: effectivePrevModel,
+                modelId,
+              },
+            },
+          }),
+        );
+      }
+      if (
+        this.hasConversationContent &&
+        !isRewindRebind &&
+        explicitNextEffort &&
+        explicitNextEffort !== explicitPrevEffort
+      ) {
+        yield emit(
+          createTranscriptMessageUpdate({
+            role: 'assistant',
+            text: explicitPrevEffort
+              ? `Thinking Effort: ${explicitPrevEffort} → ${explicitNextEffort}`
+              : `Thinking Effort: ${explicitNextEffort}`,
+            ...meta,
+            extra: {
+              [META_KEYS.discreteMessage]: true,
+              source: 'reasoning_effort_change',
+              reasoningEffortChange: {
+                ...(explicitPrevEffort ? { previous: explicitPrevEffort } : {}),
+                next: explicitNextEffort,
+              },
+            },
+          }),
+        );
+      } else if (
+        !explicitPrevModel &&
+        !isRewindRebind &&
+        this.hasConversationContent &&
+        this.lastModelId === modelId &&
+        (this.hasRecordedSessionModel || recordedEffort !== undefined) &&
+        recordedEffort !== this.lastReasoningEffort
+      ) {
+        const nextEffort = recordedEffort ?? 'default';
+        const prevEffort = this.lastReasoningEffort;
+        if (nextEffort !== prevEffort) {
+          yield emit(
+            createTranscriptMessageUpdate({
+              role: 'assistant',
+              text: prevEffort
+                ? `Thinking Effort: ${prevEffort} → ${nextEffort}`
+                : `Thinking Effort: ${nextEffort}`,
+              ...meta,
+              extra: {
+                [META_KEYS.discreteMessage]: true,
+                source: 'reasoning_effort_change',
+                reasoningEffortChange: {
+                  ...(prevEffort ? { previous: prevEffort } : {}),
+                  next: nextEffort,
+                },
+              },
+            }),
+          );
+        }
+      }
+      this.lastModelId = modelId;
+      this.lastReasoningEffort = explicitNextEffort ?? recordedEffort;
+      this.hasRecordedSessionModel = true;
       return;
     }
     if (record.subtype !== 'slash_command') return;
@@ -2205,11 +2523,31 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     return this.allocateToolCallId(`qwen-replay-tool:${recordId}:result`);
   }
 
-  private allocateToolCallId(candidate: string, reuse = false): string {
-    if (reuse && this.pendingToolCalls.has(candidate)) {
-      this.usedToolCallIds.add(candidate);
-      return candidate;
+  private findPendingCall(
+    recordedId: string,
+    toolName: string | undefined,
+    forTiming = false,
+  ): PendingTranscriptToolCall | undefined {
+    // Prefer exact spellings over legacy aliases when calls share a recorded ID.
+    let alias: PendingTranscriptToolCall | undefined;
+    for (const pending of this.pendingToolCalls.values()) {
+      if ((pending.rawCallId ?? pending.callId) !== recordedId) continue;
+      if (forTiming && pending.timingMatched) continue;
+      if (
+        !toolName ||
+        pending.toolName === toolName ||
+        pending.resolvedToolName === toolName
+      )
+        return pending;
+      const builtin = resolveBuiltinToolName(toolName);
+      if (builtin && pendingBuiltinName(pending) === builtin) {
+        alias ??= pending;
+      }
     }
+    return alias;
+  }
+
+  private allocateToolCallId(candidate: string): string {
     if (!this.usedToolCallIds.has(candidate)) {
       this.usedToolCallIds.add(candidate);
       return candidate;
@@ -2250,23 +2588,23 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     timing: TranscriptTimingMeta,
   ): TranscriptTimingMeta {
     if (timing.kind !== 'tool' || timing.callId === undefined) return timing;
-    if (isSubagentPromptId(timing.promptId)) return timing;
-    for (const pending of this.pendingToolCalls.values()) {
-      const recordedId = pending.rawCallId ?? pending.callId;
-      if (recordedId !== timing.callId || pending.timingMatched) continue;
+    if (timing.subagentId || isSubagentPromptId(timing.promptId)) return timing;
+    const pending = this.findPendingCall(timing.callId, timing.toolName, true);
+    if (!pending) {
+      // After a reused id closes, a late sample cannot safely name the first call.
       if (
-        timing.toolName !== undefined &&
-        pending.toolName !== timing.toolName &&
-        pending.resolvedToolName !== timing.toolName
+        this.ambiguousTimingIds !== true &&
+        !this.ambiguousTimingIds.has(timing.callId)
       )
-        continue;
-      this.pendingToolCalls.set(pending.callId, {
-        ...pending,
-        timingMatched: true,
-      });
-      return { ...timing, callId: pending.callId };
+        return timing;
+      const { callId: _callId, ...unpaired } = timing;
+      return unpaired;
     }
-    return timing;
+    this.pendingToolCalls.set(pending.callId, {
+      ...pending,
+      timingMatched: true,
+    });
+    return { ...timing, callId: pending.callId };
   }
 
   private resolveToolMetadata(
@@ -2355,16 +2693,13 @@ function withTranscriptSegmentId(
 ): SessionUpdate {
   const record = update as unknown as Record<string, unknown>;
   const meta = isObjectRecord(record['_meta']) ? record['_meta'] : undefined;
-  const transcript =
-    meta && isObjectRecord(meta['qwenTranscript'])
-      ? meta['qwenTranscript']
-      : undefined;
+  const transcript = meta?.[META_KEYS.transcript];
   return {
     ...record,
     _meta: {
       ...(meta ?? {}),
-      qwenTranscript: {
-        ...(transcript ?? {}),
+      [META_KEYS.transcript]: {
+        ...(isObjectRecord(transcript) ? transcript : {}),
         segmentId,
       },
     },
@@ -2373,7 +2708,9 @@ function withTranscriptSegmentId(
 
 function hasExplicitTranscriptSegmentId(update: SessionUpdate): boolean {
   const meta = (update as unknown as Record<string, unknown>)['_meta'];
-  const transcript = isObjectRecord(meta) ? meta['qwenTranscript'] : undefined;
+  const transcript = isObjectRecord(meta)
+    ? meta[META_KEYS.transcript]
+    : undefined;
   return (
     isObjectRecord(transcript) &&
     typeof transcript['segmentId'] === 'string' &&
@@ -2430,7 +2767,7 @@ function isTranscriptSegmentBoundary(update: SessionUpdate): boolean {
 function isTranscriptDiscreteMessage(update: SessionUpdate): boolean {
   const record = update as unknown as Record<string, unknown>;
   const meta = isObjectRecord(record['_meta']) ? record['_meta'] : undefined;
-  return meta?.['qwenDiscreteMessage'] === true;
+  return meta?.[META_KEYS.discreteMessage] === true;
 }
 
 function projectGoalControlCommand(
@@ -2632,8 +2969,22 @@ function parseInitialState(
       affectsCompleteness: true,
     });
   }
+  const ids = value['ambiguousTimingIds'];
   return {
     v: 1,
+    ...(ids !== undefined
+      ? {
+          ambiguousTimingIds:
+            Array.isArray(ids) &&
+            ids.length <= MAX_AMBIGUOUS_IDS &&
+            ids.every(
+              (id) =>
+                typeof id === 'string' && id.length <= MAX_AMBIGUOUS_ID_LENGTH,
+            )
+              ? ids
+              : (true as const),
+        }
+      : {}),
     pendingToolCalls,
     cumulativeUsage: validUsage
       ? {
@@ -2645,6 +2996,22 @@ function parseInitialState(
       : emptyUsage(),
     ...(goalState ? { goalState } : {}),
     ...(goalCause ? { goalCause } : {}),
+    ...(value['hasConversationContent'] === true
+      ? { hasConversationContent: true }
+      : {}),
+    ...(typeof value['lastModelId'] === 'string' && value['lastModelId'].trim()
+      ? { lastModelId: value['lastModelId'] }
+      : {}),
+    ...(typeof value['lastReasoningEffort'] === 'string' &&
+    value['lastReasoningEffort'].trim()
+      ? { lastReasoningEffort: value['lastReasoningEffort'] }
+      : {}),
+    ...(value['hasRecordedSessionModel'] === true
+      ? { hasRecordedSessionModel: true }
+      : {}),
+    ...(value['rewindRebindActive'] === true
+      ? { rewindRebindActive: true }
+      : {}),
   };
 }
 

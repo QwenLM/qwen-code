@@ -13,9 +13,11 @@ import type {
   SessionUsageTokens,
   SessionUsageToolMetrics,
 } from '../artifacts/tokenUsageTotals';
+import { isInternalTelemetryPromptId } from './managed-agent-provider';
 import type {
   ManagedDiagnosticActivityStats,
   ManagedDiagnosticStats,
+  ManagedSessionModelTelemetry,
 } from './managed-agent-provider';
 
 type ManagedModelBucket = NonNullable<
@@ -130,6 +132,15 @@ function bucketOutputSpeedWindow(
   | { totalOutputSpeedTokens: number; totalOutputSpeedDurationMs: number }
   | undefined {
   const { timing } = bucket;
+  if (
+    typeof timing.totalOutputSpeedTokens === 'number' &&
+    typeof timing.totalOutputSpeedDurationMs === 'number'
+  ) {
+    return {
+      totalOutputSpeedTokens: timing.totalOutputSpeedTokens,
+      totalOutputSpeedDurationMs: timing.totalOutputSpeedDurationMs,
+    };
+  }
   if (timing.ttftCount === 0 && timing.generationCount === 0) {
     return { totalOutputSpeedTokens: 0, totalOutputSpeedDurationMs: 0 };
   }
@@ -216,8 +227,19 @@ function bucketGenerationMetrics(
     totalTtftMs: bucket.timing.totalTtftMs,
     totalGenerationDurationMs: bucket.timing.totalGenerationMs,
     totalThroughputOutputTokens: bucket.timing.throughputOutputTokens,
+    ...(typeof bucket.timing.totalTimedGenerationMs === 'number'
+      ? { totalTimedGenerationDurationMs: bucket.timing.totalTimedGenerationMs }
+      : {}),
     ...(effective ?? {}),
   };
+}
+
+function resolvePromptCount(stats: ManagedDiagnosticStats): number {
+  return typeof stats.promptCount === 'number' &&
+    Number.isSafeInteger(stats.promptCount) &&
+    stats.promptCount >= 0
+    ? stats.promptCount
+    : 0;
 }
 
 /**
@@ -226,17 +248,18 @@ function bucketGenerationMetrics(
  *
  * Fails closed when statistics are unsupported, unrecorded, or carry no known
  * token counts. Uses `statistics.totals` so truncated or omitted per-model
- * breakdowns still report complete session totals, leaves `promptCount` at `0`
- * (Managed tracks LLM requests rather than user turns), and marks
- * `cacheHitUnknown` when cache counts are absent or only cover part of the
- * session's input tokens (matching {@link TokenUsagePanel}).
+ * breakdowns still report complete session totals, exposes the server's
+ * authoritative `promptCount` when present, and marks `cacheHitUnknown` when
+ * cache counts are absent or only cover part of the session's input tokens
+ * (matching {@link TokenUsagePanel}).
  */
 export function managedDiagnosticStatsToUsageSnapshot(
   stats: ManagedDiagnosticStats,
 ): SessionUsageStatsSnapshot {
+  const promptCount = resolvePromptCount(stats);
   const empty: SessionUsageStatsSnapshot = {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     models: {},
   };
   if (
@@ -267,7 +290,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
   }
   return {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     cacheHitUnknown,
     models,
   };
@@ -284,6 +307,7 @@ export interface ManagedUsagePanelLabels {
 export interface ManagedUsagePanelOptions {
   readonly activityStats?: ManagedDiagnosticActivityStats | null;
   readonly includeChildren?: boolean;
+  readonly modelTelemetry?: ManagedSessionModelTelemetry | null;
 }
 
 function bucketTokens(bucket: ManagedModelBucket): SessionUsageTokens {
@@ -331,6 +355,7 @@ function bucketFailures(
   const recentFailures = recent
     .filter((call) => call.outcome === 'error' && matches(call.modelKey))
     .map((call) => ({
+      executionId: call.executionId,
       at: call.at,
       kind:
         call.statusCode !== null
@@ -854,9 +879,10 @@ export function managedDiagnosticStatsToPanelSnapshot(
   labels?: ManagedUsagePanelLabels,
   options?: ManagedUsagePanelOptions,
 ): SessionUsagePanelSnapshot {
+  const promptCount = resolvePromptCount(stats);
   const empty: SessionUsagePanelSnapshot = {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     models: {},
   };
   const includeChildren = options?.includeChildren === true;
@@ -879,18 +905,6 @@ export function managedDiagnosticStatsToPanelSnapshot(
   if (totals.requests.total <= 0) {
     return empty;
   }
-  const models = projectModelBuckets(statistics, labels);
-  if (statistics.models.length === 0) {
-    models.totals = {
-      ...bucketMetrics(
-        totals,
-        statistics.recent,
-        () => true,
-        statistics.samplesTruncated,
-      ),
-      ...(labels?.aggregate ? { label: labels.aggregate } : {}),
-    };
-  }
   const sources = usableModelRollup
     ? projectRollupSources(usableModelRollup)
     : undefined;
@@ -912,9 +926,290 @@ export function managedDiagnosticStatsToPanelSnapshot(
     allowActivityRollup,
     modelRollupHasGaps,
   );
+  const isMultiChildSubtree =
+    usableModelRollup !== undefined &&
+    usableModelRollup.childSessionsIncluded > 0;
+  const usableModelTelemetry =
+    !isMultiChildSubtree &&
+    options?.modelTelemetry != null &&
+    options.modelTelemetry.schemaVersion === 1 &&
+    options.modelTelemetry.sessionId === stats.sessionId &&
+    options.modelTelemetry.recordCount > 0
+      ? options.modelTelemetry
+      : undefined;
+
+  // A longer recent window must not reintroduce auxiliary requests into the trend.
+  const excludedTimingIds = new Set(
+    usableModelTelemetry?.attempts
+      .filter(
+        ({ timingExcluded, promptId }) =>
+          timingExcluded ||
+          isInternalTelemetryPromptId(promptId) ||
+          promptId?.startsWith('generation:') ||
+          promptId?.startsWith('compress-'),
+      )
+      .map(({ executionId }) => executionId),
+  );
+  const recent = excludedTimingIds.size
+    ? statistics.recent.filter(
+        (call) =>
+          call.outcome !== 'success' ||
+          !excludedTimingIds.has(call.executionId),
+      )
+    : statistics.recent;
+  const models = projectModelBuckets({ ...statistics, recent }, labels);
+  if (statistics.models.length === 0) {
+    models.totals = {
+      ...bucketMetrics(totals, recent, () => true, statistics.samplesTruncated),
+      ...(labels?.aggregate ? { label: labels.aggregate } : {}),
+    };
+  }
+
+  const lookupOwn = <T>(
+    record: Readonly<Record<string, T>>,
+    key: string,
+  ): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
+
+  const sumFailureCounts = (byKind: Readonly<Record<string, number>>): number =>
+    Object.values(byKind).reduce(
+      (sum, count) => sum + (Number.isFinite(count) && count > 0 ? count : 0),
+      0,
+    );
+
+  const mergeFailureTelemetry = (
+    base: SessionUsageModelMetrics['failures'] | undefined,
+    incomingByKind: Readonly<Record<string, number>>,
+    incomingRecent: ReadonlyArray<{
+      executionId?: string;
+      at: number;
+      kind: string;
+      source?: string;
+    }>,
+  ): SessionUsageModelMetrics['failures'] | undefined => {
+    const baseTotal = base ? sumFailureCounts(base.byKind) : 0;
+    const incomingTotal = sumFailureCounts(incomingByKind);
+    if (incomingTotal === 0 && incomingRecent.length === 0) {
+      return undefined;
+    }
+    const baseIsWinner = !(incomingTotal >= baseTotal && incomingTotal > 0);
+    const byKind: Record<string, number> = Object.assign(
+      Object.create(null) as Record<string, number>,
+      baseIsWinner ? (base?.byKind ?? {}) : incomingByKind,
+    );
+    const winnerTotal = baseIsWinner ? baseTotal : incomingTotal;
+    const winnerRecent = baseIsWinner ? (base?.recent ?? []) : incomingRecent;
+    const loserRecent = baseIsWinner ? incomingRecent : (base?.recent ?? []);
+    const winnerExecutionIds = new Set(
+      winnerRecent
+        .map((item) => item.executionId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    // Only supplement from the losing side's recent samples when the winning
+    // side's recent window covers its entire cumulative total; otherwise a
+    // truncated winner window (e.g. snapshot recent capped at 20 vs cumulative
+    // byKind) cannot prove an older loser failure was not already counted.
+    const windowCoversWinner =
+      winnerTotal === 0 || winnerExecutionIds.size >= winnerTotal;
+    const unmatchedLoserIds = new Set<string>();
+    if (windowCoversWinner) {
+      for (const item of loserRecent) {
+        if (
+          !item.executionId ||
+          winnerExecutionIds.has(item.executionId) ||
+          unmatchedLoserIds.has(item.executionId)
+        ) {
+          continue;
+        }
+        unmatchedLoserIds.add(item.executionId);
+        byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
+      }
+    }
+    const loserTotal = baseIsWinner ? incomingTotal : baseTotal;
+    const loserIds = new Set(
+      loserRecent
+        .map((item) => item.executionId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    const loserMatchedCount = Array.from(loserIds).filter((id) =>
+      winnerExecutionIds.has(id),
+    ).length;
+    // byKind stays winner-only for unaccounted failures, so flag it as a lower
+    // bound whenever recent can surface loser failures byKind does not explain.
+    const byKindComplete =
+      (loserTotal === 0 && loserRecent.length === 0) ||
+      ((winnerTotal === 0 || winnerExecutionIds.size === winnerTotal) &&
+        loserRecent.length === loserIds.size &&
+        loserMatchedCount + unmatchedLoserIds.size >= loserTotal);
+    const recentByKey = new Map<
+      string,
+      {
+        executionId?: string;
+        at: number;
+        kind: string;
+        source?: string;
+      }
+    >();
+    const putRecent = (item: {
+      executionId?: string;
+      at: number;
+      kind: string;
+      source?: string;
+    }) => {
+      const key = item.executionId
+        ? `exec:${item.executionId}`
+        : `sample:${item.at}|${item.kind}|${item.source ?? ''}`;
+      recentByKey.set(key, { ...item });
+    };
+    for (const item of base?.recent ?? []) putRecent(item);
+    for (const item of incomingRecent) putRecent(item);
+    const recent = Array.from(recentByKey.values())
+      .sort((left, right) => left.at - right.at)
+      .slice(-50);
+    return {
+      byKind,
+      recent,
+      ...(byKindComplete ? {} : { truncated: true }),
+    };
+  };
+
+  let enrichedTimingFromTelemetry = false;
+  let mergedTotalsTimingTruncated = false;
+  if (usableModelTelemetry) {
+    const modelEntries = Object.entries(models);
+    for (const [modelKey, modelRow] of modelEntries) {
+      let nextTimingSamples: SessionUsageTimingSample[] | undefined;
+      let nextFailures: SessionUsageModelMetrics['failures'] | undefined;
+
+      if (modelKey === 'totals') {
+        const allMergedSamples = Object.values(
+          usableModelTelemetry.timingSamplesByModel,
+        )
+          .flat()
+          .sort((a, b) => a.at - b.at);
+        const mergedSamples = allMergedSamples.slice(-200);
+        if (
+          mergedSamples.length > 0 &&
+          mergedSamples.length >= (modelRow.timingSamples?.length ?? 0)
+        ) {
+          nextTimingSamples = mergedSamples.map((sample) => ({ ...sample }));
+          enrichedTimingFromTelemetry = true;
+          if (allMergedSamples.length > mergedSamples.length) {
+            mergedTotalsTimingTruncated = true;
+          }
+        }
+        const mergedByKind: Record<string, number> = Object.create(null);
+        const mergedRecent: Array<{
+          executionId?: string;
+          at: number;
+          kind: string;
+          source?: string;
+        }> = [];
+        for (const failure of Object.values(
+          usableModelTelemetry.failuresByModel,
+        )) {
+          for (const [kind, count] of Object.entries(failure.byKind)) {
+            mergedByKind[kind] = (mergedByKind[kind] ?? 0) + count;
+          }
+          for (const item of failure.recent) {
+            mergedRecent.push({ ...item });
+          }
+        }
+        mergedRecent.sort((a, b) => a.at - b.at);
+        nextFailures = mergeFailureTelemetry(
+          modelRow.failures,
+          mergedByKind,
+          mergedRecent,
+        );
+      } else {
+        const samples =
+          lookupOwn(usableModelTelemetry.timingSamplesByModel, modelKey) ??
+          (modelRow.label
+            ? lookupOwn(
+                usableModelTelemetry.timingSamplesByModel,
+                modelRow.label,
+              )
+            : undefined);
+        if (
+          samples &&
+          samples.length > 0 &&
+          samples.length >= (modelRow.timingSamples?.length ?? 0)
+        ) {
+          nextTimingSamples = samples.map((sample) => ({ ...sample }));
+          enrichedTimingFromTelemetry = true;
+        }
+
+        const failures =
+          lookupOwn(usableModelTelemetry.failuresByModel, modelKey) ??
+          (modelRow.label
+            ? lookupOwn(usableModelTelemetry.failuresByModel, modelRow.label)
+            : undefined);
+        if (failures) {
+          nextFailures = mergeFailureTelemetry(
+            modelRow.failures,
+            failures.byKind,
+            failures.recent,
+          );
+        }
+      }
+
+      if (nextTimingSamples !== undefined || nextFailures !== undefined) {
+        models[modelKey] = {
+          ...modelRow,
+          ...(nextTimingSamples !== undefined
+            ? { timingSamples: nextTimingSamples }
+            : {}),
+          ...(nextFailures !== undefined ? { failures: nextFailures } : {}),
+        };
+      }
+    }
+  }
+
+  const telemetryUsageHistoryRaw = usableModelTelemetry?.usageHistory;
+  const telemetryUsageHistory =
+    telemetryUsageHistoryRaw &&
+    Array.isArray(telemetryUsageHistoryRaw.minutes) &&
+    Array.isArray(telemetryUsageHistoryRaw.turns) &&
+    (telemetryUsageHistoryRaw.minutes.length > 0 ||
+      telemetryUsageHistoryRaw.turns.length > 0)
+      ? telemetryUsageHistoryRaw
+      : undefined;
+
+  const telemetryCoversAllRequests =
+    usableModelTelemetry !== undefined &&
+    usableModelTelemetry.recordCount >= totals.requests.total;
+  const adoptedTimingSampleCount = Object.values(models).reduce(
+    (sum, row) =>
+      sum + (row.api.totalRequests > 0 ? (row.timingSamples?.length ?? 0) : 0),
+    0,
+  );
+  let timingTruncationFields: {
+    timingSamplesTruncated?: true;
+    timingWindowSize?: number;
+  } = {};
+  if (enrichedTimingFromTelemetry && usableModelTelemetry) {
+    if (
+      usableModelTelemetry.timingSamplesTruncated ||
+      mergedTotalsTimingTruncated ||
+      !telemetryCoversAllRequests
+    ) {
+      timingTruncationFields = {
+        timingSamplesTruncated: true,
+        timingWindowSize:
+          adoptedTimingSampleCount > 0
+            ? adoptedTimingSampleCount
+            : statistics.recent.length,
+      };
+    }
+  } else if (statistics.samplesTruncated) {
+    timingTruncationFields = {
+      timingSamplesTruncated: true,
+      timingWindowSize: statistics.recent.length,
+    };
+  }
+
   return {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     // Session-wide "nothing reported cache" marker, including a session whose
     // requests all failed without usage. Partial coverage rides the per-bucket
     // flags instead, so a mixed session keeps its measured-denominator bar.
@@ -923,11 +1218,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
     models,
     ...(sources ? { sources } : {}),
     ...(toolTiming ?? {}),
-    ...(statistics.samplesTruncated
-      ? {
-          timingSamplesTruncated: true,
-          timingWindowSize: statistics.recent.length,
-        }
-      : {}),
+    ...(telemetryUsageHistory ? { usageHistory: telemetryUsageHistory } : {}),
+    ...timingTruncationFields,
   };
 }

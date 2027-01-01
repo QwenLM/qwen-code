@@ -8,20 +8,20 @@
 /**
  * @fileoverview Plan mode attachment generators.
  *
- * Four generators, each with a distinct responsibility:
+ * Plan reminders share the same history-based throttle on user prompts and
+ * tool continuations.
  *
  *   getPlanModeAttachments()          — periodic throttled reminder (plan_mode full/sparse)
  *   getPlanModeReentryAttachment()    — one-shot reentry notification (plan_mode_reentry)
  *   getPlanModeExitAttachment()       — one-shot exit notification (plan_mode_exit)
- *   getPlanModeInterTurnAttachment()  — lightweight sparse reminder between tool rounds
  *
  * Throttle / cycling rules (spec: plan-attachment-analysis.md §4.1):
  *   TURNS_BETWEEN_ATTACHMENTS     = 5   (human turns between injections)
  *   FULL_REMINDER_EVERY_N         = 5   (every 5th attachment is 'full', rest 'sparse')
  *
  * State ownership:
- *   - Turn counting / increment lives in getAttachments() (human-turn boundary),
- *     not inside generators, to keep generator side-effects minimal.
+ *   - Counts are derived from transcript messages, including after resume or
+ *     compaction; tool continuations do not increment them.
  *   - Mode lifecycle flags (exit, reentry) live in PlanStateManager (per-session).
  *   - Plan active state is read from PlanStateManager (the single source of
  *     truth); permission mode is not consulted, since plan is not a permission
@@ -75,18 +75,14 @@ export function getPlanModeAttachments(
   planStateManager: PlanStateManager,
   messages?: readonly Message[],
 ): PlanModeAttachment[] {
-  if (!externalCtx) return [];
   // Plan is an independent state; check planStateManager instead of permissionMode.
   if (!planStateManager.isActive) return [];
 
-  const plansDir = externalCtx.plansDir;
-  const sessionId = externalCtx.sessionId;
-  if (!plansDir || !sessionId) return [];
-
-  // ── Throttle: count human turns since last plan_mode or plan_mode_reentry ──
-  const { turnCount, foundPlanAttachment } =
-    countTurnsSinceLastPlanAttachment(messages);
+  // Switching back from a fileless plan requires fresh file instructions,
+  // even on a tool continuation within the usual five-prompt interval.
+  const { turnCount, foundPlanAttachment, fileless } = planHistory(messages);
   if (
+    !fileless &&
     foundPlanAttachment &&
     turnCount < PLAN_MODE_ATTACHMENT_CONFIG.TURNS_BETWEEN_ATTACHMENTS
   ) {
@@ -94,23 +90,17 @@ export function getPlanModeAttachments(
   }
 
   // ── Full/sparse cycling: count plan_mode attachments since last exit ──
-  // When no prior plan attachment exists this is unambiguously attachment #1;
-  // skip the second scan entirely.
-  const attachmentCount = foundPlanAttachment
-    ? countPlanAttachmentsSinceLastExit(messages) + 1
-    : 1;
+  const attachmentCount = countPlanAttachmentsSinceLastExit(messages) + 1;
   const reminderType: 'full' | 'sparse' =
+    fileless ||
     attachmentCount %
       PLAN_MODE_ATTACHMENT_CONFIG.FULL_REMINDER_EVERY_N_ATTACHMENTS ===
-    1
+      1
       ? 'full'
       : 'sparse';
 
-  const planFilePath = planStateManager.getPlanFilePath(
-    plansDir,
-    sessionId,
-    planScopedAgentId(ctx),
-  );
+  const planFilePath = resolvePlanFilePath(ctx, externalCtx, planStateManager);
+  if (!planFilePath) return [];
   const planExists = fileExistsSync(planFilePath);
   const availableAgentTypes = getAvailableAgentTypeNames(externalCtx);
 
@@ -122,8 +112,9 @@ export function getPlanModeAttachments(
       isSubAgent: !ctx.isMainAgent,
       planFilePath,
       planExists,
-      ...(ctx.config?.isAsyncUserInteractionEnabled() ? { asyncUserInteraction: true } : {}),
-      interviewPhase: planStateManager.interviewPhaseEnabled,
+      ...(ctx.config?.isAsyncUserInteractionEnabled()
+        ? { asyncUserInteraction: true }
+        : {}),
       phase4Variant: planStateManager.phase4Variant,
       ...(availableAgentTypes ? { availableAgentTypes } : {}),
     }),
@@ -136,26 +127,18 @@ export function getPlanModeAttachments(
  * Emit a one-shot plan_mode_reentry attachment when the user re-enters plan
  * mode after having previously exited it.
  *
- * Consumes the reentryPending flag from PlanStateManager (one-shot: returns
- * [] on all subsequent calls until enter() fires again after a new exit).
+ * Called only when the periodic reminder is due; emit alongside that reminder.
+ * The flag is consumed only once an existing plan file can be referenced.
  */
 export function getPlanModeReentryAttachment(
   ctx: AttachmentToolUseContext,
   externalCtx: AttachmentExternalContext | undefined,
   planStateManager: PlanStateManager,
 ): PlanModeReentryAttachment[] {
-  // Bail out WITHOUT consuming the flag so it can be retried on the next turn.
-  const plansDir = externalCtx?.plansDir;
-  const sessionId = externalCtx?.sessionId;
-  if (!plansDir || !sessionId) return [];
-
+  if (!planStateManager.isActive) return [];
+  const planFilePath = resolvePlanFilePath(ctx, externalCtx, planStateManager);
+  if (!planFilePath || !fileExistsSync(planFilePath)) return [];
   if (!planStateManager.consumeReentryFlag()) return [];
-
-  const planFilePath = planStateManager.getPlanFilePath(
-    plansDir,
-    sessionId,
-    planScopedAgentId(ctx),
-  );
 
   return [
     new PlanModeReentryAttachment({
@@ -173,33 +156,24 @@ export function getPlanModeReentryAttachment(
  * Consumes the exitAttachmentFlag from PlanStateManager.
  *
  * Race-condition guard: if the user re-entered plan mode before this turn ran
- * (permissionMode === 'plan'), we discard the flag and return [] to avoid
+ * (planStateManager.isActive), we discard the flag and return [] to avoid
  * sending a misleading "you have exited plan mode" message while still in it.
  */
 export function getPlanModeExitAttachment(
   ctx: AttachmentToolUseContext,
   externalCtx: AttachmentExternalContext | undefined,
   planStateManager: PlanStateManager,
+  messages?: readonly Message[],
 ): PlanModeExitAttachment[] {
-  if (!planStateManager.consumeExitAttachmentFlag()) return [];
-
+  const exitPending = planStateManager.consumeExitAttachmentFlag();
   // Plan state is managed by planStateManager, not by permissionMode value.
   if (planStateManager.isActive) return [];
-
-  const plansDir = externalCtx?.plansDir;
-  const sessionId = externalCtx?.sessionId;
-
-  let planFilePath = '';
-  let planExists = false;
-
-  if (plansDir && sessionId) {
-    planFilePath = planStateManager.getPlanFilePath(
-      plansDir,
-      sessionId,
-      planScopedAgentId(ctx),
-    );
-    planExists = fileExistsSync(planFilePath);
+  if (!exitPending && !planHistory(messages).foundPlanAttachment) {
+    return [];
   }
+  const planFilePath =
+    resolvePlanFilePath(ctx, externalCtx, planStateManager) ?? '';
+  const planExists = !!planFilePath && fileExistsSync(planFilePath);
 
   return [
     new PlanModeExitAttachment({
@@ -210,51 +184,22 @@ export function getPlanModeExitAttachment(
   ];
 }
 
-// ── getPlanModeInterTurnAttachment ────────────────────────────────────────────
-
-/**
- * Emit a plan_mode reminder between tool rounds (inter-turn).
- *
- * This is called by agent-loop after each tool-execution cycle to keep the model
- * aware it is still in plan mode, even deep into a long tool chain.
- *
- * Design constraints:
- *   - Does NOT touch throttle counters (those are human-turn only).
- *   - Reads the current plan-active state from getAttachments(), plus
- *     currentPlanFilePath and planModeJustEntered from ctx.
- *
- * Reminder type:
- *   - 'full'   when planModeJustEntered=true (first inter-turn after entering
- *              plan mode mid-turn via enter_plan_mode tool — model needs the
- *              complete 5-phase workflow instructions in the same turn)
- *   - 'sparse' for all subsequent inter-turn calls
- *
- * Returns [] when plan mode is not active.
- */
-export function getPlanModeInterTurnAttachment(
-  isPlanActive: boolean,
-  isMainAgent?: boolean,
-  planFilePath?: string,
-  justEntered?: boolean,
-  availableAgentTypes?: string[],
-  asyncUserInteraction = false,
-): PlanModeAttachment[] {
-  if (!isPlanActive) return [];
-
-  return [
-    new PlanModeAttachment({
-      type: 'plan_mode' as const,
-      reminderType: justEntered ? 'full' : 'sparse',
-      isActive: true,
-      isSubAgent: !isMainAgent,
-      planFilePath: planFilePath ?? '',
-      planExists: false,
-      ...(asyncUserInteraction ? { asyncUserInteraction: true } : {}),      ...(availableAgentTypes ? { availableAgentTypes } : {}),
-    }),
-  ];
-}
-
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+function resolvePlanFilePath(
+  ctx: AttachmentToolUseContext,
+  externalCtx: AttachmentExternalContext | undefined,
+  planStateManager: PlanStateManager,
+): string | undefined {
+  if (externalCtx?.plansDir && externalCtx.sessionId) {
+    return planStateManager.getPlanFilePath(
+      externalCtx.plansDir,
+      externalCtx.sessionId,
+      planScopedAgentId(ctx),
+    );
+  }
+  return ctx.currentPlanFilePath || undefined;
+}
 
 /**
  * Returns the agent ID to scope the plan file path to.
@@ -264,43 +209,41 @@ function planScopedAgentId(ctx: AttachmentToolUseContext): string | undefined {
   return ctx.isMainAgent ? undefined : ctx.agentId;
 }
 
-/**
- * Count human turns since the last plan_mode or plan_mode_reentry attachment.
- *
- * Iterates backwards from the end of messages[]. Counts non-tool-result user
- * messages as "human turns". Stops when it hits a plan_mode, plan_mode_reentry,
- * or plan_mode_exit attachment (the exit boundary prevents scanning the entire
- * history in sessions that left plan mode long ago).
- */
-function countTurnsSinceLastPlanAttachment(
-  messages: readonly Message[] | undefined,
-): {
-  turnCount: number;
-  foundPlanAttachment: boolean;
-} {
-  if (!messages || messages.length === 0) {
-    return { turnCount: 0, foundPlanAttachment: false };
-  }
-
+/** Reentry throttles reminders but does not itself define the plan format. */
+function planHistory(messages: readonly Message[] = []) {
   let turnCount = 0;
+  let foundPlanAttachment = false;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
-
     if (msg.type === 'attachment') {
-      const { type } = msg.attachment;
-      if (type === 'plan_mode' || type === 'plan_mode_reentry') {
-        return { turnCount, foundPlanAttachment: true };
+      if (msg.attachment.type === 'plan_mode_exit') break;
+      if (msg.attachment.type === 'plan_mode') {
+        return {
+          turnCount,
+          foundPlanAttachment: true,
+          fileless: msg.attachment['planFilePath'] === undefined,
+        };
       }
-      if (type === 'plan_mode_exit') break;
-    } else if (
-      msg.type === 'user' &&
-      !msg.sourceToolAssistantUUID // skip tool-result user messages
-    ) {
-      turnCount++;
+      if (msg.attachment.type === 'plan_mode_reentry')
+        foundPlanAttachment = true;
+      continue;
     }
+    if (foundPlanAttachment || msg.type !== 'user' || msg.isMeta) continue;
+    const content = msg.message.content;
+    if (
+      Array.isArray(content) &&
+      content.some(
+        (block) =>
+          typeof block === 'object' &&
+          block !== null &&
+          block.type === 'tool_result' &&
+          typeof block.tool_use_id === 'string',
+      )
+    )
+      continue;
+    turnCount++;
   }
-
-  return { turnCount, foundPlanAttachment: false };
+  return { turnCount, foundPlanAttachment, fileless: false };
 }
 
 /**

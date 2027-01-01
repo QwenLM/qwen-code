@@ -8,6 +8,49 @@ import { UsageHistory, UsageNavigation } from './UsageHistory';
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
+it('renders an em dash for unknown per-turn tools counts', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const base = { sessionId: 's', workspaceCwd: '/w' };
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <UsageHistory
+            status={{
+              ...base,
+              usageHistory: {
+                truncated: false,
+                minutes: [],
+                turns: [
+                  {
+                    turnId: 't-unknown-tools',
+                    startMs: 60000,
+                    requests: 1,
+                    errors: 0,
+                    slowestMs: 100,
+                  },
+                ],
+              },
+            }}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const details = container.querySelector('details')!;
+    act(() => {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    });
+    const cells = [...container.querySelectorAll('table tbody tr td')].map(
+      (cell) => cell.textContent,
+    );
+    expect(cells).toContain('—');
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('hides legacy data and links only matched turns; missing cache is not a miss', () => {
   const container = document.createElement('div');
   const root = createRoot(container);

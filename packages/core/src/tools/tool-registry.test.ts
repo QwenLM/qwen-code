@@ -26,6 +26,7 @@ import type { AnyDeclarativeTool, MediaPolicyToolDescriptor } from './tools.js';
 import { CHARS_PER_TOKEN } from '../services/tokenEstimation.js';
 
 import { McpClientManager } from './mcp-client-manager.js';
+import type { McpTransportPool } from './mcp-transport-pool.js';
 import {
   getAllMCPServerStatuses,
   MCPServerStatus,
@@ -217,6 +218,26 @@ describe('ToolRegistry', () => {
       'list_directory',
       'read_file',
     ]);
+  });
+
+  it('carries MCP Events only on the main agent registry', async () => {
+    const config = new Config({
+      ...baseConfigParams,
+      interactive: true,
+      mcpEvents: true,
+    });
+    const main = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+    });
+    const subagent = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+      forSubAgent: true,
+    });
+
+    expect(main.mcpEvents).toBe(true);
+    expect(main.getAllToolNames()).toContain('mcp_events');
+    expect(subagent.mcpEvents).toBe(false);
+    expect(subagent.getAllToolNames()).not.toContain('mcp_events');
   });
 
   beforeEach(() => {
@@ -445,6 +466,9 @@ describe('ToolRegistry', () => {
       const uri = 'ui://qwen-code-generated-ui/view-v1.html';
       const bootstrap = new Config(baseConfigParams);
       let enabled = true;
+      vi.spyOn(config, 'getMcpTransportPool').mockReturnValue({
+        connectionOf: () => undefined,
+      } as unknown as McpTransportPool);
       vi.spyOn(config, 'isBundledGeneratedUiServer').mockImplementation(
         (name) => name === 'generated-ui',
       );

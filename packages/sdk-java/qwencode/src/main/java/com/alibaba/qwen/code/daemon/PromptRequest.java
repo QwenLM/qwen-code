@@ -48,6 +48,7 @@ public final class PromptRequest {
     Map<String, Object> toJson() {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("prompt", content);
+        result.put("_meta", Map.of("qwen.clientType", "sdk"));
         if (deadlineMillis != null) {
             result.put("deadlineMs", deadlineMillis);
         }

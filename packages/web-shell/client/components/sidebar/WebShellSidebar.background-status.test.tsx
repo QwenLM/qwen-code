@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { getByRole } from '@testing-library/dom';
+import { fireEvent, getByRole } from '@testing-library/dom';
 import {
   createSidebarMocks,
   DAEMON_APPROVAL_MODES,
@@ -189,8 +189,11 @@ describe('WebShellSidebar background status readability', () => {
     const row = findRow('PR Watch Background');
     expect(row).toBeDefined();
     expect(
-      row!.querySelector('[data-web-shell-session-background-running]'),
-    ).not.toBeNull();
+      row!.querySelector('[data-web-shell-session-status-icon="background"]'),
+    ).toBeNull();
+    expect(
+      row!.querySelectorAll('[aria-label*="Background tasks running"]'),
+    ).toHaveLength(1);
     const tag = row!.querySelector(
       '[data-web-shell-session-background-tag="background-only"]',
     );
@@ -244,7 +247,15 @@ describe('WebShellSidebar background status readability', () => {
       hasRunningBackgroundTasks: true,
       isWaitingForPermission: true,
     };
-    active.sessions = [concurrentSession, approvalSession];
+    const retryingSession = {
+      sessionId: 'retrying-1',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Retrying Plus BG',
+      hasActivePrompt: true,
+      hasRunningBackgroundTasks: true,
+      retryStatus: { attempt: 1, maxRetries: 5, statusCode: 429 },
+    };
+    active.sessions = [concurrentSession, approvalSession, retryingSession];
     active.data = active.sessions;
 
     renderSidebar(
@@ -270,6 +281,20 @@ describe('WebShellSidebar background status readability', () => {
         ?.querySelector('[data-web-shell-session-running]')
         ?.getAttribute('aria-label'),
     ).toBe('Running');
+
+    // The retry label must win over the plain running name even though the
+    // trailing icon already names the background work.
+    const retryingRow = findRow('Retrying Plus BG');
+    expect(
+      retryingRow
+        ?.querySelector('[data-web-shell-session-retrying]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Retrying (1/5 · 429)');
+    expect(
+      retryingRow?.querySelector(
+        '[data-web-shell-session-background-tag="concurrent"]',
+      ),
+    ).not.toBeNull();
 
     const approvalRow = findRow('Needs Approval BG');
     expect(
@@ -307,23 +332,66 @@ describe('WebShellSidebar background status readability', () => {
         hasTurnError: true,
         activeWorkState: 'idle' as const,
       };
-      active.sessions = [bgOnly, approval, errored];
+      const parallel = {
+        ...bgOnly,
+        sessionId: 'parallel',
+        displayName: 'Detailed Parallel',
+        hasActivePrompt: true,
+      };
+      active.sessions = [bgOnly, approval, errored, parallel];
       active.data = active.sessions;
+      connection.sessionId = bgOnly.sessionId;
 
       renderSidebar({ containerWidth: 260 }, 'en');
       await flushSidebar();
 
-      const bgRow = findRow('Detailed BG Only');
+      const parallelRow = findRow('Detailed Parallel')!;
+      expect(getByRole(parallelRow, 'img', { name: 'Running' })).toBeTruthy();
       expect(
-        bgRow?.querySelector(
-          '[data-web-shell-session-background-tag="background-only"]',
+        getByRole(parallelRow, 'img', { name: 'Background tasks also running' })
+          .textContent,
+      ).toBeTruthy();
+      const bgRow = findRow('Detailed BG Only')!;
+      const backgroundIndicator = () =>
+        getByRole(bgRow, 'img', { name: /Background tasks running/ });
+      expect(
+        bgRow.querySelector(
+          '[data-web-shell-session-status-icon="background"]',
         ),
-      ).not.toBeNull();
+      ).toBeNull();
       expect(
-        bgRow?.querySelector(
+        backgroundIndicator().getAttribute(
+          'data-web-shell-session-background-tag',
+        ),
+      ).toBe('background-only');
+      expect(
+        bgRow.querySelector(
           '[data-web-shell-session-secondary-status="background"]',
         ),
       ).toBeNull();
+
+      act(() => {
+        fireEvent.dblClick(bgRow);
+      });
+      const editor = getByRole(bgRow, 'textbox', {
+        name: 'Rename: Detailed BG Only',
+      });
+      expect(
+        bgRow.querySelector('[data-web-shell-session-background-tag]'),
+      ).toBeNull();
+      expect(
+        backgroundIndicator().getAttribute(
+          'data-web-shell-session-status-icon',
+        ),
+      ).toBe('background');
+      act(() => {
+        fireEvent.keyDown(editor, { key: 'Escape' });
+      });
+      expect(
+        backgroundIndicator().getAttribute(
+          'data-web-shell-session-background-tag',
+        ),
+      ).toBe('background-only');
 
       // Attention suppresses the tag, so the secondary pill must survive.
       const approvalRow = findRow('Detailed Approval BG');

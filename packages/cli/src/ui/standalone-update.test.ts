@@ -543,6 +543,7 @@ describe('standalone-update', () => {
     const filename = 'qwen-code-linux-x64.tar.gz';
     const bunFilename = 'qwen-code-linux-x64-opentui-preview.tar.gz';
     const aotFilename = 'qwen-code-linux-x64-bun-aot-preview.tar.gz';
+    const arm64AotFilename = 'qwen-code-linux-arm64-bun-aot-preview.tar.gz';
     let standaloneDir: string;
     let originalManifest: string;
 
@@ -702,6 +703,7 @@ describe('standalone-update', () => {
         filename,
         bunFilename,
         aotFilename,
+        arm64AotFilename,
       ];
       mockFetch.mockImplementation(async (url: string) => {
         if (servedFilenames.some((name) => url.endsWith(`/${name}`))) {
@@ -844,6 +846,32 @@ describe('standalone-update', () => {
       await expect(pending.activate()).rejects.toThrow('does not match');
       expectInstallationPreserved(original);
     });
+
+    it.each([prepareStandaloneUpdate, performStandaloneUpdate])(
+      'uses the linux-arm64 AOT preview release for %s',
+      async (update) => {
+        vi.stubEnv('QWEN_UPDATE_BASE_URL', baseUrl);
+        const original = JSON.stringify({
+          runtime: 'bun',
+          flavor: 'bun-aot-preview',
+          target: 'linux-arm64',
+          version: '0.1.0',
+        });
+        fs.writeFileSync(path.join(standaloneDir, 'manifest.json'), original);
+        await serveArchive({ badChecksum: true });
+
+        await expect(update(standaloneDir, '1.2.3')).rejects.toThrow(
+          'Checksum mismatch',
+        );
+        const release = `${baseUrl}/bun-aot-preview-v1.2.3`;
+        expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+          `${release}/${arm64AotFilename}`,
+          `${release}/SHA256SUMS`,
+          `${release}/SHA256SUMS.sig`,
+        ]);
+        expectInstallationPreserved(original);
+      },
+    );
 
     it('retains the legacy Node fallback when the installed runtime is absent', async () => {
       await serveArchive();
@@ -1158,8 +1186,6 @@ describe('standalone-update', () => {
           installedManifest,
         );
         const backup = `${standaloneDir}.old`;
-        fs.mkdirSync(backup);
-        fs.writeFileSync(path.join(backup, 'sentinel'), 'backup');
         await serveArchive({
           runnable: true,
           runtime,
@@ -1169,6 +1195,10 @@ describe('standalone-update', () => {
             ? 'console.log("1.2.3");'
             : 'console.log("synthetic-secret-version");',
         });
+        fs.cpSync(path.join(tempDir, 'fixture', 'qwen-code'), backup, {
+          recursive: true,
+        });
+        fs.writeFileSync(path.join(backup, 'sentinel'), 'backup');
         rmSyncFailures.smoke = true;
         try {
           if (valid) {
@@ -1872,6 +1902,17 @@ describe('standalone-update', () => {
         fs.writeFileSync(
           path.join(installed, 'manifest.json'),
           originalManifest,
+        );
+        vi.stubEnv('QWEN_HOME', path.join(testRoot, 'home'));
+        vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', undefined);
+        fs.mkdirSync(path.join(installed, 'lib'));
+        fs.writeFileSync(path.join(installed, 'lib', 'cli.js'), '');
+        fs.writeFileSync(
+          path.join(installed, 'lib', 'package.json'),
+          JSON.stringify({
+            managedRuntimeVersion: '0.1.0',
+            managedRuntimeAdoption: 1,
+          }),
         );
 
         await expect(performStandaloneUpdate(installed, '0.0.9')).resolves.toBe(

@@ -7,6 +7,7 @@ import {
   isInboundTaskRecord,
   isRecoverableInboundTask,
   mergeFanoutSlots,
+  normalizeInboundTaskSource,
   pruneCommentTimes,
   RECOVERY_YIELD_BUDGET,
   selectLegacyBoundTargets,
@@ -52,6 +53,57 @@ describe('inbound-task-helpers', () => {
       ).toBeUndefined();
       expect(admits).not.toHaveBeenCalled();
     });
+  });
+
+  describe('normalizeInboundTaskSource', () => {
+    it.each([
+      ['single comment', '42', ['C_42'], 'human-mention', 'automated'],
+      [
+        'one aggregate member',
+        'agg:abc',
+        ['C_42'],
+        'human-mention',
+        'automated',
+      ],
+      [
+        'mixed aggregate',
+        'agg:abc',
+        ['C_42', 'C_43'],
+        'human-mention',
+        'human-mention',
+      ],
+      ['unmarked legacy comment', '42', ['C_42'], undefined, undefined],
+    ] as const)(
+      'only corrects an attributable stored CI message (%s)',
+      (_label, messageId, dispatchedComments, inputSource, expected) => {
+        const task: InboundTaskRecord = {
+          version: 1,
+          id: 'ci-task',
+          createdAt: '2026-07-01T00:00:00.000Z',
+          updatedAt: '2026-07-01T00:00:00.000Z',
+          state: 'accepted',
+          issueNumber: 42,
+          source: { chatId: 'owner/repo', messageId },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'patrol',
+            senderName: 'Patrol',
+            chatId: 'owner/repo',
+            messageId,
+            text: 'please check',
+            isGroup: true,
+            isMentioned: true,
+            isReplyToBot: false,
+            ...(inputSource ? { inputSource } : {}),
+          },
+          dedupe: { dispatchedComments: [...dispatchedComments] },
+        };
+
+        expect(
+          normalizeInboundTaskSource(task, 'PaTrOl').envelope?.inputSource,
+        ).toBe(expected);
+      },
+    );
   });
 
   describe('yieldToEventLoop', () => {
@@ -218,6 +270,16 @@ describe('inbound-task-helpers', () => {
         }),
       ).toBe(true);
       expect(isInboundTaskRecord({ ...valid, envelope })).toBe(true);
+      const legacyTask = {
+        ...valid,
+        envelope: { ...envelope, automated: true },
+      };
+      if (!isInboundTaskRecord(legacyTask))
+        throw new Error('Legacy task was rejected');
+      expect(normalizeInboundTaskSource(legacyTask).envelope).toEqual({
+        ...envelope,
+        inputSource: 'automated',
+      });
       // Out-of-vocabulary roles fail closed: an admitted 'reviw' role would
       // never match markFanoutSlotCompleted, leaving the slot reconstructable.
       expect(

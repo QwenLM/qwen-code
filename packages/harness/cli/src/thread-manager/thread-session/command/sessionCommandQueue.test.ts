@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   _resetQueueForTest,
+  enqueue,
   getCommandQueue,
   type InboundUserMessage,
 } from '@qwen-code/core';
@@ -33,6 +34,25 @@ describe('SessionCommandQueue', () => {
     _resetQueueForTest();
     queueA = new SessionCommandQueue(SESSION_A);
     queueB = new SessionCommandQueue(SESSION_B);
+  });
+
+  it('keeps a descendant exit separate from a Bash completion already sent to the SDK', () => {
+    const notice = {
+      commandMode: 'task-notification',
+      priority: 'next',
+      sessionId: SESSION_A,
+      origin: { kind: 'task-notification', taskType: 'local_bash' },
+    } as const;
+    enqueue({
+      ...notice,
+      prompt: 'shell completed',
+      origin: { ...notice.origin, producer: 'session-task' },
+    });
+    enqueue({ ...notice, prompt: 'descendants exited' });
+
+    const first = queueA.dequeueNext()!;
+    expect(queueA.batchShellNotifications(first).prompt).toBe('shell completed');
+    expect(queueA.dequeueNext()?.prompt).toBe('descendants exited');
   });
 
   describe('toCommand', () => {
@@ -248,6 +268,50 @@ describe('SessionCommandQueue', () => {
       queueA.dequeueNext();
       queueA.prune();
 
+      expect(queueA.originalMessage(command)).toBeUndefined();
+    });
+  });
+
+  describe('updateByQueueId / cancelByQueueId', () => {
+    it('updateByQueueId 同步更新底层队列正文与原始帧缓存并保留私有字段', () => {
+      const command = queueA.enqueueMessage(
+        userMessage('before', {
+          uuid: 'u-edit',
+          extra_headers: { 'x-trace': 't-1' },
+        }),
+      );
+      const nextContent = [{ type: 'text' as const, text: 'after' }];
+
+      expect(queueA.updateByQueueId(command.queueId!, nextContent)).toBe(true);
+      expect(getCommandQueue()[0]?.prompt).toEqual(nextContent);
+      expect(queueA.originalMessage(command)).toMatchObject({
+        uuid: 'u-edit',
+        extra_headers: { 'x-trace': 't-1' },
+        message: { role: 'user', content: nextContent },
+      });
+    });
+
+    it('updateByQueueId 隔离不同会话且在出队后返回 false', () => {
+      const command = queueA.enqueueMessage(userMessage('a', { uuid: 'u-a' }));
+      expect(queueB.updateByQueueId(command.queueId!, 'hijack')).toBe(false);
+      expect(getCommandQueue()[0]?.prompt).toEqual([{ type: 'text', text: 'a' }]);
+
+      queueA.dequeueNext();
+      expect(queueA.updateByQueueId(command.queueId!, 'late')).toBe(false);
+    });
+
+    it('cancelByQueueId 按 queueId 移除并释放映射且隔离会话', () => {
+      const command = queueA.enqueueMessage(userMessage('a', { uuid: 'u-a' }));
+      expect(queueB.cancelByQueueId(command.queueId!)).toEqual({
+        cancelled: false,
+      });
+      expect(getCommandQueue()).toHaveLength(1);
+
+      expect(queueA.cancelByQueueId(command.queueId!)).toEqual({
+        cancelled: true,
+        commandUuid: 'u-a',
+      });
+      expect(getCommandQueue()).toHaveLength(0);
       expect(queueA.originalMessage(command)).toBeUndefined();
     });
   });

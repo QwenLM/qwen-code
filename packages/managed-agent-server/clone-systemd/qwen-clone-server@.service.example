@@ -1,0 +1,15 @@
+# Not installable. Freeze externally before stopping any role (D69).
+[Unit]
+Description=Disabled Clone server reference (%i)
+RefuseManualStart=yes
+Requisite=qwen-clone-guard@%i.service qwen-clone-manager@%i.service qwen-clone-relay@%i.service
+After=qwen-clone-guard@%i.service qwen-clone-manager@%i.service qwen-clone-relay@%i.service
+
+[Service]
+Type=notify
+User=qwen-clone-server
+Group=qwen-clone-server
+Slice=qwenclone.slice
+Restart=no
+KillMode=control-group
+ExecStart=/usr/bin/false

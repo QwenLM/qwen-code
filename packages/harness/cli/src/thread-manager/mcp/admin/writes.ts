@@ -5,7 +5,7 @@
  */
 
 /**
- * Writes to the user-level `mcpServers`: validate, create (batch), update,
+ * Writes to user and project `mcpServers`: validate, create (batch), update,
  * delete and enable/disable.
  *
  * Every write runs inside the settings file lock and first compares the
@@ -14,21 +14,41 @@
  * Replacing an existing entry needs the `confirmToken` from validation, bound
  * to the version and the exact items.
  *
- * After writing, the pool is synced before the call returns, so a host can
- * query a server's tools right after adding it (bounded wait; a server still
- * connecting by then shows as `connecting`).
+ * User writes wait for a bounded pool sync. Project writes schedule connection
+ * and session updates in the background after the file is saved.
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { isRecord } from '@qwen-code/core';
-import type { SettingsMutationEditor } from '@qwen-code/resource';
+import {
+  clearProjectMcpJsonCache,
+  getProjectMcpWriteOptions,
+  isRecord,
+  type MCPServerConfig,
+} from '@qwen-code/core';
+import {
+  deleteCommentJsonProperty,
+  setCommentJsonProperty,
+  type LoadedSettings,
+  type SettingsMutationEditor,
+} from '@qwen-code/resource';
+import { configIssues } from '../../../config/mcpServerValidation.js';
+import { mutateSettingsFile } from '../../../config/settingsPersistence.js';
 import type { DaemonMcpContext } from './context.js';
+import type {
+  DaemonMcpEditItem,
+  DaemonMcpEditResultItem,
+} from './daemonMcpService.js';
 import { DaemonMcpError } from './errors.js';
+import type { ProjectPoolSync } from './projectPoolSync.js';
 import { describeUserMcpServer, type McpServerSummary } from './queries.js';
-import { parseServerId, userMcpServerId } from './serverIds.js';
+import {
+  parseServerId,
+  projectMcpServerId,
+  type ProjectMcpSource,
+  userMcpServerId,
+} from './serverIds.js';
 import {
   canonicalJson,
-  configIssues,
   mcpConfigVersion,
   rawUserMcpServers,
   requireReadable,
@@ -58,6 +78,7 @@ export interface McpValidateResult {
     readonly configKey: string;
     readonly ok: boolean;
     readonly issues: readonly string[];
+    readonly warnings?: readonly string[];
     readonly preview?: 'create' | 'replace' | 'update';
   }>;
   /** Present when the batch is valid and would replace an existing entry. */
@@ -88,7 +109,8 @@ export interface McpDeleteResult {
   readonly configVersion: string;
   /** The config key removed. */
   readonly deleted: string;
-  readonly credentialsDeleted: boolean;
+  /** Resolved before the write, so OAuth cleanup targets the deleted endpoint. */
+  readonly config?: MCPServerConfig;
 }
 
 export interface McpSetEnabledResult {
@@ -108,20 +130,32 @@ export function validateUserMcpServers(
   const current = rawUserMcpServers(
     requireReadable(context.readUserSettings()),
   );
-  const configVersion = mcpConfigVersion(current);
+  return validateMcpServers(current, items, now);
+}
+
+function validateMcpServers(
+  current: Record<string, unknown>,
+  items: readonly McpValidateItem[],
+  now: Clock,
+  project?: ProjectSettings,
+  warningsFor?: (configKey: string) => readonly string[] | undefined,
+): McpValidateResult {
+  const configVersion = project?.configVersion ?? mcpConfigVersion(current);
   const seen = new Set<string>();
   const results = items.map((item) => {
-    const issues = itemIssues(item, seen);
+    const issues = itemIssues(item, seen, project?.configIssues);
     const exists = Object.hasOwn(current, item.configKey);
     if (item.intent === 'update' && !exists) {
       issues.push(`MCP server "${item.configKey}" does not exist.`);
     }
     const preview: 'create' | 'replace' | 'update' =
       item.intent === 'update' ? 'update' : exists ? 'replace' : 'create';
+    const warnings = warningsFor?.(item.configKey);
     return {
       configKey: item.configKey,
       ok: issues.length === 0,
       issues,
+      ...(warnings?.length ? { warnings } : {}),
       ...(issues.length === 0 ? { preview } : {}),
     } as const;
   });
@@ -134,7 +168,7 @@ export function validateUserMcpServers(
     ...(valid && replaces
       ? {
           confirmToken: issueConfirmToken(
-            configVersion,
+            confirmationVersion(configVersion, project?.directory),
             items.filter((item) => item.intent === 'create'),
             now(),
           ),
@@ -257,10 +291,13 @@ export async function updateUserMcpServer(
 export async function deleteUserMcpServer(
   context: DaemonMcpContext,
   request: UserServerTarget & { readonly expectedVersion: string },
-): Promise<Omit<McpDeleteResult, 'credentialsDeleted'>> {
+): Promise<McpDeleteResult> {
   const configKey = configKeyOf(request);
-  const configVersion = await writeUserMcpServers(
-    context,
+  const settings = requireReadable(context.readUserSettings());
+  const config = settings.user.settings.mcpServers?.[configKey];
+  const configVersion = writeMcpServers(
+    settings,
+    'user',
     request.expectedVersion,
     (current, editor) => {
       if (!Object.hasOwn(current, configKey)) return notFound(configKey);
@@ -268,7 +305,8 @@ export async function deleteUserMcpServer(
       return undefined;
     },
   );
-  return { configVersion, deleted: configKey };
+  await context.syncPool();
+  return { configVersion, deleted: configKey, config };
 }
 
 /** Writes only `disabled`; config and credentials are kept. */
@@ -300,6 +338,308 @@ export async function setUserMcpServerEnabled(
   };
 }
 
+type ProjectSettings = ReturnType<ProjectPoolSync['readForEdit']>;
+type ProjectEditResult =
+  | Extract<DaemonMcpEditResultItem, { op: 'create' | 'update' }>
+  | { op: 'set_enabled'; serverId: string }
+  | {
+      op: 'delete';
+      deleted: string;
+      serverId: string;
+      config?: MCPServerConfig;
+    };
+
+export function validateProjectMcpServers(
+  view: ProjectSettings,
+  items: readonly DaemonMcpEditItem[],
+): McpValidateResult {
+  const { source, current, targets } = projectBatch(view, items);
+  const validation = targets.map(({ item, key: configKey }) => {
+    if (item.op === 'create') return { ...item, intent: 'create' as const };
+    if (item.op !== 'update') {
+      throw new DaemonMcpError(
+        'INVALID_CONFIG',
+        `"validate" accepts only create and update items; got "${item.op}".`,
+      );
+    }
+    return {
+      configKey,
+      intent: 'update' as const,
+      config: Object.hasOwn(current, configKey)
+        ? projectUpdateConfig(current[configKey], item, configKey)
+        : item.config,
+    };
+  });
+  return validateMcpServers(current, validation, Date.now, view, (key) => {
+    const winner = view.entries.find(
+      (entry) =>
+        entry.source !== source &&
+        !entry.shadowedBy &&
+        entry.registration.key.name === key,
+    );
+    return winner
+      ? [`MCP server "${key}" is shadowed by ${winner.configPath}.`]
+      : undefined;
+  });
+}
+
+export function applyProjectMcpServers(
+  view: ProjectSettings,
+  request: {
+    readonly expectedVersion?: string;
+    readonly confirmToken?: string;
+    readonly items: readonly DaemonMcpEditItem[];
+  },
+): { configVersion: string; results: ProjectEditResult[]; keys: string[] } {
+  const version = request.expectedVersion ?? view.configVersion;
+  if (
+    request.expectedVersion === undefined &&
+    request.items.some((item) => item.op !== 'set_enabled')
+  ) {
+    throw new DaemonMcpError(
+      'INVALID_CONFIG',
+      'expected_version is required for create/update/delete batches.',
+    );
+  }
+  if (version !== view.configVersion) throw versionConflict();
+  const { source, current, targets } = projectBatch(view, request.items);
+  const creates = request.items.filter((item) => item.op === 'create');
+  if (
+    creates.some(
+      (item) =>
+        item.onConflict === 'replace' && Object.hasOwn(current, item.configKey),
+    )
+  ) {
+    verifyConfirmToken(
+      request.confirmToken,
+      confirmationVersion(version, view.directory),
+      creates,
+      Date.now(),
+    );
+  }
+
+  const seen = new Set<string>();
+  const plan = targets.map(
+    ({
+      item,
+      key,
+    }): {
+      key: string;
+      result: ProjectEditResult;
+      config?: Record<string, unknown>;
+      enabled?: boolean;
+    } => {
+      const keyIssues = configKeyIssues(key, seen);
+      if (keyIssues.length) throw invalidConfig(key, keyIssues);
+      const serverId = projectMcpServerId(source, view.directory, key);
+      const exists = Object.hasOwn(current, key);
+      const old = current[key];
+      if (item.op === 'create') {
+        if (exists && item.onConflict !== 'replace') {
+          throw new DaemonMcpError(
+            'ALREADY_EXISTS',
+            `MCP server "${key}" already exists.`,
+          );
+        }
+        return {
+          key,
+          config: requireProjectConfig(view, key, item.config),
+          result: {
+            op: 'create',
+            configKey: key,
+            serverId,
+            action: exists ? 'replaced' : 'created',
+          },
+        };
+      }
+      if (!exists)
+        throw new DaemonMcpError(
+          'NOT_FOUND',
+          `Unknown project MCP server "${key}".`,
+        );
+      if (item.op === 'delete') {
+        const entry = view.entries.find(
+          (entry) =>
+            entry.source === source && entry.registration.key.name === key,
+        );
+        return {
+          key,
+          result: {
+            op: 'delete',
+            deleted: key,
+            serverId,
+            config: entry?.registration.config,
+          },
+        };
+      }
+      if (item.op === 'set_enabled') {
+        requireProjectConfig(view, key, old);
+        return {
+          key,
+          enabled: item.enabled,
+          result: { op: 'set_enabled', serverId },
+        };
+      }
+      return {
+        key,
+        config: requireProjectConfig(view, key, projectUpdateConfig(old, item, key)),
+        result: { op: 'update', serverId },
+      };
+    },
+  );
+  const path = view.paths[source];
+  let configVersion: string;
+  try {
+    const writeOptions = getProjectMcpWriteOptions(
+      view.directory,
+      path,
+      view.settings.user.path,
+    );
+    const written = mutateSettingsFile(path, (latest) => {
+      const fresh = view.reread();
+      if (!fresh.writable[source] || fresh.paths[source] !== path) {
+        throw new DaemonMcpError(
+          'INVALID_DIRECTORY',
+          'Unsafe project MCP target.',
+        );
+      }
+      const raw = latest['mcpServers'];
+      if (
+        mcpConfigVersion({
+          ...fresh.raw,
+          [source]: isRecord(raw) ? raw : {},
+        }) !== version
+      ) {
+        throw versionConflict();
+      }
+      let changed = false;
+      for (const { key, config, enabled } of plan) {
+        const field = ['mcpServers', key];
+        if (enabled !== undefined) field.push('disabled');
+        const value = enabled === false ? true : config;
+        const edited =
+          value === undefined
+            ? deleteCommentJsonProperty(latest, field)
+            : setCommentJsonProperty(latest, field, value);
+        changed ||= edited;
+      }
+      return changed;
+    }, writeOptions);
+    if (source === 'project-file') clearProjectMcpJsonCache(view.directory);
+    configVersion = mcpConfigVersion({
+      ...view.raw,
+      [source]: written.originalSettings['mcpServers'] ?? {},
+    });
+  } catch (error) {
+    if (error instanceof DaemonMcpError) throw error;
+    throw new DaemonMcpError(
+      'WRITE_FAILED',
+      'MCP settings could not be saved.',
+    );
+  }
+  return {
+    configVersion,
+    results: plan.map(({ result }) => result),
+    keys: plan.map(({ key }) => key),
+  };
+}
+
+/** The file lock and atomic rename cover exactly one file per batch. */
+function projectBatch(
+  view: ProjectSettings,
+  items: readonly DaemonMcpEditItem[],
+) {
+  requireItemCount(items.length);
+  const targets = items.map((item) => ({
+    item,
+    ...projectTarget(view, item),
+  }));
+  const source = targets[0]!.source;
+  if (targets.some((target) => target.source !== source)) {
+    throw new DaemonMcpError(
+      'INVALID_CONFIG',
+      'A project MCP edit batch must target a single file.',
+    );
+  }
+  if (!view.writable[source]) {
+    throw new DaemonMcpError('INVALID_DIRECTORY', 'Unsafe project MCP target.');
+  }
+  return { source, current: view.raw[source], targets };
+}
+
+function projectTarget(
+  view: ProjectSettings,
+  item: DaemonMcpEditItem,
+): { source: ProjectMcpSource; key: string } {
+  // Creates and legacy key-only edits always address the default settings file.
+  if (item.op === 'create') return { source: 'project', key: item.configKey };
+  const configKey = 'configKey' in item ? item.configKey : undefined;
+  if ((item.serverId === undefined) === (configKey === undefined)) {
+    throw new DaemonMcpError(
+      'INVALID_CONFIG',
+      'exactly one of server_id or config_key is required',
+    );
+  }
+  if (configKey !== undefined) {
+    if (
+      !Object.hasOwn(view.raw.project, configKey) &&
+      view.entries.some((entry) => entry.registration.key.name === configKey)
+    ) {
+      throw new DaemonMcpError(
+        'NOT_WRITABLE',
+        'Use server_id to edit a project MCP server outside the default settings file.',
+      );
+    }
+    return { source: 'project', key: configKey };
+  }
+  if (view.isPlugin(item.serverId!)) {
+    throw new DaemonMcpError('NOT_WRITABLE', 'Plugin MCP servers are read-only.');
+  }
+  const entry = view.entries.find(
+    (entry) =>
+      projectMcpServerId(
+        entry.source,
+        view.directory,
+        entry.registration.key.name,
+      ) === item.serverId,
+  );
+  if (!entry)
+    throw new DaemonMcpError('NOT_FOUND', 'Project MCP server not found.');
+  return { source: entry.source, key: entry.registration.key.name };
+}
+
+function projectUpdateConfig(
+  existing: unknown,
+  item: Extract<DaemonMcpEditItem, { op: 'update' }>,
+  configKey: string,
+): unknown {
+  if (!isRecord(item.config)) return item.config;
+  if (item.mode === 'replace') {
+    return {
+      ...item.config,
+      ...(isRecord(existing) && existing['disabled'] === true
+        ? { disabled: true }
+        : {}),
+    };
+  }
+  if (!isRecord(existing)) {
+    throw invalidConfig(configKey, [
+      'The entry is not an object; use mode "replace".',
+    ]);
+  }
+  return { ...existing, ...item.config };
+}
+
+function requireProjectConfig(
+  view: ProjectSettings,
+  key: string,
+  config: unknown,
+): Record<string, unknown> {
+  const issues = view.configIssues(key, config);
+  if (issues.length || !isRecord(config)) throw invalidConfig(key, issues);
+  return config;
+}
+
 // ── internals ──────────────────────────────────────────────────────────────
 
 /**
@@ -316,18 +656,29 @@ async function writeUserMcpServers(
   ) => DaemonMcpError | undefined,
 ): Promise<string> {
   const settings = requireReadable(context.readUserSettings());
+  const version = writeMcpServers(settings, 'user', expectedVersion, apply);
+  await context.syncPool();
+  return version;
+}
+
+function writeMcpServers(
+  settings: LoadedSettings,
+  scope: 'user' | 'project',
+  expectedVersion: string | undefined,
+  apply: (
+    current: Record<string, unknown>,
+    editor: SettingsMutationEditor,
+  ) => DaemonMcpError | undefined,
+): string {
   let failure: DaemonMcpError | undefined;
-  const written = settings.mutateScope('user', (editor) => {
+  const written = settings.mutateScope(scope, (editor) => {
     const raw = editor.get(['mcpServers']);
     const current = isRecord(raw) ? raw : {};
     if (
       expectedVersion !== undefined &&
       mcpConfigVersion(current) !== expectedVersion
     ) {
-      failure = new DaemonMcpError(
-        'VERSION_CONFLICT',
-        'MCP settings changed since they were read; reload and try again.',
-      );
+      failure = versionConflict();
       return;
     }
     failure = apply(current, editor);
@@ -339,9 +690,15 @@ async function writeUserMcpServers(
       'MCP settings could not be saved.',
     );
   }
-  const configVersion = mcpConfigVersion(rawUserMcpServers(settings));
-  await context.syncPool();
-  return configVersion;
+  const raw = settings[scope].originalSettings.mcpServers;
+  return mcpConfigVersion(isRecord(raw) ? raw : {});
+}
+
+function versionConflict(): DaemonMcpError {
+  return new DaemonMcpError(
+    'VERSION_CONFLICT',
+    'MCP settings changed since they were read; reload and try again.',
+  );
 }
 
 /** The config key a write targets; plugin servers are read-only. */
@@ -366,10 +723,11 @@ function configKeyOf(target: UserServerTarget): string {
 function itemIssues(
   item: { readonly configKey: string; readonly config: unknown },
   seen: Set<string>,
+  validate = configIssues,
 ): string[] {
   return [
     ...configKeyIssues(item.configKey, seen),
-    ...configIssues(item.configKey, item.config),
+    ...validate(item.configKey, item.config),
   ];
 }
 
@@ -421,6 +779,15 @@ function invalidConfig(configKey: string, issues: string[]): DaemonMcpError {
 
 type TokenItems = ReadonlyArray<{ configKey: string; config: unknown }>;
 
+function confirmationVersion(
+  version: string,
+  projectDirectory?: string,
+): string {
+  return projectDirectory === undefined
+    ? version
+    : `${projectDirectory}\0${version}`;
+}
+
 function tokenSubject(version: string, items: TokenItems, expiresAt: number) {
   const canonicalItems = items
     .map((item) => ({ k: item.configKey, c: item.config }))
@@ -455,13 +822,13 @@ function verifyConfirmToken(
       'Replacing an existing MCP server needs the confirm_token from validate.',
     );
   }
-  const [expiresAtText, signature] = token.split('.');
+  const [expiresAtText, signatureText] = token.split('.');
   const expiresAt = Number(expiresAtText);
-  const expected = sign(tokenSubject(version, items, expiresAt));
+  const signature = Buffer.from(signatureText ?? '');
+  const expected = Buffer.from(sign(tokenSubject(version, items, expiresAt)));
   const matches =
-    signature !== undefined &&
     signature.length === expected.length &&
-    timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+    timingSafeEqual(signature, expected);
   if (!matches || !Number.isFinite(expiresAt) || now > expiresAt) {
     throw new DaemonMcpError(
       'CONFIRM_EXPIRED',

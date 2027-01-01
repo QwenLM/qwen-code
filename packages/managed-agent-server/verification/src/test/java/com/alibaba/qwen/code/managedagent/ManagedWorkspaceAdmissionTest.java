@@ -293,7 +293,11 @@ class ManagedWorkspaceAdmissionTest {
                 tenant, "actor-a", "internal", "digest", "ignored", selection));
         assertThat(replay.replayed()).isTrue();
         assertThat(replay.sessionId()).isEqualTo(first.sessionId());
-        assertThat(changed.requireSession(tenant, first.sessionId())).isEqualTo(session);
+        // Message materialization refreshes lastActivity asynchronously.
+        assertThat(changed.requireSession(tenant, first.sessionId()))
+                .usingRecursiveComparison()
+                .ignoringFields("lastActivity")
+                .isEqualTo(session);
         assertRefused(() -> transaction.execute(status -> changed.insertInternalTeamLeadSessionCommand(
                 tenant, "actor-a", "fresh-disabled", "digest", null, selection)), "workspace_unavailable");
         assertRefused(() -> transaction.execute(status -> changed.insertInternalTeamLeadSessionCommand(
@@ -807,6 +811,21 @@ class ManagedWorkspaceAdmissionTest {
                         .principal(actor(tenant, "actor-a")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.default_workspace").value((Object) null));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\",\"includeRemoved\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.workspaceId").value("d-default"))
+                .andExpect(jsonPath("$.state").value("removed"))
+                .andExpect(jsonPath("$.canCreateSession").value(false));
         jdbc.update("DELETE FROM ma_workspace_access"
                         + " WHERE tenant_id = ? AND workspace_id = ?",
                 tenant, "b-visible");
@@ -829,11 +848,73 @@ class ManagedWorkspaceAdmissionTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].workspaceId")
-                        .value("c-readonly"))
-                .andExpect(jsonPath("$.data[1].workspaceId")
-                        .value("d-default"));
+                        .value("c-readonly"));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\"}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void webShellListFiltersRemovedBeforePagingWhilePublicListKeepsThem() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        register(tenant, "a-removed", "physical-a-removed");
+        register(tenant, "b-removed", "physical-b-removed");
+        register(tenant, "c-active", "physical-c-active");
+        register(tenant, "d-active", "physical-d-active");
+        register(tenant, "e-active", "physical-e-active");
+        register(tenant, "f-removed", "physical-f-removed");
+        for (String id : List.of("a-removed", "b-removed", "c-active", "d-active", "e-active", "f-removed")) {
+            grant(tenant, id, "actor-a", true);
+        }
+        jdbc.update("UPDATE ma_workspace SET state = 'REMOVED'"
+                + " WHERE tenant_id = ? AND workspace_id IN ('a-removed', 'b-removed', 'f-removed')", tenant);
+
+        var first = mvc.perform(post("/api/agent/web-shell/v1/workspaces/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"limit\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].workspaceId").value("c-active"))
+                .andExpect(jsonPath("$.data[1].workspaceId").value("d-active"))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andReturn();
+        String cursor = mapper.readTree(first.getResponse().getContentAsString()).get("nextCursor").asText();
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("limit", 2, "cursor", cursor))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].workspaceId").value("e-active"))
+                .andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.nextCursor").value((Object) null));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"limit\":4}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(3))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
+        mvc.perform(get("/v1/agents/workspaces")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .param("limit", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].id").value("a-removed"))
+                .andExpect(jsonPath("$.data[0].state").value("removed"))
+                .andExpect(jsonPath("$.data[1].id").value("b-removed"))
+                .andExpect(jsonPath("$.has_more").value(true));
     }
 
     @ParameterizedTest
@@ -2651,6 +2732,40 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     @Test
+    void freshWorkspaceTurnsUseTheSubmittersRoleInEachTenant() {
+        String tenantA = UUID.randomUUID().toString();
+        String tenantB = UUID.randomUUID().toString();
+        String sessionA = boundSession(tenantA);
+        String sessionB = boundSession(tenantB);
+        grant(tenantA, "ws-a", "actor-b", true);
+        grant(tenantB, "ws-a", "actor-b", false);
+        var enabled = boundServiceWithWorkingHarness();
+        var input = List.of(new InputBlock("text", "go"));
+        String turns = "SELECT turn_id FROM ma_turn WHERE tenant_id = ?";
+
+        assertRefused(() -> enabled.submitTurn(tenantA, "actor-b", "foreign", sessionB, input),
+                "session_not_found");
+        assertRefused(() -> enabled.submitTurn(tenantB, "actor-b", "reader", sessionB, input),
+                "session_operation_forbidden");
+        assertThat(jdbc.queryForList(turns, String.class, tenantA)).isEmpty();
+        assertThat(jdbc.queryForList(turns, String.class, tenantB)).isEmpty();
+        assertThat(store.findDispatchable(1000))
+                .noneMatch(target -> tenantA.equals(target.tenantId()) || tenantB.equals(target.tenantId()));
+
+        var first = enabled.submitTurn(tenantA, "actor-b", "submit", sessionA, input);
+        var second = enabled.submitTurn(tenantB, "actor-a", "submit", sessionB, input);
+        assertThat(first.replayed()).isFalse();
+        assertThat(second.replayed()).isFalse();
+        assertThat(jdbc.queryForList(turns, String.class, tenantA)).containsExactly(first.turnId());
+        assertThat(jdbc.queryForList(turns, String.class, tenantB)).containsExactly(second.turnId());
+        var targets = store.findDispatchable(1000);
+        assertThat(targets).anyMatch(target -> tenantA.equals(target.tenantId())
+                && sessionA.equals(target.sessionId()) && first.turnId().equals(target.turnId()));
+        assertThat(targets).anyMatch(target -> tenantB.equals(target.tenantId())
+                && sessionB.equals(target.sessionId()) && second.turnId().equals(target.turnId()));
+    }
+
+    @Test
     void sameKeySubmitReplayRequiresWorkspaceReadAccess() {
         String tenant = UUID.randomUUID().toString();
         String sessionId = boundSession(tenant);
@@ -2870,6 +2985,18 @@ class ManagedWorkspaceAdmissionTest {
         }
     }
 
+    // The dispatcher trusts this gate and does not read the worktree again after its claim.
+    @ParameterizedTest
+    @ValueSource(strings = {"PREPARING", "FAILED", "BLOCKED", "REMOVING", "REMOVED"})
+    void everyUnreadyWorktreeGatesTheClaim(String state) throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        var admission = boundServiceWithWorkingHarness().submitTurn(tenant, "actor-a", "initial", session,
+                List.of(new InputBlock("text", "go")));
+        persistWorktree(tenant, session, state);
+        assertThat(store.claimTurn(tenant, session, admission.turnId(), "owner", Duration.ofSeconds(30))).isEmpty();
+    }
+
     @Test
     void worktreePreparationGatesDispatchButPreservesCancellation() throws Exception {
         String tenant = UUID.randomUUID().toString();
@@ -2991,7 +3118,7 @@ class ManagedWorkspaceAdmissionTest {
         ManagedAgentStore gated = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, mapper,
                 Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         HarnessCoordinator noopCoordinator = new HarnessCoordinator(null,
-                null, null, null, null, Clock.systemUTC(),
+                null, null, null, Clock.systemUTC(),
                 new ManagedAgentProperties()) {
             @Override
             public void dispatch(String tenantId, String sessionId,

@@ -554,6 +554,47 @@ describe('HistoricalTranscriptPageTable', () => {
     });
   });
 
+  it('recovers past trailing metadata without following a backward cursor as newer', () => {
+    const table = new HistoricalTranscriptPageTable({
+      maxPages: 3,
+      maxRetainedBytes: 1024 * 1024,
+      materialize(events, ordinal) {
+        const ids = events.map(recordIdOf);
+        return {
+          blocks: [block(ids[0]!, ordinal)],
+          encounteredRecordIds: ids,
+          nextBlockOrdinal: ordinal + 1,
+        };
+      },
+    });
+    const target = table.admitAnchor(
+      1,
+      'turn',
+      's',
+      response(['turn'], {
+        targetRecordId: 'turn',
+        hasOlder: true,
+      }),
+    );
+    table.beginBoundaryLoad(target.rangeId, 'older');
+    table.admitBoundary(
+      target.rangeId,
+      'older',
+      's',
+      response(['answer', 'metadata'], {
+        hasMore: true,
+        nextCursor: 'backward',
+      }),
+    );
+    const snapshot = table.getSnapshot();
+    const older = snapshot.pages.get(snapshot.ranges[0]!.pageIds[0]!)!;
+    expect(older.lastRecordId).toBe('answer');
+    expect(older.newerRequest).toMatchObject({
+      kind: 'gap',
+      afterRecordId: 'metadata',
+    });
+  });
+
   it('filters overlapping records before materialization can merge them', () => {
     const table = new HistoricalTranscriptPageTable({
       maxPages: 5,

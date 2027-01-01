@@ -1,0 +1,336 @@
+/* Responsive plan-approval footer driven by container queries on ToolApproval's .approval card:
+   - Tier 1 (>= 560px): 1-row (config left, actions right)
+   - Tier 2 (420px-559px): 2-row 2x2 aligned grid (left col shorter ~35%, right col wider ~65%)
+   - Tier 3 (< 420px): 3-row (config row, full-width primary split, full-width continue planning) */
+
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--primary);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+}
+
+button.resetButton {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button.resetButton:hover:not(:disabled),
+button.resetButton:focus-visible {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+button.resetButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.footer {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.footerConfig {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+button.configTrigger {
+  min-width: 0;
+  max-width: 100%;
+}
+
+button.configTrigger > span:nth-last-child(2) {
+  display: block;
+}
+
+button.configTrigger > span:not(:nth-last-child(2)) {
+  flex-shrink: 0;
+}
+
+button.configTrigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.footerActions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+button.rejectBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  appearance: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+button.rejectBtn:hover:not(:disabled) {
+  background: var(--secondary);
+}
+
+button.rejectBtn:focus-visible {
+  outline: 2px solid var(--agent-blue-500, var(--primary));
+  outline-offset: 2px;
+}
+
+button.rejectBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.splitExec {
+  display: inline-flex;
+  flex-shrink: 0;
+  min-width: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+button.execPrimary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  appearance: none;
+}
+
+button.rejectBtn,
+button.execPrimary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+  white-space: normal;
+}
+
+button.execMenuTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--primary-foreground) 30%, transparent);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  appearance: none;
+}
+
+button.execPrimary:hover:not(:disabled),
+button.execMenuTrigger:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+button.execPrimary:focus-visible,
+button.execMenuTrigger:focus-visible {
+  outline: 2px solid var(--agent-blue-500, var(--primary));
+  outline-offset: -2px;
+}
+
+button.execPrimary:disabled,
+button.execMenuTrigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.menuContent {
+  width: min(296px, calc(100vw - 24px));
+  padding: 6px;
+}
+
+.menuHeader {
+  padding: 4px 8px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+}
+
+.menuItem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px;
+  border-radius: 7px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.menuItemActive {
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+}
+
+.menuItemTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.menuItemCheck {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.menuItemDesc {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+/* Tier 2: Asymmetric 2x2 aligned grid (left col shorter ~35%, right col wider ~65%) */
+@container approval-card (max-width: 559px) {
+  .footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .footerConfig,
+  .footerActions {
+    display: grid;
+    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
+    gap: 8px;
+    width: 100%;
+  }
+
+  .footerActions {
+    align-items: stretch;
+  }
+
+  button.configTrigger,
+  button.rejectBtn,
+  .splitExec {
+    width: 100%;
+  }
+
+  button.execPrimary {
+    flex: 1 1 auto;
+  }
+}
+
+/* Tier 3: Full-width 3-row layout */
+@container approval-card (max-width: 419px) {
+  .footerConfig {
+    display: grid;
+    grid-template-columns: fit-content(48%) minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .footerActions {
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .splitExec,
+  button.rejectBtn {
+    width: 100%;
+  }
+
+  button.execPrimary {
+    flex: 1 1 auto;
+  }
+
+  button.configTrigger,
+  button.rejectBtn,
+  button.execPrimary,
+  button.execMenuTrigger {
+    min-height: 40px;
+  }
+}
+
+@media (pointer: coarse) {
+  button.configTrigger,
+  button.rejectBtn,
+  button.resetButton,
+  button.execPrimary,
+  button.execMenuTrigger {
+    min-height: 44px;
+  }
+
+  button.resetButton,
+  button.execMenuTrigger {
+    min-width: 44px;
+  }
+}

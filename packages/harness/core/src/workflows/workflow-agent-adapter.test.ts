@@ -447,6 +447,44 @@ describe('invokeWorkflowAgent', () => {
     ).rejects.toThrow('maximum turns reached');
   });
 
+  it('treats maxTurns termination as a hard failure for programmatic workflow agents', async () => {
+    vi.mocked(runLocalAgentInvocation).mockResolvedValue({
+      taskId: 'task-1',
+      agentId: 'agent-1',
+      finalResult: 'incomplete json {',
+      terminateReason: AgentTerminateMode.MAX_TURNS,
+      terminationDetails: { maxTurns: 300 },
+      toolResult: {
+        llmContent: [{ text: 'Reached the maximum turn limit (300)...' }],
+        returnDisplay: 'incomplete json {',
+        toolUseResult: {
+          kind: 'agent-result',
+          agentId: 'agent-1',
+          agentType: 'general-purpose',
+          content: 'incomplete json {',
+          state: 'completed',
+          terminateReason: AgentTerminateMode.MAX_TURNS,
+          terminationDetails: { maxTurns: 300 },
+        },
+      },
+    });
+
+    await expect(
+      invokeWorkflowAgent({
+        config: createConfig([localAgent]),
+        ctx: createToolContext(),
+        invocation: {
+          index: 1,
+          label: 'text-agent',
+          prompt: 'return raw json',
+          type: 'general-purpose',
+        },
+      }),
+    ).rejects.toThrow(
+      'Reached the maximum turn limit (300); workflow agent did not finish.',
+    );
+  });
+
   it('allows StructuredOutput validation failures before one successful call', async () => {
     vi.mocked(runLocalAgentInvocation).mockImplementation(async (params) => {
       const structuredTool = params.additionalTools?.[0];

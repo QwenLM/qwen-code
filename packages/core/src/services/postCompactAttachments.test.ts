@@ -820,6 +820,35 @@ describe('composePostCompactHistory', () => {
     expect(detectTurnInterruption(result)).toEqual({ kind: 'none' });
   });
 
+  it.each([
+    { size: 128, imageTokenEstimate: undefined, embed: true },
+    { size: 3072, imageTokenEstimate: undefined, embed: false },
+    { size: 3072, imageTokenEstimate: 500, embed: true },
+  ])(
+    'budgets file bodies after a $size px image with estimate $imageTokenEstimate',
+    async ({ size, imageTokenEstimate, embed }) => {
+      const file = join(tmpDir, 'context.txt');
+      const body = 'x'.repeat(4000);
+      writeFileSync(file, body);
+      const png = Buffer.alloc(33);
+      png.write('89504e470d0a1a0a0000000d49484452', 'hex');
+      png.writeUInt32BE(size, 16);
+      png.writeUInt32BE(size, 20);
+      const image = {
+        inlineData: { mimeType: 'image/png', data: png.toString('base64') },
+      };
+      const result = await composePostCompactHistory(
+        [fileReadCall(file), { role: 'user', parts: [image] }],
+        'Summary.',
+        { fileTokenBudget: 2000, imageTokenEstimate },
+      );
+      expect(result[2].parts).toContainEqual(image);
+      const text = result[2].parts?.map((part) => part.text).join('\n');
+      expect(text).toContain(file);
+      expect(text?.includes(body)).toBe(embed);
+    },
+  );
+
   it.each([0, 5000])(
     'keeps only eligible file paths when dropping images with a file budget of %i',
     async (fileTokenBudget) => {

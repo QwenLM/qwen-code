@@ -397,6 +397,126 @@ describe('Managed raw package compiler', () => {
     ).rejects.toThrow('lspServers');
   });
 
+  it.each([
+    ['declared in qwen-extension.json', 'qwen-extension.json', {}],
+    ['declared in a Gemini extension', 'gemini-extension.json', {}],
+    ['declared in a Claude plugin', '.claude-plugin/plugin.json', {}],
+    ['declared in a Qoder plugin', '.qoder-plugin/plugin.json', {}],
+    [
+      'declared in an Agent plugin',
+      'plugin.json',
+      { $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json' },
+    ],
+  ])(
+    'accepts a package with workflows %s and marks them',
+    async (_title, manifest, extra) => {
+      await fs.rm(path.join(root, 'qwen-extension.json'));
+      await file(
+        manifest,
+        JSON.stringify({
+          ...extra,
+          name: 'fixture',
+          version: '1.0.0',
+          workflows: ['./flows/audit.js'],
+        }),
+      );
+      await file('flows/audit.js', 'this is not a workflow script');
+      await file(
+        'skills/inspect/SKILL.md',
+        '---\nname: inspect\ndescription: inspect assets\n---\nBody.',
+      );
+      const prepared = await prepareManagedExtensionPackage(
+        { type: 'local', source: root },
+        { target, destination: path.join(temporary, 'prepared') },
+      );
+      expect(prepared.manifest.components).toEqual(['skills', 'workflows']);
+
+      const restored = path.join(temporary, 'restored');
+      await fs.mkdir(restored);
+      await tar.x({ file: prepared.archivePath, cwd: restored });
+      expect(await fs.readdir(path.join(restored, 'flows'))).toEqual([
+        'audit.js',
+      ]);
+      const compiled = await compileManagedExtensionPackage(restored, {
+        target,
+        resolveRecipes: false,
+      });
+      expect(compiled.manifest).toEqual(prepared.manifest);
+      expect(compiled.contributions.workflows).toBe(true);
+      expect(compiled.contributions.skills[0]!.name).toBe('fixture:inspect');
+    },
+  );
+
+  it.each<[string, unknown, string[], boolean]>([
+    ['the default directory', undefined, ['workflows/audit.js'], true],
+    ['a null declaration', null, ['workflows/audit.js'], true],
+    ['an empty declaration', [], ['workflows/audit.js'], false],
+    [
+      'other files in the default directory',
+      undefined,
+      ['workflows/README.md', 'workflows/lib/helper.js'],
+      false,
+    ],
+  ])(
+    'looks for workflows where the CLI loads them: %s',
+    async (_title, declared, files, expected) => {
+      await file(
+        'qwen-extension.json',
+        JSON.stringify({
+          name: 'fixture',
+          version: '1.0.0',
+          workflows: declared,
+        }),
+      );
+      for (const name of files) await file(name, 'content');
+      const { manifest, contributions } = await compileManagedExtensionPackage(
+        root,
+        { target },
+      );
+      expect(manifest.components).toEqual(expected ? ['workflows'] : []);
+      expect(Object.keys(contributions)).toEqual([
+        'skills',
+        'commands',
+        'agents',
+        'context',
+        'mcpServers',
+        'hooks',
+        'settings',
+        ...(expected ? ['workflows'] : []),
+      ]);
+    },
+  );
+
+  it.each([
+    ['lspServers', { ts: {} }],
+    ['channels', { chat: {} }],
+    ['executor', 'node'],
+    ['outputStyles', ['./styles']],
+  ])('still refuses %s next to workflows', async (field, value) => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        workflows: 'workflows',
+        [field]: value,
+      }),
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toMatchObject({ reasons: [`manifest.${field}: unsupported`] });
+  });
+
+  it.each(['channels/chat.js', 'lsp/server.js'])(
+    'still refuses the file %s',
+    async (name) => {
+      await file(name, 'content');
+      await expect(
+        compileManagedExtensionPackage(root, { target }),
+      ).rejects.toThrow('unsupported executable components');
+    },
+  );
+
   it('never silently reads a publisher environment variable', async () => {
     await file(
       'qwen-extension.json',

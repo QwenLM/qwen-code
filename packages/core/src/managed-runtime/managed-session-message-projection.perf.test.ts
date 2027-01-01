@@ -157,11 +157,8 @@ describe('ManagedSessionMessageProjection.projectTurnRecords', () => {
       expect(expectedModelRecords).toHaveLength(4);
 
       const committedSequence = harness.authority.committedSequence;
-      const preSlicedEvents = harness.authority.eventsInSequenceRange(
-        1,
-        committedSequence,
-      );
-      const rangeSpy = vi.spyOn(harness.authority, 'eventsInSequenceRange');
+      const preSlicedEvents = harness.authority.eventOutline(committedSequence);
+      const rangeSpy = vi.spyOn(harness.authority, 'eventOutline');
       const parseSpy = vi.spyOn(JSON, 'parse');
 
       const dual = await harness.sink.projectTurnRecords(

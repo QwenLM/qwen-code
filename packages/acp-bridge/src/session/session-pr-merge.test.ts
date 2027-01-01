@@ -6,7 +6,11 @@
 
 import { describe, expect, it } from 'vitest';
 import type { SessionPrInfo } from '../bridgeTypes.js';
-import { mergeSessionPrsFromSidecar } from './session-pr-merge.js';
+import {
+  mergeSessionPrsFromSidecar,
+  reconcileSessionPrList,
+  recordSessionPrWrite,
+} from './session-pr-merge.js';
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/20427';
 
@@ -21,6 +25,52 @@ function pr(overrides: Partial<SessionPrInfo> = {}): SessionPrInfo {
 }
 
 describe('mergeSessionPrsFromSidecar', () => {
+  it('takes explicit dependencies, update markers and clears from disk', () => {
+    const marker = '2026-12-29T00:00:00.000Z';
+    const bound = pr({
+      dependsOnPrs: [{ number: 1, url: 'https://github.com/o/r/pull/1' }],
+      dependsOnPrsUpdatedAt: marker,
+    });
+    expect(mergeSessionPrsFromSidecar([pr()], [bound])).toEqual([bound]);
+    expect(
+      mergeSessionPrsFromSidecar([pr({ url: `${PR_URL}/` })], [bound]),
+    ).toEqual([bound]);
+    expect(mergeSessionPrsFromSidecar([bound], [pr()])).toEqual([pr()]);
+    const cleared = pr({ dependsOnPrsUpdatedAt: marker });
+    expect(mergeSessionPrsFromSidecar([bound], [cleared])).toEqual([cleared]);
+  });
+
+  it('matches live and sidecar bindings across URL variants', () => {
+    const live = pr({
+      state: 'open',
+      activity: { observedAt: '2026-12-14T04:00:00.000Z' },
+    });
+    const sidecar = pr({
+      url: `${PR_URL}/files`,
+      state: 'merged',
+      role: 'fix',
+      activity: { observedAt: '2026-12-14T03:00:00.000Z' },
+    });
+    expect(mergeSessionPrsFromSidecar([live], [sidecar])).toEqual([
+      expect.objectContaining({
+        number: 20427,
+        url: PR_URL,
+        state: 'merged',
+        role: 'fix',
+      }),
+    ]);
+  });
+
+  it('keeps an unpersisted unbind suppressed across URL variants', () => {
+    const entry: { prs?: SessionPrInfo[] } = {};
+    recordSessionPrWrite(entry, 'unbind', {
+      number: 20427,
+      url: `${PR_URL}/files`,
+    });
+    reconcileSessionPrList(entry, [pr()]);
+    expect(entry.prs).toBeUndefined();
+  });
+
   it('hydrates from sidecar when live bindings are empty', () => {
     const sidecar = [
       pr({
@@ -536,5 +586,51 @@ describe('mergeSessionPrsFromSidecar', () => {
       sidecar.map((entry) => entry.number),
     );
     expect(withLiveOnly[0]?.source).toBe('worktree');
+  });
+
+  it('carries reviewer attribution and verification atomically when the other snapshot has newer commentsObservedAt', () => {
+    const live = [
+      pr({
+        activity: {
+          observedAt: '2026-12-21T02:00:00.000Z',
+          commentsObservedAt: '2026-12-21T01:00:00.000Z',
+          reviewDecision: 'changes_requested',
+          approvedBy: ['stale-approver'],
+          changesRequestedBy: ['stale-blocker'],
+          unresolvedReviewThreads: 1,
+          unresolvedReviewThreadAuthors: [{ author: 'stale-author', count: 1 }],
+        },
+      }),
+    ];
+    const sidecar = [
+      pr({
+        activity: {
+          observedAt: '2026-12-21T01:30:00.000Z',
+          commentsObservedAt: '2026-12-21T01:55:00.000Z',
+          reviewDecision: 'changes_requested',
+          approvedBy: [],
+          changesRequestedBy: ['qwen-code-review-bot'],
+          unresolvedReviewThreads: 13,
+          unresolvedReviewThreadAuthors: [
+            { author: 'qwen-code-review-bot', count: 13 },
+          ],
+          verification: {
+            status: 'passed',
+            updatedAt: '2026-12-21T01:54:00.000Z',
+          },
+        },
+      }),
+    ];
+
+    const merged = mergeSessionPrsFromSidecar(live, sidecar)[0]?.activity;
+    expect(merged?.observedAt).toBe('2026-12-21T02:00:00.000Z');
+    expect(merged?.commentsObservedAt).toBe('2026-12-21T01:55:00.000Z');
+    expect(merged?.approvedBy).toEqual([]);
+    expect(merged?.changesRequestedBy).toEqual(['qwen-code-review-bot']);
+    expect(merged?.unresolvedReviewThreads).toBe(13);
+    expect(merged?.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'qwen-code-review-bot', count: 13 },
+    ]);
+    expect(merged?.verification?.status).toBe('passed');
   });
 });

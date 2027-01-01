@@ -421,6 +421,23 @@ describe('model-failure-reason', () => {
       ).toBe('timeout');
     });
 
+    it('maps upstream model-output format errors to server_error even on HTTP 400', () => {
+      expect(
+        classifyModelFailureReason(
+          new Error('Malformed Qwen4 tool call: text outside a parameter'),
+        ),
+      ).toBe('server_error');
+      expect(
+        classifyModelFailureReason(
+          httpError(
+            400,
+            '400 Malformed Qwen4 tool call: text outside a parameter',
+            { type: 'invalid_request_error' },
+          ),
+        ),
+      ).toBe('server_error');
+    });
+
     it('keeps definitive 401 auth errors from being overridden by a nested timeout cause', () => {
       const error = Object.assign(httpError(401, 'Invalid API key'), {
         cause: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }),

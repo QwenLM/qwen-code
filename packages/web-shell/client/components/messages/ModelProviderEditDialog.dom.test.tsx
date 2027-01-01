@@ -14,6 +14,7 @@ import type {
   DaemonModelConnectionTestResult,
   DaemonStatusCell,
 } from '@qwen-code/sdk/daemon';
+import { ModelProviderEditDialog } from './ModelProviderEditDialog';
 import { I18nProvider } from '../../i18n';
 import {
   ModelManagementSection,
@@ -111,6 +112,63 @@ afterEach(() => {
 });
 
 describe('ModelProviderEditDialog & providerWarnings', () => {
+  it('edits a video endpoint without rewriting an existing long credential reference', async () => {
+    const envKey = 'K'.repeat(134);
+    const onUpdateConfiguration = vi
+      .fn()
+      .mockResolvedValue({ updated: true, requiresRestart: false });
+    const onOpenChange = vi.fn();
+    act(() => {
+      root = createRoot(container);
+      root.render(
+        <I18nProvider language="en">
+          <ModelProviderEditDialog
+            open
+            editImmediately
+            busy={false}
+            onUpdateConfiguration={onUpdateConfiguration}
+            onOpenChange={onOpenChange}
+            entry={{
+              rowKey: 'key',
+              modelId: 'clip',
+              name: 'clip',
+              details: [],
+              configuration: {
+                key: 'key',
+                modelId: 'clip',
+                purpose: 'video',
+                authType: 'openai',
+                videoProtocol: 'dashscope-video',
+                baseUrl: 'https://cn-beijing.maas.aliyuncs.com/api/v1',
+                envKey,
+              },
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('workspace ID');
+    expect(dialog.querySelector('details')?.open).toBe(false);
+    const keyInput = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="OPENAI_API_KEY"]',
+    )!;
+    setInputValue(keyInput, envKey + 'X');
+    expect(submitDisabled(dialog)).toBe(true);
+    expect(dialog.textContent).toContain('128 characters');
+    setInputValue(keyInput, envKey);
+    const baseUrl = 'https://ws-example.cn-beijing.maas.aliyuncs.com/api/v1';
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      baseUrl,
+    );
+    expect(dialog.textContent).not.toContain('workspace ID');
+    expect(submitDisabled(dialog)).toBe(false);
+    await act(async () => buttonByText(dialog, 'save').click());
+    expect(onUpdateConfiguration).toHaveBeenCalledWith('key', { baseUrl });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it('edits provider fields in-place with minimal diff patch, hides wireApi for non-OpenAI, and validates inline', async () => {
     const onUpdateConfiguration = vi.fn().mockResolvedValue({
       updated: true as const,
@@ -562,6 +620,50 @@ describe('ModelProviderEditDialog & providerWarnings', () => {
     });
   });
 
+  it('edits a video protocol without offering a chat connection probe', async () => {
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      requiresRestart: false,
+    });
+    renderSection({
+      configurations: [
+        {
+          key: 'video-key',
+          authType: 'openai',
+          modelId: 'gen',
+          name: 'Video model',
+          purpose: 'video',
+          videoProtocol: 'dashscope-video',
+          canEditContextWindow: true,
+        },
+      ],
+      onUpdateConfiguration,
+      onTestConnection: vi.fn(),
+    });
+    const dialog = openProviderConfiguration('Video model');
+    expect(dialog.textContent).not.toContain('Test connection');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    expect(dialog.textContent).toContain('https://example.com/api/v1');
+    setInputValue(
+      dialog.querySelector<HTMLSelectElement>(
+        'select[aria-label="Video protocol"]',
+      )!,
+      'openai-videos',
+    );
+    expect(dialog.textContent).toContain('without /videos');
+    expect(dialog.textContent).not.toContain('video-synthesis');
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('video-key', {
+      videoProtocol: 'openai-videos',
+    });
+  });
+
   it('hides the purpose editor and omits purpose from a realtime patch', async () => {
     const onUpdateConfiguration = vi.fn().mockResolvedValue({
       updated: true as const,
@@ -639,5 +741,357 @@ describe('ModelProviderEditDialog & providerWarnings', () => {
     expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('live-key', {
       contextWindowSize: null,
     });
+  });
+
+  it('diffs the patch against the draft baseline so a concurrent edit to another field is not reverted', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'shared-key',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://api.example.com/v1',
+      envKey: 'OPENAI_API_KEY',
+      wireApi: 'chat-completions',
+      purpose: 'chat',
+      contextWindowSize: 4096,
+      canEditContextWindow: true,
+    };
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      key: 'shared-key',
+      requiresRestart: true,
+    });
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'GPT-4o Renamed',
+    );
+
+    // Another surface updates contextWindowSize under the same key while the
+    // user is only renaming the model.
+    renderSection({
+      configurations: [{ ...initialConfig, contextWindowSize: 8192 }],
+      onUpdateConfiguration,
+    });
+
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith(
+      'shared-key',
+      { name: 'GPT-4o Renamed' },
+    );
+  });
+
+  it('keeps the live contextWindowSize when saving an unchanged form after a concurrent window edit', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'noop-key',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      purpose: 'chat',
+      contextWindowSize: 4096,
+      canEditContextWindow: true,
+    };
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      key: 'noop-key',
+      requiresRestart: true,
+    });
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    renderSection({
+      configurations: [{ ...initialConfig, contextWindowSize: 8192 }],
+      onUpdateConfiguration,
+    });
+
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('noop-key', {
+      contextWindowSize: 8192,
+    });
+  });
+
+  it('migrates an active draft without dropping edits or orphaning the old key when an external edit rotates configKey', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'ext-key-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      envKey: 'OLD_KEY',
+      purpose: 'chat',
+      contextWindowSize: 4096,
+      canEditContextWindow: true,
+    };
+    const externallyRotatedConfig: DaemonModelConfiguration = {
+      ...initialConfig,
+      key: 'ext-key-2',
+      baseUrl: 'https://external.example.com/v1',
+      envKey: 'EXTERNAL_KEY',
+    };
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      key: 'ext-key-2',
+      requiresRestart: true,
+    });
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'My Renamed GPT',
+    );
+
+    // Another surface edits baseUrl/envKey, rotating the key while the form is open.
+    renderSection({
+      configurations: [externallyRotatedConfig],
+      onUpdateConfiguration,
+    });
+
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(openDialog.querySelector('form')).not.toBeNull();
+    expect(
+      openDialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')
+        ?.value,
+    ).toBe('My Renamed GPT');
+    // Untouched connection fields rebase to the external values so saving does
+    // not silently overwrite them.
+    expect(
+      openDialog.querySelector<HTMLInputElement>('input[type="url"]')?.value,
+    ).toBe('https://external.example.com/v1');
+    expect(openDialog.querySelector('[role="status"]')?.textContent).toContain(
+      'updated elsewhere',
+    );
+
+    await act(async () => {
+      openDialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('ext-key-2', {
+      name: 'My Renamed GPT',
+    });
+  });
+
+  it('preserves user-edited baseUrl across external key rotation and leaves no orphaned draft on the old key', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'rot-key-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const rotatedConfig: DaemonModelConfiguration = {
+      ...initialConfig,
+      key: 'rot-key-2',
+      baseUrl: 'https://other.example.com/v1',
+    };
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      key: 'rot-key-3',
+      requiresRestart: true,
+    });
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://mine.example.com/v1',
+    );
+
+    renderSection({ configurations: [rotatedConfig], onUpdateConfiguration });
+
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(
+      openDialog.querySelector<HTMLInputElement>('input[type="url"]')?.value,
+    ).toBe('https://mine.example.com/v1');
+    expect(openDialog.querySelector('[role="status"]')?.textContent).toContain(
+      'updated elsewhere',
+    );
+
+    await act(async () => {
+      openDialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('rot-key-2', {
+      baseUrl: 'https://mine.example.com/v1',
+    });
+
+    // If the old key later reappears (e.g. reverted externally), it must NOT
+    // resurrect an orphaned draft.
+    act(() => buttonByText(openDialog, 'Close').click());
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+    const reopened = openProviderConfiguration('GPT-4o');
+    expect(reopened.querySelector('form')).toBeNull();
+  });
+
+  // The save was submitted against the old key, so a response without `key`
+  // resolves to that same old key. Only the originKey sweep can retire the
+  // draft that migrated to the rotated key while the PATCH was in flight.
+  it('closes the migrated draft when an in-flight save resolves without a key', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'inflight-key-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const rotatedConfig: DaemonModelConfiguration = {
+      ...initialConfig,
+      key: 'inflight-key-2',
+      baseUrl: 'https://external.example.com/v1',
+    };
+    let resolveSave!: (result: DaemonModelConfigurationUpdateResult) => void;
+    const onUpdateConfiguration = vi.fn(
+      () =>
+        new Promise<DaemonModelConfigurationUpdateResult>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'In-flight Rename',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith(
+      'inflight-key-1',
+      { name: 'In-flight Rename' },
+    );
+
+    // External rotation lands while the PATCH is still pending.
+    renderSection({ configurations: [rotatedConfig], onUpdateConfiguration });
+    const pendingDialog =
+      document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(pendingDialog.querySelector('form')).not.toBeNull();
+
+    await act(async () => {
+      resolveSave({ updated: true, requiresRestart: true });
+    });
+
+    const settledDialog =
+      document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(settledDialog.querySelector('form')).toBeNull();
+
+    // Neither the rotated key nor the submitted key may resurrect the draft.
+    act(() => buttonByText(settledDialog, 'Close').click());
+    renderSection({ configurations: [rotatedConfig], onUpdateConfiguration });
+    expect(
+      openProviderConfiguration('GPT-4o').querySelector('form'),
+    ).toBeNull();
+  });
+
+  // The originKey sweep iterates every stored draft, so it must retire only the
+  // ones descended from the submitted key and leave other rows' drafts alone.
+  it('leaves an unrelated row draft intact when the originKey sweep runs', async () => {
+    const configA: DaemonModelConfiguration = {
+      key: 'sweep-a1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://a.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const configB: DaemonModelConfiguration = {
+      key: 'sweep-b1',
+      authType: 'openai',
+      modelId: 'gpt-4o-mini',
+      name: 'GPT-4o mini',
+      baseUrl: 'https://b.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const rotatedA: DaemonModelConfiguration = {
+      ...configA,
+      key: 'sweep-a2',
+      baseUrl: 'https://a-external.example.com/v1',
+    };
+    let resolveSave!: (result: DaemonModelConfigurationUpdateResult) => void;
+    const onUpdateConfiguration = vi.fn(
+      () =>
+        new Promise<DaemonModelConfigurationUpdateResult>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const render = (configurations: DaemonModelConfiguration[]) =>
+      renderSection({ configurations, onUpdateConfiguration });
+    render([configA, configB]);
+
+    // Draft on B, then leave it pending while A is edited and saved.
+    const dialogB = openProviderConfiguration('GPT-4o mini');
+    act(() => buttonByText(dialogB, 'Edit configuration').click());
+    setInputValue(
+      dialogB.querySelector<HTMLInputElement>(
+        'input[placeholder="gpt-4o-mini"]',
+      )!,
+      'B Pending Rename',
+    );
+    act(() => buttonByText(dialogB, 'Close').click());
+
+    const dialogA = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialogA, 'Edit configuration').click());
+    setInputValue(
+      dialogA.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'A Renamed',
+    );
+    await act(async () => {
+      dialogA
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    render([rotatedA, configB]);
+    await act(async () => {
+      resolveSave({ updated: true, requiresRestart: true });
+    });
+
+    const settled = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(settled.querySelector('form')).toBeNull();
+    act(() => buttonByText(settled, 'Close').click());
+
+    render([rotatedA, configB]);
+    const reopenedB = openProviderConfiguration('GPT-4o mini');
+    expect(
+      reopenedB.querySelector<HTMLInputElement>(
+        'input[placeholder="gpt-4o-mini"]',
+      )?.value,
+    ).toBe('B Pending Rename');
   });
 });

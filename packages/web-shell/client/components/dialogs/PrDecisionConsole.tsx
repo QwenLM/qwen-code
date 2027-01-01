@@ -7,15 +7,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+  WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
   dismissWorkspaceGitHubPrReview,
   enableWorkspaceGitHubPrAutoMerge,
   fetchWorkspaceGitHubPrDecision,
   getWorkspaceGitHubPrMergeInfo,
+  getWorkspaceGitHubPrRetargetInfo,
   listWorkspaceGitHubPrBlockingReviews,
   mergeWorkspaceGitHubPr,
   rerunWorkspaceGitHubPrFailedChecks,
+  retargetWorkspaceGitHubPr,
   submitWorkspaceGitHubPrReview,
   updateWorkspaceGitHubPrBranch,
   updateWorkspaceGitHubPrLabels,
@@ -28,6 +31,7 @@ import {
   type DaemonPrAutomationFindingSeverity,
   type DaemonPrAutomationReport,
   type DaemonSessionPrInfo,
+  type DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
@@ -55,22 +59,29 @@ import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { DismissPrReviewDialog } from '../sidebar/DismissPrReviewDialog';
 import { MergePrDialog } from '../sidebar/MergePrDialog';
+import { RetargetPrDialog } from '../sidebar/RetargetPrDialog';
 import {
   extractPrActionErrorMessage,
   type SessionPrActionHandlers,
   type SessionPrMergeHandlers,
+  type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
+import {
+  STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL,
+  deriveSessionPrStackRetargetContextForPr,
+  formatPrMergeSuccess,
+  hasStackRelationship,
+} from '../sidebar/session-pr-stack-context';
 import { SubmitPrReviewDialog } from './SubmitPrReviewDialog';
 import styles from './PrDecisionConsole.module.css';
 
 export interface PrDecisionConsoleProps {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   repo?: string;
   now: number;
-  onDecisionMutated?: () => void;
+  stackSessions?: readonly DaemonSessionSummary[];
+  onDecisionMutated?: (diffChanged?: boolean) => void;
   onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
 }
 
@@ -264,10 +275,9 @@ function toDialogPrInfo(
 export function PrDecisionConsole({
   pr,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
   repo,
   now,
+  stackSessions,
   onDecisionMutated,
   onDecisionLoaded,
 }: PrDecisionConsoleProps) {
@@ -278,6 +288,10 @@ export function PrDecisionConsole({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const retargetSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
+    ) === true;
 
   const [response, setResponse] =
     useState<DaemonGitHubPrDecisionResponse | null>(null);
@@ -292,6 +306,7 @@ export function PrDecisionConsole({
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [dismissDialogOpen, setDismissDialogOpen] = useState(false);
+  const [retargetDialogOpen, setRetargetDialogOpen] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [labelsEditorOpen, setLabelsEditorOpen] = useState(false);
   const [newLabelInput, setNewLabelInput] = useState('');
@@ -301,6 +316,9 @@ export function PrDecisionConsole({
   const [verificationBodyOpen, setVerificationBodyOpen] = useState(false);
   const [checksOpen, setChecksOpen] = useState<boolean | null>(null);
   const [discussionOpen, setDiscussionOpen] = useState(false);
+  const [retargetDefaultBranch, setRetargetDefaultBranch] = useState<
+    string | undefined
+  >(undefined);
 
   const loadGenRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -310,15 +328,9 @@ export function PrDecisionConsole({
   onDecisionMutatedRef.current = onDecisionMutated;
   const onDecisionLoadedRef = useRef(onDecisionLoaded);
   onDecisionLoadedRef.current = onDecisionLoaded;
+  const retargetDefaultBranchKeyRef = useRef<string | undefined>(undefined);
 
-  const selector = useMemo(
-    () => ({
-      ...(gitCwd ? { cwd: gitCwd } : {}),
-      ...(gitSessionId ? { sessionId: gitSessionId } : {}),
-      ...(repo ? { repo } : {}),
-    }),
-    [gitCwd, gitSessionId, repo],
-  );
+  const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
 
   const loadDecision = useCallback(
     async (refresh: boolean) => {
@@ -388,14 +400,82 @@ export function PrDecisionConsole({
     () => (decision ? toDialogPrInfo(pr, decision) : null),
     [pr, decision],
   );
+  const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
+  const rawStackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(stackSessions, {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          })
+        : undefined,
+    [dialogPr, stackSessions],
+  );
+  const probeStackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(
+            stackSessions,
+            {
+              number: dialogPr.number,
+              url: dialogPr.url,
+              headRefName: dialogPr.headRefName,
+              baseRefName: dialogPr.baseRefName,
+              state: dialogPr.state,
+            },
+            { defaultBranch: STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL },
+          )
+        : undefined,
+    [dialogPr, stackSessions],
+  );
+  const stackContext = useMemo(() => {
+    if (!dialogPr) return undefined;
+    if (!defaultBranch && retargetSupported) return undefined;
+    const context = defaultBranch
+      ? deriveSessionPrStackRetargetContextForPr(
+          stackSessions,
+          {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          },
+          { defaultBranch },
+        )
+      : rawStackContext;
+    if (defaultBranch || !context?.needsRetargetAfterUpstreamMerge) {
+      return context;
+    }
+    return {
+      ...context,
+      isStackedTarget: context.targetsOpenUpstreamPr,
+      needsRetargetAfterUpstreamMerge: false,
+      recommendedBaseBranch: undefined,
+      syncFollowUpPrompt: undefined,
+    };
+  }, [
+    defaultBranch,
+    dialogPr,
+    rawStackContext,
+    retargetSupported,
+    stackSessions,
+  ]);
 
   const handleAfterMutation = useCallback(
-    (resultText?: string, kind: 'success' | 'error' = 'success') => {
+    (
+      resultText?: string,
+      kind: 'success' | 'error' = 'success',
+      diffChanged = false,
+    ) => {
       if (resultText) {
         setFeedback({ kind, text: resultText });
       }
       setConfirmCloseOpen(false);
-      onDecisionMutatedRef.current?.();
+      onDecisionMutatedRef.current?.(diffChanged);
       void loadDecision(true);
     },
     [loadDecision],
@@ -437,6 +517,76 @@ export function PrDecisionConsole({
     [client, workspaceCwd, pr.number, selector],
   );
 
+  const retargetHandlers = useMemo<SessionPrRetargetHandlers>(
+    () => ({
+      getRetargetInfo: () =>
+        getWorkspaceGitHubPrRetargetInfo(
+          client,
+          workspaceCwd,
+          pr.number,
+          selector,
+        ),
+      retarget: (_p, options) =>
+        retargetWorkspaceGitHubPr(
+          client,
+          workspaceCwd,
+          pr.number,
+          options,
+          selector,
+        ),
+    }),
+    [client, workspaceCwd, pr.number, selector],
+  );
+
+  const needsStackDefault = hasStackRelationship(probeStackContext);
+  const dialogDefaultBranchKey = dialogPr
+    ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
+    : undefined;
+  useEffect(() => {
+    setRetargetDefaultBranch(undefined);
+    retargetDefaultBranchKeyRef.current = undefined;
+  }, [dialogDefaultBranchKey]);
+  useEffect(() => {
+    if (
+      !retargetSupported ||
+      !dialogPr ||
+      !dialogDefaultBranchKey ||
+      decision?.defaultBranch ||
+      retargetDefaultBranch ||
+      !needsStackDefault ||
+      retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
+    ) {
+      return;
+    }
+    retargetDefaultBranchKeyRef.current = dialogDefaultBranchKey;
+    let cancelled = false;
+    void Promise.resolve(retargetHandlers.getRetargetInfo(dialogPr))
+      .then((info) => {
+        if (cancelled) return;
+        const branch = info?.defaultBranch?.trim();
+        if (branch) setRetargetDefaultBranch(branch);
+      })
+      .catch(() => {
+        if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+          retargetDefaultBranchKeyRef.current = undefined;
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+        retargetDefaultBranchKeyRef.current = undefined;
+      }
+    };
+  }, [
+    decision?.defaultBranch,
+    dialogDefaultBranchKey,
+    dialogPr,
+    retargetDefaultBranch,
+    retargetHandlers,
+    retargetSupported,
+    needsStackDefault,
+  ]);
+
   const dismissHandlers = useMemo<
     Pick<
       Required<SessionPrActionHandlers>,
@@ -473,10 +623,11 @@ export function PrDecisionConsole({
     setFeedback(null);
     try {
       const result = await fn();
+      const diffChanged = actionKey === 'update-branch';
       if (typeof result === 'string') {
-        handleAfterMutation(result);
+        handleAfterMutation(result, 'success', diffChanged);
       } else {
-        handleAfterMutation(result.text, result.kind);
+        handleAfterMutation(result.text, result.kind, diffChanged);
       }
     } catch (err) {
       setFeedback({
@@ -589,6 +740,7 @@ export function PrDecisionConsole({
   const canChangeState =
     actionsSupported && canWrite && decision.state !== 'merged';
   const canEditLabels = actionsSupported && canTriage;
+  const canRetarget = retargetSupported && isOpenOrDraft && canWrite;
 
   const gateTone = mergeGateTone(decision.mergeStateStatus, decision.mergeable);
   const gatePillClass =
@@ -1214,7 +1366,8 @@ export function PrDecisionConsole({
             canDismiss ||
             canUpdateBranch ||
             canRerunCi ||
-            canChangeState) && (
+            canChangeState ||
+            canRetarget) && (
             <div
               className={styles.actionBar}
               data-testid="pr-decision-action-bar"
@@ -1284,6 +1437,18 @@ export function PrDecisionConsole({
                   </span>
                 </button>
               )}
+              {canRetarget && (
+                <button
+                  type="button"
+                  className={styles.actionBtn}
+                  disabled={busyAction !== null}
+                  data-testid="pr-decision-retarget-btn"
+                  onClick={() => setRetargetDialogOpen(true)}
+                >
+                  <GitBranchIcon size={14} aria-hidden="true" />
+                  <span>{t('prDecision.actions.changeBase')}</span>
+                </button>
+              )}
               {canRerunCi && (
                 <button
                   type="button"
@@ -1320,7 +1485,9 @@ export function PrDecisionConsole({
                         if (notQueuedCount > 0) {
                           text += ` ${t(
                             'prDecision.actions.rerunMoreNotQueued',
-                            { count: notQueuedCount },
+                            {
+                              count: notQueuedCount,
+                            },
                           )}`;
                         }
                         return {
@@ -1677,15 +1844,23 @@ export function PrDecisionConsole({
           onOpenChange={setMergeDialogOpen}
           pr={dialogPr}
           mergeActions={mergeHandlers}
+          stackContext={stackContext}
+          onOpenRetarget={
+            canRetarget ? () => setRetargetDialogOpen(true) : undefined
+          }
           onActionCompleted={(outcome) =>
             handleAfterMutation(
-              t(
-                outcome.action === 'merged'
-                  ? 'prDecision.actions.mergeCompleted'
-                  : outcome.action === 'auto_merge_enabled'
-                    ? 'prDecision.actions.autoMergeEnabled'
-                    : 'prDecision.actions.autoMergeDisabled',
-              ),
+              outcome.action === 'merged'
+                ? formatPrMergeSuccess(
+                    t,
+                    t('prDecision.actions.mergeCompleted'),
+                    stackContext,
+                  )
+                : t(
+                    outcome.action === 'auto_merge_enabled'
+                      ? 'prDecision.actions.autoMergeEnabled'
+                      : 'prDecision.actions.autoMergeDisabled',
+                  ),
             )
           }
         />
@@ -1702,6 +1877,25 @@ export function PrDecisionConsole({
               t('prDecision.actions.dismissCompleted', {
                 count: outcome.dismissedCount,
               }),
+            )
+          }
+        />
+      )}
+
+      {dialogPr && canRetarget && (
+        <RetargetPrDialog
+          open={retargetDialogOpen}
+          onOpenChange={setRetargetDialogOpen}
+          pr={dialogPr}
+          retargetActions={retargetHandlers}
+          stackContext={stackContext}
+          onRetargeted={(outcome) =>
+            handleAfterMutation(
+              t('prDecision.actions.baseUpdated', {
+                branch: outcome.baseBranch ?? '',
+              }),
+              'success',
+              true,
             )
           }
         />

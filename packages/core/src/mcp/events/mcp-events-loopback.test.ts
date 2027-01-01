@@ -7,14 +7,16 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MCPServerConfig } from '../../config/config.js';
+import type { Config, MCPServerConfig } from '../../config/config.js';
 import type { PromptRegistry } from '../../prompts/prompt-registry.js';
 import { MonitorRegistry } from '../../services/monitorRegistry.js';
 import { McpClient } from '../../tools/mcp-client.js';
 import {
   addMCPStatusChangeListener,
+  MCPServerStatus,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  updateMCPServerStatus,
 } from '../../tools/mcp-status.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import type { WorkspaceContext } from '../../utils/workspaceContext.js';
@@ -46,10 +48,24 @@ interface Received {
 
 /**
  * A 2026-07-28 Streamable HTTP server with one poll-only event type. Every
- * poll returns the events after the cursor it was sent.
+ * poll returns the events after the cursor it was sent. An optional listing
+ * method returns an error, after an optional first page.
  */
-async function startServer() {
+async function startServer({
+  extensions = { [EVENTS]: {} },
+  capabilities = {},
+  failing,
+  firstPage,
+  failure = { code: -32603, message: 'Internal error' },
+}: {
+  extensions?: object;
+  capabilities?: object;
+  failing?: string;
+  firstPage?: object;
+  failure?: { code: number; message: string };
+} = {}) {
   const received: Received[] = [];
+  const hooks = { onDiscover: () => {} };
   let emitted = 0;
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST') return void response.writeHead(405).end();
@@ -65,10 +81,11 @@ async function startServer() {
     const complete = { resultType: 'complete' };
     switch (message.method) {
       case 'server/discover':
+        hooks.onDiscover();
         return reply({
           result: {
             supportedVersions: ['2026-07-28'],
-            capabilities: { extensions: { [EVENTS]: {} } },
+            capabilities: { ...capabilities, extensions },
             ttlMs: 0,
             cacheScope: 'private',
             ...complete,
@@ -112,7 +129,27 @@ async function startServer() {
         });
       }
       default:
-        return reply({ error: { code: -32601, message: 'Method not found' } });
+        if (
+          message.method === failing &&
+          firstPage &&
+          message.params?.cursor === undefined
+        ) {
+          return reply({
+            result: {
+              ...firstPage,
+              nextCursor: 'page-2',
+              ttlMs: 0,
+              cacheScope: 'private',
+              ...complete,
+            },
+          });
+        }
+        return reply({
+          error:
+            message.method === failing
+              ? failure
+              : { code: -32601, message: 'Method not found' },
+        });
     }
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -124,6 +161,7 @@ async function startServer() {
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     received,
+    hooks,
     polls: () => received.filter((r) => r.method === 'events/poll'),
     emit: () => {
       emitted++;
@@ -174,6 +212,108 @@ describe('MCP Events with the SDK client', () => {
     expect(client.getEvents()).toBeUndefined();
   });
 
+  it('keeps a server that offers only events connected', async () => {
+    const server = await startServer();
+    const { client } = newClient(server.url, { mcpEvents: true });
+    await client.connect();
+
+    await expect(client.discoverAndReturn({} as Config)).resolves.toEqual({
+      tools: [],
+      prompts: [],
+      resources: [],
+    });
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+  });
+
+  it.each([
+    ['declares no Events', {}, undefined, true],
+    ['is used while the feature is off', undefined, undefined, false],
+    ['cannot list its tools', undefined, 'tools/list', true],
+    ['cannot list its prompts', undefined, 'prompts/list', true],
+    ['cannot list its resources', undefined, 'resources/list', true],
+  ])(
+    'still fails an empty server that %s',
+    async (_name, extensions, failing, mcpEvents) => {
+      const server = await startServer({ extensions, failing });
+      const { client } = newClient(server.url, { mcpEvents });
+      await client.connect();
+
+      await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+        'No prompts, tools, or resources found on the server.',
+      );
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    },
+  );
+
+  it.each(['prompts', 'resources'])(
+    'fails an empty Events server when a later %s page fails',
+    async (list) => {
+      const method = `${list}/list`;
+      const server = await startServer({
+        failing: method,
+        firstPage: { [list]: [] },
+      });
+      const { client } = newClient(server.url, { mcpEvents: true });
+      await client.connect();
+
+      await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+        'No prompts, tools, or resources found on the server.',
+      );
+      expect(
+        server.received.some(
+          (request) =>
+            request.method === method && request.params?.cursor === 'page-2',
+        ),
+      ).toBe(true);
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    },
+  );
+
+  it.each([
+    { list: 'tools', advertised: false },
+    { list: 'tools', advertised: true },
+    { list: 'prompts', advertised: true },
+    { list: 'resources', advertised: true },
+  ])(
+    'rejects Method not found after the first $list page (advertised: $advertised)',
+    async ({ list, advertised }) => {
+      const method = `${list}/list`;
+      const server = await startServer({
+        capabilities: advertised ? { [list]: {} } : {},
+        failing: method,
+        firstPage: { [list]: [] },
+        failure: { code: -32601, message: 'Method not found' },
+      });
+      const { client } = newClient(server.url, { mcpEvents: true });
+      await client.connect();
+
+      await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+        'No prompts, tools, or resources found on the server.',
+      );
+      expect(
+        server.received.some(
+          (request) =>
+            request.method === method && request.params?.cursor === 'page-2',
+        ),
+      ).toBe(true);
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    },
+  );
+
+  it('uses the RPC error code when a listing error mentions Method not found', async () => {
+    const server = await startServer({
+      failing: 'prompts/list',
+      failure: { code: -32603, message: 'Upstream Method not found' },
+    });
+    const { client } = newClient(server.url, { mcpEvents: true });
+    await client.connect();
+
+    await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+      'No prompts, tools, or resources found on the server.',
+    );
+    expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+  });
+
   it('delivers polled events and subscribes again from the cursor after a reconnect', async () => {
     const server = await startServer();
     const { client, serverName } = newClient(server.url, { mcpEvents: true });
@@ -190,6 +330,7 @@ describe('MCP Events with the SDK client', () => {
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
       hasServer: () => true,
+      serverConfigId: () => server.url,
       eventsClient: (name) =>
         name === serverName ? client.getEvents() : undefined,
       onServerStatus: (listener) => {
@@ -225,6 +366,9 @@ describe('MCP Events with the SDK client', () => {
     await client.disconnect();
     server.emit();
     const before = server.polls().length;
+    // Another session's connection to the same server is up first.
+    server.hooks.onDiscover = () =>
+      updateMCPServerStatus(serverName, MCPServerStatus.CONNECTED);
     await client.connect();
 
     await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(2), 10_000);

@@ -38,11 +38,12 @@ import {
   UnauthorizedError,
   toFriendlyError,
 } from '../utils/errors.js';
-import {
-  LlmRequestPreparationError,
-  type LlmChat,
-  type LlmPreparedRequest,
-  type LlmPreparedRequestCallback,
+import { LlmRequestPreparationError } from './llm-chat-helpers.js';
+import type {
+  LlmChat,
+  LlmChatSendOptions,
+  LlmPreparedRequest,
+  LlmPreparedRequestCallback,
 } from './llm-chat.js';
 import { getActiveTurnTiming } from './turn-timing-tracker.js';
 import { bindRetryWaitObserver } from '../utils/retry-wait.js';
@@ -281,6 +282,8 @@ export type ToolExecutionStatus =
   | 'cancelled';
 
 export interface ToolCallResponseInfo {
+  /** Identifies a scheduler-appended rule reminder even when the tool output also contains tags. */
+  ruleReminderDigest?: string;
   projectCodeModeResult?: ProjectCodeModeResult;
   callId: string;
   responseParts: Part[];
@@ -810,6 +813,8 @@ export class Turn {
     private readonly ledgerTurnKey?: string,
     private readonly retractToolCallsOnRetry?: boolean,
     private readonly deliveredNotificationTurn?: boolean,
+    private readonly onChannelSample?: LlmChatSendOptions['onChannelSample'],
+    private readonly reportAllHttpRetries?: boolean,
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -830,7 +835,11 @@ export class Turn {
       // (turnModelRound) leave it unset. The remaining fields stay conditional.
       const sendOptions = {
         ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
+        ...(this.reportAllHttpRetries ? { reportAllHttpRetries: true } : {}),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
+        ...(this.isSessionTurn && this.onChannelSample
+          ? { onChannelSample: this.onChannelSample }
+          : {}),
         ...(this.onPreparedRequest
           ? { onPreparedRequest: this.onPreparedRequest }
           : {}),
@@ -859,6 +868,7 @@ export class Turn {
             this.prompt_id,
             signal,
             this.onPreparedRequest,
+            this.isSessionTurn ? this.onChannelSample : undefined,
           )
         : await this.chat.sendMessageStream(
             model,

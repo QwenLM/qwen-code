@@ -105,6 +105,12 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 内存 Blob 回退下载；超过 16 MiB 的产物会保留分页阅读并提示需要流式保存能力。没有任意
 浏览器/宿主保存能力时则继续明确显示下载不可用。
 
+## 跨实例移动任务
+
+源实例支持 `workspace_session_transfer_v1` 时，侧栏任务菜单可选择“移动到其他实例”。和同实例移动一样，该入口受 `sidebar.sessionActions.items` 中的 `move` 控制，锁定工作区时隐藏。用户从已授权的连接中选择目标实例和工作区，默认仅移动历史记录。刷新同一标签页时，页面会查询未完成的移动，继续移动或清理需要手动重试。
+
+可选的 `sidebar.sessionActions.getTransferredSessionOpener({ linkName, receiverId, workspaceId, sessionId })` 在移动成功后调用。宿主应核对接收端身份和目标工作区，返回用户点击“打开任务”时执行的函数。无法定位目标时返回 `undefined`，此时只展示移动结果。连接名不能直接用作网页地址。
+
 ## 最近会话排序
 
 本地 daemon 宣告 `session_recency_sort` 时，未设置排序偏好的侧栏默认请求
@@ -219,6 +225,8 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
 提供该回调时，managed 存储产物（仅有 managedId、无 workspace 路径或 URL）的
 卡片动作会标为 Preview，因为宿主可能自行渲染其内容；未提供回调时，这类产物
 在默认面板只有元信息，卡片保持 Open。
+
+`getSessionSourceOpener({ parentSessionId, locator })` 用于「来源」面板中的外部会话和超出锁定工作区的本地会话。Web Shell 在渲染和点击时都会调用它。宿主根据当前用户权限同步返回打开函数，无权限或尚未确认权限时返回 `undefined`。请将实际导航放在返回的函数里。未提供打开函数时，面板只展示会话信息。普通本地会话沿用 Web Shell 的会话导航。远程会话通过浏览器已连接的 daemon 打开，在锁定工作区或未提供远程连接能力时仅展示。
 
 `filterArtifact(artifact, { turnId, sourceSessionId })` 返回是否展示消息末尾的
 产物卡片。过滤先于折叠数量计算，并应用于主会话、分屏和嵌套会话。
@@ -382,7 +390,7 @@ Tailwind 或额外引入全局 CSS。
 
 ## 外观与主题
 
-独立网页的「设置 → 界面 → 外观」可选择跟随系统、浅色或深色，并为每种模式选择预设。强调色、背景、前景和菜单字体按预设保存在本浏览器。高级选项可单独恢复当前主题，或重新沿用共享的 `ui.theme`。侧栏和 `/theme light`、`/theme dark` 仍可直接指定明暗模式。
+独立网页的「设置 → 界面 → 外观」可选择跟随系统、浅色或深色，并为每种模式选择预设。强调色、背景、前景和菜单字体按预设保存在本浏览器。首次加载时，若浏览器没有偏好，会一次性导入已保存的浅色或深色设置，否则默认跟随系统。高级选项可单独恢复当前主题或重置为跟随系统。CLI 明暗模式仍使用 `ui.theme`，与浏览器单独保存。侧栏和 `/theme light`、`/theme dark` 仍可直接指定明暗模式。
 
 嵌入时，`theme` 仍只取 `light` 或 `dark`。可为 `WebShell`、`ManagedAgentWebShell` 和 `WebShellTranscript` 指定 `themePresets={{ light: 'classic-light', dark: 'ink-dark' }}`。缺省或模式不匹配时分别使用 `graphite-light` 和 `qwen-dark`。交互式 `WebShell` 设置 `onThemePresetChange(mode, id)` 后才显示选择器，宿主收到选择后需更新 `themePresets`。可通过 `builtin:appearance` 控制外观设置项的可见性。独立代码高亮支持可选的 `presetId`。
 
@@ -625,12 +633,22 @@ const projection = projectChatRecordsToDaemonTranscript(records);
 
 - `upload`：直接上传到工作区，并插入 `@文件` 引用。
 - `attach`：直接添加为当前消息的附件。
-- 不传：仅当上传和附件都可用时显示选择弹窗。
+- 不传时，默认添加到当前消息；Managed 未显式指定策略时保留选择弹窗（即使只有
+  一种方式可用，见下）。
 
-只有一种方式可用时直接使用它，即使配置的默认去向是另一种；两种都不可用时
-不接收拖入文件。`fileUploadEnabled={false}` 只关闭工作区上传，不再关闭附件
-拖入或添加附件入口。上传仍受 daemon 能力、工作区信任及目标路径检查约束。
-修改默认去向或可用方式时，会关闭已经打开的选择弹窗；需要重新拖入文件。
+非 Managed 模式的「添加文件」直接打开选择器。普通文件存入会话附件目录，
+每个文件最多 50 MiB，超过 8 MiB 需要 daemon 支持分片上传。模型收到路径后
+按需读取。图片和粘贴文本沿用原有处理方式。输入 `@` 可搜索
+工作区文件和目录，或在支持上传时指定目标目录上传。
+
+普通输入框只有一种方式可用时直接使用它，即使配置的默认去向是另一种；两种方式
+都不可用时不接收拖入文件。Managed 输入框为避免隐式上传，未显式配置
+`fileDropAction="upload"` 时即使只有上传可用也会保留选择弹窗，并禁用不可用的
+附件选项；只有显式 `fileDropAction="upload"` 才直接上传。详见
+[Web Shell 拖放动作设计](../../docs/design/web-shell-file-drop-action.md)。
+`fileUploadEnabled={false}` 只关闭工作区上传，不再关闭附件拖入或添加附件入口。
+上传仍受 daemon 能力、工作区信任及目标路径检查约束。修改默认去向或可用方式时，
+会关闭已经打开的选择弹窗；需要重新拖入文件。
 
 ## 消息操作
 
@@ -676,6 +694,34 @@ Web Shell 时生效。配置变化不会自动改变当前会话模式；当前�
 这是界面选项配置，不是后端权限约束，其他客户端和 daemon API 仍可切换模式。
 该设置不在浏览器设置编辑器显示，请编辑配置文件；设置加载前使用默认列表，
 独立会话无法读取工作区设置时可使用宿主 Prop。
+
+## 隐藏斜杠命令
+
+`hiddenSlashCommands` 按名称过滤主会话、分屏和侧边会话的命令与技能补全，以及主会话本地
+`/help` 中的命令列表。宿主更新名单后，已打开的会话也会生效。托管会话（Managed）的输入框
+使用独立的补全列表，不读取此配置。
+
+匹配时忽略大小写、首尾空白和开头的 `/`。默认情况下，命令和技能共用同一份名单。例如，宿主为隐藏
+内置命令 `/diff` 而传入 `hiddenSlashCommands={['diff']}` 时，同名的用户或工作区技能也会
+从 `/skills` 补全、技能菜单和传给 `renderFooter` 的 `skills` 列表中隐藏。
+
+如果宿主只想隐藏不支持的内置命令，可以像 VS Code 插件一样同时传入
+`hiddenSlashCommandScope="builtins"`。这样会保留同名技能和自定义命令。
+该选项只影响补全和帮助信息，不改变手动输入的处理方式。
+
+只传 `allowedApprovalModes={[]}` 会禁用审批模式下拉入口，命令补全仍可显示
+`/approval-mode`。要同时隐藏该命令，可以组合使用这两个配置。
+
+```tsx
+<WebShellWithProviders
+  allowedApprovalModes={[]}
+  hiddenSlashCommands={['approval-mode']}
+/>
+```
+
+隐藏命令不提供权限控制。手动输入的命令仍可由宿主、面板或后端处理。例如，隐藏 `plan`
+后，在会话空闲、支持计划模式且宿主未接管命令时，主输入框会将手动输入的 `/plan on`
+作为提示词原样发送给 daemon，分屏和侧边会话则会在当前面板开启计划模式。
 
 ## Props
 
@@ -813,36 +859,36 @@ daemon 参数的完整含义和配置方式见
 
 ### WebShell
 
-| 属性                             | 类型                                                                                                                                  | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onSessionIdChange`              | `(sessionId: string \| undefined, workspaceId?: string, workspaceCwd?: string, sessionContext?: DaemonProductSessionContext) => void` | 当前 session、工作区或显式产品上下文变化时触发；standalone 和 Live 通过第四个参数上报                                                                                                                                                                                                                                                                                                                                                                                               |
-| `onRefreshModels`                | `({ workspaceCwd: string, sessionId?: string }) => void \| Promise<void>`                                                             | 支持重载的工作区每次打开输入框模型选择器或手动刷新模型对话框时调用。等待宿主同步后重载 Qwen 模型目录，未配置时直接重载。失败保留旧列表并允许重试。刷新不会切换当前选中模型。                                                                                                                                                                                                                                                                                                        |
-| `onPickWorkspaceDirectory`       | `WebShellWorkspaceDirectoryPicker`                                                                                                    | 可选。接入宿主的 daemon 目录选择器，优先于原生选择器；见 [宿主目录选择](#宿主目录选择)。                                                                                                                                                                                                                                                                                                                                                                                            |
-| `onSessionCreated`               | `(sessionId: string) => Promise<void> \| void`                                                                                        | 新 session 创建后触发；完成前会阻塞 session 初始化和 prompt 提交，最长等待 30 秒                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `theme`                          | `'dark' \| 'light'`                                                                                                                   | UI 主题，默认 `dark`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `onThemeChange`                  | `(theme: WebShellTheme) => void`                                                                                                      | `/theme` 命令切换主题后触发                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `onThemeResolved`                | `(theme: WebShellTheme) => void`                                                                                                      | 未提供 `theme` 且 shell 从 daemon 设置解析出主题时触发；仅供宿主同步文档外观，不应持久化为宿主偏好                                                                                                                                                                                                                                                                                                                                                                                  |
-| `language`                       | `'en' \| 'zh-CN' \| 'zh' \| 'zh-cn' \| 'zh-TW' \| 'zh-tw' \| 'zh-HK' \| 'zh-Hant' \| 'zh-MO' \| 'ru' \| 'ru-ru' \| 'ar' \| 'ar-sa'`   | UI 语言；`zh-HK`/`zh-Hant`/`zh-MO` 及大小写变体共用 `zh-TW` 繁体目录；`ru` 只覆盖 `goal.*`/`goals.*`。`ar` 提供 RTL 布局与大部分翻译；未覆盖的键回退英文                                                                                                                                                                                                                                                                                                                            |
-| `onLanguageChange`               | `(language: WebShellLanguage) => void`                                                                                                | `/language ui` 切换 UI 语言后触发                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `onLanguageResolved`             | `(language: WebShellLanguage) => void`                                                                                                | 未提供 `language` 时，有效 UI 语言在未成为宿主偏好时触发，包括设置解析、乐观切换与回滚；仅供同步文档外观                                                                                                                                                                                                                                                                                                                                                                            |
-| `brand`                          | `WebShellBrand`                                                                                                                       | 产品品牌（名称与 Logo，`logo` 为 React 节点）；提供时整体取代 daemon 解析出的品牌，见下方「品牌（白标）」                                                                                                                                                                                                                                                                                                                                                                           |
-| `onBrandResolved`                | `(brand: WebShellResolvedBrand) => void`                                                                                              | 品牌解析完成后触发，载荷只含 `name` 与 `logoDataUri`（不含 `logo` 节点），供宿主应用到自己的文档；shell 自身从不写 `document.title` 或 favicon                                                                                                                                                                                                                                                                                                                                      |
-| `onModelChange`                  | `(modelId: string \| undefined, authType: string \| undefined) => void`                                                               | 当前模型连接变化时通知宿主；同名模型切换 provider 也会触发，可用于取消依赖旧连接的宿主操作。                                                                                                                                                                                                                                                                                                                                                                                        |
-| `onSlashCommand`                 | `(command: WebShellSlashCommand) => boolean \| void`                                                                                  | 斜杠命令进入默认处理前触发；返回 `true` 时由宿主接管并跳过默认行为。内置 `/logout`、`/upgrade` 先检查 Qwen 登录态与当前订阅模型，再交给宿主。                                                                                                                                                                                                                                                                                                                                       |
-| `onSessionArtifactsChange`       | `(change: WebShellSessionArtifactsChange) => void`                                                                                    | Session Artifact 初始恢复或变化后返回当前完整快照与 turn 投影                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `onAssistantTurnSettled`         | `(event: WebShellAssistantTurnSettledEvent) => void`                                                                                  | daemon 权威终态提交后触发；多个 provider 可能重复上报，宿主按 `(sessionId, promptId)` 去重                                                                                                                                                                                                                                                                                                                                                                                          |
-| `settings`                       | `WebShellSettingsOptions`                                                                                                             | 可选。控制原生 `/settings` 页面的呈现；见 [原生设置呈现](#原生设置呈现)。                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `composerVariant`                | `'default' \| 'simple'`                                                                                                               | 输入框展示模式；默认 `default`，`simple` 使用胶囊形简洁输入框，适用于主聊天、分屏和侧任务。                                                                                                                                                                                                                                                                                                                                                                                         |
-| `renderWelcomeFooter`            | `WelcomeFooterRenderer`                                                                                                               | 可选。空白欢迎页底部自定义内容渲染器（可用于展示场景卡片、公告或快捷入口）；在桌面端默认位于输入框下方，在移动端配合 `mobileWelcomeFooterMiddle` 可置于欢迎标题与输入框之间。                                                                                                                                                                                                                                                                                                       |
-| `mobileWelcomeFooterMiddle`      | `boolean`                                                                                                                             | 可选。默认 `false`；在移动端紧凑壳层（`<= 760px`）空白欢迎页将 `renderWelcomeFooter` 排布到欢迎标题下方、输入框上方，并在搭配 `defaultMobileComposerCollapsed="always"` 收起时自动为右下角展开按钮和悬浮侧栏按钮预留 56px 避让留白。                                                                                                                                                                                                                                                |
-| `defaultMobileComposerCollapsed` | `boolean \| 'always'`                                                                                                                 | 可选。移动端触控主聊天输入框默认收起策略；默认 `false`（默认展开，有内容时用户仍可手动收起），`true` 在打开已有内容会话时默认收起（欢迎/空会话保持展开），`'always'` 连欢迎/空会话也允许并默认收起为右下角悬浮展开入口。收起态会隐藏输入框上方状态区（包括内置 `welcomeSuggestions`），需在收起态展示欢迎页快捷内容时请通过 `renderWelcomeFooter`（紧凑移动端建议同时开启 `mobileWelcomeFooterMiddle`）提供。桌面浏览器、`composerVariant="simple"` 以及分屏 / 侧任务视图不受影响。 |
-| `composerGlowEnabled`            | `boolean`                                                                                                                             | 输入框的聚焦光晕和按键动画。默认关闭，传入 `true` 时开启。                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `showToolCalls`                  | `boolean`                                                                                                                             | 是否展示用户消息旁的工具调用入口；默认 `false`，独立页面设置为 `true`。                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `channelSetupTypes`              | `readonly string[]`                                                                                                                   | 按渠道类型筛选新增连接入口。见[渠道配置入口](#渠道配置入口)。                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `modelManagement`                | `WebShellModelManagementOptions`                                                                                                      | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                                                                                                                                                                                                                                                                                                                                                             |
-| `unavailableModels`              | `readonly WebShellUnavailableModel[]`                                                                                                 | 可选。在输入框模型选择器中追加禁用模型；见 [不可用模型目录](#不可用模型目录)。                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `mountUnavailableModelTooltip`   | `WebShellUnavailableModelTooltipMount`                                                                                                | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `modelPicker`                    | `WebShellModelPickerOptions`                                                                                                          | 可选。挂载模型列表头部和按模型 id 定制的行内容；见 [模型选择器自定义内容](#模型选择器自定义内容)。                                                                                                                                                                                                                                                                                                                                                                                  |
+| 属性                             | 类型                                                                                                                                                   | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onSessionIdChange`              | `(sessionId: string \| undefined, workspaceId?: string, workspaceCwd?: string, sessionContext?: DaemonProductSessionContext) => void`                  | 当前 session、工作区或显式产品上下文变化时触发；standalone 和 Live 通过第四个参数上报                                                                                                                                                                                                                                                                                                                                                                                               |
+| `onRefreshModels`                | `({ workspaceCwd: string, sessionId?: string }) => void \| Promise<void>`                                                                              | 支持重载的工作区每次打开输入框模型选择器或手动刷新模型对话框时调用。等待宿主同步后重载 Qwen 模型目录，未配置时直接重载。失败保留旧列表并允许重试。刷新不会切换当前选中模型。                                                                                                                                                                                                                                                                                                        |
+| `onPickWorkspaceDirectory`       | `WebShellWorkspaceDirectoryPicker`                                                                                                                     | 可选。接入宿主的 daemon 目录选择器，优先于原生选择器；见 [宿主目录选择](#宿主目录选择)。                                                                                                                                                                                                                                                                                                                                                                                            |
+| `onSessionCreated`               | `(sessionId: string) => Promise<void> \| void`                                                                                                         | 新 session 创建后触发；完成前会阻塞 session 初始化和 prompt 提交，最长等待 30 秒                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `theme`                          | `'dark' \| 'light'`                                                                                                                                    | UI 主题，默认 `dark`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `onThemeChange`                  | `(theme: WebShellTheme) => void`                                                                                                                       | `/theme` 命令切换主题后触发                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `onThemeResolved`                | `(theme: WebShellTheme) => void`                                                                                                                       | 未提供 `theme` 且 shell 从 daemon 设置解析出主题时触发；仅供宿主同步文档外观，不应持久化为宿主偏好                                                                                                                                                                                                                                                                                                                                                                                  |
+| `language`                       | `'en' \| 'zh-CN' \| 'zh' \| 'zh-cn' \| 'zh-TW' \| 'zh-tw' \| 'zh-HK' \| 'zh-Hant' \| 'zh-MO' \| 'ru' \| 'ru-ru' \| 'ar' \| 'ar-sa' \| 'ja' \| 'ja-jp'` | UI 语言；`zh-HK`/`zh-Hant`/`zh-MO` 及大小写变体共用 `zh-TW` 繁体目录；`ja`/`ja-JP` 使用日语目录。`ar` 提供 RTL 布局。未覆盖的键回退英文                                                                                                                                                                                                                                                                                                                                             |
+| `onLanguageChange`               | `(language: WebShellLanguage) => void`                                                                                                                 | `/language ui` 切换 UI 语言后触发                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `onLanguageResolved`             | `(language: WebShellLanguage) => void`                                                                                                                 | 未提供 `language` 时，有效 UI 语言在未成为宿主偏好时触发，包括设置解析、乐观切换与回滚；仅供同步文档外观                                                                                                                                                                                                                                                                                                                                                                            |
+| `brand`                          | `WebShellBrand`                                                                                                                                        | 产品品牌（名称与 Logo，`logo` 为 React 节点）；提供时整体取代 daemon 解析出的品牌，见下方「品牌（白标）」                                                                                                                                                                                                                                                                                                                                                                           |
+| `onBrandResolved`                | `(brand: WebShellResolvedBrand) => void`                                                                                                               | 品牌解析完成后触发，载荷只含 `name` 与 `logoDataUri`（不含 `logo` 节点），供宿主应用到自己的文档；shell 自身从不写 `document.title` 或 favicon                                                                                                                                                                                                                                                                                                                                      |
+| `onModelChange`                  | `(modelId: string \| undefined, authType: string \| undefined) => void`                                                                                | 当前模型连接变化时通知宿主；同名模型切换 provider 也会触发，可用于取消依赖旧连接的宿主操作。                                                                                                                                                                                                                                                                                                                                                                                        |
+| `onSlashCommand`                 | `(command: WebShellSlashCommand) => boolean \| void`                                                                                                   | 斜杠命令进入默认处理前触发；返回 `true` 时由宿主接管并跳过默认行为。内置 `/logout`、`/upgrade` 先检查 Qwen 登录态与当前订阅模型，再交给宿主。                                                                                                                                                                                                                                                                                                                                       |
+| `onSessionArtifactsChange`       | `(change: WebShellSessionArtifactsChange) => void`                                                                                                     | Session Artifact 初始恢复或变化后返回当前完整快照与 turn 投影                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `onAssistantTurnSettled`         | `(event: WebShellAssistantTurnSettledEvent) => void`                                                                                                   | daemon 权威终态提交后触发；多个 provider 可能重复上报，宿主按 `(sessionId, promptId)` 去重                                                                                                                                                                                                                                                                                                                                                                                          |
+| `settings`                       | `WebShellSettingsOptions`                                                                                                                              | 可选。控制原生 `/settings` 页面的呈现；见 [原生设置呈现](#原生设置呈现)。                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `composerVariant`                | `'default' \| 'simple'`                                                                                                                                | 输入框展示模式；默认 `default`，`simple` 使用胶囊形简洁输入框，适用于主聊天、分屏和侧任务。                                                                                                                                                                                                                                                                                                                                                                                         |
+| `renderWelcomeFooter`            | `WelcomeFooterRenderer`                                                                                                                                | 可选。空白欢迎页底部自定义内容渲染器（可用于展示场景卡片、公告或快捷入口）；在桌面端默认位于输入框下方，在移动端配合 `mobileWelcomeFooterMiddle` 可置于欢迎标题与输入框之间。                                                                                                                                                                                                                                                                                                       |
+| `mobileWelcomeFooterMiddle`      | `boolean`                                                                                                                                              | 可选。默认 `false`；在移动端紧凑壳层（`<= 760px`）空白欢迎页将 `renderWelcomeFooter` 排布到欢迎标题下方、输入框上方，并在搭配 `defaultMobileComposerCollapsed="always"` 收起时自动为右下角展开按钮和悬浮侧栏按钮预留 56px 避让留白。                                                                                                                                                                                                                                                |
+| `defaultMobileComposerCollapsed` | `boolean \| 'always'`                                                                                                                                  | 可选。移动端触控主聊天输入框默认收起策略；默认 `false`（默认展开，有内容时用户仍可手动收起），`true` 在打开已有内容会话时默认收起（欢迎/空会话保持展开），`'always'` 连欢迎/空会话也允许并默认收起为右下角悬浮展开入口。收起态会隐藏输入框上方状态区（包括内置 `welcomeSuggestions`），需在收起态展示欢迎页快捷内容时请通过 `renderWelcomeFooter`（紧凑移动端建议同时开启 `mobileWelcomeFooterMiddle`）提供。桌面浏览器、`composerVariant="simple"` 以及分屏 / 侧任务视图不受影响。 |
+| `composerGlowEnabled`            | `boolean`                                                                                                                                              | 输入框的聚焦光晕和按键动画。默认关闭，传入 `true` 时开启。                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `showToolCalls`                  | `boolean`                                                                                                                                              | 是否展示用户消息旁的工具调用入口；默认 `false`，独立页面设置为 `true`。                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `channelSetupTypes`              | `readonly string[]`                                                                                                                                    | 按渠道类型筛选新增连接入口。见[渠道配置入口](#渠道配置入口)。                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `modelManagement`                | `WebShellModelManagementOptions`                                                                                                                       | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                                                                                                                                                                                                                                                                                                                                                             |
+| `unavailableModels`              | `readonly WebShellUnavailableModel[]`                                                                                                                  | 可选。在输入框模型选择器中追加禁用模型；见 [不可用模型目录](#不可用模型目录)。                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `mountUnavailableModelTooltip`   | `WebShellUnavailableModelTooltipMount`                                                                                                                 | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `modelPicker`                    | `WebShellModelPickerOptions`                                                                                                                           | 可选。挂载模型列表头部和按模型 id 定制的行内容；见 [模型选择器自定义内容](#模型选择器自定义内容)。                                                                                                                                                                                                                                                                                                                                                                                  |
 
 移动访问二维码入口由 `header.showMobileAccess?: boolean` 控制，默认隐藏，适用于主聊天和分屏页头。独立入口 `main.tsx` 显式设为 `true`，保留本地 Qwen Code 用户的入口。
 
@@ -914,6 +960,14 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 
 隐藏后，Sidebar 的会话目录固定查询 `sourceType: "default"`；独立 WebShell 和未配置
 该选项的宿主仍默认展示来源切换。
+
+### 钩子统计
+
+嵌入宿主可通过 `showHookStatisticsManageButton` 控制每轮对话的「钩子统计」弹窗底部是否显示「管理 Hooks」。该按钮默认显示。
+
+```tsx
+<WebShellWithProviders showHookStatisticsManageButton={false} />
+```
 
 ### 方向键历史寻回
 
@@ -1086,15 +1140,32 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 设置白名单（`settings.includeItems`）需包含 `builtin:font-size` 才会显示
 设置页的「字号大小」一栏；两者共享同一份浏览器本地字号偏好。
 
-双栏模式下，桌面端左侧包含常驻图标栏和可收起的首页栏。
-首页保留新建会话、置顶和工作区会话；
-主要功能入口直接显示在图标栏；底部只保留「更多」与「展开／收起」，
-版本号、设置、主题及其他已启用底部操作收进「更多」，关闭菜单不中断更新检查或本地文件连接。
-仅首页时收起／展开按钮放在二级底部，收起保留原有 56px 窄条与悬浮会话面板。存在一级栏时按钮只放一级底部，所有二级栏均无此按钮；收起后二级完全隐藏，仅剩 56px 一级栏。点击首页或一级展开按钮恢复会话栏，点击功能图标打开对应的现有页面。
+双栏模式下，桌面端左侧包含 56px 常驻图标栏和可收起的首页栏。
+展开／收起按钮固定在图标栏顶部。首页保留新建会话、置顶和工作区会话。
+点击首页或展开按钮可恢复会话栏。空间不足时，图标栏中的其他入口收进「更多」。
+默认桌面布局中，展开和收起时均点击图标栏底部的品牌图标（默认是 Qwen）打开「更多」。菜单中显示版本信息，`footer.items` 启用 `settings` 时也在这里进入设置。
+「更多」正常时无状态点，仅在当前连接断开时显示红点。在 Activity 可用的桌面图标栏中，非正常资源压力由活动图标上的黄点或红点表示（显式宿主底栏展开时同样由 Activity 接管该状态点）；固定读数 pill 仍保留自身告警配色；手机抽屉沿用原有状态指示与告警。
+有资源数据且 `footer.items` 允许 `daemonStatus` 时，桌面图标栏悬停或聚焦活动图标可查看摘要，点击或按 Enter 可查看详情。`ui.sidebar.showResourceStrip` 只控制默认紧凑桌面布局中展开的会话栏底部是否固定一行读数，不隐藏独立告警；显式宿主底栏和手机抽屉沿用原有读数位置与告警。
+显式提供 `footer.render`、`above`、`primary` 或 `actions` 时保留展开态的自定义底栏布局。
+主题及其他已启用的底部操作位于菜单内，关闭菜单不中断更新检查或本地文件连接。
+仅首页布局仍在底部提供展开／收起按钮，收起后保留窄条和悬浮会话面板。
 收起／展开及 Cmd/Ctrl+B 只改变侧栏显隐，保留当前页面、URL 和未保存的表单内容，不创建新会话或清除聊天草稿。
 
 宿主现有 `sidebar` 配置保持有效：`false` 同时隐藏两栏，`primaryNav.items` 和
-`footer.items` 继续控制内置入口；自定义品牌、导航及底部 renderer 保留在首页的宽区域。
+`footer.items` 继续控制内置入口。双栏模式可通过 `sidebar.footer.slots` 定制底部，
+每一项接受 React 节点或返回节点的无参函数。手机导航面板与仅首页布局继续使用原有配置。
+
+| 插槽         | 用途                                                     |
+| ------------ | -------------------------------------------------------- |
+| `above`      | 展开时放在品牌行上方，未提供内容时沿用 `footer.render`。 |
+| `primary`    | 替换展开时「更多」按钮内的品牌、状态及版本。             |
+| `actions`    | 在展开时的品牌行末尾放置独立操作。                       |
+| `railFooter` | 替换图标栏「更多」按钮的图标，首页展开和收起时均生效。   |
+| `moreExtra`  | 在「更多」菜单中的版本信息上方插入内容。                 |
+
+在已有双栏「更多」菜单的宿主中，给 `sidebar.footer.slots.railFooter` 传入 `<MyIcon />` 即可单独替换图标，不影响页头品牌。显式展开的自定义底栏仍使用 `primary`。
+
+`primary` 和 `railFooter` 位于按钮内部，请使用非交互内容。独立按钮应放在 `actions` 或 `moreExtra` 中。
 
 如需在一级图标栏或底部／「更多」菜单中加入自定义入口，并在右侧主内容区直接承载业务工作台，可配置 `primaryNav.customItems` 与 `footer.customItems`：
 
@@ -1188,7 +1259,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。设置本身被删除时，它的别名会一并从 `WebShellSettingItemId` 中移除，TypeScript 宿主需要同时从 `includeItems` 和 `excludeItems` 中删掉该 ID。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:chat-noise-mode`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:markdown-selection-actions`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 
@@ -1273,6 +1344,10 @@ mount 成功则使用宿主内容；省略、返回 `null`/`undefined` 或同步
 hover。Web Shell 保留搜索、选择、禁用状态、原生选中/禁用标记以及卡片下半区的思考强度控制。该配置同时适用于
 主输入框、分屏、侧边任务和托管会话的输入框选择器。
 
+原生 Web Shell 的「模型管理」按钮位于可滚动列表下方，点击后打开当前工作区的「设置 → 模型」。
+嵌入宿主传入 `modelPicker.onManageModels` 即可显示该按钮并自行决定点击行为，省略时隐藏。
+点击会关闭选择器并保留当前模型。回调接收当前输入框的 `WebShellModelPickerContext`，其中不含临时的 `overlayContainer`。
+
 ```ts
 import type { WebShellModelPickerOptions } from '@qwen-code/web-shell';
 
@@ -1311,8 +1386,9 @@ const modelPicker: WebShellModelPickerOptions = {
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
 `0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
-（含不可用模型）时在顶部显示搜索框。搜索框（及移动端的底部思考强度滑块）保持固定，
-宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+（含不可用模型）时在顶部显示搜索框。桌面浮层将宿主头部固定在最顶部（搜索框上方），
+底部面板将搜索框（及底部思考强度滑块）保持固定，宿主头部放在滚动列表最前面。
+`currentModelId` 始终来自所属输入框实际选中的模型。
 
 桌面端若同时配置了 `mountItemDetails`，行级上下文 `WebShellModelPickerItemContext` 会携带
 `hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，

@@ -564,7 +564,7 @@ export function wrapSessionActionsForOpenScheduling(
   };
   return {
     ...actions,
-    listSources: () => schedule(() => actions.listSources()),
+    listSources: (options) => schedule(() => actions.listSources(options)),
     getTasks: (opts) =>
       schedule(() => actions.getTasks(opts), {
         bypass: opts?.silent !== true,

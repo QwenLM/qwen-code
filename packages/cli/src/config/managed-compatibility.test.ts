@@ -14,7 +14,7 @@ import { describeTree as describeTreeUnder } from '../test-utils/describe-tree.j
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import yargs from 'yargs';
-import { acpChildExtraArgs } from '../serve/acp-child-extra-args.js';
+import { acpChildExtraArgs } from '@qwen-code/serve/acp-child-extra-args.js';
 import {
   DEFAULT_COMMAND_OPTIONS,
   TOP_LEVEL_GLOBAL_OPTIONS,

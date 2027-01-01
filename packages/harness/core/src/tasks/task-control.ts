@@ -12,7 +12,10 @@ import {
   enqueueSubagentSdkEvent,
 } from '../agents/subagent-sdk-events.js';
 import { ExecutionLifecycleService } from '../services/executionLifecycleService.js';
+import { removeByFilter } from '../services/messageQueueManager.js';
+import { isPosixBackgroundShell } from '../tools/shell-exit-status.js';
 import type { TaskRegistry } from './task-registry.js';
+import { isTerminalStatus } from './unified-task.js';
 import type {
   AgentUnifiedTask,
   InternalAgentUnifiedTask,
@@ -84,6 +87,8 @@ function emitStoppedAgentEvents(
     status: 'killed',
     endTime,
     notified: true,
+    waitingForBackgroundShell: false,
+    retainedMessages: undefined,
   });
   ExecutionLifecycleService.markNotified(task.executionId);
   enqueueSubagentSdkEvent(
@@ -122,6 +127,8 @@ function emitStoppedInternalAgentEvents(
     status: 'killed',
     endTime,
     notified: true,
+    waitingForBackgroundShell: false,
+    retainedMessages: undefined,
   });
   ExecutionLifecycleService.markNotified(task.executionId);
   enqueueSubagentSdkEvent(
@@ -153,11 +160,17 @@ export async function stopTask(options: {
   sessionId: string;
   taskId: string;
   callerAgentId?: string;
-  source?: 'sdk';
+  toolUseId?: string;
+  source?: 'user' | 'sdk';
 }): Promise<StopTaskResult> {
   const task = findTask(options.registry, options.taskId);
   if (
     !task ||
+    (task.type === 'monitor_ws' && task.status === 'killed') ||
+    (task.type === 'local_bash' &&
+      ((isPosixBackgroundShell(task.kind ?? 'bash', task.shellType) &&
+        isTerminalStatus(task.status)) ||
+        (task.kind === 'monitor' && task.status === 'killed'))) ||
     (task.sessionId !== undefined && task.sessionId !== options.sessionId)
   ) {
     throw new TaskControlError(
@@ -167,7 +180,10 @@ export async function stopTask(options: {
   }
 
   const publicTaskId = task.publicId ?? task.id;
-  if (task.status !== 'running') {
+  const parked =
+    task.type === 'local_agent' &&
+    options.registry.isWaitingForBackgroundShell(task);
+  if (task.status !== 'running' && !parked) {
     throw new TaskControlError(
       `Task ${publicTaskId} is not running (status: ${task.status})`,
       'not_running',
@@ -177,6 +193,7 @@ export async function stopTask(options: {
 
   if (
     task.type !== 'local_bash' &&
+    task.type !== 'monitor_ws' &&
     task.type !== 'local_video_gen' &&
     task.type !== 'local_agent' &&
     task.type !== 'in_process_teammate' &&
@@ -239,9 +256,34 @@ export async function stopTask(options: {
     task.type === 'local_agent' ||
     task.type === 'in_process_teammate'
   ) {
+    const purgeAgentNotices = () => {
+      removeByFilter(
+        (cmd) =>
+          cmd.commandMode === 'task-notification' &&
+          (cmd.sessionId === undefined ||
+            cmd.sessionId === options.sessionId) &&
+          cmd.targetAgentId === task.agentId,
+      );
+    };
+    options.registry.abortPendingAgentWakes(task.agentId);
+    purgeAgentNotices();
     // Initiate the lifecycle abort before publishing the terminal UI events.
     // Keep the same promise so the stop request is never issued twice.
-    killPromise = ExecutionLifecycleService.kill(task.executionId);
+    killPromise = (
+      parked
+        ? ExecutionLifecycleService.stopShellsForAgent(
+            options.sessionId,
+            task.agentId,
+            options.toolUseId,
+          ).then(() => {})
+        : ExecutionLifecycleService.kill(task.executionId).then(async () => {
+            await ExecutionLifecycleService.stopShellsForAgent(
+              options.sessionId,
+              task.agentId,
+              options.toolUseId,
+            );
+          })
+    ).finally(purgeAgentNotices);
     emitStoppedAgentEvents(
       options.registry,
       task,
@@ -265,11 +307,32 @@ export async function stopTask(options: {
   } else if (task.type === 'local_workflow') {
     await ExecutionLifecycleService.kill(task.executionId, 'task_stop');
   } else if (
-    options.source === 'sdk' &&
-    task.type === 'local_bash' &&
-    task.kind !== 'monitor'
+    task.type === 'monitor_ws' ||
+    (task.type === 'local_bash' && task.kind === 'monitor')
   ) {
-    await ExecutionLifecycleService.stopShellForUser(task.executionId);
+    await ExecutionLifecycleService.kill(
+      task.executionId,
+      'task_stop',
+      options.toolUseId,
+    );
+  } else if (
+    task.type === 'local_bash' &&
+    (task.shellType !== 'powershell' ||
+      options.source === 'sdk' ||
+      options.source === 'user')
+  ) {
+    // Only the main session can stop a Bash owned by another agent.
+    const notice =
+      task.shellType === 'powershell' || options.callerAgentId !== undefined
+        ? undefined
+        : task.ownerAgentId
+          ? 'owner'
+          : undefined;
+    await ExecutionLifecycleService.stopShellForUser(
+      task.executionId,
+      options.toolUseId,
+      notice,
+    );
   } else {
     await ExecutionLifecycleService.kill(task.executionId);
   }

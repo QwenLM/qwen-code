@@ -45,6 +45,7 @@ describe('workspace-prs-s4-messages i18n pack', () => {
       ['ZH_TW', realMessages.WORKSPACE_PRS_S4_MESSAGES_ZH_TW],
       ['RU', realMessages.WORKSPACE_PRS_S4_MESSAGES_RU],
       ['AR', realMessages.WORKSPACE_PRS_S4_MESSAGES_AR],
+      ['JA', realMessages.WORKSPACE_PRS_S4_MESSAGES_JA],
     ] as const;
 
     for (const [label, pack] of locales) {

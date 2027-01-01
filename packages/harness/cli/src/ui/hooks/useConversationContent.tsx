@@ -27,12 +27,16 @@ import {
 } from 'react';
 import {
   MAIN_SCREEN_HISTORY_WINDOW_STEP,
+  MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS,
   MAX_MAIN_SCREEN_HISTORY_ITEMS,
   MAX_MAIN_SCREEN_HISTORY_ITEM_HEIGHT,
   MAX_MAIN_SCREEN_MODEL_MESSAGE_LINES,
   MAX_MAIN_SCREEN_RAW_HISTORY_ITEMS,
   MAX_MODEL_MESSAGE_LINES,
+  TRANSCRIPT_SHOW_ALL_SHORTCUT,
 } from '../constants.js';
+import { hasRenderableThought } from '../components/messages/ThinkingMessage.js';
+import { getInlineThinkingMode } from '../utils/inlineThinkingMode.js';
 import { isTopicTool } from '../components/messages/TopicMessage.js';
 import { appEvents, AppEvent } from '../../utils/events.js';
 import { collapseReadOnlyGroups } from '../utils/collapseReadOnlyGroups.js';
@@ -46,7 +50,11 @@ import {
   createStablePendingHistoryState,
   reconcileStablePendingHistory,
 } from '../utils/stablePendingHistory.js';
-import { isAgentSessionsEnabled, isAgentTask } from '@qwen-code/core';
+import {
+  CompressionStatus,
+  isAgentSessionsEnabled,
+  isAgentTask,
+} from '@qwen-code/core';
 import { useTaskRegistry } from '../contexts/TaskRegistryContext.js';
 import { useTaskRegistryVersion } from './useTaskRegistryState.js';
 import { useAnchoredWindow } from './useAnchoredWindow.js';
@@ -68,9 +76,43 @@ const getProjectedHistoryItemKey = (entry: ProjectedHistoryItem) =>
 // sessions, the streaming CPU spikes reported as "CPU 占用动不动 80%").
 const EMPTY_SUPPRESS_NARRATION_FLAGS: readonly boolean[] = [];
 
+function isSuccessfulCompressionItem(item: HistoryItem): boolean {
+  if (item.type !== 'compression') {
+    return false;
+  }
+  const { isPending, compressionStatus, originalTokenCount, newTokenCount } =
+    item.compression;
+  if (isPending) {
+    return false;
+  }
+  return (
+    compressionStatus === CompressionStatus.COMPRESSED ||
+    (compressionStatus === null &&
+      (originalTokenCount ?? 0) > 0 &&
+      (newTokenCount ?? 0) > 0)
+  );
+}
+
+/**
+ * Keep only items from the latest successful `compression` boundary onwards
+ * (inclusive), matching CC's post-compact-boundary main-screen rendering rule.
+ * Failed, NOOP, or in-progress compression notices must not hide prior history.
+ */
+export function sliceHistoryAfterLastCompression(
+  history: readonly HistoryItem[],
+): { items: readonly HistoryItem[]; offset: number } {
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (isSuccessfulCompressionItem(history[i])) {
+      return { items: history.slice(i), offset: i };
+    }
+  }
+  return { items: history, offset: 0 };
+}
+
 export function useConversationContent() {
   const uiState = useUIState();
   const isDetailedTranscript = uiState.conversationScreen === 'transcript';
+  const showAllInTranscript = uiState.showAllInTranscript === true;
   const isAlternateBufferOrTerminalBuffer = useAlternateBuffer();
   const config = useConfig();
   const useTerminalBuffer = config.getUseTerminalBuffer();
@@ -96,21 +138,37 @@ export function useConversationContent() {
     uiState;
 
   const settings = useSettings();
+  const inlineThinkingVisible = getInlineThinkingMode(settings) !== 'off';
   const topicUpdateNarrationEnabled =
     settings.merged.experimental?.topicUpdateNarration === true;
+
+  // In main-screen prompt mode, skip obsolete pre-compaction history so large
+  // resumed sessions start rendering from the latest compression marker.
+  const { items: scopedHistory, offset: preCompressionHiddenCount } =
+    useMemo(() => {
+      if (isAlternateBufferOrTerminalBuffer || isDetailedTranscript) {
+        return { items: uiState.history, offset: 0 };
+      }
+      return sliceHistoryAfterLastCompression(uiState.history);
+    }, [
+      uiState.history,
+      isAlternateBufferOrTerminalBuffer,
+      isDetailedTranscript,
+    ]);
+
   const rawHistoryWindow = useAnchoredWindow(
-    uiState.history,
+    scopedHistory,
     uiState.conversationKey,
     {
       capacity: MAX_MAIN_SCREEN_RAW_HISTORY_ITEMS,
       step: MAIN_SCREEN_HISTORY_WINDOW_STEP,
       keyOf: getRawHistoryItemKey,
-      enabled: !isAlternateBufferOrTerminalBuffer && !isDetailedTranscript,
+      enabled: !isAlternateBufferOrTerminalBuffer,
     },
   );
   const previousRawHistoryItem =
     rawHistoryWindow.startIndex > 0
-      ? uiState.history[rawHistoryWindow.startIndex - 1]
+      ? scopedHistory[rawHistoryWindow.startIndex - 1]
       : undefined;
 
   // Collapse consecutive read-only tool groups into single merged groups
@@ -161,12 +219,34 @@ export function useConversationContent() {
       capacity: MAX_MAIN_SCREEN_HISTORY_ITEMS,
       step: MAIN_SCREEN_HISTORY_WINDOW_STEP,
       keyOf: getProjectedHistoryItemKey,
-      enabled: !isAlternateBufferOrTerminalBuffer && !isDetailedTranscript,
+      enabled: !isAlternateBufferOrTerminalBuffer,
     },
   );
 
+  // In main-screen detailed transcript mode (`ctrl+o`), initially mount only
+  // the latest items (aligned with CC's 30-item cap) so entering transcript
+  // view on a huge session stays fast; `ctrl+e` (`showAllInTranscript`)
+  // toggles up to the main-screen safety cap.
   const mainScreenHistoryStartIndex = mainScreenHistoryWindow.startIndex;
-  const renderedAugmentedHistory = mainScreenHistoryWindow.items;
+  const shouldTruncateTranscript =
+    isDetailedTranscript &&
+    !showAllInTranscript &&
+    !isAlternateBufferOrTerminalBuffer;
+  const transcriptTotalCount = mainScreenHistoryWindow.items.length;
+  const transcriptHiddenCount = shouldTruncateTranscript
+    ? Math.max(0, transcriptTotalCount - MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS)
+    : 0;
+  const renderedAugmentedHistory = useMemo(
+    () =>
+      transcriptHiddenCount > 0
+        ? mainScreenHistoryWindow.items.slice(
+            -MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS,
+          )
+        : mainScreenHistoryWindow.items,
+    [mainScreenHistoryWindow.items, transcriptHiddenCount],
+  );
+  const renderedHistoryStartIndex =
+    mainScreenHistoryStartIndex + transcriptHiddenCount;
 
   const pendingHistoryState = useMemo(
     () =>
@@ -183,9 +263,64 @@ export function useConversationContent() {
   }, [pendingHistoryState]);
   const stablePendingHistoryItems = pendingHistoryState.items;
 
+  // In default main-screen detailed transcript (`ctrl+o`), keep only the most
+  // recent renderable thinking block expanded so sessions with many large
+  // historical thinking blocks stay fast; `ctrl+e` (`showAllInTranscript`)
+  // expands all retained thinking blocks.
+  const hasPendingRenderableThinking = stablePendingHistoryItems.some(
+    ({ item }) =>
+      item.type === 'thinking' && hasRenderableThought(item.thought),
+  );
+  const { latestRenderableThinkingId, hasCollapsibleThinking } = useMemo(() => {
+    if (
+      !isDetailedTranscript ||
+      isAlternateBufferOrTerminalBuffer ||
+      !inlineThinkingVisible
+    ) {
+      return {
+        latestRenderableThinkingId: undefined as number | undefined,
+        hasCollapsibleThinking: false,
+      };
+    }
+    let latestId: number | undefined;
+    let renderableCount = 0;
+    for (let i = renderedAugmentedHistory.length - 1; i >= 0; i--) {
+      const entry = renderedAugmentedHistory[i];
+      if (
+        entry.item.type === 'thinking' &&
+        !entry.suppressNarration &&
+        hasRenderableThought(entry.item.thought)
+      ) {
+        if (latestId === undefined) {
+          latestId = entry.item.id;
+        }
+        renderableCount++;
+        if (renderableCount >= 2) break;
+      }
+    }
+    const collapsible =
+      (hasPendingRenderableThinking && renderableCount >= 1) ||
+      renderableCount >= 2;
+    return {
+      latestRenderableThinkingId: shouldTruncateTranscript
+        ? hasPendingRenderableThinking
+          ? -1
+          : latestId
+        : undefined,
+      hasCollapsibleThinking: collapsible,
+    };
+  }, [
+    isDetailedTranscript,
+    isAlternateBufferOrTerminalBuffer,
+    inlineThinkingVisible,
+    shouldTruncateTranscript,
+    hasPendingRenderableThinking,
+    renderedAugmentedHistory,
+  ]);
+
   const renderedLastUserPromptIndex =
-    lastUserPromptIndex >= mainScreenHistoryStartIndex
-      ? lastUserPromptIndex - mainScreenHistoryStartIndex
+    lastUserPromptIndex >= renderedHistoryStartIndex
+      ? lastUserPromptIndex - renderedHistoryStartIndex
       : -1;
 
   const mainScreenHistoryItemHeight = Math.min(
@@ -208,27 +343,38 @@ export function useConversationContent() {
           suppressNarration,
           category,
           prevCategory,
-        }) => (
-          <MemoizedHistoryItemDisplay
-            terminalWidth={mainAreaWidth}
-            availableTerminalHeight={
-              uiState.constrainHeight && !isDetailedTranscript
-                ? mainScreenHistoryItemHeight
-                : undefined
-            }
-            availableTerminalHeightAssistant={assistantLineLimit}
-            key={item.id}
-            item={item}
-            isPending={false}
-            isStatic={true}
-            isExpandable={true}
-            isFirstThinking={isFirstThinking}
-            isToolGroupBoundary={isToolGroupBoundary}
-            suppressNarration={suppressNarration}
-            category={category}
-            prevCategory={prevCategory}
-          />
-        ),
+        }) => {
+          const forceFoldThinking =
+            shouldTruncateTranscript &&
+            item.type === 'thinking' &&
+            latestRenderableThinkingId !== undefined &&
+            item.id !== latestRenderableThinkingId;
+          return (
+            <MemoizedHistoryItemDisplay
+              terminalWidth={mainAreaWidth}
+              availableTerminalHeight={
+                uiState.constrainHeight && !isDetailedTranscript
+                  ? mainScreenHistoryItemHeight
+                  : undefined
+              }
+              availableTerminalHeightAssistant={assistantLineLimit}
+              key={item.id}
+              item={item}
+              isPending={false}
+              isStatic={true}
+              isExpandable={true}
+              isFirstThinking={isFirstThinking}
+              forceFoldThinking={forceFoldThinking}
+              thinkingExpandHintKey={
+                forceFoldThinking ? TRANSCRIPT_SHOW_ALL_SHORTCUT : undefined
+              }
+              isToolGroupBoundary={isToolGroupBoundary}
+              suppressNarration={suppressNarration}
+              category={category}
+              prevCategory={prevCategory}
+            />
+          );
+        },
       ),
     [
       renderedAugmentedHistory,
@@ -237,6 +383,8 @@ export function useConversationContent() {
       uiState.constrainHeight,
       isDetailedTranscript,
       assistantLineLimit,
+      shouldTruncateTranscript,
+      latestRenderableThinkingId,
     ],
   );
 
@@ -318,7 +466,7 @@ export function useConversationContent() {
     [renderedAugmentedHistory, historyItems],
   );
 
-  const estimatedItemHeight = useCallback(() => 100, []);
+  const estimatedItemHeight = useCallback(() => 4, []);
 
   const keyExtractor = useCallback(
     (item: (typeof virtualizedData)[number], _index: number) => {
@@ -349,22 +497,49 @@ export function useConversationContent() {
   }, [uiState.viewedAgentTaskId, registry, registryVersion]);
   const shouldRenderAgentTranscript =
     isAgentSessionsEnabled() && viewedAgentTask !== undefined;
+  const hasExpandableMainTranscriptContent =
+    mainScreenHistoryWindow.items.length >
+      MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS || hasCollapsibleThinking;
   const activeTranscriptKey = shouldRenderAgentTranscript
     ? `${uiState.conversationScreen}:agent:${viewedAgentTask.id}`
     : `${uiState.conversationScreen}:main`;
   const previousTranscriptKeyRef = useRef(activeTranscriptKey);
+  const previousShowAllRef = useRef(showAllInTranscript);
   const { requestTranscriptReplacement } = useApp();
   useLayoutEffect(() => {
-    if (previousTranscriptKeyRef.current === activeTranscriptKey) return;
+    const screenOrTargetChanged =
+      previousTranscriptKeyRef.current !== activeTranscriptKey;
+    const showAllChanged = previousShowAllRef.current !== showAllInTranscript;
     previousTranscriptKeyRef.current = activeTranscriptKey;
-    requestTranscriptReplacement?.();
-  }, [activeTranscriptKey, requestTranscriptReplacement]);
+    previousShowAllRef.current = showAllInTranscript;
+    if (
+      screenOrTargetChanged ||
+      (showAllChanged &&
+        isDetailedTranscript &&
+        !shouldRenderAgentTranscript &&
+        !isAlternateBufferOrTerminalBuffer &&
+        hasExpandableMainTranscriptContent)
+    ) {
+      requestTranscriptReplacement?.();
+    }
+  }, [
+    activeTranscriptKey,
+    showAllInTranscript,
+    isDetailedTranscript,
+    shouldRenderAgentTranscript,
+    isAlternateBufferOrTerminalBuffer,
+    hasExpandableMainTranscriptContent,
+    requestTranscriptReplacement,
+  ]);
 
   return {
     uiState,
     mainAreaWidth,
     staticAreaMaxItemHeight,
     isDetailedTranscript,
+    transcriptHiddenCount,
+    transcriptTotalCount,
+    preCompressionHiddenCount,
     isAlternateBufferOrTerminalBuffer,
     useTerminalBuffer,
     isAlternateBuffer,

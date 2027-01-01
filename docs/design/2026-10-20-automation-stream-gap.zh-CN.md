@@ -2,9 +2,13 @@
 
 [English](2026-10-20-automation-stream-gap.md) | [简体中文](2026-10-20-automation-stream-gap.zh-CN.md)
 
-状态：部分交付。tracker 行点名的三个场景由 `HostedAutomationFaultGatesIT` 中的
-两个用例门控（见[已交付](#已交付)）；下文的 journal 缺口形态与快照回退性质仍只在
-此定界，尚未实现。
+状态：所有可执行的 Hosted 门禁均已交付（issue #15750）。
+`HostedAutomationFaultGatesIT` 中的五个用例现已完整门控 tracker 行的三个场景、
+task 流的 `409 cursor_expired` 契约（公开与 WebShell 双路径）、全部三种
+journal 缺口形态（经丢帧 SSE relay 的投递缺口、永久投影缺口自愈、以及认领
+`wake_covered_sequence` 后的激活丢失），以及当前态与滞后态下的跨 floor 消息投影
+回退（见[已交付](#已交付)）。仅 WebShell automation 路由仍受产品面边界制约
+（主干尚未提供 WebShell automation 路由）。
 
 Issue：#14446，FG11 tracker。`e` 行把事件流中的缺口记为审计点名的第二个洞，
 生命周期门禁（FG11d）与发布门禁（FG11f）都没有覆盖它。
@@ -55,13 +59,16 @@ tracker 的 FG11e 行点名三个场景；前两个不被上面的 journal 形�
 
 ## 已交付
 
-`HostedAutomationFaultGatesIT` 中的两个用例，本地用 `-Phosted-automation-gates`
+`HostedAutomationFaultGatesIT` 中的五个用例，本地用 `-Phosted-automation-gates`
 选择，CI 中由 `hosted-harness-mysql` 车道运行：
 
-| 用例                                           | 场景                          |
-| ---------------------------------------------- | ----------------------------- |
-| `fg11eStreamsResumeAcrossTheSettleOnMySql`     | task 流续传、Session SSE 续传 |
-| `fg11eRunListCursorHoldsAcrossAnInsertOnMySql` | 跨插入的列表游标稳定          |
+| 用例                                                     | 场景                                                              |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| `fg11eStreamsResumeAcrossTheSettleOnMySql`               | task 流续传、Session SSE 续传                                     |
+| `fg11eRunListCursorHoldsAcrossAnInsertOnMySql`           | 跨插入的列表游标稳定                                              |
+| `fg11eTaskStreamCursorExpiredOnMySql`                    | task 流 `409 cursor_expired`（公开与 WebShell）、floor 边界与空集 |
+| `fg11eDeliveryGapAndProjectionFallbackOnMySql`           | 丢帧 SSE 投递缺口、当前/滞后态跨 floor 回退、永久投影缺口自愈     |
+| `fg11eLostActivationAfterWakeClaimRecoversViaSqlOnMySql` | 认领 `wake_covered_sequence` 后激活丢失与独立 SQL wake recovery   |
 
 **task 流续传。** 一次手动 run 的 wake Turn 被模型桩挂住，run 停在 fire 与
 settle 之间。读者每页读一条该 run 的 task 事件，因此每个页边界都是一个续传点，
@@ -92,46 +99,107 @@ run 被挂住时断开；settle 之后，一个公开 Turn 在没有客户端连
 两个用例都另外核对每个 occurrence 只结算一次、只有一次模型 Turn，因此续传不能
 靠把工作做两遍而通过。
 
+**task 流 `409 cursor_expired`。** 一次已结算的手动 run 填充其 task journal
+（`pending → running → completed`），并收集序号 `1..3` 的真实不透明游标。
+调用 `ManagedTaskEventStore.expireThrough` 推进到序号 `2` 会删除过期前缀并在
+`TASK` 流记录上钉住 `replay_floor_sequence = 2`。用例在公开路由
+（`GET /v1/agents/sessions/{id}/tasks/{task}/events`）与 WebShell 路由
+（`POST /api/agent/web-shell/v1/tasks/events/query`）上同时断言：严格低于
+floor 的游标返回 `409 cursor_expired`（且因 task 游标不透明而不携带
+`replay_floor_sequence` 与 `snapshot_through_sequence`），等于 floor 的游标返回
+`[completed]`，不带 `after` 的恢复读取从 floor 起返回剩余后缀。继续推进到序号
+`3` 清空保留行后，持久 floor 依然有效：更旧游标仍返回 `409 cursor_expired`，
+等于 floor 或不带 `after` 均返回空页且 `next_cursor` 停在序号 `3`。
+
+**投递缺口、跨 floor 投影回退与永久投影缺口。** 在一次已结算的 automation run
+与已完成的公开 Turn 1（`1..T1`，物化至 `covered_sequence == T1`）之后，用例依次
+验证三项机制：
+
+- **投递缺口。** 仅用于测试的帧级丢帧 SSE relay 在保持其余帧 `id:` 与 `sequence`
+  不变的前提下丢弃序号 `2` 一次。消费者检测到序号跳变（`3 != 2`），拒绝吸收帧
+  `3`，以 `Last-Event-ID: 1` 重连并逐项恢复 `1..T1`，无缺失、无重复。
+- **跨 floor 回退（当前态与滞后态投影）。** 由于持久化公开消息快照（`ma_snapshot`、
+  `current_snapshot_id`、`snapshot_stale_since`）已移除并由 `ma_message` 投影与
+  `ma_event_stream.covered_sequence` 替代，回退门禁分别覆盖当前态
+  （`covered == last_sequence == T1`）与滞后态（挂住
+  `messageMaterializerScheduler` 后提交 Turn 2，使
+  `last_sequence == T2 > covered == T1 == floor`）。两种状态下 `after = 0` 在 JSON
+  读均返回 `409 cursor_expired`，在 SSE 流均返回唯一一帧携带 `reload_snapshot`、
+  不含重连 `id` / `sequence` 且无部分重放的 `agent.session.resync_required`。当前态
+  下 `GET /items` 返回 `200` 与 `snapshot_through_sequence == T1`；滞后态下正向
+  `GET /items` 以 `503 message_projection_pending` 失败关闭，同时从
+  `snapshot_through_sequence`（`T1`）续读 SSE 可连续拿到 Turn 2 的完整后缀
+  `(T1 + 1)..T2`。
+- **永久投影缺口。** 在 `covered_sequence == T1` 且 Turn 2 已为 `COMPLETED` 时，
+  从 `ma_public_event` 删除 Turn 2 的 `turn.completed` 行并提交真实 Turn 3
+  （`T3`），在物化器前方制造永久序号空洞。放行 `messageMaterializerScheduler` 后，
+  物化器越过缺口推进至 `covered_sequence == T3`，将 Turn 2 滞留在 `in_progress`
+  的 assistant `ma_message` 行结算为 `failed`，并将 Turn 3 物化为 `completed`，
+  此时 `GET /items` 返回 `200` 且 `snapshot_through_sequence == T3`。
+
+**认领后激活丢失。** 一次手动 automation run 提交 revision `1`（intent）与
+revision `2`（dispatch 及 `input.accepted`），store relay 在 MySQL 提交完成后
+挂住 revision `2` 的应答。用例在任何模型 Turn 启动前 SIGKILL Harness，同时挂住
+`managedAutomationScheduler` 与 `wakeRecoveryScheduler`，等待死写者 15 s 租约
+过期。随后在真实 MySQL 上用 `JdbcTransportConsumerStore` 驱动已关闭 load 池的
+`TransportWakeActivator` 处理 `authoritative_journal` / `wake.requested` 信封：
+首次提交 `ma_event_stream.wake_covered_sequence = committedSequence` 并返回
+`Outcome.DROPPED`，重投返回 `Outcome.DUPLICATE`。接着在两把调度锁仍挂起的情况下
+启动替换 Harness（确认释放前零模型 Turn），随后仅放行 `wakeRecoveryScheduler`
+（保持 automation scanner 挂起）：独立 SQL `WakeRecovery` 在
+`wake_covered_sequence` 已提交的前提下加载 Session、执行一次模型 Turn 并结算
+run 为 `completed` 一次，且 `wake_covered_sequence` 保持不低于已认领序号。最后
+放行 automation scanner，确认 `ma_schedule_occurrence` 结算为 `fired` 且无重复
+触发或模型调用。
+
 ### 变异见证
 
 每个变异体都施加在所指的生产代码行上，对其用例运行后再还原：
 
-| 变异体                                               | 用例报红位置                 |
-| ---------------------------------------------------- | ---------------------------- |
-| `ManagedTaskEventStore.read` 读取 `sequence_id >= ?` | 每一页都推进 task 游标       |
-| 忽略 task 事件游标（读取从 `0` 重新开始）            | 每一页都推进 task 游标       |
-| task 事件读取跳过一行（`sequence_id > ? + 1`）       | 断开前缀与续读后缀即 journal |
-| 公开事件路由忽略 `Last-Event-ID`                     | Session 视图：无缺失、无重复 |
-| run 列表边界变为包含（`occurrence_key <= ?`）        | 游标从第一页之下继续         |
-| run 列表忽略游标                                     | 游标从第一页之下继续         |
+| 变异体                                                                                            | 用例报红位置                                          |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `ManagedTaskEventStore.read` 读取 `sequence_id >= ?`                                              | 每一页都推进 task 游标                                |
+| 忽略 task 事件游标（读取从 `0` 重新开始）                                                         | 每一页都推进 task 游标                                |
+| task 事件读取跳过一行（`sequence_id > ? + 1`）                                                    | 断开前缀与续读后缀即 journal                          |
+| 公开事件路由忽略 `Last-Event-ID`                                                                  | Session 视图：无缺失、无重复                          |
+| run 列表边界变为包含（`occurrence_key <= ?`）                                                     | 游标从第一页之下继续                                  |
+| run 列表忽略游标                                                                                  | 游标从第一页之下继续                                  |
+| `ManagedTaskService.eventPage` 跳过 `position < floor`                                            | 公开 task 事件 `409 cursor_expired` 断言处返回 `200`  |
+| `ManagedAgentService.replayableEvents` 跳过 floor 检查                                            | Session 事件 `409 cursor_expired` 断言处返回 `200`    |
+| `AgentMessageProjection.materialize` 跳过永久缺口结算更新                                         | Turn 2 assistant 消息停在 `in_progress` 而非 `failed` |
+| `JdbcTransportConsumerStore.claimWake` 移除水位线条件                                             | 重投 wake 返回 `DROPPED` 而非 `DUPLICATE`             |
+| `JdbcWakeRecoveryStore.findPending` 跳过 `wake_covered_sequence >= committed_sequence` 的 Session | SQL wake recovery 永远无法完成认领后丢弃的 run        |
 
 在加入游标推进检查之前，第一个变异体只会撞上用例 600 s 的上限：一页交回自身
 游标就会一直翻页下去。
 
 ### 未交付
 
-- 上文三种 journal 缺口形态（由丢帧 relay 制造的投递缺口、投影缺口、认领后
-  激活丢失），以及性质 4（按证据选择快照回退）。tracker 行没有点名它们。第一种
-  需要夹具要求中的帧级 relay 钩子；性质 4 需要一个承载 automation 事件的
-  Session 流。
-- task 流的 `409 cursor_expired`：一次 run 的 task journal 只有三条事件，远低于
-  256 的保留目标，因此本夹具中 floor 永远不会抬升。
-- WebShell：没有 WebShell automation 路由，其 task 事件查询与公开读取共用同一
-  路径，因此不单独覆盖。
+- WebShell automation 路由：当前主干仍无 WebShell automation 路由（仅有
+  `/v1/agent-automations`），该格属于产品决策而非测试缺口。已存在的 WebShell
+  task 事件查询路由（`POST /api/agent/web-shell/v1/tasks/events/query`）现已由
+  `fg11eTaskStreamCursorExpiredOnMySql` 显式门控。
 
 ### 预算
 
-两个用例在 Linux x86_64 的 JDK 21 + MySQL 8.4.6 上分别测得 12.4–14.1 s 与
-4.8–6.1 s，按较慢样本的 2 倍计 42 s。健康总和变为 10575 s，fork 变为 11175 s，
-因此 Verify 步骤调到 197 分钟，job 上限调到 300。被断开的流在服务端会一直保持
-打开，直到下一次写入失败；流用例与 FG9e 一样设置 2 s 心跳，使 Spring 的优雅
-停机不必等满 30 s 窗口。
+既有两用例在 Linux x86_64 的 JDK 21 + MySQL 8.4.6 上分别测得 12.4–14.1 s 与
+4.8–6.1 s（计 42 s）。新增的三个 FG11e 用例在 Linux x86_64 的 JDK 21 + MySQL
+8.0.46 上分别测得 24.56–24.69 s（`fg11eTaskStreamCursorExpiredOnMySql`，首个
+冷 schema 用例）、7.62–9.23 s（`fg11eDeliveryGapAndProjectionFallbackOnMySql`）
+与 22.42–22.57 s（`fg11eLostActivationAfterWakeClaimRecoversViaSqlOnMySql`），
+按较慢样本总和 56.5 s 的 2 倍增加 113 s。在当前 `main` 上，这将
+`hostedForkHealthySeconds` 由 13325 s 调至 13438 s，`hosted-harness-mysql`
+fork 超时由 14225 s 调至 14338 s，Verify 步骤上限由 248 分钟调至 249 分钟，
+job setup 余量由 22 分钟调至 21 分钟，job 总上限保持 360 分钟不变。被断开的流
+在服务端会一直保持打开，直到下一次写入失败；流用例与 FG9e 一样设置 2 s 心跳，
+使 Spring 的优雅停机不必等满 30 s 窗口。
 
 ## 门禁会依赖的机制
 
 - `ma_event_stream` 每个 Session 携带 `last_sequence`、`replay_floor_sequence`、
-  `covered_sequence`、`wake_covered_sequence`，以及 `current_snapshot_id`、
-  `snapshot_stale_since`。
+  `covered_sequence`、`wake_covered_sequence`（持久化公开消息快照表 `ma_snapshot`
+  与 `current_snapshot_id`、`snapshot_stale_since` 列已移除，改为由 `ma_message`
+  投影覆盖序号提供回退基准）。
 - `TransportConsumerStore.claimWake(tenant, session, sequence)` 是对水位线的条件
   更新：每个高于上次认领的序号恰好返回一次 true。这就是门禁可读的去重证据。
 - `TransportConsumerStore.materializedThrough(tenant, session)` 报告一个 PUBLIC
@@ -179,10 +247,11 @@ run 被挂住时断开；settle 之后，一个公开 Turn 在没有客户端连
 
 ## 限制
 
-- 各臂描述的是 journal 与投影中的故障，不是客户端与服务端之间的传输；截断响应
-  的代理属于另一道门禁。
-- 只有 tracker 行的场景已实现。本文其余部分是后续切片所需的范围，存在的目的是
-  让下一位作者不必再从 schema 重新推导这三种缺口形态。
+- 各臂描述的是 journal、投影与 wake 认领路径中的故障，不是客户端与服务端之间任意
+  HTTP 响应体截断的传输代理故障。
+- 本设计中全部可执行的 tracker 场景与 journal 缺口形态均已在
+  `HostedAutomationFaultGatesIT` 中落地上真实 MySQL 门禁；仅 WebShell
+  automation 表面仍受产品边界制约尚未存在。
 
 ## 验收
 

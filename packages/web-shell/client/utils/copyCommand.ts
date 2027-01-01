@@ -1,4 +1,9 @@
 import type { Message } from '../adapters/types';
+import {
+  sessionUsesAutofixPr,
+  stripLeakedAutofixPrAnswerJson,
+} from '../components/messages/autofix-pr-answer-json';
+import { isStreamingSettled } from '../components/messages/streaming-settlement';
 import { writeClipboardText } from './clipboard';
 
 interface FencedCodeBlock {
@@ -352,11 +357,39 @@ function selectLatexBlock(
     : null;
 }
 
-function getLastAssistantOutput(messages: readonly Message[]): string | null {
+export interface CopyFromLastAssistantOptions {
+  /**
+   * True while the session is still responding. A restored replay can leave
+   * `isStreaming: true` on historical assistant replies after the daemon
+   * already reported the session idle; those stale flags count as settled,
+   * matching the rendered transcript. Defaults to true.
+   */
+  isResponding?: boolean;
+  /**
+   * Authoritative settled check for live replies, including replay rows
+   * settled before a later turn or a switch to a historical page.
+   */
+  isMessageSettled?: (message: Message) => boolean | undefined;
+}
+
+function getLastAssistantOutput(
+  messages: readonly Message[],
+  options: CopyFromLastAssistantOptions,
+): string | null {
+  const stripAutofix = sessionUsesAutofixPr(messages);
+  const isResponding = options.isResponding ?? true;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.role === 'assistant' && message.content) {
-      return message.content;
+      const settled =
+        options.isMessageSettled?.(message) ??
+        isStreamingSettled(message, isResponding);
+      return stripAutofix &&
+        settled &&
+        message.parentToolCallId === undefined &&
+        message.agentMessage === undefined
+        ? stripLeakedAutofixPrAnswerJson(message.content)
+        : message.content;
     }
   }
   return null;
@@ -370,8 +403,9 @@ export async function copyFromLastAssistantMessage(
   messages: readonly Message[],
   args: string,
   writeText: ClipboardWriter = defaultClipboardWriter,
+  options: CopyFromLastAssistantOptions = {},
 ): Promise<CopyCommandResult> {
-  const lastAiOutput = getLastAssistantOutput(messages);
+  const lastAiOutput = getLastAssistantOutput(messages, options);
   if (lastAiOutput === null) {
     return {
       status: 'info',

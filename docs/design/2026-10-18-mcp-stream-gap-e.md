@@ -75,7 +75,28 @@ Measured on Linux aarch64, JDK 21, MySQL 8.4.6: the cell takes 12.9 s, 13.8 s an
 
 ### Not covered
 
-- A change sent through Spring's Session MCP management route (#15119). It refuses while a Turn is active, so it cannot land during a held call, and this cell does not exercise it.
-- A replacement while a raw `mcp_operation` is in flight. The route answers `409 hosted_mcp_operation_active` while `mcpBusy` is set.
-- A retiring connection that fails to drain, a non-stdio transport, and a Harness or Spring restart after a replacement.
-- The close-time release of the superseded configuration. The cell leaves the Session open; FG12a's configure-replacement case (`HostedMcpReplyLossIT`) closes a replaced Session through the Harness.
+- The close-time release of a healthy superseded configuration without a drain failure. FG12a's configure-replacement case (`HostedMcpReplyLossIT`) closes a replaced Session through the Harness; the undrained retiring-connection close path is covered by the follow-up slice below.
+
+## Follow-up: Remaining FG12e replacement boundaries (#15750, 2026-12-26)
+
+Five additional packaged Hosted cells in `HostedMcpStreamGapIT` close every remaining FG12e boundary listed in #15750:
+
+1. **Spring Session MCP management route (#15119) (`sessionMcpManagementRouteRefusesDuringActiveTurnAndReplacesWhenIdleOnMySql`):** while `EXT_HOLD` is parked, `POST /v1/agents/sessions/{id}/mcp-management/commands` (`edit` to revision 2) is refused at Spring's idle gate with `409 turn_active` and Harness-private `POST /session/{id}/mcp/management` is refused with `409 hosted_turn_active`; neither starts revision 2 nor changes the catalog, and `EXT_HOLD` settles once on revision 1. Once the Session is idle, the same Spring public management route advances management revision to 1, drains and retires revision 1, updates the catalog to revision 2, and routes `EXT_REPLACED` to revision 2.
+2. **Replacement while a raw `mcp_operation` is in flight (`replacementRefusedWhileRawMcpOperationIsInFlightOnMySql`):** parks a raw `resource_read` (`ext://hold`) via `POST /session/{id}/mcp/operations` (holding `session.mcpBusy = true`), verifies `POST /session/{id}/mcp/configurations` returns `409 hosted_mcp_operation_active` without starting revision 2, then releases the raw operation, verifies it settles once on revision 1, and confirms the retried replacement succeeds and serves `EXT_REPLACED` on revision 2.
+3. **Retiring connection that fails to drain (`retiringConnectionFailingToDrainKeepsReplacementHealthyAndBlocksCloseOnMySql`):** during held `EXT_HOLD`, revision 1 spawns a detached `stdout-holder` descendant inheriting stdout past the 5 s drain window while revision 2 lands. After `EXT_HOLD` settles and revision 1's server process exits on stdin close, replacement revision 2 stays healthy and answers `EXT_REPLACED` once, while lifecycle close `settle_resources` refuses with `503 workspace_lifecycle_resources_unsettled`, keeping revision 1 in `releasing`, the Runtime session `READY`, and the storage holder booked until the descendant closes stdout physically and retrying `settle_resources` retires both configurations to `released` and clears the storage holder.
+4. **Non-stdio transport (`streamableHttpReplacementDuringHeldCallKeepsBothStreamsOnMySql`):** runs the held-call replacement and dual public/WebShell stream-gap resume against a loopback `streamable-http` MCP server (`fixture-http` revisions 1 and 2) with zero stdio processes, verifying `DELETE` (`terminateSession`) is deferred until revision 1's held call settles and `EXT_REPLACED` runs on revision 2.
+5. **Harness restart after replacement (`harnessRestartAfterReplacementReloadsReplacementRevisionOnMySql`):** SIGKILLs and cold-restarts the Harness after revision 2 settles and revision 1 exits, verifying cold reload honors the committed replacement (`configRevision 2 / serverRevision 2`), reuses the live revision 2 connection on the durable worker without reverting to admission revision 1, keeps the public catalog at revision 2, and serves `EXT_REPLACED` on revision 2.
+
+### Witnesses (M3–M7)
+
+Each single-guard mutant was applied directly to the packaged bundle chunks (`dist/chunks/`), verified red against its target cell on real MySQL 8.0.46, and restored byte-identically (SHA-256 verified):
+
+- **M3 (`mcpBusy` guard on `/session/:id/mcp/configurations`):** removing `session.mcpBusy` turns `replacementRefusedWhileRawMcpOperationIsInFlightOnMySql` red (`expected: 409 but was: 202`).
+- **M4 (`closeDone` wait in `drainConnection`):** removing `await connection.closeDone` turns `retiringConnectionFailingToDrainKeepsReplacementHealthyAndBlocksCloseOnMySql` red (`[undrained retiring predecessor stays releasing] expected: "releasing" but was: "drained"`).
+- **M5 (`terminateSession()` on `StreamableHTTPClientTransport`):** skipping `terminateSession()` turns `streamableHttpReplacementDuringHeldCallKeepsBothStreamsOnMySql` red (`[revision 1 terminates its HTTP session after drain] Expecting actual: [] to contain exactly [1]`).
+- **M6 (`HostedMcpSession.initialize()` latest-config lookup):** picking `at(0)` instead of `at(-1)` turns `harnessRestartAfterReplacementReloadsReplacementRevisionOnMySql` red (`Turn expected: "COMPLETED" but was: "FAILED"` after cold reload reverts to revision 1).
+- **M7 (`session.active` guard on `/session/:id/mcp/management`):** removing `session.active` turns `sessionMcpManagementRouteRefusesDuringActiveTurnAndReplacesWhenIdleOnMySql` red (`expected: "hosted_turn_active" but was: "hosted_mcp_configuration_conflict"`).
+
+### Follow-up budget
+
+Measured on Linux x86_64, JDK 21, MySQL 8.0.46: the five new cells took `67.92 s` on the cold-schema run (`45.33 s` in-class warm sum across the full 9/9 class run of `171.38 s`). Budgeted at 2x the cold-schema run (`+136 s`): `hostedForkHealthySeconds` moves from `12531 s` to `12667 s`, the shared Hosted fork from `13431 s` to `13567 s`, the Verify step from `234 min` to `237 min` (`53 s` spare), and the `hosted-harness-mysql` job ceiling from `357 min` to `360 min` (preserving the 33-minute setup allowance).

@@ -52,6 +52,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -169,6 +170,59 @@ class HttpRuntimeTransportTest {
         return "{\"protocolVersion\":2,\"state\":\"drained\",\"proof\":{"
                 + "\"resourceId\":\"f120dc54-3d91-4dbb-84e3-3ca1127a883c\",\"kind\":\"external-publication\","
                 + "\"schemaVersion\":1,\"byteLength\":231,\"digest\":\"" + "a".repeat(64) + "\"},\"receipts\":[]}";
+    }
+
+    @Test
+    void fencedFilesDrainRequiresAnExplicitValidatedReceipt() throws Exception {
+        var seed = ManagedContextProtocolTest.seed();
+        var lease = contextLease(seed);
+        var available = new java.util.concurrent.atomic.AtomicBoolean();
+        server.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if (available.get()) {
+                exchange.getResponseHeaders().set("X-Qwen-Drain-Receipt", "available");
+            }
+            exchange.sendResponseHeaders(403, -1);
+            exchange.close();
+        });
+        assertThrows(ExecutionException.class, () -> transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertThrows(ExecutionException.class, () -> transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(0, requestCount.get());
+        available.set(true);
+        reply.set(json(200, externalDrained().getBytes(StandardCharsets.UTF_8)));
+        transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals("/internal/managed-runtime/v2/publication:drain-receipt", capturedPath.get());
+        assertEquals(1, requestCount.get());
+        assertEquals(seed.getGatewayIncarnation(), capturedHeaders.get().getFirst("X-Qwen-Managed-Runtime-Incarnation"));
+        assertEquals("3", capturedHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
+        assertTrue(transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals("/internal/managed-runtime/v2/publication:drain-receipt", capturedPath.get());
+        assertEquals(2, requestCount.get());
+        ObjectNode channels = (ObjectNode) JSON.readTree(externalDrained());
+        channels.putArray("receipts").addObject().put("channelId", "d349deae-7931-48c2-9f22-39c340bbaaf9")
+                .set("receipt", channels.get("proof").deepCopy());
+        reply.set(json(200, JSON.writeValueAsBytes(channels)));
+        assertThrows(ExecutionException.class, () -> transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        reply.set(json(200, "{\"state\":\"drained\"}".getBytes(StandardCharsets.UTF_8)));
+        assertThrows(ExecutionException.class, () -> transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertThrows(ExecutionException.class, () -> transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void receiptLookupNeverStopsALiveFileWorker() throws Exception {
+        var request = externalRequest();
+        var seed = ManagedContextProtocolTest.seed();
+        externalAttestation(request, seed);
+        assertFalse(transport.recoverExternalFileDrain(contextLease(seed), request, seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(0, requestCount.get());
     }
 
     @Test
@@ -588,6 +642,42 @@ class HttpRuntimeTransportTest {
     }
 
     @Test
+    void observesLiveLabelsBeforeInstallWithoutReadingOrWritingTheProofCache() throws Exception {
+        var request = ManagedContextProtocolTest.request();
+        var seed = ManagedContextProtocolTest.seed();
+        var lease = contextLease(seed);
+        var runtime = ready(request, seed, lease);
+        var boot = ManagedContextProtocol.boot(request, seed).toWire();
+        var proof = ManagedContextProtocol.attestationResponse(boot);
+        var response = new LinkedHashMap<String, Object>(proof);
+        var labels = Map.of("platform", "linux", "arch", "arm64", "osVersion", "Linux 6.8.1");
+        response.put("workerEnvironment", labels);
+        transport.withAttestationCacheTtl(Duration.ofMinutes(1));
+        reply.set(json(200, JsonCodec.encode(response)));
+        assertEquals(labels, transport.observeWorkerEnvironment(runtime).toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
+        assertEquals("1", capturedHeaders.get().getFirst("X-Qwen-Managed-Worker-Environment"));
+        assertEquals("Bearer " + lease.getToken(), capturedHeaders.get().getFirst("Authorization"));
+        assertEquals(JSON.valueToTree(ManagedContextProtocol.attestationRequest(boot)), JSON.readTree(captured.get()));
+        assertThrows(ExecutionException.class, () -> transport.attest(lease, request, seed)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertNull(capturedHeaders.get().getFirst("X-Qwen-Managed-Worker-Environment"));
+        reply.set(json(200, JsonCodec.encode(proof)));
+        transport.attest(lease, request, seed).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals(Map.of(), transport.observeWorkerEnvironment(runtime).toCompletableFuture().get(3, TimeUnit.SECONDS));
+        response.put("workerEnvironment", Map.of("platform", "linux", "arch", "arm64", "token", "private"));
+        reply.set(json(200, JsonCodec.encode(response)));
+        assertThrows(ExecutionException.class, () -> transport.observeWorkerEnvironment(runtime)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        response.put("workerEnvironment", labels);
+        response.put("leaseId", "different");
+        reply.set(json(200, JsonCodec.encode(response)));
+        assertThrows(ExecutionException.class, () -> transport.observeWorkerEnvironment(runtime)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertEquals(6, requestCount.get());
+    }
+
+    @Test
     void admitsOnlyTheExactV3AttestationAndInstallationReceipt() throws Exception {
         RuntimeProvisionRequest request = ManagedContextProtocolTest.request();
         RuntimeProvisionSeed seed = ManagedContextProtocolTest.seed();
@@ -615,7 +705,14 @@ class HttpRuntimeTransportTest {
         assertTrue(BrokerValues.sameJsonMap(receipt, transport.installContext(runtime, session,
                 "op-1", binding).toCompletableFuture().get(2, TimeUnit.SECONDS)));
         assertEquals(ManagedContextProtocol.CONTEXT_PATH, capturedPath.get());
+        assertEquals("1", capturedHeaders.get().getFirst("X-Qwen-Managed-Worker-Environment"));
         assertEquals("会话-𝄞", JSON.readTree(captured.get()).required("sessionId").asText());
+        var extended = new LinkedHashMap<>(receipt);
+        var environment = Map.of("platform", "linux", "arch", "arm64", "executionEnvironment", "external");
+        extended.put("workerEnvironment", environment);
+        reply.set(json(200, JsonCodec.encode(extended)));
+        assertEquals(environment, transport.installContext(runtime, session, "op-1", binding)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS).get("workerEnvironment"));
         for (String field : receipt.keySet()) {
             Map<String, Object> wrong = new LinkedHashMap<>(receipt);
             wrong.put(field, receipt.get(field) instanceof Number
@@ -1293,9 +1390,61 @@ class HttpRuntimeTransportTest {
     }
 
     @Test
+    void rejectsMoreThanTenCreatedPrsInAV3Result() throws Exception {
+        RuntimeLease lease = toolLease(server.getAddress().getPort());
+        RuntimeSession session = toolSession();
+        Map<String, Object> reference = toolReference();
+        reference.put("toolName", "run_shell_command");
+        reference.put("input", Map.of("command", "gh pr create"));
+        Map<String, Object> capture = new LinkedHashMap<>();
+        capture.put("tenantId", "tenant-a");
+        capture.put("sessionId", "managed-session-a");
+        capture.put("turnId", "prompt-01");
+        capture.put("executionCallId", "execution-a");
+        capture.put("bindingGeneration", "1");
+        capture.put("capturePolicy", "complete_required");
+        Map<String, Object> capturedResult = new LinkedHashMap<>();
+        capturedResult.put("captureStatus", "unavailable");
+        capturedResult.put("captureReason", "storage_failed");
+        capturedResult.put("manifest", null);
+        capturedResult.put("previewTruncated", false);
+        capturedResult.put("deliveryStatus", "blocked");
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("executionStatus", "success");
+        envelope.put("responseParts", List.of("ok"));
+        envelope.put("capture", capturedResult);
+        envelope.put("createdPrs", createdPrs(10));
+        Map<String, Object> settled = new LinkedHashMap<>();
+        settled.put("protocolVersion", 3);
+        settled.put("toolResult", "managed-tool-result/1");
+        settled.put("state", "settled");
+        settled.put("result", envelope);
+        reply.set(json(200, JSON.writeValueAsBytes(settled)));
+
+        assertEquals("settled", transport.executeV3(lease, session, reference,
+                capture).toCompletableFuture().get(2, TimeUnit.SECONDS).get("state"));
+
+        envelope.put("createdPrs", createdPrs(11));
+        reply.set(json(200, JSON.writeValueAsBytes(settled)));
+        assertThrows(ExecutionException.class,
+                () -> transport.executeV3(lease, session, reference, capture)
+                        .toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
+    private static List<Map<String, Object>> createdPrs(int count) {
+        List<Map<String, Object>> prs = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            prs.add(Map.of("number", i,
+                    "url", "https://github.com/o/r/pull/" + i,
+                    "state", "open"));
+        }
+        return prs;
+    }
+
+    @Test
     void exchangesToolV3WithTheRealTypeScriptHandler() throws Exception {
         Path repository = VerificationFixtures.repositoryRoot();
-        Path handler = repository.resolve("packages/cli/dist/src/serve/managed-runtime-tool-v3-routes.js");
+        Path handler = repository.resolve("packages/serve/dist/managed-runtime-tool-v3-routes.js");
         Assumptions.assumeTrue(Files.isRegularFile(handler),
                 "Build the TypeScript workspace before the interop test.");
         Path serverScript = Path.of("src/test/resources/tool-v3-interop-server.mjs")

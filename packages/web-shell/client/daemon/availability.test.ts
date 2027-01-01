@@ -63,7 +63,9 @@ it.each(['sync', 'async'] as const)(
     await vi.advanceTimersByTimeAsync(120_000);
     expect(failed).toBe(true);
     expect(connection.getSnapshot()).toBe('available');
-    expect(native).toHaveBeenCalledTimes(5);
+    // 1 initial failed /health + 2 recovery legs (/health + /capabilities) +
+    // 1 single-hop /health confirmation for the listener's transient failure.
+    expect(native).toHaveBeenCalledTimes(4);
   },
 );
 
@@ -177,7 +179,7 @@ it('coalesces checks and does not overlap a slow probe with foreground retries',
   const connection = connectionWith(native);
   const first = connection.check();
   expect(connection.check()).toBe(first);
-  await vi.advanceTimersByTimeAsync(4_999);
+  await vi.advanceTimersByTimeAsync(5_999);
   expect(native).toHaveBeenCalledTimes(1);
   expect(connection.check()).toBe(first);
   await vi.advanceTimersByTimeAsync(1);
@@ -919,4 +921,34 @@ it('forwards setMultiplexEnabled through wrapTransport when capabilities adverti
   } finally {
     client.transport.dispose();
   }
+});
+
+it('recovers and normalizes standby-only boolean-map capabilities features without TypeError', async () => {
+  const native = vi
+    .fn()
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          v: 1,
+          mode: 'http-bridge',
+          features: {
+            session_events: true,
+            standbyBind: true,
+            bootstrapAndPromptV1: false,
+          },
+          modelServices: [],
+          workspaceCwd: '/ws',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+  const connection = connectionWith(native);
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(connection.recoveredCapabilities?.features).toEqual([
+    'session_events',
+    'standbyBind',
+  ]);
+  connection.dispose();
 });

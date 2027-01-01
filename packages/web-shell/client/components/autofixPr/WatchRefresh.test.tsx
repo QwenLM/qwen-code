@@ -146,7 +146,7 @@ describe('WatchRefresh', () => {
 
   it('localizes the control in every supported language with matching keys', () => {
     const baseKeys = Object.keys(watchRefresh.en).sort();
-    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       expect(Object.keys(watchRefresh[language]).sort()).toEqual(baseKeys);
       expect(watchRefresh[language].refresh).not.toBe(watchRefresh.en.refresh);
     }

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.networknt.schema.Error;
@@ -46,7 +47,9 @@ final class OpenApiContract {
     static OpenApiContract load() {
         try (InputStream input = OpenApiContract.class.getClassLoader()
                 .getResourceAsStream(RESOURCE)) {
-            return new OpenApiContract(new ObjectMapper().readTree(input));
+            return new OpenApiContract(new ObjectMapper()
+                    .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .readTree(input));
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }
@@ -87,6 +90,10 @@ final class OpenApiContract {
         collectProperties(spec.at("/components/schemas/" + schemaName),
                 properties);
         return properties;
+    }
+
+    boolean hasSchema(String schemaName) {
+        return !spec.at("/components/schemas/" + schemaName).isMissingNode();
     }
 
     private void collectProperties(JsonNode schema,

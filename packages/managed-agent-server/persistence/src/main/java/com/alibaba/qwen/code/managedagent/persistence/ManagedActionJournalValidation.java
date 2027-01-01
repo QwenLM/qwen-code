@@ -12,6 +12,8 @@ import java.util.Set;
 import java.util.function.Function;
 
 final class ManagedActionJournalValidation {
+    static final int MAX_ACTION_JSON_BYTES = 16_777_215;
+
     private ManagedActionJournalValidation() { }
 
     static void validateQuestionResources(String sessionId, JsonNode options, Function<String, StoredResource> resources) {
@@ -62,6 +64,8 @@ final class ManagedActionJournalValidation {
         StoredResource resource = resources.apply(ref.path("resourceId").asText());
         require(
                 resource != null
+                        && resource.bytes() != null
+                        && resource.bytes().length <= MAX_ACTION_JSON_BYTES
                         && kind.equals(resource.kind())
                         && resource.schemaVersion() == 1
                         && resource.byteLength() == ref.path("byteLength").asLong()
@@ -88,8 +92,10 @@ final class ManagedActionJournalValidation {
     }
 
     static JsonNode read(String value) {
+        require(value != null && value.getBytes(StandardCharsets.UTF_8).length <= MAX_ACTION_JSON_BYTES);
         JsonNode result = ManagedExtensionRecordStore.parse(value);
-        require(result != null);
+        require(result != null
+                && result.toString().getBytes(StandardCharsets.UTF_8).length <= MAX_ACTION_JSON_BYTES);
         return result;
     }
 

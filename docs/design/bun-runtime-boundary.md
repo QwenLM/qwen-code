@@ -238,12 +238,13 @@ This shared authority serves `HybridTokenStorage` OAuth/file fallback, selected 
 
 The original real Node-write/Bun-read counterexample and crypto/identity diagnostics are retained. Regression controls use independent authenticated ciphertext for OAuth and multi-service secrets, canonical and legacy reads in both runtimes, empty `USER`, no-write failures and canonical atomic updates. These source tests do not replace fresh actual runtime, cold scoped-reader, final artifact or platform acceptance; the OS utility and its failure contract require verification on each supported POSIX platform.
 
-## Linux x64 AOT server pool
+## Linux AOT server pool
 
 Cold session lists can stage and sync up to 16 recency files concurrently.
 [The pagination measurements](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7879097640)
-show that waiting for four filesystem workers can dominate later pages.
-Use 16 workers for the installed Linux x64 AOT server. An explicit
+show that waiting for four filesystem workers can dominate later pages on both
+Linux x64 and Linux arm64.
+Use 16 workers for installed Linux x64 and Linux arm64 AOT servers. An explicit
 `UV_THREADPOOL_SIZE` wins, including an empty value. Use `8` to trade some
 throughput for lower peak memory, or `4` to reproduce the previous default.
 

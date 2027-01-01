@@ -28,6 +28,7 @@ import type {
   MCPOAuthConfig,
   ReasoningEffortOverride,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   MCPServerConfig,
   AuthProviderType,
@@ -50,6 +51,8 @@ const debugLogger = createDebugLogger('SYSTEM_CONTROLLER');
 const MAX_CAN_USE_TOOL_TIMEOUT_MS = 600_000;
 
 export class SystemController extends BaseController {
+  private sdkMcpNeedsApproval = false;
+
   /**
    * Handle system control requests
    */
@@ -194,6 +197,15 @@ export class SystemController extends BaseController {
       throw new Error('Request aborted');
     }
 
+    if (
+      payload.askPermissionsByDefault === true &&
+      this.context.config.sdkMayChooseApprovalDefault &&
+      !this.context.config.getSdkMode()
+    ) {
+      this.context.config.setApprovalMode(ApprovalMode.DEFAULT);
+      this.context.permissionMode = ApprovalMode.DEFAULT;
+      this.sdkMcpNeedsApproval = true;
+    }
     this.context.config.setSdkMode(true);
     if (payload.workflowMode !== undefined) {
       this.context.config.stageInitialWorkflowMode(payload.workflowMode);
@@ -284,7 +296,7 @@ export class SystemController extends BaseController {
           undefined, // headers
           undefined, // tcp
           undefined, // timeout
-          true, // trust - SDK servers are trusted
+          !this.sdkMcpNeedsApproval, // trust
           undefined, // description
           undefined, // includeTools
           undefined, // excludeTools

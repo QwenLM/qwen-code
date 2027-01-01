@@ -131,6 +131,10 @@ export const RU_PART2: Record<
     'Не удалось открыть предпросмотр этого DOCX. Можно скачать оригинал.',
   'docx.timeout':
     'Предпросмотр документа занял слишком много времени. Скачайте оригинал или повторите попытку.',
+  'artifact.openWith': 'Открыть с помощью',
+  'artifact.openFolder': 'Открыть папку файла',
+  'artifact.saveAs': 'Сохранить как…',
+  'artifact.videoDecodeFailed': 'Браузер не смог воспроизвести видео.',
   'artifact.openLink': 'Открыть ссылку',
   'artifact.longDocument': 'Файл большой. По умолчанию показан исходник.',
   'artifact.renderFullPreview': 'Полный предпросмотр',
@@ -142,6 +146,9 @@ export const RU_PART2: Record<
   'artifact.field.turn': 'Ход',
   'artifact.field.revision': 'Версия',
   'artifact.field.content': 'Содержимое',
+  'artifact.field.updated': 'Обновлено',
+  'artifact.value.status.changed': 'Изменён',
+  'artifact.value.status.missing': 'Отсутствует',
   'common.na': 'н/д',
   'common.server': 'Сервер',
   'common.agent': 'Агент',
@@ -199,6 +206,26 @@ export const RU_PART2: Record<
   'approval.explanationThinking': 'Размышление…',
   'approval.explanationFailed': 'Не удалось объяснить',
   'approval.reExplain': 'Объяснить снова',
+  'approval.autoMode.external_read':
+    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.external_write':
+    'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.external_directory':
+    'В автоматическом режиме выполнение команд за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.safety_check':
+    'В автоматическом режиме изменение коммита требует ручного подтверждения.',
+  'approval.autoMode.classifier_blocked_retry':
+    'Автоматический режим уже блокировал это действие. Проверьте его вручную.',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `В автоматическом режиме достигнут лимит отказов подряд для этого действия${vars?.['detail'] ?? ''}. Проверьте его вручную.`,
+  'approval.autoMode.total_denial': (vars) =>
+    `В автоматическом режиме достигнут лимит отказов за сеанс${vars?.['detail'] ?? ''}. Проверьте действие вручную.`,
+  'approval.autoMode.consecutive_unavailable':
+    'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `В автоматическом режиме не удалось классифицировать действие${vars?.['detail'] ?? ''}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `В автоматическом режиме не удалось классифицировать действие${vars?.['detail'] ?? ''}. Проверьте его вручную.`,
   'approval.option.allowOnce': 'Да, разрешить один раз',
   'approval.option.allowOnceAndSwitchToDefault':
     'Разрешить один раз и перейти в режим по умолчанию',
@@ -206,6 +233,10 @@ export const RU_PART2: Record<
   'approval.option.rejectOnce': 'Отклонить',
   'approval.option.allowAllEdits': 'Разрешить все правки',
   'approval.option.allowAlwaysProject': 'Всегда разрешать в этом проекте',
+  'approval.option.sessionWorkspace':
+    'Разрешить доступ к рабочей области на время сеанса',
+  'approval.option.sessionDirectory':
+    'Разрешить доступ к каталогу на время сеанса',
   'approval.option.allowAlwaysUser': 'Всегда разрешать для этого пользователя',
   'approval.option.allowAlwaysServer': 'Всегда разрешать для этого сервера',
   'approval.option.allowAlwaysTool': 'Всегда разрешать для этого инструмента',
@@ -215,6 +246,34 @@ export const RU_PART2: Record<
   'assistant.copyPlainText': 'Копировать как текст',
   'assistant.copyMarkdown': 'Копировать Markdown',
   'assistant.copyMarkdownSource': 'Копировать исходник Markdown',
+  'artifact.selectionPromptPlaceholder': 'Спросить Qwen о выделенном…',
+  'artifact.selectionPromptLabel': 'Инструкция для выделенного текста',
+  'artifact.selectionMenuLabel': 'Действия с выделением',
+  'artifact.selectionAddToChat': 'Добавить в чат',
+  'artifact.selectionAddNote': 'Сохранить заметку',
+  'artifact.selectionAddNoteHint':
+    'Сначала введите заметку, чтобы сохранить её для пакетной отправки',
+  'artifact.selectionNotesCountOne': '1 заметка',
+  'artifact.selectionNotesCount': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'заметка', 'заметки', 'заметок')}`,
+  'artifact.selectionNotesShow': 'Показать заметки',
+  'artifact.selectionNotesHide': 'Скрыть заметки',
+  'artifact.selectionNotesInsertAll': 'Вставить все в чат',
+  'artifact.selectionNotesClearAll': 'Очистить все',
+  'artifact.selectionNoteOutdated': 'Устарело',
+  'artifact.selectionNoteOutdatedTitle': 'Этот фрагмент изменился в документе',
+  'artifact.selectionNoteLocate': 'Перейти к фрагменту',
+  'artifact.selectionNoteInsert': 'Вставить в чат',
+  'artifact.selectionNoteEdit': 'Редактировать заметку',
+  'artifact.selectionNoteSave': 'Сохранить',
+  'artifact.selectionNoteCancel': 'Отмена',
+  'artifact.selectionNoteDelete': 'Удалить заметку',
+  'artifact.selectionActionRemove': 'Удалить это',
+  'artifact.selectionActionRemovePrefix': 'Удали это: ',
+  'artifact.selectionActionGoDeeper': 'Подробнее',
+  'artifact.selectionActionGoDeeperPrefix': 'Раскрой подробнее: ',
+  'artifact.selectionActionRephrase': 'Перефразировать',
+  'artifact.selectionActionRephrasePrefix': 'Перефразируй это: ',
   'assistant.dissatisfied': 'Не удовлетворён',
   'assistant.satisfied': 'Удовлетворён',
   'agentMessage.status.failed': 'Ошибка',
@@ -385,6 +444,11 @@ export const RU_PART2: Record<
   'restartRecovery.inFlight': 'Процесс прерван',
   'restartRecovery.daemonShutdown': 'Перезапуск daemon',
   'restartRecovery.interrupted': 'Прервано',
+  'restartRecovery.workspaceRemoved': 'Рабочая область удалена',
+  'restartRecovery.trustReconfigured':
+    'Настройки доверия к рабочей области изменены',
+  'restartRecovery.circuitBroken':
+    'Автопродолжение остановлено после серии сбоев. Проверьте задачу перед продолжением или пропуском.',
   'restartRecovery.cancellationNeedsConversation':
     'Откройте разговор, чтобы подтвердить отмену.',
   'restartRecovery.notContinuable': 'Задача больше не ждёт восстановления.',
@@ -473,11 +537,13 @@ export const RU_PART2: Record<
   'askUser.askDetailsHint':
     'Открыть побочную задачу, которая объяснит этот вопрос до ответа',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 Основная сессия ждёт, пока я отвечу на вопросы выше. Хочу сначала разобраться в деталях. Сначала прочитай связанный код и контекст. Каждое утверждение опирается на проверенное; непроверенное помечай.
 
-Напиши объяснение как самодостаточный однофайловый HTML (встроенный CSS, без внешних ресурсов). Требование к языку: вся страница на русском — каждый заголовок, предложение, пункт списка и подпись только по-русски; не смешивай языки. Используй правила контролируемого языка ASD-STE100: одна мысль в предложении, активный залог, короткие предложения (примерно до 20 слов), один термин на понятие, условие перед действием, список при трёх и более пунктах, без метафор и восклицаний. Код, команды, пути и ключи конфигурации оставляй как есть. Покрой фон каждого вопроса, смысл каждого варианта, различия, влияние и риски, а также рекомендацию с причинами. Не отвечай на вопросы за меня и не меняй основную сессию. Сохрани файл в .qwen/tmp/ (например .qwen/tmp/ask-details.html), затем ответь путём к файлу и одним предложением-резюме.`,
+Напиши объяснение как самодостаточный однофайловый HTML (встроенный CSS, без внешних ресурсов). Требование к языку: вся страница на русском — каждый заголовок, предложение, пункт списка и подпись только по-русски; не смешивай языки. Используй правила контролируемого языка ASD-STE100: одна мысль в предложении, активный залог, короткие предложения (примерно до 20 слов), один термин на понятие, условие перед действием, список при трёх и более пунктах, без метафор и восклицаний. Код, команды, пути и ключи конфигурации оставляй как есть. Покрой фон каждого вопроса, смысл каждого варианта, различия, влияние и риски, а также рекомендацию с причинами. Не отвечай на вопросы за меня и не меняй основную сессию. Сохрани файл в .qwen/tmp/ (например .qwen/tmp/ask-details.html). Файлы в .qwen/tmp/ не регистрируются автоматически как артефакты сессии. После сохранения вызови инструмент record_artifact с коротким заголовком title, значением html для kind и путём к файлу в workspacePath. Затем укажи в ответе путь к файлу и краткое резюме в одном предложении.`,
   'askUser.multiHint': 'несколько вариантов',
   'askUser.recommended': 'Рекомендуется',
   'askUser.progress': (v) =>
@@ -924,7 +990,7 @@ export const RU_PART2: Record<
   'daemon.usage.loading': 'Загрузка использования…',
   'daemon.usage.failed': 'Не удалось загрузить использование',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Токены: ${v?.tokens ?? '0'} · Кэш: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Токены: ${v?.tokens ?? '0'} · Кэш: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': 'Сегодня',
   'daemon.usage.rangeWordWeek': '7 дней',
   'daemon.usage.rangeWordMonth': '30 дней',

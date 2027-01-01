@@ -66,7 +66,7 @@ test('links chat tools and replies to selected records and back @smoke', async (
   );
 });
 
-test('does not guess by text or ordinal across history windows @smoke', async ({
+test('does not guess by text or ordinal across history windows', async ({
   page,
   baseURL,
 }) => {
@@ -93,7 +93,7 @@ test('does not guess by text or ordinal across history windows @smoke', async ({
   await expect(detail.getByText(/No unique match/)).toBeVisible();
 });
 
-test('shows recorded trends and reveals insight rows @smoke', async ({
+test('shows recorded trends and reveals insight rows', async ({
   page,
   baseURL,
 }) => {
@@ -175,7 +175,7 @@ test('shows recorded trends and reveals insight rows @smoke', async ({
   await expect(page.getByTestId('trajectory-overview')).toBeVisible();
 });
 
-test('returns to chat with the located message inside the viewport @smoke', async ({
+test('returns to chat with the located message inside the viewport', async ({
   page,
   baseURL,
 }) => {
@@ -211,7 +211,7 @@ test('returns to chat with the located message inside the viewport @smoke', asyn
   await expect(flashed).toBeInViewport({ ratio: 0.5 });
 });
 
-test('filters slow calls and reveals both rankings in record order @smoke', async ({
+test('filters slow calls and reveals both rankings in record order', async ({
   page,
 }, testInfo) => {
   const events = transcriptEvents(3);

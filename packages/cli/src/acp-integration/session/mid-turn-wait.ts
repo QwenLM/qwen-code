@@ -5,7 +5,8 @@
  */
 
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
-import { MID_TURN_QUEUE_DRAIN_METHOD } from '@qwen-code/acp-bridge/bridgeTypes';
+import { MID_TURN_QUEUE_DRAIN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
+import { requestDaemon } from '../child-protocol.js';
 
 export async function withTimeoutSignal<T>(
   parentSignal: AbortSignal,
@@ -47,13 +48,13 @@ export async function waitForUserInput(
   // Bound the RPC even if the bridge never receives the request.
   try {
     const result = await withTimeoutSignal(signal, 30_000, () =>
-      client.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
+      requestDaemon(client, MID_TURN_QUEUE_DRAIN_METHOD, {
         sessionId,
         promptId,
         waitForUserInput: true,
       }),
     );
-    return result['available'] === true;
+    return 'available' in result && result.available === true;
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof Error && error.name === 'TimeoutError') return false;

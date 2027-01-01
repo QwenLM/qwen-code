@@ -9,6 +9,7 @@ import { EnvConfigService } from '../env-config-service.js';
 import { AGENTS_MD_SIZE_POLICY_KEY } from './agentsMdSizePolicy.js';
 import { MODEL_REQUEST_ZSTD_GATE } from './modelRequestZstd.js';
 import { CODE_MODE_FEATURE_GATE } from './codeMode.js';
+import { CONTEXT_USAGE_V2_GATE } from './contextUsageV2.js';
 import { PROMPT_SUGGESTION_FEATURE_GATE } from './promptSuggestion.js';
 import { DYNAMIC_TURN_BUDGET_GATE } from './dynamicTurnBudget.js';
 import {
@@ -47,6 +48,10 @@ describe('config-service/features registration', () => {
       );
       expect(onValueChange).toHaveBeenCalledWith(
         DYNAMIC_TURN_BUDGET_GATE,
+        expect.any(Function),
+      );
+      expect(onValueChange).toHaveBeenCalledWith(
+        CONTEXT_USAGE_V2_GATE,
         expect.any(Function),
       );
     } finally {

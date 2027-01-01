@@ -5,9 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Model } from './model.js';
-import { mergeModelConfig, resolveSelectedModelConfig } from './modelConfig.js';
+import {
+  mergeModelConfig,
+  resolveSelectedModelConfig,
+  setModelOutputTokenFallback,
+} from './modelConfig.js';
 
 const model: Model = {
   key: 'auto',
@@ -29,7 +33,7 @@ describe('resolveSelectedModelConfig', () => {
   it('uses model defaults when there are no preferences', () => {
     expect(resolveSelectedModelConfig(model)).toEqual({
       reasoning: { effort: 'medium' },
-      context: { contextWindow: 256000 },
+      context: { contextWindow: 256000, maxOutputTokens: 32000 },
     });
   });
 
@@ -39,7 +43,10 @@ describe('resolveSelectedModelConfig', () => {
         reasoning: { effort: 'none' },
         context: { contextWindow: 128000 },
       }),
-    ).toEqual({ reasoning: { effort: 'none' }, context: { contextWindow: 128000 } });
+    ).toEqual({
+      reasoning: { effort: 'none' },
+      context: { contextWindow: 128000, maxOutputTokens: 32000 },
+    });
   });
 
   it.each([0, -1, 192000, NaN, Infinity])(
@@ -85,7 +92,10 @@ describe('resolveSelectedModelConfig', () => {
         ...model,
         defaultModelConfig: { reasoning: { effort: 'high' }, context: { contextWindow: 128000 } },
       }),
-    ).toEqual({ reasoning: { effort: 'high' }, context: { contextWindow: 128000 } });
+    ).toEqual({
+      reasoning: { effort: 'high' },
+      context: { contextWindow: 128000, maxOutputTokens: 32000 },
+    });
   });
 
   it('leaves fixed reasoning effort unspecified instead of sending an unsupported level', () => {
@@ -140,6 +150,39 @@ describe('resolveSelectedModelConfig', () => {
         },
         { context: { contextWindow: 64000 } },
       ),
-    ).toEqual({ reasoning: { effort: 'none' }, context: { contextWindow: 64000 } });
+    ).toEqual({
+      reasoning: { effort: 'none' },
+      context: { contextWindow: 64000, maxOutputTokens: 32000 },
+    });
   });
+});
+
+describe('shared output token priority', () => {
+  afterEach(() => setModelOutputTokenFallback(undefined));
+  it.each([
+    { requested: 1000, local: 2000, catalog: 8000, expected: 1000 },
+    { requested: undefined, local: 2000, catalog: 8000, expected: 2000 },
+    { requested: undefined, local: undefined, catalog: 8000, expected: 8000 },
+    {
+      requested: undefined,
+      local: undefined,
+      catalog: undefined,
+      expected: 48000,
+    },
+    { requested: 64000, local: undefined, catalog: 8000, expected: 8000 },
+  ])(
+    'resolves and caps $expected tokens',
+    ({ requested, local, catalog, expected }) => {
+      setModelOutputTokenFallback(() => 48000);
+      const selected = resolveSelectedModelConfig(
+        {
+          ...model,
+          limits: { ...model.limits, maxOutputTokens: catalog },
+          defaultModelConfig: { context: { maxOutputTokens: local } },
+        },
+        { context: { maxOutputTokens: requested } },
+      );
+      expect(selected.context?.maxOutputTokens).toBe(expected);
+    },
+  );
 });

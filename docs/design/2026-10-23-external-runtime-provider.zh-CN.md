@@ -24,7 +24,7 @@ Broker 在配置的 provider URL 下相对请求 `provision` 和 `observe`，使
 
 适配服务必须持久化按 provisionRequestId 去重的结果，并绑定 identity；请求 ID 相同但 identity 不一致时必须拒绝（不能返回原资源）。相同请求只能指向原物理资源，丢失响应或原 worker 消失后不能悄悄新建替代者。响应为 `{protocolVersion:1,handle:{requestId:provisionRequestId},endpoint?:"https://worker.example/"}`。实际 sandbox ID 只保存在适配器的不可变资源记录中；物理 ID 和凭据都不作为 handle 返回。Broker 保存带 providerId、requestId、identity 的封装，拒绝返回不同逻辑 handle 的响应。identity 是 providerId、隔离键及去掉 token 的 boot 的规范 JSON SHA-256。这样首次 HTTP 响应丢失时 Broker 仍有已保存的 handle，可以重试同一幂等请求。
 
-`observe` 请求包含版本、请求 ID、identity 和原 handle，必须只读，且必须校验原物理 handle 完全一致。响应为 `RUNNING`（必须有 worker HTTP(S) origin）、`STARTING` 或 `UNKNOWN`。`GONE` 会阻止接管，不会触发自动替换。Broker 会独立向 worker 执行身份认证，provider 报告 RUNNING 不等于 worker 身份已验证。
+`observe` 请求包含版本、请求 ID、identity 和原 handle，必须只读，且必须校验原物理 handle 完全一致。响应为 `RUNNING`（必须有 worker HTTP(S) origin）、`STARTING` 或 `UNKNOWN`。`GONE` 会阻止接管，不会触发自动替换；只有使用持久存储的共享 Workspace，并且附带[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)时，才能更换 Worker。Broker 会独立向 worker 执行身份认证，provider 报告 RUNNING 不等于 worker 身份已验证。
 
 **没有 release HTTP 接口。** Broker 在并发竞争失败或认证失败时也可能调用 release，因此它不能授权杀死另一持有者正在使用的 worker。自动关闭与恢复必须另行定义带所有权约束的停止协议和持久化停止证明。TTL 到期属于资源丢失，不属于干净停止证明。
 
@@ -49,7 +49,7 @@ Preflight 仅验证配置，不证明网络连通、worker 身份或 Hosted 工�
 3. `WorkspaceRuntimeTransport` 在 claim 前验证外部存储，再安装 context 和激活；结果不确定时保留所有权。不能大范围绕过现有的 local/SSH/CSI 分支。
 4. CLI worker 增加明确的远程 managed container 启动路径。当前 container 模式拒绝普通 boot-v2。worker 和控制面都必须验证预期存储身份，保留路径范围与进程所有权检查。
 5. 前台 shell 需要 worker 可访问的中心 publication/capture 地址和相应控制限制。文件浏览、MCP、本地目录导入、子 Workspace、快照、迁移，未实现前继续拒绝。
-6. 声称自动关闭或恢复前，必须定义针对原 worker 的 stopDrained 证明。release、探测失败、GONE 或沙箱过期均不足以释放存储持有者。
+6. 声称自动关闭或恢复前，必须定义针对原 worker 的 stopDrained 证明。release、探测失败、GONE 或沙箱过期均不足以释放存储持有者。对持久存储上的共享 Workspace，provider 的[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)是单独的声明，足以释放。
 7. 完全动态创建 Workspace 还需要持久、幂等的存储分配与注册操作，然后创建 Workspace 和权限；provision 时创建沙箱本身不完成这个生命周期。
 
 Aone SDK、分配、入口地址、挂载和进程监管留在独立适配服务。通用实现不要求 Kubernetes 或 SSH。

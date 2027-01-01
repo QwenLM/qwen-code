@@ -10,6 +10,9 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrRole,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
+  PrAttention,
+  PrAttentionReason,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -19,6 +22,7 @@ import {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  SWARM_UPDATED_EVENT,
   asKnownDaemonEvent,
 } from '../../src/daemon/events.js';
 // Type-only imports also exercise the public entry: any name missing
@@ -104,6 +108,28 @@ import type {
   DaemonPendingPromptsResult,
   DaemonSessionLspStatus,
   DaemonSessionAgentsStatus,
+  DaemonSessionSwarmQuery,
+  DaemonSessionSwarmResponse,
+  DaemonSessionSwarmSnapshotResponse,
+  DaemonSessionSwarmUnchangedResponse,
+  DaemonSessionSwarmNotFoundResponse,
+  DaemonSessionSwarmBoardMessage,
+  DaemonSessionSwarmMember,
+  DaemonSessionSwarmPlan,
+  DaemonSessionSwarmSummary,
+  DaemonSessionSwarmBoardMessageType,
+  DaemonSessionSwarmReasoningEffort,
+  DaemonSessionSwarmWorkflowRunStatus,
+  DaemonSessionSwarmWorkflowRunUsage,
+  DaemonSessionSwarmUsageLedger,
+  DaemonSessionSwarmDreamStatus,
+  DaemonSessionSwarmDreamResult,
+  DaemonSessionSwarmActivateBudget,
+  DaemonSessionSwarmKvCacheWarmingConfig,
+  DaemonSessionSwarmDreamConsolidationConfig,
+  DaemonSwarmUpdatedData,
+  DaemonSwarmUpdatedEvent,
+  DaemonUiSessionSwarmUpdatedEvent,
   DaemonAgentTrace,
   DaemonAgentTraceNode,
   DaemonSessionResourcesStatus,
@@ -165,6 +191,12 @@ import type {
   DaemonLogHealth,
   DaemonLogIssue,
   DaemonLogMode,
+  DaemonLogEntry,
+  DaemonLogEntryLevel,
+  DaemonLogLevelFilter,
+  DaemonLogsQuery,
+  DaemonLogsResponse,
+  DaemonLogsUnavailableReason,
   DaemonStatusReport,
   DaemonStatusHealthReport,
   DaemonStatusReportDetail,
@@ -261,6 +293,14 @@ import type {
   DaemonUnrecognizedDiagnostic as DaemonEntryUnrecognizedDiagnostic,
   DaemonUnrecognizedDiagnosticReason as DaemonEntryUnrecognizedDiagnosticReason,
 } from '../../src/daemon/index.js';
+
+it('exports PR attention reason and snapshot types from the daemon entry', () => {
+  expectTypeOf<DaemonPublic.PrAttention>().toEqualTypeOf<PrAttention>();
+  expectTypeOf<DaemonPublic.PrAttentionReason>().toEqualTypeOf<PrAttentionReason>();
+  expectTypeOf<
+    NonNullable<DaemonSessionPrActivity['inboxAttention']>
+  >().toEqualTypeOf<PrAttention>();
+});
 
 it('exports hook page contracts from the root and daemon entry points', () => {
   expectTypeOf<DaemonPublic.DaemonHookEntry['health']>().toEqualTypeOf<
@@ -392,6 +432,47 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expect(Public.PENDING_PROMPT_COMPLETED_EVENT).toBe(
       PENDING_PROMPT_COMPLETED_EVENT,
     );
+    expect(Public.SWARM_UPDATED_EVENT).toBe(SWARM_UPDATED_EVENT);
+    expect(DaemonPublic.SWARM_UPDATED_EVENT).toBe(SWARM_UPDATED_EVENT);
+    const swarmQuery: DaemonSessionSwarmQuery = {
+      swarmId: 'sw-1',
+      sinceSeq: 0,
+      etag: 'etag-1',
+      rosterKey: 'rk-1',
+    };
+    const swarmResp: DaemonSessionSwarmResponse = {
+      state: 'not_found',
+      unchanged: false,
+      swarm: null,
+    };
+    const swarmEvt: DaemonSwarmUpdatedEvent = {
+      id: 1,
+      v: 1,
+      type: SWARM_UPDATED_EVENT,
+      data: { sessionId: 's-1', swarmId: 'sw-1', head: 2, revision: 3 },
+    };
+    expect(swarmQuery.swarmId).toBe('sw-1');
+    expect(swarmResp.state).toBe('not_found');
+    expect(asKnownDaemonEvent(swarmEvt)).toBe(swarmEvt);
+    expectTypeOf<DaemonSessionSwarmSnapshotResponse>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmUnchangedResponse>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmNotFoundResponse>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmBoardMessage>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmMember>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmPlan>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmSummary>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmBoardMessageType>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmReasoningEffort>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmWorkflowRunStatus>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmWorkflowRunUsage>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmUsageLedger>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamStatus>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmActivateBudget>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmKvCacheWarmingConfig>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamConsolidationConfig>().not.toBeNever();
+    expectTypeOf<DaemonSwarmUpdatedData>().not.toBeNever();
+    expectTypeOf<DaemonUiSessionSwarmUpdatedEvent>().not.toBeNever();
     // F2 (#4175 commit 6 review fix — claude-opus-4-7 W121): pin
     // `isWorkspaceScopedBudgetEvent` to the SDK public surface. PR
     // description + event JSDoc tell consumers to use this helper to
@@ -709,6 +790,15 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
+    expectTypeOf<DaemonLogEntry>().toEqualTypeOf<DaemonPublic.DaemonLogEntry>();
+    expectTypeOf<DaemonLogEntryLevel>().toEqualTypeOf<DaemonPublic.DaemonLogEntryLevel>();
+    expectTypeOf<DaemonLogLevelFilter>().toEqualTypeOf<DaemonPublic.DaemonLogLevelFilter>();
+    expectTypeOf<DaemonLogsQuery>().toEqualTypeOf<DaemonPublic.DaemonLogsQuery>();
+    expectTypeOf<DaemonLogsResponse>().toEqualTypeOf<DaemonPublic.DaemonLogsResponse>();
+    expectTypeOf<DaemonLogsUnavailableReason>().toEqualTypeOf<DaemonPublic.DaemonLogsUnavailableReason>();
+    expectTypeOf<
+      Extract<DaemonLogsResponse, { available: false }>['reason']
+    >().toEqualTypeOf<DaemonLogsUnavailableReason>();
     expectTypeOf<
       DaemonStatusReport['limits']['compactedReplayMaxBytes']
     >().toEqualTypeOf<number>();
@@ -1417,6 +1507,14 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
   expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
     DaemonSessionPrRole | undefined
   >();
+  expectTypeOf<DaemonSessionPrActivity['changesRequestedBy']>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  expectTypeOf<
+    DaemonSessionPrActivity['unresolvedReviewThreadAuthors']
+  >().toEqualTypeOf<
+    DaemonSessionPrUnresolvedReviewThreadAuthor[] | undefined
+  >();
 });
 
 it('exports model route health types from the published root entry', () => {
@@ -1428,6 +1526,19 @@ it('exports model route health types from the published root entry', () => {
   expectTypeOf<DaemonModelRouteHealthStatus>().not.toBeNever();
   expectTypeOf<DaemonProviderModelHealthInput>().not.toBeNever();
   expectTypeOf<DaemonProviderModelHealthPushResponse>().not.toBeNever();
+});
+
+it('exports unique PR retarget capability constants from the root and daemon entries', () => {
+  expect(Public.SESSION_PR_RETARGET_CAPABILITY).toBe('session_pr_retarget');
+  expect(DaemonPublic.SESSION_PR_RETARGET_CAPABILITY).toBe(
+    'session_pr_retarget',
+  );
+  expect(Public.WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY).toBe(
+    'workspace_github_pr_retarget',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY).toBe(
+    'workspace_github_pr_retarget',
+  );
 });
 
 it('exports workspace PR discussion contracts from the root and daemon entries', () => {
@@ -1457,4 +1568,59 @@ it('exports workspace PR discussion contracts from the root and daemon entries',
   expectTypeOf<Public.DaemonWorkspacePrDiscussionOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrDiscussionOptions>();
   expectTypeOf<Public.DaemonWorkspacePrCreateCommentRequest>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentRequest>();
   expectTypeOf<Public.DaemonWorkspacePrCreateCommentResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentResult>();
+});
+
+it('exports workspace PR file diff contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY).toBe(
+    'workspace_github_pr_file_diff',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY).toBe(
+    'workspace_github_pr_file_diff',
+  );
+  expect(Public.fetchWorkspaceGitHubPrFileDiff).toBe(
+    DaemonPublic.fetchWorkspaceGitHubPrFileDiff,
+  );
+  expect(Public.isDaemonGitHubPrFileDiffResponse).toBe(
+    DaemonPublic.isDaemonGitHubPrFileDiffResponse,
+  );
+  expectTypeOf<Public.DaemonGitHubPrFileStatus>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileStatus>();
+  expectTypeOf<Public.DaemonGitHubPrFileNoPatchReason>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileNoPatchReason>();
+  expectTypeOf<Public.DaemonGitHubPrFileDiff>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiff>();
+  expectTypeOf<Public.DaemonGitHubPrFileDiffResponse>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiffResponse>();
+  expectTypeOf<Public.DaemonWorkspacePrFileDiffOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrFileDiffOptions>();
+});
+
+it('exports workspace PR discussion action contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY).toBe(
+    'workspace_github_pr_discussion_actions',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY).toBe(
+    'workspace_github_pr_discussion_actions',
+  );
+  expect(Public.DAEMON_GITHUB_PR_REACTION_CONTENTS).toBe(
+    DaemonPublic.DAEMON_GITHUB_PR_REACTION_CONTENTS,
+  );
+  expect(Public.replyToWorkspaceGitHubPrReviewThread).toBe(
+    DaemonPublic.replyToWorkspaceGitHubPrReviewThread,
+  );
+  expect(Public.setWorkspaceGitHubPrReviewThreadResolution).toBe(
+    DaemonPublic.setWorkspaceGitHubPrReviewThreadResolution,
+  );
+  expect(Public.setWorkspaceGitHubPrReaction).toBe(
+    DaemonPublic.setWorkspaceGitHubPrReaction,
+  );
+  expect(Public.isDaemonWorkspacePrReviewThreadReplyResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReviewThreadReplyResult,
+  );
+  expect(Public.isDaemonWorkspacePrReviewThreadResolutionResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReviewThreadResolutionResult,
+  );
+  expect(Public.isDaemonWorkspacePrReactionResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReactionResult,
+  );
+  expectTypeOf<Public.DaemonGitHubPrReactionContent>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReactionContent>();
+  expectTypeOf<Public.DaemonGitHubPrReactionGroup>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReactionGroup>();
+  expectTypeOf<Public.DaemonWorkspacePrReviewThreadReplyResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReviewThreadReplyResult>();
+  expectTypeOf<Public.DaemonWorkspacePrReviewThreadResolutionResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReviewThreadResolutionResult>();
+  expectTypeOf<Public.DaemonWorkspacePrReactionResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReactionResult>();
 });

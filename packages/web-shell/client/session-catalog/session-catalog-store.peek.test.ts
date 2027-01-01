@@ -384,6 +384,471 @@ describe('SessionCatalogStore.peekWorkspaceSessions', () => {
     ).toEqual(['sess-open', 'sess-up']);
   });
 
+  const lookup = { ...activePage, options: { pageSize: 1 } };
+
+  function fixture() {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [row('sess-open')] })
+      .mockResolvedValueOnce({ sessions: [row('sess-up')] });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    return { list, store };
+  }
+
+  it('returns one coherent page and never splices disjoint non-anchor rows', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [row('sess-open'), row('sess-sibling')],
+      })
+      .mockResolvedValueOnce({ sessions: [row('sess-up')] });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+      row('sess-sibling'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([
+      row('sess-open'),
+      row('sess-sibling'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-up')).toEqual([
+      row('sess-up'),
+    ]);
+  });
+
+  it('keeps non-default-source anchors on sourceType-less pages and ranks explicit default pages higher', async () => {
+    const unscopedRows = [
+      row('sess-open'),
+      { ...row('sess-side'), sourceType: 'side_task' },
+      { ...row('sess-chan'), sourceType: 'channel' },
+    ];
+    const defaultRows = [row('sess-open'), row('sess-default-only')];
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: unscopedRows })
+      .mockResolvedValueOnce({ sessions: defaultRows });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { pageSize: 200, archiveState: 'active' },
+    });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-chan')).toEqual(
+      unscopedRows,
+    );
+    expect(store.peekWorkspaceSessions('/ws', 'sess-side')).toEqual(
+      unscopedRows,
+    );
+
+    await store.loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: {
+        pageSize: 200,
+        archiveState: 'active',
+        sourceType: 'default',
+      },
+    });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual(
+      defaultRows,
+    );
+  });
+
+  it('refuses subset, unlisted and future-filtered pages over the default listing', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [row('sess-open')] })
+      .mockResolvedValue({
+        sessions: [row('sess-leak-1'), row('sess-leak-2'), row('sess-leak-3')],
+      });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    for (const scoped of [
+      { sourceId: 'source' },
+      { parentSessionId: 'parent' },
+      { liveOnly: true },
+      { cursor: 'page-2' },
+      { futureFilter: 'sub' },
+    ]) {
+      await store.loadOnce({
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 500, archiveState: 'active', ...scoped },
+      } as SessionCatalogQuery);
+    }
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([row('sess-open')]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-leak-1')).toEqual([]);
+  });
+
+  it('uses channel, side-task and pinned listings only as fallback pages when they hold the session', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [row('sess-open')] })
+      .mockResolvedValueOnce({ sessions: [row('sess-channel')] })
+      .mockResolvedValueOnce({ sessions: [row('sess-pinned')] })
+      .mockResolvedValueOnce({ sessions: [row('sess-side')] });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    await store.loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { pageSize: 200, sourceType: 'channel' },
+    });
+    await store.loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { pageSize: 200, group: 'pinned' },
+    });
+    await store.loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { pageSize: 200, sourceType: 'side_task' },
+    });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-channel')).toEqual([
+      row('sess-channel'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-pinned')).toEqual([
+      row('sess-pinned'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-side')).toEqual([
+      row('sess-side'),
+    ]);
+  });
+
+  it('filters non-default-source rows out of explicit default pages', async () => {
+    const good = { ...row('sess-open'), sourceType: 'default' };
+    const bad = { ...row('sess-side'), sourceType: 'side_task' };
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [good, bad] })),
+    } as unknown as DaemonClient);
+    await store.loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { pageSize: 200, sourceType: 'default' },
+    });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([good]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-side')).toEqual([]);
+  });
+
+  it('keeps the anchor page mounted through staged refreshes and keeps skipped pages readable', async () => {
+    let resolveStaged!: (value: { sessions: DaemonSessionSummary[] }) => void;
+    const stagedFetch = new Promise<{ sessions: DaemonSessionSummary[] }>(
+      (resolve) => {
+        resolveStaged = resolve;
+      },
+    );
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [row('sess-open')] })
+      .mockResolvedValueOnce({ sessions: [row('sess-up')] })
+      .mockReturnValueOnce(stagedFetch);
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    const unsubscribe = store.subscribe(activePage, vi.fn());
+
+    const staging = store.stageWorkspaceRefresh('/ws');
+    await Promise.resolve();
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-up')).toEqual([
+      row('sess-up'),
+    ]);
+
+    resolveStaged({ sessions: [row('sess-open'), row('sess-new')] });
+    const staged = await staging;
+    expect(store.commitWorkspaceRefresh(staged)).toBe(true);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+      row('sess-new'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-up')).toEqual([
+      row('sess-up'),
+    ]);
+    unsubscribe();
+  });
+
+  it('excludes liveMergeFailed pages from peek and fresh lookup while still delivering them to head subscribers', async () => {
+    let failMerge = false;
+    const list = vi.fn(async () =>
+      failMerge
+        ? { sessions: [row('sess-bad')], liveMergeFailed: true }
+        : { sessions: [row('sess-ok')] },
+    );
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+      workspaceByCwd: () => ({ listWorkspaceSessionsPage: list }),
+    } as unknown as DaemonClient);
+    const qualified: SessionCatalogQuery = {
+      ...activePage,
+      routeKind: 'qualified',
+    };
+    await store.loadOnce(activePage);
+    await store.loadOnce(qualified);
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([row('sess-ok')]);
+
+    const listener = vi.fn();
+    const unsubscribe = store.subscribeQualifiedWorkspaceHead('/ws', listener);
+    await store.refresh(qualified);
+    await store.refresh(qualified);
+    const healthyCalls = listener.mock.calls.length;
+    expect(healthyCalls).toBeGreaterThan(0);
+
+    failMerge = true;
+    await Promise.all([store.refresh(activePage), store.refresh(qualified)]);
+    expect(listener.mock.calls.length).toBeGreaterThan(healthyCalls);
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([]);
+    expect(
+      store.getFreshWorkspacePage('/ws', activePage.options, 60_000),
+    ).toBeUndefined();
+
+    failMerge = false;
+    await store.refresh(activePage);
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([row('sess-ok')]);
+    expect(
+      store.getFreshWorkspacePage('/ws', activePage.options, 60_000),
+    ).toEqual({ sessions: [row('sess-ok')] });
+    unsubscribe();
+  });
+
+  it('never switches the chosen page during in-flight refreshes of the other page or staged skips', async () => {
+    const p1Query = activePage;
+    const p2Query: SessionCatalogQuery = {
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { pageSize: 200, sortBy: 'createdAt' },
+    };
+    const rows1 = [row('sess-open'), row('changed-left')];
+    const rows2 = [row('sess-open'), row('sess-right')];
+    let releaseOther: (() => void) | undefined;
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [row('sess-open'), row('initial-left')],
+      })
+      .mockResolvedValueOnce({ sessions: rows2 })
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ sessions: typeof rows1 }>((resolve) => {
+            releaseOther = () => resolve({ sessions: rows1 });
+          }),
+      )
+      .mockResolvedValue({ sessions: rows1 });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(p1Query);
+    await store.loadOnce(p2Query);
+    // 'createdAt' sorts before 'updatedAt' in the query key, so p2Query wins.
+    const initial = store.peekWorkspaceSessions('/ws', 'sess-open');
+    expect(initial).toEqual(rows2);
+
+    const inflight = store.refresh(p1Query);
+    await Promise.resolve();
+    store.patchSession('/ws', 'changed-left', { displayName: 'renamed-left' });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual(initial);
+    releaseOther?.();
+    await inflight;
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual(initial);
+
+    const staged = await store.stageWorkspaceRefresh('/ws');
+    store.commitWorkspaceRefresh(staged);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual(initial);
+  });
+
+  it('uses a stable key tie-break on equal-length pages rather than commit order', async () => {
+    const list = vi.fn(async (_cwd: string, options?: { sortBy?: string }) =>
+      options?.sortBy === 'createdAt'
+        ? { sessions: [row('sess-open'), row('sess-right')] }
+        : { sessions: [row('sess-open'), row('sess-left')] },
+    );
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    const sortQuery: SessionCatalogQuery = {
+      routeKind: 'legacy',
+      workspaceCwd: '/ws',
+      options: { pageSize: 200, sortBy: 'createdAt' },
+    };
+    await store.loadOnce(sortQuery);
+    const initial = store.peekWorkspaceSessions('/ws', 'sess-open');
+    expect(initial).toEqual([row('sess-open'), row('sess-right')]);
+
+    for (let i = 0; i < 3; i++) {
+      await store.refresh(i % 2 === 0 ? sortQuery : activePage);
+      expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual(initial);
+    }
+  });
+
+  it.each([
+    { sourceId: 'source' },
+    { parentSessionId: 'parent' },
+    { liveOnly: true },
+  ])('excludes subset heads %o', async (options) => {
+    const { store } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce({ ...activePage, options });
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([row('sess-open')]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-up')).toEqual([]);
+  });
+
+  it('does not restore an archived session from an invalidated lookup', async () => {
+    const { store, list } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    store.invalidateWorkspace('/ws');
+    list.mockResolvedValueOnce({ sessions: [row('sess-open')] });
+    await store.loadOnce(activePage, { fresh: true });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+    ]);
+  });
+
+  it('serves last-known-good rows only when every candidate page has a load error', async () => {
+    const list = vi.fn().mockResolvedValue({ sessions: [row('sess-open')] });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+    ]);
+    list.mockRejectedValueOnce(new Error('offline'));
+    await expect(store.refresh(activePage)).rejects.toThrow('offline');
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+    ]);
+    expect(
+      store.getFreshWorkspacePage('/ws', activePage.options, 60_000),
+    ).toBeUndefined();
+  });
+
+  it('drops the retained page after a failed refresh', async () => {
+    const { store, list } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    list.mockRejectedValueOnce(new Error('offline'));
+    await expect(store.loadOnce(lookup, { fresh: true })).rejects.toThrow(
+      'offline',
+    );
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([row('sess-open')]);
+  });
+
+  it('prefers a fuller earlier page over a shorter later lookup for duplicate rows', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [row('sess-open'), row('sess-up')] })
+      .mockResolvedValueOnce({
+        sessions: [{ ...row('sess-open'), displayName: 'lookup-copy' }],
+      });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+      row('sess-up'),
+    ]);
+  });
+
+  it('prefers the fuller page over a shorter lookup for duplicate rows after refresh', async () => {
+    const { store, list } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    const updated = { ...row('sess-up'), displayName: 'new' };
+    list.mockResolvedValueOnce({ sessions: [row('sess-open'), updated] });
+    await store.loadOnce(activePage, { fresh: true });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+      updated,
+    ]);
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([
+      row('sess-open'),
+      updated,
+    ]);
+  });
+
+  it('matches row workspaceCwd spellings inside a matching entry without crossing entry invalidation keys', async () => {
+    const a = { ...row('sess-a'), workspaceCwd: '/ws/' };
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [a] })),
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-a')).toEqual([
+      { ...row('sess-a'), workspaceCwd: '/ws' },
+    ]);
+    expect(store.peekWorkspaceSessions('/ws/', 'sess-a')).toEqual([]);
+    store.invalidateWorkspace('/ws');
+    expect(store.peekWorkspaceSessions('/ws', 'sess-a')).toEqual([]);
+  });
+
+  it('keeps a fuller default listing through a 503 instead of yielding to a shorter healthy lookup', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [row('sess-open'), row('sess-up')],
+      })
+      .mockResolvedValueOnce({ sessions: [row('sess-open')] });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    list.mockRejectedValueOnce(new Error('HTTP 503'));
+    await expect(store.refresh(activePage)).rejects.toThrow('HTTP 503');
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+      row('sess-up'),
+    ]);
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([
+      row('sess-open'),
+      row('sess-up'),
+    ]);
+  });
+
+  it('notifies on eviction of page-bearing entries but not on page-less shell eviction', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = new SessionCatalogStore({
+        listWorkspaceSessionsPage: vi.fn(async () => ({
+          sessions: [row('sess-open')],
+        })),
+      } as unknown as DaemonClient);
+      store.getSnapshot(lookup);
+      const listener = vi.fn();
+      store.subscribeWorkspacePages('/ws', listener);
+      vi.advanceTimersByTime(31_000);
+      expect(listener).not.toHaveBeenCalled();
+
+      await store.loadOnce(activePage);
+      vi.advanceTimersByTime(31_000);
+      expect(listener).toHaveBeenCalled();
+      expect(store.peekWorkspaceSessions('/ws')).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns nothing when no cached page lists the session', async () => {
     const { store } = storeWithPages();
     await store.loadOnce(activePage, { fresh: true });

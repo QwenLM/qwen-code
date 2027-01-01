@@ -7,6 +7,7 @@ import type {
   WebShellSourceReference,
 } from '../../customization';
 import type { ACPToolCall, Message } from '../../adapters/types';
+import type { SessionLocator } from './session-source-navigation';
 
 export function sourceKey(entry: WebShellSource): string {
   return entry.type === 'source'
@@ -20,9 +21,24 @@ export function sourceTitle(entry: WebShellSource): string {
     : entry.attachment.attachmentId;
 }
 
+export function sessionSourceLabel(
+  locator: SessionLocator,
+  description?: string,
+): string {
+  if (locator.scope === 'external') return description ?? '';
+  return locator.scope === 'local' ? locator.workspaceCwd : locator.daemonLink;
+}
+
 export function sourceLocation(entry: WebShellSource): string {
   if (entry.type === 'attachment') return entry.attachment.attachmentId;
   const locator = entry.source.locator;
+  if (locator.type === 'session')
+    return [
+      sessionSourceLabel(locator, entry.source.description),
+      locator.sessionId,
+    ]
+      .filter(Boolean)
+      .join(' · ');
   return locator.type === 'url'
     ? locator.url
     : locator.type === 'workspace_file'

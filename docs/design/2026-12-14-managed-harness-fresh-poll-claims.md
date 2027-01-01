@@ -2,7 +2,7 @@
 
 [English](2026-12-14-managed-harness-fresh-poll-claims.md) | [简体中文](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md)
 
-Status: proposed and implemented in the same change, 2026-12-14. The claim-wait measurement ran on 2026-12-14 (§6); the p50 threshold was raised from 20 ms to 25 ms after it (§9). Pending: the SDK Java full tier and the idle-JDBC check. Current-state claims are checked against `main` at `b4ed9e0057`. This amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation rules of that design (§5) and of [started claims](2026-12-04-hosted-harness-started-claims.md) unchanged. It follows #20569, which makes the public automation routes retry the refusal this race produces; this design removes most of the race itself.
+Status: proposed and implemented in the same change, 2026-12-14. The claim-wait measurement ran on 2026-12-14 (§6); the p50 threshold was raised from 20 ms to 25 ms after it (§9). Pending: the SDK Java full tier and the idle-JDBC check. Current-state claims are checked against `main` at `b4ed9e0057`. This amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation rules of that design (§5) and of [started claims](2026-12-04-hosted-harness-started-claims.md) unchanged. It follows #20569, which makes the public automation routes retry the refusal this race produces; this design removes most of the race itself. Amended 2026-12-24: a Harness that exits cleanly closes its own window (§10).
 
 ## 1. Problem and current state
 
@@ -58,7 +58,7 @@ One dead waiter can do this to as many Sessions as the free slots its process la
 
 ### 4.1 Fresh polls claim
 
-Each waiter records when its poll arrived, on the Java instance's monotonic clock. A check of a waiter may commit new claims when it is the waiter's first check, or when it starts within `CLAIM_FRESH_MILLIS` (2 s) of the poll's arrival. Java starts the first check as soon as the poll arrives, so a live poller that brings demand with it claims exactly as today.
+Each waiter records when its poll arrived, on the Java instance's monotonic clock. A check of a waiter may commit new claims when it is the waiter's first check, or when it starts within `CLAIM_FRESH_NANOS` (2 s) of the poll's arrival. Java starts the first check as soon as the poll arrives, so a live poller that brings demand with it claims exactly as today.
 
 The first check may always claim, so a poll arriving while the worker threads are backed up still claims when its turn comes. Without that, every poll could age out before its first check and no claim would be made until the backlog cleared. The risk window for a dead claimer becomes the time from the poll's arrival to the end of its first check, or 2 s, whichever is longer.
 
@@ -86,7 +86,7 @@ Each Java replica applies the rule to its own waiters, so a dead waiter on any r
 | Situation                                                                                                 | Outcome                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | A process dies while holding a poll older than 2 s; demand arrives                                        | Its waiter is answered with no claims; the write fails silently. A live poller claims at once.                                                                                 |
-| A process dies within 2 s of its poll's arrival, or during that poll's first check                        | Unchanged: the claim can go to the dead process and waits out the 30 s reservation. Callers retry (#20569, Turn waits).                                                        |
+| A process dies within 2 s of its poll's arrival, or during that poll's first check                        | Unchanged for a crash: the claim can go to the dead process and waits out the 30 s reservation. Callers retry (#20569, Turn waits). A clean exit: §10.                         |
 | A process dies after a claim reached it                                                                   | Unchanged, as above.                                                                                                                                                           |
 | A live idle Harness holds an old poll; demand arrives                                                     | One handshake: the poll is answered with no claims, the Harness polls again, and that poll claims.                                                                             |
 | Demand this poller passes the preflight for but cannot load (for example a Workspace that is unavailable) | The older waiter hands back on each re-check (every 5 s) or demand change; the fresh poll fails the load and holds. At most one extra poll per 5 s per Harness while it lasts. |
@@ -133,3 +133,43 @@ Claims shift slightly toward Harnesses whose polls arrived recently. An idle Har
 
 - Is 2 s the right freshness window? It only needs to exceed the normal time from a poll's arrival to its first check, which is milliseconds. A shorter window narrows the residual risk but sends more idle Harnesses through the handshake.
 - Should a later change also cover a process that dies after receipt (explicit acknowledgement)? This design leaves that window to the 30 s reservation and to caller retries. Decide after measuring how often it occurs.
+
+## 10. Amendment 2026-12-24: a Harness that exits cleanly
+
+### Problem
+
+The window that §5 leaves open for a crash also applied to every clean exit. A Harness that receives SIGTERM hands over its idle Sessions and can exit within about 0.1 s. Its last poll offered free slots and stays open on some Java replica. Until that poll is 2 s old, Java can reserve a claim for the exited process, and the Session then waits 30 s. A rolling update stops every Harness this way.
+
+### Change
+
+Only the Harness changes. Unlike a crashed process, it is still there to wait and to answer.
+
+- **Wait before the exit.** The drain does not end while the latest poll that offered slots is unanswered and was sent less than 2.5 s ago (`CLAIM_WINDOW_MS`: the 2 s of §4.1 plus 0.5 s for a reply on its way). A draining Harness offers no slots, so no later poll opens the window again.
+- **Hand back what still arrives.** A claim with a load is refused by the load route and abandoned, as before. A placement-only claim, for a Session not created yet, is now abandoned as well; before, it was kept until the reservation lapsed. The drain also waits until these reports are sent.
+
+The drain limit still bounds the whole wait. The poll format, the abandon route, the 2 s rule and the reservation are unchanged.
+
+### Alternatives
+
+- **Replace the open poll with one that offers no slots.** Java keeps waiters per replica, and the internal Service can route the new poll to another replica. The old waiter would then stay claimable.
+- **Record in the database that the boot is leaving, and check it in every claim.** This covers all replicas without a wait, but adds a write, a read in each claim transaction and a protocol step to save at most 2.5 s of exit time.
+
+### Cost and remaining cases
+
+- A clean exit takes up to 2.5 s longer. A Harness whose open poll is already older does not wait.
+- A Session whose claim is handed back starts about 1 to 2 s later than usual, because the caller retries after a delay.
+- These cases still wait out the reservation: a crash or SIGKILL; a drain that reaches its limit first; a claim made by a first check that started more than 2 s after the poll arrived (§4.1); a claim whose reply was lost with a failed poll; and a placement-only claim that arrived just before the drain began and whose create is refused.
+
+### Validation
+
+- `hosted-harness-work-poll.drain.test.ts`: a claim that arrives after the drain began is handed back before the drain ends, with and without a load; and the wait ends when the poll is answered or too old. The hand-back cases fail on the previous code.
+- Real processes on one Linux host (one Java instance, MySQL, the packaged Harness), rolling restarts one after another. Each restart sent one message to each of 8 new Sessions between 0 and 2.7 s after SIGTERM, then one to an older Session:
+
+|                                       | Before (3 restarts)       | After (6 restarts) |
+| ------------------------------------- | ------------------------- | ------------------ |
+| Messages that took more than 30 s     | 3 of 27 (one per restart) | 0 of 54            |
+| Slowest message                       | 32.4 s                    | 2.6 s              |
+| SIGTERM to process exit               | 0.1 s                     | 0.4–1.8 s          |
+| The same without any message, 3 exits | not run                   | 0.02–2.0 s         |
+
+After three of the six restarts the timing of the wait was moved slightly earlier in the poll loop; the results of both halves are alike. A setup with more than one Java replica was not tested.

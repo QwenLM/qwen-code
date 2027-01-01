@@ -43,7 +43,7 @@
 在 `StoreModels` 中新增不可变交接模型：
 
 - `UnprojectedTail(boolean truncated, Set<String> eventTypes, Set<String> turnIds)` 及常量 `UnprojectedTail.EMPTY`。
-- `MessageHandoffPage(List<ItemRecord> items, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`。
+- `MessageHandoffPage(List<ItemRecord> items, Map<String, Map<String, Object>> usage, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`。
 
 在 `EventProjectionStore` 中新增 `findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit)`，并在 `ManagedAgentStore` 上以 `@Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)` 暴露。原有 `findMessagePage(...)` 方法保持完全不变。
 
@@ -53,8 +53,8 @@
 
 #### 首页（`cursor == null`）
 
-- 校验 Session 存在性（`requireSession`）与分页大小（`limit` 在 `1..100`）。
-- 在同一 `REPEATABLE_READ` 只读事务内查询 `ma_event_stream`（`covered_sequence`、`projection_version`、`last_sequence`、`replay_floor_sequence`）、当前活跃 `turn_id`（在 Session 最新 20 个 Turn 中取最新一个 `ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')`，与 `findActiveTurnId` 的搜索窗口一致；`idx_ma_turn_session_created` 不含 status 列，不设上界会让空闲 Session 扫描全部 Turn 历史）以及面向 H2 一致快照的 `ma_public_event` 零行哨兵子查询。
+- 校验 Session 存在性与分页大小（`limit` 在 `1..100`）。对 H2 历史页，会话查询会在同一 `REPEATABLE_READ` 事务内用条件恒假的左连接打开 `ma_message`、`ma_resource`、`ma_public_event` 和 `ma_turn`（见[快照设计](2026-12-25-managed-message-page-snapshot.zh-CN.md)）。
+- 在同一 `REPEATABLE_READ` 只读事务内查询 `ma_event_stream`（`covered_sequence`、`projection_version`、`last_sequence`、`replay_floor_sequence`）与当前活跃 `turn_id`（在 Session 最新 20 个 Turn 中取最新一个 `ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')`，与 `findActiveTurnId` 的搜索窗口一致；`idx_ma_turn_session_created` 不含 status 列，不设上界会让空闲 Session 扫描全部 Turn 历史）。
 - 若 `covered < replay_floor_sequence`，抛出可重试 `503 message_projection_pending`。
 - **不再**因为 `covered < last_sequence` 抛出 `503`。
 - 仅当 `covered < last_sequence` 时，通过唯一索引 `uk_ma_public_event_business_key` 对 `(covered, last]` 执行一次有界轻查询（`SELECT event_type, turn_id ... LIMIT 257`，不读取 `data_json`）构造 `UnprojectedTail`；若 `covered == last` 则跳过查询，直接返回 `UnprojectedTail.EMPTY`。
@@ -69,7 +69,7 @@
 - **快路径**：若本页所有条目均满足 `item.lastSequence() <= through`，零额外 SQL 直接返回。在 `projection_version` 不变且所有 `ma_message` 写入均推进 `last_sequence` 的前提下，此类条目内容必然与 `through` 时刻完全一致。
 - **有界漂移重建路径**（仅当本页存在 `item.lastSequence() > through` 的条目时触发）：
   - 校验漂移跨度 `covered - through <= 1024`，通过 `uk_ma_public_event_business_key` 有界读取 `(through, covered]`（`LIMIT 1025`），验证序列号从 `through + 1` 至 `covered` 严格连续且不包含 `stream.reconciled`；否则 fail-closed 抛出 `409 message_projection_changed`。
-  - **Assistant `message` 条目**（`type = "message"`、`role = "assistant"`）：对 `(through, covered]` 中命中该条目的 `item.output_text.delta`、`item.reasoning.delta` 以及该 Turn 终态事件执行逆序回卷，截断前严格校验 `part.text().endsWith(deltaText)`，在 `part.firstSequence == event.sequence` 且文本回空时移除 `through` 之后新建的分片；若该 Turn 在 `through` 之后结算则将条目状态恢复为 `"in_progress"`，并将 `lastSequence` 钳位至 `<= through`。`revision` 与 `updatedAt` 保留实时值；ACP 帧不读取这两个字段。该路径天然兼容内联 `parts_json` 与 `>64 KiB` 的 `ma_resource` 大消息体、推理→正文切换以及 `text → tool_call → text`。
+  - **Assistant `message` 条目**（`type = "message"`、`role = "assistant"`）：对 `(through, covered]` 中命中该条目的 `item.output_text.delta`、`item.reasoning.delta` 以及该 Turn 终态事件执行逆序回卷，截断前严格校验 `part.text().endsWith(deltaText)`，在 `part.firstSequence == event.sequence` 且文本回空时移除 `through` 之后新建的分片；若该 Turn 在 `through` 之后结算则将条目状态恢复为 `"in_progress"`，并将 `lastSequence` 钳位至 `<= through`。`revision` 与 `updatedAt` 保留实时值。ACP 帧只读取文本分段的 `updatedAt`，用作[消息时间](2026-12-24-managed-turn-usage-and-duration.zh-CN.md)；回卷后的分段可能先显示较晚的时间，直到事件后缀送达设置该时间的文本。该路径天然兼容内联 `parts_json` 与 `>64 KiB` 的 `ma_resource` 大消息体、推理→正文切换以及 `text → tool_call → text`。
   - **非 Assistant 漂移条目**（`tool_call`、用户 `message`）：若 `item.firstSequence() > replay_floor_sequence`，通过 `idx_ma_event_turn` 有界读取 `[item.firstSequence(), through]` 区间内的该 Turn 事件（`LIMIT 1025`），使用与 `AgentMessageProjection` 完全一致的内存投影规则（`materializeTool` / `materializeInput` / `settleTurnItems`）重放至 `<= through`。
   - **有界失败路径（Fail-Closed）**：任何不变量或上限不满足（事件间隙、`stream.reconciled`、后缀不匹配、事件数超限、未识别事件修改，或非 Assistant 条目 `firstSequence <= replay_floor_sequence`）均立即抛出 `409 message_projection_changed`。
 
@@ -77,7 +77,7 @@
 
 在不修改 `ApiModels`、OpenAPI 或任何现有 HTTP 路由的前提下，提供面向 Java 调用方的专用方法：
 
-- 新增记录 `ManagedAgentService.PublicItemHandoffPage`（含 `data`、`hasMore`、`nextCursor`、`coveredSequence`、`throughSequence`、`lastSequence`、`activeTurnId`、`unprojectedTail`）。
+- 记录 `StoreModels.MessageHandoffPage`（含 `items`、`usage`、`hasMore`、`nextCursor`、`coveredSequence`、`throughSequence`、`lastSequence`、`activeTurnId`、`unprojectedTail`）。
 - 新增 `ManagedAgentService.listPublicItemsForHandoff(tenantId, actorId, sessionId, cursor, requestedLimit)`：执行 `requireReadableSession` 与 `limit(requestedLimit)` 校验后委托 `store.findMessageHandoffPage`。
 - 原有 `listPublicItems` 与 `exportPage` 保持完全不变。
 
@@ -100,7 +100,7 @@
 
 ## 约束与风险
 
-- **H2 与 MySQL `REPEATABLE_READ` 快照差异**：MySQL InnoDB 在事务首条 `SELECT` 时为所有表建立一致 MVCC 视图，而 H2 在表首次访问时建立表级快照。交接首页查询将 `ma_turn` 与永假 `ma_public_event` 子查询合并在同一语句中（与 `MessagePageCandidates` 对 `ma_resource` 的做法一致），确保 H2 与 MySQL 行为一致，并通过真实 MySQL 8.4 集成测试验证隔离性与执行计划。
+- **H2 与 MySQL `REPEATABLE_READ` 快照差异**：MySQL InnoDB 在事务首条 `SELECT` 时为所有表建立一致 MVCC 视图，而 H2 在表首次访问时建立表级快照。共享的历史页会话查询在 H2 上以条件恒假的左连接打开 `ma_message`、`ma_resource`、`ma_public_event` 和 `ma_turn`，确保事务内后续读取都落在同一快照切面（见[快照设计](2026-12-25-managed-message-page-snapshot.zh-CN.md)）。真实 MySQL 8.4 集成测试验证 InnoDB 行为与执行计划。
 - **有界回卷上限（`1024` 条事件）**：若相邻两页之间物化推进超过 1024 条事件，后续页将 fail-closed 返回 `409 message_projection_changed`，避免无界扫描。
 - **首页之后的 `409` 不会让加载干净地重来**：ACP `session/load` 一旦已发出帧，任何错误都会结束控制流（既有的加载中途失败路径）。重连后 `session/load` 从新的首页位点重新执行，并跳过已投递的帧偏移，因此这些帧中的条目保持旧状态。任何加载中途中断本就如此；交接只是让自身的 `409` 保持罕见（相邻两页之间出现事件缺口、对账事件或超过 1024 条事件），并未让续传变得精确。
 - **类行数棘轮限制**：`AgentMessageProjection` 通过 `MessagePageCandidates` 与交接读取器共享分页选择与行读取，上限由 819 行下调至 797 行；新增交接逻辑放入独立协作类 `MessageHandoffReader` / `MessageHandoffRewind`。

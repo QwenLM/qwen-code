@@ -248,6 +248,7 @@ describe('EditTool', () => {
       ...recoveryContext(),
       messageId: 'message',
       fileHistory: {
+        recordFileWrite: vi.fn(),
         trackEdit: async () => {
           fs.writeFileSync(file, 'old\nexternal');
           fs.utimesSync(file, new Date(), new Date(Date.now() + 2000));
@@ -287,15 +288,29 @@ describe('EditTool', () => {
       deny: { userSettings: ['Read'] },
       ask: {},
     });
-    expect(
-      (
-        await tool.build({
-          file_path: file,
-          old_string: 'old',
-          new_string: 'new',
-        }).executeWithContext!(deny)
-      ).error,
-    ).toBeDefined();
+    const edit = tool.build({
+      file_path: file,
+      old_string: 'old',
+      new_string: 'new',
+    });
+    const modelContent =
+      '<tool_use_error>File is covered by a Read deny rule in your permission settings and cannot be edited.</tool_use_error>';
+    for (const result of [
+      await edit.validateBeforePermission!(deny),
+      await edit.executeWithContext!(deny),
+    ]) {
+      expect(result).toMatchObject({
+        llmContent: modelContent,
+        returnDisplay:
+          'Error preparing edit: Read permission denied for this file.',
+        error: {
+          message: 'Read permission denied for this file.',
+          type: ToolErrorType.EDIT_PREPARATION_FAILURE,
+          modelContent,
+        },
+      });
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe('old');
     const ask = recoveryContext({
       allow: {},
       deny: {},
@@ -834,6 +849,7 @@ describe('EditTool', () => {
         signal: new AbortController().signal,
         messageId: 'first',
         fileHistory: {
+          recordFileWrite: vi.fn(),
           trackEdit: async () => {
             entered();
             await blocked;
@@ -875,6 +891,7 @@ describe('EditTool', () => {
         signal: new AbortController().signal,
         messageId: 'write',
         fileHistory: {
+          recordFileWrite: vi.fn(),
           trackEdit: async () => {
             entered();
             await blocked;

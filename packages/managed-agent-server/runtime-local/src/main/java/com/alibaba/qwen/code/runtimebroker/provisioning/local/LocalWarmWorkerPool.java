@@ -124,8 +124,9 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         // Standby handshakes block on Process.PipeInputStream (FileInputStream.read),
         // which pins a JDK 21 virtual-thread carrier inside Blocker.begin()/end() and
         // triggers ForkJoinPool compensation up to jdk.virtualThreadScheduler.maxPoolSize.
-        // Using bounded daemon platform pools with core timeout caps OS threads to
-        // poolSize, keeps idle pools at zero threads, and isolates blocking worker I/O
+        // Using bounded daemon platform pools with core timeout caps each I/O pool at
+        // poolSize threads (worst case ~2x poolSize + 2 including the timer and exit
+        // hook), keeps idle pools at zero threads, and isolates blocking worker I/O
         // from the JVM's virtual-thread scheduler.
         this.refillExecutor = boundedPlatformPool("runtime-warm-pool-", poolSize, poolSize);
         this.retireExecutor = boundedPlatformPool(

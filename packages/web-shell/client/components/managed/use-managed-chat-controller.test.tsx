@@ -604,6 +604,120 @@ describe('useManagedChatController', () => {
     expect(h.submitPrompt).not.toHaveBeenCalled();
   });
 
+  it('allows a new action revision after an accepted older response expires in the list', async () => {
+    const first: ManagedAgentPendingAction = {
+      actionId: 'perm-expire',
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      functionCallId: 'call-expire',
+      toolName: 'write_file',
+      inputRevision: 1,
+      policyRevision: 'hosted-tool-approval/1',
+      expiresAt: Date.now() + 600_000,
+      options: [
+        { id: 'allow', label: 'Allow' },
+        { id: 'deny', label: 'Deny' },
+      ],
+    };
+    const h = mount({ pending: [first] });
+    await h.render();
+    await flushReact();
+    const pendingFirst = deferred<void>();
+    const respond = vi.mocked(h.provider.actions!.respond);
+    respond
+      .mockImplementationOnce(async (_action, _response, options) => {
+        options.onAccepted?.({
+          sessionId: first.sessionId,
+          operationId: 'op-expire-1',
+        });
+        await pendingFirst.promise;
+        throw new Error('timeout');
+      })
+      .mockImplementationOnce(async (_action, _response, options) => {
+        options.onAccepted?.({
+          sessionId: first.sessionId,
+          operationId: 'op-expire-2',
+        });
+        options.onSettlement?.({
+          sessionId: first.sessionId,
+          operationId: 'op-expire-2',
+          status: 'completed',
+        });
+      });
+    const admitted = await h.controller!.respondApproval(
+      first.actionId,
+      'allow',
+    );
+    expect(admitted.admission).toBe('accepted');
+    await flushReact();
+
+    h.setPending([
+      { ...first, responseFailureCode: 'action_response_decision_expired' },
+    ]);
+    await act(async () => h.emit(event(2, first.sessionId, 'action_updated')));
+    await flushReact();
+    expect(h.controller!.pendingApprovals).toEqual([]);
+
+    const revised = {
+      ...first,
+      inputRevision: 2,
+      policyRevision: 'hosted-tool-approval/2',
+    };
+    h.setPending([revised]);
+    await act(async () => h.emit(event(3, first.sessionId, 'action_updated')));
+    await flushReact();
+    expect(h.controller!.pendingApprovals.map((item) => item.id)).toEqual([
+      first.actionId,
+    ]);
+    await act(async () => {
+      const retry = await h.controller!.respondApproval(
+        first.actionId,
+        'allow',
+      );
+      expect(retry.admission).toBe('accepted');
+    });
+    expect(respond).toHaveBeenCalledTimes(2);
+    pendingFirst.resolve();
+    await flushReact();
+  });
+
+  it('binds immediate completion of a re-admitted response with the same operation ID', async () => {
+    const action = pendingQuestion();
+    const h = mount({ pending: [action] });
+    await h.render();
+    await flushReact();
+    const op = { sessionId: action.sessionId, operationId: 'same-op' };
+    const respond = vi.mocked(h.provider.actions!.respond);
+    respond
+      .mockImplementationOnce(async (_, __, opts) => {
+        opts.onAccepted?.(op);
+        opts.onSettlement?.({ ...op, status: 'failed' });
+        throw Object.assign(new Error('delivery'), {
+          code: 'action_response_delivery_failed',
+        });
+      })
+      .mockImplementationOnce(async (_, __, opts) => {
+        opts.onAccepted?.(op);
+        opts.onSettlement?.({ ...op, status: 'completed' });
+      });
+    const answer = () =>
+      h.controller!.respondQuestion(action.actionId, [
+        { questionId: 'q1', value: '', optionIds: ['q1o1'] },
+        { questionId: 'q2', value: '', optionIds: ['q2o2'] },
+      ]);
+    await act(async () => {
+      await answer();
+    });
+    expect(h.controller!.operations.map((o) => o.state)).toEqual(['failed']);
+    await act(async () => {
+      await answer();
+    });
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(h.controller!.operations.map((o) => o.state)).toEqual([
+      'established',
+    ]);
+  });
+
   it('responds to pending approvals with the existing idempotency key and refreshes pending actions on completion', async () => {
     const approval: ManagedAgentPendingAction = {
       actionId: 'perm-1',
@@ -1134,6 +1248,7 @@ describe('useManagedChatController', () => {
   });
 
   it('keeps an accepted real provider action unsettled when polling times out without inventing failure or rejection', async () => {
+    let confirmed = false;
     vi.useFakeTimers();
     try {
       const question = pendingQuestion();
@@ -1206,7 +1321,7 @@ describe('useManagedChatController', () => {
             operationId: 'op-timeout-1',
             sessionId: question.sessionId,
             type: 'action_response',
-            status: 'running',
+            status: confirmed ? 'completed' : 'running',
             admissionStage: 'java_durable',
             deliveryState: 'leased',
             replayed: false,
@@ -1216,6 +1331,7 @@ describe('useManagedChatController', () => {
       });
       const realProvider = createJavaManagedAgentProvider({
         baseUrl: 'https://product.example',
+        productScope: 'timeout-fixture',
         fetch: fetchImpl,
       });
       let controller: SessionChatController | undefined;
@@ -1256,6 +1372,23 @@ describe('useManagedChatController', () => {
           kind: 'question',
           state: 'pending',
         }),
+      ]);
+      confirmed = true;
+      const requests = (suffix: string) =>
+        fetchImpl.mock.calls.filter(([url]) => String(url).endsWith(suffix))
+          .length;
+      const reads = requests('/operations/query');
+      await act(async () => {
+        const retry = await controller!.respondQuestion(question.actionId, [
+          { questionId: 'q1', value: '', optionIds: ['q1o1'] },
+          { questionId: 'q2', value: '', optionIds: ['q2o2'] },
+        ]);
+        expect(retry.admission).toBe('accepted');
+      });
+      expect(requests('/actions/respond')).toBe(1);
+      expect(requests('/operations/query')).toBe(reads + 1);
+      expect(controller!.operations).toEqual([
+        expect.objectContaining({ state: 'established' }),
       ]);
     } finally {
       vi.useRealTimers();
@@ -1543,7 +1676,11 @@ describe('useManagedChatControllerFromState', () => {
         replayed: false,
       })),
       actions: {
-        listPending: vi.fn(async () => [approvalAction]),
+        listPending: vi.fn(async () => [
+          respondAttempt > 0
+            ? { ...approvalAction, actionId: 'a-next' }
+            : approvalAction,
+        ]),
         respond: vi.fn(async (_action, _response, options) => {
           respondAttempt += 1;
           if (respondAttempt === 1) {
@@ -1620,17 +1757,14 @@ describe('useManagedChatControllerFromState', () => {
       await flushReact();
 
       // 1) Ended action (action_expired) settles as rejected with zero stuck
-      // pending op, so when the re-read still returns the action (replica miss)
-      // a subsequent retry is not permanently locked out.
+      // pending op, so the next Action remains answerable.
       const endedResult = await controller!.respondApproval('a-ended', 'allow');
       await flushReact();
       expect(endedResult.admission).toBe('rejected');
       expect(controller!.operations.some((op) => op.state === 'pending')).toBe(
         false,
       );
-      expect(controller!.pendingApprovals.map((a) => a.id)).toEqual([
-        'a-ended',
-      ]);
+      expect(controller!.pendingApprovals.map((a) => a.id)).toEqual(['a-next']);
 
       // 2) Concurrent cancel calls coalesce onto live.waiters even after
       // turnCancel.busy flips true during the in-flight request.
@@ -1651,9 +1785,8 @@ describe('useManagedChatControllerFromState', () => {
       expect(firstOutcome.admission).toBe('accepted');
       expect(secondOutcome.admission).toBe('accepted');
 
-      // 3) Retry dispatches with an AbortSignal that aborts when switching
-      // sessions, settling the in-flight promise as unknown.
-      const inFlightApproval = controller!.respondApproval('a-ended', 'allow');
+      // 3) The next request aborts when switching sessions.
+      const inFlightApproval = controller!.respondApproval('a-next', 'allow');
       await flushReact();
       expect(provider.actions!.respond).toHaveBeenCalledTimes(2);
       expect(capturedAbortSignal).toBeDefined();
@@ -1694,6 +1827,7 @@ describe('useManagedChatControllerFromState', () => {
     };
     const actionV2: ManagedAgentPendingAction = {
       ...actionV1,
+      actionId: 'a-mid-send',
       inputRevision: 2,
     };
     const feed = stream();
@@ -1805,13 +1939,13 @@ describe('useManagedChatControllerFromState', () => {
         false,
       );
       expect(controller!.pendingApprovals.map((a) => a.id)).toEqual([
-        'a-no-ack',
+        'a-mid-send',
       ]);
 
-      // 2) Second attempt reaches the provider; while it is in flight, an
+      // 2) A distinct Action reaches the provider; while it is in flight, an
       // action_updated event triggers a re-list that drops the action. Once
       // the send resolves, outcome is 'responded' -> 'unknown', NOT 'rejected'.
-      const secondPromise = controller!.respondApproval('a-no-ack', 'allow');
+      const secondPromise = controller!.respondApproval('a-mid-send', 'allow');
       await flushReact();
       expect(provider.actions!.respond).toHaveBeenCalledTimes(2);
       listStage = 2;

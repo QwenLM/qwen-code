@@ -1218,6 +1218,20 @@ describe('DashScopeOpenAICompatibleProvider', () => {
       expectDropped('qwen3.8-max-preview', 'high', ['thinking_budget']);
     });
 
+    it('drops competing thinking knobs on a routed tiered model', () => {
+      const model = 'vendor/qwen3.8-flash';
+      const generator = gen({
+        model,
+        ...tier('low'),
+        extra_body: { enable_thinking: true },
+      });
+      expectWire(build(generator, { model, ...tier('low') }), {
+        reasoning_effort: 'low',
+        enable_thinking: undefined,
+        reasoning: undefined,
+      });
+    });
+
     it('drops the preset enable_thinking when an effort tier ships on qwen3.8-max-preview', () => {
       // The Token Plan preset ships qwen3.8-max-preview with enableThinking,
       // which provider-config.ts turns into extra_body.enable_thinking; the

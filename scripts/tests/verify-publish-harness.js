@@ -26,18 +26,25 @@ export const rawWorkflow = readFileSync(
   '.github/workflows/qwen-triage.yml',
   'utf8',
 );
+export const rawPreflightWorkflow = readFileSync(
+  '.github/workflows/qwen-verify-preflight.yml',
+  'utf8',
+);
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function job(name) {
-  const start = rawWorkflow.indexOf(`\n  ${name}:`);
+  const source =
+    name === 'verify-preflight' ? rawPreflightWorkflow : rawWorkflow;
+  const target = name === 'verify-preflight' ? 'preflight' : name;
+  const start = source.indexOf(`\n  ${target}:`);
   if (start === -1) {
     return '';
   }
-  const nextJob = rawWorkflow.slice(start + 1).search(/\n {2}\S/);
+  const nextJob = source.slice(start + 1).search(/\n {2}\S/);
   return nextJob === -1
-    ? rawWorkflow.slice(start)
-    : rawWorkflow.slice(start, start + 1 + nextJob);
+    ? source.slice(start)
+    : source.slice(start, start + 1 + nextJob);
 }
 
 export function stepIn(jobName, stepName) {

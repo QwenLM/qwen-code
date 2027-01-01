@@ -17,6 +17,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   CloudUploadIcon,
+  FolderInputIcon,
   CopyIcon,
   EllipsisVerticalIcon,
   ExternalLinkIcon,
@@ -136,6 +137,38 @@ export function WorkspaceMenuSheet({
   }
 
   const primary: ReactNode[] = [];
+  if (actions.newSession) {
+    const newSession = actions.newSession;
+    primary.push(
+      <button
+        key="new"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        onClick={() => runAction(newSession)}
+      >
+        <SquarePenIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t('sidebar.newTask')}</span>
+      </button>,
+    );
+  }
+  if (actions.newWorktreeSession) {
+    const newWorktreeSession = actions.newWorktreeSession;
+    primary.push(
+      <button
+        key="worktree"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        onClick={() => runAction(newWorktreeSession)}
+      >
+        <GitForkIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          {t('sidebar.newWorktreeTask')}
+        </span>
+      </button>,
+    );
+  }
   if (actions.rename) {
     const rename = actions.rename;
     primary.push(
@@ -204,35 +237,18 @@ export function WorkspaceMenuSheet({
       </button>,
     );
   }
-  if (actions.newSession) {
-    const newSession = actions.newSession;
+  if (actions.importSessions) {
+    const importSessions = actions.importSessions;
     primary.push(
       <button
-        key="new"
+        key="import-sessions"
         type="button"
         role="menuitem"
         className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(newSession)}
+        onClick={() => runAction(importSessions, true)}
       >
-        <SquarePenIcon aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">{t('sidebar.newTask')}</span>
-      </button>,
-    );
-  }
-  if (actions.newWorktreeSession) {
-    const newWorktreeSession = actions.newWorktreeSession;
-    primary.push(
-      <button
-        key="worktree"
-        type="button"
-        role="menuitem"
-        className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(newWorktreeSession)}
-      >
-        <GitForkIcon aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">
-          {t('sidebar.newWorktreeTask')}
-        </span>
+        <FolderInputIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t('portable.import')}</span>
       </button>,
     );
   }

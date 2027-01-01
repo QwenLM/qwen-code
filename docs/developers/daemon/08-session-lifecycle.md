@@ -27,7 +27,7 @@ This doc explains every session lifecycle transition (create / attach / load / r
 | `BridgeSessionState`      | `packages/acp-bridge/src/bridgeTypes.ts`                     | `LoadSessionResponse \| ResumeSessionResponse` cached on the entry as `restoreState`.     |
 | `DaemonSession` (SDK)     | `packages/sdk-typescript/src/daemon/types.ts`                | `{ sessionId, workspaceCwd, attached, clientId?, createdAt? }`.                           |
 | Client-id validation      | `packages/acp-bridge/src/bridge.ts` (around `spawnOrAttach`) | Pattern `[A-Za-z0-9._:-]{1,128}`; `InvalidClientIdError` if malformed.                    |
-| Session disconnect-reaper | `packages/cli/src/serve/server.ts`                           | Tracks spawn-owner disconnects with `attachCount` + `spawnOwnerWantedKill`.               |
+| Session disconnect-reaper | `packages/serve/src/server.ts`                               | Tracks spawn-owner disconnects with `attachCount` + `spawnOwnerWantedKill`.               |
 
 ### State machine
 
@@ -342,7 +342,18 @@ unsupported work remains active and is returned in the batch `errors` array;
 a persisted session whose live child has already been reaped can still be
 archived. When `session_delete_idle_guard` is advertised, delete accepts the
 same `requireIdle: true` guard and leaves active, unknown, or unsupported
-sessions untouched in `errors`. Two whole-request refusals can fail a batch
+sessions untouched in `errors`. When `session_delete_include_children` is
+advertised, delete accepts an optional `includeChildren: true` flag (default
+`false`) that expands same-workspace active, archived, and live descendant
+sessions; auto-expanded descendants always enforce `requireIdle: true` and skip
+active Live Voice or transitioning descendants into `errors` instead of aborting
+the parent delete. Unreadable descendant transcripts fall back to creation
+metadata to recover `parentSessionId` and log a warning when unattributable,
+rather than failing an unrelated parent delete; scanned `chats` / `archive`
+directories must resolve within the owning project directory. Missing directories
+are empty; other directory errors or escapes disable automatic expansion with a
+warning because deletion by id can affect both locations. Two whole-request
+refusals can fail a batch
 before per-session deletion begins: an active Live Voice session fails with
 `409 live_session_active` on all three routes (exclude before batching), and a
 batch whose ids are already in an archive transition at admission fails without
@@ -437,7 +448,7 @@ resets that window, including when the channel was already live.
   timeout.
 - `BridgeOptions.sessionRestoreTimeoutMs` (default 60s) — ACP `loadSession` / `unstable_resumeSession` deadline. Defaults to 60s; an explicitly configured initialize timeout can raise it, but never lower it.
 - `BridgeOptions.channelIdleTimeoutMs` (unset or `0` reaps after runtime work drains, except that plain preheat is preserved for first use; a positive value or active keepalive delays reaping, and the longer delay wins).
-- Capability tags: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume` (deprecated alias), `session_list`, `session_info`, `session_close`, `session_metadata`, `session_set_model`, `client_identity`, `client_heartbeat`, `session_recap`, `session_recap_cached`, `session_mod_rows`, `session_generation`, `session_btw`, `session_btw_stream`, `session_context_usage`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `non_blocking_prompt`.
+- Capability tags: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume` (deprecated alias), `session_list`, `session_info`, `session_close`, `session_metadata`, `session_set_model`, `client_identity`, `client_heartbeat`, `session_recap`, `session_recap_cached`, `session_mod_rows`, `session_generation`, `session_btw`, `session_btw_stream`, `session_context_usage`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `non_blocking_prompt`, `caller_prompt_id`.
 
 ### Stateless generation (`session_generation` capability tag)
 

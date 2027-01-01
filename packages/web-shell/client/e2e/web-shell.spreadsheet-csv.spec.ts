@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from './utils/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from './utils/test';
 import ExcelJS from 'exceljs';
 import { readFile } from 'node:fs/promises';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
@@ -543,4 +549,119 @@ test('keeps CSV table preview usable without horizontal overflow on mobile 390px
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
   expect(csvOverflow).toBeLessThanOrEqual(1);
+});
+
+test('keeps CSV keyboard focus clear of the sticky header and row numbers', async ({
+  page,
+}, info) => {
+  const columns = Array.from({ length: 18 }, (_, index) =>
+    String.fromCharCode(65 + index),
+  );
+  const csv = [
+    columns.map((column) => `${column}1`).join(','),
+    ...Array.from({ length: 300 }, (_, index) =>
+      columns.map((column) => `${column}${index + 2}`).join(','),
+    ),
+  ].join('\n');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSession(page, info, 'light', {
+    [CSV_PATH]: Buffer.from(csv, 'utf8'),
+  });
+  await page
+    .locator('[data-web-shell-message-list] [title="sales-q4.csv"] > button')
+    .click();
+  const preview = page.locator('[data-web-shell-delimited-preview]');
+  const table = preview.getByRole('table', { name: 'sales-q4.csv' });
+  const scroller = preview.locator('[data-web-shell-delimited-scroll]');
+  await expect(table).toBeVisible();
+  const cell = (row: number, col: number) =>
+    table.locator(`tbody tr[data-index="${row}"] td[data-col="${col}"]`);
+  const expectVisibleInsideGrid = async (target: Locator) => {
+    const geometry = await target.evaluate((element) => {
+      const scroll = element.closest<HTMLElement>(
+        '[data-web-shell-delimited-scroll]',
+      )!;
+      const header = scroll.querySelector<HTMLElement>('thead')!;
+      const rect = element.getBoundingClientRect();
+      const view = scroll.getBoundingClientRect();
+      const gutter =
+        element.parentElement?.querySelector('th')?.getBoundingClientRect()
+          .width ?? 0;
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        visibleTop: header.getBoundingClientRect().bottom,
+        visibleBottom: view.top + scroll.clientTop + scroll.clientHeight,
+        visibleLeft: view.left + scroll.clientLeft + gutter,
+        visibleRight: view.left + scroll.clientLeft + scroll.clientWidth,
+      };
+    });
+    expect(geometry.top).toBeGreaterThanOrEqual(geometry.visibleTop - 1);
+    expect(geometry.bottom).toBeLessThanOrEqual(geometry.visibleBottom + 1);
+    expect(geometry.left).toBeGreaterThanOrEqual(geometry.visibleLeft - 1);
+    expect(geometry.right).toBeLessThanOrEqual(geometry.visibleRight + 1);
+  };
+
+  await cell(0, 1).click();
+  await expect(cell(0, 1)).toBeFocused();
+  for (let i = 0; i < 40; i++) await page.keyboard.press('ArrowDown');
+  await expect(cell(40, 1)).toBeFocused();
+  await expect(cell(40, 1)).toHaveText('B42');
+  for (let i = 0; i < 17; i++) await page.keyboard.press('ArrowUp');
+  await expect(cell(23, 1)).toBeFocused();
+  await expect(cell(23, 1)).toHaveAttribute('data-selected', 'true');
+  await expect(cell(23, 1)).toHaveText('B25');
+  await expect(
+    preview.locator('[data-web-shell-spreadsheet-inspector]'),
+  ).toContainText('B25');
+  await expectVisibleInsideGrid(cell(23, 1));
+
+  await scroller.evaluate((element) => {
+    const current = element.querySelector<HTMLElement>(
+      'tbody tr[data-index="23"] td[data-col="1"]',
+    )!;
+    const header = element.querySelector<HTMLElement>('thead')!;
+    const currentRect = current.getBoundingClientRect();
+    element.scrollTop +=
+      currentRect.top -
+      header.getBoundingClientRect().bottom +
+      currentRect.height +
+      5;
+  });
+  await page.keyboard.press('ArrowRight');
+  await expect(cell(23, 2)).toBeFocused();
+  await expect(cell(23, 2)).toHaveText('C25');
+  await expect(
+    preview.locator('[data-web-shell-spreadsheet-inspector]'),
+  ).toContainText('C25');
+  await expectVisibleInsideGrid(cell(23, 2));
+
+  await scroller.evaluate((element) => {
+    element.scrollTop = 0;
+    element.scrollLeft = 0;
+  });
+  await expect(cell(0, 1)).toBeVisible();
+  await cell(0, 1).click();
+  await expect(cell(0, 1)).toBeFocused();
+  for (let i = 0; i < 14; i++) await page.keyboard.press('ArrowRight');
+  await expect(cell(0, 15)).toBeFocused();
+  await expect(cell(0, 15)).toHaveText('P2');
+  await expectVisibleInsideGrid(cell(0, 15));
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft');
+  await expect(cell(0, 11)).toBeFocused();
+  await expect(cell(0, 11)).toHaveAttribute('data-selected', 'true');
+  await expect(cell(0, 11)).toHaveText('L2');
+  await expect(
+    preview.locator('[data-web-shell-spreadsheet-inspector]'),
+  ).toContainText('L2');
+  await expectVisibleInsideGrid(cell(0, 11));
+  expect(
+    await scroller.evaluate((element) => element.scrollLeft),
+  ).toBeGreaterThan(0);
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft');
+  await expect(cell(0, 7)).toBeFocused();
+  await expect(cell(0, 7)).toHaveText('H2');
+  await expectVisibleInsideGrid(cell(0, 7));
 });

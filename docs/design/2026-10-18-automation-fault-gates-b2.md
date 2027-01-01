@@ -16,15 +16,16 @@ until it is reloaded. The caller gets a retryable answer, never a refusal.
 On the reloaded Session, the same operation completes once: one run chain
 and one model Turn for a fire, and one revision for a definition change.
 
-Four cases ship, all in one boot, in a third method of
+Five cases ship, all in one boot, in a third method of
 `HostedAutomationFaultGatesIT`, `fg11bHarnessStoreFaultsNeverRunTwiceOnMySql`:
 
-| Case              | Injection                                                                                                | Expect                                                                                                                                                                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `store-transport` | The store commits a manual run's first revision, and its answer to the Harness is lost on the connection | The store client's bounded retry sends the same command again. The store answers it as the commit it holds, and the fire goes on: the manual run answers `202` at once, the commit is seen twice and committed once, with one run chain and one model Turn, and no restart |
-| `revision-1`      | MySQL refuses the journal commit of a manual run's revision 1 (the claim)                                | `503 automation_operation_unknown` after the store client's three attempts. Nothing is committed. Once the refusal drops, the same key still answers `503`: the Session writes nothing more. After a cold restart, the retry fires the same run once                       |
-| `revision-2`      | MySQL refuses revision 2 (the dispatch, with the input and the wake)                                     | The same, with the claim committed and left at `intent`. After the restart, the replay completes revision 2: `:1` and `:2` once each, one accepted input, one model Turn                                                                                                   |
-| `projection`      | MySQL refuses the `schedule` mirror's projection of an update, inside the journal commit's transaction   | `503 automation_operation_unknown`. The revision rolls back with the projection: neither the journal nor the mirror moves past revision 1. After a cold restart, the retry under the same key commits revision 2 once, and the journal and the mirror agree                |
+| Case                            | Injection                                                                                                | Expect                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `store-transport`               | The store commits a manual run's first revision, and its answer to the Harness is lost on the connection | The store client's bounded retry sends the same command again. The store answers it as the commit it holds, and the fire goes on: the manual run answers `202` at once, the commit is seen twice and committed once, with one run chain and one model Turn, and no restart                                                                   |
+| `store-transport-before-commit` | Every attempt of a manual run's first revision drops on the store connection before reaching the store   | `503 automation_operation_unknown` after the store client's three attempts (`STORE_ATTEMPTS`). Nothing reaches or commits to MySQL, and the Session keeps the append unsettled instead of latching (#14570). Once the transport recovers, retrying the same key settles against the durable head (`absent`) and fires once without a restart |
+| `revision-1`                    | MySQL refuses the journal commit of a manual run's revision 1 (the claim)                                | `503 automation_operation_unknown` after the store client's three attempts. Nothing is committed. After #14570, once the refusal drops, the same key settles against the durable head and fires the same run once without a restart                                                                                                          |
+| `revision-2`                    | MySQL refuses revision 2 (the dispatch, with the input and the wake)                                     | The same, with the claim committed and left at `intent`. Once the refusal drops, the replay completes revision 2: `:1` and `:2` once each, one accepted input, one model Turn                                                                                                                                                                |
+| `projection`                    | MySQL refuses the `schedule` mirror's projection of an update, inside the journal commit's transaction   | `503 automation_operation_unknown`. The revision rolls back with the projection: neither the journal nor the mirror moves past revision 1. After a cold restart, the retry under the same key commits revision 2 once, and the journal and the mirror agree                                                                                  |
 
 Every case ends with the tenant holding no `skipped` or `unknown`
 occurrence.
@@ -66,8 +67,10 @@ attempt was the same commit and that at least three were made.
 
 - **Store relay.** Only this method puts a `HostedLifecycleRelay` between
   the Harness and the Session Store (`session-store.base-url`). It records
-  every commit's command id, and drops the store's answer to the one armed
-  command after the store committed it.
+  every commit's command id, drops the store's answer to an armed command
+  after the store committed it (`store-transport`), or closes the
+  connection before forwarding to the store on every attempt
+  (`store-transport-before-commit`).
 - **Cold restart.** The Harness is SIGKILLed and started on the same port
   with a fresh HOME. The Spring writer lease is 15 s for this method, so the
   dead writer's lease lapses quickly. The next request that reaches the
@@ -116,6 +119,7 @@ byte.
 | c2      | The `schedule` projection's failure is swallowed, so the journal commits without it                                | `projection`: the update committed revision 2 to the journal while the mirror stayed at 1, and answered `automation_projection_unavailable` |
 | c3      | The store no longer answers a command it holds as that commit                                                      | `store-transport`: the lost answer was not absorbed; the manual run answered `503`                                                          |
 | c4      | A claim whose answer is unobtainable is given up at once (`MAX_FIRE_ATTEMPTS` 1)                                   | `revision-2`: the occurrence settled `unknown` after the first failure, and the retry was answered with it instead of a re-drive            |
+| c5      | The store client's bounded uncertain-error retry is cut off after one attempt (`attempt >= 0` in the CLI bundle)   | `store-transport-before-commit`: fewer than `STORE_ATTEMPTS` (3) pre-commit transport attempts were recorded (`2 < 3`)                      |
 
 ## Budget
 
@@ -133,13 +137,18 @@ so no step or job ceiling moves.
   witness red before merge.
 - `scripts/tests/hosted-process-ci.test.js` green with the fork budget
   composed.
-- The four cases share one `@Test`, so a first red names one case and the
+- The five cases share one `@Test`, so a first red names one case and the
   cases after it never run. Re-run each with `-Dqwen.fg11b.case=<case>`.
 - This design ships in both languages with matching structure.
 
 ## Open questions
 
-- A store transport failure before the store sees the commit, on every
-  attempt, behaves like `revision-1`: nothing commits, and the Session
-  latches. This slice gates only the answer-lost variant, which is the one
-  the store client's own retry absorbs.
+- Resolved by `store-transport-before-commit` (carried by #15750): a store
+  transport failure before the store sees the commit on every attempt is
+  now gated in `fg11bHarnessStoreFaultsNeverRunTwiceOnMySql` (measured
+  18.7 s warm focused / 23.9 s cold-schema, and 31.9 s / 34.2 s across
+  all five cases on Linux JDK 21 + MySQL 8.0.46; booked alongside
+  `revision-race-timeout` at +62 s total on the Hosted fork). Consistent
+  with #14570, the Session keeps the append unsettled instead of latching,
+  so retrying the same key after transport recovery settles against the
+  durable head (`absent`) and fires once without a restart.

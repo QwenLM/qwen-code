@@ -618,7 +618,7 @@ describe('session status cache invalidation boundaries', () => {
       // so its warm snapshot must survive.
       await bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
-        {},
+        { scope: 'project', sources: [], existing: [] },
       );
       await bridge.getSessionContextStatus(b.sessionId);
       expect(siblingCalls()).toBe(1);
@@ -626,7 +626,7 @@ describe('session status cache invalidation boundaries', () => {
       // Positive control: a real fan-out method does invalidate the sibling.
       await bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceReload,
-        {},
+        { cwd: WS_A },
       );
       await bridge.getSessionContextStatus(b.sessionId);
       expect(siblingCalls()).toBe(2);

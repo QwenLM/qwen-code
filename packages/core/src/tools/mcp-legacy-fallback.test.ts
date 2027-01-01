@@ -9,6 +9,7 @@ import {
   SdkError,
   SdkErrorCode,
   StreamableHTTPClientTransport,
+  UnsupportedProtocolVersionError,
   type Transport,
 } from '@modelcontextprotocol/client';
 import { createServer, type ServerResponse } from 'node:http';
@@ -24,7 +25,7 @@ afterEach(async () => {
 
 /** A 2025-era Streamable HTTP server; `onDiscover` answers the probe. */
 async function legacyServer(
-  onDiscover: (response: ServerResponse) => void,
+  onDiscover: (response: ServerResponse, id?: number) => void,
   options: { holdInitialize?: boolean } = {},
 ) {
   const methods: string[] = [];
@@ -38,7 +39,9 @@ async function legacyServer(
       params?: { protocolVersion?: string };
     };
     methods.push(message.method);
-    if (message.method === 'server/discover') return onDiscover(response);
+    if (message.method === 'server/discover') {
+      return onDiscover(response, message.id);
+    }
     if (message.id === undefined) return void response.writeHead(202).end();
     if (message.method === 'initialize' && options.holdInitialize) return;
     const result =
@@ -72,6 +75,54 @@ function negotiatingClient(): Client {
 }
 
 describe('connectWithLegacyFallback', () => {
+  it.each([
+    { supported: ['2027-01-01', '2025-11-25'], retry: true },
+    { supported: ['2027-01-01', '2024-11-05'], retry: true },
+    { supported: ['2027-01-01', '2025-01-01'], retry: false },
+  ])(
+    'handles a -32022 probe listing $supported',
+    async ({ supported, retry }) => {
+      const server = await legacyServer((response, id) => {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32022,
+              message: 'Unsupported protocol version',
+              data: { requested: '2026-07-28', supported },
+            },
+          }),
+        );
+      });
+      const client = negotiatingClient();
+      const connect = vi.spyOn(client, 'connect');
+      const options = { timeout: 1_000 };
+      const result = connectWithLegacyFallback(
+        client,
+        new StreamableHTTPClientTransport(server.url),
+        options,
+        async () => new StreamableHTTPClientTransport(server.url),
+      );
+
+      if (!retry) {
+        await expect(result).rejects.toMatchObject({ code: -32022 });
+        expect(server.methods).toEqual(['server/discover']);
+        return;
+      }
+      await result;
+      expect(connect).toHaveBeenNthCalledWith(2, expect.anything(), {
+        ...options,
+        prior: { kind: 'legacy' },
+      });
+      expect(server.methods).toEqual([
+        'server/discover',
+        'initialize',
+        'notifications/initialized',
+      ]);
+    },
+  );
+
   it.each<[string, (response: ServerResponse) => void]>([
     ['no answer', () => {}],
     ['HTTP 500', (response) => response.writeHead(500).end('boom')],
@@ -130,6 +181,25 @@ describe('connectWithLegacyFallback', () => {
         freshTransport,
       ),
     ).rejects.toMatchObject({ code });
+    expect(freshTransport).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a version rejection from legacy initialize', async () => {
+    const client = negotiatingClient();
+    const rejection = new UnsupportedProtocolVersionError({
+      requested: '2025-11-25',
+      supported: ['2025-06-18'],
+    });
+    vi.spyOn(client, 'connect').mockRejectedValue(rejection);
+    const freshTransport = vi.fn();
+    await expect(
+      connectWithLegacyFallback(
+        client,
+        new StreamableHTTPClientTransport(new URL('http://127.0.0.1/mcp')),
+        {},
+        freshTransport,
+      ),
+    ).rejects.toBe(rejection);
     expect(freshTransport).not.toHaveBeenCalled();
   });
 

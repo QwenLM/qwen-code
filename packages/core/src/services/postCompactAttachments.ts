@@ -21,12 +21,10 @@ import { realpathSync } from 'node:fs';
 import { resolve as resolvePath, sep as pathSep } from 'node:path';
 import {
   CHARS_PER_TOKEN,
+  estimateContentTokens,
   estimateContextTextTokens,
 } from './tokenEstimation.js';
-import {
-  DEFAULT_IMAGE_TOKEN_ESTIMATE,
-  getFunctionResponseParts,
-} from './compactionInputSlimming.js';
+import { getFunctionResponseParts } from '../utils/transcript-records.js';
 import { escapeXml } from '../utils/xml.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -274,7 +272,7 @@ export function extractRecentImages(
  * tool screenshot-overflow auto-compact trigger, whose concern
  * is screenshot accumulation from tool results, not occasional pastes.
  */
-export function countToolResponseImages(history: Content[]): number {
+export function countToolResponseImages(history: readonly Content[]): number {
   let count = 0;
   for (const content of history) {
     for (const part of content.parts ?? []) {
@@ -623,7 +621,7 @@ export interface ComposePostCompactOptions {
   maxFiles?: number;
   /** File-body budget before subtracting the estimated cost of restored images. */
   fileTokenBudget?: number;
-  /** Per-image cost shared with compression token accounting. */
+  /** Image estimate shared with compression token accounting. */
   imageTokenEstimate?: number;
   /** Supplies a fallback with reminders and file paths when bodies or images were embedded. */
   onEmbeddedAttachments?: (withoutEmbeds: Content[]) => void;
@@ -826,7 +824,7 @@ export async function composePostCompactHistory(
     signal,
     maxFiles = POST_COMPACT_MAX_FILES_TO_RESTORE,
     fileTokenBudget = POST_COMPACT_TOKEN_BUDGET,
-    imageTokenEstimate = DEFAULT_IMAGE_TOKEN_ESTIMATE,
+    imageTokenEstimate,
     maxImages = POST_COMPACT_MAX_IMAGES_TO_RESTORE,
     planModeActive,
     runningSubagents,
@@ -837,17 +835,19 @@ export async function composePostCompactHistory(
     isInsideWorkspace(p, workspaceRoot),
   );
   const images = extractRecentImages(history, maxImages);
+  const imageBlock = buildImageRestorationBlock(images);
+  const imageTokens = imageBlock
+    ? estimateContentTokens([imageBlock], imageTokenEstimate)
+    : 0;
   let allFileReferences: Part | undefined;
   const fileBlocks = await buildFileRestorationBlocks(
     filePaths,
     signal,
-    Math.max(0, fileTokenBudget - images.length * imageTokenEstimate),
+    Math.max(0, fileTokenBudget - imageTokens),
     (paths) => {
       allFileReferences = buildFileReferencePart(paths);
     },
   );
-
-  const imageBlock = buildImageRestorationBlock(images);
 
   // Merge every file restoration block AND the image block into a
   // single user Content (Finding 2). Pushing them as separate user

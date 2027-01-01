@@ -179,9 +179,10 @@ describe.each(['full', 'lean'] as const)(
       ['0', 'enable', false],
       [undefined, 'enable', true],
       [undefined, 'disable', false],
-      [undefined, undefined, false],
+      [undefined, undefined, bundle === 'lean'],
       ['invalid', 'enable', true],
-      ['invalid', undefined, false],
+      ['invalid', 'disable', false],
+      ['invalid', undefined, bundle === 'lean'],
     ] as const)(
       'renders the section for env=%s and gate=%s: %s',
       async (env, gate, enabled) => {

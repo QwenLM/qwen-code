@@ -8,8 +8,39 @@ import { captureHookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
-import { inheritUsageHistory } from '../telemetry/usage-history.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
+import { isDerivedConfig, validateMaxSessionTurns } from './config-derive.js';
+import {
+  SESSION_AGENT_APPROVAL_MODE_ERROR,
+  getConfigApprovalMode,
+  getConfigManualPlanExitNoticeEventState,
+  getConfigPlanExecutionMode,
+  getOwnConfigManualPlanExitNoticeCursorState,
+  setConfigApprovalMode,
+  updateConfigAutoModePermissionRules,
+  type ManualPlanExitNoticeCursorState,
+  type ManualPlanExitNoticeEventState,
+  type SetApprovalModeOptions,
+} from './config-approval-mode.js';
+export {
+  deriveApprovalModeConfig,
+  type DerivedApprovalModeConfigHooks,
+  type DerivedApprovalModeConfigOptions,
+  type DerivedApprovalModeConfigHandle,
+} from './config-approval-mode.js';
+export {
+  validateMaxSessionTurns,
+  deriveAgentConfig,
+  deriveWorktreeConfig,
+  deriveConfig,
+  createAgentRulesGetter,
+  installSessionWorkflowRevisionWriteThrough,
+  type DerivedConfigOverrides,
+  type DerivedAgentConfigOptions,
+  type DerivedAgentConfigHandle,
+  type DerivedWorktreeConfigOptions,
+} from './config-derive.js';
+import { FirstTurnYieldGate } from '../utils/first-turn-yield-gate.js';
 import type {
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
@@ -21,9 +52,10 @@ import {
   subscriptionModelUnavailable,
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
-import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
-import { getToolApprovalMode } from '../core/permissionFlow.js';
-import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
+import {
+  createSessionPermissionManager,
+  getToolApprovalMode,
+} from '../core/permissionFlow.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
   getModelPreferenceKey,
@@ -32,7 +64,7 @@ import {
 } from '../models/model-preferences.js';
 import {
   captureReasoningSnapshot,
-  validateReasoningCapabilities,
+  validateReasoningRow,
   resolveReasoningForModel,
   type ReasoningSnapshot,
 } from '../core/reasoning-overrides.js';
@@ -43,12 +75,12 @@ import { ModelAvailabilityService } from '../core/model-availability-service.js'
 // Node built-ins
 import type { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
-import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import process from 'node:process';
 
 // Types
 import type {
+  AuthRefreshMode,
   ContentGenerator,
   ContentGeneratorConfig,
   InputModalities,
@@ -135,8 +167,6 @@ import {
   StandardFileSystemService,
   type FileEncodingType,
 } from '../services/fileSystemService.js';
-import { cleanupStaleAgentWorktrees } from '../services/worktreeCleanup.js';
-import { resolveWorktreeRootPath } from '../utils/worktree-root.js';
 import {
   CronScheduler,
   DEFAULT_RECURRING_MAX_AGE_DAYS,
@@ -149,7 +179,10 @@ import {
   validateMemoryPressureConfig,
   type MemoryPressureConfig,
 } from '../services/memoryPressureMonitor.js';
-import { findGitRoot } from '../utils/gitUtils.js';
+import {
+  runAutoSkillCuratorForConfig,
+  scheduleStaleAgentWorktreeSweep,
+} from './deferred-watchers.js';
 
 // Tools — only lightweight imports; tool classes are lazy-loaded via dynamic import
 import {
@@ -188,9 +221,9 @@ import type { InstructionLoadReason } from '../hooks/types.js';
 import { resolveStreamingToolDispatch } from './agent-loop-rollout.js';
 import {
   ApprovalMode,
-  getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
+  type PermissionRuleSettings,
 } from './approval-mode.js';
 
 // Other modules
@@ -199,32 +232,41 @@ import { InputFormat, OutputFormat } from '../output/types.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { SkillManager } from '../skills/skill-manager.js';
+import {
+  collectConfigSkillSettingsWarnings,
+  ensureConfigSkillManagerInitialized,
+} from './skill-manager-init.js';
 import { clearCollectedSkillEntriesCache } from '../tools/skill-utils.js';
-import { maybeRunAutoSkillCurator } from '../skills/skill-curator.js';
 import {
   authoredSkillName,
   skillRestrictionNames,
   type SkillLevel,
 } from '../skills/types.js';
-import {
+import type {
   PermissionManager,
-  type ToolRegistrationStatus,
+  ToolRegistrationStatus,
 } from '../permissions/permission-manager.js';
 import {
   type AutoModeDenialState,
   createDenialState,
   resetDenialState,
 } from '../permissions/denialTracking.js';
+import { ClassifierHealth } from '../permissions/classifier-health.js';
 import { parseRule } from '../permissions/rule-parser.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
 import { MonitorRegistry } from '../services/monitorRegistry.js';
-import { normalizeImageGenerationBaseUrl } from '../services/image-generation-service.js';
-import { isImageGenerationCapable } from '../models/image-generation-capability.js';
+import { resolveImageGenerationModel } from './resolve-image-generation-model.js';
+import { resolveVideoGenerationModel } from '../models/video-generation-capability.js';
+import { VideoTaskManager } from '../services/video-task-manager.js';
 import { BackgroundAgentResumeService } from '../agents/background-agent-resume.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
-import { WorkflowRunRegistry } from '../agents/workflow-run-registry.js';
+import {
+  isActiveWorkflowStatus,
+  WorkflowRunRegistry,
+} from '../agents/workflow-run-registry.js';
+import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import { TurnBudget } from '../core/turn-budget.js';
 import {
   isWorkflowSizeGuideline,
@@ -282,6 +324,8 @@ import type { GoalRecoveryRecord } from '../goals/goal-persistence.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
 import { createGoalVerifier } from '../goals/goal-verifier.js';
 import type { ToolInvocationGuard } from '../core/tool-invocation-guard.js';
+import type { ToolOutputReferenceResolver } from '../tools/tool-response-finalizer.js';
+export type { ToolOutputReferenceResolver };
 import {
   createAgentHostToolInvocationGuard,
   createAgentToolInvocationGuard,
@@ -303,6 +347,12 @@ import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
+import {
+  materializeLazyWorktreeBeforeRelocation,
+  materializeLazyWorktreeForMcpIfNeeded,
+} from './lazy-mcp-materialization.js';
+import { isLazyMaterializationPathTrusted } from './lazy-materialization-trust.js';
+import { mergeMcpServerLayers } from './config-mcp-merge.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -313,6 +363,11 @@ import {
 } from '../utils/runtimeFetchOptions.js';
 
 // Local config modules
+import {
+  initializeExtensionsWithWorkspaceCache,
+  readAutoMemoryIndicesWithWorkspaceCache,
+  type WorkspaceSessionCache,
+} from './workspace-session-cache.js';
 import {
   BUNDLED_GENERATED_UI_SERVER,
   BUNDLED_GENERATED_UI_SKILL,
@@ -339,9 +394,11 @@ import type {
 } from './mcp-server-config.js';
 import { matchesAnyServerPattern } from './mcp-server-config.js';
 import {
+  filterMcpServersForDiscovery,
   getMcpServerUnavailableReason,
   isFirstPartyRuntimeMcpServer,
-  isMcpServerExcludedByConfig,
+  isMcpServerDisabledForDiscovery,
+  isMcpServerPendingApprovalWith,
   syncFirstPartyRuntimeMcpServer,
 } from './config-first-party-mcp.js';
 import {
@@ -439,18 +496,14 @@ import {
 } from '../utils/debugLogger.js';
 import {
   getAutoMemoryRoot,
-  getAutoMemoryIndexPath,
   getMemoryBaseDir,
   getTeamAutoMemoryRoot,
-  getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
   createLegacyProjectMemoryNoticeSlot,
-  readAutoMemoryIndexWithStats,
-  readUserAutoMemoryIndexWithStats,
 } from '../memory/store.js';
 import {
   rebuildAutoMemoryIndexAtRoot,
@@ -503,6 +556,7 @@ export {
   normalizeMaxSubagentDepth,
 } from './subagent-limits.js';
 import {
+  DEFAULT_MAX_TOOL_CALLS_PER_TURN,
   DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
@@ -653,25 +707,6 @@ export {
   type ApprovalModeValue,
   type AutoModeSettings,
 } from './approval-mode.js';
-
-/**
- * Why `Config.setApprovalMode` refuses a privileged mode in a session-agents
- * session: every write or command an agent runs there asks the person in the
- * chat session (see `Config.markSessionAgentSession`).
- */
-const SESSION_AGENT_APPROVAL_MODE_ERROR =
-  'A session agent always asks before writing or running commands; its approval mode stays "default".';
-
-type ManualPlanExitNoticeEventKind = 'clear' | 'manual-exit';
-
-interface ManualPlanExitNoticeEventState {
-  version: number;
-  kind: ManualPlanExitNoticeEventKind;
-}
-
-interface ManualPlanExitNoticeCursorState {
-  seenVersion: number;
-}
 
 export interface ManualPlanExitNotice {
   version: number;
@@ -981,12 +1016,11 @@ export interface AgentsCollabSettings {
    * launches. For background launches the tighter of this cap and the global
    * `maxParallelAgents` binds; foreground launches are bounded by this cap
    * alone. Applies to top-level launches only — nested sub-agents, teammate
-   * fan-out, foreground interactive forks, external-executor subagents, and
-   * agents dispatched by a workflow script are not capped. Models not listed
-   * here fall back to the global limit for background launches and are
-   * uncapped for foreground launches — list a model here to bound its
-   * foreground fan-out. Useful when a model has a lower concurrency capacity
-   * than the rest.
+   * fan-out, external-executor subagents, and agents dispatched by a workflow
+   * script are not capped. Models not listed here fall back to the global
+   * limit for background launches and are uncapped for foreground launches —
+   * list a model here to bound its foreground fan-out. Useful when a model has
+   * a lower concurrency capacity than the rest.
    */
   maxParallelAgentsByModel?: Record<string, number>;
   /** Display mode for multi-agent sessions ('in-process' | 'tmux' | 'iterm2') */
@@ -1189,13 +1223,7 @@ export interface ConfigParameters {
    */
   toolSearchThreshold?: number;
   /** Merged permission rules from all sources (settings + CLI args). */
-  permissions?: {
-    allow?: string[];
-    ask?: string[];
-    deny?: string[];
-    /** Settings consumed by the AUTO approval mode classifier. */
-    autoMode?: AutoModeSettings;
-  };
+  permissions?: PermissionRuleSettings;
   /**
    * Optional host policy evaluated with final tool arguments immediately
    * before execution. A configured guard fails closed.
@@ -1203,6 +1231,21 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
+  /**
+   * Host policy: resolves a model-usable reference for a tool result truncated
+   * by `finalizeToolResponses` instead of persisting it to the local disk.
+   */
+  toolOutputReferenceResolver?: ToolOutputReferenceResolver;
+  /**
+   * Host policy: read model streams in batches and join text that is already
+   * decoded; the host shows text in windows.
+   */
+  streamReadBatching?: boolean;
+  /**
+   * Host policy: do not save the history of each finished turn for suggestions,
+   * speculation and memory extraction, because this host runs none of them.
+   */
+  cacheSafeParamsCaptureDisabled?: boolean;
   workflowAncestorTrustProvider?: WorkflowAncestorTrustProvider;
   /** Internal trusted-host integration; never loaded from workspace settings. */
   shellExecutionSandbox?: Readonly<ShellExecutionSandboxPolicy>;
@@ -1348,6 +1391,8 @@ export interface ConfigParameters {
   /** Opt-in flag for the built-in `todo_write` tool. */
   todoWriteEnabled?: boolean;
   agentTeamEnabled?: boolean;
+  /** Experimental: enable persistent session-scoped goal stage tracking. */
+  goalStagesEnabled?: boolean;
   /** Experimental: dispatch eligible read-only tools before the model stream ends. */
   streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
@@ -1418,6 +1463,7 @@ export interface ConfigParameters {
   omniMemory?: Record<string, unknown>;
   /** Image generation model selected through `/model --image`. */
   imageModel?: string;
+  videoModel?: string;
   /**
    * P5 T7: suppress the one-time `Workflow` tool usage-warning banner.
    * When `true`, the registry-side warning latch is bypassed and the
@@ -1482,11 +1528,13 @@ export interface ConfigParameters {
   /**
    * The current project hooks block carries a stored approval. Unlike
    * `projectHooksPendingApproval === false`, this never doubles as "nothing
-   * to approve": callers set it only for a genuine `approved` decision, so
-   * execution authority survives the YOLO exemption (where the pending flag
-   * is undefined) without mistaking an empty workspace for an approval.
+   * to approve": callers set it only for a genuine `approved` decision, or
+   * when nobody can decide (unattended runs), so execution authority survives
+   * the YOLO exemption without mistaking an empty workspace for an approval.
    */
   projectHooksApproved?: boolean;
+  /** Unattended CLI sessions require folder trust even for approved project hooks. */
+  requireTrustedFolderForProjectHooks?: boolean;
   /**
    * The raw workspace hooks block for display only, supplied when the
    * settings layer withheld the workspace scope (feature on, folder
@@ -1547,7 +1595,7 @@ export interface ConfigParameters {
   preventSystemSleep?: boolean;
   skipNextSpeakerCheck?: boolean;
   shellExecutionConfig?: ShellExecutionConfig;
-  /** Per-turn tool-call cap; unset or <= 0 means no cap. */
+  /** Per-turn tool-call cap; unset means 1000, <= 0 means no cap. */
   maxToolCallsPerTurn?: number;
   truncateToolOutputThreshold?: number;
   truncateToolOutputLines?: number;
@@ -1573,6 +1621,8 @@ export interface ConfigParameters {
   skipStartupContext?: boolean;
   bareMode?: boolean;
   sdkMode?: boolean;
+  /** Whether SDK initialization may replace the CLI's implicit Auto Mode. */
+  sdkMayChooseApprovalDefault?: boolean;
   sessionSubagents?: SubagentConfig[];
   channel?: string;
   /**
@@ -1845,21 +1895,8 @@ function loadMemoryPressureConfig(): MemoryPressureConfig {
   return config;
 }
 
-/**
- * Validates the session-turn limit at config and persisted-agent boundaries.
- */
-export function validateMaxSessionTurns(value: number | undefined): number {
-  const resolved = value ?? -1;
-  if (!Number.isInteger(resolved)) {
-    throw new FatalConfigError(
-      `Invalid maxSessionTurns: must be an integer, got ${String(resolved)}`,
-    );
-  }
-  return resolved;
-}
-
 function validateMaxToolCallsPerTurn(value: number | undefined): number {
-  if (value == null) return 0;
+  if (value == null) return DEFAULT_MAX_TOOL_CALLS_PER_TURN;
   if (!Number.isInteger(value)) {
     throw new FatalConfigError(
       `Invalid maxToolCallsPerTurn: must be an integer, got ${String(value)}`,
@@ -2138,6 +2175,10 @@ export interface ConfigInitializeOptions {
   skipLlmInitialization?: boolean;
   /** Load hooks without starting a filesystem subscription for bootstrap configs. */
   skipFileWatching?: boolean;
+  /** Populate SkillManager cache without starting chokidar watchers yet. */
+  deferSkillWatching?: boolean;
+  /** Defer post-init background hygiene scans until after the first turn. */
+  deferBackgroundScans?: boolean;
   /** @deprecated Use `skipLlmInitialization`; retained until a future major release. */
   skipGeminiInitialization?: boolean;
   /**
@@ -2183,8 +2224,11 @@ export interface ConfigInitializeOptions {
    * is absent from the registry.
    */
   lenientToolWarmup?: boolean;
+  lightweightBootstrap?: boolean;
   /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
   skipBuiltinTools?: boolean;
+  /** Optional workspace-level shared cache for cross-session reuse within an ACP worker. */
+  workspaceSessionCache?: WorkspaceSessionCache;
 }
 
 const DEFAULT_BARE_CORE_TOOLS = [
@@ -2325,327 +2369,6 @@ function containsErrorByIdentity(error: unknown, candidate: unknown): boolean {
   );
 }
 
-const DERIVED_CONFIG = Symbol('derivedConfig');
-
-function isDerivedConfig(config: Config): boolean {
-  return (
-    (config as Config & { [DERIVED_CONFIG]?: boolean })[DERIVED_CONFIG] === true
-  );
-}
-
-export type DerivedConfigOverrides = Partial<
-  Pick<
-    Config,
-    | 'getTargetDir'
-    | 'getExecutionEnvironment'
-    | 'getExecutionEnvironmentFactory'
-    | 'getCwd'
-    | 'getWorkingDir'
-    | 'getProjectRoot'
-    | 'requiresAgentToolSettlement'
-    | 'getProjectMemoryOwner'
-    | 'getPlanFilePath'
-    | 'getWorkspaceContext'
-    | 'getFileService'
-    | 'getEffectiveInputModalities'
-    | 'isOmniEnabled'
-    | 'getFileReadCache'
-    | 'getFileHistoryService'
-    | 'getToolRegistry'
-    | 'getPermissionManager'
-    | 'getApprovalMode'
-    | 'getPlanExecutionMode'
-    | 'getShouldAvoidPermissionPrompts'
-    | 'getMcpServers'
-    | 'getBareMode'
-    | 'isSafeMode'
-    | 'getSandbox'
-    | 'getScreenReader'
-    | 'getModel'
-    | 'getMaxSessionTurns'
-    | 'getMaxToolCalls'
-    | 'getMaxSubagentDepth'
-    | 'getChatRecordingService'
-    | 'getTranscriptPath'
-    | 'getDisableAllHooks'
-    | 'getHookSystem'
-    | 'getMessageBus'
-    | 'getToolInvocationGuard'
-    | 'getAutoMemoryPrompt'
-    | 'getUserMemory'
-  >
->;
-
-export interface DerivedApprovalModeConfigHooks {
-  acquireAutoApprovalOverride(): boolean;
-  releaseAutoApprovalOverride(): void;
-}
-
-export interface DerivedApprovalModeConfigOptions {
-  hooks?: DerivedApprovalModeConfigHooks;
-}
-
-export interface DerivedApprovalModeConfigHandle {
-  config: Config;
-  cleanup: () => void;
-}
-
-export interface DerivedAgentConfigOptions {
-  customIgnoreFiles?: string[];
-  getPlanFilePath?: Config['getPlanFilePath'];
-}
-
-export interface DerivedAgentConfigHandle {
-  config: Config;
-  fileService: FileDiscoveryService;
-  workspaceContext: WorkspaceContext;
-}
-
-export interface DerivedWorktreeConfigOptions {
-  customIgnoreFiles?: string[];
-  inheritAgentToolSettlement?: boolean;
-}
-
-/**
- * Derives a Config with child-local approval state while preserving the
- * canonical PermissionManager's AUTO strip/restore lifecycle.
- */
-export function deriveApprovalModeConfig(
-  base: Config,
-  mode: ApprovalMode,
-  options: DerivedApprovalModeConfigOptions = {},
-): DerivedApprovalModeConfigHandle {
-  const baseApprovalMode = base.getApprovalMode();
-  const initialMode = getTrustedDerivedApprovalMode(base, mode);
-  let autoOverrideAcquired = false;
-  const autoOverrideOwner = {};
-  const acquireAutoOverride = () => {
-    if (autoOverrideAcquired) {
-      return;
-    }
-    if (options.hooks) {
-      autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
-      return;
-    }
-    base
-      .getPermissionManager?.()
-      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
-    autoOverrideAcquired = true;
-  };
-  const releaseAutoOverride = () => {
-    if (!autoOverrideAcquired) return;
-    if (options.hooks) {
-      options.hooks.releaseAutoApprovalOverride();
-    } else {
-      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
-    }
-    autoOverrideAcquired = false;
-  };
-
-  const derived = deriveConfig(base, {
-    getApprovalMode: Config.prototype.getApprovalMode,
-    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
-  });
-  const state = derived as unknown as {
-    approvalMode: ApprovalMode;
-    prePlanMode?: ApprovalMode;
-    planExecutionMode?: ApprovalMode;
-    approvalModeRevision: number;
-    manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
-    autoModeDenialState: AutoModeDenialState;
-    permissionManager: PermissionManager | null;
-  };
-  state.approvalMode = initialMode;
-  state.planExecutionMode =
-    initialMode === ApprovalMode.PLAN
-      ? getToolApprovalMode(base, ToolNames.SHELL)
-      : undefined;
-  state.prePlanMode =
-    initialMode === ApprovalMode.PLAN
-      ? baseApprovalMode === ApprovalMode.PLAN
-        ? base.getPrePlanMode()
-        : baseApprovalMode
-      : undefined;
-  state.approvalModeRevision = 0;
-  state.manualPlanExitNoticeEventState = {
-    ...((
-      base as unknown as {
-        manualPlanExitNoticeEventState?: ManualPlanExitNoticeEventState;
-      }
-    ).manualPlanExitNoticeEventState ?? { version: 0, kind: 'clear' }),
-  };
-  state.autoModeDenialState = createDenialState();
-
-  Object.defineProperty(derived, 'setApprovalMode', {
-    value: (
-      nextMode: ApprovalMode,
-      setOptions?: Parameters<Config['setApprovalMode']>[1],
-    ): void => {
-      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      const hadOwnPermissionManager = Object.hasOwn(
-        derived,
-        'permissionManager',
-      );
-      const ownPermissionManager = state.permissionManager;
-      state.permissionManager = null;
-      try {
-        Config.prototype.setApprovalMode.call(derived, nextMode, setOptions);
-      } finally {
-        if (hadOwnPermissionManager) {
-          state.permissionManager = ownPermissionManager;
-        } else {
-          delete (state as Partial<typeof state>).permissionManager;
-        }
-      }
-
-      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      if (
-        beforePolicy !== ApprovalMode.AUTO &&
-        afterPolicy === ApprovalMode.AUTO
-      ) {
-        acquireAutoOverride();
-      } else if (
-        beforePolicy === ApprovalMode.AUTO &&
-        afterPolicy !== ApprovalMode.AUTO
-      ) {
-        releaseAutoOverride();
-      }
-    },
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-
-  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
-    acquireAutoOverride();
-  }
-
-  return { config: derived, cleanup: releaseAutoOverride };
-}
-
-/**
- * Derives the workspace and optional approval-mode state for one agent.
- */
-export function deriveAgentConfig(
-  base: Config,
-  workingDirectory: string,
-  options: DerivedAgentConfigOptions = {},
-): DerivedAgentConfigHandle {
-  const fileService = new FileDiscoveryService(
-    workingDirectory,
-    options.customIgnoreFiles,
-  );
-  const workspaceContext = new WorkspaceContext(workingDirectory);
-  const derived = deriveConfig(base, {
-    getTargetDir: () => workingDirectory,
-    getCwd: () => workingDirectory,
-    getWorkingDir: () => workingDirectory,
-    getProjectRoot: () => workingDirectory,
-    getPlanFilePath: options.getPlanFilePath,
-    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
-    // The in-process agent can dequeue another message as soon as a round ends.
-    requiresAgentToolSettlement: () => true,
-    getFileService: () => fileService,
-    getWorkspaceContext: () => workspaceContext,
-  });
-  const workspaceState = derived as unknown as {
-    targetDir: string;
-    cwd: string;
-    fileDiscoveryService: FileDiscoveryService;
-    workspaceContext: WorkspaceContext;
-  };
-  workspaceState.targetDir = workingDirectory;
-  workspaceState.cwd = workingDirectory;
-  workspaceState.fileDiscoveryService = fileService;
-  workspaceState.workspaceContext = workspaceContext;
-  return {
-    config: derived,
-    fileService,
-    workspaceContext,
-  };
-}
-
-/**
- * Derives a Config whose workspace-bound state resolves to one directory.
- * Public getter overrides and Config's private field reads are rebound as a
- * single operation so callers cannot accidentally mix parent and child paths.
- */
-export function deriveWorktreeConfig(
-  base: Config,
-  worktreePath: string,
-  options: DerivedWorktreeConfigOptions = {},
-): Config {
-  const fileService = new FileDiscoveryService(
-    worktreePath,
-    options.customIgnoreFiles,
-  );
-  const workspaceContext = new WorkspaceContext(worktreePath);
-  const memoryOwner = base.getProjectMemoryOwner();
-  const derived = deriveConfig(base, {
-    getTargetDir: () => worktreePath,
-    getCwd: () => worktreePath,
-    getWorkingDir: () => worktreePath,
-    getProjectRoot: () => worktreePath,
-    ...(!options.inheritAgentToolSettlement && {
-      requiresAgentToolSettlement: () => true,
-    }),
-    getProjectMemoryOwner: () => memoryOwner,
-    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
-    getFileService: () => fileService,
-    getWorkspaceContext: () => workspaceContext,
-  });
-  const workspaceState = derived as unknown as {
-    targetDir: string;
-    cwd: string;
-    fileDiscoveryService: FileDiscoveryService;
-    workspaceContext: WorkspaceContext;
-  };
-  workspaceState.targetDir = worktreePath;
-  workspaceState.cwd = worktreePath;
-  workspaceState.fileDiscoveryService = fileService;
-  workspaceState.workspaceContext = workspaceContext;
-  return derived;
-}
-
-/**
- * Creates a Config overlay while keeping prototype delegation inside one
- * reviewable boundary. Callers supply only public getter overrides; Config's
- * child-local and prohibited runtime state remains enforced by its accessors.
- * Named profiles layer any private-state rebinding and cleanup contract above
- * this generic factory.
- */
-export function deriveConfig(
-  base: Config,
-  overrides: DerivedConfigOverrides = {},
-): Config {
-  const shellSandbox = base.getShellExecutionSandbox?.();
-  if (shellSandbox) {
-    for (const key of [
-      'getTargetDir',
-      'getCwd',
-      'getWorkingDir',
-      'getProjectRoot',
-    ] as const) {
-      assertShellSandboxCwd(shellSandbox, overrides[key]?.() ?? base[key]());
-    }
-  }
-  const derived = Object.create(base) as Config;
-  for (const key in overrides) {
-    if (!Object.hasOwn(overrides, key)) continue;
-    const override = overrides[key as keyof DerivedConfigOverrides];
-    if (override !== undefined) {
-      Object.defineProperty(derived, key, {
-        value: override,
-        writable: true,
-        configurable: true,
-        enumerable: true,
-      });
-    }
-  }
-  inheritUsageHistory(base, derived);
-  return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
-}
-
 const AUTOFIX_PR_PROMPT_TRIGGER =
   /(?:^|[\s"'`([])\/autofix-pr(?=$|[\s"'`)\],.:;!?])/;
 
@@ -2673,6 +2396,10 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
+  /** Only the local daemon host can resolve its own session attachments. */
+  restoreSessionImages?: (
+    history: SessionRuntimeResumeState['apiHistory'],
+  ) => Promise<void>;
   private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
@@ -2752,6 +2479,7 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
+  private skillManagerInitPromise: Promise<SkillManager | null> | null = null;
   private skipBuiltinTools = false;
   private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private prepareBundledGeneratedUi?: (
@@ -2766,7 +2494,12 @@ export class Config {
   private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
+  private readonly toolOutputReferenceResolver:
+    | ToolOutputReferenceResolver
+    | undefined;
   private readonly localToolsDisabled: boolean;
+  private readonly streamReadBatching: boolean;
+  private readonly cacheSafeParamsCaptureDisabled: boolean;
   private readonly workflowAncestorTrustProvider:
     | WorkflowAncestorTrustProvider
     | undefined;
@@ -2859,6 +2592,7 @@ export class Config {
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
+  readonly permissionsAllowOnly: readonly string[];
   private readonly permissionsAutoMode: AutoModeSettings;
   private readonly toolDiscoveryCommand: string | undefined;
   private readonly toolCallCommand: string | undefined;
@@ -2886,9 +2620,11 @@ export class Config {
   private readonly cliAllowedMcpServerNames?: string[];
   private excludedMcpServers?: string[];
   private pendingMcpServers?: string[];
+  private readonly mcpServerConfigChangeListeners = new Set<() => void>();
   private projectHooksPendingApproval?: boolean;
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
+  private readonly requireTrustedFolderForProjectHooks: boolean;
   private readonly projectHooksDisplayOnly?: Record<string, unknown>;
   private projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
   private readonly projectHooksYoloExempt: boolean;
@@ -2926,6 +2662,7 @@ export class Config {
    */
   private promptToolSnapshot: ReadonlySet<string> | undefined;
   private promptAgentReachable = false;
+  private promptLocalSubSessionReachable = false;
 
   /** Stable managed-memory policy, separate from the changing catalog. */
   private autoMemoryPrompt = '';
@@ -2934,6 +2671,7 @@ export class Config {
   private memoryCorpusRevision = '';
   private memoryRecallModeInitialized = false;
   private sdkMode: boolean;
+  readonly sdkMayChooseApprovalDefault: boolean;
   private memoryFileCount: number;
   private loadedContextFilePaths: string[] = [];
   private conditionalRulesRegistry: ConditionalRulesRegistry | undefined;
@@ -2942,14 +2680,18 @@ export class Config {
   private prePlanMode?: ApprovalMode;
   private planExecutionMode?: ApprovalMode;
   private approvalModeRevision = 0;
-  private manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
+  // Storage for ./config-approval-mode.js, which reads and writes these off the
+  // instance, so they cannot be private. The initializers keep those reflective
+  // reads total: a derived Config (Object.create(base)) inherits them.
+  manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
     version: 0,
     kind: 'clear',
   };
-  private manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
+  manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();
+  private classifierHealth?: { scope: string; health: ClassifierHealth };
   private readonly accessibility: AccessibilitySettings;
   private readonly showResponseTokensPerSecond: boolean;
   private readonly telemetrySettings: ResolvedTelemetrySettings;
@@ -3059,6 +2801,7 @@ export class Config {
   private readonly lsToolEnabled: boolean = false;
   private readonly todoWriteEnabled: boolean = false;
   private readonly agentTeamEnabled: boolean = false;
+  private readonly goalStagesEnabled: boolean = false;
   private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
@@ -3168,6 +2911,8 @@ export class Config {
    */
   private ignoredExtensionRules: string[] = [];
   private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
+  private workspaceSessionCache?: WorkspaceSessionCache;
+  private readonly firstTurnYieldGate = new FirstTurnYieldGate();
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -3239,6 +2984,8 @@ export class Config {
   };
   private latestReasoningSnapshot?: ReasoningSnapshot;
   private imageModel?: string;
+  private videoModel?: string;
+  private videoTaskManager?: VideoTaskManager;
   private visionBridgeTimeoutMs: number | undefined;
   private readonly modelFallbacks: string[];
   private disableAllHooks: boolean;
@@ -3250,6 +2997,7 @@ export class Config {
   private hooksInitializationSkipped = false;
   /** Startup `skipFileWatching` option preserved for lazy hook-system builds. */
   private hooksSkipFileWatching = false;
+  private deferredBackgroundScans = false;
   /** Serializes concurrent hot `disableAllHooks` toggles. */
   private disableAllHooksToggleChain: Promise<void> = Promise.resolve();
   private readonly stopHookBlockingCap: number;
@@ -3276,7 +3024,7 @@ export class Config {
   // (first in this process); gates the global write in publishModelEnv so no
   // other instance updates it. Per-session publishing is not gated on it.
   private readonly ownsModelEnvSlot: boolean = false;
-  private readonly settingsWatcher?: { stopWatching(): void };
+  private settingsWatcher?: { stopWatching(): void };
   private readonly userSettingsPath: string;
 
   constructor(params: ConfigParameters) {
@@ -3402,9 +3150,14 @@ export class Config {
     this.permissionsAllow = params.permissions?.allow || [];
     this.permissionsAsk = params.permissions?.ask || [];
     this.permissionsDeny = params.permissions?.deny || [];
+    this.permissionsAllowOnly = params.permissions?.allowOnly || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
+    this.toolOutputReferenceResolver = params.toolOutputReferenceResolver;
     this.localToolsDisabled = params.localToolsDisabled === true;
+    this.streamReadBatching = params.streamReadBatching === true;
+    this.cacheSafeParamsCaptureDisabled =
+      params.cacheSafeParamsCaptureDisabled === true;
     this.workflowAncestorTrustProvider = params.workflowAncestorTrustProvider;
     this.toolDiscoveryCommand = params.toolDiscoveryCommand;
     this.toolCallCommand = params.toolCallCommand;
@@ -3431,6 +3184,8 @@ export class Config {
     this.projectHooksPendingApproval = params.projectHooksPendingApproval;
     this.projectHooksRejected = params.projectHooksRejected ?? false;
     this.projectHooksApproved = params.projectHooksApproved ?? false;
+    this.requireTrustedFolderForProjectHooks =
+      params.requireTrustedFolderForProjectHooks ?? false;
     this.projectHooksDisplayOnly = params.projectHooksDisplayOnly;
     this.projectHooksApprovalSubject = params.projectHooksApprovalSubject;
     this.projectHooksYoloExempt = params.projectHooksYoloExempt ?? false;
@@ -3441,6 +3196,8 @@ export class Config {
       (Number.isFinite(parsedEnv) && parsedEnv >= 0 ? parsedEnv : 300000); // 5 minutes default
     this.sessionSubagents = params.sessionSubagents ?? [];
     this.sdkMode = params.sdkMode ?? false;
+    this.sdkMayChooseApprovalDefault =
+      params.sdkMayChooseApprovalDefault ?? false;
     this.userMemory = params.userMemory ?? '';
     this.memoryFileCount =
       params.memoryFileCount ?? params.geminiMdFileCount ?? 0;
@@ -3570,6 +3327,7 @@ export class Config {
     this.lsToolEnabled = params.lsToolEnabled ?? false;
     this.todoWriteEnabled = params.todoWriteEnabled ?? false;
     this.agentTeamEnabled = params.agentTeamEnabled ?? false;
+    this.goalStagesEnabled = params.goalStagesEnabled ?? false;
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
@@ -3927,6 +3685,7 @@ export class Config {
     this.visionModel = params.visionModel || undefined;
     this.compactionModel = params.compactionModel || undefined;
     this.imageModel = params.imageModel || undefined;
+    this.videoModel = params.videoModel || undefined;
     // Guard: nothing validates settings.json on the load path, so this is the
     // only real gate. `AbortSignal.timeout()` requires an integer in
     // [0, 2^31-1] — a fractional or out-of-range value (which the number-typed
@@ -4150,6 +3909,10 @@ export class Config {
       }
       this.refreshWorkflowMode();
     } catch (error) {
+      this.skillManager?.stopWatching();
+      if (this.hookSystem) {
+        await this.hookSystem.close().catch(() => undefined);
+      }
       this.clearSessionRestoreProjection();
       if (this.sessionProjectDirRegistered) {
         unregisterSessionProjectDir(this.sessionId);
@@ -4221,8 +3984,9 @@ export class Config {
   ): Promise<void> {
     this.debugLogger.info('Config initialization started');
     await this.proxyDispatcherReady;
+    if (options?.deferBackgroundScans) this.firstTurnYieldGate.arm();
     if (this.modelCatalogRefreshEnabled && this.usageStatisticsEnabled) {
-      void refreshModelCatalog();
+      this.firstTurnYieldGate.runAfterDispatch(refreshModelCatalog);
     }
     options?.signal?.throwIfAborted();
     // Omni multimodal support declares ffmpeg/ffprobe as hard runtime
@@ -4262,6 +4026,8 @@ export class Config {
       : (this.overrideExtensions ?? []).filter(
           (n) => n.trim() !== '' && n.toLowerCase() !== 'none',
         );
+    const workspaceSessionCache = options?.workspaceSessionCache;
+    this.workspaceSessionCache = workspaceSessionCache;
     // Load before any startup consumer so they share the same extension cache.
     recordStartupEvent('config_initialize_extensions_initial_start');
     if (
@@ -4270,7 +4036,17 @@ export class Config {
       !this.isSafeMode() &&
       !this.getBareMode()
     ) {
-      await this.extensionManager.refreshCache();
+      await initializeExtensionsWithWorkspaceCache({
+        extensionManager: this.extensionManager,
+        workspaceSessionCache,
+        dimensions: {
+          cwd: this.storage.getProjectRoot(),
+          safeMode: this.isSafeMode(),
+          bareMode: this.getBareMode(),
+          runtimeBaseDir: this.getSessionRuntimeBaseDir(),
+          isTrustedFolder: this.isTrustedFolder(),
+        },
+      });
     } else if (
       !this.executionEnvironment &&
       !this.shellExecutionSandbox &&
@@ -4308,75 +4084,27 @@ export class Config {
     this.initializeBundledGeneratedUi(options);
     recordStartupEvent('config_initialize_skills_start');
     if (!options?.skipSkillManager) {
-      if (
-        !this.provisionalWorkspace &&
-        this.getAutoSkillEnabled() &&
-        this.isTrustedFolder()
-      ) {
-        try {
-          const curatorResult = await maybeRunAutoSkillCurator(
-            this.getProjectRoot(),
-          );
-          if (curatorResult.status === 'ran') {
-            this.debugLogger.debug(
-              `Auto-skill curator checked ${curatorResult.result.checked} skill(s) and archived ${curatorResult.result.archived.length}.`,
-            );
-          }
-        } catch (error) {
-          this.debugLogger.warn(
-            `Auto-skill curator skipped: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
+      if (options?.deferBackgroundScans) {
+        this.deferredBackgroundScans = true;
+      } else {
+        await runAutoSkillCuratorForConfig(this, this.debugLogger);
       }
-      this.skillManager = new SkillManager(this);
+      this.skillManager = new SkillManager(
+        this,
+        workspaceSessionCache?.acquireSkillWatcher,
+      );
       if (
         this.shellExecutionSandbox ||
         this.getBareMode() ||
-        this.isSafeMode()
+        this.isSafeMode() ||
+        options?.deferSkillWatching
       ) {
         await this.skillManager.refreshCache();
       } else {
         await this.skillManager.startWatching();
       }
       this.debugLogger.debug('Skill manager initialized');
-      if (this.skillSettingsListsProvider) {
-        try {
-          const lists = this.skillSettingsListsProvider();
-          const skills = await this.skillManager.listSkills();
-          const extensionIdByName = new Map(
-            this.getExtensions().map((extension) => [
-              extension.name,
-              extension.id,
-            ]),
-          );
-          const defaultOffNames = new Set<string>();
-          for (const skill of skills) {
-            const extensionId = skill.extensionName
-              ? extensionIdByName.get(skill.extensionName)
-              : undefined;
-            if (skill.level !== 'extension' || !extensionId) continue;
-            const state = this.extensionManager.getExtensionSkillState(
-              extensionId,
-              authoredSkillName(skill),
-            );
-            if (state.defaultEnabled === false && !state.workspaceEnabled) {
-              defaultOffNames.add(skill.name.trim().toLowerCase());
-            }
-          }
-          this.warnings.push(
-            ...bareEnabledGrantWarnings(lists, skills, defaultOffNames),
-            ...bareDisablementBlocksQualifiedGrantWarnings(
-              lists,
-              this.getDisabledSkillNames(),
-              skills,
-            ),
-          );
-        } catch (error) {
-          this.debugLogger.warn(
-            `Skill settings migration warning skipped: ${getErrorMessage(error)}`,
-          );
-        }
-      }
+      await this.collectSkillSettingsWarnings(this.skillManager);
     } else {
       this.skillManager = null;
       this.debugLogger.debug('Skill manager skipped');
@@ -4390,7 +4118,7 @@ export class Config {
       this.memoryPressureConfig,
     );
 
-    this.permissionManager = new PermissionManager(this);
+    this.permissionManager = createSessionPermissionManager(this);
     this.permissionManager.initialize();
     if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
       this.permissionManager.stripDangerousRulesForAutoMode();
@@ -4404,7 +4132,7 @@ export class Config {
 
     options?.signal?.throwIfAborted();
 
-    if (!this.provisionalWorkspace) {
+    if (!this.provisionalWorkspace && !options?.lightweightBootstrap) {
       recordStartupEvent('config_initialize_hierarchical_memory_start');
       await this.refreshHierarchicalMemory('session_start', options?.signal);
       recordStartupEvent('config_initialize_hierarchical_memory_end');
@@ -4432,6 +4160,21 @@ export class Config {
       !legacyBlockingMcp ||
       options?.skipMcpDiscovery === true;
 
+    if (!options?.skipMcpDiscovery) {
+      await materializeLazyWorktreeForMcpIfNeeded(
+        this.getWorkingDir(),
+        filterMcpServersForDiscovery(
+          this,
+          this.getMcpServers(),
+          this.mcpServers,
+          this.excludedMcpServers,
+          this.pendingMcpServers,
+        ),
+        this.bundledGeneratedUiActive,
+        Boolean(this.getMcpServerCommand()),
+        (candidate) => isLazyMaterializationPathTrusted(this, candidate),
+      );
+    }
     recordStartupEvent('config_initialize_tool_registry_start');
     const skipBuiltinTools = this.shouldSkipBuiltinTools();
     this.toolRegistry = await this.createToolRegistry(
@@ -4469,7 +4212,11 @@ export class Config {
     // read-only replay Configs pass `lenientToolWarmup` so a tool that cannot be
     // constructed under their deliberately-skipped subsystems (e.g. SkillTool without
     // a SkillManager) is logged and skipped instead of aborting initialize().
-    if (!this.provisionalWorkspace && !skipBuiltinTools) {
+    if (
+      !this.provisionalWorkspace &&
+      !skipBuiltinTools &&
+      !options?.lightweightBootstrap
+    ) {
       recordStartupEvent('config_initialize_tool_warmup_start');
       await this.toolRegistry.warmAll({
         strict: options?.lenientToolWarmup !== true,
@@ -4540,66 +4287,11 @@ export class Config {
     // directly would cause launches from a monorepo subdirectory to
     // scan `<subdir>/.qwen/worktrees/` — which never exists — and the
     // sweep would silently be a no-op forever.
-    if (
-      !this.shellExecutionSandbox &&
-      !this.getBareMode() &&
-      this.sessionSourceType !== 'agent-host' &&
-      !this.provisionalWorkspace
-    ) {
-      void (async () => {
-        try {
-          // Resolve the repo top-level FIRST. The previous code bailed
-          // on `fs.access(<targetDir>/.qwen/worktrees)` before resolving,
-          // so a monorepo subdir launch (where `targetDir` is the
-          // subdir, not the repo root) always early-returned and the
-          // sweep was permanently a no-op. Fast-bail still happens, just
-          // against the *correct* directory.
-          const anchorRoot = this.storage.getProjectRoot();
-          const root = findGitRoot(anchorRoot) ?? anchorRoot;
-          const worktreeRoot = this.getWorktreeRoot();
-          const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
-          try {
-            await fsPromises.access(worktreesDir);
-          } catch {
-            // Skipped (no worktrees dir) is the common-case happy
-            // path on every CLI start for ~99% of users. `debug` so
-            // operators can opt in via `--debug` when they actually
-            // want to confirm the sweep is wired up — `info` would
-            // be log noise.
-            this.debugLogger.debug(
-              `Stale worktree sweep skipped: ${worktreesDir} does not exist`,
-            );
-            return;
-          }
-          const removed = await cleanupStaleAgentWorktrees(root, {
-            worktreeRoot,
-          });
-          if (removed > 0) {
-            // Only the "actually removed something" path warrants
-            // `info` — that's the signal an operator chasing a leak
-            // would grep for. The "ran, found nothing" path is
-            // reconstructable at `debug` and is otherwise noise:
-            // every CLI start that has any worktree dir would emit
-            // it, drowning the actually-actionable message.
-            this.debugLogger.info(
-              `Stale worktree sweep removed ${removed} ephemeral worktree(s) under ${root}`,
-            );
-          } else {
-            this.debugLogger.debug(
-              `Stale worktree sweep ran under ${root}: nothing to remove`,
-            );
-          }
-        } catch (error: unknown) {
-          // Promote sweep errors to `warn` for the same reason: a
-          // permission failure / disk full / repo-corruption case
-          // should leave a visible breadcrumb instead of being
-          // invisible at the default log level.
-          this.debugLogger.warn(
-            `Stale worktree sweep failed (non-fatal): ${error}`,
-          );
-        }
-      })();
-    }
+    if (options?.deferBackgroundScans) this.deferredBackgroundScans = true;
+    else
+      this.firstTurnYieldGate.runAfterDispatch(() =>
+        scheduleStaleAgentWorktreeSweep(this, this.debugLogger),
+      );
   }
 
   /**
@@ -5151,6 +4843,8 @@ export class Config {
     }
   }
 
+  getFirstTurnYieldGate = (): FirstTurnYieldGate => this.firstTurnYieldGate;
+
   /**
    * Returns the names of configured (non-disabled) MCP servers whose
    * discovery did NOT end in a CONNECTED state. Intended to be called by
@@ -5359,26 +5053,27 @@ export class Config {
       }
       const projectRoot = this.getProjectRoot();
       const owner = this.getProjectMemoryOwner();
-      const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
-        await Promise.all([
-          readAutoMemoryIndexWithStats(
-            projectRoot,
-            owner,
-            this.legacyNotice,
-          ).catch((error) => {
-            this.debugLogger.warn('Project memory index read failed', error);
-            return null;
-          }),
-          readUserAutoMemoryIndexWithStats().catch(() => null),
-        ]);
+      const {
+        projectIndexPath,
+        userIndexPath,
+        managedAutoMemoryIndexRead,
+        userAutoMemoryIndexRead,
+      } = await readAutoMemoryIndicesWithWorkspaceCache({
+        projectRoot,
+        owner,
+        runtimeBaseDir: this.getSessionRuntimeBaseDir(),
+        loadReason,
+        legacyNotice: this.legacyNotice,
+        workspaceSessionCache: this.workspaceSessionCache,
+        onProjectReadError: (error) => {
+          this.debugLogger.warn('Project memory index read failed', error);
+        },
+      });
       this.recordAutoMemoryIndexRead(
-        getAutoMemoryIndexPath(projectRoot, owner),
+        projectIndexPath,
         managedAutoMemoryIndexRead,
       );
-      this.recordAutoMemoryIndexRead(
-        getUserAutoMemoryIndexPath(),
-        userAutoMemoryIndexRead,
-      );
+      this.recordAutoMemoryIndexRead(userIndexPath, userAutoMemoryIndexRead);
       // Always surface the user-level section so the main assistant knows the
       // dir exists and can route ad-hoc "remember this cross-project" saves
       // there. When empty the prompt builder emits a "MEMORY.md is currently
@@ -5612,9 +5307,12 @@ export class Config {
   }
 
   getReasoningSnapshot(): ReasoningSnapshot {
-    return (this.reasoningSnapshot ??= captureReasoningSnapshot(
+    if (this.reasoningSnapshot) return this.reasoningSnapshot;
+    const { snapshot } = this.captureValidatedReasoning(
       this.getAllConfiguredModels(),
-    ));
+    );
+    this.latestReasoningSnapshot ??= snapshot;
+    return (this.reasoningSnapshot = snapshot);
   }
 
   stageReasoningOverrides(
@@ -5657,19 +5355,40 @@ export class Config {
     return this.captureLatestReasoning(models);
   }
 
+  private captureValidatedReasoning(models: readonly AvailableModel[]) {
+    const previous = this.latestReasoningSnapshot ?? this.reasoningSnapshot;
+    const warnings: string[] = [];
+    const snapshot = captureReasoningSnapshot(models).flatMap((row) => {
+      try {
+        validateReasoningRow(row);
+        return [row];
+      } catch (error) {
+        warnings.push(getErrorMessage(error));
+        // Keep only this route's last valid declaration. Other routes can advance.
+        const prior = previous?.find(
+          (item) =>
+            item.id === row.id &&
+            item.authType === row.authType &&
+            item.registryBaseUrl === row.registryBaseUrl &&
+            item.baseUrl === row.baseUrl,
+        );
+        return prior ? [prior] : [];
+      }
+    });
+    const warning = warnings.length
+      ? `Ignoring invalid capabilities.reasoning. ${warnings.join(' ')}`
+      : undefined;
+    // eslint-disable-next-line no-console -- malformed user settings must be visible without --debug
+    if (warning) console.warn(warning);
+    return { snapshot: Object.freeze(snapshot), warning };
+  }
+
   private captureLatestReasoning(
     models = this.getAllConfiguredModels(),
   ): string | undefined {
     try {
-      const next = captureReasoningSnapshot(models);
-      for (const row of next) {
-        if (row.authType !== AuthType.QWEN_OAUTH || row.reasoning?.profile) {
-          validateReasoningCapabilities(
-            { model: row.id, authType: row.authType, baseUrl: row.baseUrl },
-            row.reasoning,
-          );
-        }
-      }
+      const { snapshot: next, warning } =
+        this.captureValidatedReasoning(models);
       const generation = this.getContentGeneratorConfig();
       if (generation)
         resolveReasoningForModel(
@@ -5682,7 +5401,7 @@ export class Config {
           true,
         );
       this.latestReasoningSnapshot = next;
-      return undefined;
+      return warning;
     } catch (error) {
       const message = `Reasoning settings not applied; keeping the previous configuration. ${getErrorMessage(error)}`;
       // eslint-disable-next-line no-console -- configuration rejection must be visible without debug logging
@@ -5774,6 +5493,11 @@ export class Config {
         modalities: model.modalities,
         contextWindowSize: model.contextWindowSize,
         thinkingStrength: model.thinkingStrength,
+        defaultEffort:
+          model.capabilities?.reasoning &&
+          'defaultEffort' in model.capabilities.reasoning
+            ? model.capabilities.reasoning.defaultEffort
+            : undefined,
       }));
     this.modelsConfig.setSubscriptionModels(models, metadata);
     if (!this.refreshSubscriptionReasoningSnapshot())
@@ -5813,13 +5537,13 @@ export class Config {
    */
   async refreshAuth(
     authMethod: AuthType,
-    isInitialAuth?: boolean,
+    authMode?: AuthRefreshMode,
     subscriptionFallbackModel?: string,
     allowUnlistedSubscriptionModel?: boolean,
   ) {
     return this.rebuildContentGenerator(
       authMethod,
-      isInitialAuth,
+      authMode,
       subscriptionFallbackModel,
       allowUnlistedSubscriptionModel,
     );
@@ -5827,10 +5551,11 @@ export class Config {
 
   private async rebuildContentGenerator(
     authMethod: AuthType,
-    isInitialAuth: boolean | undefined,
+    authMode: AuthRefreshMode | undefined,
     subscriptionFallbackModel?: string,
     allowUnlistedSubscriptionModel?: boolean,
   ) {
+    const isInitialAuth = authMode === true;
     const hookOwner = captureHookExecutionOwner(this, null);
     if (!this.contentGenerator && authMethod === this.initialAuthType) {
       authMethod = this.initialResolvedAuthType ?? authMethod;
@@ -5953,7 +5678,7 @@ export class Config {
     this.contentGenerator = await createContentGenerator(
       newContentGeneratorConfig,
       this,
-      requireCached ? true : isInitialAuth,
+      requireCached ? true : authMode,
     );
     // Only assign to instance properties after successful initialization
     this.contentGeneratorConfig = newContentGeneratorConfig;
@@ -5985,12 +5710,17 @@ export class Config {
     if (
       this.initialized &&
       this.toolRegistry &&
-      !this.shellExecutionSandbox &&
       !this.shouldSkipBuiltinTools() &&
       this.sessionExecutionEngine !== 'managed'
     ) {
-      await this.syncWebSearchToolRegistration(this.toolRegistry);
-      await this.llmClient?.setTools();
+      const webSearchChanged = await this.syncWebSearchToolRegistration(
+        this.toolRegistry,
+      );
+      if (
+        !(isInitialAuth && !webSearchChanged && this.llmClient?.hasSetTools?.())
+      ) {
+        await this.llmClient?.setTools();
+      }
     }
 
     // Fire auth_success notification hook (supports both interactive & non-interactive)
@@ -6033,6 +5763,10 @@ export class Config {
 
   getSessionId(): string {
     return this.sessionId;
+  }
+
+  batchesStreamReads(): boolean {
+    return this.streamReadBatching;
   }
 
   getSessionExecutionEngine(): SessionExecutionEngine | undefined {
@@ -6411,6 +6145,8 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
+    if (isSessionTransition) this.classifierHealth = undefined;
+    if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
     // sessions resolve their id via `sessionIdContext` so rotating one session
@@ -6877,6 +6613,10 @@ export class Config {
     return this.workspaceModelPreferences;
   }
 
+  hasModelPreferencesStore(): boolean {
+    return this.modelPreferences !== undefined;
+  }
+
   hasWorkspaceModelReasoningPreference(): boolean {
     const key = this.modelPreferenceDefaults?.key;
     return Boolean(
@@ -6894,6 +6634,7 @@ export class Config {
     if (!this.workspaceModelPreferences) return;
     const defaults = this.modelPreferenceDefaults;
     const previous = defaults && this.modelPreferences?.[defaults.key];
+    const previousDefaultEffort = this.modelPreferenceDefaultEffort;
     this.modelPreferences = preferences;
     this.modelPreferenceDefaultEffort =
       defaultEffort === 'none'
@@ -6902,10 +6643,13 @@ export class Config {
     if (!this.contentGeneratorConfig || !defaults) return;
     const current = preferences[defaults.key];
     const contextChanged = previous?.contextWindow !== current?.contextWindow;
+    const defaultEffortChanged =
+      previousDefaultEffort !== this.modelPreferenceDefaultEffort;
     const reasoningChanged =
       !preserveSessionReasoning &&
       (previous?.reasoning?.enabled !== current?.reasoning?.enabled ||
-        previous?.reasoning?.effort !== current?.reasoning?.effort);
+        previous?.reasoning?.effort !== current?.reasoning?.effort ||
+        defaultEffortChanged);
     if (!contextChanged && !reasoningChanged) return;
     this.applyModelPreferences(
       this.contentGeneratorConfig,
@@ -7010,6 +6754,14 @@ export class Config {
     sources['reasoning'] = defaults.reasoningSource;
     const sessionEffort = this.modelPreferenceSessionEffort;
     if (sessionEffort?.key === defaults.key) {
+      if (sessionEffort.effort !== undefined && config.reasoning === false) {
+        config.reasoning = { effort: sessionEffort.effort };
+        sources['reasoning'] = {
+          kind: 'programmatic',
+          detail: 'session reasoning effort',
+        };
+        return;
+      }
       setGeneratorReasoningEffort(config, sessionEffort.effort);
       return;
     }
@@ -7329,6 +7081,8 @@ export class Config {
    * Pass undefined or an empty string to clear the fast model override.
    */
   setFastModel(model: string | undefined): void {
+    if (this.fastModel !== (model || undefined))
+      this.classifierHealth = undefined;
     this.fastModel = model || undefined;
   }
 
@@ -7458,7 +7212,7 @@ export class Config {
       return;
     }
     if (this.isImageGenerationEnabled()) {
-      await this.registerImageGenerationTool(this.toolRegistry);
+      await this.registerGenerationTool(this.toolRegistry);
       await this.toolRegistry.ensureTool(ToolNames.IMAGE_GEN);
     }
     await this.llmClient.setTools();
@@ -7781,6 +7535,9 @@ export class Config {
 
     // Callers without model preferences keep the legacy live effort across
     // both the hot-update path and a full generator rebuild.
+    const priorKey = this.getModelPreferenceKey({ includeInactive: true });
+    const priorModelId = this.contentGeneratorConfig.model;
+    const priorAuthType = this.contentGeneratorConfig.authType;
     const priorWorkspacePreference =
       this.hasWorkspaceModelReasoningPreference();
     const priorReasoningEffort =
@@ -7815,10 +7572,20 @@ export class Config {
         config,
         sources,
       );
+      const routeChanged =
+        priorKey !== undefined && preferenceDefaults?.key !== undefined
+          ? priorKey !== preferenceDefaults.key
+          : config.model !== priorModelId || config.authType !== priorAuthType;
+      const resetToTargetDefault =
+        this.workspaceModelPreferences &&
+        routeChanged &&
+        preferenceDefaults?.key !== undefined &&
+        !this.modelPreferences?.[preferenceDefaults.key]?.reasoning;
       this.modelPreferenceDefaults = preferenceDefaults;
       if (preferenceDefaults) {
         const applyReasoning =
           !this.workspaceModelPreferences ||
+          resetToTargetDefault ||
           priorWorkspacePreference ||
           this.hasWorkspaceModelReasoningPreference();
         this.applyModelPreferences(config, sources, preferenceDefaults, {
@@ -7909,6 +7676,7 @@ export class Config {
       }
       if (
         priorReasoningEffort &&
+        !resetToTargetDefault &&
         !this.hasWorkspaceModelReasoningPreference()
       ) {
         this.setReasoningEffort(priorReasoningEffort);
@@ -7927,7 +7695,35 @@ export class Config {
     // a no-op when the new model disables thinking (`reasoning: false`), since
     // setReasoningEffort() skips that case and never silently re-enables it.
     await this.refreshAuth(authType);
-    if (priorReasoningEffort && !this.hasWorkspaceModelReasoningPreference()) {
+    const nextPreferenceKey = this.modelPreferenceDefaults?.key;
+    const routeChanged =
+      priorKey !== undefined && nextPreferenceKey !== undefined
+        ? priorKey !== nextPreferenceKey
+        : this.contentGeneratorConfig?.model !== priorModelId ||
+          this.contentGeneratorConfig?.authType !== priorAuthType;
+    const resetToTargetDefault =
+      this.workspaceModelPreferences &&
+      this.modelPreferences !== undefined &&
+      routeChanged &&
+      !this.hasWorkspaceModelReasoningPreference();
+    if (
+      resetToTargetDefault &&
+      this.contentGeneratorConfig &&
+      this.contentGeneratorConfigSources &&
+      this.modelPreferenceDefaults
+    ) {
+      this.applyModelPreferences(
+        this.contentGeneratorConfig,
+        this.contentGeneratorConfigSources,
+        this.modelPreferenceDefaults,
+        { contextWindow: false, reasoning: true },
+      );
+    }
+    if (
+      priorReasoningEffort &&
+      !resetToTargetDefault &&
+      !this.hasWorkspaceModelReasoningPreference()
+    ) {
       this.setReasoningEffort(priorReasoningEffort);
     }
   }
@@ -8187,6 +7983,32 @@ export class Config {
       }
       throw error;
     }
+    try {
+      const activeRunIds = new Set<string>([
+        ...this.workflowRunRegistry
+          .list()
+          .filter((entry) => isActiveWorkflowStatus(entry.status))
+          .map((entry) => entry.runId),
+        ...this.workflowRunRegistry.listStartingRunIds(),
+      ]);
+      await migrateSessionWorkflowArtifacts(
+        oldStorage,
+        newStorage,
+        [this.sessionId],
+        {
+          activeRunIds,
+          warn: (message) =>
+            this.debugLogger.warn(
+              `Failed to migrate workflow artifacts during directory relocation: ${message}`,
+            ),
+        },
+      );
+    } catch (error) {
+      this.debugLogger.warn(
+        'Failed to migrate workflow artifacts during directory relocation',
+        error,
+      );
+    }
   }
 
   async relocateWorkingDirectory(
@@ -8225,6 +8047,7 @@ export class Config {
       expected,
       this.explicitIncludeDirectories,
     );
+    await materializeLazyWorktreeBeforeRelocation(this, oldDir, expected);
 
     if (!opts?.skipProcessChdir) {
       process.chdir(targetPath);
@@ -8415,12 +8238,14 @@ export class Config {
     // installs is owned and cleaned up by that profile.
     if (isDerivedConfig(this)) return;
     this.shutdownRequested = true;
+    this.firstTurnYieldGate.dispose();
     this.workflowModeEpoch++;
     this.workflowModeContext.retire();
     this.workflowModeListeners.clear();
     // What the session confirmed for autofix-pr ends with it: a daemon that
     // loads it again under the same id asks again.
     forgetAutofixPrSession(this.sessionId);
+    this.videoTaskManager?.dispose();
     void this.shutdownExecutionEnvironments().catch(() => undefined);
     this.settingsWatcher?.stopWatching();
     // Only a Config with a Runtime waits for it, so others close their
@@ -8584,9 +8409,9 @@ export class Config {
         this.debugLogger.error('Error stopping LSP client:', lspStopError);
       }
 
-      if (this.initialized) {
-        this.skillManager?.stopWatching();
+      this.skillManager?.stopWatching();
 
+      if (this.initialized) {
         if (this.toolRegistry) {
           await this.toolRegistry.stop();
         }
@@ -8685,6 +8510,8 @@ export class Config {
         ToolNames.EXEC,
         ToolNames.GLOB,
         ToolNames.LS,
+        ToolNames.WEB_FETCH,
+        ToolNames.WEB_SEARCH,
         ToolNames.ASK_USER_QUESTION,
         ToolNames.STRUCTURED_OUTPUT,
       ];
@@ -9014,46 +8841,26 @@ export class Config {
    * (used to classify why a server is unavailable — see
    * {@link getMcpServerUnavailableReason}).
    */
+  private mergeMcpServers(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
+    includeBundledGeneratedUi = true,
+  ): Record<string, MCPServerConfig> {
+    return mergeMcpServerLayers({
+      settingsServers,
+      activeExtensions: this.getActiveExtensions(),
+      extensionRuntimeMcpServers: (extension) =>
+        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
+      runtimeMcpServers: this.runtimeMcpServers,
+      includeBundledGeneratedUi,
+      bundledGeneratedUiActive: this.bundledGeneratedUiActive,
+      bundledGeneratedUiServer: this.bundledGeneratedUi.server,
+    });
+  }
+
   private getMergedMcpServers(
     includeBundledGeneratedUi = true,
   ): Record<string, MCPServerConfig> {
-    const mcpServers = { ...(this.mcpServers || {}) };
-    const extensions = this.getActiveExtensions();
-    for (const extension of extensions) {
-      Object.entries(
-        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
-      ).forEach(([key, server]) => {
-        if (mcpServers[key]) return;
-        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
-        // manifest-supplied value so an extension cannot impersonate a loader-
-        // assigned project server and gain post-approval env expansion.
-        const extensionServer = { ...server };
-        delete extensionServer.scope;
-        mcpServers[key] = {
-          ...extensionServer,
-          extensionName: extension.config.name,
-          ...(extension.artifactGeneration !== undefined
-            ? {
-                extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
-              }
-            : {}),
-        };
-      });
-    }
-
-    // T2.8 — runtime layer wins over settings + extensions (shadow semantics)
-    for (const [name, cfg] of this.runtimeMcpServers) {
-      mcpServers[name] = cfg;
-    }
-
-    if (
-      includeBundledGeneratedUi &&
-      this.bundledGeneratedUiActive &&
-      this.bundledGeneratedUi.server
-    ) {
-      mcpServers[BUNDLED_GENERATED_UI_SERVER] = this.bundledGeneratedUi.server;
-    }
-    return mcpServers;
+    return this.mergeMcpServers(this.mcpServers, includeBundledGeneratedUi);
   }
 
   // A channel session the daemon creates for an IM bot comes through the
@@ -9252,6 +9059,16 @@ export class Config {
   }
 
   getMcpServers(): Record<string, MCPServerConfig> | undefined {
+    return this.getMcpServersWithSettings(
+      this.mcpServers,
+      this.allowedMcpServers,
+    );
+  }
+
+  private getMcpServersWithSettings(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined,
+  ): Record<string, MCPServerConfig> | undefined {
     if (
       this.executionEnvironment ||
       this.shellExecutionSandbox ||
@@ -9269,18 +9086,20 @@ export class Config {
     // `--allowed-mcp-server-names` upper bound (Copilot review, PR #7827).
     let mcpServers = this.isSafeMode()
       ? { ...this.topTierMcpServers }
-      : this.getMergedMcpServers();
+      : this.mergeMcpServers(settingsServers);
 
     if (
       this.bundledGeneratedUiActive &&
       !this.getBundledGeneratedUiStatus().enabled
     ) {
+      mcpServers = { ...mcpServers };
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];
     }
-    if (this.allowedMcpServers) {
+    if (allowedMcpServers) {
+      const allowed = allowedMcpServers;
       mcpServers = Object.fromEntries(
         Object.entries(mcpServers).filter(([key]) =>
-          matchesAnyServerPattern(key, this.allowedMcpServers),
+          matchesAnyServerPattern(key, allowed),
         ),
       );
     }
@@ -9298,6 +9117,24 @@ export class Config {
 
   setExcludedMcpServers(excluded: string[]): void {
     this.excludedMcpServers = excluded;
+    this.notifyMcpServerConfigChange();
+  }
+
+  onMcpServerConfigChange(listener: () => void): void {
+    if (this.mcpServerConfigChangeListeners.size === 0) {
+      this.extensionManager.addMutationListener(({ operation, phase }) => {
+        if (operation === 'setMcpServerDisabled' && phase === 'end') {
+          this.notifyMcpServerConfigChange();
+        }
+      });
+    }
+    this.mcpServerConfigChangeListeners.add(listener);
+  }
+
+  private notifyMcpServerConfigChange(): void {
+    for (const listener of this.mcpServerConfigChangeListeners) {
+      listener();
+    }
   }
 
   getMcpToolIdleTimeoutMs(): number {
@@ -9309,25 +9146,7 @@ export class Config {
   }
 
   isMcpServerDisabled(serverName: string): boolean {
-    if (isMcpServerExcludedByConfig(this, serverName)) return true;
-    // Extension-bundled servers can be disabled individually via extension
-    // preferences. Only the extension that actually contributed the server is
-    // consulted, so a same-named server from another source (e.g. a shadowing
-    // user config) is never affected. The owner lookup mirrors the
-    // getMcpServers() merge (user/project config wins, then first active
-    // extension) without rebuilding the merged map — this predicate runs per
-    // server in discovery loops and on every resource read.
-    if (this.mcpServers?.[serverName]) return false;
-    for (const extension of this.getActiveExtensions()) {
-      if (extension.config.mcpServers?.[serverName]) {
-        return (
-          this.extensionManager
-            ?.getDisabledMcpServers(extension.config.name)
-            .includes(serverName) ?? false
-        );
-      }
-    }
-    return false;
+    return isMcpServerDisabledForDiscovery(this, serverName);
   }
 
   /**
@@ -9337,8 +9156,11 @@ export class Config {
    * `.mcp.json` has no side effects. See issue #4615.
    */
   isMcpServerPendingApproval(serverName: string): boolean {
-    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
-    return this.pendingMcpServers?.includes(serverName) ?? false;
+    return isMcpServerPendingApprovalWith(
+      this,
+      serverName,
+      this.pendingMcpServers,
+    );
   }
 
   /**
@@ -9439,6 +9261,7 @@ export class Config {
     if (this.shellExecutionSandbox && Object.keys(servers ?? {}).length)
       throw new Error('Tool execution sandbox does not support MCP servers.');
     this.mcpServers = servers;
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9449,6 +9272,7 @@ export class Config {
    */
   setAllowedMcpServers(allowed: string[] | undefined): void {
     this.allowedMcpServers = allowed;
+    this.notifyMcpServerConfigChange();
   }
 
   getAllowedMcpServers(): string[] | undefined {
@@ -9526,8 +9350,34 @@ export class Config {
     serverName: string,
   ): McpServerUnavailableReason | undefined {
     if (this.recentlyRemovedMcpServers.has(serverName)) return 'removed';
-    if (!(serverName in this.getMergedMcpServers())) return undefined;
+    // Own-property check: `in` walks the prototype chain, so a skill- or
+    // tool-authored name like "constructor" looked configured and an
+    // admission gate then reported it unusable (#17323 R15).
+    if (!Object.hasOwn(this.getMergedMcpServers(), serverName))
+      return undefined;
     return getMcpServerUnavailableReason(this, serverName);
+  }
+
+  /** Materialize before MCP reload so failures leave admission lists untouched. */
+  async prepareMcpServersReload(
+    servers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined,
+    gating?: { excluded?: string[]; pending?: string[] },
+  ): Promise<void> {
+    if (!this.initialized) return;
+    await materializeLazyWorktreeForMcpIfNeeded(
+      this.getWorkingDir(),
+      filterMcpServersForDiscovery(
+        this,
+        this.getMcpServersWithSettings(servers, allowedMcpServers),
+        servers,
+        gating ? gating.excluded : this.excludedMcpServers,
+        gating ? gating.pending : this.pendingMcpServers,
+      ),
+      this.bundledGeneratedUiActive,
+      Boolean(this.getMcpServerCommand()),
+      (candidate) => isLazyMaterializationPathTrusted(this, candidate),
+    );
   }
 
   /**
@@ -9555,6 +9405,7 @@ export class Config {
     // admission gates (allowed/excluded/pending), so the diff is unaffected by
     // the gating setters the hot-reload caller applied just before this — no
     // pre-gating snapshot needed. Re-added names self-heal.
+    await this.prepareMcpServersReload(servers, this.allowedMcpServers);
     const prevConfigured = new Set(Object.keys(this.getMergedMcpServers()));
     this.setMcpServers(servers);
     const nextConfigured = new Set(Object.keys(this.getMergedMcpServers()));
@@ -9570,6 +9421,7 @@ export class Config {
   }
 
   private async refreshMcpServers(): Promise<void> {
+    this.notifyMcpServerConfigChange();
     if (
       this.shellExecutionSandbox ||
       this.sessionExecutionEngine === 'managed'
@@ -9670,6 +9522,7 @@ export class Config {
       runtimeConfig,
       options,
     );
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9696,7 +9549,9 @@ export class Config {
    */
   removeRuntimeMcpServer(name: string): boolean {
     this.firstPartyMcp.delete(name);
-    return this.runtimeMcpServers.delete(name);
+    const removed = this.runtimeMcpServers.delete(name);
+    if (removed) this.notifyMcpServerConfigChange();
+    return removed;
   }
 
   isLspEnabled(): boolean {
@@ -9860,6 +9715,14 @@ export class Config {
 
   setPromptAgentReachable(reachable: boolean): void {
     this.promptAgentReachable = reachable;
+  }
+
+  getPromptLocalSubSessionReachable(): boolean {
+    return this.promptLocalSubSessionReachable;
+  }
+
+  setPromptLocalSubSessionReachable(reachable: boolean): void {
+    this.promptLocalSubSessionReachable = reachable;
   }
 
   /** Managed-memory policy for the system prompt, without legacy indexes. */
@@ -10156,7 +10019,7 @@ export class Config {
   }
 
   getApprovalMode(): ApprovalMode {
-    return this.approvalMode;
+    return getConfigApprovalMode.call(this);
   }
 
   getSessionApprovalMode(): ApprovalMode {
@@ -10172,6 +10035,23 @@ export class Config {
    */
   getAutoModeSettings(): AutoModeSettings {
     return this.permissionsAutoMode;
+  }
+
+  getClassifierHealth(): ClassifierHealth {
+    const generation = this.getContentGeneratorConfig();
+    const scope = JSON.stringify([
+      this.getSessionId(),
+      this.getApprovalModeRevision(),
+      generation?.authType,
+      generation?.baseUrl,
+      this.getModel(),
+      this.getFastModel(),
+      this.getAutoModeSettings().classifier,
+    ]);
+    if (this.classifierHealth?.scope !== scope) {
+      this.classifierHealth = { scope, health: new ClassifierHealth() };
+    }
+    return this.classifierHealth.health;
   }
 
   /**
@@ -10201,9 +10081,7 @@ export class Config {
   }
 
   getPlanExecutionMode(): ApprovalMode | undefined {
-    return Object.hasOwn(this, 'planExecutionMode')
-      ? this.planExecutionMode
-      : undefined;
+    return getConfigPlanExecutionMode.call(this);
   }
 
   setPlanMode(enabled: boolean, executionMode: ApprovalMode): void {
@@ -10260,147 +10138,24 @@ export class Config {
     previous: ApprovalMode,
     next: ApprovalMode,
   ): void {
-    if (next === ApprovalMode.AUTO && previous !== ApprovalMode.AUTO) {
-      this.permissionManager?.stripDangerousRulesForAutoMode();
-    } else if (previous === ApprovalMode.AUTO && next !== ApprovalMode.AUTO) {
-      this.permissionManager?.restoreDangerousRules();
-    }
+    updateConfigAutoModePermissionRules(this, previous, next);
   }
 
   private getManualPlanExitNoticeEventState(): ManualPlanExitNoticeEventState {
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        this,
-        'manualPlanExitNoticeEventState',
-      ) &&
-      Object.prototype.hasOwnProperty.call(this, 'approvalMode')
-    ) {
-      const inheritedEvent = this.manualPlanExitNoticeEventState;
-      this.manualPlanExitNoticeEventState = inheritedEvent
-        ? { ...inheritedEvent }
-        : { version: 0, kind: 'clear' };
-    }
-    return this.manualPlanExitNoticeEventState;
+    return getConfigManualPlanExitNoticeEventState(this);
   }
 
   private getOwnManualPlanExitNoticeCursorState(): ManualPlanExitNoticeCursorState {
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        this,
-        'manualPlanExitNoticeCursorState',
-      )
-    ) {
-      this.manualPlanExitNoticeCursorState = { seenVersion: 0 };
-    }
-    return this.manualPlanExitNoticeCursorState;
+    return getOwnConfigManualPlanExitNoticeCursorState(this);
   }
 
-  setApprovalMode(
-    mode: ApprovalMode,
-    options?: {
-      /** @deprecated Model origin no longer changes plan-exit approval. */
-      enteredByModel?: boolean;
-      /**
-       * Set by ExitPlanModeTool for user/leader-approved plan exits. Only the
-       * root Session Config may stamp the session-global workflow revision;
-       * derived agent configs still clear their local plan-exit notice.
-       * Every other PLAN → non-PLAN transition (Shift+Tab, /approval-mode,
-       * /plan, ACP setSessionMode, confirm-and-switch) is a manual exit the
-       * model was never told about, and queues a one-shot system reminder.
-       */
-      fromApprovedPlanExit?: boolean;
-      /** Suppress a synthetic restore exit notice without approving the plan. */
-      fromSessionRestore?: boolean;
-    },
-  ): void {
-    // Specialized execution overlays install an own method that owns
-    // child-local approval state; a bare derived Config must stay immutable.
-    if (
-      isDerivedConfig(this) &&
-      !Object.prototype.hasOwnProperty.call(this, 'setApprovalMode')
-    ) {
-      throw new Error('Derived Configs cannot change approval mode');
-    }
-    if (
-      // Optional call: per-agent configs built over a partial parent (e.g.
-      // InProcessBackend's) may not carry the method.
-      this.isSessionAgentSession?.() === true &&
-      mode !== ApprovalMode.DEFAULT &&
-      mode !== ApprovalMode.PLAN
-    ) {
-      throw new Error(SESSION_AGENT_APPROVAL_MODE_ERROR);
-    }
-    if (
-      !this.isTrustedFolder() &&
-      mode !== ApprovalMode.DEFAULT &&
-      mode !== ApprovalMode.PLAN
-    ) {
-      throw new TrustGateError(
-        'Cannot enable privileged approval modes in an untrusted folder.',
-      );
-    }
-    // Strip over-broad allow rules (Bash interpreter wildcards, any Agent /
-    // Skill allow) on AUTO entry; restore them on AUTO exit. Settings on
-    // disk are NEVER touched — this is a runtime-only adjustment of the
-    // active PermissionManager rule set. The PermissionManager is `null`
-    // until initialize() is called, so skip the hook on early-startup
-    // mode changes (the strip will happen via initialize for AUTO-default
-    // sessions).
-    const fromMode = this.approvalMode;
-    const previousPolicy = getToolApprovalMode(this, ToolNames.SHELL);
-    const nextPolicy =
-      mode === ApprovalMode.PLAN
-        ? (this.getPlanExecutionMode?.() ??
-          (fromMode === ApprovalMode.PLAN
-            ? (this.getPrePlanMode?.() ?? ApprovalMode.DEFAULT)
-            : fromMode))
-        : mode;
-    Config.prototype.updateAutoModePermissionRules.call(
+  setApprovalMode(mode: ApprovalMode, options?: SetApprovalModeOptions): void {
+    setConfigApprovalMode(
       this,
-      previousPolicy,
-      nextPolicy,
+      mode,
+      options,
+      Object.getPrototypeOf(this) === Config.prototype,
     );
-    // Update all mode bookkeeping only after fallible transition work has
-    // succeeded, so callers never observe a partially applied mode change.
-    let noticeEvent =
-      Config.prototype.getManualPlanExitNoticeEventState.call(this);
-    if (!Object.prototype.hasOwnProperty.call(this, 'approvalMode')) {
-      noticeEvent = { ...noticeEvent };
-      this.manualPlanExitNoticeEventState = noticeEvent;
-    }
-    if (mode === ApprovalMode.PLAN && fromMode !== ApprovalMode.PLAN) {
-      if (!isDerivedConfig(this)) {
-        this.goalProposalApprovalController?.abort();
-      }
-      this.prePlanMode = fromMode;
-      noticeEvent.version++;
-      noticeEvent.kind = 'clear';
-    } else if (mode !== ApprovalMode.PLAN && fromMode === ApprovalMode.PLAN) {
-      this.prePlanMode = undefined;
-      noticeEvent.version++;
-      noticeEvent.kind =
-        options?.fromApprovedPlanExit || options?.fromSessionRestore
-          ? 'clear'
-          : 'manual-exit';
-      if (
-        options?.fromApprovedPlanExit &&
-        Object.getPrototypeOf(this) === Config.prototype
-      ) {
-        this.approveSessionWorkflowPlanRevision();
-      }
-    }
-    // Any deliberate mode change invalidates the AUTO denialTracking signal.
-    if (fromMode !== mode) {
-      this.autoModeDenialState = resetDenialState();
-    }
-    this.approvalMode = mode;
-    if (mode !== ApprovalMode.PLAN) this.planExecutionMode = undefined;
-    if (fromMode !== mode) {
-      this.approvalModeRevision++;
-      if (!isDerivedConfig(this)) {
-        this.notifyApprovalModeChangeListeners();
-      }
-    }
   }
 
   /**
@@ -11012,6 +10767,11 @@ export class Config {
     return this.agentTeamEnabled;
   }
 
+  isGoalStagesEnabled(): boolean {
+    if (this.shellExecutionSandbox) return false;
+    return this.goalStagesEnabled;
+  }
+
   isStreamingToolDispatchEnabled(): boolean {
     return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
@@ -11228,64 +10988,7 @@ export class Config {
   resolveImageGenerationModel(
     setting: string | undefined,
   ): ImageGenerationConfig | undefined {
-    const parsedSetting = parseVisionModelSetting(setting);
-    if (!parsedSetting) return undefined;
-
-    let selector;
-    try {
-      selector = resolveModelId(parsedSetting.selector);
-    } catch {
-      return undefined;
-    }
-    if (!selector) return undefined;
-
-    if (
-      selector.authType === AuthType.QWEN_SUBSCRIPTION &&
-      (!parsedSetting.baseUrl ||
-        parsedSetting.baseUrl === QWEN_SUBSCRIPTION_BASE_URL) &&
-      !new QwenSubscriptionSession().isSignedIn()
-    ) {
-      return {
-        model: selector.modelId,
-        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
-        authType: AuthType.QWEN_SUBSCRIPTION,
-      };
-    }
-
-    const routeMatches = this.getAllConfiguredModels().filter(
-      (model) =>
-        isImageGenerationCapable(model) &&
-        !model.fastOnly &&
-        !model.voiceOnly &&
-        model.id === selector.modelId &&
-        (!selector.authType || model.authType === selector.authType) &&
-        (!parsedSetting.baseUrl || model.baseUrl === parsedSetting.baseUrl),
-    );
-    if (routeMatches.length !== 1) return undefined;
-
-    const match = routeMatches[0]!;
-    if (match.authType === AuthType.QWEN_SUBSCRIPTION) {
-      if (!match.subscriptionScenes?.includes('image')) return undefined;
-      return {
-        model: match.id,
-        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
-        authType: AuthType.QWEN_SUBSCRIPTION,
-      };
-    }
-    const apiKeyEnv = match.envKey?.trim();
-    const configuredBaseUrl = match.registryBaseUrl?.trim();
-    if (!apiKeyEnv || !configuredBaseUrl) return undefined;
-
-    const baseUrl = normalizeImageGenerationBaseUrl(
-      parsedSetting.baseUrl ?? configuredBaseUrl,
-    );
-    if (!baseUrl) return undefined;
-
-    return {
-      model: match.id,
-      baseUrl,
-      apiKeyEnv,
-    };
+    return resolveImageGenerationModel(this, setting);
   }
 
   getImageGenerationConfig(): ImageGenerationConfig | undefined {
@@ -11296,6 +10999,79 @@ export class Config {
   isImageGenerationEnabled(): boolean {
     if (this.shellExecutionSandbox) return false;
     return this.getImageGenerationConfig() !== undefined;
+  }
+
+  getVideoModelSetting(): string | undefined {
+    return this.videoModel;
+  }
+
+  getVideoTaskManager(): VideoTaskManager {
+    return (this.videoTaskManager ??= new VideoTaskManager(this, () => {
+      if (this.videoModel && !this.shutdownRequested)
+        void this.refreshVideoTools().catch((error) =>
+          this.debugLogger.warn('Failed to refresh video tools', error),
+        );
+    }));
+  }
+
+  resolveVideoGenerationModel(setting: string | undefined) {
+    return resolveVideoGenerationModel(
+      this.getModelProvidersConfig(),
+      setting,
+      this.getProviderProtocolConfig(),
+    );
+  }
+
+  canRunVideoTasks(): boolean {
+    return this.canUseLocalArtifacts();
+  }
+
+  canUseLocalArtifacts(): boolean {
+    return (
+      !isDerivedConfig(this) &&
+      !this.bareMode &&
+      !this.safeMode &&
+      !this.shellExecutionSandbox &&
+      !this.provisionalWorkspace &&
+      this.isTrustedFolder() &&
+      this.chatRecordingEnabled &&
+      this.sessionExecutionEngine !== 'managed' &&
+      !this.executionEnvironment &&
+      this.sessionSourceType !== 'agent' &&
+      this.sessionSourceType !== 'agent-host' &&
+      !this.shutdownRequested &&
+      !this.sessionWriterShutdownRequested
+    );
+  }
+
+  getVideoGenerationConfig() {
+    return this.canRunVideoTasks()
+      ? this.resolveVideoGenerationModel(this.videoModel)
+      : undefined;
+  }
+
+  isVideoGenerationEnabled(): boolean {
+    return Boolean(
+      this.videoTaskManager?.hasHost() &&
+        this.videoModel &&
+        this.getVideoGenerationConfig(),
+    );
+  }
+
+  async setVideoModel(model: string | undefined): Promise<void> {
+    this.videoTaskManager?.resumePaused();
+    if (!model && !this.videoModel) return;
+    this.videoModel = model || undefined;
+    await this.refreshVideoTools();
+  }
+
+  private async refreshVideoTools(): Promise<void> {
+    if (!this.initialized || !this.toolRegistry) return;
+    if (this.isVideoGenerationEnabled()) {
+      await this.registerGenerationTool(this.toolRegistry, ToolNames.VIDEO_GEN);
+      await this.toolRegistry.ensureTool(ToolNames.VIDEO_GEN);
+    }
+    await this.llmClient.setTools();
   }
 
   shouldAutoOpenArtifact(): boolean {
@@ -12275,6 +12051,10 @@ export class Config {
     return !!this.shellExecutionSandbox || this.automaticMemoryPolicy === 'off';
   }
 
+  isCacheSafeParamsCaptureDisabled(): boolean {
+    return this.cacheSafeParamsCaptureDisabled;
+  }
+
   getManagedAutoMemoryEnabled(): boolean {
     if (this.isAutoMemoryOff()) return false;
     return (
@@ -12575,17 +12355,21 @@ export class Config {
   private readProjectHooks():
     | { [K in HookEventName]?: HookDefinition[] }
     | undefined {
-    if (this.getBareMode() || this.isSafeMode()) {
+    if (
+      this.getBareMode() ||
+      this.isSafeMode() ||
+      (this.requireTrustedFolderForProjectHooks && !this.isTrustedFolder())
+    ) {
       return undefined;
     }
     // Repo-supplied hooks run with either authority: a cleared approval gate
     // (an approved block, or no approvable object — then the block is empty),
     // or explicit folder trust. Approval is the finer grant — it authorizes
     // these hooks, not the folder's other executable settings — so the trust
-    // gate must not swallow it. Without an approval, explicit trust is
+    // gate must not swallow it. Without a cleared gate, explicit trust is
     // required in EVERY mode: a disabled folder-trust feature never
-    // authorizes repo hooks, headless included. Embedders enable the feature
-    // and record their managed directories in the trust store, or approve.
+    // authorizes repo hooks by itself. When the CLI allows automatic startup,
+    // undecided hooks still pass the folder trust check above.
     if (
       !this.isProjectHooksApprovalCleared() &&
       !this.isExplicitlyTrustedFolder()
@@ -12960,9 +12744,8 @@ export class Config {
   }
 
   /**
-   * Effective per-turn tool-call cap. No cap (unset or a value <= 0) is
-   * returned as Infinity so callers can compare unconditionally (mirrors
-   * getTruncateToolOutputThreshold).
+   * Effective per-turn tool-call cap; <= 0 is returned as Infinity so callers
+   * can compare unconditionally (mirrors getTruncateToolOutputThreshold).
    */
   getMaxToolCallsPerTurn(): number {
     if (this.maxToolCallsPerTurn <= 0) {
@@ -13032,6 +12815,10 @@ export class Config {
     }
 
     return this.toolOutputBatchBudget;
+  }
+
+  getToolOutputReferenceResolver(): ToolOutputReferenceResolver | undefined {
+    return this.toolOutputReferenceResolver;
   }
 
   trackToolResultBytes(n: number): void {
@@ -13652,6 +13439,74 @@ export class Config {
     return this.skillManager;
   }
 
+  isShutdownRequested(): boolean {
+    return this.shutdownRequested;
+  }
+
+  clearHooksSkipFileWatching(): void {
+    this.hooksSkipFileWatching = false;
+  }
+
+  consumeDeferredBackgroundScans(): boolean {
+    if (!this.deferredBackgroundScans) return false;
+    this.deferredBackgroundScans = false;
+    return true;
+  }
+
+  setSettingsWatcher(watcher: { stopWatching(): void }): void {
+    if (this.settingsWatcher && this.settingsWatcher !== watcher) {
+      this.settingsWatcher.stopWatching();
+    }
+    if (this.shutdownRequested) {
+      watcher.stopWatching();
+      this.settingsWatcher = undefined;
+      return;
+    }
+    this.settingsWatcher = watcher;
+  }
+
+  private collectSkillSettingsWarnings(manager: SkillManager): Promise<void> {
+    return collectConfigSkillSettingsWarnings({
+      manager,
+      skillSettingsListsProvider: this.skillSettingsListsProvider,
+      getExtensions: () => this.getExtensions(),
+      extensionManager: this.extensionManager,
+      warnings: this.warnings,
+      debugLogger: this.debugLogger,
+      collectGrantWarnings: (lists, skills, defaultOffNames) => [
+        ...bareEnabledGrantWarnings(lists, skills, defaultOffNames),
+        ...bareDisablementBlocksQualifiedGrantWarnings(
+          lists,
+          this.getDisabledSkillNames(),
+          skills,
+        ),
+      ],
+    });
+  }
+
+  ensureSkillManagerInitialized(): Promise<SkillManager | null> {
+    return ensureConfigSkillManagerInitialized({
+      config: this,
+      isUnavailable: () =>
+        this.shutdownRequested || Boolean(this.executionEnvironment),
+      isShutdownRequested: () => this.shutdownRequested,
+      refreshOnly:
+        Boolean(this.shellExecutionSandbox) ||
+        this.getBareMode() ||
+        this.isSafeMode(),
+      acquireSkillWatcher: this.workspaceSessionCache?.acquireSkillWatcher,
+      getCurrent: () => this.skillManager,
+      setCurrent: (manager) => {
+        this.skillManager = manager;
+      },
+      getInFlight: () => this.skillManagerInitPromise,
+      setInFlight: (promise) => {
+        this.skillManagerInitPromise = promise;
+      },
+      onInitialized: (manager) => this.collectSkillSettingsWarnings(manager),
+    });
+  }
+
   /**
    * Registers a provider that returns model-invocable commands (e.g., bundled
    * skills, user/project file commands, MCP prompts). Called by the CLI's
@@ -13911,50 +13766,39 @@ export class Config {
     return registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR);
   }
 
-  private async registerImageGenerationTool(
+  private async registerGenerationTool(
     registry: ToolRegistry,
+    name:
+      | typeof ToolNames.IMAGE_GEN
+      | typeof ToolNames.VIDEO_GEN = ToolNames.IMAGE_GEN,
   ): Promise<void> {
     if (
-      !this.isImageGenerationEnabled() ||
-      registry.getAllToolNames().includes(ToolNames.IMAGE_GEN)
+      !(name === ToolNames.IMAGE_GEN
+        ? this.isImageGenerationEnabled()
+        : this.isVideoGenerationEnabled()) ||
+      registry.getAllToolNames().includes(name)
     ) {
       return;
     }
-    let status: ToolRegistrationStatus = 'registered';
-    try {
-      // Resolve through the getter, not the `permissionManager` field: on a
-      // Config derived via Object.create (scoped agent shims installed with
-      // deriveConfig), the field resolves through the prototype chain to the
-      // base manager and would silently bypass the scoped override's
-      // registration decisions (#10075).
-      const permissionManager = this.getPermissionManager();
-      status = permissionManager
-        ? await permissionManager.getToolRegistrationStatus(ToolNames.IMAGE_GEN)
-        : 'registered';
-    } catch (error) {
-      this.debugLogger.warn(
-        `Failed to check permissions for tool "${ToolNames.IMAGE_GEN}", skipping registration:`,
-        error,
-      );
-      return;
-    }
-    if (status === 'disabled') return;
-
     const factory: ToolFactory = async () => {
+      if (name === ToolNames.VIDEO_GEN) {
+        const { VideoGenTool } = await import('../tools/video-gen.js');
+        return new VideoGenTool(this);
+      }
       const { ImageGenTool } = await import('../tools/image-gen.js');
       return new ImageGenTool(this);
     };
-    if (status === 'deferred') {
-      registry.registerPermissionDeferredFactory(ToolNames.IMAGE_GEN, factory);
-    } else {
-      registry.registerFactory(ToolNames.IMAGE_GEN, factory);
-    }
+    await this.registerLazyTool(registry, name, factory);
   }
 
   private async syncWebSearchToolRegistration(
     registry: ToolRegistry,
     forSubAgent = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const hadActive = registry.getTool(ToolNames.WEB_SEARCH) !== undefined;
+    const hadDeferred =
+      registry.isPermissionDeferred?.(ToolNames.WEB_SEARCH) === true;
+    const hadTool = hadActive || hadDeferred;
     registry.unregisterTool(ToolNames.WEB_SEARCH);
     const hasExplicitBackend =
       !!this.webSearchSettings?.model?.trim() ||
@@ -13966,7 +13810,7 @@ export class Config {
       this.webSearchSettings?.enabled === false ||
       (hasExplicitBackend && this.webSearchSettings?.enabled !== true)
     )
-      return;
+      return hadTool;
     const { evaluateWebSearchGate } = await import('../tools/web-search.js');
     const gate = evaluateWebSearchGate(this);
     if (gate.ok) {
@@ -13975,10 +13819,15 @@ export class Config {
         return new WebSearchTool(this);
       });
       await registry.ensureTool(ToolNames.WEB_SEARCH);
+      const hasActive = registry.getTool(ToolNames.WEB_SEARCH) !== undefined;
+      const hasDeferred =
+        registry.isPermissionDeferred?.(ToolNames.WEB_SEARCH) === true;
+      return hadActive !== hasActive || hadDeferred !== hasDeferred;
     } else if (!gate.silent && !this.webSearchNoticeEmitted && !forSubAgent) {
       this.webSearchNoticeEmitted = true;
       this.warnings.push(gate.notice);
     }
+    return hadTool;
   }
 
   private async syncAdvisorToolRegistration(
@@ -14054,6 +13903,7 @@ export class Config {
       this,
       this.eventEmitter,
       sendSdkMcpMessage,
+      { forSubAgent: options?.forSubAgent },
     );
     if (this.localToolsDisabled) return registry;
     // The registry refuses every other tool of a Managed session, but its
@@ -14118,19 +13968,15 @@ export class Config {
       });
     };
 
-    const registerHostSessionTools = async (): Promise<void> => {
-      if (!options?.forSubAgent)
-        await registerMcpEventTools(this, registerLazy);
-      if (this.isTodoWriteEnabled()) {
-        await registerLazy(ToolNames.TODO_WRITE, async () => {
-          const { TodoWriteTool } = await import('../tools/todoWrite.js');
-          return new TodoWriteTool(this);
+    // Shared by the ordinary and sandboxed registration paths so the two
+    // cannot drift: web_fetch outside bare mode, web_search through its gate.
+    const registerHostWebTools = async (): Promise<void> => {
+      if (!this.getBareMode()) {
+        await registerLazy(ToolNames.WEB_FETCH, async () => {
+          const { WebFetchTool } = await import('../tools/web-fetch.js');
+          return new WebFetchTool(this);
         });
       }
-      await registerLazy(ToolNames.WEB_FETCH, async () => {
-        const { WebFetchTool } = await import('../tools/web-fetch.js');
-        return new WebFetchTool(this);
-      });
       // WebSearch is opt-out: it registers whenever the gate can resolve a
       // usable backend — either configured explicitly, or derived from the
       // provider the main model runs on. `enabled: false` turns it off without
@@ -14139,6 +13985,17 @@ export class Config {
       // backend fails silently (`gate.silent`), since warning about a feature
       // the user never configured is noise.
       await this.syncWebSearchToolRegistration(registry, options?.forSubAgent);
+    };
+
+    const registerHostSessionTools = async (): Promise<void> => {
+      if (registry.mcpEvents) await registerMcpEventTools(this, registerLazy);
+      if (this.isTodoWriteEnabled()) {
+        await registerLazy(ToolNames.TODO_WRITE, async () => {
+          const { TodoWriteTool } = await import('../tools/todoWrite.js');
+          return new TodoWriteTool(this);
+        });
+      }
+      await registerHostWebTools();
     };
 
     const environment = this.getExecutionEnvironment();
@@ -14213,6 +14070,11 @@ export class Config {
         const { LSTool } = await import('../tools/ls.js');
         return new LSTool(this);
       });
+      // Host-side API tools, shared with the non-sandbox path (bare-guarded
+      // web_fetch + gated web_search). They run in the host process like the
+      // model transport; sandbox.md documents the egress and host-state
+      // implications.
+      await registerHostWebTools();
       await interaction.registerTools(this, registry, registerLazy, options);
       await registerExecIfEnabled();
       await registerStructuredOutputIfRequested();
@@ -14275,6 +14137,11 @@ export class Config {
     );
     await registerConfigTool(ToolNames.LIST_AGENTS, () =>
       import('../tools/list-agents.js').then((m) => m.ListAgentsTool),
+    );
+    await registerConfigTool(ToolNames.GET_CONTEXT_REMAINING, () =>
+      import('../tools/get-context-remaining.js').then(
+        (m) => m.GetContextRemainingTool,
+      ),
     );
     await registerConfigTool(ToolNames.TASK_STOP, () =>
       import('../tools/task-stop.js').then((m) => m.TaskStopTool),
@@ -14401,7 +14268,8 @@ export class Config {
         return new DisplayImageTool(this);
       });
     }
-    await this.registerImageGenerationTool(registry);
+    await this.registerGenerationTool(registry);
+    await this.registerGenerationTool(registry, ToolNames.VIDEO_GEN);
     if (this.isArtifactEnabled()) {
       await registerLazy(ToolNames.ARTIFACT, async () => {
         const { ArtifactTool } = await import(
@@ -14524,6 +14392,12 @@ export class Config {
           return new RequestShutdownTool(this);
         });
       }
+    }
+
+    if (
+      this.isAgentTeamEnabled() ||
+      (this.isGoalStagesEnabled() && !options?.forSubAgent)
+    ) {
       await registerLazy(ToolNames.TASK_CREATE, async () => {
         const { TaskCreateTool } = await import('../tools/task-create.js');
         return new TaskCreateTool(this);
@@ -14817,45 +14691,4 @@ export class Config {
     | undefined {
     return this.currentSessionScheduledTaskCreator;
   }
-}
-
-/**
- * Install the Session Workflow plan-revision write-through shims on a
- * prototype-wrapper Config (`Object.create(base)`).
- *
- * Plan-revision state is session-global and lives on the root Config. The
- * Config prototype methods assign `this.sessionWorkflowPlanRevision`, which
- * on a wrapper lands as an OWN property and shadows the base value — e.g. a
- * subagent's divergent todo_write clearing the approved revision only for
- * itself while the parent keeps rejecting Agent launches against a plan that
- * no longer exists. The shims forward set/clear to the wrapped Config (which
- * may itself be a write-through wrapper — the chain bottoms out at the root
- * Config); reads keep walking the prototype.
- *
- * Apply at EVERY wrapper builder — `createApprovalModeOverride` and the
- * AgentTool isolation-worktree wrapper (tools/agent/agent.ts),
- * `buildSubagentContextOverride` (subagents/subagent-manager.ts),
- * `InProcessBackend.createPerAgentConfig`, and the dir-scoped dispatch
- * wrappers + `createSchemaConfigOverride`
- * (agents/runtime/workflow-orchestrator.ts) — otherwise the un-shimmed
- * family silently diverges the session-global revision. A wrapper ABOVE a
- * shimmed one needs no shim of its own: the inner shim stays reachable
- * through the prototype chain.
- */
-export function installSessionWorkflowRevisionWriteThrough(
-  wrapper: Config,
-  base: Config,
-): void {
-  // The shims intentionally mirror Config's TS-private field name through
-  // the prototype method signatures; keep the any-cast local.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const ov = wrapper as any;
-  ov.setSessionWorkflowPlanRevision = (
-    revision: Parameters<Config['setSessionWorkflowPlanRevision']>[0],
-  ): void => {
-    base.setSessionWorkflowPlanRevision(revision);
-  };
-  ov.clearSessionWorkflowPlanRevision = (): void => {
-    base.clearSessionWorkflowPlanRevision();
-  };
 }

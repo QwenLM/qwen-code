@@ -8,7 +8,7 @@ In the Web Shell action-sheet sidebar, the background tag competes with titles, 
 
 ## Decisions
 
-- In `WebShellSidebar`, use the existing terminal status icon with a full accessible label for background-only work. Keep an icon-only `SessionBackgroundTag` alongside concurrent work so the foreground indicator remains visible; on phones the concurrent spinner is then named only "Running" (retry labels still win) so the background state is not announced twice. The action sheet retains details.
+- In `WebShellSidebar`, use the existing terminal status icon with a full accessible label for background-only work. Keep an icon-only `SessionBackgroundTag` alongside concurrent work so the foreground indicator remains visible; on phones the concurrent spinner is then named only "Running" (retry and unread labels still win, mirroring the row-status label precedence) so the background state is not announced twice. The action sheet retains details.
 - In `WebShellSidebar.module.css`, let worktree text yield to the PR badge on ordinary rows. Allow more space for exceptional states rather than clipping alerts.
 - Remove the resting child toggle fill and outline without shrinking the hit area or losing status and interaction cues.
 

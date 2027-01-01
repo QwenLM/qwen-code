@@ -26,6 +26,7 @@ import {
   useKeyboard,
   useTerminalDimensions,
 } from '@opentui/react';
+import type { ScrollBoxRenderable } from '@opentui/core';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
@@ -38,7 +39,13 @@ import {
   TOOL_SUCCESS_RATE_HIGH,
   TOOL_SUCCESS_RATE_MEDIUM,
 } from '../utils/displayUtils.js';
-import { fmtTokens, getSeriesColors } from '../components/stats-helpers.js';
+import {
+  fmtTokens,
+  getSeriesColors,
+  statsTabs,
+  type StatsTab,
+} from '../components/stats-helpers.js';
+import { useSubscriptionUsage } from '../hooks/use-subscription-usage.js';
 import { ICON } from '../constants.js';
 import { toOriginalKey } from './key-map.js';
 import { clampDialogHeight } from '../utils/layoutUtils.js';
@@ -69,13 +76,22 @@ function useEscToClose(onClose: () => void, enabled: boolean) {
 }
 
 const LABEL_W = 28;
+const WIDE_TWO_COL_MIN_WIDTH = 78;
 
-const Row = ({ label, children }: { label: string; children?: ReactNode }) => (
+const Row = ({
+  label,
+  labelWidth = LABEL_W,
+  children,
+}: {
+  label: string;
+  labelWidth?: number;
+  children?: ReactNode;
+}) => (
   <box flexDirection="row">
-    <box width={LABEL_W}>
+    <box width={labelWidth} flexShrink={0}>
       <text fg={C.dim}>{label}</text>
     </box>
-    <box flexGrow={1} flexDirection="row">
+    <box flexGrow={1} flexShrink={1} flexDirection="row">
       {children}
     </box>
   </box>
@@ -83,53 +99,76 @@ const Row = ({ label, children }: { label: string; children?: ReactNode }) => (
 
 const SubRow = ({
   label,
+  labelWidth = LABEL_W - 2,
   children,
 }: {
   label: string;
+  labelWidth?: number;
   children?: ReactNode;
 }) => (
   <box flexDirection="row" paddingLeft={2}>
-    <box width={26}>
+    <box width={labelWidth} flexShrink={0}>
       <text fg={C.dim}>{`» ${label}`}</text>
     </box>
-    <box flexGrow={1} flexDirection="row">
+    <box flexGrow={1} flexShrink={1} flexDirection="row">
       {children}
     </box>
   </box>
 );
 
-const SectionTitle = ({ children }: { children?: ReactNode }) => (
-  <box marginTop={1}>
+const SectionTitle = ({
+  marginTop = 1,
+  children,
+}: {
+  marginTop?: number;
+  children?: ReactNode;
+}) => (
+  <box marginTop={marginTop}>
     <text fg={C.text} attributes={1}>
       {children}
     </text>
   </box>
 );
 
-type StatsTabName = 'session' | 'activity' | 'efficiency';
-const TABS: Array<{ name: StatsTabName; label: string }> = [
-  { name: 'session', label: 'Session' },
-  { name: 'activity', label: 'Activity' },
-  { name: 'efficiency', label: 'Efficiency' },
-];
-
 export function OpenTuiStatsDialog(props: {
   config: Config | null | undefined;
   onClose: () => void;
+  /** Called when pressing ↑ at the top of the scrollable body in embedded mode. */
+  onReturnToTabs?: () => void;
   /** Embedded hosts pass false while their own focus zone owns the keys. */
   isFocused?: boolean;
-  /** The popup region's row budget; the stats body does not window, so it is ignored. */
+  /** Omit outer border when embedded inside SettingsDialog. */
+  embedded?: boolean;
+  availableHeight?: number;
+  /** The popup region's row budget; when set, caps the body height to prevent overflow. */
   availableTerminalHeight?: number;
 }) {
-  const { config, onClose, isFocused = true } = props;
-  const [tab, setTabState] = useState<StatsTabName>('session');
+  const {
+    config,
+    onClose,
+    onReturnToTabs,
+    isFocused = true,
+    embedded = false,
+    availableHeight,
+    availableTerminalHeight,
+  } = props;
+  const [hoveredTab, setHoveredTab] = useState<StatsTab | null>(null);
+  const [selectedTab, setTabState] = useState<StatsTab>('session');
+  const usage = useSubscriptionUsage(
+    config?.getAuthType?.(),
+    selectedTab === 'usage',
+  );
+  const tabs = statsTabs(!!usage);
+  const tab = selectedTab === 'usage' && !usage ? 'session' : selectedTab;
   // A held Tab hands the whole burst to the handler from the last render, so
   // the cycle must read where the previous key of the burst landed.
   const tabRef = useRef(tab);
   tabRef.current = tab;
-  const setTab = (next: StatsTabName) => {
+  const scrollRef = useRef<ScrollBoxRenderable | null>(null);
+  const setTab = (next: StatsTab) => {
     tabRef.current = next;
     setTabState(next);
+    scrollRef.current?.scrollTo(0);
   };
   // Re-render on every telemetry update so stats stay live while the dialog
   // is open (ink re-renders via SessionStatsProvider's update event).
@@ -145,8 +184,21 @@ export function OpenTuiStatsDialog(props: {
   useKeyboard((key) => {
     if (!isFocused) return;
     const original = toOriginalKey(key);
+    if (original.name === 'down' || original.name === 'j') {
+      scrollRef.current?.scrollBy(1);
+      return;
+    }
+    if (original.name === 'up' || original.name === 'k') {
+      const top = scrollRef.current?.scrollTop ?? 0;
+      if (top > 0) {
+        scrollRef.current?.scrollBy(-1);
+      } else if (original.name === 'up') {
+        onReturnToTabs?.();
+      }
+      return;
+    }
     if (original.name === 'tab') {
-      const order = TABS.map((t) => t.name);
+      const order = tabs.map((t) => t.tab);
       const idx = order.indexOf(tabRef.current);
       setTab(
         order[(idx + (original.shift ? -1 : 1) + order.length) % order.length],
@@ -182,226 +234,341 @@ export function OpenTuiStatsDialog(props: {
   });
   const SERIES_COLORS = getSeriesColors();
 
-  return (
-    <box
-      flexDirection="column"
-      border
-      borderColor={C.dim}
-      paddingLeft={2}
-      paddingRight={2}
-      paddingTop={1}
-      paddingBottom={1}
-      // A shrinkable frame lets a short region squeeze its text rows to zero
-      // and paint them over each other; staying natural height keeps the rows
-      // contiguous for the region's clip to cut at the tail, as ink does for
-      // /stats. The clip cuts child text but not the frame's own border
-      // strokes, so a frame taller than the region still paints its border
-      // past it, and a body with an explicit height windows itself from the
-      // region budget instead of relying on the clip (Decision 71).
-      flexShrink={0}
-    >
+  const { width: termWidth } = useTerminalDimensions();
+  const activeTabBg = C.text === '' ? undefined : C.bg ? '#ECEAF8' : '#252236';
+  const effectiveHeight = availableHeight ?? availableTerminalHeight;
+  const chromeRows = (embedded ? 0 : 4) + 4;
+  const bodyMaxHeight =
+    effectiveHeight != null
+      ? Math.max(3, effectiveHeight - chromeRows)
+      : undefined;
+  const bodyWidth = embedded
+    ? Math.max(10, dialogAreaWidth(termWidth) - 4)
+    : Math.max(10, dialogAreaWidth(termWidth) - 6);
+  const isWide = bodyWidth >= WIDE_TWO_COL_MIN_WIDTH;
+  const leftColWidth = isWide
+    ? Math.min(42, Math.floor((bodyWidth - 3) / 2))
+    : undefined;
+  const leftLabelW = isWide ? 18 : 26;
+  const leftSubLabelW = leftLabelW - 2;
+  const rightLabelW = isWide ? 26 : 26;
+  const rightSubLabelW = rightLabelW - 2;
+  const modelEntries = Object.entries(metrics.models);
+
+  const interactionBlock = (
+    <box flexDirection="column">
+      <SectionTitle marginTop={isWide ? 0 : 1}>
+        Interaction Summary
+      </SectionTitle>
+      <Row label="Tool Calls:" labelWidth={leftLabelW}>
+        <box flexDirection="row">
+          <text fg={C.text}>{`${metrics.tools.totalCalls} ( `}</text>
+          <text fg={C.green}>{`● ${metrics.tools.totalSuccess}`}</text>
+          <text fg={C.text}> </text>
+          <text fg={C.red}>{`× ${metrics.tools.totalFail}`}</text>
+          <text fg={C.text}>{' )'}</text>
+        </box>
+      </Row>
+      <Row label="Success Rate:" labelWidth={leftLabelW}>
+        <text fg={successColor}>{`${computed.successRate.toFixed(1)}%`}</text>
+      </Row>
+      {(metrics.files.totalLinesAdded > 0 ||
+        metrics.files.totalLinesRemoved > 0) && (
+        <Row label="Code Changes:" labelWidth={leftLabelW}>
+          <box flexDirection="row">
+            <text fg={C.green}>{`+${metrics.files.totalLinesAdded}`}</text>
+            <text fg={C.text}> </text>
+            <text fg={C.red}>{`-${metrics.files.totalLinesRemoved}`}</text>
+          </box>
+        </Row>
+      )}
+    </box>
+  );
+
+  const performanceBlock = (
+    <box flexDirection="column">
+      <SectionTitle>Performance</SectionTitle>
+      <Row label="Wall Time:" labelWidth={leftLabelW}>
+        <text fg={C.text}>{formatDuration(wallDuration)}</text>
+      </Row>
+      <Row label="Agent Active:" labelWidth={leftLabelW}>
+        <text fg={C.text}>{formatDuration(computed.agentActiveTime)}</text>
+      </Row>
+      <SubRow label="API Time:" labelWidth={leftSubLabelW}>
+        <box flexDirection="row">
+          <text fg={C.text}>{formatDuration(computed.totalApiTime)}</text>
+          <text fg={C.dim}>{` (${computed.apiTimePercent.toFixed(1)}%)`}</text>
+        </box>
+      </SubRow>
+      <SubRow label="Tool Time:" labelWidth={leftSubLabelW}>
+        <box flexDirection="row">
+          <text fg={C.text}>{formatDuration(computed.totalToolTime)}</text>
+          <text fg={C.dim}>{` (${computed.toolTimePercent.toFixed(1)}%)`}</text>
+        </box>
+      </SubRow>
+    </box>
+  );
+
+  const tokensBlock = (
+    <box flexDirection="column">
+      <SectionTitle>Tokens</SectionTitle>
+      <Row label="Input:" labelWidth={leftLabelW}>
+        <text fg={C.yellow}>{totalInput.toLocaleString()}</text>
+      </Row>
+      <Row label="Output:" labelWidth={leftLabelW}>
+        <text fg={C.yellow}>{totalOutput.toLocaleString()}</text>
+      </Row>
+      {totalCached > 0 && (
+        <Row label="Cached:" labelWidth={leftLabelW}>
+          <text fg={C.green}>
+            {`${totalCached.toLocaleString()} (${cacheRate.toFixed(1)}%)`}
+          </text>
+        </Row>
+      )}
+    </box>
+  );
+
+  const generationBlock = lastGeneration ? (
+    <box flexDirection="column">
+      <SectionTitle marginTop={isWide ? 0 : 1}>
+        {'Generation Metrics (Latest Request)'}
+      </SectionTitle>
+      <Row label="Model:" labelWidth={rightLabelW}>
+        <text fg={C.text} wrapMode="none">
+          {lastGeneration.model}
+        </text>
+      </Row>
+      <Row label="TTFT:" labelWidth={rightLabelW}>
+        <text fg={C.text}>{formatDuration(lastGeneration.ttftMs)}</text>
+      </Row>
+      <Row label="Generation Time:" labelWidth={rightLabelW}>
+        <text fg={C.text}>
+          {formatDuration(lastGeneration.generationDurationMs)}
+        </text>
+      </Row>
+      <Row label="Output (incl. Reasoning):" labelWidth={rightLabelW}>
+        <text fg={C.text}>{lastGeneration.outputTokens.toLocaleString()}</text>
+      </Row>
+      <Row label="TPS:" labelWidth={rightLabelW}>
+        <text fg={C.text}>
+          {lastTps === undefined ? '—' : `${lastTps.toFixed(1)} tok/s`}
+        </text>
+      </Row>
+      <SubRow label="Requests:" labelWidth={rightSubLabelW}>
+        <text fg={C.text}>{generation?.timedRequests}</text>
+      </SubRow>
+      <SubRow label="Average TTFT:" labelWidth={rightSubLabelW}>
+        <text fg={C.text}>
+          {averageTtft === undefined ? '—' : formatDuration(averageTtft)}
+        </text>
+      </SubRow>
+      <SubRow label="Session TPS:" labelWidth={rightSubLabelW}>
+        <text fg={C.text}>
+          {sessionTps === undefined ? '—' : `${sessionTps.toFixed(1)} tok/s`}
+        </text>
+      </SubRow>
+    </box>
+  ) : null;
+
+  const modelsBlock =
+    modelEntries.length > 0 ? (
+      <box flexDirection="column">
+        <SectionTitle marginTop={isWide && !lastGeneration ? 0 : 1}>
+          Models
+        </SectionTitle>
+        {modelEntries.map(([name, m], i) => (
+          <box key={name} flexDirection="row">
+            <text fg={SERIES_COLORS[i % SERIES_COLORS.length]}>
+              {`${ICON.CIRCLE_FILLED} `}
+            </text>
+            <text fg={C.text}>{`${name} `}</text>
+            <text fg={C.dim}>
+              {`${m.api.totalRequests} reqs · in=${fmtTokens(m.tokens.prompt)} · out=${fmtTokens(m.tokens.candidates)}`}
+            </text>
+          </box>
+        ))}
+      </box>
+    ) : null;
+
+  const footerHint = !isFocused
+    ? embedded
+      ? '↓ focus & scroll · ←/→ switch tabs · esc close'
+      : 'tab · esc'
+    : bodyMaxHeight != null
+      ? '↑↓ scroll · tab · esc'
+      : 'tab · esc';
+
+  const content = (
+    <>
       {/* Tab bar */}
       <box flexDirection="row">
-        {TABS.map((t) => {
-          const active = t.name === tab;
+        {tabs.map((tabItem) => {
+          const active = tabItem.tab === tab;
+          const hovered = hoveredTab === tabItem.tab;
           return (
-            <box key={t.name} marginLeft={t.name === 'session' ? 0 : 1}>
-              <text
-                id={
-                  active
-                    ? 'screen-reader-selected-tab'
-                    : 'screen-reader-unselected-tab'
-                }
-                fg={active ? '#1e1e2e' : C.text}
-                bg={active ? C.accent : undefined}
-              >
-                {` ${t.label} `}
-              </text>
+            <box
+              key={tabItem.tab}
+              marginLeft={tabItem.tab === 'session' ? 0 : 1}
+              backgroundColor={
+                active ? activeTabBg : hovered ? C.hover : undefined
+              }
+              onMouseOver={() => setHoveredTab(tabItem.tab)}
+              onMouseOut={() =>
+                setHoveredTab((cur) => (cur === tabItem.tab ? null : cur))
+              }
+              onMouseUp={() => setTab(tabItem.tab)}
+            >
+              {active ? (
+                <box flexDirection="row">
+                  <text fg={C.accent}>{'▏'}</text>
+                  <text
+                    id="screen-reader-selected-tab"
+                    fg={C.text}
+                    attributes={1}
+                  >
+                    {` ${tabItem.label()} `}
+                  </text>
+                </box>
+              ) : (
+                <text
+                  id="screen-reader-unselected-tab"
+                  fg={hovered ? C.text : C.dim}
+                >
+                  {` ${tabItem.label()} `}
+                </text>
+              )}
             </box>
           );
         })}
       </box>
       <box height={1} />
-
-      {tab !== 'session' ? (
-        <box flexDirection="column">
-          <SectionTitle>
-            {tab === 'activity'
-              ? 'Activity (this session)'
-              : 'Efficiency (this session)'}
-          </SectionTitle>
-          <Row label="Requests:">
-            <text fg={C.text}>
-              {Object.values(metrics.models)
-                .reduce((s, m) => s + m.api.totalRequests, 0)
-                .toLocaleString()}
-            </text>
-          </Row>
-          <Row label="Input:">
-            <text fg={C.yellow}>{totalInput.toLocaleString()}</text>
-          </Row>
-          <Row label="Output:">
-            <text fg={C.yellow}>{totalOutput.toLocaleString()}</text>
-          </Row>
-          {totalCached > 0 && (
-            <Row label="Cached:">
-              <text fg={C.green}>
-                {`${totalCached.toLocaleString()} (${cacheRate.toFixed(1)}%)`}
-              </text>
-            </Row>
-          )}
-          <SectionTitle>Models</SectionTitle>
-          {Object.entries(metrics.models).map(([name, m], i) => (
-            <box key={name} flexDirection="row">
-              <text fg={SERIES_COLORS[i % SERIES_COLORS.length]}>
-                {`${ICON.CIRCLE_FILLED} `}
-              </text>
-              <text fg={C.text}>{`${name} `}</text>
-              <text fg={C.dim}>
-                {`${m.api.totalRequests} reqs · in=${fmtTokens(m.tokens.prompt)} · out=${fmtTokens(m.tokens.candidates)}`}
-              </text>
-            </box>
-          ))}
-        </box>
-      ) : (
-        <box flexDirection="column">
-          <Row label="Session ID:">
-            <text fg={C.text}>{sessionId ?? 'n/a'}</text>
-          </Row>
-
-          <SectionTitle>Interaction Summary</SectionTitle>
-          <Row label="Tool Calls:">
-            <box flexDirection="row">
-              <text fg={C.text}>{`${metrics.tools.totalCalls} ( `}</text>
-              <text fg={C.green}>{`✓ ${metrics.tools.totalSuccess}`}</text>
-              <text fg={C.text}> </text>
-              <text fg={C.red}>{`✗ ${metrics.tools.totalFail}`}</text>
-              <text fg={C.text}>{' )'}</text>
-            </box>
-          </Row>
-          <Row label="Success Rate:">
-            <text
-              fg={successColor}
-            >{`${computed.successRate.toFixed(1)}%`}</text>
-          </Row>
-          {(metrics.files.totalLinesAdded > 0 ||
-            metrics.files.totalLinesRemoved > 0) && (
-            <Row label="Code Changes:">
-              <box flexDirection="row">
-                <text fg={C.green}>{`+${metrics.files.totalLinesAdded}`}</text>
-                <text fg={C.text}> </text>
-                <text fg={C.red}>{`-${metrics.files.totalLinesRemoved}`}</text>
+      <scrollbox
+        ref={(el) => {
+          scrollRef.current = el as ScrollBoxRenderable | null;
+        }}
+        flexDirection="column"
+        flexShrink={1}
+        maxHeight={bodyMaxHeight}
+        focusable={false}
+      >
+        {tab === 'usage' ? (
+          <box flexDirection="column" paddingLeft={1}>
+            {usage?.map(([label, value], index) => (
+              <box key={label} marginTop={index === 2 ? 1 : 0}>
+                <Row label={value ? `${label}:` : label}>
+                  <text fg={C.text}>{value}</text>
+                </Row>
               </box>
-            </Row>
-          )}
-
-          <SectionTitle>Performance</SectionTitle>
-          <Row label="Wall Time:">
-            <text fg={C.text}>{formatDuration(wallDuration)}</text>
-          </Row>
-          <Row label="Agent Active:">
-            <text fg={C.text}>{formatDuration(computed.agentActiveTime)}</text>
-          </Row>
-          <SubRow label="API Time:">
-            <box flexDirection="row">
-              <text fg={C.text}>{formatDuration(computed.totalApiTime)}</text>
-              <text
-                fg={C.dim}
-              >{` (${computed.apiTimePercent.toFixed(1)}%)`}</text>
-            </box>
-          </SubRow>
-          <SubRow label="Tool Time:">
-            <box flexDirection="row">
-              <text fg={C.text}>{formatDuration(computed.totalToolTime)}</text>
-              <text
-                fg={C.dim}
-              >{` (${computed.toolTimePercent.toFixed(1)}%)`}</text>
-            </box>
-          </SubRow>
-
-          {lastGeneration && (
-            <box flexDirection="column">
-              <SectionTitle>
-                {`Generation Metrics (Latest Request)`}
-              </SectionTitle>
-              <Row label="Model:">
-                <text fg={C.text}>{lastGeneration.model}</text>
-              </Row>
-              <Row label="TTFT:">
-                <text fg={C.text}>{formatDuration(lastGeneration.ttftMs)}</text>
-              </Row>
-              <Row label="Generation Time:">
-                <text fg={C.text}>
-                  {formatDuration(lastGeneration.generationDurationMs)}
-                </text>
-              </Row>
-              <Row label="Output (incl. Reasoning):">
-                <text fg={C.text}>
-                  {lastGeneration.outputTokens.toLocaleString()}
-                </text>
-              </Row>
-              <Row label="TPS:">
-                <text fg={C.text}>
-                  {lastTps === undefined ? '—' : `${lastTps.toFixed(1)} tok/s`}
-                </text>
-              </Row>
-              <SubRow label="Requests:">
-                <text fg={C.text}>{generation?.timedRequests}</text>
-              </SubRow>
-              <SubRow label="Average TTFT:">
-                <text fg={C.text}>
-                  {averageTtft === undefined
-                    ? '—'
-                    : formatDuration(averageTtft)}
-                </text>
-              </SubRow>
-              <SubRow label="Session TPS:">
-                <text fg={C.text}>
-                  {sessionTps === undefined
-                    ? '—'
-                    : `${sessionTps.toFixed(1)} tok/s`}
-                </text>
-              </SubRow>
-            </box>
-          )}
-
-          <SectionTitle>Tokens</SectionTitle>
-          <Row label="Input:">
-            <text fg={C.yellow}>{totalInput.toLocaleString()}</text>
-          </Row>
-          <Row label="Output:">
-            <text fg={C.yellow}>{totalOutput.toLocaleString()}</text>
-          </Row>
-          {totalCached > 0 && (
-            <Row label="Cached:">
-              <text fg={C.green}>
-                {`${totalCached.toLocaleString()} (${cacheRate.toFixed(1)}%)`}
+            ))}
+          </box>
+        ) : tab !== 'session' ? (
+          <box flexDirection="column">
+            <SectionTitle>
+              {tab === 'activity'
+                ? 'Activity (this session)'
+                : 'Efficiency (this session)'}
+            </SectionTitle>
+            <Row label="Requests:">
+              <text fg={C.text}>
+                {Object.values(metrics.models)
+                  .reduce((s, m) => s + m.api.totalRequests, 0)
+                  .toLocaleString()}
               </text>
             </Row>
-          )}
-
-          {Object.keys(metrics.models).length > 0 && (
-            <box flexDirection="column">
-              <SectionTitle>Models</SectionTitle>
-              {Object.entries(metrics.models).map(([name, m], i) => (
-                <box key={name} flexDirection="row">
-                  <text fg={SERIES_COLORS[i % SERIES_COLORS.length]}>
-                    {`${ICON.CIRCLE_FILLED} `}
-                  </text>
-                  <text fg={C.text}>{`${name} `}</text>
-                  <text fg={C.dim}>
-                    {`${m.api.totalRequests} reqs · in=${fmtTokens(m.tokens.prompt)} · out=${fmtTokens(m.tokens.candidates)}`}
-                  </text>
+            <Row label="Input:">
+              <text fg={C.yellow}>{totalInput.toLocaleString()}</text>
+            </Row>
+            <Row label="Output:">
+              <text fg={C.yellow}>{totalOutput.toLocaleString()}</text>
+            </Row>
+            {totalCached > 0 && (
+              <Row label="Cached:">
+                <text fg={C.green}>
+                  {`${totalCached.toLocaleString()} (${cacheRate.toFixed(1)}%)`}
+                </text>
+              </Row>
+            )}
+            <SectionTitle>Models</SectionTitle>
+            {Object.entries(metrics.models).map(([name, m], i) => (
+              <box key={name} flexDirection="row">
+                <text fg={SERIES_COLORS[i % SERIES_COLORS.length]}>
+                  {`${ICON.CIRCLE_FILLED} `}
+                </text>
+                <text fg={C.text}>{`${name} `}</text>
+                <text fg={C.dim}>
+                  {`${m.api.totalRequests} reqs · in=${fmtTokens(m.tokens.prompt)} · out=${fmtTokens(m.tokens.candidates)}`}
+                </text>
+              </box>
+            ))}
+          </box>
+        ) : (
+          <box flexDirection="column">
+            <Row label="Session ID:" labelWidth={leftLabelW}>
+              <text fg={C.text}>{sessionId ?? 'n/a'}</text>
+            </Row>
+            {isWide ? (
+              <box flexDirection="row" marginTop={1} width="100%">
+                <box flexDirection="column" width={leftColWidth} flexShrink={0}>
+                  {interactionBlock}
+                  {performanceBlock}
+                  {tokensBlock}
                 </box>
-              ))}
-            </box>
-          )}
-        </box>
-      )}
+                {(generationBlock || modelsBlock) && (
+                  <box
+                    flexDirection="column"
+                    flexGrow={1}
+                    flexShrink={1}
+                    marginLeft={3}
+                  >
+                    {generationBlock}
+                    {modelsBlock}
+                  </box>
+                )}
+              </box>
+            ) : (
+              <>
+                {interactionBlock}
+                {performanceBlock}
+                {generationBlock}
+                {tokensBlock}
+                {modelsBlock}
+              </>
+            )}
+          </box>
+        )}
+      </scrollbox>
 
-      <box marginTop={1}>
-        <text fg={C.dim}>{'tab · esc'}</text>
+      <box marginTop={1} paddingLeft={tab === 'usage' ? 1 : 0}>
+        <text fg={C.dim}>{footerHint}</text>
       </box>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <box
+        flexDirection="column"
+        maxHeight={effectiveHeight}
+        overflow={effectiveHeight != null ? 'hidden' : undefined}
+        flexShrink={0}
+      >
+        {content}
+      </box>
+    );
+  }
+
+  return (
+    <box
+      flexDirection="column"
+      borderStyle="rounded"
+      borderColor={C.borderDefault}
+      paddingLeft={2}
+      paddingRight={2}
+      paddingTop={1}
+      paddingBottom={1}
+      flexShrink={0}
+    >
+      {content}
     </box>
   );
 }

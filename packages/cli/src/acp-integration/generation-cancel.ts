@@ -67,15 +67,16 @@ export function isExpectedGenerationAbort(
  */
 export async function runCancellableGeneration<
   TResult extends Record<string, unknown>,
+  TCancelled extends Record<string, unknown>,
 >(options: {
   controller: AbortController;
   timeoutMs: number;
   label: string;
-  cancelledFields: Record<string, unknown>;
+  cancelledFields: TCancelled;
   logger: { debug: (message: string) => void };
   run: (signal: AbortSignal) => Promise<TResult>;
   onCleanup: () => void;
-}): Promise<Record<string, unknown>> {
+}): Promise<TResult | (TCancelled & { cancelled: true })> {
   const signal = AbortSignal.any([
     options.controller.signal,
     AbortSignal.timeout(options.timeoutMs),

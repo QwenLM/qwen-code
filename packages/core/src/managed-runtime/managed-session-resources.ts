@@ -18,13 +18,14 @@ import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 import {
   assertManagedBranchRecord,
-  assertManagedSessionDurableRef,
   ManagedSessionRecordError,
+  ManagedSessionResourceUnreadableError,
   parseManagedSessionRecordJson,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
   type ManagedSessionKey,
 } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
 import type { ManagedSessionResourceStore } from './managed-session-storage.js';
 
 export const MANAGED_SESSION_RESOURCE_LIMITS = Object.freeze({
@@ -247,7 +248,7 @@ export class LocalManagedSessionResourceStore
     } catch (cause) {
       if (cause instanceof ManagedSessionRecordError) throw cause;
       if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new ManagedSessionRecordError(
+        throw new ManagedSessionResourceUnreadableError(
           `resource ${ref.resourceId} is not present for session ${this.sessionKey.sessionId}.`,
         );
       }
@@ -268,14 +269,14 @@ export class LocalManagedSessionResourceStore
     } catch (cause) {
       if (cause instanceof ManagedSessionRecordError) throw cause;
       if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new ManagedSessionRecordError(
+        throw new ManagedSessionResourceUnreadableError(
           `resource ${ref.resourceId} is not present for session ${this.sessionKey.sessionId}.`,
         );
       }
       throw cause;
     }
     if (size !== ref.byteLength) {
-      throw new ManagedSessionRecordError(
+      throw new ManagedSessionResourceUnreadableError(
         `resource ${ref.resourceId} is ${size} bytes on disk where ${ref.byteLength} was recorded.`,
       );
     }
@@ -284,7 +285,7 @@ export class LocalManagedSessionResourceStore
       handle = await openNoFollow(target);
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new ManagedSessionRecordError(
+        throw new ManagedSessionResourceUnreadableError(
           `resource ${ref.resourceId} is not present for session ${this.sessionKey.sessionId}.`,
         );
       }
@@ -312,13 +313,13 @@ export class LocalManagedSessionResourceStore
       await handle.close();
     }
     if (bytes.byteLength !== ref.byteLength) {
-      throw new ManagedSessionRecordError(
+      throw new ManagedSessionResourceUnreadableError(
         `resource ${ref.resourceId} is ${bytes.byteLength} bytes where ${ref.byteLength} was recorded.`,
       );
     }
     const digest = createHash('sha256').update(bytes).digest('hex');
     if (digest !== ref.digest) {
-      throw new ManagedSessionRecordError(
+      throw new ManagedSessionResourceUnreadableError(
         `resource ${ref.resourceId} does not match its recorded digest.`,
       );
     }
@@ -336,7 +337,7 @@ export class LocalManagedSessionResourceStore
  * stand in for a resumable state; Harness state is never decoded as a record.
  */
 export async function readManagedBranchCheckpoint(
-  event: ManagedSessionEvent,
+  event: ManagedSessionEvent | ManagedSessionEventOutline,
   resources: ManagedSessionResourceStore | undefined,
   checkpointSequence: (id: string) => number | undefined,
   committedSequence: number,
@@ -347,10 +348,8 @@ export async function readManagedBranchCheckpoint(
       'a resource store is required to classify checkpoints.',
     );
   }
-  const ref = assertManagedSessionDurableRef(
-    event.payload['stateRef'],
-    'checkpoint state',
-  );
+  // Parsing the event already validated the ref.
+  const ref = event.payload['stateRef'] as unknown as ManagedSessionDurableRef;
   const branch = ref.kind === 'managed-branch-checkpoint';
   if (
     ref.schemaVersion !== 1 ||

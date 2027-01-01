@@ -8,17 +8,74 @@ import type {
   DaemonGitHubPrDecision,
   DaemonGitHubPrDecisionResponse,
   DaemonGitHubPullRequestFiles,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import type {
   PrDiscussionData,
   PrDiscussionResponse,
 } from '../components/pr-panel/pr-discussion-types.js';
+import type {
+  PrFileDiffData,
+  PrFileDiffResponse,
+} from '../components/pr-panel/pr-file-diff-types.js';
 
 export const SAMPLE_NOW_SECONDS = 1_800_000_000;
 export const SAMPLE_PR_URL = 'https://github.com/org/repo/pull/108';
 export const SAMPLE_HEAD_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
 const isoAgo = (sec: number) =>
   new Date((SAMPLE_NOW_SECONDS - sec) * 1000).toISOString();
+
+export function makeStackedPrSessions(): DaemonSessionSummary[] {
+  const stack = [
+    [101, 'feat/parent', 'main'],
+    [108, 'feat/child', 'feat/parent'],
+    [109, 'feat/next', 'feat/child'],
+  ] as const;
+  return stack.map(
+    ([number, headRefName, baseRefName]) =>
+      ({
+        sessionId: `session-${number}`,
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number,
+            url: `https://github.com/org/repo/pull/${number}`,
+            state: 'open',
+            headRefName,
+            baseRefName,
+          },
+        ],
+      }) as DaemonSessionSummary,
+  );
+}
+
+export function makePromotionPrSessions(
+  branch = 'stable',
+): DaemonSessionSummary[] {
+  const rows = [
+    ['s-promotion', 101, 'merged', branch, 'production'],
+    ['s-displayed', 108, 'open', 'feat/child', branch],
+  ] as const;
+  return rows.map(
+    ([sessionId, number, state, headRefName, baseRefName]) =>
+      ({
+        sessionId,
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number,
+            url:
+              number === 108
+                ? SAMPLE_PR_URL
+                : `https://github.com/org/repo/pull/${number}`,
+            state,
+            headRefName,
+            baseRefName,
+          },
+        ],
+      }) as DaemonSessionSummary,
+  );
+}
 
 const sampleDecision = (
   o: Partial<DaemonGitHubPrDecision> = {},
@@ -179,6 +236,34 @@ export const makeSampleDiscussionResponse = (
   workspaceCwd: '/repo',
   fetchedAt: SAMPLE_NOW_SECONDS * 1000,
   discussion: makeSampleDiscussion(o),
+});
+
+export const makeSampleFileDiffResponse = (
+  fileOverrides: Partial<PrFileDiffData> = {},
+  envelopeOverrides: Partial<PrFileDiffResponse> = {},
+): PrFileDiffResponse => ({
+  v: 1,
+  workspaceCwd: '/repo',
+  prNumber: 108,
+  headSha: SAMPLE_HEAD_SHA,
+  fetchedAt: SAMPLE_NOW_SECONDS * 1000,
+  file: {
+    path: 'packages/web-shell/modified.ts',
+    status: 'modified',
+    additions: 2,
+    deletions: 1,
+    changes: 3,
+    patch: [
+      '@@ -10,4 +10,5 @@ export function demo() {',
+      ' const keep = true;',
+      '-const oldValue = 1;',
+      '+const newValue = 2;',
+      '+export const extra = 3;',
+    ].join('\n'),
+    blobUrl: `https://github.com/org/repo/blob/${SAMPLE_HEAD_SHA}/packages%2Fweb-shell%2Fmodified.ts`,
+    ...fileOverrides,
+  },
+  ...envelopeOverrides,
 });
 
 export function setControlValue(

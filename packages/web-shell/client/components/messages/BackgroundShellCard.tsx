@@ -18,6 +18,7 @@ import { formatShellTaskSummary } from '../composer/composerTaskHelpers';
 import { sanitizeControlChars } from './toolFormatting';
 import {
   isBackgroundShellBannerLine,
+  isBackgroundShellGuidanceLine,
   isBackgroundShellOutputFileLine,
   isBackgroundShellPidLine,
   parseBackgroundShellMeta,
@@ -41,6 +42,7 @@ const OUTPUT_ID_RE = /^id:\s*(\S+)\s*$/;
 const OUTPUT_STATUS_FILE_RE = /^status file:\s*(.+)$/i;
 
 const isCliNoiseLine = (line: string): boolean =>
+  isBackgroundShellGuidanceLine(line) ||
   OUTPUT_CLI_NOISE_PATTERNS.some((pattern) => pattern.test(line));
 
 const isEnvelopeLine = (line: string): boolean =>

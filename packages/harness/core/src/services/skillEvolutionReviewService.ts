@@ -34,7 +34,7 @@ import {
 import type { Message as TranscriptMessage } from '../protocol/transcript/message.js';
 import { getAssistantTextBlocks } from '../protocol/transcript/message-utils.js';
 import type { BusinessInfo } from '../qoder/business-info.js';
-import { buildForkContextMessages } from '../utils/forkContextUtils.js';
+import { buildForkContextWithInstructionBudget } from '../utils/forkContextUtils.js';
 import { buildModelProjectionOptions } from '../utils/modelProjectionOptions.js';
 import {
   getForkCompletionBillingTelemetry,
@@ -236,18 +236,23 @@ function createSkillEvolutionForkRunner(
     config.getCacheSafeQuerySnapshot?.() ??
     undefined;
   const forkModel = parentSnapshot?.model ?? config.getModel();
+  const forkContext = parentSnapshot
+    ? {
+        forkContextMessages: parentSnapshot.forkContextMessages,
+        projectInstructionRemainingBytes:
+          parentSnapshot.projectInstructionRemainingBytes,
+      }
+    : buildForkContextWithInstructionBudget(
+        ctx.messages,
+        config.getMemoryContextManager?.()?.getUserContext(),
+        buildModelProjectionOptions(config, forkModel),
+      );
   const base = {
     config,
     parentSelection: parentSnapshot?.modelResolution,
     sessionId: config.getSessionId(),
     systemPrompt: parentSnapshot?.systemPrompt ?? ctx.systemPrompt ?? [],
-    forkContextMessages:
-      parentSnapshot?.forkContextMessages ??
-      buildForkContextMessages(
-        ctx.messages,
-        config.getMemoryContextManager?.()?.getUserContext(),
-        buildModelProjectionOptions(config, forkModel),
-      ),
+    ...forkContext,
     ...(parentSnapshot
       ? {
           maxOutputTokens: parentSnapshot.maxOutputTokens,

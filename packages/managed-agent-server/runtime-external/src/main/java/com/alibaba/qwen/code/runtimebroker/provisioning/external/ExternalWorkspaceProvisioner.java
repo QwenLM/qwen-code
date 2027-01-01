@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -63,6 +64,9 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
      */
     private static final Set<String> EVIDENCE_KEYS =
             Set.of("storageRef", "mountRoot", "continuity");
+    private static final Set<String> TERMINATION_KEYS =
+            Set.of("provisionRequestId", "runtimeIncarnation", "terminationId");
+    private static final int MAX_TERMINATION_ID = 128;
     private final ExternalStorageRegistry registry;
     private final ExternalRuntimeClient client;
     private final String provider;
@@ -223,6 +227,9 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             throw new RuntimeBrokerException(503, "runtime_external_unavailable",
                     "Original Workspace readiness is unknown.", true);
         }
+        if (observed.getStopEvidence() != null) {
+            throw terminated();
+        }
         var lease = binding.getLease();
         if (observed.getOutcome() != RuntimeObservation.Outcome.READY
                 || !binding.getResourceHandle().equals(observed.getHandle())
@@ -257,6 +264,21 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
         } catch (RuntimeException invalid) {
             return false;
         }
+    }
+
+    @Override
+    public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        if (binding.getState() != RuntimeBindingRecord.State.DRAINING || !binding.isDrainRequested()
+                || !WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())) {
+            throw refuse("workspace_close_identity_unverified", "External file drain is not authorized.");
+        }
+        var storage = (Map<?, ?>) validatedSavedBoot(binding).get("storage");
+        long revision = ((Number) storage.get("registrationRevision")).longValue();
+        return transport.recoverExternalFileDrain(binding.getLease(), binding.getRequest(),
+                binding.getProvisionSeed(), revision).thenApply(confirmed -> confirmed
+                        ? new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                                binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(), Instant.now())
+                        : null);
     }
 
     @Override
@@ -359,6 +381,11 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
         // would otherwise be read as ephemeral. It also needs positive
         // publication readiness, which the files lane never asks for.
         boolean shell = WorkspaceExecutionProfile.isExternalShellRequest(request);
+        // Only durable storage outlives the Worker, so only there may another Worker follow.
+        if (reported == null && response.get("termination") != null && "GONE".equals(response.get("state"))
+                && !registered.ephemeral() && supportsReattach(request)) {
+            return terminated(request, seed, handle, response.get("termination"));
+        }
         if (registered.ephemeral()) {
             if (shell) {
                 throw refuse("external_shell_storage_required",
@@ -451,6 +478,29 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
         // dispatch itself already refuses honestly against a closed channel.
         return publicationReady(request, seed, observed, registered.registrationRevision())
                 ? observed : RuntimeObservation.unknown(handle);
+    }
+
+    /** The provider states that nothing of this exact Worker can write any more; a record about another one is a conflict. */
+    private static RuntimeObservation terminated(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeResourceHandle handle, Object reported) {
+        if (!(reported instanceof Map<?, ?> termination)
+                || !termination.keySet().equals(TERMINATION_KEYS)
+                || !seed.getProvisionRequestId().equals(termination.get("provisionRequestId"))
+                || !seed.getGatewayIncarnation().equals(termination.get("runtimeIncarnation"))
+                || !(termination.get("terminationId") instanceof String id)
+                || id.isBlank() || id.length() > MAX_TERMINATION_ID) {
+            throw conflict();
+        }
+        return RuntimeObservation.notFound(
+                evidence(request, seed, handle, id, RuntimeRecoveryEvidence.Fact.JOURNAL_LOST),
+                evidence(request, seed, handle, id, RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED));
+    }
+
+    private static RuntimeRecoveryEvidence evidence(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeResourceHandle handle, String terminationId, RuntimeRecoveryEvidence.Fact fact) {
+        return new RuntimeRecoveryEvidence(terminationId, fact, RuntimeRecoveryEvidence.PROVIDER_TERMINATION,
+                Instant.now(), request.getStorageId(), seed.getProvisionRequestId(), seed.getProvisionalRuntimeId(),
+                seed.getGatewayIncarnation(), seed.getLeaseId(), seed.getEpoch(), handle);
     }
 
     private boolean publicationReady(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,

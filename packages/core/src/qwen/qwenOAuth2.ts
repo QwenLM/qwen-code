@@ -20,6 +20,8 @@ import {
   SharedTokenManager,
   TokenManagerError,
   TokenError,
+  cachedCredentialErrorMessage,
+  withQwenCredentialWriteLock,
 } from './sharedTokenManager.js';
 import { Storage } from '../config/storage.js';
 
@@ -94,11 +96,12 @@ function createTokenRefreshNetworkError(
   timedOut: boolean,
 ): Error {
   const prefix = timedOut ? 'Token refresh timeout' : 'Token refresh failed';
-  return new Error(
+  return new TokenManagerError(
+    TokenError.NETWORK_ERROR,
     `${prefix}: ${formatFetchErrorForUser(error, {
       url: QWEN_OAUTH_TOKEN_ENDPOINT,
     })}`,
-    { cause: error },
+    error,
   );
 }
 
@@ -540,7 +543,7 @@ export class QwenOAuth2Client implements IQwenOAuth2Client {
         }
         // Handle 400/401 errors which indicate refresh token expiry or invalidity
         if (response.status === 400 || response.status === 401) {
-          await clearQwenCredentials();
+          // The manager checks for a newer login before deleting credentials.
           throw new CredentialsClearRequiredError(
             "Refresh token expired or invalid. Please use '/auth' to re-authenticate.",
             { status: response.status, response: errorData },
@@ -636,6 +639,10 @@ export async function getQwenOAuthClient(
     client.setCredentials(credentials);
     return client;
   } catch (error: unknown) {
+    if (options?.requireCachedCredentials !== false) {
+      throw new Error(cachedCredentialErrorMessage(error), { cause: error });
+    }
+
     // Handle specific token manager errors
     if (error instanceof TokenManagerError) {
       switch (error.type) {
@@ -659,14 +666,6 @@ export async function getQwenOAuthClient(
       }
     }
 
-    if (options?.requireCachedCredentials) {
-      throw new Error(
-        'Qwen OAuth credentials expired. Please use /auth to re-authenticate with qwen-oauth.',
-      );
-    }
-
-    // If we couldn't obtain valid credentials via SharedTokenManager, fall back to
-    // interactive device authorization (unless explicitly forbidden above).
     const result = await authWithQwenDeviceFlow(client, config);
     if (!result.success) {
       // Only emit timeout event if the failure reason is actually timeout
@@ -1173,7 +1172,10 @@ export async function cacheQwenCredentials(
       // Atomic rename. Replaces any existing file at `filePath` in
       // a single inode swap; readers either see the old creds or
       // the new creds, never a partial mix.
-      await fs.rename(tempPath, filePath);
+      await withQwenCredentialWriteLock(filePath, () => {
+        opts?.signal?.throwIfAborted();
+        return fs.rename(tempPath, filePath);
+      });
     } catch (writeErr) {
       // Best-effort cleanup of the temp file — if rename succeeded
       // there's nothing to clean (path no longer points anywhere);
@@ -1237,22 +1239,22 @@ export async function cacheQwenCredentials(
  * Clear cached Qwen credentials from disk
  * This is useful when credentials have expired or need to be reset
  */
-export async function clearQwenCredentials(): Promise<void> {
+export async function clearQwenCredentials(options?: {
+  throwOnError?: boolean;
+}): Promise<void> {
   try {
     const filePath = getQwenCachedCredentialPath();
-    await fs.unlink(filePath);
+    await withQwenCredentialWriteLock(filePath, () => fs.unlink(filePath));
     debugLogger.debug('Cached Qwen credentials cleared successfully.');
   } catch (error: unknown) {
-    // If file doesn't exist or can't be deleted, we consider it cleared
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      // File doesn't exist, already cleared
       return;
     }
-    // Log other errors but don't throw - clearing credentials should be non-critical
     debugLogger.warn(
       'Warning: Failed to clear cached Qwen credentials:',
       error,
     );
+    if (options?.throwOnError) throw error;
   } finally {
     // Also clear SharedTokenManager in-memory cache to prevent stale credentials
     // from being reused within the same process after the file is removed.

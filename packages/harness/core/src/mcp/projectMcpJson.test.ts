@@ -5,10 +5,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
 import {
   clearProjectMcpJsonCache,
   loadProjectMcpJson,
@@ -82,5 +89,23 @@ describe('project MCP configuration', () => {
     expect(loadProjectMcpJson(directory)).toHaveProperty('server');
   });
 
+  it('rejects a project write when the MCP file aliases the user settings file', () => {
+    const userFile = join(directory, 'user-settings.json');
+    const mcpFile = join(directory, '.mcp.json');
+    const original = '{"mcpServers":{}}\n';
+    writeFileSync(userFile, original);
+    linkSync(userFile, mcpFile);
+    const userSettingsPath = vi.spyOn(Storage, 'getGlobalSettingsPath');
+    userSettingsPath.mockReturnValue(userFile);
 
+    try {
+      expect(() =>
+        writeProjectMcpJson(directory, { server: { command: 'node' } }),
+      ).toThrow('outside its write scope');
+      expect(readFileSync(userFile, 'utf8')).toBe(original);
+      expect(readFileSync(mcpFile, 'utf8')).toBe(original);
+    } finally {
+      userSettingsPath.mockRestore();
+    }
+  });
 });

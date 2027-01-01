@@ -24,9 +24,37 @@ export {
   initializeTelemetry,
   shutdownTelemetry,
   forceFlushMetrics,
+  forceFlushTraces,
   refreshSessionContext,
   isTelemetrySdkInitialized,
 } from './sdk.js';
+export {
+  aggregatePerRequestTelemetry,
+  accumulateGenerationTiming,
+  classifyRequestFailureKind,
+  createEmptyRequestGenerationTotals,
+  DEFAULT_ATTEMPT_WINDOW_CAP,
+  DEFAULT_FAILURE_SAMPLE_CAP,
+  DEFAULT_TIMING_SAMPLE_CAP,
+  LEGACY_MIN_THROUGHPUT_WINDOW_MS,
+  managedModelTelemetryKey,
+  type AggregatedFailureSample,
+  type AggregatedModelFailures,
+  type AggregatedTimingSample,
+  type AggregatePerRequestTelemetryOptions,
+  type OtelLlmRequestOutcome,
+  type OtelLlmRequestRecord,
+  type OtelLlmRequestSource,
+  type PerRequestTelemetryAggregate,
+  type RequestGenerationTotals,
+} from './request-telemetry-aggregation.js';
+export {
+  isSafeSessionTelemetryId,
+  MAX_SESSION_RECORDS_ON_DISK,
+  readLocalSessionLlmRecords,
+  resolveSessionTelemetryFilePath,
+  type ReadLocalSessionLlmRecordsResult,
+} from './local-session-llm-store.js';
 export {
   resolveTelemetrySettings,
   parseBooleanEnvFlag,
