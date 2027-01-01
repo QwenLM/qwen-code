@@ -85,7 +85,7 @@ describe('xml-tool-call-fallback', () => {
 
     const result = recoverXmlToolCalls(text);
     expect(result.recovered).toBe(true);
-    expect(result.remainingText).toBe('Checking repository status.');
+    expect(result.remainingText).toBe('Checking repository status.\n');
     expect(result.toolCalls).toEqual([
       { name: 'Bash', args: { command: 'git status' } },
     ]);

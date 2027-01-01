@@ -46,31 +46,6 @@ function scanPotentialXmlTag(text: string): TagScanResult {
     : { kind: 'prefix', index: prefixIndex };
 }
 
-function remainingSuffixToEmit(
-  emittedText: string,
-  remainingText: string,
-): string {
-  if (!remainingText) return '';
-  if (!emittedText) return remainingText;
-  if (remainingText.startsWith(emittedText)) {
-    return remainingText.slice(emittedText.length);
-  }
-  const trimmedEmitted = emittedText.trim();
-  if (!trimmedEmitted) return remainingText;
-  if (remainingText.startsWith(trimmedEmitted)) {
-    const suffix = remainingText.slice(trimmedEmitted.length);
-    if (!suffix.trim()) return '';
-    const trailingWhitespace =
-      emittedText.length - emittedText.trimEnd().length;
-    return trailingWhitespace > 0
-      ? suffix.replace(/^\s+/, (ws) =>
-          ws.slice(Math.min(ws.length, trailingWhitespace)),
-        )
-      : suffix;
-  }
-  return '';
-}
-
 export class QwenChatCompletionsTransport extends ChatCompletionsTransport {
   override async *stream(
     client: CustomClient,
@@ -230,10 +205,10 @@ export class QwenChatCompletionsTransport extends ChatCompletionsTransport {
             pendingPrefix = '';
             heldText = '';
             holding = false;
-            const suffix = remainingSuffixToEmit(
-              emittedText,
-              recovery.remainingText,
-            );
+            // Every recovered range starts at an XML opener the tag scan
+            // already withheld, so `remainingText` extends the text emitted
+            // so far exactly and the unstreamed prose is a plain slice.
+            const suffix = recovery.remainingText.slice(emittedText.length);
             for (const out of emitText(suffix)) yield out;
             for (const out of closeOpenText()) yield out;
 

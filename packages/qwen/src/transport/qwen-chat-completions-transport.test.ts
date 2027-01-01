@@ -392,10 +392,65 @@ describe('QwenChatCompletionsTransport', () => {
     ).toBe('call_native_1');
   });
 
+  it('keeps prose after a recovered call when streamed prose holds a 3+ newline run', async () => {
+    const transport = new QwenChatCompletionsTransport();
+    const lead = 'A' + '\n'.repeat(3) + 'B ';
+    const client = createFakeClient([
+      {
+        id: 'cmpl-ws',
+        model: 'test-model',
+        choices: [{ index: 0, delta: { content: lead }, finish_reason: null }],
+      },
+      {
+        id: 'cmpl-ws',
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              content:
+                '<tool_call>\n<function=Bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>' +
+                ' C',
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: 'cmpl-ws',
+        model: 'test-model',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      },
+    ]);
+
+    const events = await collectEvents(
+      transport.stream(client, createRequest()),
+    );
+    const text = events
+      .filter(
+        (e): e is Extract<ModelStreamEvent, { type: 'content_block_delta' }> =>
+          e.type === 'content_block_delta' && e.delta.type === 'text_delta',
+      )
+      .map((e) => e.delta.text)
+      .join('');
+
+    // Recovery used to collapse the 3-newline run that had already been
+    // streamed, so the prefix match failed and the prose after the call was
+    // dropped. Both the run and the trailing prose must survive verbatim.
+    expect(text).toBe(lead + ' C');
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'content_block_start' &&
+          e.contentBlock.type === 'tool_use',
+      ),
+    ).toBe(true);
+  });
+
   it('replaces ChatCompletionsTransport while preserving other transports in withQwenModelTransports', () => {
     const otherTransport = {
       protocol: 'anthropic_messages',
-      async *stream () {},
+      async *stream() {},
     } as unknown as ModelTransport;
     const replaced = withQwenModelTransports([
       new ChatCompletionsTransport(),

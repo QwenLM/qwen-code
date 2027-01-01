@@ -1048,24 +1048,24 @@ export function recoverXmlToolCalls(text: string): XmlToolCallRecoveryResult {
   if (text.length > 0 && proseOnly.length / text.length > 0.8) {
     return { recovered: false, toolCalls: [], remainingText: text };
   }
-  const remainingText = withoutRecoveredCalls
-    .replace(
-      /<tool_call>\s*<\/tool_call>|<function_calls>\s*<\/function_calls>/g,
-      (wrapper, offset: number) => {
-        // Map back before stripping calls so originally empty examples survive.
-        let originalOffset = offset;
-        for (const [start, end] of removedRanges) {
-          if (start > originalOffset) break;
-          originalOffset += end - start;
-        }
-        return text.slice(originalOffset, originalOffset + wrapper.length) ===
-          wrapper
-          ? wrapper
-          : '';
-      },
-    )
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  // Unlike the 0.x twin this stays verbatim: the streaming transport slices
+  // `remainingText` at the offset it already emitted, so collapsing newline
+  // runs or trimming here misaligns that prefix and silently drops prose.
+  const remainingText = withoutRecoveredCalls.replace(
+    /<tool_call>\s*<\/tool_call>|<function_calls>\s*<\/function_calls>/g,
+    (wrapper, offset: number) => {
+      // Map back before stripping calls so originally empty examples survive.
+      let originalOffset = offset;
+      for (const [start, end] of removedRanges) {
+        if (start > originalOffset) break;
+        originalOffset += end - start;
+      }
+      return text.slice(originalOffset, originalOffset + wrapper.length) ===
+        wrapper
+        ? wrapper
+        : '';
+    },
+  );
 
   const toolCalls: ExtractedToolCall[] = extracted.map(({ name, args }) => ({
     name,
