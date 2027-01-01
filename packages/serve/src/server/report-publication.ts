@@ -621,6 +621,7 @@ function inspectText(input: string): boolean {
 }
 
 const HEADER_URL_ATTRIBUTE = /^(?:href|src|action|formaction|poster|cite)$/i;
+const versionedAsset = /\.v\d+(?:\.\d+)*\.[a-z][a-z0-9]*$/i;
 
 function isCredentialInstruction(label: string): boolean {
   const text = label.replace(/[.!?]$/, '');
@@ -634,7 +635,10 @@ function isCredentialInstruction(label: string): boolean {
       '',
     );
   if (subject === text) return false;
-  const name = subject.replace(/ (?:visibility|link)$/i, '');
+  const name = subject.replace(
+    / (?:visibility|link|instructions?|guide)$/i,
+    '',
+  );
   return explicitCredential.test(name) || /^secret keys?$/i.test(name);
 }
 
@@ -705,8 +709,10 @@ function headerCandidates(prepared: TextVariants): string[] {
               ? hashIndex
               : value.length;
         const path = value.slice(0, pathEnd).split('/').filter(Boolean).pop();
+        const hasCaption = Boolean(visible) || hasAlt;
         const pieces: string[] = [];
-        if (path) pieces.push(path);
+        if (path && !(hasCaption && versionedAsset.test(path)))
+          pieces.push(path);
         if (queryIndex >= 0) {
           const queryEnd = hashIndex > queryIndex ? hashIndex : value.length;
           for (const part of value.slice(queryIndex + 1, queryEnd).split('&')) {
@@ -717,7 +723,7 @@ function headerCandidates(prepared: TextVariants): string[] {
           }
         }
         for (const piece of pieces) {
-          values.push(linkField(piece, Boolean(visible) || hasAlt));
+          values.push(linkField(piece, hasCaption));
         }
         continue;
       }
