@@ -4,19 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstatSync } from 'node:fs';
 import * as path from 'node:path';
 import type { Application, RequestHandler, Response } from 'express';
 import { HistoryAttachmentUnsafeError } from '@qwen-code/acp-bridge/sessionAttachments';
-import {
-  assertSessionArchiveReadIdentity,
-  readSessionArchiveGeneration,
-} from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
+import { readSessionArchiveGeneration } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { SessionNotFoundError } from '../../acp-session-bridge.js';
 import type { DaemonLogger } from '../../daemon-logger.js';
 import {
+  readHistoryFileStat,
   sendHistoryAccessError,
   verifyHistorySession,
   type PersistedWorkspaceHistory,
@@ -72,21 +69,28 @@ async function readHistoryResource(
 ) {
   const selected = await source.assertCurrent(sessionId);
   if (!selected) throw new SessionNotFoundError(sessionId);
-  const { storedId, state } = selected;
+  const { storedId, state, root, shadowed } = selected;
   // Archive generations always live beside the active transcript.
-  const active = path.join(source.chats, storedId + '.jsonl');
-  const generation = readSessionArchiveGeneration(active);
-  const { file, identity } = await verifyHistorySession(
-    source,
-    storedId,
-    state,
-  );
-  const before = lstatSync(file, { bigint: true });
+  const roots = shadowed ? [root, source.chats] : [root];
+  const generations = roots.map((dir) => {
+    const active = path.join(dir, storedId + '.jsonl');
+    return { active, generation: readSessionArchiveGeneration(active) };
+  });
+  const verified = await verifyHistorySession(source, storedId, state);
+  const { legacyShadow } = verified;
+  if (verified.root !== root || !!legacyShadow !== shadowed)
+    throw new SessionTranscriptChangedError();
+  const copies = legacyShadow ? [verified, legacyShadow] : [verified];
+  const before = copies.map(({ file }) => ({
+    file,
+    stat: readHistoryFileStat(file),
+  }));
   let result;
   if (operation === 'read') {
     const library = await readPersistedWorkspaceArtifactLibrary(
       source,
       storedId,
+      selected,
     );
     result = { ...library, sessionId };
   } else {
@@ -99,18 +103,23 @@ async function readHistoryResource(
     );
   }
   const latest = await source.assertCurrent(sessionId);
-  const after = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (
     latest?.storedId !== storedId ||
+    latest.root !== root ||
+    latest.shadowed !== shadowed ||
     latest.state !== state ||
-    !after?.isFile() ||
-    after.nlink !== 1n ||
-    before.ctimeNs !== after.ctimeNs ||
-    readSessionArchiveGeneration(active) !== generation
+    before.some(({ file, stat }) => {
+      const after = readHistoryFileStat(file);
+      return stat.ctimeNs !== after.ctimeNs || stat.size !== after.size;
+    }) ||
+    generations.some(
+      ({ active, generation }) =>
+        readSessionArchiveGeneration(active) !== generation,
+    )
   ) {
     throw new SessionTranscriptChangedError();
   }
-  assertSessionArchiveReadIdentity(file, identity, true);
+  verified.assertUnchanged();
   return result;
 }
 

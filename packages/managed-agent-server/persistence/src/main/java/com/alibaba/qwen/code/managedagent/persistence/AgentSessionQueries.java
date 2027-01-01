@@ -75,6 +75,10 @@ final class AgentSessionQueries {
         return JdbcSessionWorktreeStore.descriptors(worktreeFiles, jdbc, tenantId, sessionIds);
     }
 
+    String projectRelative(String tenantId, String cwdRelative) {
+        return ProjectDirectories.projectRelative(jdbc, tenantId, cwdRelative);
+    }
+
     String findChildWorkspaceCwd(String tenantId,
             String parentSessionId, String childRunId) {
         List<String> rows = jdbc.queryForList(
