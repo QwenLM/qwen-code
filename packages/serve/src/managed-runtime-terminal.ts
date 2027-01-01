@@ -165,6 +165,7 @@ export class ManagedRuntimeTerminals {
   private readonly mount: ManagedContextMount;
   private readonly wss = new WebSocketServer({ noServer: true });
   private readonly connection: (ws: WebSocket, req: IncomingMessage) => void;
+  private sealed = false;
   private disposed = false;
 
   constructor(
@@ -193,6 +194,7 @@ export class ManagedRuntimeTerminals {
     }
     if (
       this.disposed ||
+      this.sealed ||
       cancellation.aborted ||
       deadline === undefined ||
       deadline <= Date.now() ||
@@ -344,6 +346,30 @@ export class ManagedRuntimeTerminals {
     return live;
   }
 
+  activeCount(): number {
+    let active = 0;
+    for (const terminalId of this.owners.keys()) {
+      if (this.registry.isCreating(terminalId)) {
+        active += 1;
+        continue;
+      }
+      const state = this.registry.readState(terminalId);
+      if (state && !state.exited && !state.failed) active += 1;
+    }
+    for (const state of this.commands.values()) {
+      if (state.exitCode === undefined) active += 1;
+    }
+    return active;
+  }
+
+  hasActiveTerminals(): boolean {
+    return this.activeCount() > 0;
+  }
+
+  sealAdmission(): void {
+    this.sealed = true;
+  }
+
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     // A malformed target (e.g. "//[") makes the WHATWG parser throw; refuse it
     // instead of letting the error escape the bare 'upgrade' listener and kill
@@ -372,7 +398,7 @@ export class ManagedRuntimeTerminals {
       );
       return;
     }
-    if (this.disposed) {
+    if (this.disposed || this.sealed) {
       refuseUpgrade(
         socket,
         503,

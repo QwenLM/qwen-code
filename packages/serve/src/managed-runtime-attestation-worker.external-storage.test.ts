@@ -650,4 +650,94 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
     ).not.toBe(200);
     await expect(fs.stat(gateMarker)).rejects.toThrow();
   });
+
+  it('refuses stop-drained with 409 managed_runtime_busy while a PTY terminal is active without interrupting it, and succeeds after the terminal closes', async () => {
+    const ws = await createWorkspaceDir();
+    const storage = makeExternalStorage({ physicalKey: 'pk-pty-busy' });
+    const boot = makeBoot(ws, {
+      capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+    });
+    const worker = await startManagedRuntimeAttestationWorker(
+      boot,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { externalStorage: storage },
+    );
+    handles.push(worker);
+
+    const pubHeaders = {
+      ...authHeaders(boot),
+      'x-qwen-managed-storage-revision': String(storage.registrationRevision),
+      'x-qwen-managed-runtime-incarnation': boot.runtimeIncarnation,
+    };
+    const stopUrl = `${worker.ready.url}/internal/managed-runtime/v2/publication:stop-drained`;
+
+    const termWs = await openTerminalWs(
+      worker.ready.url,
+      boot,
+      'term-busy-1',
+      'sess-busy-1',
+    );
+    const waitForOutput = (marker: string) =>
+      new Promise<string>((resolve, reject) => {
+        let buf = '';
+        const timer = setTimeout(
+          () => reject(new Error(`pty timeout waiting for ${marker}`)),
+          10_000,
+        );
+        const onMessage = (data: WebSocket.RawData) => {
+          buf += data.toString();
+          if (buf.includes(marker)) {
+            clearTimeout(timer);
+            termWs.off('message', onMessage);
+            resolve(buf);
+          }
+        };
+        termWs.on('message', onMessage);
+      });
+
+    const firstEcho = waitForOutput('pty-alive-before');
+    termWs.send('echo pty-alive-before\r');
+    expect(await firstEcho).toContain('pty-alive-before');
+
+    // stop-drained must refuse with 409 managed_runtime_busy while the PTY is live.
+    const busyRes = await postJson(stopUrl, pubHeaders, {
+      protocolVersion: 2,
+      channel: 'all',
+    });
+    expect(busyRes.status).toBe(409);
+    expect(await busyRes.json()).toMatchObject({
+      code: 'managed_runtime_busy',
+    });
+
+    // The active PTY must remain completely uninterrupted after the refused stop-drained.
+    const secondEcho = waitForOutput('pty-still-alive');
+    termWs.send('echo pty-still-alive\r');
+    expect(await secondEcho).toContain('pty-still-alive');
+
+    // Release the terminal explicitly and wait for the worker to terminate the PTY.
+    const closed = new Promise<void>((resolve) =>
+      termWs.once('close', () => resolve()),
+    );
+    termWs.send(`\x00${JSON.stringify({ type: 'release' })}`);
+    await closed;
+
+    // Now stop-drained succeeds and seals future terminal admission.
+    const drainedRes = await postJson(stopUrl, pubHeaders, {
+      protocolVersion: 2,
+      channel: 'all',
+    });
+    expect(drainedRes.status).toBe(200);
+    expect(await drainedRes.json()).toMatchObject({
+      protocolVersion: 2,
+      state: 'drained',
+      receipts: [],
+    });
+
+    await expect(
+      openTerminalWs(worker.ready.url, boot, 'term-after-drain', 'sess-busy-1'),
+    ).rejects.toThrow();
+  }, 30_000);
 });

@@ -105,6 +105,21 @@ function requestDigest(
 /** The publication token rule, shared by the binding and every manifest. */
 const CAPTURE_ID_PATTERN = /^[a-z0-9_-]{1,128}$/;
 
+export interface ManagedExternalPublicationTerminals {
+  hasActiveTerminals(): boolean;
+  sealAdmission(): void;
+}
+
+export class ManagedRuntimeBusyError extends Error {
+  readonly code = 'managed_runtime_busy';
+  readonly statusCode = 409;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManagedRuntimeBusyError';
+  }
+}
+
 /** Foreground captures are local O1a stores; only the authenticated reader is remote. */
 export class ManagedExternalPublication
   implements ManagedShellCapturePublisher
@@ -128,6 +143,7 @@ export class ManagedExternalPublication
   constructor(
     readonly directory: string,
     private readonly boot: ManagedExternalContextBoot,
+    private terminals?: ManagedExternalPublicationTerminals,
   ) {
     this.proofResources = LocalManagedSessionResourceStore.create({
       runtimeBaseDir: directory,
@@ -137,6 +153,10 @@ export class ManagedExternalPublication
         sessionId: randomUUID(),
       },
     });
+  }
+
+  attachTerminals(terminals: ManagedExternalPublicationTerminals): void {
+    this.terminals = terminals;
   }
 
   private serialize<T>(action: () => Promise<T>): Promise<T> {
@@ -592,9 +612,20 @@ export class ManagedExternalPublication
   }
 
   async stopDrained(executor: ManagedToolExecutor) {
-    this.sealed = true;
-    executor.sealAdmission(this.retirementId);
+    if (this.terminals?.hasActiveTerminals()) {
+      throw new ManagedRuntimeBusyError(
+        'Managed Runtime has active interactive terminals.',
+      );
+    }
     return this.serialize(async () => {
+      if (this.terminals?.hasActiveTerminals()) {
+        throw new ManagedRuntimeBusyError(
+          'Managed Runtime has active interactive terminals.',
+        );
+      }
+      this.terminals?.sealAdmission();
+      this.sealed = true;
+      executor.sealAdmission(this.retirementId);
       const pending: string[] = [];
       for (const [id, channel] of [...this.channels]) {
         if (!channel.final && !channel.started && !channel.prepared) {
@@ -803,7 +834,14 @@ export class ManagedExternalPublication
                 ...(await this.stopDrained(executor)),
               });
             }
-          } catch {
+          } catch (error) {
+            if (error instanceof ManagedRuntimeBusyError) {
+              res.status(409).json({
+                code: error.code,
+                error: error.message,
+              });
+              return;
+            }
             res.status(409).json({
               code: 'managed_runtime_publication_closed',
               error: CLOSED,

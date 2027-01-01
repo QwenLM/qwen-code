@@ -826,6 +826,7 @@ export async function startManagedRuntimeAttestationWorker(
       if (interactiveTerminal) {
         terminals.register(server);
       }
+      publication?.attachTerminals(terminals);
       registerManagedTerminalRoutes(app, boot, terminals);
       registerManagedUserShellRoutes(app, boot, terminals);
     }
