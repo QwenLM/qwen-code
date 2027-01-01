@@ -293,6 +293,7 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
   const title = titles.filter({ hasText: LONG_SESSION_TITLE });
   const control = titles.filter({ hasText: 'Background only' }).locator('..');
   const row = title.locator('..');
+  const cluster = row.locator('[class*="compactPrMarkers"]');
   const more = row.getByRole('button', { name: 'More actions' });
   const pr = row.locator('[data-web-shell-pr-badge]');
   await page.evaluate(() => document.fonts.ready);
@@ -304,7 +305,30 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
         el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
       }, width);
       await expect(sidebar).toHaveCSS('width', `${width}px`);
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
       await expect(control).toHaveCSS('height', '34px');
+      if (width <= 300) {
+        await expect(cluster).toHaveAttribute(
+          'data-compact-pr-mode',
+          'wrapped',
+        );
+        const clusterBox = await cluster.boundingBox();
+        const titleBox = await title.boundingBox();
+        expect(clusterBox).toBeTruthy();
+        expect(titleBox).toBeTruthy();
+        expect(clusterBox!.y).toBeGreaterThan(
+          titleBox!.y + titleBox!.height - 1,
+        );
+        expect((await row.boundingBox())!.height).toBeGreaterThan(34);
+      } else if (width === 420) {
+        await expect(cluster).toHaveAttribute('data-compact-pr-mode', 'inline');
+        await expect(row).toHaveCSS('height', '34px');
+      }
       for (const hover of [false, true]) {
         if (hover) await title.hover();
         expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
