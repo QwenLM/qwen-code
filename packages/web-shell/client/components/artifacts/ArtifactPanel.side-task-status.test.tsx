@@ -6,6 +6,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { DaemonSessionLiveState } from '@qwen-code/sdk/daemon';
 import type { DaemonPromptSettledListener } from '../../daemon/session/types';
 import {
   cleanupReact,
