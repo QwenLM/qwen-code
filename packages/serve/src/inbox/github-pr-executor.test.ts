@@ -384,6 +384,7 @@ describe('GitHub PR fresh session executor', () => {
     'removed',
     'closed guard',
     'untrusted',
+    'ssh',
     'wrong workspace',
     'no isolation',
     'ambiguous',
@@ -410,6 +411,13 @@ describe('GitHub PR fresh session executor', () => {
         break;
       case 'untrusted':
         runtime.trusted = false;
+        break;
+      case 'ssh':
+        Object.assign(runtime, {
+          routeFileSystemFactory: {
+            sshWorkspace: { host: 'remote', directory: '/' },
+          },
+        });
         break;
       case 'wrong workspace':
         runtime.workspaceId = 'primary';

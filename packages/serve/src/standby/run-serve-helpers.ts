@@ -58,6 +58,7 @@ export function buildBootstrapCapabilities(
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
     sessionCloseRequireIdle: true,
+    inboxPrTasksAvailable: false,
     protocolVersions: getServeProtocolVersions(),
     ...(input.qwenCodeVersion
       ? { qwenCodeVersion: input.qwenCodeVersion }

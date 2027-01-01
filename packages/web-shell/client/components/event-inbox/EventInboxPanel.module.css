@@ -438,6 +438,7 @@
   border: 1px solid color-mix(in srgb, var(--destructive) 25%, transparent);
 }
 
+.list > [data-inbox-pr] ~ .emptyState,
 .list > [data-inbox-recovery] ~ .emptyState {
   display: none;
 }

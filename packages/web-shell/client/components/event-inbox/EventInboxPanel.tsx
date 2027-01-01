@@ -67,7 +67,10 @@ import {
   isEditableOrModalFocus,
 } from './inbox-keyboard-guards';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
-import { workspaceLabelForCwd } from '../../utils/workspace';
+import {
+  disambiguateWorkspaceLabels,
+  workspaceLabelForCwd,
+} from '../../utils/workspace';
 import { InboxAuditAlerts, isLocalAuditTarget } from '../DaemonAuditAlerts';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { SessionProgress } from '../SessionProgress';
@@ -141,6 +144,8 @@ import {
   useMergedCleanupBatchArchive,
 } from './InboxMergedCleanupGroup';
 import { InboxRecovery } from './InboxRecovery';
+import { WorkspacePrTasks } from './GitHubPrTasksPanel';
+import { GitHubPrSettings } from './GitHubPrSettings';
 import { InboxViews, type Bucket } from './InboxScheduler';
 import {
   resolveInboxDecisionScope,
@@ -435,6 +440,15 @@ export function EventInboxPanel({
           (entry) => entry.primary || entry.trusted,
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
+  const prWorkspaces = (registeredWorkspaces ?? []).filter(
+    (w) =>
+      w.trusted && !w.ssh && w.kind !== 'live' && w.inboxPrEligible !== false,
+  );
+  const hasLockedPrWorkspace =
+    !workspaceCwd || prWorkspaces.some((w) => w.cwd === workspaceCwd);
+  const prTasksAvailable =
+    (connection.capabilities?.inboxPrTasksAvailable ??
+      workspace.capabilities?.inboxPrTasksAvailable) !== false;
   const lockedWorkspaceIds = useMemo(() => {
     if (!workspaceCwd) return undefined;
     return [
@@ -748,6 +762,21 @@ export function EventInboxPanel({
   ]);
 
   const [activeTab, setActiveTab] = useState<EventInboxTab>('inbox');
+  const [prTaskWorkspaceIds, setPrTaskWorkspaceIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const handlePrTaskPresence = useCallback(
+    (workspaceId: string, hasTasks: boolean) => {
+      setPrTaskWorkspaceIds((previous) => {
+        if (previous.has(workspaceId) === hasTasks) return previous;
+        const next = new Set(previous);
+        if (hasTasks) next.add(workspaceId);
+        else next.delete(workspaceId);
+        return next;
+      });
+    },
+    [],
+  );
   const [filter, setFilter] = useState<EventInboxFilter>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(
     ALL_WORKSPACES_FILTER,
@@ -1169,8 +1198,10 @@ export function EventInboxPanel({
   );
 
   const [recoveryRevision, setRecoveryRevision] = useState(0);
+  const [prSettingsRefresh, setPrSettingsRefresh] = useState(0);
   const handleRefreshAll = useCallback(() => {
     setRecoveryRevision((value) => value + 1);
+    setPrSettingsRefresh((value) => value + 1);
     refreshDecisions();
     void reload();
     void reloadOther();
@@ -1325,6 +1356,49 @@ export function EventInboxPanel({
     binding !== 'all' ||
     workspaceFilter !== ALL_WORKSPACES_FILTER ||
     !!searchQuery.trim();
+  const prPanelsVisible =
+    !eventNumber &&
+    !recordsOpen &&
+    available &&
+    activeTab === 'inbox' &&
+    !searchQuery.trim() &&
+    filter === 'all' &&
+    binding === 'all';
+  const scopedPrWorkspace = prWorkspaces.find(
+    (w) => w.cwd === scopedWorkspaceCwd,
+  );
+  const prSettingsKey = JSON.stringify([
+    workspace.baseUrl,
+    scopedWorkspaceCwd,
+    scopedPrWorkspace?.workspaceGeneration,
+  ]);
+  const prClient = workspace.client;
+  const taskWorkspaces = !prTasksAvailable
+    ? []
+    : disambiguateWorkspaceLabels(
+        (visibleWorkspaces ?? [])
+          .filter(
+            (entry) =>
+              entry.trusted &&
+              !entry.ssh &&
+              entry.kind !== 'live' &&
+              entry.inboxPrEligible !== false &&
+              (entry.cwd === scopedWorkspaceCwd || includeOtherWorkspaces),
+          )
+          .map((entry) => ({
+            entry,
+            cwd: entry.cwd,
+            label: workspaceLabelOf(entry.cwd),
+          })),
+      );
+  const hasVisiblePrTasks =
+    prPanelsVisible &&
+    taskWorkspaces.some(
+      ({ entry }) =>
+        prTaskWorkspaceIds.has(entry.id) &&
+        (workspaceFilter === ALL_WORKSPACES_FILTER ||
+          workspaceFilter === entry.cwd),
+    );
   function clearFilters() {
     setFilter('all');
     setBinding('all');
@@ -1941,6 +2015,43 @@ export function EventInboxPanel({
                 </Button>
               </div>
             )}
+            {prClient && hasLockedPrWorkspace && (
+              <div
+                hidden={!prPanelsVisible}
+                {...(hasVisiblePrTasks ? { 'data-inbox-pr': '' } : {})}
+              >
+                <GitHubPrSettings
+                  key={prSettingsKey}
+                  client={prClient}
+                  revision={prSettingsRefresh}
+                  lockedCwd={workspaceCwd}
+                  workspaces={prWorkspaces}
+                />
+                {taskWorkspaces.map(({ entry, label }) => (
+                  <div
+                    key={JSON.stringify([
+                      workspace.baseUrl,
+                      scopedWorkspaceCwd,
+                      entry.id,
+                      entry.cwd,
+                      entry.workspaceGeneration,
+                    ])}
+                    hidden={
+                      workspaceFilter !== ALL_WORKSPACES_FILTER &&
+                      workspaceFilter !== entry.cwd
+                    }
+                  >
+                    <WorkspacePrTasks
+                      client={prClient}
+                      workspaceId={entry.id}
+                      revision={recoveryRevision}
+                      workspaceLabel={label}
+                      onTasksChange={handlePrTaskPresence}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
             {available && activeTab === 'inbox' && !searchQuery.trim() && (
               <InboxRecovery
                 client={workspace.client}
@@ -1968,7 +2079,8 @@ export function EventInboxPanel({
             ) : visibleItems.length === 0 ? (
               eventNumber ||
               recordsOpen ||
-              (snapshotFailure && !filtered) ? null : (
+              (snapshotFailure && !filtered) ||
+              hasVisiblePrTasks ? null : (
                 <div
                   className={styles.emptyState}
                   data-testid="event-inbox-empty"

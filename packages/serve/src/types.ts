@@ -670,6 +670,8 @@ export interface CapabilitiesEnvelope {
   sessionLiveStatePollIntervalMs?: number;
   /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
   sessionCloseRequireIdle?: true;
+  /** Whether Event Inbox GitHub PR task routes are mounted on this daemon. */
+  inboxPrTasksAvailable?: boolean;
   mode: ServeMode;
   features: string[];
   /**
@@ -716,6 +718,8 @@ export interface CapabilitiesEnvelope {
     localCodex?: boolean;
     workflowsEnabled?: boolean;
     generatedUiAvailable?: boolean;
+    /** False when this active workspace cannot be mapped for Inbox PR tasks. */
+    inboxPrEligible?: boolean;
     removable?: boolean;
     startup?: boolean;
     kind?: 'live';

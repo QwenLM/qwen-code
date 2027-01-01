@@ -13189,8 +13189,13 @@ describe('runQwenServe runtime startup failures', () => {
       expect(createBridge).not.toHaveBeenCalled();
       const bootstrapCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
-      ).json()) as { features: string[]; sessionCloseRequireIdle?: true };
+      ).json()) as {
+        features: string[];
+        sessionCloseRequireIdle?: true;
+        inboxPrTasksAvailable?: boolean;
+      };
       expect(bootstrapCapabilities.sessionCloseRequireIdle).toBe(true);
+      expect(bootstrapCapabilities.inboxPrTasksAvailable).toBe(false);
       expect(bootstrapCapabilities.features).not.toContain(
         'scheduled_task_session_reuse',
       );

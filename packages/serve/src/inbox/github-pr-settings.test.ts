@@ -253,6 +253,17 @@ it.skipIf(process.platform === 'win32')(
           },
         },
         {
+          id: 'ssh',
+          runtime: {
+            trusted: true,
+            workspaceId: 'ssh',
+            generationGuard: { closed: false },
+            routeFileSystemFactory: {
+              sshWorkspace: { host: 'remote', directory: '/' },
+            },
+          },
+        },
+        {
           id: 'other',
           runtime: {
             trusted: true,
@@ -593,3 +604,101 @@ it('accepts stored settings bits Windows synthesizes as world-writable', async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it.skipIf(process.platform === 'win32')(
+  'preserves the stored review model when the operator catalog is unavailable',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pr-settings-model-'));
+    try {
+      const paths = ['defaults', 'settings.json', 'system'].map((name) =>
+        join(dir, name),
+      );
+      await writeFile(
+        paths[1]!,
+        JSON.stringify({
+          serve: {
+            eventInbox: {
+              githubPrTasks: {
+                enabled: false,
+                actions: {
+                  review: { enabled: false, modelServiceId: 'stored(openai)' },
+                },
+              },
+            },
+          },
+        }),
+      );
+      const registry = {
+        getByWorkspaceId: () => ({
+          trusted: true,
+          workspaceId: 'ws',
+          provenance: 'existing',
+          generationGuard: { closed: false },
+        }),
+      } as unknown as Parameters<typeof prSettings>[0];
+      const view = await prSettings(registry, undefined, paths);
+      expect(view.models).toEqual([]);
+      expect(view.modelServiceId).toBe('');
+      const saved = await prSettings(
+        registry,
+        {
+          revision: view.revision,
+          enabled: false,
+          modelServiceId: '',
+          maxConcurrentTasks: 2,
+          repositories: {},
+        },
+        paths,
+      );
+      expect(saved.modelServiceId).toBe('');
+      expect(JSON.parse(await readFile(paths[1]!, 'utf8'))).toMatchObject({
+        serve: {
+          eventInbox: {
+            githubPrTasks: {
+              actions: {
+                review: { modelServiceId: 'stored(openai)' },
+              },
+            },
+          },
+        },
+      });
+      await writeFile(
+        join(dir, 'github-pr-operator.json'),
+        JSON.stringify({
+          secret: 'x'.repeat(32),
+          bundleDir: '/cli',
+          image: 'sha256:' + 'a'.repeat(64),
+          flashCatalog: {
+            'stored(openai)': {
+              model: 'stored',
+              apiKey: 'private',
+              upstream: 'https://example.invalid',
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const withCatalog = await prSettings(registry, undefined, paths);
+      expect(withCatalog.models).toEqual(['stored(openai)']);
+      expect(withCatalog.modelServiceId).toBe('stored(openai)');
+      const cleared = await prSettings(
+        registry,
+        {
+          revision: withCatalog.revision,
+          enabled: false,
+          modelServiceId: '',
+          maxConcurrentTasks: 2,
+          repositories: {},
+        },
+        paths,
+      );
+      expect(cleared.modelServiceId).toBe('');
+      expect(
+        JSON.parse(await readFile(paths[1]!, 'utf8')).serve.eventInbox
+          .githubPrTasks.actions.review.modelServiceId,
+      ).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);

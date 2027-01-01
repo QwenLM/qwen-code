@@ -25,6 +25,7 @@ import {
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import * as statCacheUtils from '../support/serve/stat-cache-utils.js';
 import {
+  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -105,6 +106,7 @@ function makeRuntime(
     primary,
     trusted: true,
     removable: !primary,
+    generationGuard: createWorkspaceGenerationGuard(),
     env: { mode: 'parent-process', overlayKeys: [] },
     bridge: {
       permissionPolicy: 'first-responder',
@@ -123,6 +125,10 @@ async function createCapabilitiesApp(options?: {
   workspaceCwds?: string[];
   features?: () => string[];
   generatedUiRoutesMounted?: boolean;
+  prSettingsDisabled?: boolean;
+  prSettingsMounted?: boolean;
+  inboxPrTasksAvailable?: boolean;
+  executionSandboxEnabled?: boolean;
   agentCollaborationEnabledFor?: ((cwd: string) => boolean) & {
     forPass?: () => (cwd: string) => boolean;
   };
@@ -162,6 +168,10 @@ async function createCapabilitiesApp(options?: {
     languageCodes: ['en', 'zh', 'auto'],
     daemonEnv: {},
     generatedUiRoutesMounted: options?.generatedUiRoutesMounted,
+    prSettingsDisabled: options?.prSettingsDisabled,
+    prSettingsMounted: options?.prSettingsMounted,
+    inboxPrTasksAvailable: options?.inboxPrTasksAvailable,
+    executionSandboxEnabled: options?.executionSandboxEnabled,
     agentCollaborationEnabledFor: options?.agentCollaborationEnabledFor,
   });
   return {
@@ -330,7 +340,97 @@ describe('GET /capabilities caching and ETag / 304', () => {
         (row: { generatedUiAvailable?: boolean }) => row.generatedUiAvailable,
       ),
     ).toEqual([false, false, false]);
+    expect(
+      res.body.workspaces.map(
+        (row: { inboxPrEligible?: boolean }) => row.inboxPrEligible,
+      ),
+    ).toEqual([false, false, false]);
     expect(res.body.workspaces[2].kind).toBe('live');
+  });
+
+  it('advertises inboxPrEligible only when the workspace is PR-eligible', async () => {
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 2,
+    });
+    const first = await request(app).get('/capabilities').expect(200);
+    expect(first.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    expect(first.body.workspaces[1].inboxPrEligible).toBeUndefined();
+    Object.assign(runtimes[0]!, { provenance: 'managed-scratch' });
+    const second = await request(app).get('/capabilities').expect(200);
+    expect(second.body.workspaces[0].inboxPrEligible).toBe(false);
+    expect(second.body.workspaces[1].inboxPrEligible).toBeUndefined();
+    Object.assign(runtimes[0]!, { provenance: 'existing' });
+    const accepted = await request(app).get('/capabilities').expect(200);
+    expect(accepted.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    Object.assign(runtimes[0]!, { provenance: 'live-conversation' });
+    const live = await request(app).get('/capabilities').expect(200);
+    expect(live.body.workspaces[0].inboxPrEligible).toBe(false);
+  });
+
+  it('marks workspaces ineligible when PR settings routes are disabled', async () => {
+    const { app } = await createCapabilitiesApp({
+      workspaceCount: 2,
+      prSettingsDisabled: true,
+    });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(
+      res.body.workspaces.map(
+        (row: { inboxPrEligible?: boolean }) => row.inboxPrEligible,
+      ),
+    ).toEqual([false, false]);
+  });
+
+  it('marks workspaces ineligible when PR settings routes are not mounted', async () => {
+    const { app } = await createCapabilitiesApp({
+      workspaceCount: 1,
+      prSettingsMounted: false,
+    });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(res.body.workspaces[0].inboxPrEligible).toBe(false);
+  });
+
+  it('advertises task-route availability separately from workspace eligibility', async () => {
+    const unavailable = await createCapabilitiesApp({
+      workspaceCount: 1,
+      inboxPrTasksAvailable: false,
+    });
+    const unavailableRes = await request(unavailable.app)
+      .get('/capabilities')
+      .expect(200);
+    expect(unavailableRes.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    expect(unavailableRes.body.inboxPrTasksAvailable).toBe(false);
+
+    const available = await createCapabilitiesApp({
+      workspaceCount: 1,
+      inboxPrTasksAvailable: true,
+    });
+    const availableRes = await request(available.app)
+      .get('/capabilities')
+      .expect(200);
+    expect(availableRes.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    expect(availableRes.body.inboxPrTasksAvailable).toBe(true);
+  });
+
+  it('marks workspaces ineligible when execution sandbox is enabled', async () => {
+    const { app } = await createCapabilitiesApp({
+      workspaceCount: 1,
+      executionSandboxEnabled: true,
+    });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(res.body.workspaces[0].inboxPrEligible).toBe(false);
+  });
+
+  it('invalidates inboxPrEligible and its ETag when the generation guard closes', async () => {
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 1,
+    });
+    const first = await request(app).get('/capabilities').expect(200);
+    expect(first.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    const etag = first.headers['etag'] as string;
+    runtimes[0]!.generationGuard!.close();
+    const closed = await request(app).get('/capabilities').expect(200);
+    expect(closed.body.workspaces[0].inboxPrEligible).toBe(false);
+    expect(closed.headers['etag']).not.toBe(etag);
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {

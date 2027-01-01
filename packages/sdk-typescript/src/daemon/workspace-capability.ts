@@ -34,6 +34,12 @@ export interface DaemonWorkspaceCapability {
    * this field.
    */
   generatedUiAvailable?: boolean;
+  /**
+   * False when this active workspace is structurally ineligible for Event
+   * Inbox GitHub PR settings and tasks (for example non-existing provenance).
+   * Absent when eligible, inactive, or the daemon predates this field.
+   */
+  inboxPrEligible?: boolean;
   /** Whether this runtime can be removed without restarting the daemon. */
   removable?: boolean;
   /**

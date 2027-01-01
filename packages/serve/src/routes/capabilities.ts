@@ -72,6 +72,9 @@ interface RegisterCapabilitiesRoutesDeps {
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
   generatedUiRoutesMounted?: boolean;
+  prSettingsDisabled?: boolean;
+  prSettingsMounted?: boolean;
+  inboxPrTasksAvailable?: boolean;
   agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
@@ -180,12 +183,25 @@ export function registerCapabilitiesRoutes(
             activeRuntime.env.envFileReadFailed,
           ),
       );
+      const inboxPrEligible = Boolean(
+        !deps.prSettingsDisabled &&
+          deps.prSettingsMounted !== false &&
+          !deps.executionSandboxEnabled &&
+          activeRuntime &&
+          trusted &&
+          !entry.internal &&
+          !ssh &&
+          (!activeRuntime.provenance ||
+            activeRuntime.provenance === 'existing') &&
+          activeRuntime.generationGuard?.closed === false,
+      );
       return {
         entry,
         ssh,
         trusted,
         active: activeRuntime !== undefined,
         generatedUiAvailable,
+        inboxPrEligible,
         codexDiagnostics:
           activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
         localCodex: activeRuntime && deps.localCodex?.(req, activeRuntime),
@@ -244,6 +260,7 @@ export function registerCapabilitiesRoutes(
       deps.workspaceRegistry.revision ?? null,
       features,
       standbyOnly,
+      deps.inboxPrTasksAvailable === true,
       permissionPolicy ?? null,
       shell,
       workspaceSnapshots.map((snapshot) => [
@@ -255,6 +272,7 @@ export function registerCapabilitiesRoutes(
         snapshot.trusted,
         snapshot.active,
         snapshot.generatedUiAvailable,
+        snapshot.inboxPrEligible,
         snapshot.codexDiagnostics,
         snapshot.localCodex,
         snapshot.workspaceGeneration ?? null,
@@ -287,6 +305,7 @@ export function registerCapabilitiesRoutes(
           : features,
         sessionLiveStatePollIntervalMs,
         sessionCloseRequireIdle: true,
+        inboxPrTasksAvailable: deps.inboxPrTasksAvailable === true,
         modelServices: [],
         // Surface the primary workspace so clients can omit `cwd` on
         // `POST /session`; multi-workspace clients use `workspaces[]`.
@@ -353,6 +372,9 @@ export function registerCapabilitiesRoutes(
           trusted: snapshot.trusted,
           ...(snapshot.active && !snapshot.generatedUiAvailable
             ? { generatedUiAvailable: false }
+            : {}),
+          ...(snapshot.active && !snapshot.inboxPrEligible
+            ? { inboxPrEligible: false }
             : {}),
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }

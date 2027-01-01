@@ -3363,6 +3363,8 @@ export function createServeApp(
   });
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
+  const disablePrSettings =
+    opts.profile === 'hosted-harness' || deps.disableChannels === true;
   if (inbox) {
     const auditFilePath = resolveInboxAuditFilePath(
       workspaceRegistry,
@@ -3394,8 +3396,7 @@ export function createServeApp(
     const inboxAgentHandle = registerInboxAgentRoutes(app, {
       ...shared,
       prTasks: deps.githubPrTasks?.query,
-      disablePrSettings:
-        opts.profile === 'hosted-harness' || deps.disableChannels === true,
+      disablePrSettings,
       events: inbox.current,
       executorDeps: createInboxRuntimeExecutorDeps({
         workspaceRegistry,
@@ -3508,6 +3509,13 @@ export function createServeApp(
     localCodex,
     hostedHarness,
     generatedUiRoutesMounted,
+    prSettingsDisabled: disablePrSettings,
+    prSettingsMounted: Boolean(inbox),
+    inboxPrTasksAvailable:
+      Boolean(inbox) &&
+      deps.githubPrTasks?.query !== undefined &&
+      !disablePrSettings &&
+      !sandboxed,
     executionSandboxEnabled: sandboxed,
     ...standby.capabilitiesRouteOptions,
     qwenCodeVersion: deps.qwenCodeVersion,

@@ -181,11 +181,27 @@ export async function prSettings(
         !runtime?.trusted ||
         runtime.workspaceId !== workspaceId ||
         runtime.generationGuard?.closed !== false ||
+        runtime.routeFileSystemFactory?.sshWorkspace ||
         (runtime.provenance && runtime.provenance !== 'existing')
       )
         throw new Error('Workspace unavailable');
     }
   }
+  const storedReviewModelId =
+    typeof review['modelServiceId'] === 'string'
+      ? review['modelServiceId']
+      : undefined;
+  const preserveStoredModel =
+    storedReviewModelId !== undefined && !models.includes(storedReviewModelId);
+  const reviewModelId =
+    next.modelServiceId ||
+    (preserveStoredModel ? storedReviewModelId : undefined);
+  const nextReview: Record<string, unknown> = {
+    ...review,
+    enabled: next.enabled,
+  };
+  if (reviewModelId) nextReview['modelServiceId'] = reviewModelId;
+  else delete nextReview['modelServiceId'];
   const githubPrTasks = {
     ...current,
     enabled: next.enabled,
@@ -193,11 +209,7 @@ export async function prSettings(
     queuePolicy: 'latest-head-wins',
     actions: {
       ...actions,
-      review: {
-        ...review,
-        enabled: next.enabled,
-        ...(next.modelServiceId ? { modelServiceId: next.modelServiceId } : {}),
-      },
+      review: nextReview,
     },
     repositories: repos,
   };

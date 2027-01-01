@@ -123,6 +123,77 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `Check the current head of ${v?.['pr']} (${v?.['name']}). Review and address all unresolved review comments, verify the changes locally, and report results. Do not merge or dismiss reviews.`,
   'eventInbox.title': 'Event Inbox',
+  'eventInbox.prTasks.title': 'Automated GitHub PR tasks',
+  'eventInbox.prSettings.title': 'Automated GitHub PR settings',
+  'eventInbox.prSettings.loadError':
+    'Could not load PR settings. Refresh to try again.',
+  'eventInbox.prSettings.enable': 'Review PR updates automatically',
+  'eventInbox.prSettings.model': 'Flash model',
+  'eventInbox.prSettings.repositoryLabel': 'GitHub repository',
+  'eventInbox.prSettings.modelsEmpty':
+    'No review models are configured. Check the operator configuration.',
+  'eventInbox.prSettings.addMapping': '+ GitHub → Workspace',
+  'eventInbox.prSettings.mapping': (v) => `Mapping ${v?.['index'] ?? ''}`,
+  'eventInbox.prSettings.removeMapping': (v) => {
+    const index = v?.['index'] ?? '';
+    const repo = v?.['repo'];
+    return repo
+      ? `Remove mapping ${index} (${repo})`
+      : `Remove mapping ${index}`;
+  },
+  'eventInbox.prSettings.unavailable': 'Unavailable',
+  'eventInbox.prSettings.noWorkspaces':
+    'No eligible workspaces are available to map.',
+  'eventInbox.prSettings.blocked':
+    'This mapping points to an unavailable workspace. Remove it to save.',
+  'eventInbox.prSettings.invalidMappings':
+    'Select an eligible workspace for every mapping.',
+  'eventInbox.prSettings.invalidDuplicate': 'Repositories must be unique.',
+  'eventInbox.prSettings.invalidRepository':
+    'Repositories must look like github.com/owner/repo.',
+  'eventInbox.prSettings.invalidNoRepositories':
+    'Add at least one repository mapping.',
+  'eventInbox.prSettings.invalidModel': 'Select a review model.',
+  'eventInbox.prSettings.invalidLimit':
+    'Maximum concurrent tasks must be between 1 and 16.',
+  'eventInbox.prSettings.limit': 'Maximum concurrent tasks (1–16)',
+  'eventInbox.prSettings.save': 'Save for next daemon start',
+  'eventInbox.prSettings.saved': 'Saved. Restart the daemon to apply.',
+  'eventInbox.prSettings.error':
+    'Could not save. Refresh and check the operator configuration.',
+  'eventInbox.prTasks.empty': 'No PR tasks yet.',
+  'eventInbox.prTasks.usage': 'Token usage',
+  'eventInbox.prTasks.usageLoading': 'Loading usage…',
+  'eventInbox.prTasks.unavailable': 'Usage unavailable',
+  'eventInbox.prTasks.unknown': 'Unknown',
+  'eventInbox.prTasks.input': 'Input',
+  'eventInbox.prTasks.output': 'Output',
+  'eventInbox.prTasks.cached': 'Cached',
+  'eventInbox.prTasks.total': 'Total',
+  'eventInbox.prTasks.requests': 'Requests',
+  'eventInbox.prTasks.tokens': 'Tokens',
+  'eventInbox.prTasks.elapsed': 'Time to last response',
+  'eventInbox.prTasks.model': 'Model',
+  'eventInbox.prTasks.workspace': 'Workspace',
+  'eventInbox.prTasks.report': 'PR review report',
+  'eventInbox.prTasks.queued': 'Queued',
+  'eventInbox.prTasks.running': 'Running',
+  'eventInbox.prTasks.cancel_requested': 'Canceling',
+  'eventInbox.prTasks.succeeded': 'Succeeded',
+  'eventInbox.prTasks.failed': 'Failed',
+  'eventInbox.prTasks.token_budget_exceeded': 'Token budget reached',
+  'eventInbox.prTasks.request_budget_exceeded': 'Model request limit reached',
+  'eventInbox.prTasks.usage_unknown': 'Model usage could not be determined',
+  'eventInbox.prTasks.container_start_timeout': 'Container startup timed out',
+  'eventInbox.prTasks.model_unavailable': 'Selected model unavailable',
+  'eventInbox.prTasks.invalid_report': 'Report validation failed',
+  'eventInbox.prTasks.blocked': 'Blocked',
+  'eventInbox.prTasks.superseded': 'Superseded',
+  'eventInbox.prTasks.canceled': 'Canceled',
+  'eventInbox.prTasks.view': 'View report',
+  'eventInbox.prTasks.hide': 'Hide report',
+  'eventInbox.prTasks.loading': 'Loading report…',
+  'eventInbox.prTasks.error': 'Could not load the report.',
   'eventInbox.agent.title': 'Inbox Agent',
   'eventInbox.agent.model': 'Select assistant model',
   'eventInbox.agent.notice':
@@ -340,6 +411,79 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。未解決のレビューコメントをすべて確認して対応し、変更をローカルで検証して結果を報告してください。PR のマージやレビューの却下はしないでください。`,
   'eventInbox.title': 'イベント受信トレイ',
+  'eventInbox.prTasks.title': 'GitHub PR 自動タスク',
+  'eventInbox.prSettings.title': 'GitHub PR 自動レビュー設定',
+  'eventInbox.prSettings.loadError':
+    'PR 設定を読み込めませんでした。更新して再試行してください。',
+  'eventInbox.prSettings.enable': 'PR 更新を自動レビュー',
+  'eventInbox.prSettings.model': 'Flash モデル',
+  'eventInbox.prSettings.repositoryLabel': 'GitHub リポジトリ',
+  'eventInbox.prSettings.modelsEmpty':
+    'レビュー用モデルが設定されていません。管理者設定を確認してください。',
+  'eventInbox.prSettings.addMapping': '+ GitHub → ワークスペース',
+  'eventInbox.prSettings.mapping': (v) => `マッピング ${v?.['index'] ?? ''}`,
+  'eventInbox.prSettings.removeMapping': (v) => {
+    const index = v?.['index'] ?? '';
+    const repo = v?.['repo'];
+    return repo
+      ? `マッピング ${index} の削除（${repo}）`
+      : `マッピング ${index} の削除`;
+  },
+  'eventInbox.prSettings.unavailable': '利用不可',
+  'eventInbox.prSettings.noWorkspaces':
+    'マッピングできる対象ワークスペースがありません。',
+  'eventInbox.prSettings.blocked':
+    'このマッピングのワークスペースは利用できません。保存するには削除してください。',
+  'eventInbox.prSettings.invalidMappings':
+    '各マッピングに利用可能なワークスペースを選択してください。',
+  'eventInbox.prSettings.invalidDuplicate': 'リポジトリは重複できません。',
+  'eventInbox.prSettings.invalidRepository':
+    'リポジトリは github.com/owner/repo の形式で入力してください。',
+  'eventInbox.prSettings.invalidNoRepositories':
+    '少なくとも 1 件のリポジトリマッピングを追加してください。',
+  'eventInbox.prSettings.invalidModel': 'レビュー用モデルを選択してください。',
+  'eventInbox.prSettings.invalidLimit':
+    '同時実行数の上限は 1～16 の整数で指定してください。',
+  'eventInbox.prSettings.limit': '同時実行数の上限（1～16）',
+  'eventInbox.prSettings.save': '保存して次回起動時に適用',
+  'eventInbox.prSettings.saved':
+    '保存しました。デーモンを再起動して適用してください。',
+  'eventInbox.prSettings.error':
+    '保存できません。再読み込みして管理者設定を確認してください。',
+  'eventInbox.prTasks.empty': 'PR タスクはまだありません。',
+  'eventInbox.prTasks.usage': 'トークン使用量',
+  'eventInbox.prTasks.usageLoading': '使用量を読み込み中…',
+  'eventInbox.prTasks.unavailable': '使用量を取得できません',
+  'eventInbox.prTasks.unknown': '不明',
+  'eventInbox.prTasks.input': '入力',
+  'eventInbox.prTasks.output': '出力',
+  'eventInbox.prTasks.cached': 'キャッシュ',
+  'eventInbox.prTasks.total': '合計',
+  'eventInbox.prTasks.requests': 'リクエスト数',
+  'eventInbox.prTasks.tokens': 'トークン',
+  'eventInbox.prTasks.elapsed': '最終応答までの時間',
+  'eventInbox.prTasks.model': 'モデル',
+  'eventInbox.prTasks.workspace': 'ワークスペース',
+  'eventInbox.prTasks.report': 'PR レビュー レポート',
+  'eventInbox.prTasks.queued': '待機中',
+  'eventInbox.prTasks.running': '実行中',
+  'eventInbox.prTasks.cancel_requested': 'キャンセル中',
+  'eventInbox.prTasks.succeeded': '成功',
+  'eventInbox.prTasks.failed': '失敗',
+  'eventInbox.prTasks.token_budget_exceeded': 'トークン上限に到達',
+  'eventInbox.prTasks.request_budget_exceeded': 'モデルリクエスト上限に到達',
+  'eventInbox.prTasks.usage_unknown': '使用量を確認できません',
+  'eventInbox.prTasks.container_start_timeout':
+    'コンテナの起動がタイムアウトしました',
+  'eventInbox.prTasks.model_unavailable': '選択したモデルを利用できません',
+  'eventInbox.prTasks.invalid_report': 'レポートの検証に失敗しました',
+  'eventInbox.prTasks.blocked': 'ブロック済み',
+  'eventInbox.prTasks.superseded': '置き換え済み',
+  'eventInbox.prTasks.canceled': 'キャンセル済み',
+  'eventInbox.prTasks.view': 'レポートを表示',
+  'eventInbox.prTasks.hide': 'レポートを隠す',
+  'eventInbox.prTasks.loading': 'レポートを読み込み中…',
+  'eventInbox.prTasks.error': 'レポートを読み込めませんでした。',
   'eventInbox.agent.title': '受信トレイエージェント',
   'eventInbox.agent.model': 'アシスタントモデルを選択',
   'eventInbox.agent.notice':
@@ -564,6 +708,68 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），逐条核实并修复未解决的评审意见，在本地验证改动后汇报结果。不要合并或撤销评审。`,
   'eventInbox.title': '事件收件箱',
+  'eventInbox.prTasks.title': 'GitHub PR 自动任务',
+  'eventInbox.prSettings.title': 'GitHub PR 自动评审设置',
+  'eventInbox.prSettings.loadError': '无法加载 PR 设置，请刷新后重试。',
+  'eventInbox.prSettings.enable': '自动评审 PR 更新',
+  'eventInbox.prSettings.model': 'Flash 模型',
+  'eventInbox.prSettings.repositoryLabel': 'GitHub 仓库',
+  'eventInbox.prSettings.modelsEmpty': '尚未配置评审模型，请检查运维配置。',
+  'eventInbox.prSettings.addMapping': '+ GitHub → 工作区',
+  'eventInbox.prSettings.mapping': (v) => `映射 ${v?.['index'] ?? ''}`,
+  'eventInbox.prSettings.removeMapping': (v) => {
+    const index = v?.['index'] ?? '';
+    const repo = v?.['repo'];
+    return repo ? `删除映射 ${index}（${repo}）` : `删除映射 ${index}`;
+  },
+  'eventInbox.prSettings.unavailable': '不可用',
+  'eventInbox.prSettings.noWorkspaces': '没有可映射的可用工作区。',
+  'eventInbox.prSettings.blocked': '该映射指向不可用的工作区，请删除后再保存。',
+  'eventInbox.prSettings.invalidMappings': '请为每条映射选择可用的工作区。',
+  'eventInbox.prSettings.invalidDuplicate': '仓库不能重复。',
+  'eventInbox.prSettings.invalidRepository':
+    '仓库格式应类似 github.com/owner/repo。',
+  'eventInbox.prSettings.invalidNoRepositories': '请至少添加一条仓库映射。',
+  'eventInbox.prSettings.invalidModel': '请选择评审模型。',
+  'eventInbox.prSettings.invalidLimit':
+    '最大并发任务数必须是 1 到 16 之间的整数。',
+  'eventInbox.prSettings.limit': '最大并发任务数（1–16）',
+  'eventInbox.prSettings.save': '保存，重启后生效',
+  'eventInbox.prSettings.saved': '已保存。请重启守护进程使配置生效。',
+  'eventInbox.prSettings.error': '保存失败，请刷新并检查运维配置。',
+  'eventInbox.prTasks.empty': '暂无 PR 任务。',
+  'eventInbox.prTasks.model': '模型',
+  'eventInbox.prTasks.usage': '用量明细',
+  'eventInbox.prTasks.usageLoading': '正在加载用量…',
+  'eventInbox.prTasks.unavailable': '用量不可用',
+  'eventInbox.prTasks.unknown': '未知',
+  'eventInbox.prTasks.input': '输入',
+  'eventInbox.prTasks.output': '输出',
+  'eventInbox.prTasks.cached': '缓存命中',
+  'eventInbox.prTasks.total': '总计',
+  'eventInbox.prTasks.requests': '请求数',
+  'eventInbox.prTasks.tokens': 'Token',
+  'eventInbox.prTasks.elapsed': '截至最后响应耗时',
+  'eventInbox.prTasks.workspace': '工作区',
+  'eventInbox.prTasks.report': 'PR 评审报告',
+  'eventInbox.prTasks.queued': '排队中',
+  'eventInbox.prTasks.running': '运行中',
+  'eventInbox.prTasks.cancel_requested': '取消中',
+  'eventInbox.prTasks.succeeded': '已成功',
+  'eventInbox.prTasks.failed': '已失败',
+  'eventInbox.prTasks.token_budget_exceeded': '已达到 Token 预算',
+  'eventInbox.prTasks.request_budget_exceeded': '已达到模型请求次数上限',
+  'eventInbox.prTasks.usage_unknown': '无法确认模型用量',
+  'eventInbox.prTasks.container_start_timeout': '容器启动超时',
+  'eventInbox.prTasks.model_unavailable': '指定模型不可用',
+  'eventInbox.prTasks.invalid_report': '报告未通过校验',
+  'eventInbox.prTasks.blocked': '已阻止',
+  'eventInbox.prTasks.superseded': '已被替代',
+  'eventInbox.prTasks.canceled': '已取消',
+  'eventInbox.prTasks.view': '查看报告',
+  'eventInbox.prTasks.hide': '收起报告',
+  'eventInbox.prTasks.loading': '正在加载报告…',
+  'eventInbox.prTasks.error': '无法加载报告。',
   'eventInbox.agent.title': '收件箱助手',
   'eventInbox.agent.model': '选择助手模型',
   'eventInbox.agent.notice':
@@ -778,6 +984,69 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），逐條核實並修復未解決的審查意見，於本機驗證變更後回報結果。不要合併或撤銷審查。`,
   'eventInbox.title': '事件收件匣',
+  'eventInbox.prTasks.title': 'GitHub PR 自動任務',
+  'eventInbox.prSettings.title': 'GitHub PR 自動審查設定',
+  'eventInbox.prSettings.loadError': '無法載入 PR 設定，請重新整理後再試。',
+  'eventInbox.prSettings.enable': '自動審查 PR 更新',
+  'eventInbox.prSettings.model': 'Flash 模型',
+  'eventInbox.prSettings.repositoryLabel': 'GitHub 儲存庫',
+  'eventInbox.prSettings.modelsEmpty': '尚未設定審查模型，請檢查管理設定。',
+  'eventInbox.prSettings.addMapping': '+ GitHub → 工作區',
+  'eventInbox.prSettings.mapping': (v) => `對應 ${v?.['index'] ?? ''}`,
+  'eventInbox.prSettings.removeMapping': (v) => {
+    const index = v?.['index'] ?? '';
+    const repo = v?.['repo'];
+    return repo ? `刪除對應 ${index}（${repo}）` : `刪除對應 ${index}`;
+  },
+  'eventInbox.prSettings.unavailable': '無法使用',
+  'eventInbox.prSettings.noWorkspaces': '沒有可對應的可用工作區。',
+  'eventInbox.prSettings.blocked':
+    '此對應指向無法使用的工作區，請刪除後再儲存。',
+  'eventInbox.prSettings.invalidMappings': '請為每筆對應選擇可用的工作區。',
+  'eventInbox.prSettings.invalidDuplicate': '儲存庫不可重複。',
+  'eventInbox.prSettings.invalidRepository':
+    '儲存庫格式應類似 github.com/owner/repo。',
+  'eventInbox.prSettings.invalidNoRepositories': '請至少新增一筆儲存庫對應。',
+  'eventInbox.prSettings.invalidModel': '請選擇審查模型。',
+  'eventInbox.prSettings.invalidLimit':
+    '最大並行任務數必須是 1 到 16 之間的整數。',
+  'eventInbox.prSettings.limit': '最大並行任務數（1–16）',
+  'eventInbox.prSettings.save': '儲存，重新啟動後生效',
+  'eventInbox.prSettings.saved': '已儲存。請重新啟動常駐程式。',
+  'eventInbox.prSettings.error': '儲存失敗，請重新整理並檢查管理設定。',
+  'eventInbox.prTasks.empty': '目前沒有 PR 任務。',
+  'eventInbox.prTasks.model': '模型',
+  'eventInbox.prTasks.usage': '用量明細',
+  'eventInbox.prTasks.usageLoading': '正在載入用量…',
+  'eventInbox.prTasks.unavailable': '用量無法取得',
+  'eventInbox.prTasks.unknown': '未知',
+  'eventInbox.prTasks.input': '輸入',
+  'eventInbox.prTasks.output': '輸出',
+  'eventInbox.prTasks.cached': '快取命中',
+  'eventInbox.prTasks.total': '總計',
+  'eventInbox.prTasks.requests': '請求數',
+  'eventInbox.prTasks.tokens': 'Token',
+  'eventInbox.prTasks.elapsed': '截至最後回應耗時',
+  'eventInbox.prTasks.workspace': '工作區',
+  'eventInbox.prTasks.report': 'PR 審查報告',
+  'eventInbox.prTasks.queued': '排隊中',
+  'eventInbox.prTasks.running': '執行中',
+  'eventInbox.prTasks.cancel_requested': '取消中',
+  'eventInbox.prTasks.succeeded': '已成功',
+  'eventInbox.prTasks.failed': '已失敗',
+  'eventInbox.prTasks.token_budget_exceeded': '已達 Token 預算',
+  'eventInbox.prTasks.request_budget_exceeded': '已達模型請求次數上限',
+  'eventInbox.prTasks.usage_unknown': '無法確認模型用量',
+  'eventInbox.prTasks.container_start_timeout': '容器啟動逾時',
+  'eventInbox.prTasks.model_unavailable': '指定模型無法使用',
+  'eventInbox.prTasks.invalid_report': '報告未通過驗證',
+  'eventInbox.prTasks.blocked': '已阻擋',
+  'eventInbox.prTasks.superseded': '已被取代',
+  'eventInbox.prTasks.canceled': '已取消',
+  'eventInbox.prTasks.view': '檢視報告',
+  'eventInbox.prTasks.hide': '收合報告',
+  'eventInbox.prTasks.loading': '正在載入報告…',
+  'eventInbox.prTasks.error': '無法載入報告。',
   'eventInbox.agent.title': '收件匣助手',
   'eventInbox.agent.model': '選擇助手模型',
   'eventInbox.agent.notice':
@@ -992,6 +1261,82 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Разбери и исправь все нерешённые замечания ревью, проверь изменения локально и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
   'eventInbox.title': 'Входящие события',
+  'eventInbox.prTasks.title': 'Автоматические задачи для PR на GitHub',
+  'eventInbox.prSettings.title':
+    'Настройки автоматической проверки PR на GitHub',
+  'eventInbox.prSettings.loadError':
+    'Не удалось загрузить настройки PR. Обновите страницу и повторите попытку.',
+  'eventInbox.prSettings.enable': 'Автоматически проверять обновления PR',
+  'eventInbox.prSettings.model': 'Модель Flash',
+  'eventInbox.prSettings.repositoryLabel': 'Репозиторий GitHub',
+  'eventInbox.prSettings.modelsEmpty':
+    'Модели для проверки не настроены. Проверьте конфигурацию оператора.',
+  'eventInbox.prSettings.addMapping': '+ GitHub → Рабочая область',
+  'eventInbox.prSettings.mapping': (v) => `Сопоставление ${v?.['index'] ?? ''}`,
+  'eventInbox.prSettings.removeMapping': (v) => {
+    const index = v?.['index'] ?? '';
+    const repo = v?.['repo'];
+    return repo
+      ? `Удалить сопоставление ${index} (${repo})`
+      : `Удалить сопоставление ${index}`;
+  },
+  'eventInbox.prSettings.unavailable': 'Недоступно',
+  'eventInbox.prSettings.noWorkspaces':
+    'Нет доступных рабочих областей для сопоставления.',
+  'eventInbox.prSettings.blocked':
+    'Это сопоставление указывает на недоступную рабочую область. Удалите его, чтобы сохранить.',
+  'eventInbox.prSettings.invalidMappings':
+    'Выберите доступную рабочую область для каждого сопоставления.',
+  'eventInbox.prSettings.invalidDuplicate':
+    'Репозитории не должны повторяться.',
+  'eventInbox.prSettings.invalidRepository':
+    'Репозиторий должен выглядеть как github.com/owner/repo.',
+  'eventInbox.prSettings.invalidNoRepositories':
+    'Добавьте хотя бы одно сопоставление репозитория.',
+  'eventInbox.prSettings.invalidModel': 'Выберите модель для проверки.',
+  'eventInbox.prSettings.invalidLimit':
+    'Максимум одновременных задач должен быть целым числом от 1 до 16.',
+  'eventInbox.prSettings.limit': 'Максимум одновременных задач (1–16)',
+  'eventInbox.prSettings.save': 'Сохранить до перезапуска демона',
+  'eventInbox.prSettings.saved':
+    'Сохранено. Перезапустите демон для применения.',
+  'eventInbox.prSettings.error':
+    'Ошибка сохранения. Обновите страницу и проверьте настройки оператора.',
+  'eventInbox.prTasks.empty': 'Задач для PR пока нет.',
+  'eventInbox.prTasks.model': 'Модель',
+  'eventInbox.prTasks.usage': 'Расход токенов',
+  'eventInbox.prTasks.usageLoading': 'Загрузка данных о расходе…',
+  'eventInbox.prTasks.unavailable': 'Данные о расходе недоступны',
+  'eventInbox.prTasks.unknown': 'Неизвестно',
+  'eventInbox.prTasks.input': 'Вход',
+  'eventInbox.prTasks.output': 'Выход',
+  'eventInbox.prTasks.cached': 'Из кеша',
+  'eventInbox.prTasks.total': 'Всего',
+  'eventInbox.prTasks.requests': 'Запросы',
+  'eventInbox.prTasks.tokens': 'Токены',
+  'eventInbox.prTasks.elapsed': 'Время до последнего ответа',
+  'eventInbox.prTasks.workspace': 'Рабочая область',
+  'eventInbox.prTasks.report': 'Отчёт о проверке PR',
+  'eventInbox.prTasks.queued': 'В очереди',
+  'eventInbox.prTasks.running': 'Выполняется',
+  'eventInbox.prTasks.cancel_requested': 'Отменяется',
+  'eventInbox.prTasks.succeeded': 'Выполнено',
+  'eventInbox.prTasks.failed': 'Ошибка',
+  'eventInbox.prTasks.token_budget_exceeded': 'Достигнут лимит токенов',
+  'eventInbox.prTasks.request_budget_exceeded':
+    'Достигнут лимит запросов к модели',
+  'eventInbox.prTasks.usage_unknown': 'Не удалось определить расход токенов',
+  'eventInbox.prTasks.container_start_timeout':
+    'Истекло время запуска контейнера',
+  'eventInbox.prTasks.model_unavailable': 'Выбранная модель недоступна',
+  'eventInbox.prTasks.invalid_report': 'Отчёт не прошёл проверку',
+  'eventInbox.prTasks.blocked': 'Заблокировано',
+  'eventInbox.prTasks.superseded': 'Заменено',
+  'eventInbox.prTasks.canceled': 'Отменено',
+  'eventInbox.prTasks.view': 'Показать отчёт',
+  'eventInbox.prTasks.hide': 'Скрыть отчёт',
+  'eventInbox.prTasks.loading': 'Загрузка отчёта…',
+  'eventInbox.prTasks.error': 'Не удалось загрузить отчёт.',
   'eventInbox.agent.title': 'Помощник по событиям',
   'eventInbox.agent.model': 'Выберите модель помощника',
   'eventInbox.agent.notice':
@@ -1228,6 +1573,73 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). راجع وعالج جميع ملاحظات المراجعة غير المحلولة، وتحقق من التغييرات محلياً ثم أبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
   'eventInbox.title': 'صندوق الأحداث',
+  'eventInbox.prTasks.title': 'مهام طلبات السحب التلقائية على GitHub',
+  'eventInbox.prSettings.title': 'إعدادات مراجعة طلبات GitHub PR التلقائية',
+  'eventInbox.prSettings.loadError':
+    'تعذّر تحميل إعدادات PR. حدّث الصفحة للمحاولة مجددًا.',
+  'eventInbox.prSettings.enable': 'مراجعة تحديثات طلب السحب تلقائيًا',
+  'eventInbox.prSettings.model': 'نموذج Flash',
+  'eventInbox.prSettings.repositoryLabel': 'مستودع GitHub',
+  'eventInbox.prSettings.modelsEmpty':
+    'لم يتم تكوين أي نماذج للمراجعة. تحقق من إعدادات المشغّل.',
+  'eventInbox.prSettings.addMapping': '+ GitHub → مساحة العمل',
+  'eventInbox.prSettings.mapping': (v) => `التعيين ${v?.['index'] ?? ''}`,
+  'eventInbox.prSettings.removeMapping': (v) => {
+    const index = v?.['index'] ?? '';
+    const repo = v?.['repo'];
+    return repo ? `إزالة التعيين ${index} (${repo})` : `إزالة التعيين ${index}`;
+  },
+  'eventInbox.prSettings.unavailable': 'غير متاح',
+  'eventInbox.prSettings.noWorkspaces': 'لا توجد مساحات عمل مؤهلة للربط.',
+  'eventInbox.prSettings.blocked':
+    'يشير هذا التعيين إلى مساحة عمل غير متاحة. أزله للحفظ.',
+  'eventInbox.prSettings.invalidMappings': 'اختر مساحة عمل مؤهلة لكل تعيين.',
+  'eventInbox.prSettings.invalidDuplicate': 'يجب ألا تتكرر المستودعات.',
+  'eventInbox.prSettings.invalidRepository':
+    'يجب أن يكون المستودع بالصيغة github.com/owner/repo.',
+  'eventInbox.prSettings.invalidNoRepositories':
+    'أضف تعيين مستودع واحدًا على الأقل.',
+  'eventInbox.prSettings.invalidModel': 'اختر نموذجًا للمراجعة.',
+  'eventInbox.prSettings.invalidLimit':
+    'يجب أن يكون الحد الأقصى للمهام المتزامنة عددًا صحيحًا بين 1 و16.',
+  'eventInbox.prSettings.limit': 'الحد الأقصى للمهام المتزامنة (1–16)',
+  'eventInbox.prSettings.save': 'حفظ للتطبيق عند إعادة التشغيل',
+  'eventInbox.prSettings.saved': 'تم الحفظ. أعد تشغيل الخدمة لتطبيق الإعدادات.',
+  'eventInbox.prSettings.error':
+    'تعذر الحفظ. حدّث الصفحة وتحقق من إعدادات المشغّل.',
+  'eventInbox.prTasks.empty': 'لا توجد مهام لطلبات السحب بعد.',
+  'eventInbox.prTasks.model': 'النموذج',
+  'eventInbox.prTasks.usage': 'استهلاك الرموز',
+  'eventInbox.prTasks.usageLoading': 'جارٍ تحميل الاستهلاك…',
+  'eventInbox.prTasks.unavailable': 'الاستهلاك غير متاح',
+  'eventInbox.prTasks.unknown': 'غير معروف',
+  'eventInbox.prTasks.input': 'الإدخال',
+  'eventInbox.prTasks.output': 'الإخراج',
+  'eventInbox.prTasks.cached': 'من ذاكرة التخزين المؤقت',
+  'eventInbox.prTasks.total': 'المجموع',
+  'eventInbox.prTasks.requests': 'الطلبات',
+  'eventInbox.prTasks.tokens': 'الرموز',
+  'eventInbox.prTasks.elapsed': 'الوقت حتى آخر استجابة',
+  'eventInbox.prTasks.workspace': 'مساحة العمل',
+  'eventInbox.prTasks.report': 'تقرير مراجعة PR',
+  'eventInbox.prTasks.queued': 'في قائمة الانتظار',
+  'eventInbox.prTasks.running': 'قيد التنفيذ',
+  'eventInbox.prTasks.cancel_requested': 'جارٍ الإلغاء',
+  'eventInbox.prTasks.succeeded': 'نجحت',
+  'eventInbox.prTasks.failed': 'فشلت',
+  'eventInbox.prTasks.token_budget_exceeded': 'تم بلوغ حد الرموز',
+  'eventInbox.prTasks.request_budget_exceeded': 'تم بلوغ حد طلبات النموذج',
+  'eventInbox.prTasks.usage_unknown': 'تعذر تحديد استهلاك النموذج',
+  'eventInbox.prTasks.container_start_timeout': 'انتهت مهلة بدء الحاوية',
+  'eventInbox.prTasks.model_unavailable': 'النموذج المحدد غير متاح',
+  'eventInbox.prTasks.invalid_report': 'لم يجتز التقرير التحقق',
+  'eventInbox.prTasks.blocked': 'محظورة',
+  'eventInbox.prTasks.superseded': 'تم استبدالها',
+  'eventInbox.prTasks.canceled': 'ملغاة',
+  'eventInbox.prTasks.view': 'عرض التقرير',
+  'eventInbox.prTasks.hide': 'إخفاء التقرير',
+  'eventInbox.prTasks.loading': 'جارٍ تحميل التقرير…',
+  'eventInbox.prTasks.error': 'تعذر تحميل التقرير.',
   'eventInbox.agent.title': 'مساعد الأحداث',
   'eventInbox.agent.model': 'اختر نموذج المساعد',
   'eventInbox.agent.notice':

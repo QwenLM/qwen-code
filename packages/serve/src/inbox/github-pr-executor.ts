@@ -135,6 +135,7 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
           !sameGeneration(current.current) ||
           runtime.workspaceId !== workspaceId ||
           runtime.trusted !== true ||
+          runtime.routeFileSystemFactory?.sshWorkspace ||
           (runtime.provenance && runtime.provenance !== 'existing') ||
           runtime.workspaceCwd !== workspaceCwd
         ) {

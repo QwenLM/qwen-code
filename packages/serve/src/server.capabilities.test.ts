@@ -45,6 +45,7 @@ import { WorkspaceVoiceCoordinator } from './voice/workspace-voice-coordinator.j
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
+import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 
 describe('createServeApp', () => {
   describe('GET /capabilities', () => {
@@ -933,6 +934,7 @@ describe('createServeApp', () => {
           workspaceCwd: WS_BOUND,
           primary: true,
           bridge: primaryBridge,
+          generationGuard: createWorkspaceGenerationGuard(),
         }),
       ]);
       const app = createServeApp(baseOpts, undefined, {
@@ -940,7 +942,14 @@ describe('createServeApp', () => {
         workspaceRegistry: registry,
         createWorkspaceRuntime: vi.fn(),
         workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
-        daemonEnv: {},
+        daemonEnv: { QWEN_SERVE_ACP_HTTP: '0' },
+        deviceFlowRegistry: { dispose: vi.fn() } as never,
+        serveAppLifecycle: new ServeAppLifecycleController(),
+        githubPrTasks: {
+          secret: 's'.repeat(32),
+          webhook: vi.fn(async () => true),
+          query: { list: vi.fn(), report: vi.fn(), usage: vi.fn() },
+        } as never,
       });
 
       const before = await request(app)
@@ -964,6 +973,7 @@ describe('createServeApp', () => {
           codexDiagnostics: true,
           generatedUiAvailable: false,
           workflowsEnabled: false,
+          workspaceGeneration: expect.any(String),
         },
       ]);
 
@@ -981,6 +991,99 @@ describe('createServeApp', () => {
       expect(after.status).toBe(200);
       expect(after.body.features).toContain('multi_workspace_sessions');
       expect(after.body.workspaces).toHaveLength(2);
+    });
+
+    it('marks workspaces PR-ineligible when channels are disabled or hosted harness', async () => {
+      const makeApp = (
+        opts: typeof baseOpts,
+        extraDeps: Record<string, unknown> = {},
+      ) => {
+        const bridge = fakeBridge();
+        const registry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary-id',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge,
+            generationGuard: createWorkspaceGenerationGuard(),
+          }),
+        ]);
+        return createServeApp(opts, undefined, {
+          bridge,
+          workspaceRegistry: registry,
+          daemonEnv: { QWEN_SERVE_ACP_HTTP: '0' },
+          deviceFlowRegistry: { dispose: vi.fn() } as never,
+          serveAppLifecycle: new ServeAppLifecycleController(),
+          githubPrTasks: {
+            secret: 's'.repeat(32),
+            webhook: vi.fn(async () => true),
+            query: { list: vi.fn(), report: vi.fn(), usage: vi.fn() },
+          } as never,
+          ...extraDeps,
+        });
+      };
+      const getCapabilities = (
+        app: ReturnType<typeof createServeApp>,
+        token?: string,
+      ) => {
+        const req = request(app)
+          .get('/capabilities')
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        return token ? req.set('Authorization', `Bearer ${token}`) : req;
+      };
+
+      const eligible = await getCapabilities(makeApp(baseOpts));
+      expect(eligible.status).toBe(200);
+      expect(eligible.body.workspaces[0].inboxPrEligible).toBeUndefined();
+      expect(eligible.body.inboxPrTasksAvailable).toBe(true);
+
+      const disabled = await getCapabilities(
+        makeApp(baseOpts, { disableChannels: true }),
+      );
+      expect(disabled.status).toBe(200);
+      expect(disabled.body.workspaces[0].inboxPrEligible).toBe(false);
+      expect(disabled.body.inboxPrTasksAvailable).toBe(false);
+
+      const hostedOpts = {
+        ...baseOpts,
+        profile: 'hosted-harness' as const,
+        token: 'hosted-secret',
+        serveWebShell: false,
+        hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+      };
+      const hosted = await getCapabilities(
+        makeApp(hostedOpts as typeof baseOpts),
+        'hosted-secret',
+      );
+      expect(hosted.status).toBe(200);
+      expect(hosted.body.workspaces[0].inboxPrEligible).toBe(false);
+      expect(hosted.body.inboxPrTasksAvailable).toBe(false);
+    });
+
+    it('keeps workspace PR eligibility when PR task routes are absent', async () => {
+      const bridge = fakeBridge();
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+          generationGuard: createWorkspaceGenerationGuard(),
+        }),
+      ]);
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        daemonEnv: { QWEN_SERVE_ACP_HTTP: '0' },
+        deviceFlowRegistry: { dispose: vi.fn() } as never,
+        serveAppLifecycle: new ServeAppLifecycleController(),
+      });
+      const res = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces[0].inboxPrEligible).toBeUndefined();
+      expect(res.body.inboxPrTasksAvailable).toBe(false);
     });
 
     it('does not reuse cached capabilities across codex diagnostics eligibility', async () => {
@@ -1338,6 +1441,7 @@ describe('createServeApp', () => {
           workspaceCwd: '/conversations',
           primary: false,
           bridge: fakeBridge(),
+          generationGuard: createWorkspaceGenerationGuard(),
         }),
         displayName: 'Conversations',
         provenance: 'live-conversation',
@@ -1348,6 +1452,7 @@ describe('createServeApp', () => {
           workspaceCwd: WS_BOUND,
           primary: true,
           bridge: primaryBridge,
+          generationGuard: createWorkspaceGenerationGuard(),
         }),
         liveRuntime,
       ]);
@@ -1373,7 +1478,9 @@ describe('createServeApp', () => {
         primary: false,
         trusted: true,
         generatedUiAvailable: false,
+        inboxPrEligible: false,
         workflowsEnabled: false,
+        workspaceGeneration: expect.any(String),
         kind: 'live',
       });
       expect(response.body.features).not.toContain('multi_workspace_sessions');
