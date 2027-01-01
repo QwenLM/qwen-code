@@ -932,7 +932,7 @@ export class SqliteGatewayStore implements GatewayStore {
       .prepare(
         `UPDATE worker_nodes
          SET online_state = 'OFFLINE', active_connection_id = NULL, updated_at = ?
-         WHERE online_state = 'ONLINE' AND last_heartbeat_at > 0 AND last_heartbeat_at <= ?`,
+         WHERE online_state = 'ONLINE' AND last_heartbeat_at > 0 AND last_heartbeat_at < ?`,
       )
       .run(now, staleBefore);
     return Number(res.changes);

@@ -1,0 +1,407 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { once } from 'node:events';
+import { afterEach, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import { createWorkerGateway } from './gateway-server.js';
+import {
+  actorHeaders,
+  buildJavaProvisionBody,
+  connectSimulatedWorker,
+  postJson,
+} from './test-helpers.js';
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+const tenantId = 'tenant';
+const actorId = 'owner';
+const connectionId = 'reusable';
+const headers = actorHeaders(tenantId, actorId);
+const provider = { Authorization: 'Bearer test-provider' };
+const capabilities = ['files/1', 'workspace/git/1'];
+const offline = {
+  status: 503,
+  json: { error: { code: 'personal_worker_offline' } },
+};
+
+async function setup(offlineGraceMs?: number) {
+  let now = 1_800_000_000_000;
+  const gateway = await createWorkerGateway({
+    dbPath: ':memory:',
+    providerToken: 'test-provider',
+    offlineGraceMs,
+    sweepIntervalMs: 0,
+    now: () => now,
+  });
+  cleanups.push(() => gateway.close());
+  const { publicUrl, workerService, streamRegistry, store } = gateway;
+  const { nodeId, deviceToken } = workerService.enrollWithToken(
+    workerService.createEnrollmentToken(tenantId, actorId),
+  );
+  const connect = async (
+    onRequest?: Parameters<typeof connectSimulatedWorker>[0]['onRequest'],
+  ) => {
+    const worker = await connectSimulatedWorker({
+      publicUrl,
+      deviceToken,
+      connectionId,
+      capabilities,
+      onRequest,
+    });
+    cleanups.push(() => worker.close());
+    return worker;
+  };
+  const node = () => store.findNodeById(tenantId, nodeId)!;
+  const management = `${publicUrl}/v1/personal-workers`;
+  const probe = () =>
+    postJson(
+      `${management}/probe-directory`,
+      { nodeId, path: '/repo' },
+      headers,
+    );
+  return {
+    gateway,
+    nodeId,
+    connect,
+    node,
+    management,
+    probe,
+    auth: { Authorization: `Bearer ${deviceToken}` },
+    advance: (ms: number) => {
+      now += ms;
+    },
+    live: () => streamRegistry.hasActiveStream(tenantId, nodeId),
+  };
+}
+
+it('expires a silent OPEN socket before a sweep, keeps the lease adoptable and recovers on the same stream', async () => {
+  const { gateway, nodeId, connect, node, management, probe, advance, live } =
+    await setup();
+  const { workerService, providerUrl, proxyOrigin, store } = gateway;
+  const runtime = {
+    leaseId: 'lease',
+    runtimeInstanceId: 'rt',
+    runtimeIncarnation: 'inc',
+  };
+  const worker = await connect(({ kind }) => ({
+    status: 200,
+    body: JSON.stringify(
+      kind === 'REGISTER_STORAGE'
+        ? { allowed: true, canonicalRoot: '/repo' }
+        : { ...runtime, state: 'alive' },
+    ),
+  }));
+  const workspace = await workerService.registerWorkspace({
+    tenantId,
+    actorId,
+    nodeId,
+    path: '/repo',
+  });
+  const boot = buildJavaProvisionBody({
+    ...workspace,
+    ...runtime,
+    handle: 'handle',
+    leaseToken: 'secret',
+    leaseEpoch: 1,
+    provisionRequestId: 'provision',
+  });
+  const provision = () => postJson(`${providerUrl}/provision`, boot, provider);
+  const git = () =>
+    postJson(
+      `${providerUrl}/workspace-git`,
+      {
+        protocolVersion: 1,
+        scope: {
+          tenantId,
+          workspaceId: workspace.workspaceId,
+          cwdRelative: '.',
+        },
+        storage: {
+          providerId: workspace.providerId,
+          physicalKey: workspace.physicalKey,
+          registrationRevision: 1,
+          mountRoot: workspace.virtualMountRoot,
+        },
+        git: { protocolVersion: 1, operation: 'status' },
+      },
+      provider,
+    );
+  const observe = (path: string) =>
+    postJson(
+      `${providerUrl}/${path}`,
+      { protocolVersion: 1, handle: 'handle' },
+      provider,
+    );
+  const leaseHeaders = {
+    Authorization: 'Bearer secret',
+    'X-Qwen-Managed-Lease-Id': 'lease',
+    'X-Qwen-Managed-Lease-Epoch': '1',
+  };
+  advance(45_000);
+  expect(workerService.sweepStaleState()).toBe(0);
+  expect(live()).toBe(true);
+  expect((await provision()).json['state']).toBe('RUNNING');
+  advance(1);
+  expect(node().onlineState).toBe('ONLINE');
+  expect(worker.ws.readyState).toBe(WebSocket.OPEN);
+  const nodes = await fetch(`${management}/nodes`, { headers });
+  expect(await nodes.json()).toMatchObject({
+    nodes: [{ nodeId, online: false, onlineState: 'OFFLINE' }],
+  });
+  expect(live()).toBe(false);
+  expect(await git()).toMatchObject(offline);
+  expect(await probe()).toMatchObject(offline);
+  expect(await provision()).toMatchObject(offline);
+  expect(
+    await postJson(
+      `${proxyOrigin}/internal/managed-runtime/v2/execute`,
+      {},
+      leaseHeaders,
+    ),
+  ).toMatchObject(offline);
+  expect(workerService.sweepStaleState()).toBe(1);
+  expect(node().onlineState).toBe('OFFLINE');
+  expect(await git()).toMatchObject(offline);
+  for (const route of ['observe', 'reattach']) {
+    expect((await observe(route)).json).toEqual({
+      protocolVersion: 1,
+      handle: 'handle',
+      state: 'UNKNOWN',
+    });
+  }
+  expect(store.findLeaseById('lease')?.state).toBe('RUNNING');
+  expect(
+    store.findWorkspaceById(tenantId, workspace.workspaceId)?.storageRef,
+  ).toBe(workspace.storageRef);
+  expect(worker.receivedRequests.map(({ kind }) => kind)).toEqual([
+    'REGISTER_STORAGE',
+    'PROVISION',
+  ]);
+  const ack = once(worker.ws, 'message');
+  worker.sendFrame({
+    type: 'heartbeat',
+    connectionId,
+    capabilities: ['files/1'],
+  });
+  await ack;
+  expect(live()).toBe(true);
+  expect(await git()).toMatchObject({
+    status: 409,
+    json: { error: { code: 'workspace_git_unsupported' } },
+  });
+  expect((await observe('reattach')).json).toMatchObject({
+    state: 'RUNNING',
+    storage: { storageRef: workspace.storageRef },
+  });
+});
+
+it('does not let a stale socket claim, reply to or fail a same-ID poll request', async () => {
+  const { gateway, nodeId, connect, advance, probe, live, auth, node } =
+    await setup(100);
+  const worker = await connect();
+  const message = once(worker.ws, 'message');
+  const first = probe();
+  await message;
+  advance(101);
+  const url = `${gateway.publicUrl}/v1/worker/v1`;
+  const poll = postJson(
+    `${url}/poll`,
+    { connectionId, waitMillis: 1000, capabilities: ['files/1'] },
+    auth,
+  );
+  await vi.waitFor(() => expect(node().capabilities).toEqual(['files/1']));
+  const second = probe();
+  const { json } = await poll;
+  expect(json['requests']).toMatchObject([{ kind: 'PROBE_DIR' }]);
+  const [{ requestId }] = json['requests'] as [{ requestId: string }];
+  expect(worker.receivedRequests).toHaveLength(1);
+  expect((await worker.closedPromise).code).toBe(4409);
+  expect(
+    gateway.relayCoordinator.submitReply(
+      tenantId,
+      nodeId,
+      requestId,
+      connectionId,
+      { status: 500, headers: {} },
+      Symbol('stale'),
+    ),
+  ).toBe(false);
+  expect(live()).toBe(false);
+  expect(node().capabilities).toEqual(['files/1']);
+  expect(await first).toMatchObject({
+    status: 503,
+    json: { error: { code: 'personal_worker_stream_replaced' } },
+  });
+  const reply = await postJson(
+    `${url}/requests/${requestId}:reply`,
+    { connectionId, status: 200, body: '{"allowed":true}' },
+    auth,
+  );
+  expect(reply.json['accepted']).toBe(true);
+  expect(await second).toMatchObject({ status: 200, json: { allowed: true } });
+  expect(node().onlineState).toBe('ONLINE');
+  advance(101);
+  expect(await probe()).toMatchObject(offline);
+});
+
+it('rejects new terminal upgrades and closes stale channels when a stream expires or is superseded', async () => {
+  const { gateway, nodeId, connect, advance, live } = await setup(100);
+  const { workerService, providerUrl, proxyOrigin, streamRegistry } = gateway;
+  const runtime = {
+    leaseId: 'lease-term',
+    runtimeInstanceId: 'rt-term',
+    runtimeIncarnation: 'inc-term',
+  };
+  let closedTerminal = 0;
+  const openTerminal = async () =>
+    new Promise<number>((resolve) => {
+      const ws = new WebSocket(
+        `${proxyOrigin.replace(/^http/, 'ws')}/internal/managed-runtime/v3/terminal?terminalId=t1`,
+        {
+          headers: {
+            Authorization: 'Bearer secret',
+            'X-Qwen-Managed-Lease-Id': 'lease-term',
+            'X-Qwen-Managed-Lease-Epoch': '1',
+          },
+        },
+      );
+      ws.once('unexpected-response', (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.once('open', () => {
+        ws.close();
+        resolve(101);
+      });
+    });
+  const old = await connect(({ kind }) => ({
+    status: 200,
+    body: JSON.stringify(
+      kind === 'REGISTER_STORAGE'
+        ? { allowed: true, canonicalRoot: '/repo' }
+        : { ...runtime, state: 'alive' },
+    ),
+  }));
+  const workspace = await workerService.registerWorkspace({
+    tenantId,
+    actorId,
+    nodeId,
+    path: '/repo',
+  });
+  await postJson(
+    `${providerUrl}/provision`,
+    buildJavaProvisionBody({
+      ...workspace,
+      ...runtime,
+      handle: 'term-handle',
+      leaseToken: 'secret',
+      leaseEpoch: 1,
+      provisionRequestId: 'prov-term',
+    }),
+    provider,
+  );
+  const channelId = streamRegistry.openTerminalChannel({
+    tenantId,
+    nodeId,
+    runtimeInstanceId: 'rt-term',
+    leaseToken: 'secret',
+    leaseId: 'lease-term',
+    leaseEpoch: 1,
+    sessionId: 'sess-1',
+    terminalId: 't1',
+    listener: {
+      onOpened: () => {},
+      onText: () => {},
+      onBinary: () => {},
+      onClosed: () => {
+        closedTerminal++;
+      },
+    },
+  });
+  expect(channelId).toBeTruthy();
+  advance(101);
+  expect(live()).toBe(false);
+  expect(await openTerminal()).toBe(503);
+  expect(old.terminalFrames).toHaveLength(1);
+  const next = await connect();
+  expect((await old.closedPromise).code).toBe(4409);
+  expect(closedTerminal).toBe(1);
+  expect(next.terminalFrames).toHaveLength(0);
+  expect(streamRegistry.countTerminalChannels(tenantId, nodeId)).toBe(0);
+});
+
+it('fences a replaced stream even when the new socket reuses its connectionId', async () => {
+  const { gateway, connect, advance, probe, live, node, nodeId } =
+    await setup(100);
+  const old = await connect();
+  const message = once(old.ws, 'message');
+  const pending = probe();
+  await message;
+  advance(101);
+  expect(live()).toBe(false);
+  const next = await connect(() => ({ status: 200, body: '{}' }));
+  expect((await old.closedPromise).code).toBe(4409);
+  expect(await pending).toMatchObject({
+    status: 503,
+    json: { error: { code: 'personal_worker_stream_replaced' } },
+  });
+  expect(node().onlineState).toBe('ONLINE');
+  expect(live()).toBe(true);
+  expect((await probe()).status).toBe(200);
+  expect(next.receivedRequests).toHaveLength(1);
+  advance(101);
+  gateway.workerService.revokeNode(tenantId, actorId, nodeId);
+  expect((await next.closedPromise).code).toBe(4401);
+});
+
+it('evicts a half-open same-ID WSS stream when the worker falls back to HTTPS long-poll before offlineGraceMs expires', async () => {
+  const { gateway, connect, advance, probe, live, auth, node } =
+    await setup(45_000);
+  const worker = await connect();
+  advance(34_000);
+  expect(live()).toBe(true);
+  const url = `${gateway.publicUrl}/v1/worker/v1`;
+  const poll = postJson(
+    `${url}/poll`,
+    { connectionId, waitMillis: 1000, capabilities: ['files/1'] },
+    auth,
+  );
+  await vi.waitFor(() => expect(node().capabilities).toEqual(['files/1']));
+  expect((await worker.closedPromise).code).toBe(4409);
+  expect(live()).toBe(false);
+  const req = probe();
+  const { json } = await poll;
+  expect(json['requests']).toMatchObject([{ kind: 'PROBE_DIR' }]);
+  const [{ requestId }] = json['requests'] as [{ requestId: string }];
+  expect(worker.receivedRequests).toHaveLength(0);
+  const reply = await postJson(
+    `${url}/requests/${requestId}:reply`,
+    { connectionId, status: 200, body: '{"allowed":true}' },
+    auth,
+  );
+  expect(reply.json['accepted']).toBe(true);
+  expect(await req).toMatchObject({ status: 200, json: { allowed: true } });
+});
+
+it('does not renew presence or capabilities on a mismatched heartbeat', async () => {
+  const { connect, advance, node, live } = await setup(100);
+  const worker = await connect();
+  const before = node();
+  advance(101);
+  worker.sendFrame({
+    type: 'heartbeat',
+    connectionId: 'other',
+    capabilities: ['fg-shell/1'],
+  });
+  expect((await worker.closedPromise).code).toBe(4400);
+  expect(live()).toBe(false);
+  expect(node().lastHeartbeatAt).toBe(before.lastHeartbeatAt);
+  expect(node().capabilities).toEqual(before.capabilities);
+});
