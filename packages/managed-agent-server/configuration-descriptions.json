@@ -610,6 +610,10 @@
       "en": "Reserved client timeout value for the Hosted Harness SDK configuration. Must be positive; a number without a unit is read as seconds.",
       "zh": "Hosted Harness SDK 配置保留的连接超时时长。必须为正值；不带单位的数字按秒解析。"
     },
+    "qwen.managed-agent.harness.same-workspace-worktree-delegation-enabled": {
+      "en": "Allow eligible LOCAL root Sessions to create a new Session from committed HEAD with explicit worktree isolation. Requires session worktrees and same-workspace-worktree-delegation/1.",
+      "zh": "允许符合条件的 LOCAL 根会话显式使用 worktree 隔离，从已提交 HEAD 创建新会话。要求开启会话工作树并支持 same-workspace-worktree-delegation/1。"
+    },
     "qwen.managed-agent.harness.cross-workspace-delegation-enabled": {
       "en": "Whether a Session of one Workspace may hand a task to another Workspace, to a new Session or to an existing one that it names by ID. It applies to active Sessions on a public Shell profile that are not owner-only, have no parent Session and were not created by a delegation themselves, and it also needs a Hosted Harness that advertises `cross-workspace-delegation/1`. Turn it on only after every server and Harness runs a version that supports it: an older Harness cannot open a Session that holds such a delegation. While it is on, upgrade the servers before the Harness. Turning it off refuses new delegations; the running ones still finish.",
       "zh": "是否允许一个 Workspace 的 Session 把任务交给另一个 Workspace：可以新建 Session，也可以用 ID 指定一个已有的 Session。仅适用于使用公开 Shell profile 的活动 Session，且该 Session 不是仅限所有者访问、没有父 Session，自身也不是由委派创建；还要求 Hosted Harness 声明 `cross-workspace-delegation/1`。所有服务端和 Harness 都升级到支持该功能的版本之后才能开启：旧版 Harness 打不开包含此类委派的 Session。开启期间升级时，先升级服务端，再升级 Harness。关闭后拒绝新的委派，运行中的委派会继续完成。"

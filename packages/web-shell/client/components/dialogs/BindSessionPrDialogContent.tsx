@@ -288,6 +288,7 @@ export interface SessionPrBindAdapter {
 }
 
 export interface BindSessionPrDialogProps {
+  managedSessionId?: string;
   workspaceCwd: string;
   busy: boolean;
   /** Daemon-side failure surfaced by the panel; resolution errors are internal. */
@@ -296,6 +297,7 @@ export interface BindSessionPrDialogProps {
   boundPrs?: readonly DaemonSessionPrInfo[];
   /** PR number currently being unbound, if any. */
   unbindingPrNumber?: number | null;
+  unbindingPrUrl?: string;
   /** PR resolver/lister. Daemon builds it from `useWorkspace`, Managed from its client. */
   adapter: SessionPrBindAdapter;
   onSubmit: (pr: BindSessionPrPayload) => void;
@@ -336,6 +338,59 @@ function isUnsupportedResolveError(error: unknown): boolean {
   return code === 'not_found' || code === 'unsupported';
 }
 
+const checkLabels = new Map([
+  ['passing', 'githubPrs.checksPassing'],
+  ['failing', 'githubPrs.checksFailing'],
+  ['pending', 'githubPrs.checksPending'],
+  ['none', 'managed.prPreviewNone'],
+]);
+const reviewLabels = new Map([
+  ['approved', 'githubPrs.reviewApproved'],
+  ['changes_requested', 'githubPrs.reviewChanges'],
+  ['review_required', 'githubPrs.reviewRequired'],
+]);
+
+function ManagedPrSnapshot({
+  activity,
+}: Pick<DaemonSessionPrInfo, 'activity'>) {
+  const { t } = useI18n();
+  const unknown = t('prLinks.unknown');
+  const checks = checkLabels.get(activity?.checks ?? '');
+  const review = reviewLabels.get(activity?.reviewDecision ?? '');
+  const threads = activity?.unresolvedReviewThreads;
+  const truncated = activity?.unresolvedReviewThreadsTruncated;
+  const ci = checks ? t(checks) : `CI: ${unknown}`;
+  const decision = review
+    ? t(review)
+    : `${t('prLinks.role.review')}: ${unknown}`;
+  return (
+    <span className="basis-full text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      {ci} · {decision}
+      {(threads != null || truncated) && (
+        <>
+          {' '}
+          · {t('prLinks.threads')}:{' '}
+          {threads == null
+            ? t('managed.prThreadsIncomplete')
+            : `${threads}${truncated ? '+' : ''}`}
+        </>
+      )}
+      {activity?.observedAt && (
+        <span className="block">
+          {t('managed.prPreviewObservedAt')}: {activity.observedAt}
+          {activity.headSha && ` · ${activity.headSha.slice(0, 8)}`}
+        </span>
+      )}
+      {activity?.commentsObservedAt &&
+        activity.commentsObservedAt !== activity.observedAt && (
+          <span className="block">
+            {t('managed.prCommentsObservedAt')}: {activity.commentsObservedAt}
+          </span>
+        )}
+    </span>
+  );
+}
+
 /**
  * Supplementary PR registration: binds an existing PR the automatic paths
  * missed. A URL binds normalized to its canonical /pull/<N> spelling (the
@@ -345,11 +400,13 @@ function isUnsupportedResolveError(error: unknown): boolean {
  * resolve route. Daemon-free: the resolver/lister is injected by the host.
  */
 export function BindSessionPrDialog({
+  managedSessionId,
   workspaceCwd,
   busy,
   error,
   boundPrs,
   unbindingPrNumber,
+  unbindingPrUrl,
   adapter,
   onSubmit,
   onUnbind,
@@ -548,6 +605,17 @@ export function BindSessionPrDialog({
           if (!disabled) void submit();
         }}
       >
+        {managedSessionId && (
+          <div className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            <div>
+              {t('managed.workspaceLabel')}:{' '}
+              {workspaceCwd || t('prLinks.unknown')}
+            </div>
+            <div>
+              {t('managed.workspaceSessionId')}: {managedSessionId}
+            </div>
+          </div>
+        )}
         <Input
           autoFocus
           aria-label={t('sessionsOverview.bindPr')}
@@ -574,7 +642,9 @@ export function BindSessionPrDialog({
             <span className="text-xs font-medium text-muted-foreground">
               {t('sessionsOverview.boundPrsLabel')}
             </span>
-            <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+            <ul
+              className={`flex flex-col gap-1.5 overflow-y-auto ${managedSessionId ? 'max-h-[min(18rem,40vh)]' : 'max-h-40'}`}
+            >
               {orderedBoundPrs.map((pr) => {
                 const stateLabel = sessionPrStateLabel(
                   t,
@@ -582,14 +652,23 @@ export function BindSessionPrDialog({
                   pr.activity?.isDraft === true,
                 );
                 const repoLabel = prRepoLabel(pr.url);
-                const removingThis = unbindingPrNumber === pr.number;
+                const removingThis =
+                  unbindingPrNumber === pr.number &&
+                  (!unbindingPrUrl || unbindingPrUrl === pr.url);
+                const removeLabel = t('sessionsOverview.unbindPrAction', {
+                  number: String(pr.number),
+                });
                 return (
                   <li
                     key={`${pr.number}:${pr.url}`}
                     className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 py-1 pl-2.5 pr-1 text-sm"
                   >
                     <span
-                      className="flex min-w-0 items-center gap-1.5"
+                      className={
+                        managedSessionId
+                          ? 'flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5'
+                          : 'flex min-w-0 items-center gap-1.5'
+                      }
                       title={pr.url}
                     >
                       <span className="inline-flex shrink-0 items-center [&_svg]:size-3.5">
@@ -607,9 +686,18 @@ export function BindSessionPrDialog({
                         </span>
                       )}
                       {repoLabel && (
-                        <span className="truncate text-xs text-muted-foreground">
+                        <span
+                          className={
+                            managedSessionId
+                              ? 'text-xs text-muted-foreground [overflow-wrap:anywhere]'
+                              : 'truncate text-xs text-muted-foreground'
+                          }
+                        >
                           {repoLabel}
                         </span>
+                      )}
+                      {managedSessionId && (
+                        <ManagedPrSnapshot activity={pr.activity} />
                       )}
                     </span>
                     <Button
@@ -618,9 +706,11 @@ export function BindSessionPrDialog({
                       size="icon"
                       className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
                       disabled={isMutating}
-                      aria-label={t('sessionsOverview.unbindPrAction', {
-                        number: String(pr.number),
-                      })}
+                      aria-label={
+                        managedSessionId && repoLabel
+                          ? `${removeLabel} (${repoLabel})`
+                          : removeLabel
+                      }
                       aria-busy={removingThis || undefined}
                       onClick={() => {
                         if (localError) setLocalError(undefined);
