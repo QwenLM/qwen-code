@@ -14,6 +14,10 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { isEditableTarget } from '../../utils/dom';
 import { DialogShell } from '../dialogs/DialogShell';
 import { clearPaletteStore } from './command-palette-frecency';
+import {
+  continueGuardedNavigation,
+  registerUnsavedNavigationGuard,
+} from '../../unsaved-navigation-guard';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useSessionSearch } from './use-session-search';
 
@@ -492,6 +496,84 @@ it('keeps the pinned item selected when pinning reorders the list', async () => 
   }
 });
 
+it('defers palette action activation while a navigation guard is active', async () => {
+  const onOpenScheduledTasks = vi.fn();
+  await render({
+    commandPalette: {
+      onNewSession: vi.fn(() => true),
+      onOpenScheduledTasks,
+    },
+  });
+  await type('Scheduled');
+  const rows = Array.from(
+    portal.querySelectorAll<HTMLElement>('[role="option"]'),
+  );
+  expect(rows[0]?.getAttribute('data-palette-item-id')).toBe(
+    'action:open-scheduled-tasks',
+  );
+  const guarded: Array<() => void> = [];
+  const unregister = registerUnsavedNavigationGuard((proceed) => {
+    guarded.push(proceed);
+  });
+  try {
+    await key('Enter');
+    expect(guarded).toHaveLength(1);
+    expect(onOpenScheduledTasks).not.toHaveBeenCalled();
+    expect(portal.querySelector('input')?.value).toBe('Scheduled');
+    expect(portal.querySelector('[role="option"]')).not.toBeNull();
+    await act(async () => {
+      continueGuardedNavigation(guarded[0]!);
+    });
+    expect(onOpenScheduledTasks).toHaveBeenCalledOnce();
+    expect(portal.querySelector('input')).toBeNull();
+  } finally {
+    unregister();
+  }
+});
+it('runs non-navigating language actions without asking the guard', async () => {
+  const change = vi.fn();
+  const guard = vi.fn();
+  const unregister = registerUnsavedNavigationGuard(guard);
+  try {
+    await render({
+      commandPalette: {
+        commands: [],
+        languageAction: { label: 'Language', change },
+      },
+    });
+    await type('language');
+    const row = portal.querySelector<HTMLElement>(
+      '[data-palette-item-id="action:language:ja"]',
+    );
+    expect(row).not.toBeNull();
+    await act(async () => {
+      row!.click();
+    });
+    expect(change).toHaveBeenCalledWith('ja');
+    expect(guard).not.toHaveBeenCalled();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  } finally {
+    unregister();
+  }
+});
+it('runs side-panel usage actions without asking the guard', async () => {
+  const openUsage = vi.fn();
+  const guard = vi.fn();
+  const unregister = registerUnsavedNavigationGuard(guard);
+  try {
+    await render({ commandPalette: { onOpenTokenUsage: openUsage } });
+    await type('token');
+    const row = portal.querySelector<HTMLElement>(
+      '[data-palette-item-id="action:open-token-usage"]',
+    );
+    expect(row).not.toBeNull();
+    await act(async () => row!.click());
+    expect(openUsage).toHaveBeenCalledOnce();
+    expect(guard).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+  }
+});
 it('resets the highlight to the first result when the query changes', async () => {
   await render();
   await key('ArrowDown');
