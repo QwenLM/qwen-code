@@ -119,6 +119,41 @@ describe('desktop ui preferences', () => {
     expect(window.localStorage.getItem(PANEL_KEY)).toBe(localPanel);
   });
 
+  it('marks the tab hydrated when the desktop read is rejected', async () => {
+    // An older shell without the command rejects instead of stalling, and the
+    // tab must still be marked so a later reload does not replay the copy.
+    vi.stubGlobal('__TAURI__', {
+      core: {
+        invoke: vi.fn(() => Promise.reject(new Error('unknown command'))),
+      },
+    });
+
+    await expect(restoreDesktopUiPreferences()).resolves.toBeUndefined();
+    expect(window.sessionStorage.getItem(HYDRATED_KEY)).toBe('1');
+  });
+
+  it('still seeds when the hydration marker cannot be written', async () => {
+    installDesktopBridge({ [THEME_KEY]: 'dark' });
+    // A storage-disabled WebView throws on the marker write; the browser path
+    // must still finish instead of throwing out of the startup restore. The
+    // spy has to sit on Storage.prototype: jsdom exposes no own setItem on the
+    // instance, so vi.spyOn(window.sessionStorage, ...) installs nothing and
+    // this case would assert nothing.
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === HYDRATED_KEY)
+        throw new DOMException('blocked', 'SecurityError');
+      return setItem.call(this, key, value);
+    });
+
+    await expect(restoreDesktopUiPreferences()).resolves.toBeUndefined();
+    expect(window.localStorage.getItem(THEME_KEY)).toBe('dark');
+  });
+
   it('keeps the last write when two selections overlap', async () => {
     const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
     const saved: Record<string, string | null> = {};
