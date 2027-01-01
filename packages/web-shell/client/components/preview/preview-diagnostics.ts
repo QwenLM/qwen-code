@@ -155,43 +155,39 @@ export function draftGroupId(key: string) {
 }
 
 function isStackFrame(line: string) {
+  const frame = line.trim();
   return (
-    /^\s*at\s+\S/.test(line) || /^[^@\s]*@[^@\s]+:\d+(?::\d+)?$/.test(line)
+    /^at (?:async )?(?:new )?(?:[^\s()]+ \()?[^\s()]+:\d+\)?$/.test(frame) ||
+    /^(?:[^@\s]*|(?:global|module) code)@[^@\s]+:\d+$/.test(frame)
   );
 }
 
 function draftFrame(stack?: string) {
-  if (!stack) return '';
-  const frame = stack.split('\n').find((line) => isStackFrame(line));
-  return frame
-    ? frame
-        .trim()
-        .replace(/[\r\u2028\u2029]+/g, ' ')
-        .slice(0, 120)
-    : '';
-}
-
-function redactQueryTail(token: string) {
-  const location = token.match(/:\d+:\d+\)?$/);
-  return `[redacted]${location ? location[0] : ''}`;
+  // Only LF starts a bridge frame. Other separators can occur inside the message.
+  const frame = stack
+    ?.replace(/[\r\u2028\u2029][^\n]*/g, '')
+    .split('\n')
+    .find(isStackFrame);
+  return frame?.trim().slice(0, 120) ?? '';
 }
 
 function sanitize(value: string, proxyOrigin: string) {
+  // A numeric query suffix is only a source location in a stack frame.
   return value
-    .replaceAll(proxyOrigin, '[preview]')
+    .replace(/^.*[?#].*$/gm, (line) =>
+      isStackFrame(line)
+        ? line.replace(/[?#]\S*(:\d+:\d+\)?)$/, '[redacted]$1')
+        : line,
+    )
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1[redacted]@')
     .replace(
-      /\b((?:[a-z][a-z0-9+.-]*:\/\/)[^\s?#]*)([?#][^\s]*)/gi,
-      (_match, prefix: string, query: string) =>
-        prefix + redactQueryTail(query),
+      /\b((?:[a-z][a-z0-9+.-]*:\/\/)[^\s?#]*)[?#][^\s]*/gi,
+      '$1[redacted]',
     )
-    .replace(
-      /(^|[\s("'=:,])(\/[^\s?#]*)([?#][^\s]*)/g,
-      (_match, lead: string, path: string, query: string) =>
-        lead + path + redactQueryTail(query),
-    )
+    .replaceAll(proxyOrigin, '[preview]')
+    .replace(/(^|[\s("'=:,])(\/[^\s?#]*)[?#][^\s]*/g, '$1$2[redacted]')
     .replace(/[?#][^\s]*/g, (token) =>
-      token.includes('=') ? redactQueryTail(token) : token,
+      token.includes('=') ? '[redacted]' : token,
     )
     .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '[redacted]')
     .replace(
@@ -236,51 +232,32 @@ function sanitize(value: string, proxyOrigin: string) {
     .slice(0, 4000);
 }
 
+// Older bridges included the entire Error stack among the console arguments.
+function diagnosticSummary({ message, stack }: PreviewDiagnosticEvent) {
+  if (!stack || !message.includes('\n')) return message;
+  const lines = stack.split('\n');
+  const firstFrame = lines.findIndex(isStackFrame);
+  if (firstFrame <= 0) return message;
+  const marker = lines.slice(0, firstFrame).join('\n') + '\n';
+  const header = marker.replace(/\r?\n$/, '');
+  if (message.includes(stack)) return message.replace(stack, () => header);
+
+  // The bridge clips the message before it clips the stack.
+  const start = message.lastIndexOf(marker);
+  return start >= 0 &&
+    message.endsWith('…') &&
+    stack.startsWith(message.slice(start, -1))
+    ? message.slice(0, start + header.length)
+    : message;
+}
+
 export function recordDiagnostic(
   rounds: DiagnosticRounds,
   event: PreviewDiagnosticEvent,
   proxyOrigin: string,
 ): DiagnosticRounds {
   const { kind, stack } = event;
-  // The bridge serializes Error arguments inline as well as in stack.
-  const header = stack?.split('\n', 1)[0];
-  const frameHeader =
-    header !== undefined &&
-    !header.includes(': ') &&
-    header.includes('@') &&
-    /@[^@\s]+:\d+(?::\d+)?$/.test(header);
-  let summary = event.message;
-  if (stack && header && !frameHeader) {
-    const marker = header + '\n';
-    const body = stack.slice(marker.length);
-    if (isStackFrame(body.split('\n', 1)[0] ?? '')) {
-      for (
-        let inline = summary.indexOf(marker);
-        inline >= 0;
-        inline = summary.indexOf(marker, inline + 1)
-      ) {
-        const afterHeader = summary.slice(inline + marker.length);
-        let nextSummary: string | undefined;
-        if (body && afterHeader.startsWith(body)) {
-          nextSummary =
-            summary.slice(0, inline + header.length) +
-            afterHeader.slice(body.length);
-        } else {
-          const withoutClip = afterHeader.endsWith('…')
-            ? afterHeader.slice(0, -1)
-            : afterHeader;
-          if (body.startsWith(withoutClip)) {
-            nextSummary = summary.slice(0, inline + header.length);
-          }
-        }
-        if (nextSummary !== undefined) {
-          summary = nextSummary;
-          break;
-        }
-      }
-    }
-  }
-  const message = sanitize(summary, proxyOrigin);
+  const message = sanitize(diagnosticSummary(event), proxyOrigin);
   const key = kind + ':' + message;
   const last = rounds.current.find((item) => item.key === key);
   const group = {

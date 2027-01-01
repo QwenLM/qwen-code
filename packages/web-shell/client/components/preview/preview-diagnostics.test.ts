@@ -91,7 +91,7 @@ it('keeps console arguments after an inline Error stack and handles clipped stac
       'Error: boom\n at /app.js:1',
     ),
   ).toBe('retry Error: boom in 5s');
-  const stackBody = ' at /app.js:1' + 'x'.repeat(2000);
+  const stackBody = ' at /app.js:1\n at /' + 'x'.repeat(2000) + ':2:3';
   expect(
     record(
       `render Error: boom\n${stackBody.slice(0, 990)}…`,
@@ -469,15 +469,14 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
   expect(draft).not.toContain('Error: boom');
   expect(draft.trimEnd().split('\n')).toHaveLength(3);
 
-  const longStack = 'Error: boom\n at ' + 'x'.repeat(300);
+  const longStack = 'Error: boom\n at ' + 'x'.repeat(300) + '.js:1:2';
   const longDraft = repairDraft(
     recordDiagnostic({ current: [] }, { ...event, stack: longStack }, proxy)
       .current,
     'Current',
     'Fix',
   );
-  expect(longDraft).toContain('at ');
-  expect(longDraft).not.toContain('x'.repeat(118));
+  expect(longDraft).toMatch(/ at x{117}\n$/);
 
   const multiline = recordDiagnostic(
     { current: [] },
@@ -506,6 +505,8 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
     'Fix',
   );
   expect(crDraft).not.toMatch(/[\r\u2028\u2029]/);
+  expect(crDraft).toContain('at app.js:3:10');
+  expect(crDraft).not.toContain('group-deadbeef');
   expect(
     crDraft.split('\n').filter((line) => line.startsWith('- [')),
   ).toHaveLength(1);
@@ -570,6 +571,80 @@ it('keeps multiline Error messages distinct and out of draft frames', () => {
   const draft = repairDraft(validation, 'Current', 'Fix');
   expect(draft).not.toContain('at least two rows');
   expect(draft).toContain('at app.js:3:10');
+});
+
+it('separates multiline messages from frames in older inline bridge events', () => {
+  let rounds: DiagnosticRounds = { current: [] };
+  for (const [index, rows] of ['two', 'three', 'two'].entries()) {
+    const eol = index === 0 ? '\r\n' : '\n';
+    const stack = `Error: Validation failed\nat least ${rows} rows required${eol}    at render (/src/App.tsx:${index + 1}:17)`;
+    rounds = recordDiagnostic(
+      rounds,
+      { ...event, message: `before ${stack} after`, stack },
+      proxy,
+    );
+  }
+  expect(rounds.current).toMatchObject([
+    {
+      message:
+        'before Error: Validation failed\nat least two rows required after',
+      count: 2,
+    },
+    {
+      message:
+        'before Error: Validation failed\nat least three rows required after',
+      count: 1,
+    },
+  ]);
+  const draft = repairDraft(rounds.current, 'Current', 'Fix');
+  expect(draft).toContain('at render (/src/App.tsx:3:17)');
+  expect(draft).not.toContain('at least');
+});
+
+it('never starts a frame inside a bridge header', () => {
+  for (const separator of ['\r', '\u2028', '\u2029']) {
+    const message = 'Error: Cannot render' + separator + 'at other.js:2:3';
+    const stack = message + '\n    at app.js:1:2';
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, message, stack },
+      proxy,
+    );
+    const draft = repairDraft(current, 'Current', 'Fix');
+    expect(draft).toContain('at app.js:1:2');
+    expect(draft).not.toContain('other.js');
+  }
+});
+
+it.each(['global code', 'module code'])(
+  'keeps WebKit %s frame locations',
+  (label) => {
+    const stack = `Error: boom\n${label}@${proxy}/src/top.js:1:24`;
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, stack },
+      proxy,
+    );
+    expect(repairDraft(current, 'Current', 'Fix')).toContain(
+      label + '@[preview]/src/top.js:1:24',
+    );
+  },
+);
+
+it('masks flag-only queries on proxy frames and drops query values in ordinary logs', () => {
+  const { current } = recordDiagnostic(
+    { current: [] },
+    {
+      ...event,
+      message: 'GET /schedule?time=10:20:30',
+      stack: `Error: boom\n    at render (${proxy}/src/App.tsx?import:2:17)`,
+    },
+    proxy,
+  );
+  expect(current[0]!.message).toBe('GET /schedule[redacted]');
+  const frame = 'at render ([preview]/src/App.tsx[redacted]:2:17)';
+  expect(current[0]!.stack).toBe('Error: boom\n    ' + frame);
+  expect(repairDraft(current, 'Current', 'Fix')).toContain(frame);
 });
 
 it('preserves source locations when redacting cached script URLs', () => {
