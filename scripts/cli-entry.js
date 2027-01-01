@@ -27,6 +27,76 @@ try {
 delete process.env['QWEN_CODE_RELAUNCH_ARGS'];
 delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
 
+// Mirrors packages/qwen/src/legacy-argv.ts. This entry ships on its own.
+// -p/--print are flags in next. Use --prompt=... for a literal selector.
+const VALUE_OPTION_ARGS = new Set(
+  `
+  -m --model --proxy --reasoning-effort --thinking --thinking-budget
+  --context-window --prompt -i --prompt-interactive -w --cwd
+  --config-dir --workspace --permission-mode --messaging-socket-path
+  --allowed-mcp-server-names --permission-prompt-tool --attachment -e
+  --extensions --plugin-dir --resume-session-at --resume-drops-turn -n --name
+  --session-id --delete-session --add-dir -o --output-format -f --input-format
+  --max-output-tokens --fake-responses --record-responses --agent --agents
+  --append-system-prompt --append-system-prompt-file --system-prompt
+  --system-prompt-file --output-style --max-turns --max-model-request-retries
+  --mcp-config --setting-sources --enable-builtin-skills --settings --remote
+`
+    .split(/\s+/)
+    .filter(Boolean),
+);
+
+let engineError;
+let explicitEngine;
+const strippedArgs = [];
+const operands = [];
+for (let i = 0; i < cliArgs.length; i++) {
+  const arg = cliArgs[i];
+  if (arg === '--') {
+    strippedArgs.push(...cliArgs.slice(i));
+    break;
+  }
+  if (arg !== '--engine' && !arg.startsWith('--engine=')) {
+    strippedArgs.push(arg);
+    if (!arg.startsWith('-') && operands.length < 3) operands.push(arg);
+    // Log commands use -f for --follow, while the root uses it for --input-format.
+    const isFollow =
+      arg === '-f' &&
+      ((operands[0] === 'daemon' && ['logs', 'audit'].includes(operands[1])) ||
+        (operands[0] === 'worker' &&
+          operands[1] === 'service' &&
+          operands[2] === 'logs'));
+    if (
+      VALUE_OPTION_ARGS.has(arg) &&
+      !isFollow &&
+      i + 1 < cliArgs.length &&
+      cliArgs[i + 1] !== '--'
+    ) {
+      strippedArgs.push(cliArgs[++i]);
+    }
+    continue;
+  }
+  const value =
+    arg === '--engine' ? cliArgs[++i] : arg.slice('--engine='.length);
+  if (!value || value === '--') {
+    engineError = '--engine requires a value (expected "next" or "legacy").';
+    break;
+  }
+  if (value !== 'next' && value !== 'legacy') {
+    engineError = `invalid --engine value "${value}". Expected "next" or "legacy".`;
+    break;
+  }
+  explicitEngine = value;
+}
+cliArgs = strippedArgs;
+if (!engineError && explicitEngine === undefined) {
+  const value = process.env['QWEN_ENGINE']?.trim();
+  if (value && value !== 'next' && value !== 'legacy') {
+    engineError = `invalid QWEN_ENGINE value "${value}". Expected "next" or "legacy".`;
+  }
+  explicitEngine = value || undefined;
+}
+
 function hasFlag(flag, alias) {
   for (const arg of cliArgs) {
     if (arg === '--') {
@@ -44,6 +114,7 @@ function cliCommandArgs() {
   return first !== undefined &&
     (first.endsWith('/dist/qwen-cli/cli.js') ||
       first.endsWith('/dist/cli.js') ||
+      first.endsWith('/dist/qwen-next.js') ||
       first.endsWith('/dist/cli/cli.js'))
     ? cliArgs.slice(1)
     : cliArgs;
@@ -70,7 +141,12 @@ const isTopLevelVersion =
   (cliCommandArgs()[0] === undefined || cliCommandArgs()[0].startsWith('-')) &&
   hasFlag('--version', '-v');
 
-if (isTopLevelVersion && process.env['CLI_VERSION']) {
+if (
+  !engineError &&
+  isTopLevelVersion &&
+  process.env['CLI_VERSION'] &&
+  explicitEngine === undefined
+) {
   process.stdout.write(`${process.env['CLI_VERSION']}\n`);
   process.exit(0);
 }
@@ -252,26 +328,76 @@ function getManagedNpmInstallation() {
 const standaloneShim = process.env['QWEN_CODE_LAUNCHER_PATH'];
 delete process.env['QWEN_CODE_LAUNCHER_PATH'];
 
+const nextCliPathCandidates = [
+  join(__dirname, 'qwen-next.js'),
+  join(__dirname, '..', 'dist', 'qwen-next.js'),
+];
+const nextCliPath = nextCliPathCandidates.find((candidate) =>
+  existsSync(candidate),
+);
+// A personal-worker service installed by a published 0.x saves `worker start`
+// with no engine selection, and an npm upgrade does not rewrite its plist or
+// unit. `next` has no such command, so it would run that argv as a prompt.
+const [workerCommand, workerSubcommand] = cliCommandArgs();
+const isLegacyWorkerService =
+  workerCommand === 'worker' && workerSubcommand === 'start';
+const resolvedEngine =
+  explicitEngine ?? (nextCliPath && !isLegacyWorkerService ? 'next' : 'legacy');
+if (!engineError && resolvedEngine === 'next' && !nextCliPath) {
+  engineError =
+    '--engine=next is not available in this installation (qwen-next.js not found).';
+}
+if (engineError) {
+  process.stderr.write(`qwen: ${engineError}\n`);
+  process.exit(1);
+} else if (nextCliPath || explicitEngine !== undefined) {
+  process.env['QWEN_ENGINE'] = resolvedEngine;
+}
+
+const isInternalWorker =
+  workerCommand === 'managed-runtime-bootstrap' ||
+  workerCommand === 'managed-runtime-bootstrap-worker' ||
+  workerCommand === 'managed-runtime-worker' ||
+  workerCommand === '--workspace-recovery-worker';
+if (
+  !engineError &&
+  nextCliPath &&
+  resolvedEngine === 'legacy' &&
+  !process.env['QWEN_LEGACY_ENGINE_WARNED'] &&
+  !isInternalWorker &&
+  !hasFlag('--version', '-v') &&
+  !hasFlag('--help', '-h') &&
+  !hasFlag('--acp', '--experimental-acp')
+) {
+  process.env['QWEN_LEGACY_ENGINE_WARNED'] = '1';
+  process.stderr.write(
+    'qwen: warning: --engine=legacy / QWEN_ENGINE=legacy is a temporary 1.x prerelease fallback and will be removed in 1.x. Do not depend on it long term.\n',
+  );
+}
+
 const managedRuntimeBootstrap =
-  cliCommandArgs()[0] === 'managed-runtime-bootstrap' ||
-  cliCommandArgs()[0] === 'managed-runtime-bootstrap-worker';
-const managedNpmInstallation = managedRuntimeBootstrap
-  ? undefined
-  : getManagedNpmInstallation();
+  workerCommand === 'managed-runtime-bootstrap' ||
+  workerCommand === 'managed-runtime-bootstrap-worker';
+const managedNpmInstallation =
+  engineError || managedRuntimeBootstrap || nextCliPath
+    ? undefined
+    : getManagedNpmInstallation();
 const validStandaloneShim =
   standaloneShim && existsSync(standaloneShim) ? standaloneShim : undefined;
-process.env['QWEN_CODE_CLI'] =
-  validStandaloneShim ?? fileURLToPath(import.meta.url);
-if (validStandaloneShim) {
-  delete process.env['QWEN_CODE_MANAGED_NPM_PIN'];
-  delete process.env['QWEN_CODE_MANAGED_NPM_ROOT'];
-} else {
-  process.env['QWEN_CODE_MANAGED_NPM_ROOT'] = managedNpmUpdateRoot;
-  process.env['QWEN_CODE_MANAGED_NPM_PIN'] = JSON.stringify({
-    bootstrap: currentEntryPath,
-    version: managedNpmInstallation?.version ?? null,
-    updateRoot: managedNpmUpdateRoot,
-  });
+if (!engineError) {
+  process.env['QWEN_CODE_CLI'] =
+    validStandaloneShim ?? fileURLToPath(import.meta.url);
+  if (validStandaloneShim) {
+    delete process.env['QWEN_CODE_MANAGED_NPM_PIN'];
+    delete process.env['QWEN_CODE_MANAGED_NPM_ROOT'];
+  } else {
+    process.env['QWEN_CODE_MANAGED_NPM_ROOT'] = managedNpmUpdateRoot;
+    process.env['QWEN_CODE_MANAGED_NPM_PIN'] = JSON.stringify({
+      bootstrap: currentEntryPath,
+      version: managedNpmInstallation?.version ?? null,
+      updateRoot: managedNpmUpdateRoot,
+    });
+  }
 }
 const cliPathCandidates = [
   managedNpmInstallation?.cliPath,
@@ -284,15 +410,21 @@ const packageJsonPathCandidates = [
   join(__dirname, '..', 'package.json'),
 ].filter(Boolean);
 const cliPath =
-  cliPathCandidates.find((candidate) => existsSync(candidate)) ??
-  cliPathCandidates[0];
+  resolvedEngine === 'next'
+    ? nextCliPath
+    : (cliPathCandidates.find((candidate) => existsSync(candidate)) ??
+      cliPathCandidates[0]);
+if (nextCliPath && !engineError) {
+  // ACP, daemon and Managed workers prefer this override to process.argv[1].
+  process.env['QWEN_CLI_ENTRY'] = cliPath;
+}
 const packageJsonPath =
   packageJsonPathCandidates.find((candidate) => existsSync(candidate)) ??
   packageJsonPathCandidates[0];
 
 // Keep this separate from CLI_VERSION: esbuild replaces CLI_VERSION with the
 // build package version, while this value must survive nested wrapper calls.
-if (!process.env['QWEN_CODE_STARTUP_VERSION']?.trim()) {
+if (!engineError && !process.env['QWEN_CODE_STARTUP_VERSION']?.trim()) {
   try {
     const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
     process.env['QWEN_CODE_STARTUP_VERSION'] = pkg.version || 'unknown';
@@ -301,18 +433,22 @@ if (!process.env['QWEN_CODE_STARTUP_VERSION']?.trim()) {
   }
 }
 
-if (isTopLevelVersion) {
+let exitedEarly = Boolean(engineError);
+if (!exitedEarly && isTopLevelVersion) {
   try {
     const { readFileSync } = await import('node:fs');
     const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
     process.stdout.write(`${pkg.version || 'unknown'}\n`);
+    exitedEarly = true;
     process.exit(0);
   } catch {
     // Fall through to cli.js, which has its own version fallback.
   }
 }
 
-if (isInProcessFastPath()) {
+if (exitedEarly) {
+  // Already exited above; guard fallthrough when process.exit is mocked.
+} else if (isInProcessFastPath()) {
   const { default: module } = await import('node:module');
   const compileCache = module.enableCompileCache?.();
   if (
@@ -323,7 +459,7 @@ if (isInProcessFastPath()) {
   ) {
     process.env['QWEN_CODE_PENDING_COMPILE_CACHE'] = compileCache.directory;
   }
-  process.argv[1] = cliPath;
+  process.argv.splice(1, Infinity, cliPath, ...cliArgs);
   await import(pathToFileURL(cliPath).href);
 } else {
   const { spawnSync } = await import('node:child_process');

@@ -3256,6 +3256,13 @@ function testBootstrapBridgeConfiguration() {
   );
   for (const command of listed) {
     const permission = `allow-${command.replaceAll('_', '-')}`;
+    if (command === 'read_ui_preferences' || command === 'set_ui_preference') {
+      // The broader loopback grant includes live Web Preview frames.
+      assert.ok(!webShellCapability.permissions.includes(permission));
+      assert.ok(!capability.permissions.includes(permission));
+      assert.ok(main.includes(`.permission("${permission}")`));
+      continue;
+    }
     assert.ok(
       capability.permissions.includes(permission) ||
         webShellCapability.permissions.includes(permission),

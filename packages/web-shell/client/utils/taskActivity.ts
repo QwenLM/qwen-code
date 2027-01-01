@@ -4,9 +4,9 @@ import {
   isBackgroundSubAgentToolCall,
 } from '../adapters/toolClassification';
 import {
+  getTimedWait,
   getWaitReason,
   isActiveToolStatus,
-  isShellToolName,
   isWorkflowToolName,
   truncateText,
 } from '../components/messages/toolFormatting';
@@ -98,29 +98,15 @@ export function hasActiveTaskActivity(
  * a background shell on cold-restored transcripts.
  */
 export function hasActiveTimedWait(messages: readonly Message[]): boolean {
-  const sleep =
-    /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/;
   const isActiveWaitTool = (tool: ACPToolCall) => {
     if (
       !isActiveToolStatus(tool.status) ||
       tool.status === 'pending' ||
       isBackgroundSubAgentToolCall(tool) ||
-      !isShellToolName(tool.toolName) ||
       tool.wasCancelled ||
       tool.endTime != null ||
-      tool.executionMode === 'background' ||
-      tool.args?.is_background ||
-      tool.args?.run_in_background ||
-      typeof tool.args?.command !== 'string'
+      !getTimedWait(tool)
     )
-      return false;
-    const match = sleep.exec(tool.args.command);
-    if (!match) return false;
-    const [, value, unit] = match;
-    const seconds =
-      Number(value) *
-      (unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
-    if (!Number.isSafeInteger(Math.ceil(seconds)) || value.length > 16)
       return false;
     const description = getWaitReason(tool);
     return (

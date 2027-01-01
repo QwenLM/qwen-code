@@ -130,11 +130,12 @@ public enum ManagedSchemaProjection {
                     + "overlap, catch_up, catch_up_limit, is_enabled, state, blocked_reason, armed_at, "
                     + "watermark_slot, lease_owner, lease_until, fence, gmt_create, gmt_modified, "
                     + "gate, gate_last_outcome, gate_last_at, gate_quiet_since_delivery, "
-                    + "gate_failures, gate_last_error, next_fire_at"),
+                    + "gate_failures, gate_last_error, next_fire_at, shard_id"),
     SCHEDULE_OCCURRENCE(
             "tenant_id, schedule_id, occurrence_key, run_id, session_id, slot, trigger_kind, "
                     + "outcome, is_run_terminal, reason, definition_revision, fence, attempts, "
-                    + "next_retry_at, last_error, traceparent, tracestate, gmt_create, gmt_modified"),
+                    + "next_retry_at, last_error, traceparent, tracestate, gmt_create, gmt_modified, "
+                    + "shard_id"),
     SESSION(
             "tenant_id, session_id, agent_id, title, status, harness_boot_id, "
                     + "harness_event_epoch, harness_last_event_id, gmt_create, gmt_modified, version, "
