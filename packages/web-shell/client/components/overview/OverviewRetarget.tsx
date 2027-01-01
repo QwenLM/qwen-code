@@ -15,6 +15,7 @@ import {
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import {
+  exactDeclaredDependency,
   isDelivery,
   prBindingIdentity,
   prRepoKey,
@@ -27,6 +28,7 @@ import { Button } from '../ui/button';
 import { isLiveVoiceCard, type SessionCard } from './overview-model';
 
 type Receipt = 'sending' | 'sent' | 'failed';
+type PendingRetarget = NonNullable<ReturnType<typeof pendingRetarget>>;
 
 interface RetargetScope {
   callerId?: string;
@@ -110,15 +112,13 @@ function deliveryPrIdentity(
 function hasAmbiguousInferredUpstream(
   sessions: readonly DaemonSessionSummary[],
   target: DaemonSessionSummary,
-  from: string,
-  repo: string,
+  { from, repo, targetPr, upstreamPr }: PendingRetarget,
 ): boolean {
-  const hasExplicitPrDeclaration = target.prs?.some(
-    (pr) =>
-      isDelivery(pr) &&
-      (pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined),
-  );
-  if (hasExplicitPrDeclaration) return false;
+  if (
+    exactDeclaredDependency(targetPr)?.refKey === deliveryPrIdentity(upstreamPr)
+  ) {
+    return false;
+  }
   const targetBase = shortBranchName(from);
   const matchedSessions = new Set<string>();
   const matchedPrs = new Set<string>();
@@ -201,7 +201,7 @@ export function OverviewRetarget({
     if (!pending || !visible.has(pending.lifecycle.upstream.sessionId))
       return null;
     const { repo, lifecycle, targetPr, upstreamPr, from, to } = pending;
-    if (hasAmbiguousInferredUpstream(sessions, target, from, repo)) return null;
+    if (hasAmbiguousInferredUpstream(sessions, target, pending)) return null;
     if (!hasUniqueDeliveryOwner(sessions, target, targetPr)) return null;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target);
     if (!prompt) return null;
@@ -238,7 +238,7 @@ function RetargetAction({
   busy,
   onConfirm,
 }: {
-  pending: NonNullable<ReturnType<typeof pendingRetarget>>;
+  pending: PendingRetarget;
   name: string;
   receipt?: Receipt;
   busy: boolean;
@@ -255,19 +255,13 @@ function RetargetAction({
   const sending = busy || receipt === 'sending';
 
   useLayoutEffect(() => {
-    if (receipt === 'failed' && !busy) {
-      alertRef.current?.focus();
-      return;
-    }
-    if (sending || receipt === 'sent') {
-      statusRef.current?.focus();
-      return;
-    }
     const target = focusAfterRender.current;
     focusAfterRender.current = null;
     if (target === 'cancel') cancelRef.current?.focus();
     else if (target === 'trigger') triggerRef.current?.focus();
-  }, [busy, confirming, receipt, sending]);
+    else if (sending || receipt === 'sent') statusRef.current?.focus();
+    else if (receipt === 'failed') alertRef.current?.focus();
+  }, [confirming, receipt, sending]);
 
   return (
     <div className="flex min-w-0 flex-col items-start gap-2 border-t border-border p-2 text-xs wrap-anywhere">

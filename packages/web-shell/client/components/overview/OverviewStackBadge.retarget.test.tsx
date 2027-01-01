@@ -190,7 +190,34 @@ describe('overview stack retarget', () => {
       });
       render({ sessions });
       await click(0);
+      expect(portal.textContent).toContain('#77');
       expect(action('trigger')).toBeNull();
+
+      const dependsOnPrs = [{ number: 41, url: sessions[0]!.prs![0]!.url }];
+      const child = sessions[1]!.prs![0]!;
+      sessions[1]!.prs = [
+        {
+          number: 70,
+          url: 'https://github.com/acme/widgets/pull/70',
+          source: 'create',
+          state: 'open',
+          baseRefName: 'main',
+          dependsOnPrs,
+        },
+        child,
+      ];
+      render({ sessions });
+      expect(portal.textContent).toContain('#42');
+      expect(action('trigger')).toBeNull();
+
+      sessions[1]!.prs = [{ ...child, source: 'create', dependsOnPrs }];
+      render({ sessions });
+      await click('trigger');
+      await click('confirm');
+      expect(send).toHaveBeenCalledWith(
+        'child',
+        expect.stringContaining('#41 merged into release/1'),
+      );
     },
   );
 
@@ -262,6 +289,10 @@ describe('overview stack retarget', () => {
     expect(portal.querySelector('[role="alert"]')).not.toBeNull();
     expect(document.activeElement).toBe(portal.querySelector('[role="alert"]'));
     expect(send).toHaveBeenCalledTimes(1);
+    await click('trigger');
+    expect(document.activeElement).toBe(action('cancel'));
+    await click('cancel');
+    expect(document.activeElement).toBe(action('trigger'));
     await click('trigger');
     await click('confirm');
     expect(send).toHaveBeenCalledTimes(2);
