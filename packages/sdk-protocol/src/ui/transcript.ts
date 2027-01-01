@@ -1216,17 +1216,27 @@ function isSubagentToolEvent(
 
 // Tuple key isolates (subagentId/parent, callId) and always starts with '[',
 // so Object.keys enumerates strictly in insertion order even for numeric call ids.
+// A present segmentId is appended as an object marker so segmented and legacy
+// keys cannot collide while unsegmented events keep their historical shape.
 function pendingToolNameKeyForEvent(
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
+  includeSegment = true,
 ): string | undefined {
+  const segmentId = includeSegment ? event.segmentId : undefined;
+  const segment = segmentId !== undefined ? [{ segmentId }] : [];
   if (!isSubagentToolEvent(event)) {
-    return JSON.stringify([null, event.toolCallId]);
+    return JSON.stringify([null, event.toolCallId, ...segment]);
   }
   if (event.subagentId) {
-    return JSON.stringify([event.subagentId, event.toolCallId]);
+    return JSON.stringify([event.subagentId, event.toolCallId, ...segment]);
   }
   if (event.parentToolCallId) {
-    return JSON.stringify([null, event.parentToolCallId, event.toolCallId]);
+    return JSON.stringify([
+      null,
+      event.parentToolCallId,
+      event.toolCallId,
+      ...segment,
+    ]);
   }
   return undefined;
 }
@@ -1266,6 +1276,19 @@ function resolveNameOnlyTargetBlockId(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): string | undefined {
+  if (event.segmentId === undefined && event.autoApproval !== undefined) {
+    for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
+      const block = state.blocks[index];
+      if (
+        block?.kind === 'tool' &&
+        block.toolCallId === event.toolCallId &&
+        block.autoApproval?.id === event.autoApproval.id &&
+        matchesNameOnlyTargetBlock(block, event)
+      ) {
+        return block.id;
+      }
+    }
+  }
   const mappedId = resolveToolBlockIdForEvent(
     state,
     event.toolCallId,
@@ -1292,13 +1315,43 @@ function resolveNameOnlyTargetBlockId(
   return undefined;
 }
 
+function resolveToolUpdateBlockId(
+  state: DaemonTranscriptState,
+  event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
+): string | undefined {
+  if (event.segmentId === undefined && event.autoApproval !== undefined) {
+    for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
+      const block = state.blocks[index];
+      if (
+        block?.kind === 'tool' &&
+        block.toolCallId === event.toolCallId &&
+        block.autoApproval?.id === event.autoApproval.id
+      ) {
+        return block.id;
+      }
+    }
+  }
+  return resolveToolBlockIdForEvent(state, event.toolCallId, event.segmentId);
+}
+
 function upsertToolBlock(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): void {
   if (event.nameOnly) {
     const cappedName = capToolName(event.toolName);
-    const namedId = resolveNameOnlyTargetBlockId(state, event);
+    const pendingKey = pendingToolNameKeyForEvent(event);
+    const hasSegmentBoundApprovalTarget =
+      event.segmentId === undefined &&
+      event.autoApproval !== undefined &&
+      pendingKey !== undefined &&
+      segmentedPendingKeys(state.pendingAutoApprovalByCallId, pendingKey).some(
+        (key) =>
+          state.pendingAutoApprovalByCallId[key]?.id === event.autoApproval?.id,
+      );
+    const namedId = hasSegmentBoundApprovalTarget
+      ? undefined
+      : resolveNameOnlyTargetBlockId(state, event);
     const index =
       namedId !== undefined ? state.blockIndexById[namedId] : undefined;
     const named = index !== undefined ? state.blocks[index] : undefined;
@@ -1307,21 +1360,116 @@ function upsertToolBlock(
     // approval snapshot until the create path can seed them, otherwise the
     // card keeps the "unknown Tool" label or loses its review. #16301
     if (named?.kind !== 'tool') {
-      const pendingKey = pendingToolNameKeyForEvent(event);
       if (pendingKey !== undefined) {
-        if (cappedName) rememberPendingToolName(state, pendingKey, cappedName);
-        if (event.autoApproval) {
-          rememberPendingAutoApproval(state, pendingKey, event.autoApproval);
+        const incomingApproval = event.autoApproval;
+        if (event.segmentId !== undefined) {
+          const legacyKey = pendingToolNameKeyForEvent(event, false);
+          const legacyName =
+            legacyKey !== undefined
+              ? state.pendingToolNameByCallId[legacyKey]
+              : undefined;
+          const legacyApproval =
+            legacyKey !== undefined
+              ? state.pendingAutoApprovalByCallId[legacyKey]
+              : undefined;
+          const existingApproval =
+            state.pendingAutoApprovalByCallId[pendingKey] ?? legacyApproval;
+          if (legacyKey !== undefined) {
+            delete state.pendingToolNameByCallId[legacyKey];
+            delete state.pendingAutoApprovalByCallId[legacyKey];
+          }
+          const nextName = cappedName ?? legacyName;
+          if (nextName !== undefined) {
+            rememberPendingToolName(state, pendingKey, nextName);
+          }
+          const candidateApproval = incomingApproval ?? legacyApproval;
+          const nextApproval =
+            existingApproval !== undefined &&
+            candidateApproval !== undefined &&
+            existingApproval.id === candidateApproval.id &&
+            existingApproval.result !== 'reviewing' &&
+            candidateApproval.result === 'reviewing'
+              ? existingApproval
+              : (candidateApproval ?? existingApproval);
+          if (nextApproval !== undefined) {
+            rememberPendingAutoApproval(state, pendingKey, nextApproval);
+          }
+        } else {
+          const segmentedNameKeys = segmentedPendingKeys(
+            state.pendingToolNameByCallId,
+            pendingKey,
+          );
+          if (cappedName) {
+            if (segmentedNameKeys.length === 0) {
+              const segmentedApprovalKeys = segmentedPendingKeys(
+                state.pendingAutoApprovalByCallId,
+                pendingKey,
+              );
+              if (segmentedApprovalKeys.length === 1) {
+                rememberPendingToolName(
+                  state,
+                  segmentedApprovalKeys[0]!,
+                  cappedName,
+                );
+              } else if (segmentedApprovalKeys.length === 0) {
+                rememberPendingToolName(state, pendingKey, cappedName);
+              }
+            }
+          }
+          if (incomingApproval) {
+            const segmentedApprovalKeys = segmentedPendingKeys(
+              state.pendingAutoApprovalByCallId,
+              pendingKey,
+            );
+            if (segmentedApprovalKeys.length === 0) {
+              if (segmentedNameKeys.length === 1) {
+                rememberPendingAutoApproval(
+                  state,
+                  segmentedNameKeys[0]!,
+                  incomingApproval,
+                );
+              } else if (segmentedNameKeys.length === 0) {
+                rememberPendingAutoApproval(
+                  state,
+                  pendingKey,
+                  incomingApproval,
+                );
+              }
+            } else {
+              const segmentedKey = segmentedApprovalKeys.find(
+                (key) =>
+                  state.pendingAutoApprovalByCallId[key]?.id ===
+                  incomingApproval.id,
+              );
+              if (segmentedKey !== undefined) {
+                const existing =
+                  state.pendingAutoApprovalByCallId[segmentedKey];
+                if (
+                  existing?.result === 'reviewing' &&
+                  incomingApproval.result !== 'reviewing'
+                ) {
+                  rememberPendingAutoApproval(
+                    state,
+                    segmentedKey,
+                    incomingApproval,
+                  );
+                }
+              }
+            }
+          }
         }
       }
       return;
     }
     const nextToolName = named.toolName === undefined ? cappedName : undefined;
-    const nextAutoApproval = event.autoApproval;
+    const nextAutoApproval = mergeAutoApprovalSnapshot(
+      named.autoApproval,
+      event.autoApproval,
+    );
     // Every named block's `ended` frame is a no-op; returning before the
     // copy-on-write path keeps it from swapping identities and bumping the
     // store revision for nothing.
-    if (nextToolName === undefined && nextAutoApproval === undefined) {
+    if (nextToolName === undefined && nextAutoApproval === named.autoApproval) {
       return;
     }
     const bytesBefore = estimateBlockBytes(named);
@@ -1354,7 +1502,10 @@ function upsertToolBlock(
           if (resultPreview) writable.resultPreview = resultPreview;
         }
       }
-      if (nextAutoApproval !== undefined) {
+      if (
+        nextAutoApproval !== undefined &&
+        nextAutoApproval !== writable.autoApproval
+      ) {
         writable.autoApproval = nextAutoApproval;
       }
       writable.updatedAt = state.now;
@@ -1370,11 +1521,7 @@ function upsertToolBlock(
     event.rawOutput,
     state.retainSubagentBlocks,
   );
-  const existingId = resolveToolBlockIdForEvent(
-    state,
-    event.toolCallId,
-    event.segmentId,
-  );
+  const existingId = resolveToolUpdateBlockId(state, event);
   if (existingId === TRIMMED_TOOL_BLOCK_ID) {
     if (shouldRecreateTrimmedToolBlock(event)) {
       delete state.toolBlockByCallId[event.toolCallId];
@@ -1410,7 +1557,18 @@ function upsertToolBlock(
     if (existing.promptId === undefined && promptId !== undefined) {
       existing.promptId = promptId;
     }
-    if (event.autoApproval) existing.autoApproval = event.autoApproval;
+    if (event.autoApproval) {
+      const nextAutoApproval = mergeAutoApprovalSnapshot(
+        existing.autoApproval,
+        event.autoApproval,
+      );
+      if (
+        nextAutoApproval !== undefined &&
+        nextAutoApproval !== existing.autoApproval
+      ) {
+        existing.autoApproval = nextAutoApproval;
+      }
+    }
     if (event.startedAt !== undefined) existing.startedAt = event.startedAt;
     if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
     if (completedAt !== undefined) existing.completedAt ??= completedAt;
@@ -1573,25 +1731,57 @@ function upsertToolBlock(
   // its name here; consume it exactly once so the card is named from the
   // start and both preview builders see the resolved name. #16301
   const pendingKey = pendingToolNameKeyForEvent(event);
+  const legacyPendingKey =
+    event.segmentId !== undefined
+      ? pendingToolNameKeyForEvent(event, false)
+      : undefined;
+  const pendingToolNameKey =
+    pendingKey !== undefined &&
+    state.pendingToolNameByCallId[pendingKey] !== undefined
+      ? pendingKey
+      : legacyPendingKey !== undefined &&
+          state.pendingToolNameByCallId[legacyPendingKey] !== undefined
+        ? legacyPendingKey
+        : undefined;
+  const pendingAutoApprovalKey =
+    pendingKey !== undefined &&
+    state.pendingAutoApprovalByCallId[pendingKey] !== undefined
+      ? pendingKey
+      : legacyPendingKey !== undefined &&
+          state.pendingAutoApprovalByCallId[legacyPendingKey] !== undefined
+        ? legacyPendingKey
+        : undefined;
   const pendingToolName =
-    pendingKey !== undefined
-      ? state.pendingToolNameByCallId[pendingKey]
+    pendingToolNameKey !== undefined
+      ? state.pendingToolNameByCallId[pendingToolNameKey]
       : undefined;
   const pendingAutoApproval =
-    pendingKey !== undefined
-      ? state.pendingAutoApprovalByCallId[pendingKey]
+    pendingAutoApprovalKey !== undefined
+      ? state.pendingAutoApprovalByCallId[pendingAutoApprovalKey]
       : undefined;
-  if (pendingKey !== undefined) {
-    if (pendingToolName !== undefined) {
-      delete state.pendingToolNameByCallId[pendingKey];
+  if (pendingToolNameKey !== undefined) {
+    delete state.pendingToolNameByCallId[pendingToolNameKey];
+    if (pendingToolNameKey === pendingKey && legacyPendingKey !== undefined) {
+      delete state.pendingToolNameByCallId[legacyPendingKey];
     }
-    if (pendingAutoApproval !== undefined) {
-      delete state.pendingAutoApprovalByCallId[pendingKey];
+  }
+  if (pendingAutoApprovalKey !== undefined) {
+    delete state.pendingAutoApprovalByCallId[pendingAutoApprovalKey];
+    if (
+      pendingAutoApprovalKey === pendingKey &&
+      legacyPendingKey !== undefined &&
+      state.pendingAutoApprovalByCallId[legacyPendingKey]?.id ===
+        pendingAutoApproval?.id
+    ) {
+      delete state.pendingAutoApprovalByCallId[legacyPendingKey];
     }
   }
   const explicitToolName = capToolName(event.toolName);
   const toolName = explicitToolName ?? pendingToolName;
-  const autoApproval = event.autoApproval ?? pendingAutoApproval;
+  const autoApproval = mergeAutoApprovalSnapshot(
+    pendingAutoApproval,
+    event.autoApproval,
+  );
   const resultPreview =
     event.resultPreview ??
     createDaemonToolResultPreview(rawOutput, event.content, {
@@ -1695,6 +1885,14 @@ function isBackgroundToolOutput(value: unknown): boolean {
  * of lifecycle frames for call ids that never materialise cannot grow the
  * snapshot without limit; the oldest entry is evicted first.
  */
+function segmentedPendingKeys(
+  pending: Record<string, unknown>,
+  legacyKey: string,
+): string[] {
+  const prefix = `${legacyKey.slice(0, -1)},{"segmentId":`;
+  return Object.keys(pending).filter((key) => key.startsWith(prefix));
+}
+
 function rememberPendingToolName(
   state: DaemonTranscriptState,
   key: string,
@@ -1713,12 +1911,33 @@ function rememberPendingToolName(
   pending[key] = capped;
 }
 
+function mergeAutoApprovalSnapshot(
+  existing: AutoApprovalSnapshot | undefined,
+  incoming: AutoApprovalSnapshot | undefined,
+): AutoApprovalSnapshot | undefined {
+  if (incoming === undefined) return existing;
+  if (
+    existing !== undefined &&
+    existing.id === incoming.id &&
+    existing.result !== 'reviewing' &&
+    incoming.result === 'reviewing'
+  ) {
+    return existing;
+  }
+  return incoming;
+}
+
 function rememberPendingAutoApproval(
   state: DaemonTranscriptState,
   key: string,
   autoApproval: AutoApprovalSnapshot,
 ): void {
   const pending = state.pendingAutoApprovalByCallId;
+  const existing = pending[key];
+  const merged = mergeAutoApprovalSnapshot(existing, autoApproval);
+  if (existing !== undefined && merged === existing) {
+    return;
+  }
   if (pending[key] === undefined) {
     const parked = Object.keys(pending);
     if (parked.length >= MAX_PENDING_TOOL_NAMES) {
