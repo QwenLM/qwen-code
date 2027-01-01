@@ -474,7 +474,6 @@ import {
   restoreSessionStatusSummary,
   useSessionPrHeaderSync,
 } from './hooks/use-session-pr-header-sync';
-import { WelcomeHeader } from './components/WelcomeHeader';
 import {
   useFirstTaskSuggestions,
   useWelcomeSuggestions,
@@ -1154,6 +1153,15 @@ import {
   type WebShellSessionArtifactsChange,
 } from './customization';
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
+import type {
+  WebShellPlugin,
+  WebShellSlotRegistry,
+} from './plugins/slot-registry';
+import {
+  useResolvedWebShellSlotRegistry,
+  WebShellSlotProvider,
+} from './plugins/WebShellSlotProvider';
+import { useWelcomeSlots } from './plugins/WelcomeSlots';
 import {
   getCommandDisplayCategory,
   normalizeHiddenCommand,
@@ -1880,6 +1888,10 @@ export interface WebShellProps extends ThemePresetOptions {
   renderComposerToolbarEnd?: ComposerToolbarEndRenderer;
   /** Custom renderer inserted into the composer toolbar's right-side action area. */
   renderComposerToolbarRight?: ComposerToolbarRightRenderer;
+  /** Declarative UI slot plugins mounted for this Web Shell instance. */
+  plugins?: readonly WebShellPlugin[];
+  /** Imperative UI slot registry shared with this Web Shell instance. */
+  slotRegistry?: WebShellSlotRegistry;
   /** Custom renderer shown directly above the chat composer input. */
   renderComposerHeader?: ComposerHeaderRenderer;
   /** Custom renderer shown directly below the chat composer input. */
@@ -3878,6 +3890,8 @@ export function App({
   renderComposerToolbarStart,
   renderComposerToolbarEnd,
   renderComposerToolbarRight,
+  plugins,
+  slotRegistry,
   renderComposerHeader,
   renderComposerFooter,
   renderChatHeader,
@@ -27257,21 +27271,20 @@ export function App({
     ],
   );
 
-  const welcomeHeader = useMemo(
-    () => (
-      <>
-        {renderWelcomeHeader ? (
-          renderWelcomeHeader(welcomeHeaderProps)
-        ) : (
-          <WelcomeHeader {...welcomeHeaderProps} brandOnly />
-        )}
-      </>
-    ),
-    [renderWelcomeHeader, welcomeHeaderProps],
+  const activeSlotRegistry = useResolvedWebShellSlotRegistry(
+    slotRegistry,
+    plugins,
   );
-  const welcomeFooter = useMemo(
-    () => renderWelcomeFooter?.(welcomeHeaderProps),
-    [renderWelcomeFooter, welcomeHeaderProps],
+  const {
+    welcomeHeader,
+    welcomeFooter,
+    hasCustomWelcomeHeader,
+    hasCustomWelcomeFooter,
+  } = useWelcomeSlots(
+    activeSlotRegistry,
+    welcomeHeaderProps,
+    renderWelcomeHeader,
+    renderWelcomeFooter,
   );
   const isChatEmptyState =
     !managedMode &&
@@ -27281,7 +27294,9 @@ export function App({
     !pendingApproval &&
     !btwMessage;
   const welcomeComposer =
-    isChatEmptyState && !renderWelcomeHeader && composerVariant === 'default';
+    isChatEmptyState &&
+    !hasCustomWelcomeHeader &&
+    composerVariant === 'default';
   const composerPlaceholderText = customComposerPlaceholder?.trim()
     ? customComposerPlaceholder
     : welcomeComposer && composerPlaceholderState === 'idle'
@@ -27293,7 +27308,7 @@ export function App({
     standalone &&
       welcomeComposer &&
       !welcomeSuggestions &&
-      !renderWelcomeFooter &&
+      !hasCustomWelcomeFooter &&
       !CustomComposerHeader &&
       !lockedWorkspaceCwd &&
       !lockedWorkspaceCapability &&
@@ -29655,6 +29670,7 @@ export function App({
       {/* prettier-ignore */}
       <BrandProvider value={resolvedBrand}>
       <I18nProvider language={selectedLanguage}>
+      <WebShellSlotProvider registry={activeSlotRegistry}>
         <PersonalWorkerCatalogContext.Provider
           value={personalWorkerBridge.catalog}
         >
@@ -33422,6 +33438,7 @@ export function App({
         </McpAppModelContextContext.Provider>
         </McpAppMessagesContext.Provider>
         </PersonalWorkerCatalogContext.Provider>
+      </WebShellSlotProvider>
       </I18nProvider>
       </BrandProvider>
     </ThemeProvider>

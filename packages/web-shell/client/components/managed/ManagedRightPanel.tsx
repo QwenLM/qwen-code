@@ -63,6 +63,7 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
+import { useRightPanelEmptyActionSlots } from '../../plugins/RightPanelSlots';
 
 const MAX_OPEN_TABS = 20;
 
@@ -743,6 +744,10 @@ export function ManagedRightPanel({
           },
         ]
       : []),
+    ...useRightPanelEmptyActionSlots({
+      currentSessionId: sessionId,
+      close: closePanel,
+    }),
   ];
   const activeTab =
     visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];

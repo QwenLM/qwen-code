@@ -40,3 +40,20 @@ export type {
   WebShellIconSource,
   WebShellMarkdownCustomization,
 } from './customization';
+export {
+  createWebShellSlotRegistry,
+  WebShellSlotConflictError,
+  type WebShellPlugin,
+  type WebShellPluginApi,
+  type WebShellSlotDisposer,
+  type WebShellSlotRegistry,
+} from './plugins/slot-registry';
+export {
+  WebShellSlotProvider,
+  type WebShellSlotProviderProps,
+} from './plugins/WebShellSlotProvider';
+export type {
+  WebShellSlotMap,
+  WebShellToolAnnotationSlotProps,
+  WebShellToolViewSlotProps,
+} from './plugins/slot-types';

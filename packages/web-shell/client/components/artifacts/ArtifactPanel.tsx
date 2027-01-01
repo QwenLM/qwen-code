@@ -20,6 +20,7 @@ import {
   useWebShellCustomization,
   type WebShellRightPanelItem,
 } from '../../customization';
+import { useRightPanelEmptyActionSlots } from '../../plugins/RightPanelSlots';
 import {
   TableComposerProvider,
   MarkdownSourceContext,
@@ -1604,6 +1605,11 @@ export function ArtifactPanel({
           },
         ]
       : []),
+    ...useRightPanelEmptyActionSlots({
+      workspaceCwd,
+      currentSessionId,
+      close: onClose,
+    }),
   ];
 
   const panelComposer =

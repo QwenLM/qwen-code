@@ -504,3 +504,39 @@ export {
   QwenSubscriptionPanel,
   QwenSubscriptionFlow,
 } from './components/messages/QwenSubscriptionPanel';
+
+export {
+  createWebShellSlotRegistry,
+  EMPTY_WEB_SHELL_SLOT_REGISTRY,
+  WebShellSlotConflictError,
+  type WebShellChainSlotEntry,
+  type WebShellChainSlotRegistration,
+  type WebShellKeyedSlotEntry,
+  type WebShellKeyedSlotRegistration,
+  type WebShellListSlotEntry,
+  type WebShellListSlotRegistration,
+  type WebShellPlugin,
+  type WebShellPluginApi,
+  type WebShellSingleSlotEntry,
+  type WebShellSingleSlotRegistration,
+  type WebShellSlotConflictReason,
+  type WebShellSlotDisposer,
+  type WebShellSlotRegistry,
+} from './plugins/slot-registry';
+export {
+  WebShellSlotProvider,
+  useWebShellSlotRegistry,
+  type WebShellSlotProviderProps,
+} from './plugins/WebShellSlotProvider';
+export type {
+  WebShellRightPanelEmptyActionSlotProps,
+  WebShellSlotContract,
+  WebShellSlotKey,
+  WebShellSlotKind,
+  WebShellSlotMap,
+  WebShellSlotName,
+  WebShellSlotNamesByKind,
+  WebShellSlotProps,
+  WebShellToolAnnotationSlotProps,
+  WebShellToolViewSlotProps,
+} from './plugins/slot-types';

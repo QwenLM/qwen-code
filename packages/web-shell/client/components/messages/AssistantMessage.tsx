@@ -2,7 +2,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -27,6 +26,7 @@ import {
   type WebShellAssistantTurnFooterRenderInfo,
   type WebShellSource,
 } from '../../customization';
+import { AssistantTurnFooterSlot } from '../../plugins/MessageSlots';
 import { useI18n } from '../../i18n';
 import {
   useTranscriptDocumentExpanded,
@@ -151,13 +151,6 @@ export const AssistantMessage = memo(function AssistantMessage({
     !showFooterActions &&
     !turnSources?.length &&
     !footerAlwaysVisible;
-  const customFooter = useMemo(
-    () =>
-      customFooterInfo
-        ? renderAssistantTurnFooter?.(customFooterInfo)
-        : undefined,
-    [customFooterInfo, renderAssistantTurnFooter],
-  );
   const handleBranch = useCallback(async () => {
     if (!onBranchSession || branchPending) return;
     setBranchPending(true);
@@ -301,9 +294,11 @@ export const AssistantMessage = memo(function AssistantMessage({
       {agentMessage?.kind === 'agent_message' && (
         <AgentMessageDetails meta={agentMessage} />
       )}
-      {customFooter && (
-        <div className={styles.customFooter}>{customFooter}</div>
-      )}
+      <AssistantTurnFooterSlot
+        info={customFooterInfo}
+        legacyRenderer={renderAssistantTurnFooter}
+        className={styles.customFooter}
+      />
       {showFooter && (
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div

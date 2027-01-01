@@ -161,6 +161,14 @@ import {
   SwarmOpenActionRow,
   SwarmOpenInlineButton,
 } from '../swarm/SwarmOpenActions';
+import {
+  ToolAnnotationSlot,
+  ToolHeaderExtraSlot,
+  ToolViewSlotRenderer,
+  useAnyToolMatchesHeaderExtraSlot,
+  useToolHeaderExtraSlotMatcher,
+  useToolViewSlotEntry,
+} from '../../plugins/ToolSlots';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -1003,28 +1011,32 @@ function DefaultToolHeaderExtra({
 
 function ToolHeaderExtra({ info }: { info: ToolHeaderExtraRenderInfo }) {
   const { renderToolHeaderExtra } = useWebShellCustomization();
-  const customExtra = renderToolHeaderExtra?.(info);
-  if (customExtra) return <>{customExtra}</>;
   const isTimedWait = Boolean(getTimedWait(info.tool));
   return (
-    <DefaultToolHeaderExtra
-      description={info.description}
-      machine={
-        isTimedWait
-          ? false
-          : isMachineToolDescription(
-              info.tool,
-              info.description,
-              info.workspaceCwd,
-            )
-      }
-      elapsed={
-        info.kind === 'agent' ||
-        isActiveToolStatus(info.tool.status) ||
-        isTimedWait
-          ? info.elapsed
-          : ''
-      }
+    <ToolHeaderExtraSlot
+      info={info}
+      legacyRenderer={renderToolHeaderExtra}
+      renderDefault={() => (
+        <DefaultToolHeaderExtra
+          description={info.description}
+          machine={
+            isTimedWait
+              ? false
+              : isMachineToolDescription(
+                  info.tool,
+                  info.description,
+                  info.workspaceCwd,
+                )
+          }
+          elapsed={
+            info.kind === 'agent' ||
+            isActiveToolStatus(info.tool.status) ||
+            isTimedWait
+              ? info.elapsed
+              : ''
+          }
+        />
+      )}
     />
   );
 }
@@ -1725,6 +1737,8 @@ export const ToolLine = memo(function ToolLine({
   const monitorDetails = useMonitorDetails();
   const { hostOwnsEditDiffPreview, renderToolHeaderExtra } =
     useWebShellCustomization();
+  const toolViewEntry = useToolViewSlotEntry(tool.toolName);
+  const matchesToolHeaderExtraSlotFn = useToolHeaderExtraSlotMatcher();
   const monitorDetailsAvailable = monitorDetails !== undefined;
   const mcpApp = getMcpAppDisplay(tool.rawOutput);
   const mcpAppAllowed = useMcpAppAdmission(mcpApp);
@@ -2139,8 +2153,21 @@ export const ToolLine = memo(function ToolLine({
   // Contentless tools still get a titled card when the user opens them.
   const showExpandedSummaryPanel =
     expanded && !detailView && (!isTodo || (!hasTodoList && !result));
+  const toolHeaderExtraInfo: ToolHeaderExtraRenderInfo = {
+    kind: getToolHeaderKind(tool),
+    tool,
+    displayName,
+    // A todo row carries its checklist in the body below; a redundant
+    // "Update Todos" description and the instant write duration would
+    // only clutter the header next to the progress count.
+    description: isTodo || hideDescriptionInHeader ? '' : summaryDescription,
+    elapsed: isTodo ? '' : elapsed,
+    workspaceCwd,
+  };
+  const matchesToolHeaderExtraSlot =
+    matchesToolHeaderExtraSlotFn(toolHeaderExtraInfo);
 
-  return (
+  const defaultRow = (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
       {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
         !hideHeader &&
@@ -2230,19 +2257,11 @@ export const ToolLine = memo(function ToolLine({
               {todoCompleted}/{todoItems!.length}
             </span>
           )}
-          <ToolHeaderExtra
-            info={{
-              kind: getToolHeaderKind(tool),
-              tool,
-              displayName,
-              // A todo row carries its checklist in the body below; a redundant
-              // "Update Todos" description and the instant write duration would
-              // only clutter the header next to the progress count.
-              description:
-                isTodo || hideDescriptionInHeader ? '' : summaryDescription,
-              elapsed: isTodo ? '' : elapsed,
-              workspaceCwd,
-            }}
+          <ToolHeaderExtra info={toolHeaderExtraInfo} />
+          <ToolAnnotationSlot
+            tool={tool}
+            kind={toolHeaderExtraInfo.kind}
+            workspaceCwd={workspaceCwd}
           />
           {import.meta.env.MODE !== 'transcript' && bgShell && (
             <BackgroundShellSummaryBadge tool={tool} />
@@ -2322,7 +2341,8 @@ export const ToolLine = memo(function ToolLine({
                     !showDescriptionInDetail &&
                     !hideHeader &&
                     !isTodo &&
-                    !renderToolHeaderExtra)
+                    !renderToolHeaderExtra &&
+                    !matchesToolHeaderExtraSlot)
                     ? undefined
                     : expandedCardDetail
                 }
@@ -2461,6 +2481,20 @@ export const ToolLine = memo(function ToolLine({
           />
         )}
     </div>
+  );
+
+  if (!toolViewEntry) return defaultRow;
+  return (
+    <ToolViewSlotRenderer
+      entry={toolViewEntry}
+      slotProps={{
+        tool,
+        workspaceCwd,
+        expanded,
+        toggleExpanded,
+        renderDefault: () => defaultRow,
+      }}
+    />
   );
 }, areToolLinePropsEqual);
 
@@ -2631,12 +2665,24 @@ export const ToolGroup = memo(function ToolGroup({
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
   const { renderToolHeaderExtra } = useWebShellCustomization();
+  const hasToolHeaderExtraSlot = useAnyToolMatchesHeaderExtraSlot(
+    tools,
+    (tool) => ({
+      kind: getToolHeaderKind(tool),
+      tool,
+      displayName: localizeToolDisplayName(tool.toolName, t),
+      description: '',
+      elapsed: '',
+      workspaceCwd,
+    }),
+  );
   const commands =
     import.meta.env.MODE !== 'transcript' &&
     transcriptRenderMode === 'interactive' &&
     hasRunningTool &&
     !showGroupContent &&
-    !renderToolHeaderExtra
+    !renderToolHeaderExtra &&
+    !hasToolHeaderExtraSlot
       ? liveCommands(tools)
       : undefined;
   const activeTool =

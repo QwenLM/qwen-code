@@ -43,7 +43,10 @@ import { managedToolDetailsLoader } from './managed-tool-details';
 import { ChatSurface } from '../../chat-core/ChatSurface';
 import { ManagedConversationSearch } from './ManagedConversationSearch';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
-import { WelcomeHeader } from '../WelcomeHeader';
+import {
+  WelcomeFooterSlot,
+  WelcomeHeaderSlot,
+} from '../../plugins/WelcomeSlots';
 import { managedAssetSource } from './managed-asset-reference';
 import { useWebShellCustomization } from '../../customization';
 import { ChatContextHeader } from '../ChatContextHeader';
@@ -4273,14 +4276,17 @@ function ManagedSessionsContent({
                           };
                           return (
                             <>
-                              {renderWelcomeHeader ? (
-                                renderWelcomeHeader(welcomeProps)
-                              ) : (
-                                <WelcomeHeader {...welcomeProps} />
-                              )}
+                              <WelcomeHeaderSlot
+                                props={welcomeProps}
+                                legacyRenderer={renderWelcomeHeader}
+                                brandOnly={false}
+                              />
                               {/* Same pairing App keeps on the ordinary path:
                                   a host that supplies both slots gets both. */}
-                              {renderWelcomeFooter?.(welcomeProps)}
+                              <WelcomeFooterSlot
+                                props={welcomeProps}
+                                legacyRenderer={renderWelcomeFooter}
+                              />
                             </>
                           );
                         })()
