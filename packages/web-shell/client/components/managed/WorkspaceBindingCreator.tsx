@@ -320,6 +320,7 @@ export function WorkspaceBindingCreator({
   creationOnly = false,
   clientId,
   onCreated,
+  onSessionImported,
   onAbandoned,
   workspaceId: explicitWorkspaceId,
   guardedWorkspaceRef,
@@ -352,6 +353,7 @@ export function WorkspaceBindingCreator({
   creationOnly?: boolean;
   clientId: string;
   onCreated: (sessionId: string, workspaceId?: string) => void;
+  onSessionImported?: () => void;
   onAbandoned?: () => void;
   workspaceId?: string;
   guardedWorkspaceRef?: Ref<string | null>;
@@ -3521,6 +3523,7 @@ export function WorkspaceBindingCreator({
               : undefined
           }
           onImported={onCreated}
+          onImportCompleted={onSessionImported}
         />
       )}
       {interactive && !creationOnly && cwdDraft !== undefined && (

@@ -56,19 +56,12 @@ export type SessionImportErrorCode =
 export class ManagedSessionImportRunnerError extends Error {
   readonly code: SessionImportErrorCode;
   readonly status?: number;
-  readonly serverCode?: string;
 
-  constructor(
-    code: SessionImportErrorCode,
-    message: string,
-    status?: number,
-    serverCode?: string,
-  ) {
+  constructor(code: SessionImportErrorCode, message: string, status?: number) {
     super(message);
     this.name = 'ManagedSessionImportRunnerError';
     this.code = code;
     this.status = status;
-    this.serverCode = serverCode;
   }
 }
 
@@ -147,7 +140,11 @@ function classifyServerErrorCode(
   status?: number,
 ): SessionImportErrorCode {
   const serverCode = rawCode?.trim().toLowerCase();
-  if (status === 401 || serverCode === 'actor_required') {
+  if (
+    status === 401 ||
+    serverCode === 'actor_required' ||
+    serverCode === 'actor_scope_mismatch'
+  ) {
     return 'unauthorized';
   }
   if (status === 413 || serverCode === 'import_file_too_large') {
@@ -195,7 +192,6 @@ export function classifySessionImportError(error: unknown): {
   if (error instanceof ManagedSessionImportRunnerError) {
     return {
       code: error.code,
-      serverCode: error.serverCode,
       message: error.message,
     };
   }
@@ -365,6 +361,38 @@ export async function runManagedSessionImport(
       let uploadedBytes = 0;
       let completedParts = 0;
 
+      const refreshUploadUrlsWithRetry = async (
+        activeImportId: string,
+        partNumbers: number[],
+        activeSignal: AbortSignal,
+      ) => {
+        let lastError: unknown;
+        for (
+          let attempt = 1;
+          attempt <= MAX_PART_UPLOAD_ATTEMPTS;
+          attempt += 1
+        ) {
+          if (activeSignal.aborted) throw createAbortError();
+          try {
+            return await sessionImports.refreshUploadUrls(
+              { importId: activeImportId, partNumbers },
+              { clientId, signal: activeSignal },
+            );
+          } catch (refreshError) {
+            if (isAbortError(refreshError, activeSignal)) throw refreshError;
+            lastError = refreshError;
+            if (
+              !isTransientPollError(refreshError) ||
+              attempt === MAX_PART_UPLOAD_ATTEMPTS
+            ) {
+              throw refreshError;
+            }
+            await sleep(250 * attempt, activeSignal);
+          }
+        }
+        throw lastError;
+      };
+
       if (uploadMode === 'single_put') {
         const entry = plan.urls[0];
         if (!entry) {
@@ -373,7 +401,29 @@ export async function runManagedSessionImport(
             'Server did not return a presigned single-PUT upload URL.',
           );
         }
-        await uploadSinglePut(entry, file, fetchImpl, now, sleep, signal);
+        const activeImportId = importId;
+        await uploadSinglePut(
+          entry,
+          file,
+          async () => {
+            const refreshed = await refreshUploadUrlsWithRetry(
+              activeImportId,
+              [1],
+              signal,
+            );
+            const nextEntry = refreshed.urls[0];
+            if (!nextEntry) {
+              throw new ManagedSessionImportRunnerError(
+                'upload_failed',
+                'Server did not return a refreshed single-PUT upload URL.',
+              );
+            }
+            return nextEntry;
+          },
+          fetchImpl,
+          sleep,
+          signal,
+        );
         uploadedBytes = totalBytes;
         completedParts = 1;
         onProgress?.({
@@ -408,35 +458,14 @@ export async function runManagedSessionImport(
           activeImportId: string,
           batch: number[],
         ): Promise<void> => {
-          let lastError: unknown;
-          for (
-            let attempt = 1;
-            attempt <= MAX_PART_UPLOAD_ATTEMPTS;
-            attempt += 1
-          ) {
-            if (uploadSignal.aborted) throw createAbortError();
-            try {
-              const refreshed = await sessionImports.refreshUploadUrls(
-                { importId: activeImportId, partNumbers: batch },
-                { clientId, signal: uploadSignal },
-              );
-              for (const item of refreshed.urls) {
-                urlMap.set(item.partNumber, item);
-              }
-              return;
-            } catch (refreshError) {
-              if (isAbortError(refreshError, uploadSignal)) throw refreshError;
-              lastError = refreshError;
-              if (
-                !isTransientPollError(refreshError) ||
-                attempt === MAX_PART_UPLOAD_ATTEMPTS
-              ) {
-                throw refreshError;
-              }
-              await sleep(250 * attempt, uploadSignal);
-            }
+          const refreshed = await refreshUploadUrlsWithRetry(
+            activeImportId,
+            batch,
+            uploadSignal,
+          );
+          for (const item of refreshed.urls) {
+            urlMap.set(item.partNumber, item);
           }
-          throw lastError;
         };
 
         const ensurePartUrl = async (
@@ -628,7 +657,13 @@ export async function runManagedSessionImport(
       }
     }
 
-    const diagnostics = parseSessionImportDiagnostics(current.diagnostics);
+    const reportDiagnostics = Array.isArray(current.report?.['diagnostics'])
+      ? (current.report['diagnostics'] as readonly Record<string, unknown>[])
+      : [];
+    const diagnostics = parseSessionImportDiagnostics([
+      ...(current.diagnostics ?? []),
+      ...reportDiagnostics,
+    ]);
     if (current.state === 'succeeded') {
       if (!current.sessionId) {
         return {
@@ -644,7 +679,7 @@ export async function runManagedSessionImport(
         status: 'succeeded',
         importId,
         sessionId: current.sessionId,
-        report: parseSessionImportReport(current.report),
+        report: parseSessionImportReport(current.report, current.progress),
         diagnostics,
         raw: current,
       };
@@ -696,21 +731,22 @@ export async function runManagedSessionImport(
 }
 
 async function uploadSinglePut(
-  entry: ManagedSessionImportUploadUrl,
+  initialEntry: ManagedSessionImportUploadUrl,
   body: Blob,
+  refreshSinglePutUrl: () => Promise<ManagedSessionImportUploadUrl>,
   fetchImpl: typeof fetch,
-  now: () => number,
   sleep: (ms: number, signal: AbortSignal) => Promise<void>,
   signal: AbortSignal,
 ): Promise<void> {
+  let entry = initialEntry;
+  let forceRefresh = false;
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_PART_UPLOAD_ATTEMPTS; attempt += 1) {
     if (signal.aborted) throw createAbortError();
-    if (entry.expiresAt <= now()) {
-      throw new ManagedSessionImportRunnerError(
-        'session_import_expired',
-        'Presigned upload URL expired before upload completed.',
-      );
+    if (forceRefresh) {
+      entry = await refreshSinglePutUrl();
+      forceRefresh = false;
+      if (signal.aborted) throw createAbortError();
     }
     try {
       const response = await fetchImpl(entry.url, {
@@ -720,6 +756,11 @@ async function uploadSinglePut(
         signal,
       });
       if (response.ok) return;
+      if (response.status === 403 && attempt < MAX_PART_UPLOAD_ATTEMPTS) {
+        forceRefresh = true;
+        await sleep(200 * attempt, signal);
+        continue;
+      }
       lastError = new ManagedSessionImportRunnerError(
         'upload_failed',
         `Upload failed with HTTP ${response.status}.`,
@@ -735,9 +776,8 @@ async function uploadSinglePut(
       if (isAbortError(error, signal)) throw error;
       if (
         error instanceof ManagedSessionImportRunnerError &&
-        (error.code === 'session_import_expired' ||
-          (error.status !== undefined &&
-            !isRetryableUploadStatus(error.status)))
+        error.status !== undefined &&
+        !isRetryableUploadStatus(error.status)
       ) {
         throw error;
       }

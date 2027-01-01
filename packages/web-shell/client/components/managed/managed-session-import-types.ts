@@ -35,6 +35,7 @@ export interface ManagedSessionImportDiagnostic {
   readonly line?: number;
   readonly byteOffset?: number;
   readonly code?: string;
+  readonly count?: number;
   readonly message?: string;
   readonly subtype?: string;
 }
@@ -44,11 +45,9 @@ export interface ManagedSessionImportReportSummary {
   readonly importedTurns?: number;
   readonly hotTurns?: number;
   readonly coldTurns?: number;
-  readonly hotStartTurnIndex?: number;
   readonly hotBoundaryKind?: string;
   readonly skippedRecords?: number;
   readonly truncatedDisplayItems?: number;
-  readonly truncatedDisplayTurns?: number;
   readonly closedDanglingToolCalls?: number;
 }
 
@@ -92,46 +91,65 @@ export interface ManagedSessionImportsProvider {
 
 export function parseSessionImportReport(
   raw: Record<string, unknown> | undefined,
+  progress?: ManagedSessionImportProgress,
 ): ManagedSessionImportReportSummary | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+  const record = raw && typeof raw === 'object' ? raw : undefined;
   const num = (key: string): number | undefined => {
-    const value = raw[key];
+    const value = record?.[key];
     return typeof value === 'number' && Number.isFinite(value)
       ? value
       : undefined;
   };
   const str = (key: string): string | undefined => {
-    const value = raw[key];
+    const value = record?.[key];
     return typeof value === 'string' && value.trim().length > 0
       ? value.trim()
       : undefined;
   };
+  const hotTurns = num('hotTurns');
+  const coldTurns = num('coldTurns');
+  const derivedTurns =
+    hotTurns !== undefined && coldTurns !== undefined
+      ? hotTurns + coldTurns
+      : undefined;
+  const totalTurns =
+    (typeof progress?.totalTurns === 'number' &&
+    Number.isFinite(progress.totalTurns)
+      ? progress.totalTurns
+      : undefined) ??
+    num('totalTurns') ??
+    derivedTurns;
+  const importedTurns =
+    (typeof progress?.importedTurns === 'number' &&
+    Number.isFinite(progress.importedTurns)
+      ? progress.importedTurns
+      : undefined) ??
+    num('importedTurns') ??
+    derivedTurns;
+  const skippedMalformedLines = num('skippedMalformedLines');
+  const skippedOversizedLines = num('skippedOversizedLines');
+  const skippedUnsupportedRecords = num('skippedUnsupportedRecords');
+  const skippedRecords =
+    skippedMalformedLines !== undefined ||
+    skippedOversizedLines !== undefined ||
+    skippedUnsupportedRecords !== undefined
+      ? (skippedMalformedLines ?? 0) +
+        (skippedOversizedLines ?? 0) +
+        (skippedUnsupportedRecords ?? 0)
+      : num('skippedRecords');
+  const hotBoundaryKind = str('hotBoundaryKind');
+  const truncatedDisplayItems = num('truncatedDisplayItems');
+  const closedDanglingToolCalls = num('closedDanglingToolCalls');
   const summary: ManagedSessionImportReportSummary = {
-    ...(num('totalTurns') !== undefined
-      ? { totalTurns: num('totalTurns') }
-      : {}),
-    ...(num('importedTurns') !== undefined
-      ? { importedTurns: num('importedTurns') }
-      : {}),
-    ...(num('hotTurns') !== undefined ? { hotTurns: num('hotTurns') } : {}),
-    ...(num('coldTurns') !== undefined ? { coldTurns: num('coldTurns') } : {}),
-    ...(num('hotStartTurnIndex') !== undefined
-      ? { hotStartTurnIndex: num('hotStartTurnIndex') }
-      : {}),
-    ...(str('hotBoundaryKind') !== undefined
-      ? { hotBoundaryKind: str('hotBoundaryKind') }
-      : {}),
-    ...(num('skippedRecords') !== undefined
-      ? { skippedRecords: num('skippedRecords') }
-      : {}),
-    ...(num('truncatedDisplayItems') !== undefined
-      ? { truncatedDisplayItems: num('truncatedDisplayItems') }
-      : {}),
-    ...(num('truncatedDisplayTurns') !== undefined
-      ? { truncatedDisplayTurns: num('truncatedDisplayTurns') }
-      : {}),
-    ...(num('closedDanglingToolCalls') !== undefined
-      ? { closedDanglingToolCalls: num('closedDanglingToolCalls') }
+    ...(totalTurns !== undefined ? { totalTurns } : {}),
+    ...(importedTurns !== undefined ? { importedTurns } : {}),
+    ...(hotTurns !== undefined ? { hotTurns } : {}),
+    ...(coldTurns !== undefined ? { coldTurns } : {}),
+    ...(hotBoundaryKind !== undefined ? { hotBoundaryKind } : {}),
+    ...(skippedRecords !== undefined ? { skippedRecords } : {}),
+    ...(truncatedDisplayItems !== undefined ? { truncatedDisplayItems } : {}),
+    ...(closedDanglingToolCalls !== undefined
+      ? { closedDanglingToolCalls }
       : {}),
   };
   return Object.keys(summary).length > 0 ? summary : undefined;
@@ -157,6 +175,10 @@ export function parseSessionImportDiagnostics(
       typeof entry['code'] === 'string' && entry['code'].trim()
         ? entry['code'].trim()
         : undefined;
+    const count =
+      typeof entry['count'] === 'number' && Number.isFinite(entry['count'])
+        ? entry['count']
+        : undefined;
     const message =
       typeof entry['message'] === 'string' && entry['message'].trim()
         ? entry['message'].trim()
@@ -169,10 +191,18 @@ export function parseSessionImportDiagnostics(
       line !== undefined ||
       byteOffset !== undefined ||
       code !== undefined ||
+      count !== undefined ||
       message !== undefined ||
       subtype !== undefined
     ) {
-      items.push({ line, byteOffset, code, message, subtype });
+      items.push({
+        ...(line !== undefined ? { line } : {}),
+        ...(byteOffset !== undefined ? { byteOffset } : {}),
+        ...(code !== undefined ? { code } : {}),
+        ...(count !== undefined ? { count } : {}),
+        ...(message !== undefined ? { message } : {}),
+        ...(subtype !== undefined ? { subtype } : {}),
+      });
     }
   }
   return items;

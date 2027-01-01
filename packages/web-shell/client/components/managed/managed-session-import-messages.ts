@@ -56,7 +56,6 @@ export interface ManagedSessionImportMessages {
     hotTurns?: number,
     coldTurns?: number,
   ) => string;
-  readonly boundaryEmpty: string;
   readonly diagnosticsToggle: (count: number) => string;
   readonly diagnosticLine: (line: number) => string;
   readonly cancelledTitle: string;
@@ -128,7 +127,6 @@ const EN: ManagedSessionImportMessages = {
     hotTurns !== undefined && coldTurns !== undefined
       ? `Tail window (${hotTurns} active / ${coldTurns} archived turns)`
       : 'Recent tail window kept in active context',
-  boundaryEmpty: 'Empty history',
   diagnosticsToggle: (count) => `Import notes (${count})`,
   diagnosticLine: (line) => `Line ${line}`,
   cancelledTitle: 'Import cancelled',
@@ -227,7 +225,6 @@ const ZH_CN: ManagedSessionImportMessages = {
     hotTurns !== undefined && coldTurns !== undefined
       ? `按尾部窗口切分（活跃 ${hotTurns} 轮 / 历史归档 ${coldTurns} 轮）`
       : '保留最近轮次在活跃上下文中',
-  boundaryEmpty: '空对话历史',
   diagnosticsToggle: (count) => `导入诊断说明（${count}）`,
   diagnosticLine: (line) => `第 ${line} 行`,
   cancelledTitle: '已取消导入',
@@ -317,7 +314,6 @@ const ZH_TW: ManagedSessionImportMessages = {
     hotTurns !== undefined && coldTurns !== undefined
       ? `依尾端視窗切分（活躍 ${hotTurns} 輪 / 歷史封存 ${coldTurns} 輪）`
       : '保留最近輪次於活躍上下文中',
-  boundaryEmpty: '空對話歷史',
   diagnosticsToggle: (count) => `匯入診斷說明（${count}）`,
   diagnosticLine: (line) => `第 ${line} 行`,
   cancelledTitle: '已取消匯入',
@@ -408,7 +404,6 @@ const RU: ManagedSessionImportMessages = {
     hotTurns !== undefined && coldTurns !== undefined
       ? `Хвостовое окно (${hotTurns} активных / ${coldTurns} в архиве)`
       : 'Последние ходы сохранены в активном контексте',
-  boundaryEmpty: 'Пустая история',
   diagnosticsToggle: (count) => `Заметки импорта (${count})`,
   diagnosticLine: (line) => `Строка ${line}`,
   cancelledTitle: 'Импорт отменён',
@@ -505,7 +500,6 @@ const AR: ManagedSessionImportMessages = {
     hotTurns !== undefined && coldTurns !== undefined
       ? `نافذة الأحدث (${hotTurns} نشط / ${coldTurns} مؤرشف)`
       : 'تم الاحتفاظ بأحدث الأدوار في السياق النشط',
-  boundaryEmpty: 'سجل فارغ',
   diagnosticsToggle: (count) => `ملاحظات الاستيراد (${count})`,
   diagnosticLine: (line) => `السطر ${line}`,
   cancelledTitle: 'تم إلغاء الاستيراد',
@@ -603,7 +597,6 @@ const JA: ManagedSessionImportMessages = {
     hotTurns !== undefined && coldTurns !== undefined
       ? `末尾ウィンドウで分割（アクティブ ${hotTurns} / アーカイブ ${coldTurns} ターン）`
       : '直近のターンをアクティブコンテキストに保持',
-  boundaryEmpty: '空の履歴',
   diagnosticsToggle: (count) => `インポート診断（${count}）`,
   diagnosticLine: (line) => `${line} 行目`,
   cancelledTitle: 'インポートを中止しました',

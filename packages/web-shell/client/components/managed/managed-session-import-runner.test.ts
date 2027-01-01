@@ -100,14 +100,26 @@ describe('managed-session-import-runner', () => {
           totalTurns: 5,
         },
         report: {
-          totalTurns: 5,
-          importedTurns: 5,
+          sourceSessionId: 'local-1',
+          activeRecords: 12,
+          droppedBranchRecords: 0,
+          skippedMalformedLines: 1,
+          skippedOversizedLines: 0,
+          skippedUnsupportedRecords: 2,
           hotTurns: 2,
           coldTurns: 3,
-          hotBoundaryKind: 'compaction_cutoff',
-          skippedRecords: 1,
+          hotBoundaryKind: 'source_chat_compression',
+          truncatedDisplayItems: 1,
+          closedDanglingToolCalls: 0,
+          diagnostics: [
+            { code: 'turn_display_truncated', count: 2 },
+            {
+              code: 'skipped_unsupported_record',
+              count: 2,
+              subtype: 'system',
+            },
+          ],
         },
-        diagnostics: [{ line: 4, code: 'skipped_record', message: 'debug' }],
       },
     ];
     let pollIdx = 0;
@@ -208,10 +220,15 @@ describe('managed-session-import-runner', () => {
         importedTurns: 5,
         hotTurns: 2,
         coldTurns: 3,
-        hotBoundaryKind: 'compaction_cutoff',
-        skippedRecords: 1,
+        hotBoundaryKind: 'source_chat_compression',
+        skippedRecords: 3,
+        truncatedDisplayItems: 1,
+        closedDanglingToolCalls: 0,
       },
-      diagnostics: [{ line: 4, code: 'skipped_record', message: 'debug' }],
+      diagnostics: [
+        { code: 'turn_display_truncated', count: 2 },
+        { code: 'skipped_unsupported_record', count: 2, subtype: 'system' },
+      ],
     });
   });
 
@@ -456,6 +473,24 @@ describe('managed-session-import-runner', () => {
         new JavaManagedAgentHttpError(409, 'session_import_disabled', 'off'),
       ).code,
     ).toBe('session_import_disabled');
+    expect(
+      classifySessionImportError(
+        new JavaManagedAgentHttpError(
+          403,
+          'actor_scope_mismatch',
+          'wrong tenant',
+        ),
+      ).code,
+    ).toBe('unauthorized');
+    expect(
+      classifySessionImportError(
+        new JavaManagedAgentHttpError(
+          403,
+          'workspace_forbidden',
+          'no workspace access',
+        ),
+      ).code,
+    ).toBe('workspace_forbidden');
     expect(
       classifySessionImportError(
         new JavaManagedAgentHttpError(
@@ -765,11 +800,25 @@ describe('managed-session-import-runner', () => {
     expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('fails fast with session_import_expired when a single-PUT URL has already expired', async () => {
+  it('does not falsely expire single-PUT on client clock skew and refreshes single-PUT URL on 403', async () => {
     const now = 1_000_000;
+    const refreshSpy = vi.fn().mockResolvedValue({
+      mode: 'single_put',
+      partSizeBytes: 32,
+      partCount: 1,
+      urls: [
+        {
+          partNumber: 1,
+          url: 'https://oss.example.test/single?v=2',
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          expiresAt: now + 600_000,
+        },
+      ],
+    } satisfies ManagedSessionImportUploadPlan);
     const provider = makeProvider({
       create: vi.fn().mockResolvedValue({
-        importId: 'imp_single_exp',
+        importId: 'imp_single_refresh',
         state: 'pending',
         phase: 'awaiting_upload',
         upload: {
@@ -779,16 +828,33 @@ describe('managed-session-import-runner', () => {
           urls: [
             {
               partNumber: 1,
-              url: 'https://oss.example.test/expired',
+              url: 'https://oss.example.test/single?v=1',
               method: 'PUT',
-              headers: {},
+              headers: { 'Content-Type': 'application/octet-stream' },
+              // Client clock is ahead of server-signed expiresAt; PUT must still be attempted.
               expiresAt: now - 1,
             },
           ],
         },
       } satisfies ManagedSessionImport),
+      refreshUploadUrls: refreshSpy,
+      start: vi.fn().mockResolvedValue({
+        importId: 'imp_single_refresh',
+        state: 'succeeded',
+        phase: 'completed',
+        sessionId: '55555555-5555-4555-8555-555555555555',
+      } satisfies ManagedSessionImport),
     });
-    const fetchImpl = vi.fn<typeof fetch>();
+
+    const fetchedUrls: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation((url) => {
+      const target = String(url);
+      fetchedUrls.push(target);
+      if (target.endsWith('v=1')) {
+        return Promise.resolve(new Response(null, { status: 403 }));
+      }
+      return Promise.resolve(new Response(null, { status: 200 }));
+    });
 
     const outcome = await runManagedSessionImport({
       sessionImports: provider,
@@ -801,12 +867,70 @@ describe('managed-session-import-runner', () => {
       sleep: NO_SLEEP,
     });
 
+    expect(outcome.status).toBe('succeeded');
+    expect(fetchedUrls).toEqual([
+      'https://oss.example.test/single?v=1',
+      'https://oss.example.test/single?v=2',
+    ]);
+    expect(refreshSpy).toHaveBeenCalledWith(
+      { importId: 'imp_single_refresh', partNumbers: [1] },
+      expect.objectContaining({ clientId: 'client-exp' }),
+    );
+    expect(provider.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps server 410 during single-PUT URL refresh to session_import_expired', async () => {
+    const provider = makeProvider({
+      create: vi.fn().mockResolvedValue({
+        importId: 'imp_single_exp_410',
+        state: 'pending',
+        phase: 'awaiting_upload',
+        upload: {
+          mode: 'single_put',
+          partSizeBytes: 32,
+          partCount: 1,
+          urls: [
+            {
+              partNumber: 1,
+              url: 'https://oss.example.test/expired',
+              method: 'PUT',
+              headers: {},
+              expiresAt: Date.now() + 600_000,
+            },
+          ],
+        },
+      } satisfies ManagedSessionImport),
+      refreshUploadUrls: vi
+        .fn()
+        .mockRejectedValue(
+          new JavaManagedAgentHttpError(
+            410,
+            'session_import_expired',
+            'Upload window expired',
+          ),
+        ),
+    });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 403 }));
+
+    const outcome = await runManagedSessionImport({
+      sessionImports: provider,
+      file: makeBlob(16),
+      clientId: 'client-exp-410',
+      agentId: 'qwen-code',
+      signal: new AbortController().signal,
+      fetchImpl,
+      sleep: NO_SLEEP,
+    });
+
     expect(outcome).toMatchObject({
       status: 'failed',
-      importId: 'imp_single_exp',
+      importId: 'imp_single_exp_410',
       errorCode: 'session_import_expired',
+      serverCode: 'session_import_expired',
     });
-    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(provider.start).not.toHaveBeenCalled();
   });
 });

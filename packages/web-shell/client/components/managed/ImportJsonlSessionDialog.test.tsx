@@ -136,6 +136,7 @@ describe('ImportJsonlSessionDialog', () => {
 
   it('validates empty files, uploads via single PUT, renders ImportReport + diagnostics, and opens the imported session', async () => {
     const onImported = vi.fn();
+    const onImportCompleted = vi.fn();
     const onOpenChange = vi.fn();
     const sessionImports: ManagedSessionImportsProvider = {
       create: vi.fn().mockResolvedValue({
@@ -168,18 +169,32 @@ describe('ImportJsonlSessionDialog', () => {
         state: 'succeeded',
         phase: 'completed',
         sessionId: '33333333-3333-4333-8333-333333333333',
-        report: {
-          totalTurns: 12,
+        progress: {
+          processedBytes: 28,
+          totalBytes: 28,
           importedTurns: 12,
+          totalTurns: 12,
+        },
+        report: {
+          sourceSessionId: 'local-ui',
+          activeRecords: 24,
+          droppedBranchRecords: 0,
+          skippedMalformedLines: 1,
+          skippedOversizedLines: 0,
+          skippedUnsupportedRecords: 1,
           hotTurns: 4,
           coldTurns: 8,
-          hotBoundaryKind: 'compaction_cutoff',
-          skippedRecords: 2,
+          hotBoundaryKind: 'source_chat_compression',
+          truncatedDisplayItems: 0,
           closedDanglingToolCalls: 1,
+          diagnostics: [
+            {
+              code: 'skipped_unsupported_record',
+              count: 2,
+              subtype: 'debug',
+            },
+          ],
         },
-        diagnostics: [
-          { line: 17, code: 'skipped_subtype', message: 'Ignored debug entry' },
-        ],
       } satisfies ManagedSessionImport),
       cancel: vi.fn(),
     };
@@ -187,7 +202,13 @@ describe('ImportJsonlSessionDialog', () => {
       .fn<typeof fetch>()
       .mockResolvedValue(new Response(null, { status: 200 }));
 
-    renderDialog({ sessionImports, onImported, onOpenChange, fetchImpl });
+    renderDialog({
+      sessionImports,
+      onImported,
+      onImportCompleted,
+      onOpenChange,
+      fetchImpl,
+    });
 
     // Dialog mounts inside the scoped WebShell portal container.
     expect(
@@ -233,11 +254,14 @@ describe('ImportJsonlSessionDialog', () => {
       '[data-testid="import-jsonl-succeeded"]',
     );
     expect(succeeded).not.toBeNull();
+    expect(onImportCompleted).toHaveBeenCalledTimes(1);
     expect(succeeded?.textContent).toContain('12');
+    expect(succeeded?.textContent).toContain('Skipped records');
+    expect(succeeded?.textContent).toContain('2');
     expect(succeeded?.textContent).toContain('4 active / 8 archived turns');
     expect(succeeded?.textContent).toContain('Import notes (1)');
 
-    // Expand diagnostics and verify line number + code render.
+    // Expand diagnostics and verify code + subtype + count render from report.diagnostics.
     const diagToggle = Array.from(succeeded!.querySelectorAll('button')).find(
       (button) => button.textContent?.includes('Import notes'),
     );
@@ -245,8 +269,9 @@ describe('ImportJsonlSessionDialog', () => {
     act(() => {
       diagToggle!.click();
     });
-    expect(succeeded?.textContent).toContain('Line 17');
-    expect(succeeded?.textContent).toContain('skipped_subtype');
+    expect(succeeded?.textContent).toContain('skipped_unsupported_record');
+    expect(succeeded?.textContent).toContain('debug');
+    expect(succeeded?.textContent).toContain('×2');
 
     // Click Open session -> closes dialog and opens imported session.
     const openButton = portalContainer.querySelector(
@@ -390,5 +415,34 @@ describe('ImportJsonlSessionDialog', () => {
     );
     expect(failed).not.toBeNull();
     expect(failed?.textContent).toContain('同时进行的导入任务已达上限');
+  });
+
+  it('clears file input value on change so re-selecting the same path fires change again', () => {
+    const sessionImports: ManagedSessionImportsProvider = {
+      create: vi.fn(),
+      refreshUploadUrls: vi.fn(),
+      start: vi.fn(),
+      get: vi.fn(),
+      cancel: vi.fn(),
+    };
+    renderDialog({ sessionImports });
+
+    const fileInput = portalContainer.querySelector(
+      '[data-testid="import-jsonl-file-input"]',
+    ) as HTMLInputElement;
+    let currentValue = 'C:\\fakepath\\chat.jsonl';
+    Object.defineProperty(fileInput, 'value', {
+      configurable: true,
+      get: () => currentValue,
+      set: (next: string) => {
+        currentValue = next;
+      },
+    });
+
+    act(() => {
+      attachFile(fileInput, new File(['{"type":"user"}\n'], 'chat.jsonl'));
+    });
+
+    expect(currentValue).toBe('');
   });
 });

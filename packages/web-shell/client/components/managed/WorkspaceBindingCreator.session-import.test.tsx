@@ -122,7 +122,10 @@ describe('WorkspaceBindingCreator JSONL session import entry gating', () => {
     for (let i = 0; i < 12; i++) await Promise.resolve();
   }
 
-  async function renderCreator(provider: ManagedAgentProvider) {
+  async function renderCreator(
+    provider: ManagedAgentProvider,
+    onSessionImported?: () => void,
+  ) {
     const onCreated = vi.fn();
     await act(async () => {
       root.render(
@@ -132,6 +135,7 @@ describe('WorkspaceBindingCreator JSONL session import entry gating', () => {
               provider={provider}
               clientId="client-a"
               onCreated={onCreated}
+              onSessionImported={onSessionImported}
             />
           </WebShellCustomizationProvider>
         </I18nProvider>,
@@ -186,5 +190,112 @@ describe('WorkspaceBindingCreator JSONL session import entry gating', () => {
         '[data-testid="import-jsonl-session-dialog"]',
       ),
     ).not.toBeNull();
+  });
+
+  it('notifies onSessionImported on success even when closing without navigating to the session', async () => {
+    const onSessionImported = vi.fn();
+    const provider = makeProvider({ sessionImportSupported: true });
+    provider.sessionImports!.create = vi.fn().mockResolvedValue({
+      importId: 'imp_close_refresh',
+      state: 'pending',
+      phase: 'awaiting_upload',
+      upload: {
+        mode: 'single_put',
+        partSizeBytes: 64,
+        partCount: 1,
+        urls: [
+          {
+            partNumber: 1,
+            url: 'https://oss.example.test/close-refresh',
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            expiresAt: Date.now() + 600_000,
+          },
+        ],
+      },
+    });
+    provider.sessionImports!.start = vi.fn().mockResolvedValue({
+      importId: 'imp_close_refresh',
+      state: 'succeeded',
+      phase: 'completed',
+      sessionId: '66666666-6666-4666-8666-666666666666',
+      progress: {
+        processedBytes: 24,
+        totalBytes: 24,
+        importedTurns: 2,
+        totalTurns: 2,
+      },
+      report: {
+        hotTurns: 2,
+        coldTurns: 0,
+        hotBoundaryKind: 'full_history',
+        skippedMalformedLines: 0,
+        skippedOversizedLines: 0,
+        skippedUnsupportedRecords: 0,
+        truncatedDisplayItems: 0,
+        closedDanglingToolCalls: 0,
+        diagnostics: [],
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    try {
+      const onCreated = await renderCreator(provider, onSessionImported);
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="managed-import-jsonl-trigger"]',
+      );
+      await act(async () => {
+        trigger!.click();
+        await flush();
+      });
+
+      const fileInput = document.body.querySelector<HTMLInputElement>(
+        '[data-testid="import-jsonl-file-input"]',
+      )!;
+      Object.defineProperty(fileInput, 'files', {
+        configurable: true,
+        value: [new File(['{"type":"user"}\n'], 'chat.jsonl')],
+      });
+      await act(async () => {
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        await flush();
+      });
+
+      const submit = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="import-jsonl-submit"]',
+      )!;
+      await act(async () => {
+        submit.click();
+        await flush();
+      });
+      await act(flush);
+
+      expect(
+        document.body.querySelector('[data-testid="import-jsonl-succeeded"]'),
+      ).not.toBeNull();
+      expect(onSessionImported).toHaveBeenCalledTimes(1);
+
+      const closeButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="import-jsonl-session-dialog"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === 'Close');
+      expect(closeButton).toBeDefined();
+      await act(async () => {
+        closeButton!.click();
+        await flush();
+      });
+
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(
+        document.body.querySelector(
+          '[data-testid="import-jsonl-session-dialog"]',
+        ),
+      ).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

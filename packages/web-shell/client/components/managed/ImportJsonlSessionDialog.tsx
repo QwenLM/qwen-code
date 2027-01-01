@@ -93,6 +93,7 @@ export interface ImportJsonlSessionDialogProps {
   readonly availableApprovalModes?: readonly InitialApprovalMode[];
   readonly defaultApprovalMode?: InitialApprovalMode;
   readonly onImported: (sessionId: string, workspaceId?: string) => void;
+  readonly onImportCompleted?: () => void;
   readonly fetchImpl?: typeof fetch;
   readonly pollIntervalMs?: number;
 }
@@ -142,12 +143,10 @@ function formatBoundary(
   switch (report.hotBoundaryKind) {
     case 'full_history':
       return messages.boundaryFullHistory;
-    case 'compaction_cutoff':
+    case 'source_chat_compression':
       return messages.boundaryCompaction(report.hotTurns, report.coldTurns);
     case 'bounded_tail_window':
       return messages.boundaryTailWindow(report.hotTurns, report.coldTurns);
-    case 'empty':
-      return messages.boundaryEmpty;
     default:
       return undefined;
   }
@@ -211,6 +210,7 @@ export function ImportJsonlSessionDialog({
   availableApprovalModes,
   defaultApprovalMode,
   onImported,
+  onImportCompleted,
   fetchImpl,
   pollIntervalMs,
 }: ImportJsonlSessionDialogProps) {
@@ -321,6 +321,7 @@ export function ImportJsonlSessionDialog({
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0] ?? null;
+      event.currentTarget.value = '';
       applySelectedFile(file);
     },
     [applySelectedFile],
@@ -415,6 +416,7 @@ export function ImportJsonlSessionDialog({
     }
 
     if (outcome.status === 'succeeded') {
+      onImportCompleted?.();
       setPhase({
         kind: 'succeeded',
         importId: outcome.importId,
@@ -447,6 +449,7 @@ export function ImportJsonlSessionDialog({
     fetchImpl,
     interactive,
     modelValue,
+    onImportCompleted,
     pollIntervalMs,
     selectedFile,
     sessionImports,
@@ -506,7 +509,7 @@ export function ImportJsonlSessionDialog({
           <ul className="mt-2 max-h-36 space-y-1.5 overflow-y-auto rounded-md border bg-muted/30 p-2.5 text-xs">
             {diagnostics.map((item, index) => (
               <li
-                key={`${item.line ?? index}-${item.code ?? 'diag'}`}
+                key={`${item.line ?? index}-${item.code ?? 'diag'}-${item.subtype ?? ''}`}
                 className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-muted-foreground"
               >
                 {item.line !== undefined && (
@@ -518,6 +521,16 @@ export function ImportJsonlSessionDialog({
                   <Badge variant="outline" className="font-mono text-[10px]">
                     {item.code}
                   </Badge>
+                )}
+                {item.subtype && (
+                  <span className="font-mono text-[11px] text-foreground/80">
+                    {item.subtype}
+                  </span>
+                )}
+                {item.count !== undefined && (
+                  <span className="font-mono text-foreground tabular-nums">
+                    ×{item.count}
+                  </span>
                 )}
                 {item.message && (
                   <span className="[overflow-wrap:anywhere]">

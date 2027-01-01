@@ -208,9 +208,23 @@ async function setupManagedImportPage(
       });
     }
     if (path.endsWith('/sessions/get')) {
+      const body = route.request().postDataJSON() as { sessionId?: string };
+      if (body.sessionId !== IMPORTED_SESSION_ID) {
+        return route.fulfill({
+          status: 404,
+          json: { error: `Unexpected sessionId: ${body.sessionId}` },
+        });
+      }
       return route.fulfill({ json: importedSessionRecord() });
     }
     if (path.endsWith('/transcript/query')) {
+      const body = route.request().postDataJSON() as { sessionId?: string };
+      if (body.sessionId !== IMPORTED_SESSION_ID) {
+        return route.fulfill({
+          status: 404,
+          json: { error: `Unexpected sessionId: ${body.sessionId}` },
+        });
+      }
       return route.fulfill({
         json: {
           items: [
@@ -257,7 +271,7 @@ async function setupManagedImportPage(
         expiresAt: Date.now() + 900_000,
       }));
       return route.fulfill({
-        status: 201,
+        status: 200,
         json: {
           importId: 'imp_e2e_1',
           state: 'pending',
@@ -337,29 +351,61 @@ async function setupManagedImportPage(
           state: 'succeeded',
           phase: 'completed',
           sessionId: IMPORTED_SESSION_ID,
-          report: {
+          progress: {
+            processedBytes: uploadedBytes,
+            totalBytes: uploadedBytes,
             importedTurns: 5,
             totalTurns: 5,
-            hotBoundaryKind: 'compaction_cutoff',
+          },
+          report: {
+            sourceSessionId: 'local-1',
+            activeRecords: 10,
+            droppedBranchRecords: 0,
+            skippedMalformedLines: 1,
+            skippedOversizedLines: 0,
+            skippedUnsupportedRecords: 0,
+            hotBoundaryKind: 'source_chat_compression',
             hotTurns: 3,
             coldTurns: 2,
-            skippedRecords: 1,
             truncatedDisplayItems: 0,
             closedDanglingToolCalls: 0,
+            diagnostics: [
+              {
+                code: 'skipped_malformed_line',
+                count: 1,
+              },
+            ],
           },
-          diagnostics: [
-            {
-              line: 4,
-              code: 'SKIPPED_SIDECAR',
-              message: 'Skipped non-conversation metadata line',
-            },
-          ],
         },
       });
     }
+    if (path.endsWith('/workspaces/order/query')) {
+      return route.fulfill({ json: { workspaceIds: [] } });
+    }
+    if (path.endsWith('/runtime-nodes/query')) {
+      return route.fulfill({ json: { supported: false, data: [] } });
+    }
+    if (path.endsWith('/deliverables/query')) {
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
+    }
+    if (path.endsWith('/extensions/query')) {
+      return route.fulfill({ json: { supported: false, extensions: [] } });
+    }
+    if (path.endsWith('/worktrees/options')) {
+      return route.fulfill({ json: { supported: false } });
+    }
+    if (path.endsWith('/skills/query')) {
+      return route.fulfill({ json: { supported: false, skills: [] } });
+    }
+    if (path.endsWith('/artifacts/query')) {
+      return route.fulfill({ json: { data: [], hasMore: false } });
+    }
 
     return route.fulfill({
-      json: { data: [], hasMore: false, supported: false },
+      status: 500,
+      json: { error: `Unexpected request: ${path}` },
     });
   });
 
@@ -468,10 +514,12 @@ test.describe('desktop light end-to-end JSONL import', () => {
     await expect(
       dialog.getByText(/Compaction split \(3 active \/ 2 archived turns\)/),
     ).toBeVisible();
+    await expect(dialog.getByText('Skipped records')).toBeVisible();
     expect(server.getUploadedBytes()).toBe(Buffer.byteLength(SAMPLE_JSONL));
 
     await dialog.getByRole('button', { name: /Import notes \(1\)/ }).click();
-    await expect(dialog.getByText('SKIPPED_SIDECAR')).toBeVisible();
+    await expect(dialog.getByText('skipped_malformed_line')).toBeVisible();
+    await expect(dialog.getByText('×1')).toBeVisible();
 
     await page.screenshot({
       path: testInfo.outputPath('import-desktop-light-dialog-succeeded.png'),
