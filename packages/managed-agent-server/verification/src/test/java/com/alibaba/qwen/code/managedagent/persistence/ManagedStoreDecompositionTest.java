@@ -109,6 +109,7 @@ class ManagedStoreDecompositionTest {
                 insertSessionCommand/11::REQUIRED:DEFAULT:false
                 insertSessionCommand/12::REQUIRED:DEFAULT:false
                 insertSessionCommand/15::REQUIRED:DEFAULT:false
+                resolveLocalDeliveries/5::REQUIRED:DEFAULT:false
                 insertWorkspaceSessionCommand/1::REQUIRED:DEFAULT:false insertInternalTeamLeadSessionCommand/6::REQUIRED:DEFAULT:false findWorkspaceCreateReplay/4:-
                 replayWorkspaceSessionCommand/4::REQUIRED:DEFAULT:false
                 insertChildSessionCommand/8::REQUIRED:DEFAULT:false insertChildSessionCommand/9::REQUIRED:DEFAULT:false findChildWorkspaceCwd/3:-
@@ -255,7 +256,7 @@ class ManagedStoreDecompositionTest {
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
                 "listTurnPhaseDiagnostics/2:-", "listTurnPhaseDiagnosticsPage/4:-",
                 "findTurnPhaseDiagnosticsByTurnIds/3:-", "findTurnPhaseDiagnosticsByPromptIds/3:-",
-                "findTurnSelection/3:-", "turnSettings/0:-"));
+                "findTurnSelection/3:-", "turnSettings/0:-", "readBinding/1:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {
