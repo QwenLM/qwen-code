@@ -85,7 +85,7 @@ async function captureEditPermissionRequest(
   history: Array<Record<string, unknown>>,
   classifierUserText: () => Promise<ReadonlyMap<string, string>>,
 ): Promise<{
-  messages: Content[];
+  messages: readonly Content[];
   earlierUserIntent?: {
     entries: ReadonlyArray<{ ordinal: number; text: string }>;
   };
@@ -130,8 +130,8 @@ async function captureEditPermissionRequest(
   );
 
   expect(classify).toHaveBeenCalledTimes(1);
-  return classify.mock.calls[0]![0] as {
-    messages: Content[];
+  return classify.mock.calls[0]![0] as unknown as {
+    messages: readonly Content[];
     earlierUserIntent?: {
       entries: ReadonlyArray<{ ordinal: number; text: string }>;
     };
