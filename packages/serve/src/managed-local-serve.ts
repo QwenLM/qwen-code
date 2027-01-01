@@ -2130,7 +2130,7 @@ export async function runManagedLocalServe(
       ].filter(
         (origin): origin is string => !!origin && origin !== activeOrigin,
       );
-      void personalWorker.resume(inactiveOrigins).catch(() => {
+      void personalWorker.resume(inactiveOrigins, activeOrigin).catch(() => {
         writeStderrLine(
           'qwen serve --managed: could not resume personal worker.',
         );

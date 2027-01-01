@@ -397,7 +397,10 @@ export interface ManagedLocalStateHandle {
   state: ManagedLocalState;
   syncBundledGateway(
     origin: string,
-    worker: Pick<ManagedLocalPersonalWorker, 'repointBundledGateway'>,
+    worker: Pick<
+      ManagedLocalPersonalWorker,
+      'repointBundledGateway' | 'status'
+    >,
   ): Promise<void>;
   storageBackup: ManagedLocalStartupStorageResult;
   ambientGitAncestors: readonly string[];
@@ -1202,6 +1205,29 @@ export async function resetManagedLocalStorageBeforeStartup(
   };
 }
 
+async function readStaleBundledPairing(
+  worker: Pick<ManagedLocalPersonalWorker, 'status'>,
+  activeOrigin: string,
+): Promise<string | undefined> {
+  const { serverUrl } = await worker.status();
+  if (!serverUrl) return undefined;
+  let paired: URL;
+  try {
+    paired = new URL(serverUrl);
+  } catch {
+    return undefined;
+  }
+  if (
+    paired.protocol !== 'http:' ||
+    !isLoopbackBind(paired.hostname) ||
+    paired.href !== `${paired.origin}/` ||
+    paired.origin === activeOrigin
+  ) {
+    return undefined;
+  }
+  return paired.origin;
+}
+
 export async function openManagedLocalState(
   directory?: string,
   options?: OpenManagedLocalStateOptions,
@@ -1405,12 +1431,22 @@ export async function openManagedLocalState(
         if (last?.previousOrigin) {
           await worker.repointBundledGateway(last.previousOrigin, last.origin);
         }
-        if (last && last.origin !== origin) {
+        // A pairing saved before this state recorded a bundled origin (upgrade
+        // from a pinned port) still points at a loopback port this instance no
+        // longer serves; retarget it so the device credential cannot reach
+        // whatever local process now owns that port.
+        const staleOrigin =
+          last === undefined
+            ? await readStaleBundledPairing(worker, origin)
+            : last.origin !== origin
+              ? last.origin
+              : undefined;
+        if (staleOrigin) {
           await writeState(canonical, {
             ...state,
-            bundledGateway: { origin, previousOrigin: last.origin },
+            bundledGateway: { origin, previousOrigin: staleOrigin },
           });
-          await worker.repointBundledGateway(last.origin, origin);
+          await worker.repointBundledGateway(staleOrigin, origin);
         }
         await writeState(canonical, { ...state, bundledGateway: { origin } });
         state.bundledGateway = { origin };

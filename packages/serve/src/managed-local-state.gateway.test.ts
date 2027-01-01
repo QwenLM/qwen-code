@@ -160,5 +160,41 @@ describe.skipIf(process.platform === 'win32')(
         ).toEqual({ origin: target });
       },
     );
+
+    it('retargets a pairing saved before the state recorded a bundled origin', async () => {
+      const seeded = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      await seeded.release();
+      const stalePort = seeded.state.workerGatewayPorts!.publicPort!;
+      // Model an upgrade from a deployment that pinned the port and therefore
+      // never recorded a bundled origin.
+      const legacy = { ...(await readManagedLocalStateFile(directory))! };
+      delete legacy.bundledGateway;
+      delete legacy.workerGatewayPorts;
+      await writeFile(
+        path.join(directory, 'state.json'),
+        JSON.stringify(legacy),
+      );
+      await seedWorker(origin(stalePort));
+      const current = await restart();
+      expect(current).not.toBe(origin(stalePort));
+      expect(await worker.status()).toMatchObject({
+        serverUrl: current,
+        enabled: true,
+      });
+      expect(
+        (await readManagedLocalStateFile(directory))!.bundledGateway,
+      ).toEqual({ origin: current });
+    });
+
+    it('refuses to auto-resume a loopback pairing that is not the active origin', async () => {
+      await seedWorker(origin(54321));
+      await worker.resume([], origin(54322));
+      expect(await worker.status()).toMatchObject({
+        serverUrl: origin(54321),
+        running: false,
+      });
+    });
   },
 );

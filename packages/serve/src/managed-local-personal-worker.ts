@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { isLoopbackBind } from './loopback-binds.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
@@ -353,12 +354,25 @@ export class ManagedLocalPersonalWorker {
 
   private async startWorker(resume?: {
     inactiveOrigins: readonly string[];
+    activeOrigin?: string;
   }): Promise<WorkerStatus> {
     const status = await this.status();
     if (resume) {
       if (!status.enabled || !status.serverUrl) return status;
-      const url = new URL(status.serverUrl).href;
-      if (resume.inactiveOrigins.some((origin) => url === `${origin}/`)) {
+      const url = new URL(status.serverUrl);
+      if (resume.inactiveOrigins.some((origin) => url.href === `${origin}/`)) {
+        return status;
+      }
+      // A loopback pairing can only belong to this instance's bundled gateway;
+      // any other local port may already be owned by another process. Only
+      // enforced when the active origin is known, so callers that pass a bare
+      // inactivity list keep their own semantics.
+      if (
+        resume.activeOrigin !== undefined &&
+        url.protocol === 'http:' &&
+        isLoopbackBind(url.hostname) &&
+        url.origin !== resume.activeOrigin
+      ) {
         return status;
       }
     }
@@ -460,9 +474,14 @@ export class ManagedLocalPersonalWorker {
     });
   }
 
-  async resume(inactiveOrigins: readonly string[] = []): Promise<void> {
+  async resume(
+    inactiveOrigins: readonly string[] = [],
+    activeOrigin?: string,
+  ): Promise<void> {
     try {
-      await this.serialize(() => this.startWorker({ inactiveOrigins }));
+      await this.serialize(() =>
+        this.startWorker({ inactiveOrigins, activeOrigin }),
+      );
     } catch {
       // An optional worker must never block managed-local startup.
     }
