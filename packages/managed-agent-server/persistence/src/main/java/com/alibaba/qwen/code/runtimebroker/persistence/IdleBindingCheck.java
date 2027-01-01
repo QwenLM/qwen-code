@@ -12,6 +12,20 @@ import java.sql.SQLException;
 final class IdleBindingCheck {
     private IdleBindingCheck() { }
 
+    // A cancelled wait can leave an initial bootstrap row behind. The prompt is
+    // the runtime session identity, even when a later retry owns the directory.
+    private static final String CANCELLED_WAIT = """
+            r.session_state = 'ACQUIRING' AND r.record_version = 0 AND r.turn_kind = 'bootstrap'
+            AND r.mount_operation_id IS NULL AND r.mount_operation_until IS NULL
+            AND EXISTS (SELECT 1 FROM ma_turn cancelled WHERE cancelled.tenant_id = r.tenant_id
+                AND cancelled.session_id = r.harness_session_id AND cancelled.prompt_id = r.runtime_session_id
+                AND cancelled.status = 'CANCELLED')
+            AND NOT EXISTS (SELECT 1 FROM ma_storage_owner holder WHERE holder.binding_id = r.binding_id
+                AND holder.runtime_session_id = r.runtime_session_id)
+            AND NOT EXISTS (SELECT 1 FROM ma_tool_execution tool WHERE tool.binding_id = r.binding_id
+                AND tool.runtime_session_id = r.runtime_session_id)
+            """;
+
     // The committing CAS holds the Session root (Turn admission) and the binding
     // (Session and dispatch admission). Never drain even an apparently quiet
     // READY Runtime Session: it may own a terminal, parked MCP, or a control call.
@@ -49,14 +63,14 @@ final class IdleBindingCheck {
                   AND m.session_id = s.session_id AND m.state IN ('queued', 'claimed', 'recovery_blocked'))
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_session r WHERE r.binding_id = b.binding_id
                   AND (r.runtime_generation <> b.runtime_generation OR r.tenant_id <> b.tenant_id
-                    OR r.harness_session_id <> s.session_id OR r.session_state <> 'RELEASED'
-                    OR r.is_rewind_pending <> 0 OR r.execution_storage_id IS NOT NULL))
+                    OR r.harness_session_id <> s.session_id OR r.is_rewind_pending <> 0 OR r.execution_storage_id IS NOT NULL
+                    OR (r.session_state <> 'RELEASED' AND NOT (? = 1 AND r.scope_id = b.scope_id AND %s))))
               AND NOT EXISTS (SELECT 1 FROM ma_tool_execution e WHERE e.binding_id = b.binding_id
                   AND (e.execution_state <> 'SETTLED' OR e.harness_session_id <> s.session_id))
               AND (b.provisioner_kind = 'external-workspace' OR NOT EXISTS (
                   SELECT 1 FROM ma_storage_owner p WHERE p.binding_id = b.binding_id))
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
-            """;
+            """.formatted(CANCELLED_WAIT);
 
     static boolean preview(DataSource dataSource, RuntimeBindingRecord binding) {
         return RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(binding.getRequest().getProvisionerKind())
@@ -72,12 +86,51 @@ final class IdleBindingCheck {
                 && binding.getDrainReceipt() != null && binding.getDrainReceipt().matches(binding);
     }
 
+    private static boolean personalStorage(JdbcExternalWorkspaceOwnership.Owner owner) {
+        return !owner.fenced() && owner.registration().ownerSelfRecovery()
+                && "local-user".equals(owner.registration().privateOwnerActorId()) && !owner.registration().ephemeral();
+    }
+
+    // The binding and physical owner are locked by the stop transaction. A cancelled
+    // waiter can stop its own Worker only if every turn missed the mount.
+    static boolean cancelledShellWaiter(Connection connection, JdbcExternalWorkspaceOwnership.Owner owner,
+            RuntimeBindingRecord binding) throws SQLException {
+        var request = binding.getRequest();
+        if (!WorkspaceExecutionProfile.isExternalShellRequest(request) || !personalStorage(owner)
+                || binding.getState() != RuntimeBindingRecord.State.DRAINING || !binding.isDrainRequested()
+                || binding.getDrainReceipt() != null || !RuntimeAdmissionFences.isHarnessDraining(connection,
+                        request.getScope().getTenantId(), request.getIsolationKey())) {
+            return false;
+        }
+        try (var statement = connection.prepareStatement("""
+                SELECT COUNT(*) FROM ma_runtime_binding b
+                JOIN ma_session s ON s.tenant_id = b.tenant_id AND s.session_id = b.isolation_key
+                JOIN ma_runtime_session r ON r.binding_id = b.binding_id
+                LEFT JOIN ma_turn t ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id AND t.prompt_id = r.runtime_session_id
+                WHERE b.binding_id = ? AND s.status = 'CLOSING'
+                  AND NOT EXISTS (SELECT 1 FROM ma_tool_execution e WHERE e.binding_id = b.binding_id)
+                  AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
+                  AND NOT EXISTS (SELECT 1 FROM ma_runtime_binding other WHERE other.binding_id <> b.binding_id
+                      AND other.provisioner_kind = b.provisioner_kind AND other.binding_state <> 'RELEASED'
+                      AND other.runtime_instance_id = b.runtime_instance_id)
+                HAVING COUNT(*) > 0 AND COUNT(*) = SUM(CASE WHEN r.runtime_generation = b.runtime_generation
+                  AND r.scope_id = b.scope_id AND r.tenant_id = b.tenant_id AND r.harness_session_id = b.isolation_key
+                  AND r.session_state = 'RELEASED' AND r.turn_kind = 'bootstrap' AND t.status = 'CANCELLED'
+                  AND r.execution_storage_id IS NULL AND r.is_rewind_pending = 0
+                  AND r.mount_operation_id IS NULL AND r.mount_operation_until IS NULL THEN 1 ELSE 0 END)
+                """)) {
+            statement.setString(1, binding.getBindingId());
+            JdbcRepositorySupport.setIdentity(statement, 2, binding.getBindingId());
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
     private static boolean personalHolder(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         try {
             var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
-            if (owner.fenced() || !owner.registration().ownerSelfRecovery()
-                    || !"local-user".equals(owner.registration().privateOwnerActorId())
-                    || owner.registration().ephemeral()) {
+            if (!personalStorage(owner)) {
                 return false;
             }
             if (!binding.getBindingId().equals(owner.bindingId())) {
@@ -96,7 +149,32 @@ final class IdleBindingCheck {
         }
     }
 
-    static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+    static boolean beginDrain(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+        if (!allowed(connection, binding)) {
+            return false;
+        }
+        // Retire the wait only inside the drain transaction, with the binding and holder locked.
+        var request = binding.getRequest();
+        if (WorkspaceExecutionProfile.isExternalShellRequest(request) && binding.getState() == RuntimeBindingRecord.State.READY) {
+            try (var statement = connection.prepareStatement("""
+                    UPDATE ma_runtime_session r SET session_state = 'RELEASED', record_version = record_version + 1,
+                        last_active_at = ? WHERE r.binding_id = ? AND r.runtime_generation = ? AND r.scope_id = ?
+                        AND r.tenant_id = ? AND r.harness_session_id = ? AND r.is_rewind_pending = 0
+                        AND r.execution_storage_id IS NULL AND %s
+                    """.formatted(CANCELLED_WAIT))) {
+                JdbcRepositorySupport.setInstant(statement, 1, JdbcRepositorySupport.databaseNow(connection));
+                statement.setString(2, binding.getBindingId());
+                statement.setLong(3, binding.getGeneration());
+                JdbcRepositorySupport.setIdentity(statement, 4, JdbcRepositorySupport.scopeKey(request.getScope()));
+                statement.setString(5, request.getScope().getTenantId());
+                statement.setString(6, request.getIsolationKey());
+                statement.executeUpdate();
+            }
+        }
+        return true;
+    }
+
+    private static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         var request = binding.getRequest();
         boolean external = WorkspaceExecutionProfile.supportsIndividualExternalRelease(request);
         boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
@@ -108,7 +186,7 @@ final class IdleBindingCheck {
             return false;
         }
         if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())
-                && (!external || connection.getAutoCommit())) {
+                && (!external || connection.getAutoCommit() || !personalHolder(connection, binding))) {
             return false;
         }
         try (var statement = connection.prepareStatement(IDLE)) {
@@ -118,10 +196,10 @@ final class IdleBindingCheck {
             statement.setLong(4, binding.getVersion());
             statement.setString(5, resume ? "DRAINING" : "READY");
             statement.setBoolean(6, resume);
-            JdbcRepositorySupport.setIdentity(statement, 7, binding.getBindingId());
+            statement.setInt(7, !resume && WorkspaceExecutionProfile.isExternalShellRequest(request) ? 1 : 0);
+            JdbcRepositorySupport.setIdentity(statement, 8, binding.getBindingId());
             try (var rows = statement.executeQuery()) {
-                return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1))
-                        && (RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind()) || personalHolder(connection, binding));
+                return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1));
             }
         }
     }

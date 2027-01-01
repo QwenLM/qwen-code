@@ -1131,6 +1131,75 @@ describe('scripts/cli-entry.js production entry', () => {
       },
     );
 
+    it('renders the legacy deprecation warning in ANSI yellow on TTY stderr unless NO_COLOR or TERM=dumb', async () => {
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p).endsWith('/dist/cli.js'),
+      );
+      const origIsTTY = Object.getOwnPropertyDescriptor(
+        process.stderr,
+        'isTTY',
+      );
+      const origNoColor = process.env.NO_COLOR;
+      const origTerm = process.env.TERM;
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      try {
+        Object.defineProperty(process.stderr, 'isTTY', {
+          value: true,
+          configurable: true,
+        });
+        delete process.env.NO_COLOR;
+        process.env.TERM = 'xterm-256color';
+        process.argv = [
+          'node',
+          'scripts/cli-entry.js',
+          '--engine=legacy',
+          '-p',
+          'ping',
+        ];
+        await import('../cli-entry.js');
+        const ttyWarning = stderrSpy.mock.calls[0]?.[0];
+        expect(ttyWarning).toMatch(
+          /^.{5}qwen: warning:.*will be removed in 1\.x\./,
+        );
+        expect(ttyWarning?.startsWith('\x1b[33mqwen: warning:')).toBe(true);
+        expect(ttyWarning?.endsWith('\x1b[0m\n')).toBe(true);
+
+        stderrSpy.mockClear();
+        delete process.env.QWEN_LEGACY_ENGINE_WARNED;
+        process.env.NO_COLOR = '1';
+        vi.resetModules();
+        await import('../cli-entry.js');
+        const noColorWarning = stderrSpy.mock.calls[0]?.[0];
+        expect(noColorWarning?.startsWith('qwen: warning:')).toBe(true);
+        expect(noColorWarning).not.toContain('\x1b[');
+
+        stderrSpy.mockClear();
+        delete process.env.QWEN_LEGACY_ENGINE_WARNED;
+        delete process.env.NO_COLOR;
+        process.env.TERM = 'dumb';
+        vi.resetModules();
+        await import('../cli-entry.js');
+        const dumbTermWarning = stderrSpy.mock.calls[0]?.[0];
+        expect(dumbTermWarning?.startsWith('qwen: warning:')).toBe(true);
+        expect(dumbTermWarning).not.toContain('\x1b[');
+      } finally {
+        stderrSpy.mockRestore();
+        if (origIsTTY) {
+          Object.defineProperty(process.stderr, 'isTTY', origIsTTY);
+        } else {
+          delete process.stderr.isTTY;
+        }
+        if (origNoColor === undefined) delete process.env.NO_COLOR;
+        else process.env.NO_COLOR = origNoColor;
+        if (origTerm === undefined) delete process.env.TERM;
+        else process.env.TERM = origTerm;
+      }
+    });
+
     it.each([
       { label: '--version', argv: ['--engine=legacy', '--version'] },
       { label: '--help', argv: ['--engine=legacy', '--help'] },

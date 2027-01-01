@@ -46,6 +46,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_ZH_TW } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_ZH_TW } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
@@ -7792,6 +7793,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.viewChild': '檢視子會話',
   'managed.tasks.viewTarget': '檢視受委派會話',
   'managed.tasks.targetWorkspace': '目標工作區',
+  'managed.tasks.targetSession': '目標會話',
+  'managed.tasks.targetTurn': '目標輪次',
+  'managed.tasks.directory': '會話工作目錄',
+  'managed.tasks.branch': '工作樹分支',
+  'managed.tasks.deliveryUnknown': '交付狀態未知（無本輪證據）',
+  'managed.tasks.noSummary': '無法取得目標會話摘要',
   'managed.tasks.childSession': '子會話',
   'managed.tasks.backToParent': '返回父會話',
   'managed.tasks.recovery': '恢復任務取消確認',
@@ -8375,6 +8382,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S4_MESSAGES_ZH_TW,
+  ...SKILL_EDITOR_MESSAGES_ZH_TW,
   ...PR_PANEL_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,

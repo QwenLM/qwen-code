@@ -6,10 +6,19 @@
 
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { MANAGED_RUNTIME_TERMINAL_ROUTE } from './managed-runtime-terminal.js';
 import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
@@ -31,6 +40,7 @@ import {
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { computeManagedContextDigest } from './managed-workspace-binding.js';
 import {
+  MEASURED_WORKSPACE_EXECUTION_PROFILE,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CAPABILITY_DIGEST,
@@ -119,6 +129,58 @@ function postSlotJson(
     'X-Qwen-Managed-Lease-Id': boot.leaseId,
     'X-Qwen-Managed-Lease-Epoch': String(boot.epoch),
   });
+}
+
+async function installContext(
+  url: string,
+  boot: ManagedContextBoot,
+  sessionId: string,
+  cwdRelative: string,
+) {
+  const binding = {
+    tenantId: boot.tenantId,
+    workspaceId: boot.workspaceId,
+    workspaceGeneration: boot.workspaceGeneration,
+    storageId: boot.storageId,
+    cwdRelative,
+    contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+    contextRevision: '1',
+  };
+  const contextDigest = computeManagedContextDigest(binding);
+  const install = await postSlotJson(
+    url,
+    '/internal/managed-runtime/v3/context',
+    boot,
+    {
+      protocolVersion: 3,
+      managedContext: MANAGED_CONTEXT_PROTOCOL,
+      operationId: `op-${sessionId}`,
+      sessionId,
+      binding,
+      contextDigest,
+    },
+  );
+  expect(install.status).toBe(200);
+  return async (operation: 'activate' | 'release') => {
+    const response = await postSlotJson(
+      url,
+      WORKSPACE_ACTIVATION_ROUTE.path,
+      boot,
+      {
+        protocolVersion: 1,
+        operation,
+        sessionId,
+        contextDigest,
+        contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+        profile:
+          boot.capabilityDigest ===
+          MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST
+            ? MEASURED_WORKSPACE_EXECUTION_PROFILE
+            : WORKSPACE_EXECUTION_PROFILE,
+      },
+    );
+    expect(response.status).toBe(200);
+  };
 }
 
 function argsDigest(input: Record<string, unknown>): string {
@@ -311,45 +373,8 @@ describe('managed-runtime-pool-worker', () => {
 
     // Install context & activate sessions in Workspace A and Workspace B using the SAME sessionId
     for (const boot of [bootA, bootB]) {
-      const binding = {
-        tenantId: boot.tenantId,
-        workspaceId: boot.workspaceId,
-        workspaceGeneration: boot.workspaceGeneration,
-        storageId: boot.storageId,
-        cwdRelative: '.',
-        contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
-        contextRevision: '1',
-      };
-      const contextDigest = computeManagedContextDigest(binding);
-      const install = await postSlotJson(
-        url,
-        '/internal/managed-runtime/v3/context',
-        boot,
-        {
-          protocolVersion: 3,
-          managedContext: MANAGED_CONTEXT_PROTOCOL,
-          operationId: `op-${boot.workspaceId}`,
-          sessionId: 'sess-shared-id',
-          binding,
-          contextDigest,
-        },
-      );
-      expect(install.status).toBe(200);
-
-      const activate = await postSlotJson(
-        url,
-        WORKSPACE_ACTIVATION_ROUTE.path,
-        boot,
-        {
-          protocolVersion: 1,
-          operation: 'activate',
-          sessionId: 'sess-shared-id',
-          contextDigest,
-          contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
-          profile: WORKSPACE_EXECUTION_PROFILE,
-        },
-      );
-      expect(activate.status).toBe(200);
+      const activation = await installContext(url, boot, 'sess-shared-id', '.');
+      await activation('activate');
     }
 
     // Execute read_file concurrently on BOTH workspaces using the SAME sessionId and callId
@@ -608,24 +633,34 @@ describe('managed-runtime-pool-worker', () => {
     );
   });
 
-  it('closes upgraded terminal sockets before waiting for the HTTP server', async () => {
-    const pool = await startManagedRuntimePoolWorker(POOL_BOOT);
-    openPools.add(pool);
+  // RuntimeBrokerServiceTest.terminalHoldAdmitsSettledAttachAndProcessRow: harness:term-1.
+  const terminalSession =
+    'terminal-210e28f2ac4d3e3b9b1d8bf7645f63fafd9495872194a2e7ea644c197a982f53';
+
+  async function terminalSlot(origin: string, suffix: string) {
     const boot = {
-      ...makeSlotBoot('terminal', await makeWorkspaceDir('terminal', 'test')),
+      ...makeSlotBoot(suffix, await makeWorkspaceDir(suffix, suffix)),
       capabilityDigest: MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
     };
     const registration = await postJson(
-      pool.ready.url,
+      origin,
       MANAGED_RUNTIME_POOL_REGISTER_PATH,
       POOL_BOOT.token,
       { protocolVersion: 1, boot },
     );
     expect(registration.status).toBe(200);
-    const url = new URL(MANAGED_RUNTIME_TERMINAL_ROUTE.path, pool.ready.url);
+    return boot;
+  }
+
+  function connectTerminal(
+    origin: string,
+    boot: ManagedContextBoot,
+    selector = 'harness',
+  ) {
+    const url = new URL(MANAGED_RUNTIME_TERMINAL_ROUTE.path, origin);
     url.protocol = 'ws:';
-    url.search = '?terminalId=terminal-a&cwd=session-a&replay=1';
-    const socket = new WebSocket(url, {
+    url.search = `?terminalId=term-1&cwd=${encodeURIComponent(selector)}&replay=1&cwdRelative=.`;
+    return new WebSocket(url, {
       headers: {
         Authorization: `Bearer ${boot.token}`,
         'Cache-Control': 'no-store',
@@ -633,6 +668,87 @@ describe('managed-runtime-pool-worker', () => {
         'X-Qwen-Managed-Lease-Epoch': String(boot.epoch),
       },
     });
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'uses only the active terminal binding in the authenticated slot',
+    async () => {
+      const pool = await startManagedRuntimePoolWorker(POOL_BOOT);
+      openPools.add(pool);
+      const origin = pool.ready.url;
+      const a = await terminalSlot(origin, 'a');
+      const b = await terminalSlot(origin, 'b');
+      const refused = async (
+        boot: ManagedContextBoot,
+        selector?: string,
+        status = 409,
+      ) => {
+        const ws = connectTerminal(origin, boot, selector);
+        try {
+          await expect(once(ws, 'open')).rejects.toThrow(
+            `Unexpected server response: ${status}`,
+          );
+        } finally {
+          ws.terminate();
+        }
+      };
+      const nested = path.join(a.mountRoot, 'nested');
+      await mkdir(nested);
+      await refused(a, nested, 400);
+      const other = await installContext(origin, a, 'harness', '.');
+      await other('activate');
+      await refused(a);
+      const activation = await installContext(
+        origin,
+        a,
+        terminalSession,
+        'nested',
+      );
+      await refused(a);
+      await activation('activate');
+      await refused(b);
+      await refused(a, 'other-session');
+      await rename(nested, `${nested}-moved`);
+      await refused(a);
+      await symlink(`${nested}-moved`, nested);
+      await refused(a);
+      await rm(nested);
+      await rename(`${nested}-moved`, nested);
+      const socket = connectTerminal(origin, a);
+      try {
+        await once(socket, 'open');
+        let output = '';
+        socket.on('message', (chunk) => {
+          output += chunk.toString();
+        });
+        socket.send(`printf 'worker-pwd=%s;\\n' "$(pwd -P)"\r`);
+        await vi.waitFor(
+          () => expect(output).toContain(`worker-pwd=${nested};`),
+          { timeout: 10_000 },
+        );
+        const closed = once(socket, 'close');
+        socket.send('\x00{"type":"release"}');
+        expect((await closed)[0]).toBe(4004);
+      } finally {
+        socket.terminate();
+      }
+      await activation('release');
+      await refused(a);
+    },
+  );
+
+  it('closes upgraded terminal sockets before waiting for the HTTP server', async () => {
+    const pool = await startManagedRuntimePoolWorker(POOL_BOOT);
+    openPools.add(pool);
+    const boot = await terminalSlot(pool.ready.url, 'terminal');
+    const activation = await installContext(
+      pool.ready.url,
+      boot,
+      terminalSession,
+      '.',
+    );
+    await activation('activate');
+    const socket = connectTerminal(pool.ready.url, boot);
     try {
       await once(socket, 'open');
       const closed = once(socket, 'close', {
