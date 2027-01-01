@@ -203,8 +203,28 @@ function looksLikeUnformattedSecret(value: string): boolean {
   const text = first.replace(/[.,;!?]+$/, '').trim();
   if (!text || isPolicyLine(text, 'secret')) return false;
   if (/^[0-9a-f]{30,}$/i.test(text)) return true;
+  // Version and date strings are ordinary report metadata, annotated or not.
+  if (
+    /^[A-Za-z]*v?\d+(?:[.\-/]\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([^()]*\))?$/.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  if (
+    /^(?:[A-Za-z]+[ \t]+)+[A-Za-z]*v?\d+(?:[.\-/]\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([^()]*\))?$/.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  if (/^(?:[A-Za-z]+[ \t]+)+\d{4}[-/]\d{2}(?:[-/]\d{2})?$/.test(text)) {
+    return false;
+  }
+  if (/^[A-Za-z]+[- ]\d{2,4}$/.test(text)) return false;
   if (/^[A-Za-z]+\d+(?:\.\d+)+$/.test(text)) return false;
-  if (/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]).{8,}$/.test(first.trim())) {
+  const symbolText = first.replace(/[.,;?]+$/, '').trim();
+  if (/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]).{8,}$/.test(symbolText)) {
     return true;
   }
   if (/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9+/=]{24,}$/.test(text)) return true;
