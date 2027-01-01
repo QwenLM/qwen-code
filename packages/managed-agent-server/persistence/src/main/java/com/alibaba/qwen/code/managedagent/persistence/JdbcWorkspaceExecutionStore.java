@@ -657,7 +657,7 @@ public class JdbcWorkspaceExecutionStore
                 if (shared && !owner.fenced()) {
                     return false;
                 }
-                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
+                JdbcExternalWorkspaceOwnership.requireStopMembers(connection, owner, current);
                 return noActiveExecutions(current);
             });
     }
