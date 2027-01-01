@@ -126,6 +126,9 @@ const legacyCli: ChildUnderTest = {
       name: 'record_source',
       input: { title, locator: { type: 'url', url } },
     }),
+    captureScreen: () => ({ name: 'capture_screen_context', input: {} }),
+    listThreads: (input) => ({ name: 'list_threads', input }),
+    speak: (input) => ({ name: 'speak_to_user', input }),
   },
   unsupported: {},
 };

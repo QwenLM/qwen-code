@@ -8,12 +8,14 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.contracts.session.TurnSettings;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcShellEnvironmentStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcTurnSettingsStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -50,6 +52,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -58,6 +61,7 @@ class ManagedSessionStoreControllerTest {
     private final JdbcManagedUserMessageStore userMessages = mock(JdbcManagedUserMessageStore.class);
     private final JdbcSessionResourceObjects resourceObjects = mock(JdbcSessionResourceObjects.class);
     private final JdbcShellEnvironmentStore shellEnvironments = mock(JdbcShellEnvironmentStore.class);
+    private final JdbcTurnSettingsStore turnSettings = mock(JdbcTurnSettingsStore.class);
     private final ManagedSessionStoreController controller = new ManagedSessionStoreController(
             store, userMessages,
             mock(ManagedNativeJournalSnapshots.class), resourceObjects);
@@ -133,6 +137,10 @@ class ManagedSessionStoreControllerTest {
         assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).shellEnvironment()).isFalse();
         when(shellEnvironments.enabled()).thenReturn(true);
         assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).shellEnvironment()).isTrue();
+        ReflectionTestUtils.setField(controller, "turnSettings", turnSettings);
+        assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).turnSettings()).isFalse();
+        when(turnSettings.enabled()).thenReturn(true);
+        assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).turnSettings()).isTrue();
     }
 
     @Test
@@ -156,6 +164,39 @@ class ManagedSessionStoreControllerTest {
         verify(store).authorizeOrdinary(eq("tenant"), eq("session"), eq("token"), owner.capture());
         assertThat(owner.getValue().writerId()).isEqualTo("writer");
         assertThat(owner.getValue().writerGeneration()).isEqualTo(3);
+
+        for (String invalid : List.of(body.replace("loop:1", ""), body.replace(":3", ":0"))) {
+            mvc.perform(query.apply(invalid)).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void theSettingsOfAWakeNeedTheCurrentWriterAndLeaveOutWhatIsNotSet() throws Exception {
+        ReflectionTestUtils.setField(controller, "turnSettings", turnSettings);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver()).build();
+        Function<String, MockHttpServletRequestBuilder> query = content ->
+                post("/internal/managed-session-store/v1/sessions/session/turn-settings:query")
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, "token")
+                        .contentType(MediaType.APPLICATION_JSON).content(content);
+        String body = "{\"workspaceId\":\"ws\",\"writerId\":\"writer\",\"writerGeneration\":3,\"inputId\":\"loop:1\"}";
+        when(turnSettings.bindWake(eq("tenant"), eq("session"), eq("loop:1"), any())).thenAnswer(call -> {
+            call.<Runnable>getArgument(3).run();
+            return new TurnSettings(Collections.singletonMap("REGION", null), null);
+        }).thenReturn(new TurnSettings(null, new ToolResultResourceRef("host-instructions-a",
+                "managed-host-instructions", 1, 5, "a".repeat(64))));
+        // A null value removes the variable from the child, so it must reach the Harness.
+        mvc.perform(query.apply(body)).andExpect(status().isOk())
+                .andExpect(content().json("{\"shellEnvironment\":{\"REGION\":null}}", true));
+        var owner = ArgumentCaptor.forClass(AuthorizeLifecycleRequest.class);
+        verify(store).authorizeOrdinary(eq("tenant"), eq("session"), eq("token"), owner.capture());
+        assertThat(owner.getValue().writerId()).isEqualTo("writer");
+        assertThat(owner.getValue().writerGeneration()).isEqualTo(3);
+        mvc.perform(query.apply(body)).andExpect(status().isOk())
+                .andExpect(content().json("{\"hostInstructionsRef\":{\"resourceId\":\"host-instructions-a\","
+                        + "\"kind\":\"managed-host-instructions\",\"schemaVersion\":1,\"byteLength\":5,"
+                        + "\"digest\":\"" + "a".repeat(64) + "\"}}", true));
 
         for (String invalid : List.of(body.replace("loop:1", ""), body.replace(":3", ":0"))) {
             mvc.perform(query.apply(invalid)).andExpect(status().isBadRequest());

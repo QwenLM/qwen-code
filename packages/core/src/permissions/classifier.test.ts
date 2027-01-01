@@ -22,11 +22,14 @@ vi.mock('../utils/debugLogger.js', () => ({
 
 import {
   classifyAction,
+  isClassifierModelSameAsMain,
+  resolveClassifierStageModel,
   sanitizeClassifierReason,
   STAGE1_TIMEOUT_MS,
   STAGE2_TIMEOUT_MS,
   type ClassifierInput,
 } from './classifier.js';
+import { isMainRouteSelector } from '../core/baseLlmClient.js';
 import type { Config } from '../config/config.js';
 import { AutoApprovalReview } from './auto-approval.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
@@ -39,6 +42,10 @@ function makeConfig(
   return {
     getFastModel: () => 'qwen-turbo-test',
     getModel: () => 'qwen-max-test',
+    getContentGeneratorConfig: () => ({
+      authType: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+    }),
     getAutoModeSettings: () => autoModeSettings,
     getToolRegistry: () =>
       ({ getTool: () => undefined }) as unknown as ToolRegistry,
@@ -690,8 +697,46 @@ describe('classifier configuration', () => {
       expect.stringContaining('stage1Model is blank'),
     );
     expect(debugLoggerMock.warn).toHaveBeenCalledWith(
-      expect.stringContaining('stage2Model "openai:" is invalid'),
+      expect.stringContaining('stage2Model is invalid'),
     );
+  });
+
+  it('does not log endpoint parameters when rejecting an invalid selector', async () => {
+    escalateThenAllow();
+    await classifyWithSettings({
+      classifier: {
+        stage2Model: 'fast\0https://example.org/v1?route=DEMO_MARKER#demo',
+      },
+    });
+
+    const warnings = debugLoggerMock.warn.mock.calls
+      .map(([message]) => String(message))
+      .join('\n');
+    expect(warnings).toContain('stage2Model is invalid');
+    expect(warnings).not.toContain('DEMO_MARKER');
+    expect(warnings).not.toContain('example.org');
+  });
+
+  it.each([
+    'qwen\nflash',
+    '__proto__',
+    'openai:qwen\u0007flash',
+    'openai:qwen-max\0https://example.com/v\u0007',
+    'fast\0https://example.com',
+    'inherit\0https://example.com',
+  ])('rejects invalid stage selector %j at runtime', (selector) => {
+    const resolved = resolveClassifierStageModel(
+      'stage1Model',
+      makeConfig({ classifier: { stage1Model: selector } }),
+      { logWarnings: false },
+    );
+
+    expect(resolved).toMatchObject({
+      overrideIssue: 'invalid',
+      effectiveModel: 'qwen-turbo-test',
+      source: 'fastModel',
+    });
+    expect(resolved.sideQueryModel).toBeUndefined();
   });
 
   it('aligns result.model with wire-resolved model reported via onResponse', async () => {
@@ -777,14 +822,7 @@ describe('classifier configuration', () => {
         throw fast.signal.reason;
       });
 
-      const base = makeConfig({ classifier: { stage1Model } });
-      const config = {
-        ...base,
-        getContentGeneratorConfig: () => ({
-          authType: 'openai',
-          baseUrl: 'https://api.example.com/v1/',
-        }),
-      } as unknown as Config;
+      const config = makeConfig({ classifier: { stage1Model } });
 
       const result = await classifyAction(makeInput({ config }));
 
@@ -796,6 +834,102 @@ describe('classifier configuration', () => {
       expect(runSideQueryMock).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('normalizes a trailing-slash endpoint pin at the classifier seam to the main route', async () => {
+    const fast = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(fast.signal);
+    runSideQueryMock.mockImplementationOnce(async () => {
+      fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+      throw fast.signal.reason;
+    });
+
+    const base = makeConfig({
+      classifier: {
+        stage1Model: 'openai:qwen-max-test\0https://api.example.com/v1',
+      },
+    });
+    const config = {
+      ...base,
+      getContentGeneratorConfig: () => ({
+        authType: 'openai',
+        baseUrl: 'https://api.example.com/v1/',
+      }),
+    } as unknown as Config;
+
+    const result = await classifyAction(makeInput({ config }));
+
+    expect(result).toMatchObject({
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'fast',
+    });
+    expect(runSideQueryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('pins concrete route-identity outcomes for trailing-slash pins and undefined main authType', () => {
+    const trailingSlashConfig = {
+      ...makeConfig(),
+      getContentGeneratorConfig: () => ({
+        authType: 'openai',
+        baseUrl: 'https://api.example.com/v1/',
+      }),
+    } as unknown as Config;
+    const trailingSelector = 'openai:qwen-max-test\0https://api.example.com/v1';
+    expect(isMainRouteSelector(trailingSelector, trailingSlashConfig)).toBe(
+      false,
+    );
+    expect(
+      isClassifierModelSameAsMain(
+        { selector: trailingSelector, source: 'stage1Model' },
+        trailingSlashConfig,
+      ),
+    ).toBe(true);
+
+    const undefinedMainAuthConfig = {
+      ...makeConfig(),
+      getContentGeneratorConfig: () => ({
+        baseUrl: 'https://api.example.com/v1',
+      }),
+      getAllConfiguredModels: () => [
+        {
+          id: 'qwen-max-test',
+          label: 'Qwen Max',
+          authType: 'openai',
+        },
+      ],
+    } as unknown as Config;
+    expect(isMainRouteSelector('qwen-max-test', undefinedMainAuthConfig)).toBe(
+      false,
+    );
+    expect(
+      isClassifierModelSameAsMain(
+        { selector: 'qwen-max-test', source: 'fastModel' },
+        undefinedMainAuthConfig,
+      ),
+    ).toBe(false);
+  });
+
+  it('does not treat a config without route metadata as same-route', () => {
+    const noRouteConfig = {
+      getModel: () => 'qwen-max-test',
+      getFastModel: () => 'qwen-turbo-test',
+      getAutoModeSettings: () => ({}),
+      getToolRegistry: () => ({ getTool: () => undefined }),
+    } as unknown as Config;
+
+    expect(
+      isClassifierModelSameAsMain(
+        { selector: 'anthropic:qwen-max-test', source: 'stage1Model' },
+        noRouteConfig,
+      ),
+    ).toBe(false);
+    expect(
+      isClassifierModelSameAsMain(
+        { selector: 'qwen-max-test', source: 'stage1Model' },
+        noRouteConfig,
+      ),
+    ).toBe(false);
+  });
 
   it('triggers main-model fallback when stage1Model uses a different authType than main even with the same model ID', async () => {
     const fast = new AbortController();
@@ -819,7 +953,25 @@ describe('classifier configuration', () => {
     });
     const config = {
       ...base,
-      getContentGeneratorConfig: () => ({ authType: 'openai' }),
+      getContentGeneratorConfig: () => ({
+        authType: 'openai',
+        baseUrl: 'https://api.example.com/v1',
+      }),
+      getModelsConfig: () => ({
+        getResolvedModel: (authType: string, modelId: string) =>
+          authType === 'anthropic' && modelId === 'qwen-max-test'
+            ? { id: modelId, authType }
+            : undefined,
+        getModelProvidersConfig: () => undefined,
+        getProviderProtocolConfig: () => ({}),
+      }),
+      getAllConfiguredModels: () => [
+        {
+          id: 'qwen-max-test',
+          label: 'Qwen Max',
+          authType: 'anthropic',
+        },
+      ],
     } as unknown as Config;
 
     const result = await classifyAction(makeInput({ config }));
@@ -830,6 +982,109 @@ describe('classifier configuration', () => {
       model: 'qwen-max-test',
     });
     expect(runSideQueryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the second main-model review when a stage1 model already falls back to main', async () => {
+    const fast = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(fast.signal);
+    runSideQueryMock.mockImplementationOnce(async () => {
+      fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+      throw fast.signal.reason;
+    });
+
+    const base = makeConfig({
+      classifier: { stage1Model: 'anthropic:missing-haiku' },
+    });
+    const config = {
+      ...base,
+      getContentGeneratorConfig: () => ({
+        authType: 'openai',
+        baseUrl: 'https://api.example.com/v1',
+      }),
+      getModelsConfig: () => ({
+        getResolvedModel: () => undefined,
+        getModelProvidersConfig: () => undefined,
+        getProviderProtocolConfig: () => ({}),
+      }),
+      getAllConfiguredModels: () => [
+        {
+          id: 'qwen-max-test',
+          label: 'Qwen Max',
+          authType: 'openai',
+        },
+      ],
+    } as unknown as Config;
+
+    const result = await classifyAction(makeInput({ config }));
+
+    expect(result).toMatchObject({
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'fast',
+    });
+    expect(runSideQueryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses onResponse-reported models in stage 1, stage 2, and main fallback failures', async () => {
+    runSideQueryMock.mockImplementationOnce(
+      async (
+        _config: unknown,
+        options: { onResponse?: (model: string) => void },
+      ) => {
+        options.onResponse?.('reported-stage1-main');
+        throw new Error('stage1 boom');
+      },
+    );
+    const stage1Failure = await classifyAction(makeInput());
+    expect(stage1Failure).toMatchObject({
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'fast',
+      model: 'reported-stage1-main',
+    });
+
+    runSideQueryMock
+      .mockResolvedValueOnce({ shouldBlock: true })
+      .mockImplementationOnce(
+        async (
+          _config: unknown,
+          options: { onResponse?: (model: string) => void },
+        ) => {
+          options.onResponse?.('reported-stage2-main');
+          throw new Error('stage2 boom');
+        },
+      );
+    const stage2Failure = await classifyAction(makeInput());
+    expect(stage2Failure).toMatchObject({
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'thinking',
+      model: 'reported-stage2-main',
+    });
+
+    const fast = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(fast.signal);
+    runSideQueryMock
+      .mockImplementationOnce(async () => {
+        fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+        throw fast.signal.reason;
+      })
+      .mockImplementationOnce(
+        async (
+          _config: unknown,
+          options: { onResponse?: (model: string) => void },
+        ) => {
+          options.onResponse?.('reported-main-fallback');
+          throw new Error('main boom');
+        },
+      );
+    const mainFailure = await classifyAction(makeInput());
+    expect(mainFailure).toMatchObject({
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'main',
+      model: 'reported-main-fallback',
+    });
   });
 
   it('reports resolved stage1Model when prompt construction fails', async () => {

@@ -16,6 +16,7 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import { managedExtensionRecordKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-projection.js';
 import {
   MANAGED_CHILD_LIMITS,
@@ -119,7 +120,7 @@ function createTurn(
   depth = 0,
   hooksMountHeld = false,
   harness?: ReturnType<typeof createManagedHarnessHandle>,
-  shellEnvironment?: Record<string, string | null>,
+  turnSettings?: ManagedTurnSettings,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -154,7 +155,7 @@ function createTurn(
     undefined,
     {
       profile: 'hosted-workspace-shell/1',
-      shellEnvironment,
+      ...turnSettings,
       childAgents: {
         funnel: children,
         depth,
@@ -787,8 +788,17 @@ it('refuses an escape-dense or oversize script per call once its encoding passes
 });
 
 it('commits a pinned workflow launch and names it in the answer', async () => {
-  const shellEnvironment = { PROJECT_ID: 'alpha', REGION: null };
-  const turn = createTurn(0, false, undefined, shellEnvironment);
+  const turnSettings = {
+    shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+    hostInstructionsRef: {
+      resourceId: 'host-instructions-a',
+      kind: 'managed-host-instructions',
+      schemaVersion: 1,
+      byteLength: 5,
+      digest: 'a'.repeat(64),
+    },
+  };
+  const turn = createTurn(0, false, undefined, turnSettings);
   const responses = await executeWorkflow(
     turn,
     call({ script: SCRIPT, args: { x: 1 } }),
@@ -817,7 +827,7 @@ it('commits a pinned workflow launch and names it in the answer', async () => {
     definition: workflowDefinitionPin(SCRIPT),
     script: SCRIPT,
     args: { x: 1 },
-    shellEnvironment,
+    ...turnSettings,
   });
   expect(envelope.definition.definitionDigest).toBe(
     createHash('sha256').update(envelope.script, 'utf8').digest('hex'),

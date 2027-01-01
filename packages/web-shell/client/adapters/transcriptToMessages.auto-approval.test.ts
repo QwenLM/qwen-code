@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
+import {
+  createDaemonTranscriptState,
+  type DaemonToolTranscriptBlock,
+  normalizeDaemonEvent,
+  reduceDaemonTranscriptEvents,
+} from '@qwen-code/sdk/daemon';
 import { transcriptBlocksToDaemonMessages } from './transcriptToMessages.js';
 
 function toolBlock(
@@ -23,13 +28,48 @@ function toolBlock(
     toolName: 'run_shell_command',
     title: 'run_shell_command',
     status,
-    timestamp,
-    autoApproval: overrides.autoApproval,
+    clientReceivedAt: timestamp,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    preview: { kind: 'command', command: 'pwd' },
+    rawInput: { command: 'pwd' },
     ...overrides,
   };
 }
 
 describe('transcriptBlocksToDaemonMessages autoApproval', () => {
+  it('preserves shell fast-path metadata through normalization and projection', () => {
+    const autoApproval = {
+      id: '00000000-0000-4000-8000-000000000001',
+      source: 'fast-path:shell',
+      result: 'approved',
+      stages: [],
+    };
+    const events = [
+      { sessionUpdate: 'tool_call', title: 'pwd', status: 'in_progress' },
+      {
+        sessionUpdate: 'tool_call_update',
+        _meta: { toolName: 'run_shell_command', autoApproval },
+      },
+    ].flatMap((update) =>
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 'test',
+          update: { ...update, toolCallId: 'shell-1' },
+        },
+      }),
+    );
+    const { blocks } = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      events,
+    );
+    expect(transcriptBlocksToDaemonMessages(blocks)).toMatchObject([
+      { role: 'tool_group', tools: [{ autoApproval }] },
+    ]);
+  });
+
   it('projects and replaces auto approval snapshots on one tool call', () => {
     const reviewing = {
       id: '00000000-0000-4000-8000-000000000001',
@@ -62,6 +102,11 @@ describe('transcriptBlocksToDaemonMessages autoApproval', () => {
     expect(group.role).toBe('tool_group');
     if (group.role !== 'tool_group') return;
     expect(group.tools).toHaveLength(1);
+    expect(group.tools[0]).toMatchObject({
+      startTime: 10,
+      endTime: 20,
+      args: { command: 'pwd' },
+    });
     expect(group.tools[0].autoApproval).toEqual(approved);
   });
 

@@ -70,6 +70,7 @@ import {
   HostedLoopDetectedError,
   type HostedLoopStop,
 } from '../hosted-turn-tool-call-cap.js';
+import { readHostedHostInstructions } from '../hosted-turn-settings.js';
 import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
   HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
@@ -109,7 +110,7 @@ import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
 import {
   ensureMemberPlanMode,
   hostedApprovalForTurn,
-  hostedTurnShellEnvironment,
+  hostedTurnSettings,
   waitAtStepBoundary,
 } from './turn.js';
 import {
@@ -518,6 +519,7 @@ export function registerHostedTakeoverRoutes({
               return message.uuid;
             };
             const workspaceContext = { read: () => session.workspaceContext };
+            const turnSettings = await hostedTurnSettings(session, promptId);
             toolTurn = new HostedWorkspaceToolTurn(
               brokerOptions,
               session.managed,
@@ -583,10 +585,8 @@ export function registerHostedTakeoverRoutes({
                 commands: session.commands,
                 memberPlanMode: await ensureMemberPlanMode(session),
                 publicPlanMode: approvalSelection?.planMode === true,
-                shellEnvironment: await hostedTurnShellEnvironment(
-                  session,
-                  promptId,
-                ),
+                shellEnvironment: turnSettings.shellEnvironment,
+                hostInstructionsRef: turnSettings.hostInstructionsRef,
               },
             );
             if (session.skills)
@@ -905,6 +905,10 @@ export function registerHostedTakeoverRoutes({
                   session.managed.resources,
                 ),
                 userInstructions: session.userInstructions,
+                hostInstructions: await readHostedHostInstructions(
+                  session,
+                  turnSettings.hostInstructionsRef,
+                ),
                 skills: session.skills,
                 toolTurn,
                 stepBoundary: () =>

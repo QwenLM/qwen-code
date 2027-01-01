@@ -999,6 +999,32 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.category.Experimental': '実験的',
   'settings.category.General': '一般',
   'settings.category.Model': 'モデル',
+  'settings.category.Auto approval': '自動承認',
+  'settings.label.permissions.autoMode.classifier.stage1Model':
+    '第1段階 · 高速チェック',
+  'settings.description.permissions.autoMode.classifier.stage1Model':
+    'モデル ID または authType:modelId。デーモンを再起動して新しいセッションを開始すると反映されます。既存のセッションには反映されません。',
+  'settings.label.permissions.autoMode.classifier.stage2Model':
+    '第2段階 · 再審査',
+  'settings.description.permissions.autoMode.classifier.stage2Model':
+    'モデル ID または authType:modelId。指定しない場合、両段階とも高速モデル、次にセッションモデルを使用します。',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage1Ms':
+    '高速チェックのタイムアウト（ミリ秒）',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage1Ms':
+    '最小 1000 ミリ秒。既定値は 10000 ミリ秒。',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage2Ms':
+    '再審査のタイムアウト（ミリ秒）',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage2Ms':
+    '最小 1000 ミリ秒。既定値は 30000 ミリ秒。',
+  'settings.label.permissions.autoMode.hints.allow': '許可を優先',
+  'settings.description.permissions.autoMode.hints.allow':
+    '権限ルールではなく設定のヒントです。1 行に 1 件。各スコープのヒントは統合されます。',
+  'settings.label.permissions.autoMode.hints.softDeny': '明示的な承認を要求',
+  'settings.description.permissions.autoMode.hints.softDeny':
+    '明示的な承認がなければ拒否を優先します。1 行に 1 件。従来の deny も有効です。',
+  'settings.label.permissions.autoMode.hints.hardDeny': '常に拒否を優先',
+  'settings.description.permissions.autoMode.hints.hardDeny':
+    '承認済みの操作にも適用します。1 行に 1 件。強制的に拒否するには permissions.deny を使用してください。',
   'settings.category.Privacy': 'プライバシー',
   'settings.category.Tools': 'ツール',
   'settings.category.UI': 'インターフェース',
@@ -3325,6 +3351,32 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.category.UI': 'الواجهة',
   'settings.category.Privacy': 'الخصوصية',
   'settings.category.Model': 'النموذج',
+  'settings.category.Auto approval': 'الموافقة التلقائية',
+  'settings.label.permissions.autoMode.classifier.stage1Model':
+    'المرحلة الأولى · فحص سريع',
+  'settings.description.permissions.autoMode.classifier.stage1Model':
+    'معرّف النموذج أو authType:modelId. أعد تشغيل الخدمة وابدأ جلسة جديدة لتطبيق التغييرات. لا تتغير الجلسات الحالية.',
+  'settings.label.permissions.autoMode.classifier.stage2Model':
+    'المرحلة الثانية · مراجعة',
+  'settings.description.permissions.autoMode.classifier.stage2Model':
+    'معرّف النموذج أو authType:modelId. تستخدم المرحلتان النموذج السريع ثم نموذج الجلسة إن لم تحدد قيمة.',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage1Ms':
+    'مهلة الفحص السريع (مللي ثانية)',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage1Ms':
+    'الحد الأدنى 1000 مللي ثانية. الافتراضي 10000 مللي ثانية.',
+  'settings.label.permissions.autoMode.classifier.timeouts.stage2Ms':
+    'مهلة المراجعة (مللي ثانية)',
+  'settings.description.permissions.autoMode.classifier.timeouts.stage2Ms':
+    'الحد الأدنى 1000 مللي ثانية. الافتراضي 30000 مللي ثانية.',
+  'settings.label.permissions.autoMode.hints.allow': 'تفضيل السماح',
+  'settings.description.permissions.autoMode.hints.allow':
+    'تفضيلات وليست قواعد أذونات. تلميح واحد في كل سطر. تُدمج التلميحات عبر النطاقات.',
+  'settings.label.permissions.autoMode.hints.softDeny': 'طلب إذن صريح',
+  'settings.description.permissions.autoMode.hints.softDeny':
+    'يُفضّل الحظر ما لم يوجد إذن صريح. تلميح واحد في كل سطر. تظل تلميحات deny القديمة سارية.',
+  'settings.label.permissions.autoMode.hints.hardDeny': 'تفضيل الحظر دائمًا',
+  'settings.description.permissions.autoMode.hints.hardDeny':
+    'تلميح واحد في كل سطر حتى للإجراءات المصرح بها. لفرض الحظر استخدم permissions.deny.',
   'settings.category.Context': 'السياق',
   'settings.category.Tools': 'الأدوات',
   'settings.category.Daemon': 'الخادم الخفي',

@@ -97,6 +97,121 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
     }
   });
 
+  it('reveals a future-dated reviewing snapshot within one delay', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const { lastFrame, unmount } = renderToolMessage({
+        callId: 'call-skew',
+        name: 'Shell',
+        description: 'npm test',
+        resultDisplay: undefined,
+        status: ToolCallStatus.Pending,
+        confirmationDetails: undefined,
+        contentWidth: 80,
+        autoApproval: {
+          id: 'skewed-review',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 70_000,
+            },
+          ],
+        },
+      });
+      expect(lastFrame()).not.toContain('Auto · reviewing');
+      act(() => vi.advanceTimersByTime(499));
+      expect(lastFrame()).not.toContain('Auto · reviewing');
+      act(() => vi.advanceTimersByTime(1));
+      expect(lastFrame()).toContain('Auto · reviewing · fast');
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a single trailing newline consume a result row', () => {
+    const { lastFrame, unmount } = renderToolMessage({
+      callId: 'call-newline',
+      name: 'some-other-tool',
+      description: 'run',
+      resultDisplay: 'alpha\nbeta\ngamma\n',
+      status: ToolCallStatus.Success,
+      confirmationDetails: undefined,
+      contentWidth: 80,
+      availableTerminalHeight: 9,
+      limitResultToBudget: true,
+    });
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('alpha');
+    expect(frame).toContain('beta');
+    expect(frame).toContain('gamma');
+    expect(frame).not.toContain('lines hidden');
+    unmount();
+  });
+
+  it.each([
+    ['LF', 'alpha\nbeta\ngamma\n\n'],
+    ['CRLF', 'alpha\r\nbeta\r\ngamma\r\n\r\n'],
+  ])(
+    'keeps the last real line when output ends in multiple %s newlines',
+    (_name, output) => {
+      const { lastFrame, unmount } = renderToolMessage({
+        callId: 'call-multi-newline',
+        name: 'some-other-tool',
+        description: 'run',
+        resultDisplay: output,
+        status: ToolCallStatus.Success,
+        confirmationDetails: undefined,
+        contentWidth: 80,
+        availableTerminalHeight: 3,
+        limitResultToBudget: true,
+      });
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('gamma');
+      expect(frame).toContain('first 2 lines hidden');
+      expect(frame).not.toContain('alpha');
+      unmount();
+    },
+  );
+
+  it('shows an already-old reviewing snapshot on the first frame', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const { lastFrame, unmount } = renderToolMessage({
+        callId: 'call-old-review',
+        name: 'Shell',
+        description: 'npm test',
+        resultDisplay: undefined,
+        status: ToolCallStatus.Pending,
+        confirmationDetails: undefined,
+        contentWidth: 80,
+        autoApproval: {
+          id: 'old-review',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 9_400,
+            },
+          ],
+        },
+      });
+      expect(lastFrame()).toContain('Auto · reviewing · fast');
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('omits Auto row for legacy calls without autoApproval', () => {
     const { lastFrame, unmount } = renderToolMessage({
       callId: 'call-legacy',

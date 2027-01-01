@@ -39,6 +39,7 @@ export function AutoDiagnostics({
     connection.status === 'connected' &&
     !connection.catchingUp &&
     !connection.loadingTranscript;
+  if (!live || !sessionId) return null;
   return (
     <Snapshot
       key={JSON.stringify([
@@ -47,9 +48,8 @@ export function AutoDiagnostics({
         workspaceCwd,
         currentModel,
         currentMode,
-        live,
       ])}
-      sessionId={live ? sessionId : undefined}
+      sessionId={sessionId}
       client={client}
     />
   );

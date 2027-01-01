@@ -4,9 +4,9 @@
 
 ## 问题与现状
 
-S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应用的 `source` 与 `result`、总 `durationMs`，以及包含模型/状态/耗时和可选 token 计数的 classifier `stages`。快照目前作为生命周期元数据传输，但 core 没有按会话查询 AUTO 审批成本、延迟或结果的聚合。现有模型 telemetry 不适合作为输入：classifier side query 可以在计时上归属于拥有它的工具，但普通会话模型请求不能计入 AUTO 审批工作。现有 token ledger 还会把缺失 usage 归一为零，这与 S1 对 unknown token 的语义冲突。
+S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应用的 `source` 与 `result`、总 `durationMs`，以及包含模型/状态/耗时和可选 token 计数的 classifier `stages`。S5 按会话聚合这些生命周期快照，统计 AUTO 审批成本、延迟和结果。现有模型 telemetry 不适合作为输入：classifier side query 可以在计时上归属于拥有它的工具，但普通会话模型请求不能计入 AUTO 审批工作。现有 token ledger 还会把缺失 usage 归一为零，这与 S1 对 unknown token 的语义冲突。
 
-S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、classifier、`autoMode`、SDK、CLI、Web Shell、网络上报、transcript schema、usage dashboard 展示。由于 `AutoApprovalSnapshot` 不携带会话或工具调用身份，调用方在记录快照时必须显式提供归属。
+有会话 ID 时，`CoreToolScheduler`（通过 `AutoApprovalReviews` 回调）与 ACP `Session.runTool` 将发布的 AUTO 快照转发到 `uiTelemetryService.recordAutoApproval(sessionId, callId, snapshot)`。聚合结果通过 core telemetry API 查询，不在 `/stats` 中展示。由于 `AutoApprovalSnapshot` 不携带会话或工具调用身份，调用方在记录快照时必须显式提供归属。
 
 ## 目标
 
@@ -27,8 +27,8 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 
 排除：
 
-- `packages/core/src/permissions/**` 下的修改，包括 scheduler/classifier/`autoMode` 接线。
-- SDK、CLI、Web Shell、ACP transport、transcript 持久化、网络 telemetry、usage dashboard UI 或公开 usage-history record schema 的修改。
+- classifier 或 `autoMode` 决策逻辑的修改。
+- SDK、CLI 展示、Web Shell、ACP transport、transcript 持久化、网络 telemetry、usage dashboard UI 或公开 usage-history record schema 的修改。
 - 参数、用户输入、思维链、原始模型错误或 classifier 文本的存储。
 - 把缺失 token 推断为零，或从通用 API 事件推导 AUTO 统计。
 
@@ -53,10 +53,11 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 查询返回防御性复制的会话快照，包含：
 
 - `reviewCount`
-- `fastPathCount`，统计 `source: 'fast-path:non-shell'`
-- `noModelCount`，统计 fast-path 以及没有 stages 的 policy/allow-rule 审查
+- `fastPathCount`，统计 `fast-path:shell` 和 `fast-path:non-shell` 两种来源
+- `noModelCount`，统计最新快照中 `stages` 为空数组的所有审查，不区分来源或结果
+- `unavailableCount`，统计包含 `unavailable` 阶段或带有 `classifier_unavailable` / `consecutive_unavailable` 原因码的审查。熔断跳过分类器且无阶段的审查同时计入 `unavailableCount` 和 `noModelCount`。
 - `classifierStageCounts`，统计存在于最新快照中的 `fast`、`thinking`、`main` stage
-- `blocked`、`fallback`、`cancelled`、`unavailable` 结果计数
+- `approved`、`reviewing`、`blocked`、`fallback`、`cancelled` 结果计数
 - `totalDurationMs`，只累加存在且有效的审查 duration
 - `input`/`output`/`total` token 可选总计；只累加提供了对应字段的快照；缺失值不会贡献零，聚合字段在没有任何快照提供时保持缺失
 - `incompleteCount`，统计仍为 `reviewing` 或包含 running stage 的审查
@@ -65,7 +66,7 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 
 ### 会话生命周期
 
-`getAutoApprovalStatsForSession(sessionId)` 只读取该会话。`resetSession`、`removeSession`、`reset` 以及 replay 回滚会按照现有 `UiTelemetryService` 生命周期恢复对应 AUTO 状态。本切片只保留内存状态，不新增网络 reporter 或磁盘 schema。未来切片可以在调用方归属契约确定后连接生命周期发布者，并在定义 producer/replay 契约后增加持久化。
+`getAutoApprovalStatsForSession(sessionId)` 只读取该会话。`resetSession`、`removeSession`、`reset` 以及 replay 回滚会按照现有 `UiTelemetryService` 生命周期恢复对应 AUTO 状态。本切片只保留内存状态，不新增网络 reporter 或磁盘 schema。
 
 ## 设计决策与理由
 
@@ -73,7 +74,7 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 - **要求显式提供会话与工具调用归属。** S1 快照有意不包含会话和工具 ID。通过 prompt ID 或全局状态推断会在跨会话和并发调用时产生错误归属。
 - **最新可用快照胜出，并保护终态。** 生命周期帧是进度更新，而不是独立审批。按稳定 review ID 替换可以避免重复统计 duration 和 token，同时终态结果不能被迟到的 `reviewing` 帧回退。
 - **token 总计保持可选。** 真实零值被保留；unknown 字段从聚合中省略，而不是转换成零。
-- **S5 不做持久化。** 现有 usage record 没有 review identity，模型 token 归一化也会丢失 unknown-vs-zero。没有 producer 和 replay 契约就增加第二套持久 schema 会产生误导。
+- **不持久化聚合结果。** transcript 中已有的快照可供展示，但 S5 不在重启后从 transcript 或 usage 历史重建统计。usage 记录缺少审查标识，并会将未知 token 数归一为零。
 
 ## 受影响文件
 
@@ -81,26 +82,24 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 - `packages/core/src/telemetry/uiTelemetry.ts` — 会话状态、查询以及 reset/replay 生命周期接入。
 - `packages/core/src/telemetry/index.ts` — core telemetry 导出。
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — 聚焦聚合测试。
-- `packages/core/src/telemetry/uiTelemetry.test.ts` — 必要的会话/reset/replay 测试。
-- `docs/design/auto-approval-stats.md`
-- `docs/design/auto-approval-stats.zh-CN.md`
-- `.qwen/e2e-tests/auto-approval-stats.md`
-
-- `unavailableCount` 同时统计包含 `unavailable` 阶段的快照以及带有 `classifier_unavailable` / `consecutive_unavailable` 原因码的回退（包括 S4 熔断跳过分类器且无阶段的快照）。
-- 集成阶段已将 `CoreToolScheduler`（通过 `AutoApprovalReviews` 回调）与 ACP `Session.runTool` 发布的 AUTO 快照转发到 `uiTelemetryService.recordAutoApproval(sessionId, callId, snapshot)`。
+- `packages/core/src/core/coreToolScheduler.ts` — 提供活跃会话 ID，缺失时从配置读取。
+- `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` 在创建审查时确定归属，传给 `onSnapshot(request, snapshot, sessionId)`。
+- `packages/core/src/permissions/auto-approval.test.ts` — 验证同一审查的所有帧都归属于创建审查时捕获的会话。
+- `packages/core/src/core/coreToolScheduler.test.ts` — 验证调度器在会话切换时的记录归属。
+- `packages/cli/src/acp-integration/session/Session.ts` — ACP 在创建审查时独立捕获会话 ID。
+- `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` 和 `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock 与记录测试。
 
 ## 约束与风险
 
-- 内存状态的大小受长生命周期 service 中保留的 review identity 数量影响。本切片不增加未被请求的磁盘压缩或历史回填。
+- 会话内没有条数上限或单条淘汰。每个不同的 `(toolCallId, snapshot.id)` 保留一份快照及阶段数组副本，直到 `resetSession`、`removeSession` 或 `reset`。更新会替换该副本；长会话内存占用随不同审查数线性增长。回放回滚时恢复原会话桶。
 - 聚合不会把 `approved` 解释为执行成功；工具执行状态不属于快照契约。
 - unknown token 可能使聚合中的单个 token 总计不能与普通 usage 总计直接比较；这是有意的语义，并已在文档中说明。
 
 ## 验证计划
 
-- 从 `packages/core` 目录运行新聚合器和 `uiTelemetry` 生命周期聚焦 Vitest 测试。
-- 运行 Prettier、core typecheck 以及仓库要求的 build/typecheck 检查。
-- 使用全局 `qwen` binary 验证测试计划的基线命令；由于 S5 没有 CLI/UI 接线，预期没有用户可见的 E2E 路径。
-- 实现后完整检查 diff 两遍，确认只修改请求的 core telemetry/services、core tests 和设计/测试计划文件。
+- 在根目录运行 `npm run build && npm run typecheck` 后，在 `packages/core` 运行 `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.test.ts src/permissions/auto-approval.test.ts`。确认 `getAutoApprovalStatsForSession(sessionId)` 对重复帧只计一次，重置会清除目标会话的统计。
+- 在 `packages/cli` 运行 `npx vitest run src/acp-integration/session/session-todo.test.ts`。确认 ACP 按归属会话和调用 ID 记录这次 Auto 审查，且不发送工具审批更新。
+- 实现后完整检查 diff 两遍，包括 scheduler 和 ACP 记录回调。
 
 ## 验收标准
 
@@ -114,5 +113,4 @@ S5 有意限定为 core telemetry 聚合 API。本切片不修改 scheduler、cl
 
 ## 待决问题
 
-- 后续集成切片需要决定哪些现有 AUTO publisher 调用记录器，以及 ACP Session 的独立 review 路径如何提供 `sessionId` 和 `toolCallId`。
-- 只有在 producer 和 replay 契约确定后，才应设计持久化和历史 dashboard 展示。
+- 历史 dashboard 展示需要怎样的持久化和 replay 契约？

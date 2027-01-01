@@ -61,10 +61,10 @@ function stageOf(value: unknown): Stage | undefined {
     !name ||
     (model !== null &&
       (typeof model !== 'string' ||
-        !/^[a-z0-9][a-z0-9._-]{0,95}(?:\/[a-z0-9][a-z0-9._-]{0,95})?$/i.test(
+        !/^[a-z0-9][a-z0-9._-]{0,95}(?:\/[a-z0-9][a-z0-9._-]{0,95})?(?::[a-z0-9][a-z0-9._-]{0,95})?$/i.test(
           model,
         ) ||
-        /(?:^|\/)(?:sk-|ak-|AIza|AKIA|gh[pousr]_|github_pat_|https?\b)|secret|token|api[-_]?key|password/i.test(
+        /(?:^|[/:])(?:sk-|ak-|AIza|AKIA|gh[pousr]_|github_pat_|https?\b)|secret|token|api[-_]?key|password/i.test(
           model,
         )))
   )

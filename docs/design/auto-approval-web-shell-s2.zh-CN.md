@@ -36,6 +36,7 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 
 - 增加一个仅客户端使用的 Auto 审批展示视图，由 `ToolLine` 使用。
 - `reviewing` 的内联摘要在前 500 ms 不显示；超过后保持挂载，并随快照变化更新，避免 reviewing 到终态时布局闪烁。只显示当前阶段，不暴露 prompt、参数、思维链或原始错误。
+- 折叠组中恰有一个前台活动工具时，在摘要中显示该调用的 Auto 标记，并在终态快照切换时保持挂载；没有或多个前台活动工具时不汇总徽章。展开后仅在对应工具行显示该标记。并行子代理等待人工确认启动时，禁用的启动行保留只读审批标记。
 - 展开工具详情包含一个 Auto 审批区，显示映射后的结果、所有已观察阶段、阶段状态、非空模型和可选的耗时/token 字段。组件只读取 `autoApproval`，不使用 `tool.status` 选择审批结果。
 - 未提供的 token 字段省略；明确为零时显示零。`cancelled` 是映射后的终态，不是失败执行的回退。
 - 保持现有 shell/read/edit/workflow 等专用详情不变；Auto 区域作为附加信息，也适用于所有工具类型。
@@ -44,7 +45,7 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 
 - 在 `App.tsx` 和 `ChatPane.tsx` 中捕获异步切换前的模式。
 - 成功从非 Auto 模式切入 `auto` 且不在计划模式时，用 `t('mode.auto.notice')` dispatch 一条本地 status。
-- 不在 render/effect 中 dispatch；前一模式已是 `auto` 时不 dispatch，使重渲染和重复状态观察保持幂等。
+- 不在 render/effect 中 dispatch；前一模式已是 `auto` 时不 dispatch，使重渲染和重复状态观察保持幂等。从计划模式退出回到其底层的 `auto` 执行模式同样视为已是 Auto。
 
 ### 4. 本地化
 
@@ -73,7 +74,7 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 
 - 用单测覆盖投影、替换、旧 transcript 兼容、结果/阶段映射、延迟 reviewing、取消、明确为零与缺失 token 的区分、模式通知去重。
 - 运行 Web Shell 聚焦测试、包级 typecheck/build，以及根目录规范要求的 build/typecheck。
-- 按 `.qwen/e2e-tests/auto-approval-web-shell-s2.md` 对全局 CLI 做基线、对本地构建做验证；如果 headless CLI 无法暴露浏览器渲染，则如实记录 UI 限制。
+- 对比全局 `qwen serve` 和本地打包后 `node dist/cli.js serve` 提供的 Web Shell。在浏览器中从默认模式切换至 Auto，再次选择 Auto，请模型通过 shell 列出文件。确认只出现一次提示，工具卡原位更新。重新打开不含快照的 transcript，确认没有审批标签。
 
 ## 验收标准
 

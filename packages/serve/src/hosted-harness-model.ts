@@ -41,6 +41,10 @@ import type {
 } from '@google/genai';
 import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
+import {
+  extractEarlierUserIntent,
+  MAX_TRANSCRIPT_MESSAGES,
+} from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
 import type { HostedLoopClassifier } from './hosted-loop-session.js';
 import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -93,6 +97,7 @@ import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 
 import {
   HostedModelUnavailableError,
+  hostInstructionsSection,
   type HostedAgentDefinition,
 } from './hosted-agent-definition.js';
 import {
@@ -805,6 +810,7 @@ export async function runHostedHarnessTextTurn(input: {
         | 'setChildModelResolver'
         | 'planModeInstructions'
         | 'todoInstructions'
+        | 'workerInstructions'
         | 'diagnosticMcpToolNames'
       >
     >;
@@ -818,6 +824,8 @@ export async function runHostedHarnessTextTurn(input: {
   agentInstructions?: string;
   /** The user instructions the Session pinned; they precede the Workspace's. */
   userInstructions?: string;
+  /** The text the host set for this Turn; it is the last layer. */
+  hostInstructions?: string;
   extensionInstructions?: string;
   skills?: HostedSkillCatalog;
   textDeltas?: HostedHarnessTextDeltas;
@@ -972,7 +980,9 @@ async function runPreparedHostedHarnessTextTurn(
     input.history,
     input.excludedPromptIds,
   );
+  let workerContext: string | undefined;
   let todoContext = await input.toolTurn?.todoInstructions?.();
+  const hostInstructions = hostInstructionsSection(input.hostInstructions);
   const contextWithInstructions = (context: string | undefined) =>
     [
       input.agentInstructions
@@ -981,11 +991,13 @@ async function runPreparedHostedHarnessTextTurn(
       input.extensionInstructions,
       input.skills?.instructions(),
       input.toolTurn?.planModeInstructions?.(),
+      workerContext,
       todoContext,
       input.userInstructions
         ? `# User instructions\n\n${input.userInstructions}`
         : undefined,
       context,
+      hostInstructions,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1487,10 +1499,40 @@ async function runPreparedHostedHarnessTextTurn(
           stage: 'fast',
           durationMs: 0,
         };
-      const messages: Content[] = modelRecords.flatMap((record) => {
-        if (record.type !== 'user' && record.type !== 'assistant') return [];
+      const messages: Content[] = modelRecords.flatMap((record): Content[] => {
+        if (
+          record.type !== 'user' &&
+          record.type !== 'assistant' &&
+          record.type !== 'tool_result'
+        )
+          return [];
         if (input.excludedPromptIds?.has(record.daemonPromptId ?? ''))
           return [];
+        if (record.type === 'tool_result') {
+          const parts: Part[] =
+            record.message?.parts?.flatMap((part): Part[] => {
+              const reply = part.functionResponse;
+              if (!reply || reply.name !== ToolNames.ASK_USER_QUESTION)
+                return [];
+              const rawResponse = reply.response as
+                | Record<string, unknown>
+                | undefined;
+              const response =
+                typeof rawResponse?.['error'] === 'string'
+                  ? { error: rawResponse['error'] }
+                  : {};
+              return [
+                {
+                  functionResponse: {
+                    id: reply.id,
+                    name: reply.name,
+                    response,
+                  },
+                },
+              ];
+            }) ?? [];
+          return parts.length ? [{ role: 'user', parts }] : [];
+        }
         if (record.type === 'user') {
           if (
             (record.provenance !== undefined &&
@@ -1509,10 +1551,16 @@ async function runPreparedHostedHarnessTextTurn(
       const prompt = userText.get(input.promptId);
       if (!input.resumeFromToolResults && !input.resumeModel && prompt)
         messages.push({ role: 'user', parts: [{ text: prompt }] });
+      const classifierMessages = [...messages, ...classifierActions];
+      const earlierUserIntent = extractEarlierUserIntent(
+        classifierMessages,
+        MAX_TRANSCRIPT_MESSAGES,
+      );
       const result = await classifyAction({
         toolName: call.name,
         toolParams: call.args,
-        messages: [...messages, ...classifierActions],
+        messages: classifierMessages,
+        ...(earlierUserIntent.entries.length > 0 ? { earlierUserIntent } : {}),
         config: withHostedStreamingFallback(config),
         signal,
       });
@@ -1936,6 +1984,10 @@ async function runPreparedHostedHarnessTextTurn(
             .map(({ name }) => name)
             .filter((name): name is string => Boolean(name)),
         );
+        const facts = await input.toolTurn?.workerInstructions?.(input.signal);
+        workerContext = facts
+          ? `${facts}\nModel Shell tool: ${toolNames.has('run_shell_command') ? 'declared; subject to policy' : 'not declared this round'}.`
+          : undefined;
         const previousTools = injectedTools;
         const toolsChanged =
           !previousTools ||
@@ -2036,6 +2088,11 @@ async function runPreparedHostedHarnessTextTurn(
                   category: 'instructionFiles',
                   name: 'Workspace instructions',
                   text: input.workspaceContext?.read(),
+                },
+                {
+                  category: 'instructionFiles',
+                  name: 'Additional instructions',
+                  text: hostInstructions,
                 },
                 {
                   category: 'skills',

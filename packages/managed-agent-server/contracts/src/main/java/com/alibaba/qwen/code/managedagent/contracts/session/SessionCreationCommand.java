@@ -37,7 +37,8 @@ public record SessionCreationCommand(
         SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
         String requestedToolProfile, String sessionId,
         String reasoningEffort, boolean reasoningEffortSupported,
-        boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment) {
+        boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment,
+        String hostInstructions, DelegationOrigin delegation) {
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
             String requestDigest, String agentId, String requestedRevision,
@@ -57,7 +58,7 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null);
+                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null, null);
     }
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
@@ -77,7 +78,7 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, null, false, true, false, null);
+                requestedToolProfile, sessionId, null, false, true, false, null, null, null);
     }
     public static Builder builder() {
         return new Builder();
@@ -116,6 +117,8 @@ public record SessionCreationCommand(
         private boolean askUserQuestionEnabled = true;
         private boolean hostModelCatalogSupported;
         private Map<String, String> shellEnvironment;
+        private String hostInstructions;
+        private DelegationOrigin delegation;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -279,6 +282,18 @@ public record SessionCreationCommand(
             return this;
         }
 
+        /** The initial text of the host; unset means that the Session does not use the feature. */
+        public Builder hostInstructions(String value) {
+            this.hostInstructions = value;
+            return this;
+        }
+
+        /** The delegation this creation answers; unset for a Session a person asks for directly. */
+        public Builder delegation(DelegationOrigin value) {
+            this.delegation = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -287,7 +302,7 @@ public record SessionCreationCommand(
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
-                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment);
+                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions, delegation);
         }
     }
 }

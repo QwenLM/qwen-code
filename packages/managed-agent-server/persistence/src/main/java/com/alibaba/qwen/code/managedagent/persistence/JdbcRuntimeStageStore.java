@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONWriter;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
@@ -324,7 +323,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                 // Delivery envelopes are closed key sets: a required null
                 // (capture.captureReason on a complete capture) must survive
                 // the round trip, or the drain replay refuses the entry.
-                String entryJson = JSON.toJSONString(stripped, JSONWriter.Feature.WriteNulls);
+                String entryJson = RuntimeStageStore.encodeEntryJson(stripped);
 
                 boolean inserted = insertStageRow(
                         callHash,

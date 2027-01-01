@@ -17,8 +17,16 @@ import {
 import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
 import { compileModModules, modCalls } from './module-loader.js';
-import { modToolInputView } from './tool-dialect.js';
-import type { ModToolCallInput, ModToolCheckResult } from './tool-events.js';
+import {
+  modToolInputView,
+  modToolNames,
+  nativeToolsHeard,
+} from './tool-dialect.js';
+import type {
+  ModToolCallInput,
+  ModToolCheckResult,
+  ModToolsHeard,
+} from './tool-events.js';
 import {
   MOD_MAX_BYTES,
   MOD_TIMEOUT_MS,
@@ -219,6 +227,7 @@ class Realm {
   // Beside each pattern, the render sites its matcher's component allows;
   // null where it names no component.
   renderSites: Array<readonly string[] | null> = [];
+  tools: ModToolsHeard = { names: [], others: false };
   private loadDeadline = Infinity;
   private sliceDeadline = Infinity;
   private executingCall?: ModInvocation;
@@ -474,6 +483,9 @@ class Realm {
     const namespace = this.vm.unwrapResult(await namespacePromise);
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
+    const toolNames = this.vm.newString(
+      JSON.stringify(modToolNames(this.plugin.toolDialect)),
+    );
     try {
       if (performance.now() >= deadline) return;
       const hooks = (await this.settle(
@@ -485,9 +497,22 @@ class Realm {
       )) as Array<{ event: string; sites: string[] | null }>;
       this.patterns = hooks.map((hook) => hook.event);
       this.renderSites = hooks.map((hook) => hook.sites);
+      if (!supported.includes('tool.call') || performance.now() >= deadline)
+        return;
+      this.tools = nativeToolsHeard(
+        (await this.settle(
+          this.execute(() =>
+            this.vm.unwrapResult(
+              this.vm.callMethod(this.guest, 'tools', [toolNames]),
+            ),
+          ),
+        )) as ModToolsHeard,
+        this.plugin.toolDialect,
+      );
     } finally {
       register.dispose();
       options.dispose();
+      toolNames.dispose();
       namespace.dispose();
     }
   }
@@ -1457,6 +1482,7 @@ port.on('message', async (request: ModWorkerRequest) => {
   );
   try {
     let result: unknown;
+    let toolsHeard: ModToolsHeard | undefined;
     if (request.type === 'load') {
       if (realms.length) throw new Error('Mods already loaded.');
       surface = request.surface;
@@ -1547,6 +1573,11 @@ port.on('message', async (request: ModWorkerRequest) => {
                 ),
               )
               .map((realm) => realm.plugin.name);
+      const heardNames = new Set(realms.flatMap((realm) => realm.tools.names));
+      toolsHeard = {
+        names: modToolNames().filter((name) => heardNames.has(name)),
+        others: realms.some((realm) => realm.tools.others),
+      };
       result = {
         failed: [...failed],
         commands: [...commands.values()],
@@ -1690,7 +1721,11 @@ port.on('message', async (request: ModWorkerRequest) => {
       await Promise.allSettled([...notifications]);
     }
     assertLive();
-    send({ type: 'result', json: JSON.stringify(result) });
+    send({
+      type: 'result',
+      json: JSON.stringify(result),
+      ...(toolsHeard && { toolsHeard }),
+    });
   } catch (error) {
     send({ type: 'error', message: String(error).slice(0, 4000) });
   } finally {

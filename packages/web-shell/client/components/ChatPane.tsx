@@ -1349,7 +1349,9 @@ export function ChatPane({
         return false;
       }
       const owner = sessionOwnerGuard.capture();
-      const wasAutoMode = connectionRef.current.currentMode === 'auto';
+      const wasAutoMode =
+        connectionRef.current.currentMode === 'auto' ||
+        executionMode === 'auto';
       const transition = { owner };
       modeTransitionRef.current = transition;
       setModeControlsBusy(true);
@@ -1406,6 +1408,7 @@ export function ChatPane({
       connection.loadingTranscript,
       connection.status,
       connection.sessionId,
+      executionMode,
       reportError,
       sessionOwnerGuard,
       releaseModeTransition,

@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,6 +41,32 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ManagedAgentSessionCapabilitiesTest {
+    @Test
+    void onlySessionDetailProjectsTheCurrentWorker() {
+        var store = mock(AgentStateStore.class);
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var service = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
+                mock(HarnessConnector.class), workspaces, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var workspace = new ContextBinding("tenant", "workspace", 1,
+                "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        var session = new SessionRecord("tenant", "session", "qwen-code", "1", "title",
+                "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1, workspace, "default",
+                WorkspaceToolProfiles.FILES, null, 1);
+        when(workspaces.canRead("tenant", "actor", "workspace")).thenReturn(true);
+        when(store.requireSession("tenant", "session")).thenReturn(session);
+        when(store.listSessions("tenant", "actor", null, null, 10, "all"))
+                .thenReturn(new SessionPage(List.of(session), false));
+        var routing = mock(WorkerEnvironmentRouting.class);
+        service.setWorkerEnvironments(routing);
+        var labels = Map.of("platform", "darwin", "arch", "arm64");
+        when(routing.detail(session)).thenReturn(labels);
+        assertThat(service.getWebShellSession("tenant", "actor", "session").environment())
+                .isEqualTo(Map.of("workerEnvironment", labels));
+        assertThat(service.getWebShellSessionMetadata("tenant", "actor", "session").environment()).isNull();
+        assertThat(service.listWebShellSessions("tenant", "actor", null, 10).data().getFirst().environment()).isNull();
+        verify(routing).detail(session);
+    }
+
     @ParameterizedTest
     @CsvSource({"false,true", "false,false", "true,true", "true,false"})
     void publicChildRestrictionsComposeWithLifecycleOwnership(boolean child, boolean owner) {

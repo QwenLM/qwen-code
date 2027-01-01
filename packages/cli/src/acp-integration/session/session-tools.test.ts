@@ -41,6 +41,7 @@ import type { FunctionCall, Part } from '@google/genai';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
+import * as autoMode from '@qwen-code/qwen-code-core/permissions/autoMode.js';
 
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
 
@@ -1192,7 +1193,7 @@ describe('Session', () => {
             getHistoryTail: () => [],
           });
           const release = [deferred(), deferred()];
-          const classify = vi.spyOn(core, 'evaluateAutoMode');
+          const classify = vi.spyOn(autoMode, 'evaluateAutoMode');
           for (const [index, gate] of release.entries()) {
             classify.mockImplementationOnce(async () => {
               await gate.promise;

@@ -2471,6 +2471,28 @@ describe('OpenAIContentConverter', () => {
       });
     });
 
+    it.each([
+      { prompt_tokens: 11 },
+      { prompt_tokens: 11, completion_tokens: 0 },
+      { prompt_tokens: 11, completion_tokens: 3 },
+      { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    ])('preserves missing and zero token counts in %j', (counts) => {
+      for (const response of [
+        toLlm([], { usage: counts }),
+        usageChunk(withStreamParser(), counts),
+      ]) {
+        expect(response.usageMetadata?.promptTokenCount).toBe(
+          counts.prompt_tokens,
+        );
+        expect(response.usageMetadata?.candidatesTokenCount).toBe(
+          counts.completion_tokens,
+        );
+        expect(response.usageMetadata?.totalTokenCount).toBe(
+          counts.total_tokens,
+        );
+      }
+    });
+
     it('distinguishes an absent cache field from an explicitly reported zero', () => {
       const convert = (extra: Record<string, unknown> = {}) =>
         toLlm([], {

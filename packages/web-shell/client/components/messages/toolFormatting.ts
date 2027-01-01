@@ -26,6 +26,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   run_shell_command: 'Shell',
   todo_write: 'TodoList',
   get_goal: 'Goal',
+  get_worker_info: 'WorkerInfo',
   update_goal: 'UpdateGoal',
   propose_goal: 'ProposeGoal',
   save_memory: 'SaveMemory',

@@ -4643,6 +4643,36 @@ describe('ChatPane', () => {
     expect(sendPrompt).not.toHaveBeenCalled();
   });
 
+  it('dispatches one Auto notice per entry in this pane', async () => {
+    connectionState.currentMode = 'default';
+    render();
+    const enabledNotices = () =>
+      transcriptDispatch.mock.calls
+        .flatMap(([events]) => events)
+        .filter(
+          (e) => e.type === 'status' && e.text.startsWith('Auto mode enabled.'),
+        );
+    const step = async (mode: string, toggle: boolean, count: number) => {
+      await act(async () =>
+        toggle
+          ? latestChatEditorProps.onTogglePlan()
+          : latestChatEditorProps.onSelectMode(mode),
+      );
+      const next =
+        toggle && connectionState.currentMode !== 'plan' ? 'plan' : mode;
+      connectionState.currentMode = next;
+      connectionState.planExecutionMode = next === 'plan' ? mode : undefined;
+      rerender();
+      expect(enabledNotices()).toHaveLength(count);
+    };
+    await step('auto', false, 1);
+    await step('auto', false, 1);
+    await step('default', false, 1);
+    await step('auto', false, 2);
+    await step('auto', true, 2);
+    await step('auto', true, 2);
+  });
+
   it("drives THIS pane's approval mode when one is picked", () => {
     render();
     act(() =>

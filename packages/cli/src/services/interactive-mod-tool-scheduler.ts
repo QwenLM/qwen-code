@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 import {
   executeModTool,
+  modsMayHear,
   modToolRequest,
 } from '@qwen-code/qwen-code-core/mods/tool-execution.js';
 import type { ModToolCheck } from '@qwen-code/qwen-code-core/mods/tool-events.js';
@@ -94,7 +95,7 @@ type Options = Omit<
   onNativeAttempt?: (call: CompletedToolCall) => Promise<void>;
 };
 
-/** Keeps the native batch path intact unless this session has tool middleware. */
+/** Keeps the native batch path intact unless a Mod may hear a call of the batch. */
 export class InteractiveModToolScheduler {
   private native: CoreToolScheduler;
   private tail: Promise<unknown> = Promise.resolve();
@@ -186,7 +187,17 @@ export class InteractiveModToolScheduler {
         });
         active.throwIfAborted();
         const middleware = session.toolCall();
-        if (!middleware) return scheduleNative(active);
+        if (
+          !middleware ||
+          !modsMayHear(
+            requests.filter((item) => !item.isClientInitiated),
+            middleware.hears,
+          )
+        )
+          return scheduleNative(active);
+        if (abandoned?.aborted) return;
+        // Per-call schedulers do not update the native batch's retry counts.
+        this.native.resetValidationRetryCounts();
         const calls: InteractiveToolCall[] = requests.map((item) => ({
           status: 'scheduled',
           request: item,
@@ -284,7 +295,11 @@ export class InteractiveModToolScheduler {
             active.throwIfAborted();
             const execution =
               !original.isClientInitiated &&
-              (await modToolRequest(this.options.config, original));
+              (await modToolRequest(
+                this.options.config,
+                original,
+                middleware.hears,
+              ));
             const result = execution
               ? await executeModTool(
                   original,

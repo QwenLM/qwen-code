@@ -572,10 +572,22 @@ describe('runManagedLocalServe front-door parity', () => {
     },
   );
 
-  it.each(['127.0.0.1', '::1', '[::1]'])(
-    'accepts trusted-local literal loopback host %s',
-    async (hostname) => {
-      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+  it.each([
+    ['127.0.0.1', undefined],
+    ['::1', undefined],
+    ['[::1]', undefined],
+    ['127.0.0.1', 'explicit'],
+    ['127.0.0.1', 'colocated'],
+    ['127.0.0.1', 'installed'],
+  ] as const)(
+    'accepts trusted-local host %s and preserves the team runtime %s on update',
+    async (hostname, source) => {
+      const team = source !== undefined;
+      const actorId = '57d801aa-007f-45ad-bfbf-5d8131d417da';
+      vi.stubEnv(
+        'QWEN_MANAGED_AGENT_SECURITY_PROFILE',
+        team ? undefined : 'trusted-local',
+      );
       const directory = await realpath(
         await mkdtemp(path.join(os.tmpdir(), 'managed-admission-address-')),
       );
@@ -585,10 +597,27 @@ describe('runManagedLocalServe front-door parity', () => {
           java: '/package/java',
           serverJar: '/package/server.jar',
           cliEntry: '/package/cli.js',
+          source,
         });
         mocks.loadModels.mockReturnValue({ models: [] });
         mocks.openState.mockResolvedValue({
-          state: sampleState(),
+          state: team
+            ? {
+                ...sampleState(),
+                schemaVersion: 2,
+                team: {
+                  adminActorId: actorId,
+                  users: [
+                    {
+                      actorId,
+                      username: 'admin',
+                      role: 'ADMIN',
+                      enabled: true,
+                    },
+                  ],
+                },
+              }
+            : sampleState(),
           directory,
           release: vi.fn(),
         });
@@ -606,10 +635,30 @@ describe('runManagedLocalServe front-door parity', () => {
         const handle = await runManagedLocalServe({
           port: 0,
           hostname,
+          team,
           managedOnly: true,
           dataDirectory: directory,
         });
+        if (team) {
+          expect(mocks.openState.mock.calls[0]?.[1]).toMatchObject({
+            team: true,
+          });
+          expect(mocks.stdout).toHaveBeenCalledWith(
+            expect.stringContaining('Team preview'),
+          );
+          expect(mocks.stdout).not.toHaveBeenCalledWith(
+            expect.stringContaining('#token='),
+          );
+          const instructions =
+            mocks.startWeb.mock.calls[0]![0].daemonUpdateManualOnlyInstructions(
+              '2.0.0',
+            );
+          expect(instructions[0]).toContain('qwen serve --managed --team');
+          expect(instructions[0]).toContain('--managed-data-dir');
+        }
         expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
+          team,
+          managedLocalWeb: { actorId: team ? actorId : 'local-user' },
           expectedBoundAddress: boundAddress,
         });
         await handle.close();

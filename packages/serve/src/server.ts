@@ -898,6 +898,7 @@ export interface ServeAppDeps
    * capability wiring is assertable on headless hosts too.
    */
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   /**
    * Test/embed override for the local path open probe. Production evaluates
    * `isLocalPathOpenAvailable()`; tests pin this so the capability wiring is
@@ -1528,6 +1529,7 @@ export function createServeApp(
       nativeDirectoryPickerAvailable:
         deps.nativeDirectoryPickerAvailable ??
         isNativeDirectoryPickerAvailable(),
+      worktreeArtifactReleaseAvailable: deps.worktreeArtifactReleaseAvailable,
       workspaceRuntimeStopAvailable: () =>
         runtimeStopReady && !runtimeStopsClosing,
       workspaceRuntimeAvailable: () => {

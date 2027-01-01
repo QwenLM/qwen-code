@@ -65,6 +65,7 @@ function isHostedMcpModelToolName(name: unknown): boolean {
 }
 
 const NATIVE_TOOLS = new Set([
+  'get_worker_info',
   'read_file',
   'write_file',
   'edit',
@@ -455,6 +456,9 @@ export async function readHostedApprovalContinuation(
       !payload.input ||
       typeof payload.input !== 'object' ||
       Array.isArray(payload.input) ||
+      (item.call.name === 'get_worker_info' &&
+        (!isDeepStrictEqual(payload.input, {}) ||
+          !isDeepStrictEqual(item.call.args, {}))) ||
       (mcpCall &&
         (payload.input['kind'] !== 'mcp-invoke' ||
           payload.input['operationId'] !== item.runtimeCallId)) ||

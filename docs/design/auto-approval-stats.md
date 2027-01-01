@@ -4,9 +4,9 @@
 
 ## Problem and current state
 
-S1 defines `AutoApprovalSnapshot` with a stable review `id`, applied `source` and `result`, total `durationMs`, and classifier `stages` containing model/status/timing and optional token counts. The snapshot is transported as lifecycle metadata, but core has no session-scoped query that counts AUTO approval cost, latency, or outcomes. Existing model telemetry is not an appropriate input: classifier side queries can be attributed to an owning tool for timing, while ordinary conversation model requests must not be counted as AUTO approval work. Existing token ledgers also normalize missing usage to zero, which conflicts with S1's unknown-token semantics.
+S1 defines `AutoApprovalSnapshot` with a stable review `id`, applied `source` and `result`, total `durationMs`, and classifier `stages` containing model/status/timing and optional token counts. S5 aggregates these lifecycle snapshots by session to measure AUTO approval cost, latency, and outcomes. Existing model telemetry is not an appropriate input: classifier side queries can be attributed to an owning tool for timing, while ordinary conversation model requests must not be counted as AUTO approval work. Existing token ledgers also normalize missing usage to zero, which conflicts with S1's unknown-token semantics.
 
-S5 is intentionally limited to a core telemetry aggregation API. The current slice does not change scheduler, classifier, `autoMode`, SDK, CLI, Web Shell, network reporting, transcript schemas, or usage dashboard presentation. Because `AutoApprovalSnapshot` does not carry session or tool-call identity, callers must provide that ownership explicitly when recording a snapshot.
+`CoreToolScheduler` (via `AutoApprovalReviews`) and ACP `Session.runTool` forward published AUTO snapshots to `uiTelemetryService.recordAutoApproval(sessionId, callId, snapshot)` when a session ID is available. The aggregate is available through the core telemetry API, not displayed by `/stats`. Because `AutoApprovalSnapshot` does not carry session or tool-call identity, callers must provide that ownership explicitly when recording a snapshot.
 
 ## Goals
 
@@ -27,8 +27,8 @@ Included:
 
 Excluded:
 
-- Changes under `packages/core/src/permissions/**`, including scheduler/classifier/`autoMode` wiring.
-- Changes to SDK, CLI, Web Shell, ACP transport, transcript persistence, network telemetry, usage dashboard UI, or public usage-history record schema.
+- Changes to classifier or `autoMode` decision logic.
+- Changes to SDK, CLI presentation, Web Shell, ACP transport, transcript persistence, network telemetry, usage dashboard UI, or public usage-history record schema.
 - Parameter, user input, reasoning, raw model error, or classifier prose storage.
 - Imputing missing tokens as zero or deriving AUTO statistics from generic API events.
 
@@ -53,10 +53,11 @@ The session ID selects the session-owned store; the stored record retains the to
 The query returns a defensive session snapshot with:
 
 - `reviewCount`
-- `fastPathCount` for `source: 'fast-path:non-shell'`
-- `noModelCount` for fast-path and policy/allow-rule reviews with no stages
+- `fastPathCount` for both `fast-path:shell` and `fast-path:non-shell`
+- `noModelCount` for every review whose latest snapshot has an empty `stages` array, regardless of source or result
+- `unavailableCount` for reviews with an `unavailable` stage or a `classifier_unavailable` / `consecutive_unavailable` reason code. A circuit-breaker skip with no stages counts toward both `unavailableCount` and `noModelCount`.
 - `classifierStageCounts` for `fast`, `thinking`, and `main`, counting stages present in the latest snapshot
-- result counters for `blocked`, `fallback`, `cancelled`, and `unavailable`
+- result counters for `approved`, `reviewing`, `blocked`, `fallback`, and `cancelled`
 - `totalDurationMs`, summing only present valid review durations
 - optional token totals for input/output/total, summing only snapshots that provide each field; a missing value does not add zero and an aggregate field remains absent when no snapshot provides it
 - `incompleteCount` for reviews that are still `reviewing` or contain a running stage
@@ -65,7 +66,7 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 
 ### Session lifecycle
 
-`getAutoApprovalStatsForSession(sessionId)` reads only that session. `resetSession`, `removeSession`, `reset`, and replay rollback restore the corresponding AUTO state with the existing `UiTelemetryService` lifecycle. The aggregate is in-memory only for this slice; no new network reporter or disk schema is introduced. A future slice may connect lifecycle publishers to the recorder and add persistence once the call-site ownership contract is approved.
+`getAutoApprovalStatsForSession(sessionId)` reads only that session. `resetSession`, `removeSession`, `reset`, and replay rollback restore the corresponding AUTO state with the existing `UiTelemetryService` lifecycle. The aggregate is in-memory only for this slice; no new network reporter or disk schema is introduced.
 
 ## Design decisions and rationale
 
@@ -73,7 +74,7 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - **Require explicit session and tool-call ownership.** S1 snapshots intentionally contain no session or tool identifiers. Inferring them from prompt IDs or global state would misattribute cross-session and concurrent calls.
 - **The latest usable snapshot wins, with terminal-state protection.** Lifecycle frames are progress updates, not independent approvals. Replacing by stable review identity avoids double-counting duration and tokens, while a terminal result cannot be rolled back by a late `reviewing` frame.
 - **Optional token totals remain optional.** A real zero is retained; an unknown field is omitted from the aggregate rather than converted to zero.
-- **No persistence in S5.** Existing usage records do not have review identity and their model token normalization loses unknown-vs-zero. Adding a second durable schema without a producer and replay contract would be misleading.
+- **No persistent aggregate.** Transcript snapshots may be available for display, but S5 does not rebuild statistics from transcripts or usage history after restart. Usage records lack review identity and normalize unknown token counts to zero.
 
 ## Files affected
 
@@ -81,26 +82,24 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - `packages/core/src/telemetry/uiTelemetry.ts` — session-owned storage, query, reset/replay lifecycle integration.
 - `packages/core/src/telemetry/index.ts` — core telemetry exports.
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — focused aggregation tests.
-- `packages/core/src/telemetry/uiTelemetry.test.ts` — session/reset/replay tests if needed.
-- `docs/design/auto-approval-stats.md`
-- `docs/design/auto-approval-stats.zh-CN.md`
-- `.qwen/e2e-tests/auto-approval-stats.md`
-
-- `unavailableCount` counts snapshots with an `unavailable` stage or a `classifier_unavailable` / `consecutive_unavailable` reason code (including S4 circuit-breaker skips without a stage).
-- During integration, `CoreToolScheduler` (via `AutoApprovalReviews`) and ACP `Session.runTool` forward published AUTO snapshots to `uiTelemetryService.recordAutoApproval(sessionId, callId, snapshot)`.
+- `packages/core/src/core/coreToolScheduler.ts` — supplies the active session ID, falling back to config.
+- `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` captures ownership at review creation and passes it to `onSnapshot(request, snapshot, sessionId)`.
+- `packages/core/src/permissions/auto-approval.test.ts` — pins that every frame of a review is attributed to the session captured at review start.
+- `packages/core/src/core/coreToolScheduler.test.ts` — scheduler recording across a session switch.
+- `packages/cli/src/acp-integration/session/Session.ts` — ACP captures its own session ID when creating a review.
+- `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` and `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock and recording test.
 
 ## Constraints and risks
 
-- In-memory state is bounded by the number of retained review identities in a live service. This slice does not add unrequested disk compaction or historical backfill.
+- There is no per-session cap or individual eviction. Each distinct `(toolCallId, snapshot.id)` retains one copied snapshot and its stages until `resetSession`, `removeSession` or `reset`. Updates replace that copy; long-lived sessions grow linearly with distinct reviews. Replay rollback restores the previous bucket.
 - The aggregate deliberately does not claim execution success for an `approved` review; tool execution status is outside the snapshot contract.
 - Unknown token fields can make the aggregate's individual token totals incomparable with ordinary usage totals; this is intentional and documented.
 
 ## Validation plan
 
-- Run focused Vitest tests for the new aggregator and `uiTelemetry` lifecycle tests from `packages/core`.
-- Run Prettier, core typecheck, and the repository-required build/typecheck checks.
-- Verify the test plan's baseline commands with the global `qwen` binary; no user-visible E2E path is expected because S5 has no CLI/UI wiring.
-- Inspect the full diff twice after implementation, checking that only the requested core telemetry/services, core tests, and design/test-plan files changed.
+- After `npm run build && npm run typecheck` at the root, run `npx vitest run src/telemetry/auto-approval-stats.test.ts src/telemetry/uiTelemetry.test.ts src/core/coreToolScheduler.test.ts src/permissions/auto-approval.test.ts` from `packages/core`. Verify that repeated frames count once in `getAutoApprovalStatsForSession(sessionId)` and resets clear the expected session.
+- From `packages/cli`, run `npx vitest run src/acp-integration/session/session-todo.test.ts`. Check that ACP records the Auto review with the owning session and call IDs without sending a tool approval update.
+- Inspect the full diff twice after implementation, including the scheduler and ACP recording callbacks.
 
 ## Acceptance criteria
 
@@ -114,5 +113,4 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 
 ## Open questions
 
-- A follow-up integration slice must decide which existing AUTO publisher(s) call the recorder and how ACP Session's independent review path supplies `sessionId` and `toolCallId`.
-- Persistence and historical dashboard presentation should be designed only after the producer and replay contract are defined.
+- What persistence and replay contract would support historical dashboard presentation?

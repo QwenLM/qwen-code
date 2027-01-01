@@ -364,12 +364,14 @@ class ChildResultRelayTest {
     }
 
     @Test
-    void passesTheShellEnvironmentOfTheLaunchToTheChild() throws Exception {
+    void passesTheSettingsOfTheLaunchingTurnToTheChild() throws Exception {
         String environment = "{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}";
+        String instructions = "{\"resourceId\":\"host-instructions-a\"}";
         when(store.readResource(TENANT, PARENT, "resource-input")).thenReturn(
-                "{\"description\":\"audit the diff\",\"prompt\":\"review\",\"shellEnvironment\":" + environment + "}");
+                "{\"description\":\"audit the diff\",\"prompt\":\"review\",\"shellEnvironment\":" + environment
+                        + ",\"hostInstructionsRef\":" + instructions + "}");
         when(sessions.createChildSession(TENANT, PARENT, RUN, "audit the diff", "review", false, null,
-                new com.fasterxml.jackson.databind.ObjectMapper().readTree(environment)))
+                new ObjectMapper().readTree(environment), new ObjectMapper().readTree(instructions)))
                 .thenReturn(new CommandAdmission(CHILD, null, "accepted", false));
         relay.scan();
         assertThat(row.get().childSessionId()).isEqualTo(CHILD);
@@ -445,11 +447,13 @@ class ChildResultRelayTest {
                         + "\"definitionRevision\":1,"
                         + "\"definitionDigest\":\"" + "a".repeat(64)
                         + "\"},\"script\":\"return args.x + 1;\","
-                        + "\"args\":{\"x\":1},\"shellEnvironment\":{\"PROJECT_ID\":\"alpha\"}}");
+                        + "\"args\":{\"x\":1},\"shellEnvironment\":{\"PROJECT_ID\":\"alpha\"},"
+                        + "\"hostInstructionsRef\":{\"resourceId\":\"host-instructions-a\"}}");
         var environment = new ObjectMapper().createObjectNode().put("PROJECT_ID", "alpha");
+        var instructions = new ObjectMapper().createObjectNode().put("resourceId", "host-instructions-a");
         when(sessions.createWorkflowChildSession(TENANT, PARENT, RUN,
                 "workflow/audit", 1L, "a".repeat(64), "return args.x + 1;",
-                Map.of("x", 1), environment)).thenReturn(
+                Map.of("x", 1), environment, instructions)).thenReturn(
                     new CommandAdmission(CHILD, null, "accepted", false));
         RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
@@ -505,7 +509,7 @@ class ChildResultRelayTest {
                 anyString(), anyString(), anyString(), Mockito.anyBoolean());
         verify(sessions, never()).createWorkflowChildSession(anyString(),
                 anyString(), anyString(), anyString(), anyLong(), anyString(),
-                anyString(), any(), any());
+                anyString(), any(), any(), any());
     }
 
     @Test

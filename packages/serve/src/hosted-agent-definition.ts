@@ -148,6 +148,13 @@ export async function readHostedInstructions(
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
+/** The host's text as the last instruction layer of a system prompt. */
+export function hostInstructionsSection(
+  text: string | undefined,
+): string | undefined {
+  return text ? `# Additional instructions\n\n${text}` : undefined;
+}
+
 export class HostedModelUnavailableError extends Error {
   constructor(cause?: unknown) {
     super('model_unavailable: The pinned agent model is unavailable.', {

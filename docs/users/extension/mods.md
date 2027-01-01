@@ -118,8 +118,9 @@ PostToolBatch hooks run for each real attempt, never for synthetic results or
 logical aggregation. Each attempt validates independently; the native scheduler's
 three-identical-validation-failures diagnostic does not accumulate across Mod
 attempts. Invalid inputs remain rejected and the 64-attempt limit remains.
-Sessions without tool middleware retain their existing scheduler, parallelism
-and validation diagnostic behavior.
+Tool calls [no hook can hear](#which-calls-pass-through-mods) retain the existing
+scheduler, parallelism and validation diagnostic behavior, unless they share a
+batch with a call that a hook may hear.
 
 A Mod that [does not load](#mods-that-do-not-load) leaves the others running. If
 Mod initialization fails as a whole in an interactive terminal, the error remains
@@ -302,7 +303,7 @@ export function register(on) {
 Every ordinary `tool.call` next starts a fresh native tool attempt: validation,
 classic hooks, permissions, approvals and invocation guards all still apply.
 In headless runs, additional attempts count against `--max-tool-calls`; catch replay adds no
-attempt. Interactive terminals retain their existing usage counters and do not add a run-budget setting. Sessions with tool middleware serialize tool calls, including parallel
+attempt. Interactive terminals retain their existing usage counters and do not add a run-budget setting. Calls that pass through Mods run one at a time, including parallel
 next calls, because rewritten arguments may introduce side effects. One root
 call permits at most 64 native attempts and 32 outstanding host operations.
 The tool root has a cumulative 60-second Mod budget. Native execution and
@@ -376,6 +377,30 @@ inherit their native output-budget exemptions.
 Goal tool calls also keep the native path: this stage does not allow Mod-authored
 results to enter a Goal's catalog as external evidence.
 Child agents and nested code-mode schedulers do not inherit this middleware.
+
+### Which calls pass through Mods
+
+Qwen reads the `tool` key of each `tool.call` and `tool.check` matcher once, when
+the Mod loads, and sends the Mods only the calls that a hook may hear. A call that
+no hook can hear skips the Mods, and a batch of such calls runs as it does without
+Mods, side by side where the tools allow it.
+
+| The matcher's `tool`                       | Calls that pass through Mods                                       |
+| ------------------------------------------ | ------------------------------------------------------------------ |
+| Built-in tools, such as `['edit', 'glob']` | Calls to those tools                                               |
+| Another tool, such as an MCP tool          | Calls to every tool that is not built in                           |
+| A pattern, such as `/^read/`               | The built-in tools it matches, and every tool that is not built in |
+| None                                       | Every call                                                         |
+
+A call that passes through Mods still runs only the hooks whose matcher fits it.
+With several hooks, a call passes through Mods if any of them may hear it. When a
+batch holds such a call, the whole batch runs one call at a time, in order. To
+leave the other tools at full speed, name the tools in the matcher instead of
+checking `e.tool` inside the hook.
+
+For batch scheduling, `tool_search` and `search_memory` count as unheard. A
+Goal, fixed-policy, or structured-output request can keep a batch serial if its
+tool name matches a hook. The request itself runs natively.
 
 ### Opt into Claude tool inputs
 

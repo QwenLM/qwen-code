@@ -24,11 +24,79 @@ vi.mock('@qwen-code/settings/config/settings.js', async (original) => ({
   readSettingsSnapshot: vi.fn(),
 }));
 
+import { getAllowedKeys } from './workspace-settings.js';
+
 const primary = '/workspace/settings';
 const secondary = '/workspaces/secondary/settings';
 const model = 'permissions.autoMode.classifier.stage1Model';
 const timeout = 'permissions.autoMode.classifier.timeouts.stage2Ms';
 const hints = 'permissions.autoMode.hints.allow';
+
+it('requires snapshot support and a policy environment', async () => {
+  for (const key of [model, timeout, hints]) {
+    expect(getAllowedKeys(false, false).has(key)).toBe(false);
+    expect(getAllowedKeys().has(key)).toBe(true);
+  }
+  const { app, persistSettings } = makeApp({ policyEnvAvailable: () => false });
+  await request(app)
+    .post(primary)
+    .send({ scope: 'user', key: model, value: 'fast' })
+    .expect(400);
+  expect(persistSettings).not.toHaveBeenCalled();
+});
+
+it.each([primary, secondary])(
+  'accepts selectors and timeout bounds, hides pins and distinguishes unavailable writes on %s',
+  async (path) => {
+    const qualified = makeQualifiedApp();
+    const { app } = path === primary ? makeApp() : qualified;
+    const settings = {
+      permissions: {
+        autoMode: {
+          classifier: { stage1Model: 'fast\0https://private.invalid' },
+        },
+      },
+    };
+    const snapshot = {
+      system: { settings: {} },
+      merged: settings,
+      workspace: { settings },
+      user: { settings },
+      forScope: () => ({ settings }),
+      workspaceSettingsActive: true,
+    };
+    vi.mocked(loadSettings).mockReturnValue(snapshot as never);
+    vi.mocked(readSettingsSnapshot).mockReturnValue(snapshot as never);
+    qualified.persistSettings.mockImplementation(async (_, writes) =>
+      writes(snapshot),
+    );
+    const { body } = await request(app).get(path).expect(200);
+    expect(JSON.stringify(body)).not.toContain('private.invalid');
+    expect(body.settings).toContainEqual(
+      expect.objectContaining({
+        key: model,
+        values: expect.objectContaining({ effective: 'fast' }),
+      }),
+    );
+    for (const [key, value] of [
+      [timeout, 1000],
+      [timeout, 2147483647],
+      [model, 'openai:org/fast'],
+      [model, 'qwen3:14b'],
+    ]) {
+      await request(app)
+        .post(path)
+        .send({ scope: 'workspace', key, value })
+        .expect(200);
+    }
+    snapshot.workspaceSettingsActive = false;
+    const response = await request(app)
+      .delete(path)
+      .send({ scope: 'workspace', key: model })
+      .expect(403);
+    expect(response.body.code).toBe('workspace_settings_unavailable');
+  },
+);
 
 it.each([primary, secondary])(
   'limits Auto edits to validated leaves on %s',

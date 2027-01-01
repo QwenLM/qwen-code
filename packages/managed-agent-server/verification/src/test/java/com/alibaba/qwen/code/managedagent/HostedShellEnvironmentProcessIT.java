@@ -37,15 +37,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /**
- * The Session and Turn environment of the Shell tool across the real Managed
- * Agent Server, the packaged Hosted Harness and its Runtime Worker: each
- * command prints what its own process received.
+ * The Session and Turn settings of a host across the real Managed Agent
+ * Server, the packaged Hosted Harness and its Runtime Worker: each command
+ * prints the environment its own process received, and the model requests show
+ * the additional instructions.
  */
 class HostedShellEnvironmentProcessIT {
     private static final String TOKEN = "hosted-shell-environment";
@@ -100,34 +102,36 @@ class HostedShellEnvironmentProcessIT {
     void eachTurnRunsWithTheValuesItStartedWith() throws Exception {
         boot();
 
-        String first = create("first", Map.of("PROJECT_ID", "alpha", "RESOURCE_GROUP_ID", "rg1"));
-        assertThat(run(first, "a1", "A1", null)).isEqualTo("alpha/rg1");
-        assertThat(run(first, "a2", "A2", Map.of("RESOURCE_GROUP_ID", "rg2"))).isEqualTo("alpha/rg2");
-        assertThat(run(first, "a3", "A3", null)).isEqualTo("alpha/rg1");
+        String first = create("first", Map.of("PROJECT_ID", "alpha", "RESOURCE_GROUP_ID", "rg1"), "RULES_ALPHA");
+        assertThat(run(first, "a1", "A1", null, null)).isEqualTo("alpha/rg1");
+        assertThat(run(first, "a2", "A2", Map.of("RESOURCE_GROUP_ID", "rg2"), "RULES_TURN")).isEqualTo("alpha/rg2");
+        assertThat(run(first, "a3", "A3", null, "")).isEqualTo("alpha/rg1");
 
         // Two Sessions on one Workspace keep their own values while they run together.
-        String second = create("second", Map.of("PROJECT_ID", "gamma", "RESOURCE_GROUP_ID", "rg3"));
-        String firstTurn = submit(first, "a4", "A4", null);
-        String secondTurn = submit(second, "b1", "B1", null);
+        String second = create("second", Map.of("PROJECT_ID", "gamma", "RESOURCE_GROUP_ID", "rg3"), "RULES_GAMMA");
+        String firstTurn = submit(first, "a4", "A4", null, null);
+        String secondTurn = submit(second, "b1", "B1", null, null);
         awaitCompleted(first, firstTurn);
         awaitCompleted(second, secondTurn);
         assertThat(output("A4")).isEqualTo("alpha/rg1");
         assertThat(output("B1")).isEqualTo("gamma/rg3");
 
         // A change made while a command waits for approval applies from the next Turn on.
-        String held = submit(first, "a5", HELD, null);
+        String held = submit(first, "a5", HELD, null, null);
         JsonNode action = await().atMost(Duration.ofSeconds(60)).until(() -> pendingAction(first), found -> found != null);
         assertThat(action.toString()).contains("PROJECT_ID-unset").doesNotContain("alpha", "managedEnvironment");
-        replace(first, "switch", 1, Map.of("PROJECT_ID", "beta"));
+        replace(first, "switch", 1, "environment", Map.of("PROJECT_ID", "beta"));
+        replace(first, "switch-rules", 1, "additional_instructions", "RULES_BETA");
         answer(first, action);
         awaitCompleted(first, held);
         assertThat(output(HELD)).isEqualTo("alpha/rg1");
-        assertThat(run(first, "a6", "A6", null)).isEqualTo("beta/unset");
+        assertThat(run(first, "a6", "A6", null, null)).isEqualTo("beta/unset");
 
         // A Turn that another Harness takes over after a crash keeps the values it started with.
-        String moved = submit(first, "a9", MOVED, Map.of("RESOURCE_GROUP_ID", "rg5"));
+        String moved = submit(first, "a9", MOVED, Map.of("RESOURCE_GROUP_ID", "rg5"), "RULES_MOVED");
         JsonNode waiting = await().atMost(Duration.ofSeconds(60)).until(() -> pendingAction(first), found -> found != null);
-        replace(first, "moved", 2, Map.of("PROJECT_ID", "gamma"));
+        replace(first, "moved", 2, "environment", Map.of("PROJECT_ID", "gamma"));
+        replace(first, "moved-rules", 2, "additional_instructions", "RULES_DELTA");
         stopHarness();
         startHarness("environment-harness-2");
         answer(first, waiting);
@@ -135,46 +139,71 @@ class HostedShellEnvironmentProcessIT {
         assertThat(output(MOVED)).isEqualTo("beta/rg5");
 
         // A detached command gets the same values as a foreground one.
-        awaitCompleted(first, submit(first, "a7", BACKGROUND, Map.of("RESOURCE_GROUP_ID", "rg4")));
+        awaitCompleted(first, submit(first, "a7", BACKGROUND, Map.of("RESOURCE_GROUP_ID", "rg4"), null));
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(child.resolve("background.txt")).as("%s", modelRequests.getLast().path("messages"))
                         .hasContent("gamma/rg4"));
 
-        replace(first, "clear", 3, Map.of());
-        assertThat(run(first, "a8", "A8", null)).isEqualTo("unset/unset");
-        assertThat(run(second, "b2", "B2", null)).isEqualTo("gamma/rg3");
+        replace(first, "clear", 3, "environment", Map.of());
+        replace(first, "clear-rules", 3, "additional_instructions", "");
+        assertThat(run(first, "a8", "A8", null, null)).isEqualTo("unset/unset");
+        assertThat(run(second, "b2", "B2", null, null)).isEqualTo("gamma/rg3");
 
         assertThat(modelRequests.toString()).doesNotContain("managedEnvironment", "shellEnvironment");
         for (Path log : harnessLogs) {
-            assertThat(Files.readString(log)).doesNotContain("gamma");
+            assertThat(Files.readString(log)).doesNotContain("gamma", "RULES_");
         }
+        assertInstructions(Map.ofEntries(Map.entry("A1", "RULES_ALPHA"), Map.entry("A2", "RULES_TURN"),
+                Map.entry("A3", ""), Map.entry("A4", "RULES_ALPHA"), Map.entry("B1", "RULES_GAMMA"),
+                Map.entry(HELD, "RULES_ALPHA"), Map.entry("A6", "RULES_BETA"), Map.entry(MOVED, "RULES_MOVED"),
+                Map.entry(BACKGROUND, "RULES_DELTA"), Map.entry("A8", ""), Map.entry("B2", "RULES_GAMMA")));
     }
 
-    private String create(String key, Map<String, String> environment) throws Exception {
+    /** Every request of a Turn, before and after its tool call, carries its text once and no other text. */
+    private void assertInstructions(Map<String, String> expected) {
+        Map<String, Integer> seen = new HashMap<>();
+        for (JsonNode request : modelRequests) {
+            String marker = prompt(request.path("messages"));
+            String text = expected.get(marker);
+            seen.merge(marker, 1, Integer::sum);
+            assertThat(Pattern.compile("RULES_[A-Z]+").matcher(request.toString()).results().map(MatchResult::group))
+                    .as("instructions of %s", marker)
+                    .containsExactlyElementsOf(text.isEmpty() ? List.of() : List.of(text));
+        }
+        assertThat(seen.keySet()).isEqualTo(expected.keySet());
+        assertThat(seen.values()).allMatch(requests -> requests >= 2);
+    }
+
+    private String create(String key, Map<String, String> environment, String instructions) throws Exception {
         return request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
                 "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", "child"),
-                "environment", environment), key, 202).path("id").asText();
+                "environment", environment, "additional_instructions", instructions), key, 202).path("id").asText();
     }
 
-    private void replace(String session, String key, long revision, Map<String, String> environment) throws Exception {
-        String route = "/v1/agents/sessions/" + session + "/environment";
-        request("PUT", route, Map.of("expected_revision", revision, "environment", environment), key, 200);
+    private void replace(String session, String key, long revision, String field, Object value) throws Exception {
+        String route = "/v1/agents/sessions/" + session + "/"
+                + ("environment".equals(field) ? "environment" : "instructions");
+        request("PUT", route, Map.of("expected_revision", revision, field, value), key, 200);
         JsonNode read = request("GET", route, null, null, 200);
         assertThat(read.path("revision").asLong()).isEqualTo(revision + 1);
-        assertThat(read.path("environment")).isEqualTo(json.valueToTree(environment));
+        assertThat(read.path(field)).isEqualTo(json.valueToTree(value));
     }
 
-    private String run(String session, String key, String marker, Map<String, String> environment) throws Exception {
-        awaitCompleted(session, submit(session, key, marker, environment));
+    private String run(String session, String key, String marker, Map<String, String> environment, String instructions)
+            throws Exception {
+        awaitCompleted(session, submit(session, key, marker, environment, instructions));
         return output(marker);
     }
 
-    private String submit(String session, String key, String marker, Map<String, String> environment)
-            throws Exception {
+    private String submit(String session, String key, String marker, Map<String, String> environment,
+            String instructions) throws Exception {
         Map<String, Object> event = new HashMap<>(Map.of("type", "agent.session.input.message",
                 "input", List.of(Map.of("type", "input_text", "text", marker))));
         if (environment != null) {
             event.put("environment", environment);
+        }
+        if (instructions != null) {
+            event.put("additional_instructions", instructions);
         }
         return request("POST", "/v1/agents/sessions/" + session + "/events", event, key, 202)
                 .path("turn_id").asText();
@@ -308,6 +337,7 @@ class HostedShellEnvironmentProcessIT {
                 "--spring.datasource.username=" + System.getProperty("mysql.user", "sa"),
                 "--spring.datasource.password=" + System.getProperty("mysql.password", ""),
                 "--qwen.managed-agent.shell-environment-keys=PROJECT_ID,RESOURCE_GROUP_ID",
+                "--qwen.managed-agent.host-instructions-enabled=true",
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,

@@ -91,6 +91,17 @@ describe('ManagedTaskPanel', () => {
     return found!;
   }
 
+  it('names a delegation in the list and in its details', async () => {
+    const delegation = { ...task, kind: 'session_delegation' as const };
+    tasks.page = { data: [delegation], hasMore: false };
+    await render();
+    expect(container.textContent).toContain('Workspace delegation');
+    tasks.task = delegation;
+    tasks.selectedId = delegation.taskId;
+    await render();
+    expect(container.textContent).toContain('Workspace delegation');
+  });
+
   it('keeps a stop request separate from termination and uses the full active child count', async () => {
     const child = {
       ...task,

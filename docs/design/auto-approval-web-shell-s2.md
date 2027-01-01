@@ -36,6 +36,7 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 
 - Add a small client-only Auto approval view used by `ToolLine`.
 - The inline summary remains absent for the first 500 ms of `reviewing`; after that it stays mounted while the snapshot changes, avoiding a reviewing-to-terminal layout flicker. It names the current stage without exposing prompts, arguments, reasoning, or raw errors.
+- In a collapsed group with exactly one foreground active tool, show that call's Auto badge in the summary and keep it mounted through terminal snapshots; groups with zero or multiple foreground active tools do not summarize a badge. Expanding the group moves the badge to that tool. A parallel agent awaiting manual launch approval keeps its read-only badge on the disabled row.
 - Expanded tool details include one Auto approval section with the mapped result, all observed stages, stage status, model when non-empty, and optional duration/token values. The component reads only `autoApproval` and does not use `tool.status` to select an approval result.
 - Unknown/missing optional token values are omitted; explicit zero is rendered as zero. `cancelled` is a terminal mapped result, not a failed execution fallback.
 - The existing tool-specific detail renderers remain intact; the Auto section is additive and is also available for shell/read/edit/workflow cards.
@@ -44,7 +45,7 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 
 - In both `App.tsx` and `ChatPane.tsx`, capture the mode before the asynchronous transition.
 - After a successful transition from a non-Auto mode into `auto` outside Plan mode, dispatch one local status entry using `t('mode.auto.notice')`.
-- Do not dispatch from render/effect and do not dispatch when the previous mode is already `auto`; this makes re-renders and repeated state observations idempotent.
+- Do not dispatch from render/effect and do not dispatch when the previous mode is already `auto`; this makes re-renders and repeated state observations idempotent. Leaving Plan mode back to its underlying `auto` execution mode counts as already Auto.
 
 ### 4. Localization
 
@@ -73,7 +74,7 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 
 - Unit tests for projection, replacement, old-transcript compatibility, result/stage mapping, delayed reviewing, cancellation, explicit zero versus missing token values, and mode-notice de-duplication.
 - Run the Web Shell focused tests, package typecheck/build, and the repository build/typecheck commands required by the root instructions.
-- Execute the E2E plan in `.qwen/e2e-tests/auto-approval-web-shell-s2.md` against the global CLI for the baseline and the local build where the host can render the transcript. Record UI limitations honestly if a headless CLI run cannot expose browser rendering.
+- Compare the Web Shell served by global `qwen serve` and the local `node dist/cli.js serve` after bundling. In a browser, switch from default to Auto, reselect Auto, and ask the model to list files via the shell. Check for one notice and a single updating tool card. Reopen a transcript without snapshots and verify that no approval label appears.
 
 ## Acceptance criteria
 

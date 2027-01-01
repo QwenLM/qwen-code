@@ -404,8 +404,28 @@
   border-bottom: 1px solid var(--border);
 }
 
+.failures {
+  min-width: 0;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  border-inline-start: 3px solid var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 8%, transparent);
+}
+
+.failures summary {
+  padding-block: 4px;
+  cursor: pointer;
+}
+
+.failures ul {
+  margin: 0;
+  padding-inline-start: 16px;
+  list-style: disc;
+}
+
 .metrics {
   display: flex;
+  overflow-wrap: anywhere;
   min-width: 0;
   flex-wrap: wrap;
   gap: 4px 14px;

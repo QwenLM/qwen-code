@@ -12,7 +12,10 @@ import {
 it('translates dictation in each settings catalog without adding transcript strings', () => {
   const keys = Object.keys(messages.SETTINGS_MESSAGES_EN).filter(
     (key) =>
-      key.includes('.general.voice.') || key.startsWith('settings.dictation.'),
+      key.includes('.permissions.autoMode.') ||
+      key === 'settings.category.Auto approval' ||
+      key.includes('.general.voice.') ||
+      key.startsWith('settings.dictation.'),
   );
   expect(keys).toContain('settings.label.general.voice.enabled');
   for (const catalog of [...Object.values(messages), ZH_TW]) {

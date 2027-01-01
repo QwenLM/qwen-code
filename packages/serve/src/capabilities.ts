@@ -94,6 +94,7 @@ export interface AdvertiseFeatureToggles {
   workspaceRuntimeRemovalAvailable?: boolean;
   workspaceDirectoriesAvailable?: boolean;
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   workspaceRuntimeAvailable?: boolean;
   workspaceRuntimeStopAvailable?: boolean;
   localPathOpenAvailable?: boolean;
@@ -358,6 +359,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.nativeDirectoryPickerAvailable === true,
   ],
   [
+    'workspace_git_worktree_artifact_release',
+    (toggles) => toggles.worktreeArtifactReleaseAvailable === true,
+  ],
+  [
     'workspace_runtime_stop',
     (toggles) => toggles.workspaceRuntimeStopAvailable === true,
   ],
@@ -538,6 +543,7 @@ function applyExecutionSandboxFeatureToggles(
     workspaceRuntimeRemovalAvailable: false,
     workspaceDirectoriesAvailable: false,
     nativeDirectoryPickerAvailable: false,
+    worktreeArtifactReleaseAvailable: false,
     localPathOpenAvailable: false,
     localFileOpenAvailable: false,
     localTerminalOpenAvailable: false,

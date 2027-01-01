@@ -69,6 +69,7 @@ describe('serve fast path parity with the yargs command', () => {
     const sampleArgvByOption = new Map<string, string[]>([
       ['backup-config', ['--backup-config', '/private/schedules.json']],
       ['managed', ['--managed']],
+      ['team', ['--team']],
       ['managed-only', ['--managed-only']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
       ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
@@ -232,6 +233,7 @@ describe('serve fast path parity with the yargs command', () => {
       'channel',
       'backup-config',
       'managed',
+      'team',
       'managed-only',
       'managed-data-dir',
       'managed-approval-mode',

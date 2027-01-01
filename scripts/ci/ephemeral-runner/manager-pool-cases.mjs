@@ -112,6 +112,10 @@ test('only a complete instance label identifies diagnostics after slot state is 
         cleanup,
         /Orphaned resources carry no unambiguous slot identity/,
       );
+      assert.equal(
+        f.calls.some((call) => call.program === 'gh'),
+        false,
+      );
     } else {
       await cleanup;
     }

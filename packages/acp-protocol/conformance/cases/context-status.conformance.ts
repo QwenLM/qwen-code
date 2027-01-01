@@ -40,7 +40,7 @@ conformance.daemonToChildRequest(
           {
             code: 'stage1_same_as_main_no_fallback',
             severity: 'warning',
-            stage: null,
+            stage: 'stage1',
           },
         ],
       },

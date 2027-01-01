@@ -966,9 +966,14 @@ class AcpSubagentExecutor implements SubagentExecutor {
 
   private updateTool(update: ToolCall | ToolCallUpdate): void {
     if (
-      update._meta?.['toolLifecycle'] !== undefined &&
-      update.status === undefined &&
-      update.content === undefined
+      (update._meta?.['toolLifecycle'] !== undefined &&
+        update.status === undefined &&
+        update.content === undefined) ||
+      (update._meta?.['autoApproval'] !== undefined &&
+        update.status === undefined &&
+        update.content === undefined &&
+        update.title === undefined &&
+        update.kind === undefined)
     )
       return;
     const callId = update.toolCallId;

@@ -4,7 +4,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { DaemonClient } from '../src/daemon/DaemonClient.js';
+
+it('reads uncached diagnostics for the encoded session and rejects non-OK responses', async () => {
+  const stage = { model: 'qwen3:14b', source: 'mainModel' };
+  const data = {
+    stage1: stage,
+    stage2: stage,
+    mainFallback: stage,
+    health: { state: 'failure' },
+    findings: [
+      { stage: 'stage1', code: 'timeout_below_floor', severity: 'warning' },
+    ],
+  };
+  const sessionId = 'a/b';
+  const payload = { sessionId, autoDiagnostics: data };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(payload))
+    .mockResolvedValueOnce(Response.json(payload, { status: 404 }));
+  vi.stubGlobal('fetch', fetch);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const client = new DaemonClient({ baseUrl: 'https://d/', token: 'test' });
+  expect(await client.sessionAutoDiagnostics(sessionId)).toEqual(data);
+  expect(fetch).toHaveBeenCalledWith(
+    'https://d/session/a%2Fb/status?autoDiagnostics=1',
+    expect.objectContaining({ cache: 'no-store' }),
+  );
+  expect(await client.sessionAutoDiagnostics(sessionId)).toBeUndefined();
+});
 import { parseAutoDiagnostics } from '../src/daemon/auto-diagnostics.js';
 
 it('rejects legacy summaries, wrong owners and non-whitelisted diagnostic fields', () => {

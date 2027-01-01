@@ -1084,20 +1084,21 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                     : safeStage(() -> externalShell.begin(context.lease(), context.binding(), record, grant)));
                             return mapFailure(installed,
                                     "runtime_publication_install_failed", "Publication installation failed")
-                                    .thenApply(channel -> {
+                                    .thenCompose(channel -> {
                                         context.lock();
                                         try {
-                                            ToolExecutionRecord current = executionRepository
-                                                    .findByExecutionCallId(executionId);
-                                            if (current != null && executionState.lostItsBroker(context, current)) {
+                                            ToolExecutionRecord current = executionRepository.findByExecutionCallId(executionId);
+                                            if (!closed.get() && current != null && executionState.lostItsBroker(context, current)) {
                                                 executionDispatcher.resumeExternalShell(context, current,
                                                         grant, channel instanceof String id ? id : null);
-                                                return executionRepository.findByExecutionCallId(executionId);
+                                                return CompletableFuture.completedFuture(executionRepository.findByExecutionCallId(executionId));
                                             }
-                                            if (resuming || current == null || current.isTerminal()
-                                                    || current.isCancelRequested()
+                                            if (closed.get() || resuming || current == null || current.isTerminal() || current.isCancelRequested()
                                                     || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
-                                                return current == null ? record : current;
+                                                return RuntimeBrokerSupport.discardUnusedChannel(externalShell, context, record,
+                                                        closed.get() ? RuntimeBrokerSupport.settleClosedPrepared(
+                                                                executionRepository, clock, executionState, executionId) : current,
+                                                        grant, channel);
                                             }
                                             // The detached family holds its Runtime
                                             // through its own ledger row: a monitor
@@ -1119,9 +1120,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                             executionDispatcher.beginDispatch(context, current, payload,
                                                     grant, verifiedPayload,
                                                     channel instanceof String id ? id : null);
-                                            ToolExecutionRecord latest = executionRepository
-                                                    .findByExecutionCallId(executionId);
-                                            return latest == null ? current : latest;
+                                            ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
+                                            return CompletableFuture.completedFuture(latest == null ? current : latest);
                                         } finally {
                                             context.unlock();
                                         }

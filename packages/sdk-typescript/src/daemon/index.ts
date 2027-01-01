@@ -860,6 +860,8 @@ export type {
   DaemonGitCheckoutResult,
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,

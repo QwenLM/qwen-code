@@ -338,28 +338,33 @@ test('rejects malformed repository and pool identifiers', async (t) => {
     );
 });
 
-test('mixed UUID and legacy container labels fail closed as disagreeing', async (t) => {
-  const f = await managerFixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+for (const [label, instance] of [
+  ['legacy', 'ecs-qwen-trial-1-deadbeef'],
+  ['foreign', 'ecs-qwen-other-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'],
+]) {
+  test(`mixed UUID and ${label} container labels fail closed as disagreeing`, async (t) => {
+    const f = await managerFixture(t);
+    const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+    f.addOrphanContainer({
+      ...pool,
+      'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    });
+    f.addOrphanContainer({
+      ...pool,
+      'qwen.instance': instance,
+    });
+    f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
+    await assert.rejects(
+      createManager(f.config, { command: f.command }).cycle(1),
+      /Orphaned resources carry no unambiguous slot identity/,
+    );
+    assert.equal(
+      f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+        .length,
+      0,
+    );
   });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
-  });
-  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
-  await assert.rejects(
-    createManager(f.config, { command: f.command }).cycle(1),
-    /Orphaned resources carry no unambiguous slot identity/,
-  );
-  assert.equal(
-    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
-      .length,
-    0,
-  );
-});
+}
 
 test('identity and timeout cleanup diagnoses come from the real manager', async (t) => {
   const { f, path, record } = await setup(t);
@@ -612,6 +617,33 @@ for (const status of [401, 403, 404, 422, 429])
       });
     }
   });
+
+test('overdue settlement still raises a stall alert', async (t) => {
+  const { f } = await setup(t);
+  t.mock.timers.tick(600000);
+  const messages = [];
+  t.mock.method(console, 'log', (message) => messages.push(String(message)));
+  let manager;
+  manager = createManager(
+    { ...f.config, stallAlertSeconds: 1 },
+    {
+      command: f.command,
+      sleep: async (ms) => {
+        t.mock.timers.tick(ms);
+        if (
+          messages.some((message) => message.includes('STALL ALERT')) ||
+          Date.now() >= 1_700_000
+        )
+          manager.stop();
+      },
+    },
+  );
+  await manager.start();
+  assert.equal(
+    messages.filter((message) => message.includes('STALL ALERT')).length,
+    1,
+  );
+});
 
 test('classifies the GitHub busy message without exposing the response', async (t) => {
   const f = await managerFixture(t);

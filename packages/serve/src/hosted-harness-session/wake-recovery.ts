@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  MAX_EARLIER_USER_INTENT_MESSAGES,
+  MAX_TRANSCRIPT_MESSAGES,
+} from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
 import { AUTOMATION_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-automation-operations.js';
 import { CHANNEL_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-channel-operations.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
@@ -64,6 +68,9 @@ import type { HostedSession } from './session-state.js';
  */
 export const HOSTED_WAKE_PASS_WAIT_MS = 10_000;
 
+const HOSTED_CLASSIFIER_USER_TEXT_LIMIT =
+  MAX_TRANSCRIPT_MESSAGES + MAX_EARLIER_USER_INTENT_MESSAGES;
+
 export async function readHostedClassifierUserText(
   session: HostedSession,
 ): Promise<ReadonlyMap<string, string>> {
@@ -76,7 +83,7 @@ export async function readHostedClassifierUserText(
         payload.source === 'hosted-harness' ||
         payload.source === LOOP_INPUT_SOURCE,
     )
-    .slice(-40);
+    .slice(-HOSTED_CLASSIFIER_USER_TEXT_LIMIT);
   const sequences = new Set(userInputs.map((event) => event.sequence));
   const accepted = authority
     .eventsInSequenceRange(

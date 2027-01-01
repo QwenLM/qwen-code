@@ -241,6 +241,9 @@ final class AgentSessionAdmissions {
         AgentSessionPolicies.AgentPin resolvedPin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
         requireCreationScope(tenantId, idempotencyKey, true);
         ResolvedBinding workspace = workspaces.resolveForCreation(tenantId, actorId, selection);
+        if (command.delegation() != null) {
+            command.delegation().otherPeople().forEach(person -> workspaces.resolveForCreation(tenantId, person, selection));
+        }
         boolean external = workspaces.isExternal(workspace.binding());
         AgentSessionPolicies.AgentPin pin = ExternalWorkspaceSessionPolicies.creationPin(external, workspaces, workspace.binding(), resolvedPin, command);
         boolean planMode = Boolean.TRUE.equals(requestedPlanMode);
@@ -338,6 +341,9 @@ final class AgentSessionAdmissions {
         }
         if (extensionPins != null) {
             creationSkills.saveInitialSelection(tenantId, admission.sessionId(), extensionPins);
+        }
+        if (command.delegation() != null) {
+            JdbcSessionDelegationStore.recordTarget(jdbc, tenantId, command.delegation(), actorId, admission.sessionId(), admission.turnId());
         }
         return admission;
     }

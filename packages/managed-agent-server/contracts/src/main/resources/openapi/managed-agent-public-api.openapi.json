@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.187.0",
+    "version": "1.188.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -1368,6 +1368,94 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PublicShellEnvironment"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/instructions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read the additional instructions that the host supplies to the main conversation of this Session. Requires read access to the Session. A Session that never had any answers revision 0 and an empty text.",
+        "responses": {
+          "200": {
+            "description": "Current text and revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHostInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": ["Public Sessions"],
+        "operationId": "replaceSessionInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replace the whole text of the additional instructions of this Session. An empty text clears them. Turns that were already admitted keep the text of their admission. A stale expected_revision returns 409 additional_instructions_revision_conflict. A text above 65,536 UTF-8 bytes returns 413 instructions_too_large; it is never truncated. Child Sessions, a deployment without qwen.managed-agent.host-instructions-enabled and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateHostInstructionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved text and revision; a replay of the same key returns the original result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHostInstructions"
                 }
               }
             }
@@ -9869,6 +9957,53 @@
           }
         }
       },
+      "HostInstructions": {
+        "type": "string",
+        "maxLength": 65536,
+        "x-qwen-max-utf8-bytes": 65536,
+        "description": "Additional instructions that the host supplies for the main conversation. At most 65,536 UTF-8 bytes of well-formed Unicode without NUL (maxLength is the ASCII/code-point ceiling; multi-byte UTF-8 sequences count toward the 65,536-byte limit and over-limit payloads return 413 instructions_too_large, never truncated). Plain host context, not credentials: the model can repeat it, and callers with read access to the Session can read it."
+      },
+      "PublicHostInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "object",
+          "session_id",
+          "revision",
+          "additional_instructions"
+        ],
+        "properties": {
+          "object": {
+            "const": "agent.session.instructions"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions"
+          }
+        }
+      },
+      "UpdateHostInstructionsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expected_revision", "additional_instructions"],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions"
+          }
+        }
+      },
       "ChannelConnectionState": {
         "type": "string",
         "enum": ["connected", "disconnected"],
@@ -10097,6 +10232,10 @@
             "$ref": "#/components/schemas/ShellEnvironment",
             "description": "Optional environment for the Shell children of every Turn of this Session. Requires a bound Workspace with a Shell tool profile and, in the Hosted Harness, shell-environment/1. An empty object is the same as omission. Creation idempotency includes this field."
           },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions",
+            "description": "Optional additional instructions for every Turn of this Session. Needs qwen.managed-agent.host-instructions-enabled and, in the Hosted Harness, host-instructions/1; needs neither a Workspace nor a Shell tool profile. An empty text is the same as omission. Creation idempotency includes this field."
+          },
           "tool_profile": {
             "type": "string",
             "maxLength": 128,
@@ -10247,6 +10386,10 @@
           "type": { "const": "agent.session.input.message" },
           "environment": {
             "$ref": "#/components/schemas/ShellEnvironmentOverride"
+          },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions",
+            "description": "Additional instructions for this Turn only, in place of the whole Session text. Omission inherits the Session text; an empty text means none for this Turn. The text is frozen when the Turn is admitted. Request idempotency includes this field when it is present."
           },
           "input": {
             "description": "Text has a 4,000,000-character aggregate budget and per-block 1,000,000-character cap, counted in code points. Hosted also enforces its 64 KiB durable-record limit for text-only inputs and a 32 MiB prepared-snapshot ceiling. A complete canonical input containing file/image attachments must fit within 8 MiB and requires input-attachments/1.",

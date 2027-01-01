@@ -42,7 +42,10 @@ import {
   type WorkspaceSessionStats,
 } from './workspaceOverviewModel';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
-import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
+import {
+  getSessionDetailsFocus,
+  SidebarHoverSuppressionContext,
+} from './sidebar-hover-suppression';
 import sidebarStyles from './WebShellSidebar.module.css';
 
 function cx(...classes: Array<string | false | undefined>): string {
@@ -279,7 +282,12 @@ export function WorkspaceDetailsTooltip({
     if ((byHover && hoverSuppressedRef.current) || open) return;
     window.clearTimeout(openTimerRef.current);
     openTimerRef.current = window.setTimeout(() => {
-      if (byHover && hoverSuppressedRef.current) return;
+      if (
+        byHover &&
+        (hoverSuppressedRef.current ||
+          getSessionDetailsFocus(anchorRef.current).keyboardOwned)
+      )
+        return;
       openedByHoverRef.current = byHover;
       setOpen(true);
     }, 300);

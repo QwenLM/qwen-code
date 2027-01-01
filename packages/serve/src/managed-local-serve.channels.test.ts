@@ -87,7 +87,7 @@ import {
 } from './managed-local-serve.js';
 
 function fakeState(
-  overrides: Partial<ManagedLocalState> = {},
+  overrides: Pick<ManagedLocalState, 'internalPort'> = {},
 ): ManagedLocalState {
   return {
     schemaVersion: 1,

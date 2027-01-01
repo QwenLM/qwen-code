@@ -78,17 +78,28 @@ describe('ApprovalModeDialog', () => {
       .mockResolvedValueOnce(data)
       .mockRejectedValueOnce(new Error('private-error'))
       .mockResolvedValueOnce(undefined);
-    const panel = (sessionId: string) => (
+    const client = { sessionAutoDiagnostics: read };
+    const panel = (sessionId: string, overrides = {}) => (
       <AutoDiagnostics
-        client={{ sessionAutoDiagnostics: read }}
-        connection={{ sessionId, status: 'connected' }}
+        client={client}
+        connection={{ sessionId, status: 'connected', ...overrides }}
       />
     );
     const click = () =>
       act(async () => {
         container!.querySelector('button')!.click();
       });
-    mount(panel('a'));
+    mount(panel(''));
+    expect(container!.querySelector('button')).toBeNull();
+    for (const state of [
+      { catchingUp: true },
+      { loadingTranscript: true },
+      { status: 'disconnected' },
+    ]) {
+      rerender(panel('a', state));
+      expect(container!.querySelector('button')).toBeNull();
+    }
+    rerender(panel('a'));
     expect(read).not.toHaveBeenCalled();
     await click();
     await click();

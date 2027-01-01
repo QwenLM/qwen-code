@@ -61,8 +61,8 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
   async function renderSession(
     summary: ManagedAgentSessionSummary,
     hostSessionOnly: boolean,
+    provider = makeProvider(summary),
   ) {
-    const provider = makeProvider(summary);
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -164,6 +164,165 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     expect(
       container.querySelector('[data-managed-session-execution-mode]'),
     ).toBeNull();
+  });
+
+  it.each([true, false])(
+    'restores wide panel focus to a surviving target (host: %s)',
+    async (host) => {
+      const bounds = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(0, 0, 1200, 800));
+      try {
+        const summary = makeManagedSessionSummary('s1', {
+          lastSequence: 1,
+          workerEnvironment: { platform: 'linux', arch: 'arm64' },
+          capabilities: { canSend: true, canCancel: false },
+        });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let released = false;
+        await renderSession(summary, host, {
+          ...makeProvider(summary),
+          getSession: async () =>
+            released
+              ? { ...summary, lastSequence: 2, workerEnvironment: undefined }
+              : summary,
+          async *subscribeEvents() {
+            await gate;
+            yield {
+              id: 2,
+              at: 2,
+              sessionId: 's1',
+              turnId: '',
+              type: 'runtime_released' as const,
+            };
+          },
+        });
+        const trigger = host
+          ? container.querySelector<HTMLButtonElement>(
+              '[data-web-shell-environment-toggle]',
+            )!
+          : [...container.querySelectorAll('button')].find(
+              (b) => b.textContent === 'Environment',
+            )!;
+        const close = () =>
+          container
+            .querySelector<HTMLButtonElement>(
+              '[data-managed-task-panel="side"] button',
+            )!
+            .click();
+        await act(async () => trigger.click());
+        await act(async () => close());
+        expect(document.activeElement).toBe(trigger);
+        await act(async () => trigger.click());
+        released = true;
+        await act(async () => release());
+        expect(
+          container.querySelector('[data-managed-task-panel]')?.textContent,
+        ).toContain('Unavailable');
+        await act(async () => close());
+        expect(trigger.isConnected).toBe(false);
+        const fallback =
+          container.querySelector('nav[aria-label="Managed sessions"]') ??
+          container.querySelector('[data-web-shell-focus-region]');
+        expect(document.activeElement === fallback).toBe(true);
+      } finally {
+        bounds.mockRestore();
+      }
+    },
+  );
+
+  it('shows detail-only Worker facts without task access and clears them on switch', async () => {
+    const workerEnvironment = {
+      platform: 'linux',
+      arch: 'riscv64',
+      osVersion: '6.10',
+      shell: '/bin/fish',
+      executionEnvironment: 'container',
+      capabilities: { shell: 'approval_required', files: false, git: true },
+    };
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'http://localhost',
+      fetch: async () =>
+        Response.json({
+          sessionId: 's-worker',
+          status: 'ACTIVE',
+          createdAt: 1,
+          updatedAt: 2,
+          environment: { workerEnvironment },
+        }),
+    });
+    const summary = await provider.getSession('s-worker', { clientId: 'test' });
+    expect(summary.workerEnvironment).toEqual(workerEnvironment);
+    const tasks = { list: vi.fn(), get: vi.fn(), listEvents: vi.fn() };
+    await renderSession(summary, false, { ...makeProvider(summary), tasks });
+    const toggle = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Environment',
+    );
+    expect(toggle).toBeDefined();
+    await act(async () => toggle!.click());
+    const panel = document.querySelector('[data-managed-task-panel]');
+    for (const text of [
+      'linux',
+      'riscv64',
+      '6.10',
+      '/bin/fish',
+      'container',
+      'Model Shell',
+      'Approval required',
+      'Filesdisabled',
+      'Gitenabled',
+    ]) {
+      expect(panel?.textContent).toContain(text);
+    }
+    expect(panel?.textContent).not.toContain('Terminal');
+    expect(tasks.list).not.toHaveBeenCalled();
+    await renderSession(makeManagedSessionSummary('s-other'), false);
+    expect(document.body.textContent).not.toContain('riscv64');
+  });
+
+  it.each([undefined, null, { state: 'READY' }, { workerEnvironment: null }])(
+    'ignores top-level Worker facts when environment is %j',
+    async (environment) => {
+      const provider = createJavaManagedAgentProvider({
+        baseUrl: 'http://localhost',
+        fetch: async () =>
+          Response.json({
+            sessionId: 's-worker',
+            status: 'ACTIVE',
+            environment,
+            workerEnvironment: { platform: 'linux', arch: 'stale' },
+          }),
+      });
+      const summary = await provider.getSession('s-worker', {
+        clientId: 'test',
+      });
+      expect(summary.workerEnvironment).toBeUndefined();
+    },
+  );
+
+  it('omits incomplete Worker facts and does not infer capabilities from foregroundShell', async () => {
+    const summary = makeManagedSessionSummary('partial', {
+      workerEnvironment: { platform: 'linux', arch: '  ' },
+      capabilities: { canSend: true, canCancel: false, foregroundShell: true },
+    });
+    await renderSession(summary, true);
+    expect(
+      container.querySelector('[data-web-shell-environment-toggle]'),
+    ).toBeNull();
+    await renderSession(
+      { ...summary, workerEnvironment: { platform: 'linux', arch: 'arm64' } },
+      true,
+    );
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-environment-toggle]',
+    );
+    await act(async () => toggle!.click());
+    const panel = document.querySelector('[data-managed-task-panel]');
+    expect(panel?.textContent).toContain('arm64');
+    expect(panel?.querySelectorAll('dt')).toHaveLength(1);
   });
 
   it('preserves capabilities.foregroundShell in createJavaManagedAgentProvider.getSession', async () => {

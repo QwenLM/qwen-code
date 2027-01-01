@@ -979,6 +979,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         'edit',
         'web_fetch',
         'glob',
+        'get_worker_info',
         'ask_user_question',
       ]);
       const transcript = await replacementHeaders(
