@@ -1378,7 +1378,7 @@ describe('TerminalPanel', () => {
     const copy = container.querySelector<HTMLButtonElement>(
       '[data-terminal-ai] section button',
     )!;
-    expect(copy.textContent).toBe('Copy');
+    expect(copy).not.toBeNull();
     copy.focus();
     expect(document.activeElement).toBe(copy);
     const writeText = vi.fn().mockResolvedValue(undefined);

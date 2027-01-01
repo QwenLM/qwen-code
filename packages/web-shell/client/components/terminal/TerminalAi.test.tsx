@@ -149,7 +149,11 @@ it('shows the full excerpt in an LTR scrollable preview', () => {
   expect(pre?.classList.contains('whitespace-pre-wrap')).toBe(true);
 });
 it('dismisses the selection actions with Escape and restores terminal focus', () => {
-  render(<TerminalSelection composer={composer} term={term} />);
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection composer={composer} term={term} />
+    </I18nProvider>,
+  );
   const copy = button('Copy');
   copy.focus();
   act(() => {
@@ -186,7 +190,11 @@ it('keeps terminal keystrokes with xterm and uses Tab to reach a visible selecti
   try {
     const terminal = { ...term, element, textarea } as Terminal;
     textarea.focus();
-    render(<TerminalSelection composer={composer} term={terminal} />);
+    render(
+      <I18nProvider language="en">
+        <TerminalSelection composer={composer} term={terminal} />
+      </I18nProvider>,
+    );
     expect(document.activeElement).toBe(textarea);
 
     const keydown = (key: string, modifiers: KeyboardEventInit = {}) =>
@@ -217,7 +225,11 @@ it('keeps terminal keystrokes with xterm and uses Tab to reach a visible selecti
     expect(document.activeElement).toBe(button('Copy'));
 
     vi.mocked(term.getSelection).mockReturnValueOnce('');
-    render(<TerminalSelection composer={composer} term={{ ...terminal }} />);
+    render(
+      <I18nProvider language="en">
+        <TerminalSelection composer={composer} term={{ ...terminal }} />
+      </I18nProvider>,
+    );
     textarea.focus();
     expect(keydown('Tab')).toBe(true);
     expect(terminalKey).toHaveBeenCalledTimes(7);
@@ -255,7 +267,11 @@ it('tracks selection changes and resets xterm coordinates after a native clear',
     select: resetSelection,
     focus: liveFocus,
   } as unknown as Terminal;
-  render(<TerminalSelection composer={composer} term={liveTerm} />);
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection composer={composer} term={liveTerm} />
+    </I18nProvider>,
+  );
   expect(host.querySelector('section')).toBeNull();
   hasSelection = true;
   selected = 'ls -la';
