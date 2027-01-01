@@ -117,7 +117,7 @@ async function expectVisibleFocusRing(locator: Locator) {
           const style = getComputedStyle(el);
           const color = style.outlineColor;
           const slashAlpha = color.match(/\/\s*([\d.]+)(%?)\s*\)$/);
-          const commaAlpha = color.match(/^rgba?\([^)]*,\s*([\d.]+)\)$/);
+          const commaAlpha = color.match(/^rgba\([^)]*,\s*([\d.]+)\)$/);
           const alpha = commaAlpha
             ? Number.parseFloat(commaAlpha[1]!)
             : slashAlpha
@@ -371,4 +371,14 @@ test.describe('touch drawer', () => {
       await expect(sheet.getByText(text, { exact: true })).toBeVisible();
     }
   });
+});
+
+test('focus ring check treats opaque rgb colors with zero blue channel as visible', async ({
+  page,
+}) => {
+  await page.setContent(
+    '<button id="ring" style="outline: 2px solid rgb(0, 0, 0); outline-offset: 2px">ring</button>',
+  );
+  await page.keyboard.press('Tab');
+  await expectVisibleFocusRing(page.locator('#ring'));
 });
