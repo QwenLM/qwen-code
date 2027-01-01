@@ -66,6 +66,95 @@ async function clickRefresh(label = 'Refresh') {
   });
 }
 
+it('updates the open declaration list on refresh without probing on toggle', async () => {
+  const node = {
+    nodeId: 'n1',
+    online: true,
+    status: 'ACTIVE',
+    capabilities: [
+      'files/1',
+      'files/1',
+      'workspace/git/1',
+      'terminal/1',
+      'private/2',
+    ],
+  };
+  const request = vi.fn(async (path: string) =>
+    Response.json(
+      path.startsWith('/v1/personal-workers/nodes')
+        ? { nodes: [node] }
+        : opsBody(),
+    ),
+  );
+  await renderPage(request);
+  const trigger = host.querySelector<HTMLButtonElement>(
+    'li button[aria-expanded]',
+  )!;
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => trigger.click());
+  expect(request).toHaveBeenCalledTimes(2);
+  const entries = () =>
+    [...host.querySelectorAll('li dl > div')].map((row) => [
+      row.querySelector('dt')?.textContent,
+      row.querySelector('dd')?.textContent,
+    ]);
+  expect(entries()).toEqual([
+    ['Files', 'Declared'],
+    ['Directory listing', 'Not declared'],
+    ['Workspace Git', 'Declared'],
+    ['Foreground shell', 'Not declared'],
+    ['Terminal', 'Declared'],
+  ]);
+  expect(host.textContent).not.toContain('private/2');
+  expect(host.textContent).toContain('workspace or session');
+  node.online = false;
+  node.capabilities = ['files/list-dir/1', 'fg-shell/1'];
+  await clickRefresh();
+  expect(host.textContent).toContain('Last report');
+  expect(entries().map(([, value]) => value)).toEqual([
+    'Not declared',
+    'Declared',
+    'Not declared',
+    'Declared',
+    'Not declared',
+  ]);
+  node.status = 'REVOKED';
+  await clickRefresh();
+  expect(host.textContent).not.toContain('Node capabilities');
+  expect(entries()).toEqual([]);
+});
+
+it.each([
+  ['en', undefined, 'Not reported'],
+  ['zh-CN', [], '未报告'],
+  ['zh-TW', ['files/10'], '未回報'],
+  ['ja', [null, 1, ''], '未報告'],
+  ['ru', ['private/2'], 'Нет данных'],
+  ['ar', 'files/1', 'لم يتم الإبلاغ'],
+] as const)(
+  'shows unreported instead of negative declarations in %s',
+  async (language, capabilities, missing) => {
+    await renderPage(
+      async (path) =>
+        Response.json(
+          path.startsWith('/v1/personal-workers/nodes')
+            ? { nodes: [{ nodeId: 'n1', capabilities }] }
+            : opsBody(),
+        ),
+      language,
+    );
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('li button[aria-expanded]')!
+        .click(),
+    );
+    expect(host.querySelector('li')?.textContent).toContain(missing);
+    expect(host.querySelector('li dl')).toBeNull();
+    expect(host.textContent).not.toContain('private/2');
+  },
+);
+
 it('renders 200 empty as empty rather than unsupported or failure', async () => {
   await renderPage(async (path) =>
     path.startsWith('/v1/personal-workers/nodes')
