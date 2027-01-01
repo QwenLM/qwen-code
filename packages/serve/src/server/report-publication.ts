@@ -195,7 +195,7 @@ function isReportCredential(name: string): boolean {
 }
 
 const reportVersion =
-  /^(?:[a-z]+[ \t]+)*[a-z]*\d+(?:\.\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([a-z -]+\))?$/i;
+  /^(?:[a-z]+[ \t]+)*[a-z]*\d+(?:\.\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([\w.+ -]+\))?$/i;
 const reportDate =
   /^(?:[a-z]+[ \t]+)+(?:\d{4}(?:[-/]\d{2}(?:[-/]\d{2})?)?|q[1-4]-\d{4})$/i;
 const reportIdentifier = /^[a-z]+[ -]\d{2,4}$/i;
