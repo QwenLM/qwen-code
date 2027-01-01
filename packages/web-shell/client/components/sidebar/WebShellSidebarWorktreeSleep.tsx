@@ -58,9 +58,13 @@ export function SidebarWorktreeSleepStatus({
             type="button"
             size="xs"
             variant="link"
-            className="h-auto min-h-6 max-w-full px-0 whitespace-normal underline"
+            className="h-auto min-h-6 max-w-full px-0 whitespace-normal underline pointer-coarse:min-h-11"
             aria-label={`${t('sidebar.worktreeSleep.overview')} · ${t('sidebar.sessionsOverview')} · ${label}`}
-            onKeyDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.stopPropagation();
+              }
+            }}
             onClick={(event) => {
               event.stopPropagation();
               onOpenOverview();

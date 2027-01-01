@@ -105,9 +105,10 @@ export function formatWorktreeRestoreFailure(
       return t('worktreeRestore.workspace');
     case '409:session_conflict':
     case '409:session_archived':
-    case '409:worktree_session_superseded':
     case '404:session_not_found':
       return t('worktreeRestore.session');
+    case '409:worktree_session_superseded':
+      return t('worktreeRestore.superseded');
     case '409:worktree_checkout_missing':
       return t('worktreeRestore.checkout');
     case '409:worktree_marker_missing':
