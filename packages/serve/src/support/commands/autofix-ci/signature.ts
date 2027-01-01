@@ -200,7 +200,7 @@ export function classifyInfraFailure(
  * absolute runner checkout prefixes, temp paths) do not fragment identical failures.
  */
 function normalizeLocus(raw: string): string {
-  return raw
+  const normalized = raw
     .trim()
     .replace(/\\/g, '/')
     .replace(
@@ -211,8 +211,10 @@ function normalizeLocus(raw: string): string {
     .replace(/\(\d+,\d+\)/g, '')
     .replace(/\b0x[0-9a-f]{6,}\b/gi, '<hex>')
     .replace(/\s+/g, ' ')
-    .slice(0, 180)
     .toLowerCase();
+  return normalized.length <= 180
+    ? normalized
+    : `${normalized.slice(0, 86)}…${normalized.slice(-93)}`;
 }
 
 const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [

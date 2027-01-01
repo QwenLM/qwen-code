@@ -1412,7 +1412,14 @@ export function resolveGitHubRepo(
   for (const name of remoteCandidates) {
     const url = gitOpt('-C', root, 'remote', 'get-url', name);
     const rawUrls = (
-      gitOpt('-C', root, 'config', '--get-all', `remote.${name}.url`) ?? ''
+      gitOpt(
+        '-C',
+        root,
+        'config',
+        '--local',
+        '--get-all',
+        `remote.${name}.url`,
+      ) ?? ''
     )
       .split('\n')
       .map((value) => value.trim())

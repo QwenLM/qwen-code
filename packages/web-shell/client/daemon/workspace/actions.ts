@@ -1511,18 +1511,29 @@ export function createDaemonWorkspaceActions({
       const path = workspaceId
         ? `/workspaces/${encodeURIComponent(workspaceId)}/autofix-ci/probe`
         : '/autofix-ci/probe';
-      const res = await withActionTimeout(
-        requestRest(createDaemonRequestUrl(baseUrl, path), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(createDaemonHeaders(token) as Record<string, string>),
-          },
-          body: JSON.stringify(req ?? {}),
-        }),
-        'Probe branch CI timed out',
+      const controller = new AbortController();
+      const probeTimeout = setTimeout(
+        () => controller.abort(new DOMException('timeout', 'TimeoutError')),
         180_000,
       );
+      let res: Response;
+      try {
+        res = await withActionTimeout(
+          requestRest(createDaemonRequestUrl(baseUrl, path), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(createDaemonHeaders(token) as Record<string, string>),
+            },
+            body: JSON.stringify(req ?? {}),
+            signal: controller.signal,
+          }),
+          'Probe branch CI timed out',
+          180_000,
+        );
+      } finally {
+        clearTimeout(probeTimeout);
+      }
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `POST ${path}`));
       }

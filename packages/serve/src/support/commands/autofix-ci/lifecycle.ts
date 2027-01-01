@@ -332,6 +332,15 @@ export async function runPrepare(options: {
   const now = options.now ?? (() => Date.now());
   const root = resolveWorkspaceRoot(options.cwd);
   assertGitExecutionSafe(root, root);
+  if (
+    safeGitOpt('-C', root, 'config', '--bool', 'core.sparseCheckout') === 'true'
+  ) {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      'Repository uses sparse checkout; refusing to prepare an isolated worktree.',
+      'report',
+    );
+  }
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -490,6 +499,7 @@ export async function runPrepare(options: {
         if (submoduleProblem) {
           throw new AutofixCiRefusal('worktree_untrusted', submoduleProblem);
         }
+        assertSafeLocalGitConfig(root, safePrevious);
         const dirty = safeGitOpt(
           '-C',
           safePrevious,
@@ -532,6 +542,7 @@ export async function runPrepare(options: {
       if (destinationSubmodules) {
         throw new AutofixCiRefusal('worktree_untrusted', destinationSubmodules);
       }
+      assertSafeLocalGitConfig(root, safeDestination);
       const destinationStatus = safeGitOpt(
         '-C',
         safeDestination,
@@ -674,6 +685,19 @@ function localPushTargetProblem(
 ): string | null {
   const raw = safeGitOpt('-C', root, 'remote', 'get-url', '--push', remoteName);
   if (!raw) return null;
+  if (pushCwd !== root) {
+    const pushCwdRaw = safeGitOpt(
+      '-C',
+      pushCwd,
+      'remote',
+      'get-url',
+      '--push',
+      remoteName,
+    );
+    if (pushCwdRaw !== raw) {
+      return `push remote "${remoteName}" resolves differently in the fix worktree than in the clone; refusing to push`;
+    }
+  }
   let target = raw.trim();
   if (TRANSPORT_HELPER_RE.test(target)) {
     return `push remote "${remoteName}" uses a transport helper`;
@@ -689,6 +713,9 @@ function localPushTargetProblem(
     /^[^/]+@[^:]+:/.test(target)
   ) {
     return null;
+  }
+  if (target === '~' || target.startsWith('~/')) {
+    target = join(homedir(), target.slice(1));
   }
   const resolved = isAbsolute(target) ? target : resolve(pushCwd, target);
   let realTarget: string;
@@ -711,6 +738,21 @@ function localPushTargetProblem(
   );
   if (hooksPath && hooksPath.trim() && hooksPath.trim() !== '/dev/null') {
     return `push remote "${remoteName}" local target ${realTarget} sets core.hooksPath`;
+  }
+  const worktreeHooksPath = gitOpt(
+    '-C',
+    realTarget,
+    'config',
+    '--worktree',
+    '--get',
+    'core.hooksPath',
+  );
+  if (
+    worktreeHooksPath &&
+    worktreeHooksPath.trim() &&
+    worktreeHooksPath.trim() !== '/dev/null'
+  ) {
+    return `push remote "${remoteName}" local target ${realTarget} sets worktree core.hooksPath`;
   }
   for (const hooksDir of [
     join(realTarget, 'hooks'),
@@ -1185,34 +1227,55 @@ function unsafeInitTemplateProblem(root: string): string | null {
     'init.templateDir',
   );
   if (!templateDir || !templateDir.trim()) return null;
-  const configPath = join(templateDir.trim(), 'config');
+  const templateRoot = isAbsolute(templateDir.trim())
+    ? templateDir.trim()
+    : resolve(root, templateDir.trim());
+  const configPath = join(templateRoot, 'config');
   const st = lstatSync(configPath, { throwIfNoEntry: false });
-  if (!st) return null;
-  if (st.isSymbolicLink() || !st.isFile() || st.size > 1024 * 1024) {
-    return `User init.templateDir config at ${configPath} is not a safe regular file; refusing to run verification git operations.`;
+  if (st) {
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 1024 * 1024) {
+      return `User init.templateDir config at ${configPath} is not a safe regular file; refusing to run verification git operations.`;
+    }
+    const res = spawnSync(
+      'git',
+      ['config', '--file', configPath, '--null', '--list'],
+      {
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+      },
+    );
+    if (res.error || res.status !== 0) {
+      return `User init.templateDir config at ${configPath} could not be inspected; refusing to run verification git operations.`;
+    }
+    const keys = new Set<string>();
+    for (const record of String(res.stdout ?? '').split('\0')) {
+      if (!record) continue;
+      const newline = record.indexOf('\n');
+      const key = (
+        newline < 0 ? record : record.slice(0, newline)
+      ).toLowerCase();
+      const value = newline < 0 ? '' : record.slice(newline + 1);
+      if (unsafeConfigEntry(key, value)) keys.add(key);
+    }
+    if (keys.size > 0) {
+      return `User init.templateDir config defines command-capable keys (${[...keys].join(', ')}); refusing to run verification git operations.`;
+    }
   }
-  const res = spawnSync(
-    'git',
-    ['config', '--file', configPath, '--null', '--list'],
-    {
-      encoding: 'utf8',
-      timeout: 60_000,
-      env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
-    },
-  );
-  if (res.error || res.status !== 0) {
-    return `User init.templateDir config at ${configPath} could not be inspected; refusing to run verification git operations.`;
+  const hooksDir = join(templateRoot, 'hooks');
+  try {
+    for (const entry of readdirSync(hooksDir, { withFileTypes: true })) {
+      if (entry.name.endsWith('.sample')) continue;
+      return `User init.templateDir at ${templateRoot} contains hook ${entry.name}; refusing to run verification git operations.`;
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return `User init.templateDir hooks at ${hooksDir} could not be inspected; refusing to run verification git operations.`;
+    }
   }
-  const keys = new Set<string>();
-  for (const record of String(res.stdout ?? '').split('\0')) {
-    if (!record) continue;
-    const newline = record.indexOf('\n');
-    const key = (newline < 0 ? record : record.slice(0, newline)).toLowerCase();
-    const value = newline < 0 ? '' : record.slice(newline + 1);
-    if (unsafeConfigEntry(key, value)) keys.add(key);
-  }
-  if (keys.size > 0) {
-    return `User init.templateDir config defines command-capable keys (${[...keys].join(', ')}); refusing to run verification git operations.`;
+  const templateAttributes = join(templateRoot, 'info', 'attributes');
+  if (lstatSync(templateAttributes, { throwIfNoEntry: false })) {
+    return `User init.templateDir at ${templateRoot} contains info/attributes; refusing to run verification git operations.`;
   }
   return null;
 }
@@ -1415,6 +1478,69 @@ function dirtyRootAttributesProblem(
   }
 }
 
+function nestedRootAttributesProblem(
+  root: string,
+  worktreePath: string,
+): string | null {
+  const seen = new Set<string>();
+  for (const dir of new Set([root, worktreePath])) {
+    const listed = safeGitOpt(
+      '-C',
+      dir,
+      'ls-files',
+      '-z',
+      '-co',
+      '--exclude-standard',
+    );
+    if (listed === null) {
+      return `Nested git attributes in ${dir} could not be listed; refusing to continue.`;
+    }
+    for (const rel of listed.split('\0')) {
+      if (!rel || !rel.includes('/') || basename(rel) !== '.gitattributes') {
+        continue;
+      }
+      const full = `${dir}/${rel}`;
+      if (seen.has(full)) continue;
+      seen.add(full);
+      const st = lstatSync(full, { throwIfNoEntry: false });
+      if (!st) continue;
+      if (st.isSymbolicLink() || !st.isFile() || st.size > 1024 * 1024) {
+        return `Nested git attributes at ${full} is not a safe regular file; refusing to continue.`;
+      }
+      const text = readFileSync(full, 'utf8');
+      for (const rawLine of text.split('\n')) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        if (line.startsWith('[attr]')) {
+          return `Nested git attributes at ${full} define a macro; refusing to continue.`;
+        }
+        let rest = line;
+        if (rest.startsWith('"')) {
+          const match = /^"(?:\\.|[^"])*"/.exec(rest);
+          if (!match) {
+            return `Nested git attributes at ${full} have a malformed quoted pattern; refusing to continue.`;
+          }
+          rest = rest.slice(match[0].length);
+        } else {
+          const separator = rest.search(/\s/);
+          rest = separator < 0 ? '' : rest.slice(separator);
+        }
+        for (const token of rest.trim().split(/\s+/).filter(Boolean)) {
+          if (token.startsWith('-') || token.startsWith('!')) continue;
+          if (
+            /^(?:filter|diff)(?:=|$)/.test(token) ||
+            (/^merge=/.test(token) &&
+              !/^merge=(?:union|binary|text)$/.test(token))
+          ) {
+            return `Nested git attributes at ${full} define command-capable attribute ${token}; refusing to continue.`;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function unsafeRootAttributesProblem(
   root: string,
   worktreePath: string,
@@ -1463,6 +1589,8 @@ function unsafeRootAttributesProblem(
     );
     if (problem) return problem;
   }
+  const nestedProblem = nestedRootAttributesProblem(root, worktreePath);
+  if (nestedProblem) return nestedProblem;
   const rootAttributesPath = join(root, '.gitattributes');
   let rootAttributesText: string;
   try {
@@ -3734,7 +3862,7 @@ export async function runCleanup(options: {
     const state = repoInfo
       ? readCiStateForRepoOrRefuse(paths.statePath, repoInfo, branch)
       : readCiState(paths.statePath);
-    assertPreparedUserGitBaseline(state?.activeWorktree);
+    if (!options.all) assertPreparedUserGitBaseline(state?.activeWorktree);
     let removedWorktree = false;
     const candidatePaths = new Set<string>();
     if (state?.activeWorktree?.path) {
