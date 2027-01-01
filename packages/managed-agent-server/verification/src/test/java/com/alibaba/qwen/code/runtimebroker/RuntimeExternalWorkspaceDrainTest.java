@@ -982,6 +982,22 @@ class RuntimeExternalWorkspaceDrainTest {
                     jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=TRUE WHERE runtime_session_id='rs-1'");
                     assertFalse(service.isIdleBinding("tenant", id, generation));
                     jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=FALSE WHERE runtime_session_id='rs-1'");
+                    if (shell) {
+                        jdbc.update("""
+                                INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,
+                                    tenant_id, session_id, target_kind, target_id, request_digest, request_json, phase,
+                                    state, gmt_create, gmt_modified) VALUES
+                                ('out', 'PUBLICATION', 'pub', 'OUTPUT_FINISH', 'out', 'tenant', 's1', 'OUTPUT_CAPTURE',
+                                    'pub', 'digest', '{}', 'VERIFYING', 'PENDING', 1, 1),
+                                ('view', 'SESSION', 's1', 'TOOL_RESULT_PROJECTION', 'view', 'tenant', 's1', 'TOOL_EXECUTION',
+                                    'exec-write', 'digest', '{}', 'PROJECTING', 'PENDING', 1, 1)
+                                """);
+                        assertFalse(service.isIdleBinding("tenant", id, generation));
+                        jdbc.update("UPDATE ma_operation SET state='SUCCEEDED' WHERE operation_id='out'");
+                        jdbc.update("UPDATE ma_operation SET state='LEASED', claim_until=123 WHERE operation_id='view'");
+                        assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                        jdbc.update("UPDATE ma_operation SET state='PENDING', claim_until=NULL WHERE operation_id='view'");
+                    }
                     assertEquals(0, stopAttempts.get());
                     assertTrue(service.isIdleBinding("tenant", id, generation));
                     if (shell) {
