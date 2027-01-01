@@ -325,6 +325,7 @@ function ManagedLocalOpsCardBody({
         fleetOnly
         refreshKey={fleetRefreshKey}
         pollingPaused={!unavailable && paused}
+        expectedClientVersion={status?.runtime?.cliVersion}
       />
     ) : null;
   if (unavailable) return fleet;
@@ -950,9 +951,15 @@ function ManagedLocalOpsCardBody({
               ) : (
                 <div className={styles.workerList}>
                   {status.workers.items.slice(0, 8).map((worker, index) => {
+                    const recordFormatLabel =
+                      worker.version === 2
+                        ? t('managedLocalOps.workers.recordFormatCgroupV2')
+                        : t('managedLocalOps.workers.recordFormatV1', {
+                            version: worker.version,
+                          });
                     const chipTitle = [
                       `PID ${worker.pid}`,
-                      `v${worker.version}`,
+                      recordFormatLabel,
                       worker.startedAt ? `started ${worker.startedAt}` : null,
                       worker.sameBoot === false ? 'previous boot' : null,
                     ]

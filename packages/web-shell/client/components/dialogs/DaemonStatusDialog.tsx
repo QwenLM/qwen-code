@@ -2954,6 +2954,7 @@ function DaemonStatusDialogInner({
                   gatewayOrigin={workspace.baseUrl}
                   refreshKey={managedOpsRefreshKey}
                   pollingPaused={autoRefreshPaused}
+                  expectedClientVersion={managedOps.status?.runtime?.cliVersion}
                   onWorkspaceCreated={
                     isPageOriginDaemon(workspace.baseUrl)
                       ? personalWorkerCatalog.notifyWorkspaceBound

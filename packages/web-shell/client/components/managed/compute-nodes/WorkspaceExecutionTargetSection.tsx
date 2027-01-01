@@ -394,6 +394,15 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                           {formatWorkerPlatform(node.platform)}
                         </Badge>
                       )}
+                      {node.clientVersion.trim() && (
+                        <Badge
+                          variant="outline"
+                          className="font-mono tabular-nums"
+                          data-testid="workspace-remote-node-version"
+                        >
+                          {`v${node.clientVersion.trim()}`}
+                        </Badge>
+                      )}
                       <Badge variant={stateBadgeVariant(state)}>
                         {formatPersonalWorkerNodeStateLabel(state, copy)}
                       </Badge>

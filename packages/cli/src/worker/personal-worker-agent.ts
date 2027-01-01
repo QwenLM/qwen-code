@@ -338,10 +338,21 @@ export async function rotateWorkerToken(
   return readJsonOrThrow<WorkerRotateTokenResponse>(response);
 }
 
-function reportGateway(event: 'ack' | 'reconnecting' | 'offline') {
+function reportGateway(
+  event: 'ack' | 'reconnecting' | 'offline',
+  clientVersion?: string,
+) {
   if (process.env['QWEN_MANAGED_WORKER_IPC'] !== '1' || !process.connected)
     return;
-  process.send?.({ type: 'worker.gateway', event, at: Date.now() }, () => {});
+  process.send?.(
+    {
+      type: 'worker.gateway',
+      event,
+      at: Date.now(),
+      ...(clientVersion ? { clientVersion } : {}),
+    },
+    () => {},
+  );
 }
 
 export class PersonalWorkerAgent {
@@ -468,14 +479,14 @@ export class PersonalWorkerAgent {
             getRuntimeEndpoint: (runtimeInstanceId) =>
               this.#resolveTerminalEndpoint(runtimeInstanceId),
             onLog: this.#onLog,
-            onGatewayAck: () => reportGateway('ack'),
+            onGatewayAck: () => reportGateway('ack', this.#clientVersion),
             signal: controller.signal,
             welcomeTimeoutMs: this.#welcomeTimeoutMs,
             heartbeatIntervalMs: this.#heartbeatIntervalMs,
           });
 
           if (outcome.outcome === 'replaced') {
-            reportGateway('offline');
+            reportGateway('offline', this.#clientVersion);
             this.#onLog(
               'Personal worker connection was replaced by a newer session (4409); draining active runtimes.',
             );
@@ -487,7 +498,7 @@ export class PersonalWorkerAgent {
             return;
           }
 
-          reportGateway('reconnecting');
+          reportGateway('reconnecting', this.#clientVersion);
           if (outcome.outcome === 'fallback') {
             this.#onLog(
               `WSS stream unavailable (${outcome.reason}); falling back to HTTPS long-poll.`,
@@ -526,7 +537,7 @@ export class PersonalWorkerAgent {
           if (controller.signal.aborted) {
             return;
           }
-          reportGateway('reconnecting');
+          reportGateway('reconnecting', this.#clientVersion);
           const delayMs = withJitter(reconnectDelayMs);
           this.#onLog(
             `Long-poll error (${error instanceof Error ? error.message : 'unknown'}); retrying in ${delayMs}ms.`,
@@ -540,7 +551,7 @@ export class PersonalWorkerAgent {
       }
     } finally {
       process.off('message', reportLeases);
-      reportGateway('offline');
+      reportGateway('offline', this.#clientVersion);
       externalSignal?.removeEventListener('abort', onExternalAbort);
       await this.stop();
     }
@@ -642,6 +653,7 @@ export class PersonalWorkerAgent {
           Array.isArray(payload.requests)
           ? 'ack'
           : 'reconnecting',
+        this.#clientVersion,
       );
     }
     const requests = Array.isArray(payload.requests) ? payload.requests : [];

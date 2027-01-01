@@ -10,6 +10,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -17,6 +18,50 @@ import path from 'node:path';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
+const MAX_VERSION_LENGTH = 64;
+
+function normalizeWorkerVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed === 'unknown' ||
+    trimmed.length > MAX_VERSION_LENGTH ||
+    /[\r\n]/.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+export function readCliEntryPackageVersion(
+  cliEntry: string,
+): string | undefined {
+  let resolvedEntry = cliEntry;
+  try {
+    resolvedEntry = realpathSync(cliEntry);
+  } catch {
+    // Fall back to the provided path when realpath is unavailable.
+  }
+  const entryDir = path.dirname(resolvedEntry);
+  for (const candidate of [
+    path.join(entryDir, 'package.json'),
+    path.join(entryDir, '..', 'package.json'),
+  ]) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(candidate, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const version = normalizeWorkerVersion(
+          (parsed as Record<string, unknown>)['version'],
+        );
+        if (version) return version;
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return undefined;
+}
 
 type GatewayState =
   | 'connecting'
@@ -34,6 +79,8 @@ interface WorkerStatus {
   lastGatewayAckAt?: number;
   allowedRoots?: string[];
   allowShell?: boolean;
+  cliVersion?: string;
+  runningVersion?: string;
 }
 
 export class ManagedLocalPersonalWorker {
@@ -45,6 +92,7 @@ export class ManagedLocalPersonalWorker {
     SystemRoot?: string;
   };
   private child?: ChildProcess;
+  private runningVersion?: string;
   private gatewayState: GatewayState = 'offline';
   private gatewayEventAt = 0;
   private pairing?: ChildProcess;
@@ -60,6 +108,7 @@ export class ManagedLocalPersonalWorker {
       harnessToken: string;
       isAlive: () => boolean;
     },
+    private readonly resolveCliVersion?: () => string | undefined,
   ) {
     this.home = path.join(directory, 'personal-worker');
     this.config = path.join(this.home, 'config.json');
@@ -97,9 +146,30 @@ export class ManagedLocalPersonalWorker {
     }
   }
 
+  private readCliVersion(): string | undefined {
+    try {
+      return normalizeWorkerVersion(this.resolveCliVersion?.());
+    } catch {
+      return undefined;
+    }
+  }
+
+  private versionFields(running: boolean): {
+    cliVersion?: string;
+    runningVersion?: string;
+  } {
+    const cliVersion = this.readCliVersion();
+    const runningVersion = running ? this.runningVersion : undefined;
+    return {
+      ...(cliVersion ? { cliVersion } : {}),
+      ...(runningVersion ? { runningVersion } : {}),
+    };
+  }
+
   async status(): Promise<WorkerStatus> {
     this.checkDirectory();
     const running = !!this.child;
+    const versions = this.versionFields(running);
     const file = lstatSync(this.config, { throwIfNoEntry: false });
     if (this.pairing || !file)
       return {
@@ -107,6 +177,7 @@ export class ManagedLocalPersonalWorker {
         running,
         enabled: false,
         gatewayState: 'offline',
+        ...versions,
       };
     const age = Date.now() - this.gatewayEventAt;
     if (
@@ -161,6 +232,7 @@ export class ManagedLocalPersonalWorker {
         serverUrl,
         allowedRoots,
         allowShell,
+        ...versions,
       };
     } catch {
       throw new Error('Invalid personal worker configuration.');
@@ -259,12 +331,16 @@ export class ManagedLocalPersonalWorker {
     if (!this.child) {
       const child = this.launch(['start']);
       this.child = child;
+      this.runningVersion = this.readCliVersion();
       this.gatewayState = 'connecting';
       this.gatewayEventAt = Date.now();
       child.on('message', (message: unknown) => {
         if (this.child !== child || !child.connected || child.killed) return;
         if (!message || typeof message !== 'object') return;
-        const { type, event, at } = message as Record<string, unknown>;
+        const { type, event, at, clientVersion } = message as Record<
+          string,
+          unknown
+        >;
         if (
           type !== 'worker.gateway' ||
           typeof at !== 'number' ||
@@ -278,6 +354,8 @@ export class ManagedLocalPersonalWorker {
           this.gatewayState = event;
         else return;
         this.gatewayEventAt = at;
+        const reportedVersion = normalizeWorkerVersion(clientVersion);
+        if (reportedVersion) this.runningVersion = reportedVersion;
       });
       child.once('disconnect', () => {
         if (this.child === child) this.gatewayState = 'unknown';
@@ -285,6 +363,7 @@ export class ManagedLocalPersonalWorker {
       child.once('close', () => {
         if (this.child !== child) return;
         this.child = undefined;
+        this.runningVersion = undefined;
         this.gatewayState = 'offline';
       });
       try {

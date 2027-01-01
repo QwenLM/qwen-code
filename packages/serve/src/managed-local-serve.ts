@@ -75,7 +75,10 @@ import {
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
-import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import {
+  ManagedLocalPersonalWorker,
+  readCliEntryPackageVersion,
+} from './managed-local-personal-worker.js';
 import { isManagedLocalWorkerManagementUrl } from './managed-local-worker-management.js';
 import {
   readManagedLocalRuntimeMetadata,
@@ -1642,6 +1645,14 @@ export async function runManagedLocalServe(
         ...workerGatewaySecrets,
       ]),
     ];
+    const hostCliVersion = await getServeHost()
+      .getVersion()
+      .catch(() => undefined);
+    const fallbackCliVersion =
+      runtimeMetadata.cliVersion ||
+      (hostCliVersion && hostCliVersion !== 'unknown'
+        ? hostCliVersion
+        : undefined);
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
@@ -1655,6 +1666,7 @@ export async function runManagedLocalServe(
               serverEntry.process.signalCode === null,
           }
         : undefined,
+      () => readCliEntryPackageVersion(runtime.cliEntry) ?? fallbackCliVersion,
     );
     const management =
       workerGatewayConfig.mode === 'external'

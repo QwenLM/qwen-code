@@ -345,3 +345,40 @@ it('only reopens grants after a confirmed disconnect, without shell or token', a
     false,
   );
 });
+
+it('displays the worker version badge and restart hint when running an older version', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...running,
+      cliVersion: '0.36.0',
+      runningVersion: '0.35.0',
+    }),
+  );
+  await render('en');
+  expect(
+    host
+      .querySelector('[data-managed-local-worker-version]')
+      ?.getAttribute('data-managed-local-worker-version'),
+  ).toBe('0.35.0');
+  expect(host.textContent).toContain('v0.35.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-restart-required="true"]')
+      ?.textContent,
+  ).toContain('Restart worker to apply v0.36.0.');
+});
+
+it('displays the CLI version without a restart hint when stopped or up to date', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...unpaired,
+      cliVersion: '0.36.0',
+    }),
+  );
+  await render('zh-CN');
+  expect(
+    host.querySelector('[data-managed-local-worker-version]')?.textContent,
+  ).toBe('v0.36.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-restart-required="true"]'),
+  ).toBeNull();
+});

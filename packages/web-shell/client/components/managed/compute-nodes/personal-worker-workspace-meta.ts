@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { compareSemver } from '../../client-version-mismatch';
 import type {
   PersonalWorkspaceRecord,
   WorkerGatewayNode,
@@ -290,4 +291,15 @@ export function subscribePersonalWorkerCatalogRefresh(
   return () => {
     catalogRefreshListeners.delete(listener);
   };
+}
+
+export function isWorkerVersionOutdated(
+  clientVersion: string,
+  expectedClientVersion?: string,
+): boolean {
+  const current = clientVersion.trim();
+  const expected = expectedClientVersion?.trim();
+  if (!current || !expected) return false;
+  const cmp = compareSemver(current, expected);
+  return cmp !== undefined && cmp < 0;
 }

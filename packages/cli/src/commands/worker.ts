@@ -10,6 +10,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { delay } from '@qwen-code/qwen-code-core/utils/retry.js';
 import { getCliVersion } from '../utils/version.js';
 import {
+  PERSONAL_WORKER_PROTOCOL_VERSION,
   PersonalWorkerAgent,
   enrollWithToken,
   pollDevicePairing,
@@ -497,12 +498,15 @@ export const workerCommand: CommandModule = {
             );
             return;
           }
+          const clientVersion = await getCliVersion();
           process.stdout.write(
             `${JSON.stringify(
               {
                 nodeId: loaded.nodeId,
                 displayName: loaded.displayName,
                 serverUrl: loaded.serverUrl,
+                clientVersion,
+                protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
                 allowedRoots: loaded.allowedRoots,
                 allowShell: loaded.allowShell,
                 configPath,

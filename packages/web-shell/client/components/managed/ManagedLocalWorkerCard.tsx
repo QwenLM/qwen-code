@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useI18n } from '../../i18n';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
@@ -24,6 +25,8 @@ interface WorkerStatus {
   lastGatewayAckAt?: number;
   allowedRoots?: string[];
   allowShell?: boolean;
+  cliVersion?: string;
+  runningVersion?: string;
 }
 
 type PairDraft = Pick<WorkerStatus, 'serverUrl' | 'allowedRoots'>;
@@ -225,6 +228,18 @@ export function ManagedLocalWorkerCard({
 
   if (!status && !busy && !error) return null;
   const title = t('managedLocalOps.worker.title');
+  const cliVersion = status?.cliVersion?.trim() || undefined;
+  const runningVersion = status?.runningVersion?.trim() || undefined;
+  const displayVersion = status?.running
+    ? (runningVersion ?? cliVersion)
+    : cliVersion;
+  const restartTargetVersion =
+    status?.running &&
+    runningVersion &&
+    cliVersion &&
+    runningVersion !== cliVersion
+      ? cliVersion
+      : undefined;
   return (
     <section
       aria-label={title}
@@ -232,7 +247,18 @@ export function ManagedLocalWorkerCard({
       className="grid min-w-0 gap-2 rounded-lg border border-border p-3 text-sm [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>{title}</strong>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <strong>{title}</strong>
+          {displayVersion && (
+            <Badge
+              variant="outline"
+              className="font-mono tabular-nums"
+              data-managed-local-worker-version={displayVersion}
+            >
+              {`v${displayVersion}`}
+            </Badge>
+          )}
+        </div>
         <Button
           type="button"
           variant="ghost"
@@ -263,6 +289,16 @@ export function ManagedLocalWorkerCard({
             {status.enabled && !status.running && (
               <span className="block">
                 {t('managedLocalOps.worker.exitedHint')}
+              </span>
+            )}
+            {restartTargetVersion && (
+              <span
+                className="block text-[var(--warning-color)]"
+                data-managed-local-worker-restart-required="true"
+              >
+                {t('managedLocalOps.worker.restartToApplyVersion', {
+                  version: restartTargetVersion,
+                })}
               </span>
             )}
           </p>

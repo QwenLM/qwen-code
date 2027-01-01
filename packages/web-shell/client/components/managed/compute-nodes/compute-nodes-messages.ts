@@ -26,6 +26,13 @@ export interface ComputeNodesMessages {
   statusDraining: string;
   statusOffline: string;
   statusRevoked: string;
+  versionOutdatedBadge: string;
+  versionTooltip: (clientVersion: string, protocolVersion: number) => string;
+  versionOutdatedTooltip: (
+    clientVersion: string,
+    expectedVersion: string,
+    protocolVersion: number,
+  ) => string;
   capacitySessions: (active: number | null | undefined, max: number) => string;
   capacityTurns: (active: number | null | undefined, max: number) => string;
   capacityWeight: (weight: number) => string;
@@ -240,6 +247,11 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   statusDraining: 'Draining',
   statusOffline: 'Offline',
   statusRevoked: 'Revoked',
+  versionOutdatedBadge: 'Update recommended',
+  versionTooltip: (clientVersion, protocolVersion) =>
+    `Worker v${clientVersion} · protocol v${protocolVersion}`,
+  versionOutdatedTooltip: (clientVersion, expectedVersion, protocolVersion) =>
+    `Worker v${clientVersion} (protocol v${protocolVersion}) is older than local Managed Agent v${expectedVersion}. Update qwen on the worker host and restart it.`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} sessions`,
   capacityTurns: (active, max) => `${active ?? 0}/${max} turns`,
   capacityWeight: (weight) => `w=${weight}`,
@@ -537,6 +549,11 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   statusDraining: '排空中',
   statusOffline: '离线',
   statusRevoked: '已吊销',
+  versionOutdatedBadge: '建议升级',
+  versionTooltip: (clientVersion, protocolVersion) =>
+    `Worker v${clientVersion} · 协议 v${protocolVersion}`,
+  versionOutdatedTooltip: (clientVersion, expectedVersion, protocolVersion) =>
+    `Worker v${clientVersion}（协议 v${protocolVersion}）低于当前本地 Managed Agent v${expectedVersion}，建议在 Worker 主机升级 qwen 并重启。`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} 会话`,
   capacityTurns: (active, max) => `${active ?? 0}/${max} 轮次`,
   capacityWeight: (weight) => `权重 ${weight}`,
@@ -817,6 +834,11 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   statusDraining: '排空中',
   statusOffline: '離線',
   statusRevoked: '已撤銷',
+  versionOutdatedBadge: '建議升級',
+  versionTooltip: (clientVersion, protocolVersion) =>
+    `Worker v${clientVersion} · 協定 v${protocolVersion}`,
+  versionOutdatedTooltip: (clientVersion, expectedVersion, protocolVersion) =>
+    `Worker v${clientVersion}（協定 v${protocolVersion}）低於目前本機 Managed Agent v${expectedVersion}，建議在 Worker 主機升級 qwen 並重啟。`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} 會話`,
   capacityTurns: (active, max) => `${active ?? 0}/${max} 輪次`,
   capacityWeight: (weight) => `權重 ${weight}`,

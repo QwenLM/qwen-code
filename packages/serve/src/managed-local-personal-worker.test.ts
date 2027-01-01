@@ -6,10 +6,13 @@
 
 import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import {
+  ManagedLocalPersonalWorker,
+  readCliEntryPackageVersion,
+} from './managed-local-personal-worker.js';
 
 const cli = `
 import { appendFileSync, writeFileSync } from 'node:fs';
@@ -45,7 +48,7 @@ if (action === 'connect') {
       });
     } else if (event === 'disconnect') process.disconnect();
     else if (typeof event === 'string') process.send({ type: 'worker.gateway', event, at: Date.now() });
-    else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at });
+    else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at ?? Date.now(), ...(event.clientVersion ? { clientVersion: event.clientVersion } : {}) });
   });
   appendFileSync('starts', process.pid + '\\n');
   setInterval(() => {}, 1000);
@@ -523,5 +526,78 @@ if (action === 'connect') {
       'rejected',
     ]);
     expect(await worker.status()).toEqual(empty);
+  });
+
+  it('tracks cliVersion and runningVersion across IPC updates, package upgrades, and stop', async () => {
+    await worker.close();
+    let currentCliVersion = '0.35.0';
+    worker = new ManagedLocalPersonalWorker(
+      directory,
+      entry,
+      process.env,
+      undefined,
+      () => currentCliVersion,
+    );
+    expect(await worker.status()).toMatchObject({
+      paired: false,
+      running: false,
+      cliVersion: '0.35.0',
+    });
+    expect((await worker.status()).runningVersion).toBeUndefined();
+
+    await worker.pair(input);
+    await worker.start();
+    expect(await worker.status()).toMatchObject({
+      paired: true,
+      running: true,
+      cliVersion: '0.35.0',
+      runningVersion: '0.35.0',
+    });
+
+    worker['child']!.send({ event: 'ack', clientVersion: '0.35.0-ipc' });
+    await vi.waitFor(async () => {
+      expect(await worker.status()).toMatchObject({
+        gatewayState: 'online',
+        runningVersion: '0.35.0-ipc',
+      });
+    });
+
+    currentCliVersion = '0.36.0';
+    expect(await worker.status()).toMatchObject({
+      running: true,
+      cliVersion: '0.36.0',
+      runningVersion: '0.35.0-ipc',
+    });
+
+    await worker.stop();
+    const stopped = await worker.status();
+    expect(stopped.running).toBe(false);
+    expect(stopped.cliVersion).toBe('0.36.0');
+    expect(stopped.runningVersion).toBeUndefined();
+  });
+
+  it('reads package version next to or above cliEntry and ignores unknown', async () => {
+    const pkgRoot = path.join(directory, 'pkg');
+    const distDir = path.join(pkgRoot, 'dist');
+    await mkdir(distDir, { recursive: true });
+    const distEntry = path.join(distDir, 'cli.js');
+    await writeFile(distEntry, '');
+    await writeFile(
+      path.join(pkgRoot, 'package.json'),
+      JSON.stringify({ version: '0.35.1' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
+
+    await writeFile(
+      path.join(distDir, 'package.json'),
+      JSON.stringify({ version: 'unknown' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBe('0.35.1');
+
+    await writeFile(
+      path.join(pkgRoot, 'package.json'),
+      JSON.stringify({ version: 'unknown' }),
+    );
+    expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
   });
 });

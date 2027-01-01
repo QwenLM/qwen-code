@@ -6,6 +6,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import {
   formatWorkerGatewayError,
@@ -15,6 +16,7 @@ import { withWorkerTimeout } from './compute-nodes/personal-worker-binding';
 import {
   formatPersonalWorkerNodeStateLabel,
   formatWorkerPlatform,
+  isWorkerVersionOutdated,
   resolvePersonalWorkerNodeState,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { nodeStatusDotClass } from './compute-nodes/PersonalWorkerWorkspaceBadge';
@@ -338,6 +340,11 @@ function Workers({
     if (group) group.push(item);
     else live.set(item.pid, [item]);
   }
+  const formatRecordVersion = (version: number) =>
+    version === 2
+      ? t('managedLocalOps.workers.recordFormatCgroupV2')
+      : t('managedLocalOps.workers.recordFormatV1', { version });
+  const expectedClientVersion = status?.runtime?.cliVersion;
   const renderRecords = (group: typeof items, showPid: boolean) => (
     <ul className={`divide-y divide-border ${showPid ? 'px-3' : ''}`}>
       {group.map((item, index) => (
@@ -352,7 +359,7 @@ function Workers({
               </span>
               <span>
                 {item.sameBoot === false ? `${L.previous} · ` : ''}
-                {item.state} · v{item.version}
+                {item.state} · {formatRecordVersion(item.version)}
               </span>
             </>
           ) : (
@@ -364,7 +371,8 @@ function Workers({
               </summary>
               <p className="mt-1 text-xs text-muted-foreground">
                 ID: <bdi>{item.id}</bdi> ·{' '}
-                {item.pid > 0 ? `PID ${item.pid} · ` : ''}v{item.version}
+                {item.pid > 0 ? `PID ${item.pid} · ` : ''}
+                {formatRecordVersion(item.version)}
               </p>
             </details>
           )}
@@ -414,6 +422,24 @@ function Workers({
             <ul className="divide-y divide-border rounded-lg border border-border px-4">
               {nodes.map((node) => {
                 const state = resolvePersonalWorkerNodeState(node);
+                const clientVersion = node.clientVersion.trim();
+                const versionText = clientVersion ? `v${clientVersion}` : null;
+                const versionOutdated = isWorkerVersionOutdated(
+                  clientVersion,
+                  expectedClientVersion,
+                );
+                const versionTitle = versionText
+                  ? versionOutdated && expectedClientVersion
+                    ? computeCopy.versionOutdatedTooltip(
+                        clientVersion,
+                        expectedClientVersion.trim(),
+                        node.protocolVersion,
+                      )
+                    : computeCopy.versionTooltip(
+                        clientVersion,
+                        node.protocolVersion,
+                      )
+                  : undefined;
                 return (
                   <li key={node.nodeId} className="space-y-1 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -429,9 +455,28 @@ function Workers({
                         )}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-baseline gap-x-3 text-xs text-muted-foreground [&>span]:w-auto">
+                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground [&>span]:w-auto">
                       {node.platform && (
                         <bdi>{formatWorkerPlatform(node.platform)}</bdi>
+                      )}
+                      {versionText && (
+                        <span
+                          data-testid={`local-worker-node-version-${node.nodeId}`}
+                          title={versionTitle}
+                          className="font-mono tabular-nums"
+                        >
+                          {versionText}
+                        </span>
+                      )}
+                      {versionOutdated && (
+                        <Badge
+                          variant="outline"
+                          data-testid={`local-worker-node-outdated-${node.nodeId}`}
+                          title={versionTitle}
+                          className="border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
+                        >
+                          {computeCopy.versionOutdatedBadge}
+                        </Badge>
                       )}
                       {state !== 'REVOKED' && (
                         <WorkerResourceSummary node={node} showRoot />
