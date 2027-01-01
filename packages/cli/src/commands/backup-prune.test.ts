@@ -7,6 +7,7 @@
 import { lstat, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import yargs from 'yargs';
 import {
   DirectoryBackupStorage,
   repositoryRoot,
@@ -20,6 +21,7 @@ import {
   setupBackup,
 } from '../test-utils/backup-fixture.js';
 import { previewPrune } from './backup-prune.js';
+import { backupCommand } from './backup.js';
 
 async function fingerprint(dir: string) {
   const entries: string[] = [];
@@ -61,12 +63,38 @@ async function fixture() {
   };
   const prune = (...args: string[]) =>
     runBackup(key, 'prune', '--from', target, ...args);
-  return { target, create, prune };
+  return { target, key, create, prune };
+}
+
+async function runFull(args: string[]) {
+  await yargs(['backup', ...args])
+    .command(backupCommand)
+    .exitProcess(false)
+    .fail((message, error) => {
+      throw error ?? new Error(message);
+    })
+    .parseAsync();
 }
 
 it('requires one explicit preview and a canonical positive safe count', async () => {
-  const { target, prune } = await fixture();
+  const { target, key, prune } = await fixture();
   const open = vi.spyOn(DirectoryBackupStorage, 'open');
+  const write = vi.mocked(process.stdout.write);
+  const fullBase = [
+    '--from',
+    target,
+    '--repository-id',
+    repository,
+    '--key-file',
+    key,
+    '--dry-run',
+    '--keep-last',
+    '1',
+  ];
+  await runFull(['prune', ...fullBase]);
+  expect(write).toHaveBeenCalled();
+  write.mockClear();
+  open.mockClear();
   const count = ['--keep-last', '1'];
   const valid = ['--dry-run', ...count];
   for (const args of [
@@ -86,11 +114,16 @@ it('requires one explicit preview and a canonical positive safe count', async ()
     [...valid, '--keepLast=2'],
     [...valid, '--keep--last=2'],
     [...valid, '--keep-last.value=2'],
-    [...valid, 'extra'],
-    [...valid, '--', 'extra'],
   ]) {
     await expect(prune(...args)).rejects.toThrow();
   }
+  await expect(runFull(['prune', ...fullBase, 'extra'])).rejects.toThrow();
+  await expect(runFull(['prune', ...fullBase, '--', 'extra'])).rejects.toThrow(
+    'Unexpected prune arguments',
+  );
+  await expect(
+    runFull(['prune', ...fullBase, '--', 'one', 'two']),
+  ).rejects.toThrow('Unexpected prune arguments');
   for (const value of [
     '',
     '0',
@@ -111,6 +144,7 @@ it('requires one explicit preview and a canonical positive safe count', async ()
     );
   }
   expect(open).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
   const empty = await prune('--dry-run=true', '--keep-last=9007199254740991');
   expect(empty).toEqual({
     dryRun: true,
@@ -260,9 +294,13 @@ it.each([['unknown'], ['managed', 'global']])(
   'rejects unexpected source combinations starting with %s',
   async (...sources) => {
     const { create, prune } = await fixture();
-    await create(1, ...sources);
-    await expect(prune('--dry-run', '--keep-last', '1')).rejects.toThrow(
-      'Unexpected backup sources',
+    const { snapshotId } = await create(1, ...sources);
+    const error: unknown = await prune('--dry-run', '--keep-last', '1').catch(
+      (cause: unknown) => cause,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      `Backup failed to preview retention from all listed manifests. (Unexpected backup sources (${snapshotId}))`,
     );
   },
 );
@@ -306,7 +344,12 @@ it.each([
     fileCount: 1,
     logicalBytes: 1,
   };
-  await expect(
-    previewPrune({ listStats: async () => spaceStats([row]) }, 1),
-  ).rejects.toThrow('creation time');
+  const error: unknown = await previewPrune(
+    { listStats: async () => spaceStats([row]) },
+    1,
+  ).catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toBe(
+    `Unexpected backup creation time (${row.snapshotId})`,
+  );
 });

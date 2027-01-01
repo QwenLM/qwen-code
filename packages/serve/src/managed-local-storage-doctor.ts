@@ -25,6 +25,7 @@ import path from 'node:path';
 import { readRangeAsync } from '@qwen-code/qwen-code-core/noFollowOpen';
 import lockfile from 'proper-lockfile';
 import type { BackupStreamFile } from './backup/engine.js';
+import type { BackupSource } from './backup/sources.js';
 import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 const OWNER_DIRECTORY = 0o700;
@@ -2344,7 +2345,7 @@ async function* portableSnapshot(
       const stream = chunks();
       try {
         yield {
-          source: 'managed',
+          source: 'managed' satisfies BackupSource,
           path: PORTABLE_DB,
           size: database.bytes,
           chunks: stream,
@@ -2355,7 +2356,7 @@ async function* portableSnapshot(
       }
       for (const [name, data] of controls) {
         yield {
-          source: 'managed',
+          source: 'managed' satisfies BackupSource,
           path: name,
           size: data.length,
           chunks: (async function* () {
@@ -2478,7 +2479,7 @@ export async function restorePortableManagedH2(
     for (const name of portableFiles.keys()) {
       const data = name === BACKUP_MANIFEST_FILE ? manifest : files.get(name)!;
       yield {
-        source: 'managed',
+        source: 'managed' satisfies BackupSource,
         path: `managed/${name}`,
         size: data.byteLength,
         chunks: (async function* () {
@@ -2521,7 +2522,7 @@ export async function restorePortableManagedH2Stream(
         const { source, path: key, size, chunks } = file;
         const name = key.slice('managed/'.length);
         if (
-          source !== 'managed' ||
+          source !== ('managed' satisfies BackupSource) ||
           !key.startsWith('managed/') ||
           !remaining.delete(name)
         )

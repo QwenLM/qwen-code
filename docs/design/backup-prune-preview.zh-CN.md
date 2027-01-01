@@ -8,7 +8,7 @@
 
 ## 策略与限制
 
-`backup-prune.ts` 使用 `listStats()` 完整认证后按从旧到新排列的结果（同毫秒并列按与 locale 无关的 ID 码位升序），并反向遍历以按从新到旧输出（同毫秒并列按 ID 码位降序）。保留最近 N 份以及边界时刻的所有并列快照；ID 仅用于稳定输出顺序。另外分别保留 `BACKUP_SOURCES`（`packages/serve/src/backup/sources.ts`：`global`、`user-memory`、`project-memory`、`sessions` 和 `managed`）中每个来源的最新时刻全部快照；该常量同时通过 `Exclude<BackupSource, 'managed'>` 约束写入端 `add()` 的普通来源类型，使两者不会静默漂移。单独保护最后一份纯普通数据快照：即使两者都包含上下文或记忆，带会话的快照和 Managed 快照都不能将其挤掉。这些保护可能使保留数量超过 N。
+`backup-prune.ts` 使用 `listStats()` 完整认证后按从旧到新排列的结果（同毫秒并列按与 locale 无关的 ID 码位升序），并反向遍历以按从新到旧输出（同毫秒并列按 ID 码位降序）。保留最近 N 份以及边界时刻的所有并列快照；ID 仅用于稳定输出顺序。另外分别保留 `BACKUP_SOURCES`（`packages/serve/src/backup/sources.ts`：`global`、`user-memory`、`project-memory`、`sessions` 和 `managed`）中每个来源的最新时刻全部快照；该常量通过 `Exclude<BackupSource, 'managed'>` 约束写入端 `add()` 的普通来源类型，并通过 `'managed' satisfies BackupSource` 绑定 Managed 写入端与校验端的字面量，使标签不会静默漂移。单独保护最后一份纯普通数据快照：即使两者都包含上下文或记忆，带会话的快照和 Managed 快照都不能将其挤掉。这些保护可能使保留数量超过 N。
 
 分页失败、已列出的清单缺失或无效、来源未知、Managed 与其他来源混合或时间异常时，整次失败，不输出部分报告。要求时间戳符合写入端规范的 UTC 毫秒格式，晚于 Unix 纪元且不晚于预览时钟。本地策略错误（`PreviewPolicyError`）携带出错的 `snapshotId`，在 OSS 上也会向操作者展示（包括未来时间或非规范时间戳）；而存储/传输及已列出清单读取错误在 OSS 上仍保持通用脱敏，避免泄露凭据。枚举不是原子操作，无法发现未被列出的清单。
 

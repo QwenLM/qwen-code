@@ -121,7 +121,7 @@ qwen backup list --stats --from "$target" "${opts[@]}"
 
 完整报告退出 0，空仓库也一样（`snapshotCount` 和 `totalLogicalBytes` 均为零）。与普通 `list` 不同，哪怕只有一份清单无效，统计也会退出 1，不返回部分报告。已列出的清单缺失、读取或列举失败、总数超过 `Number.MAX_SAFE_INTEGER` 时也一样。
 
-**保留规则会淘汰哪些快照？** 运行 `qwen backup prune --dry-run --keep-last N --from "$target" "${opts[@]}"`，其中 `N` 是规范的十进制正安全整数（`1` 到 `Number.MAX_SAFE_INTEGER`），且必须传入 `--dry-run`（没有 `--apply`）。报告包含 `"dryRun": true`、`kept` 和 `candidates`（各含 `snapshotId` 与 `logicalBytes`）、`"dataBlocksVerified": false` 及警告。命令不会删除或写入任何内容，也不读取数据块。`kept` 的数量可能超过 `N`：边界时刻同毫秒并列的快照、每个来源（`global`、`user-memory`、`project-memory`、`sessions`、`managed`）最新的快照，以及最新一份纯普通数据快照（不含会话、不含 Managed）也会被保留。`candidates` **不是**可安全删除的清单，`logicalBytes` 也不代表可释放空间或 OSS 计费。分页失败、已列出的清单缺失或无效、来源未知或时间异常时，退出 1 且不返回部分报告。在 OSS 上，存储错误只显示通用阶段失败信息，而本地预览策略错误（创建时间或来源异常）还会显示受影响的 `snapshotId`。
+**保留规则会淘汰哪些快照？** 运行 `qwen backup prune --dry-run --keep-last N --from "$target" "${opts[@]}"`，其中 `N` 是规范的十进制正安全整数（`1` 到 `Number.MAX_SAFE_INTEGER`），且必须传入 `--dry-run`（没有 `--apply`）。报告包含 `"dryRun": true`、`keepLast`（回显传入的保留数量）、`kept` 和 `candidates`（各含 `snapshotId` 与 `logicalBytes`）、`"dataBlocksVerified": false` 及警告。`kept` 和 `candidates` 按 `createdAt` 从新到旧排序，同一毫秒内按 `snapshotId` 码位降序排列。命令不会删除或写入任何内容，也不读取数据块。`kept` 的数量可能超过 `N`：边界时刻同毫秒并列的快照、每个来源（`global`、`user-memory`、`project-memory`、`sessions`、`managed`）最新的快照，以及最新一份纯普通数据快照（不含会话、不含 Managed）也会被保留。`candidates` **不是**可安全删除的清单，`logicalBytes` 也不代表可释放空间或 OSS 计费。分页失败、已列出的清单缺失或无效、来源未知或时间异常时，退出 1 且不返回部分报告。在 OSS 上，存储错误只显示通用阶段失败信息，而本地预览策略错误（创建时间或来源异常）还会显示受影响的 `snapshotId`。
 
 **数据块是否完好？** [运行 `doctor`](#只校验仓库而不恢复) 校验可见快照及其数据块。在 Linux 上可加 `--restore-parent DIR` 检查中断的恢复暂存。只有 `"ok": true` 才退出 0；退出 1 也可能是仓库为空、发现残留、扫描起点被拒或检查未完成。即使校验通过，也无法发现历史缺失，不能替代恢复演练。
 

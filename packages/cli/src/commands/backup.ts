@@ -763,6 +763,8 @@ export const backupCommand: CommandModule = {
                 'Keep at least this many recent snapshots, including ties and the latest per source',
             }),
         (argv) => {
+          if (argv._.length !== 2)
+            throw new Error('Unexpected prune arguments');
           const dryRun = argv['dry-run'];
           if (dryRun !== true && dryRun !== 'true')
             throw new Error('Pass --dry-run once and only as true');
