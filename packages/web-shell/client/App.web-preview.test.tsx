@@ -9,6 +9,7 @@ import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import {
+  deferred,
   flush,
   mockConnection,
   mockSessionActions,
@@ -75,7 +76,93 @@ async function renderOpenPreview() {
   return view;
 }
 
+async function renderRestoringPreview() {
+  const tasks =
+    deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
+  mockSessionActions.getTasks.mockReturnValue(tasks.promise);
+  const preview = {
+    id: 'web-preview:saved',
+    kind: 'web_preview',
+    title: artifact.title,
+    url: artifact.url,
+    viewport: 'mobile',
+    liveSource: JSON.stringify([null, '/tmp/project', 'session-1']),
+  };
+  window.localStorage.setItem(
+    'qwen-code-web-shell-right-panel-state',
+    JSON.stringify({
+      '/tmp/project\0session-1': {
+        open: true,
+        activeTabId: preview.id,
+        tabs: [
+          { id: 'monitor:m', kind: 'monitor', title: 'Dev', taskId: 'm' },
+          preview,
+        ],
+      },
+    }),
+  );
+
+  const view = await renderOpenPreview();
+  expect(mockSessionActions.getTasks).toHaveBeenCalled();
+  expect(testState.latestArtifactPanelProps?.restoring).toBe(true);
+  const finishRestore = async () => {
+    await act(async () => {
+      tasks.resolve({ v: 1, sessionId: 'session-1', now: 1, tasks: [] });
+      await tasks.promise;
+    });
+    await flush();
+  };
+  return { ...view, preview, finishRestore };
+}
+
 describe('web preview App integration', () => {
+  it('reuses the saved preview while the panel is waiting for tasks', async () => {
+    const view = await renderRestoringPreview();
+    const { preview } = view;
+    const frames = () =>
+      view.container.querySelectorAll('iframe[title="Web preview frame"]');
+    const original = frames()[0];
+    expect(original).toBeDefined();
+    await view.finishRestore();
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).toBe(original);
+    expect(storedPreviewTabs()).toEqual([preview]);
+    await openArtifact('Updated webpage', 'updated');
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).toBe(original);
+    expect(storedPreviewTabs()).toEqual([
+      { ...preview, title: 'Updated webpage' },
+    ]);
+    view.unmount();
+  });
+
+  it.each([false, true])(
+    'keeps a preview closed during restore (switch sessions: %s)',
+    async (switchSessions) => {
+      const view = await renderRestoringPreview();
+      const close = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Close Published webpage"]',
+      );
+      expect(close).not.toBeNull();
+      await act(async () => close!.click());
+      if (switchSessions) {
+        mockConnection.sessionId = 'session-2';
+        view.rerender();
+        await flush();
+        mockConnection.sessionId = 'session-1';
+        view.rerender();
+        await flush();
+        expect(mockSessionActions.getTasks).toHaveBeenCalledTimes(2);
+      }
+      await view.finishRestore();
+      expect(storedPreviewTabs()).toEqual([]);
+      expect(
+        view.container.querySelector('iframe[title="Web preview frame"]'),
+      ).toBeNull();
+      view.unmount();
+    },
+  );
+
   it('updates the reused live tab title from a later turn', async () => {
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
     mockConnection.workspaceCwd = '/tmp/project';
