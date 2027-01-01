@@ -82,7 +82,11 @@ export interface SessionShellHistoryController {
   hasPending(sessionId: string): boolean;
   flushBeforeClose(
     sessionId: string,
-    options?: { throwOnError?: boolean; waitForIdle?: boolean },
+    options?: {
+      throwOnError?: boolean;
+      waitForIdle?: boolean;
+      maxWaitMs?: number;
+    },
   ): Promise<void>;
   cleanupSession(sessionId: string): void;
 }
@@ -125,18 +129,6 @@ function restoreFileReadState(
 ): void {
   if (snapshot === undefined) return;
   runner.getFileReadState?.()?.load?.(snapshot);
-}
-
-function messagesEndWith(
-  messages: readonly Message[],
-  batch: readonly Message[],
-): boolean {
-  if (batch.length === 0 || messages.length < batch.length) return false;
-  const offset = messages.length - batch.length;
-  for (let i = 0; i < batch.length; i++) {
-    if (messages[offset + i]?.uuid !== batch[i]?.uuid) return false;
-  }
-  return true;
 }
 
 function settleDeferredEntries(entries: readonly PendingEntry[]): void {
@@ -210,11 +202,16 @@ export function createSessionShellHistoryController(
     options?: {
       isCancelled?: () => boolean;
       abortOnCancel?: boolean;
+      maxWaitMs?: number;
     },
   ): Promise<'idle' | 'cancelled' | 'timeout'> => {
     const isCancelled = options?.isCancelled;
     const abortOnCancel = options?.abortOnCancel !== false;
-    const deadline = Date.now() + KERNEL_IDLE_WAIT_MAX_MS;
+    const waitBudgetMs = Math.max(
+      0,
+      options?.maxWaitMs ?? KERNEL_IDLE_WAIT_MAX_MS,
+    );
+    const deadline = Date.now() + waitBudgetMs;
     let cancelledBySignal = false;
     while (
       states.get(sessionId) === state &&
@@ -352,6 +349,7 @@ export function createSessionShellHistoryController(
           const batchEntries = state.pending.splice(0);
           if (batchEntries.length === 0) return;
           const batch = batchEntries.map((entry) => entry.message);
+          const batchUuids = new Set(batch.map((entry) => entry.uuid));
           const previousMessages = [...runner.getMessages()];
           const parent =
             previousMessages.findLast(isChainParticipant)?.uuid ?? null;
@@ -367,11 +365,22 @@ export function createSessionShellHistoryController(
               if (
                 host.isLive(sessionId) &&
                 state.generation === gen &&
-                !isDeferred(sessionId, state) &&
-                messagesEndWith(runner.getMessages(), batch)
+                !isDeferred(sessionId, state)
               ) {
-                runner.replaceMessages(previousMessages);
-                restoreFileReadState(runner, savedFileReadState);
+                const current = runner.getMessages();
+                const filtered = current.filter(
+                  (msg) => !batchUuids.has(msg.uuid),
+                );
+                if (filtered.length !== current.length) {
+                  const latestFileReadState = runner
+                    .getFileReadState?.()
+                    ?.dump?.();
+                  runner.replaceMessages(filtered);
+                  restoreFileReadState(
+                    runner,
+                    latestFileReadState ?? savedFileReadState,
+                  );
+                }
               }
               for (const entry of batchEntries) {
                 entry.reject(error);
@@ -662,6 +671,9 @@ export function createSessionShellHistoryController(
       ) {
         waitOutcome = await waitForKernelIdle(sessionId, state, {
           abortOnCancel: false,
+          ...(options.maxWaitMs !== undefined
+            ? { maxWaitMs: options.maxWaitMs }
+            : {}),
         });
       }
       if (state.flushPromise) {

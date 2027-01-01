@@ -1219,7 +1219,9 @@ export class QwenAcpServer extends AcpServer {
       isTurnRunning: (sessionId) =>
         this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
       persistSessionCheckpoint: async (sessionId) => {
-        await this.sessionShellHistory.flushBeforeClose(sessionId);
+        await this.sessionShellHistory.flushBeforeClose(sessionId, {
+          throwOnError: true,
+        });
         await this.manager.requireSession(sessionId).persistSessionCheckpoint();
       },
       getLiveMessages: (sessionId) =>
@@ -1295,7 +1297,7 @@ export class QwenAcpServer extends AcpServer {
               .requireSession(sessionId)
               .persistSessionCheckpoint();
           },
-          close: async (sessionId) => {
+          close: async (sessionId, closeOptions) => {
             if (this.sessionShellHistory.hasPending(sessionId)) {
               const session = this.getLiveSession(sessionId);
               const busy =
@@ -1304,13 +1306,26 @@ export class QwenAcpServer extends AcpServer {
                 session?.isTurnRunning?.() === true ||
                 (session?.queuedCommandUuids?.().length ?? 0) > 0;
               if (busy) {
+                const maxWaitMs =
+                  closeOptions?.drainTimeoutMs !== undefined
+                    ? Math.min(
+                        5_000,
+                        Math.max(
+                          0,
+                          Math.floor(closeOptions.drainTimeoutMs * 0.4),
+                        ),
+                      )
+                    : undefined;
                 await this.cancel({ sessionId }).catch(() => {});
                 await this.sessionShellHistory.flushBeforeClose(sessionId, {
                   waitForIdle: true,
                   throwOnError: true,
+                  ...(maxWaitMs !== undefined ? { maxWaitMs } : {}),
                 });
               } else {
-                await this.sessionShellHistory.flushBeforeClose(sessionId);
+                await this.sessionShellHistory.flushBeforeClose(sessionId, {
+                  throwOnError: true,
+                });
               }
             }
             this.sessionMcpApp.cancelSession(sessionId);

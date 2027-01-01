@@ -771,9 +771,17 @@ describe('createSessionShellHistoryController', () => {
 
       const flush = controller.flushBeforePrompt('sess-timeout');
       expect(flush).toBeDefined();
+      let settled = false;
+      const outcome = flush!.then((v) => {
+        settled = true;
+        return v;
+      });
 
-      await vi.advanceTimersByTimeAsync(5_500);
-      await expect(flush).resolves.toBe('deferred');
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(outcome).resolves.toBe('deferred');
       expect(controller.hasPending('sess-timeout')).toBe(true);
       expect(h.getMessages()).toHaveLength(0);
     } finally {
@@ -813,11 +821,12 @@ describe('createSessionShellHistoryController', () => {
     }
   });
 
-  it('skips rollback when another writer appends messages while recordMessages is awaiting', async () => {
+  it('rolls back only the failed batch by uuid when another writer appends during recordMessages', async () => {
     const prior = createUserMessage('hello');
     const concurrentExtra = createUserMessage('appended-during-write');
     const h = createHarness({
       initialMessages: [prior],
+      initialFileReadState: [['/workspace/keep.ts', { mtime: 777 }]],
       onRecordMessages: async () => {
         h.setMessages([...h.getMessages(), concurrentExtra]);
         throw new Error('EIO_CONCURRENT');
@@ -833,8 +842,10 @@ describe('createSessionShellHistoryController', () => {
       }),
     ).rejects.toThrow('EIO_CONCURRENT');
 
-    expect(h.getMessages()).toContainEqual(concurrentExtra);
-    expect(h.getMessages()).toHaveLength(3);
+    expect(h.getMessages()).toEqual([prior, concurrentExtra]);
+    expect(h.getFileReadStateEntries()).toEqual([
+      ['/workspace/keep.ts', { mtime: 777 }],
+    ]);
   });
 
   it('skips flushBeforePrompt when another prompt is already active', async () => {
@@ -896,5 +907,38 @@ describe('createSessionShellHistoryController', () => {
     ).resolves.toEqual({ sessionId: 'sess-no-writer', injected: true });
     expect(h.getMessages()).toHaveLength(1);
     expect(h.recordedBatches).toHaveLength(1);
+  });
+
+  it('rejects cleanly when ensureRunner or acquireExistingWriter throws', async () => {
+    const h = createHarness();
+    h.ensureRunner.mockImplementationOnce(async () => {
+      throw new Error('EIO_RUNNER');
+    });
+
+    await expect(
+      h.controller.handle({
+        sessionId: 'sess-host-err',
+        command: 'echo runner-fail',
+        output: 'out',
+        exitCode: 0,
+      }),
+    ).rejects.toThrow('EIO_RUNNER');
+    expect(h.getMessages()).toHaveLength(0);
+    expect(h.controller.hasPending('sess-host-err')).toBe(false);
+
+    h.acquireWriter.mockImplementationOnce(async () => {
+      throw new Error('EACCES_WRITER');
+    });
+
+    await expect(
+      h.controller.handle({
+        sessionId: 'sess-host-err',
+        command: 'echo writer-fail',
+        output: 'out',
+        exitCode: 0,
+      }),
+    ).rejects.toThrow('EACCES_WRITER');
+    expect(h.getMessages()).toHaveLength(0);
+    expect(h.controller.hasPending('sess-host-err')).toBe(false);
   });
 });

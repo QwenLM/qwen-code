@@ -18,7 +18,10 @@ export interface SessionCloseHost {
   isLive(sessionId: string): boolean;
   /** Rejects when the transcript cannot be written. */
   persist(sessionId: string): Promise<void>;
-  close(sessionId: string): Promise<void>;
+  close(
+    sessionId: string,
+    options?: { drainTimeoutMs?: number },
+  ): Promise<void>;
   collectHolds?(
     sessionId: string,
     options?: { includeScheduledTasks?: boolean },
@@ -107,6 +110,9 @@ export async function handleSessionClose(
       }
     }
   }
-  await host.close(sessionId);
+  await host.close(
+    sessionId,
+    drainTimeoutMs !== undefined ? { drainTimeoutMs } : undefined,
+  );
   return { sessionId, closed: true };
 }

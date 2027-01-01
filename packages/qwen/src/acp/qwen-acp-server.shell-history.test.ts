@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { AcpServer } from '@qwen-code/cli/acp';
 import {
   PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
@@ -18,6 +19,7 @@ import {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   await disposeCreatedQwenAcpServers();
 });
@@ -69,11 +71,15 @@ function setupShellHistoryServer(options?: {
     close: vi.fn(async () => {}),
   };
 
+  const acquireExistingSessionWriter = vi.fn(
+    async (_request: { sessionId: string; filePath: string }) => writer,
+  );
+
   const config = {
     getSessionId: () => sid,
     getSessionPersistence: () => true,
     getTranscriptStore: () => ({
-      acquireExistingSessionWriter: vi.fn(async () => writer),
+      acquireExistingSessionWriter,
     }),
     getFileHistoryManager: () => ({
       getSnapshots: () => [{ messageId: 'prompt-1' }],
@@ -117,6 +123,7 @@ function setupShellHistoryServer(options?: {
     recordedBatches,
     runner,
     writer,
+    acquireExistingSessionWriter,
     getMessages: () => messages,
     setTurnRunning: (value: boolean) => {
       turnRunning = value;
@@ -187,10 +194,56 @@ describe('QwenAcpServer shell_history wiring', () => {
     expect(h.getMessages()).toHaveLength(1);
   });
 
-  it('flushes idle-pending shell_history before persistSessionCheckpoint on flushOnly transcript read', async () => {
+  it('flushes on commandLifecycle completion thread event and via flushAfterPrompt when prompt completes', async () => {
     const h = setupShellHistoryServer();
 
-    // Queue while busy, then clear busy without invoking onTurnSettled.
+    // 1. Thread event (commandLifecycle completed) triggers onTurnSettled -> flush.
+    h.setTurnRunning(true);
+    await h.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
+      sessionId: h.sid,
+      command: 'echo via-thread-event',
+      output: 'ok',
+      exitCode: 0,
+    });
+    expect(h.recordedBatches).toHaveLength(0);
+
+    h.setTurnRunning(false);
+    (
+      h.server as unknown as {
+        onThreadEvent(id: string, event: Record<string, unknown>): void;
+      }
+    ).onThreadEvent(h.sid, { kind: 'commandLifecycle', state: 'completed' });
+
+    await vi.waitFor(() => {
+      expect(h.recordedBatches).toHaveLength(1);
+    });
+    expect(h.acquireExistingSessionWriter).toHaveBeenCalledWith({
+      sessionId: h.sid,
+      filePath: '/tmp/workspace/session.jsonl',
+    });
+
+    // 2. Prompt completion triggers flushAfterPrompt for a record queued mid-prompt.
+    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementationOnce(async () => {
+      await h.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
+        sessionId: h.sid,
+        command: 'echo mid-prompt',
+        output: 'ok-2',
+        exitCode: 0,
+      });
+      expect(h.recordedBatches).toHaveLength(1);
+      return { stopReason: 'end_turn' as const };
+    });
+
+    await h.server.prompt({
+      sessionId: h.sid,
+      prompt: [{ type: 'text', text: 'run turn' }],
+    });
+    expect(h.recordedBatches).toHaveLength(2);
+  });
+
+  it('flushes idle-pending shell_history before persistSessionCheckpoint on flushOnly transcript read and surfaces errors', async () => {
+    const h = setupShellHistoryServer();
+
     h.setTurnRunning(true);
     await h.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
       sessionId: h.sid,
@@ -211,6 +264,28 @@ describe('QwenAcpServer shell_history wiring', () => {
       'shellHistory.recordMessages',
       'persistSessionCheckpoint',
     ]);
+
+    // Write failure rejects flushOnly instead of reporting checkpoint durability.
+    const hErr = setupShellHistoryServer({
+      onRecordMessages: async () => {
+        throw new Error('ENOSPC_FLUSH_ONLY');
+      },
+    });
+    hErr.setTurnRunning(true);
+    await hErr.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
+      sessionId: hErr.sid,
+      command: 'echo fail-flush-only',
+      output: 'ok',
+      exitCode: 0,
+    });
+    hErr.setTurnRunning(false);
+    await expect(
+      hErr.server.extMethod(SERVE_STATUS_EXT_METHODS.sessionTranscript, {
+        sessionId: hErr.sid,
+        flushOnly: true,
+      }),
+    ).rejects.toThrow('ENOSPC_FLUSH_ONLY');
+    expect(hErr.events).toEqual(['shellHistory.recordMessages']);
   });
 
   it('flushes idle-pending shell_history during prepare_shutdown', async () => {
@@ -237,7 +312,7 @@ describe('QwenAcpServer shell_history wiring', () => {
     expect(h.getMessages()).toHaveLength(2);
   });
 
-  it('rejects prompt with session_busy if flushBeforePrompt times out waiting for kernel idle', async () => {
+  it('waits up to the 5s kernel-idle grace window before rejecting prompt with session_busy, and proceeds if turn settles mid-wait', async () => {
     vi.useFakeTimers();
     const h = setupShellHistoryServer();
 
@@ -249,73 +324,202 @@ describe('QwenAcpServer shell_history wiring', () => {
       exitCode: 0,
     });
 
+    let settled = false;
     const promptOutcome = h.server
       .prompt({
         sessionId: h.sid,
         prompt: [{ type: 'text', text: 'next prompt' }],
       })
       .then(
-        () => undefined,
-        (error: unknown) => error,
+        () => {
+          settled = true;
+          return undefined;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
       );
 
-    await vi.advanceTimersByTimeAsync(5_500);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(200);
     await expect(promptOutcome).resolves.toMatchObject({
       code: -32000,
       data: { errorKind: 'session_busy' },
     });
     expect(h.recordedBatches).toHaveLength(0);
+
+    // Mid-wait settle: turn finishes before deadline -> flushes and proceeds with super.prompt.
+    const superPromptSpy = vi
+      .spyOn(AcpServer.prototype, 'prompt')
+      .mockResolvedValueOnce({ stopReason: 'end_turn' as const });
+    const prompt2 = h.server.prompt({
+      sessionId: h.sid,
+      prompt: [{ type: 'text', text: 'retry after settle' }],
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(superPromptSpy).not.toHaveBeenCalled();
+
+    h.setTurnRunning(false);
+    (
+      h.server as unknown as {
+        onThreadEvent(id: string, event: Record<string, unknown>): void;
+      }
+    ).onThreadEvent(h.sid, { kind: 'commandLifecycle', state: 'completed' });
+
+    await expect(prompt2).resolves.toEqual({ stopReason: 'end_turn' });
+    expect(superPromptSpy).toHaveBeenCalledTimes(1);
+    expect(h.recordedBatches).toHaveLength(1);
   });
 
-  it('rejects busy session/close instead of reporting closed:true when waitForIdle times out or write fails', async () => {
+  it('enforces drainTimeoutMs, requireFlush ordering, and error propagation on both idle and busy session/close', async () => {
     vi.useFakeTimers();
-    const h = setupShellHistoryServer();
 
-    h.setTurnRunning(true);
-    await h.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
-      sessionId: h.sid,
-      command: 'echo stuck-before-close',
-      output: 'out',
-      exitCode: 0,
-    });
-
-    const closeOutcome = h.server
+    // 1. Busy close respects caller's drainTimeoutMs budget (< 5s).
+    const hBudget = setupShellHistoryServer();
+    hBudget.setTurnRunning(true);
+    await hBudget.server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      {
+        sessionId: hBudget.sid,
+        command: 'echo budget-close',
+        output: 'out',
+        exitCode: 0,
+      },
+    );
+    let budgetSettled = false;
+    const budgetOutcome = hBudget.server
       .extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
-        sessionId: h.sid,
+        sessionId: hBudget.sid,
+        drainTimeoutMs: 800,
       })
       .then(
-        () => undefined,
-        (error: unknown) => error,
+        () => {
+          budgetSettled = true;
+          return undefined;
+        },
+        (error: unknown) => {
+          budgetSettled = true;
+          return error;
+        },
       );
-    await vi.advanceTimersByTimeAsync(5_500);
-    await expect(closeOutcome).resolves.toMatchObject({
+    await vi.advanceTimersByTimeAsync(400);
+    expect(budgetSettled).toBe(true);
+    await expect(budgetOutcome).resolves.toMatchObject({
       message:
         'Timed out waiting for session to become idle before flushing shell history',
     });
-    expect(h.manager['close']).not.toHaveBeenCalled();
+    expect(hBudget.manager['close']).not.toHaveBeenCalled();
 
-    // Now test write failure propagation on the busy close branch once the turn settles.
-    const h2 = setupShellHistoryServer({
+    // 2. Busy close propagates persistence failure once interrupted turn settles.
+    const hBusyErr = setupShellHistoryServer({
       onRecordMessages: async () => {
         throw new Error('ENOSPC_BUSY_CLOSE');
       },
     });
-    vi.spyOn(h2.server, 'cancel').mockImplementation(async () => {
-      h2.setTurnRunning(false);
+    vi.spyOn(hBusyErr.server, 'cancel').mockImplementation(async () => {
+      hBusyErr.setTurnRunning(false);
     });
-    h2.setTurnRunning(true);
-    await h2.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
-      sessionId: h2.sid,
-      command: 'echo fail-busy-close',
-      output: 'out',
-      exitCode: 0,
-    });
-
+    hBusyErr.setTurnRunning(true);
+    await hBusyErr.server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      {
+        sessionId: hBusyErr.sid,
+        command: 'echo fail-busy-close',
+        output: 'out',
+        exitCode: 0,
+      },
+    );
     await expect(
-      h2.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
-        sessionId: h2.sid,
+      hBusyErr.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: hBusyErr.sid,
       }),
     ).rejects.toThrow('ENOSPC_BUSY_CLOSE');
-    expect(h2.manager['close']).not.toHaveBeenCalled();
+    expect(hBusyErr.manager['close']).not.toHaveBeenCalled();
+
+    // 3. Idle close without requireFlush also propagates persistence failure.
+    const hIdleErr = setupShellHistoryServer({
+      onRecordMessages: async () => {
+        throw new Error('ENOSPC_IDLE_CLOSE');
+      },
+    });
+    hIdleErr.setTurnRunning(true);
+    await hIdleErr.server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      {
+        sessionId: hIdleErr.sid,
+        command: 'echo fail-idle-close',
+        output: 'out',
+        exitCode: 0,
+      },
+    );
+    hIdleErr.setTurnRunning(false);
+    await expect(
+      hIdleErr.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: hIdleErr.sid,
+      }),
+    ).rejects.toThrow('ENOSPC_IDLE_CLOSE');
+    expect(hIdleErr.manager['close']).not.toHaveBeenCalled();
+
+    // 4. requireFlush: true flushes shell_history ahead of persistSessionCheckpoint.
+    const hReq = setupShellHistoryServer();
+    hReq.setTurnRunning(true);
+    await hReq.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
+      sessionId: hReq.sid,
+      command: 'echo require-flush-close',
+      output: 'ok',
+      exitCode: 0,
+    });
+    hReq.setTurnRunning(false);
+    await expect(
+      hReq.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: hReq.sid,
+        requireFlush: true,
+      }),
+    ).resolves.toEqual({ sessionId: hReq.sid, closed: true });
+    expect(hReq.events).toEqual([
+      'shellHistory.recordMessages',
+      'persistSessionCheckpoint',
+    ]);
+  });
+
+  it('cleans up shell_history state on sessionClosed manager event so a reloaded session flushes immediately', async () => {
+    const h = setupShellHistoryServer();
+    const controller = (
+      h.server as unknown as {
+        sessionShellHistory: {
+          cleanupSession(sessionId: string): void;
+          beginRewind(sessionId: string): Promise<void>;
+        };
+      }
+    ).sessionShellHistory;
+    const cleanupSpy = vi.spyOn(controller, 'cleanupSession');
+
+    // Leave rewinding=true and a pending entry on the session before teardown.
+    await controller.beginRewind(h.sid);
+    await h.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
+      sessionId: h.sid,
+      command: 'echo orphaned',
+      output: 'stale',
+      exitCode: 0,
+    });
+    expect(h.recordedBatches).toHaveLength(0);
+
+    h.live.delete(h.sid);
+    h.emitManagerEvent({ type: 'sessionClosed', sessionId: h.sid });
+    expect(cleanupSpy).toHaveBeenCalledWith(h.sid);
+
+    // Reloading the same session id must not inherit stale rewinding state.
+    h.live.add(h.sid);
+    await h.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
+      sessionId: h.sid,
+      command: 'echo after-reload',
+      output: 'fresh',
+      exitCode: 0,
+    });
+    expect(h.recordedBatches).toHaveLength(1);
+    expect(JSON.stringify(h.recordedBatches[0])).toContain('after-reload');
   });
 });
