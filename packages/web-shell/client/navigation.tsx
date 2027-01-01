@@ -9,6 +9,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,10 @@ import {
 } from 'react';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
+import {
+  hasUnsavedNavigationGuard,
+  runNavigationWithGuard,
+} from './unsaved-navigation-guard';
 import { useOptionalWorkspaceRuntime } from './utils/workspace-context';
 import {
   buildNavigationUrl,
@@ -29,6 +34,9 @@ import {
 } from './utils/navigationUrl';
 
 export type { SettingsScope, WebShellPage } from './utils/navigationUrl';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 export interface WebShellSettingsRouteOptions {
   category?: string;
   scope?: SettingsScope;
@@ -82,6 +90,64 @@ const NavigationContext = createContext<NavigationController | undefined>(
 );
 export const useWebShellNavigation = () => useContext(NavigationContext);
 const STATE_KEY = '__qwenWebShellNavigation';
+
+function historyLocation(fallbackIndex = 0) {
+  const { navigation } = window as Window & {
+    navigation?: { currentEntry?: { index: number } };
+  };
+  const state = window.history.state;
+  const index = navigation?.currentEntry?.index ?? state?.[STATE_KEY]?.index;
+  return {
+    href: window.location.href,
+    state: state as unknown,
+    index: typeof index === 'number' ? index : fallbackIndex,
+  };
+}
+
+type HistoryWriteRecorder = () => void;
+const historyWriteRecorders = new Set<HistoryWriteRecorder>();
+let historyTrackingInstalled = false;
+let nativeHistoryReplaceState: History['replaceState'] = () => undefined;
+let nativeHistoryPushState: History['pushState'] = () => undefined;
+
+function notifyHistoryWrite(): void {
+  for (const record of historyWriteRecorders) record();
+}
+
+const patchedHistoryReplaceState: History['replaceState'] = function (
+  this: History,
+  ...args: Parameters<History['replaceState']>
+) {
+  nativeHistoryReplaceState.apply(this, args);
+  notifyHistoryWrite();
+};
+
+const patchedHistoryPushState: History['pushState'] = function (
+  this: History,
+  ...args: Parameters<History['pushState']>
+) {
+  nativeHistoryPushState.apply(this, args);
+  notifyHistoryWrite();
+};
+
+function installHistoryWriteTracking(): void {
+  if (historyTrackingInstalled) return;
+  nativeHistoryReplaceState = History.prototype.replaceState;
+  nativeHistoryPushState = History.prototype.pushState;
+  History.prototype.replaceState = patchedHistoryReplaceState;
+  History.prototype.pushState = patchedHistoryPushState;
+  historyTrackingInstalled = true;
+}
+
+if (typeof History !== 'undefined') installHistoryWriteTracking();
+
+function trackHistoryWrites(record: HistoryWriteRecorder): () => void {
+  if (!historyTrackingInstalled) installHistoryWriteTracking();
+  historyWriteRecorders.add(record);
+  return () => {
+    historyWriteRecorders.delete(record);
+  };
+}
 
 function sessionTarget(route: SessionUrlTarget): NavigationSessionProps {
   return {
@@ -172,6 +238,7 @@ export function WebShellNavigationBoundary({
   const basePath = normalizeNavigationBasePath(options?.basePath);
   const daemonBaseUrl = useOptionalWorkspaceRuntime()?.baseUrl;
   const sessionMoves = useRef(new Map<string, WorkspaceMoves>());
+  const lastLocationRef = useRef(historyLocation());
   const resolveMovedRoute = useCallback(
     (url: URL, route: WebShellRoute | undefined) => {
       if (route?.page !== 'chat' || !route.sessionId || route.context) {
@@ -196,11 +263,15 @@ export function WebShellNavigationBoundary({
           {
             ...window.history.state,
             [STATE_KEY]: {
+              ...window.history.state[STATE_KEY],
               basePath,
               source: buildNavigationUrl(source, route, basePath).href,
             },
           },
           '',
+        );
+        lastLocationRef.current = historyLocation(
+          lastLocationRef.current.index,
         );
       }
       return sessionTarget(route);
@@ -247,8 +318,16 @@ export function WebShellNavigationBoundary({
   >(undefined);
   const userSessionNavigation = useRef(false);
   const restoringHistory = useRef(false);
+  const rollback = useRef<(() => void) | null>(null);
+  const replayTarget = useRef<string | null>(null);
   const externalKey = JSON.stringify(externalTarget);
   const previousExternalKey = useRef(externalKey);
+  const observedExternalKeyRef = useRef(externalKey);
+  const externalRequestIdRef = useRef(0);
+  const latestExternalRequestRef = useRef({
+    key: externalKey,
+    target: externalTarget,
+  });
 
   const commit = useCallback(
     (
@@ -272,6 +351,7 @@ export function WebShellNavigationBoundary({
           ...(existing && typeof existing === 'object' ? existing : {}),
           [STATE_KEY]: {
             basePath,
+            index: lastLocationRef.current.index + (mode === 'push' ? 1 : 0),
             source:
               route.page !== 'chat'
                 ? buildNavigationUrl(
@@ -292,6 +372,7 @@ export function WebShellNavigationBoundary({
           );
         }
       }
+      lastLocationRef.current = historyLocation();
       const next: NavigationState = {
         route,
         target,
@@ -316,54 +397,127 @@ export function WebShellNavigationBoundary({
     commit(current.current.route, current.current.target, 'replace');
   }, [commit, enabled, readReturnTarget]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!enabled) return;
-    if (previousExternalKey.current !== externalKey) {
-      previousExternalKey.current = externalKey;
-      if (
-        JSON.stringify(sessionRoute(externalTarget)) ===
-          JSON.stringify(sessionRoute(current.current.target)) &&
-        (externalTarget.workspaceCwd === undefined ||
-          externalTarget.workspaceCwd === current.current.target.workspaceCwd)
-      )
-        return;
-      pendingSession.current = { sessionId: externalTarget.sessionId };
-      commit(sessionRoute(externalTarget), externalTarget, 'replace');
-    }
-  }, [commit, enabled, externalKey, externalTarget]);
+    return trackHistoryWrites(() => {
+      lastLocationRef.current = historyLocation(lastLocationRef.current.index);
+    });
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
-    const handlePopState = () => {
-      const url = new URL(window.location.href);
-      const savedRoute = readNavigationUrl(url, basePath);
-      const route = resolveMovedRoute(url, savedRoute);
-      userSessionNavigation.current = false;
-      restoringHistory.current = true;
-      if (!route) return;
-      if (route !== savedRoute) {
-        window.history.replaceState(
-          window.history.state,
-          '',
-          buildNavigationUrl(url, route, basePath),
-        );
+    if (observedExternalKeyRef.current === externalKey) return;
+    observedExternalKeyRef.current = externalKey;
+    const target = externalTarget;
+    const requestKey = externalKey;
+    latestExternalRequestRef.current = { key: requestKey, target };
+    const requestId = ++externalRequestIdRef.current;
+    if (previousExternalKey.current === externalKey) return;
+    if (
+      JSON.stringify(sessionRoute(externalTarget)) ===
+        JSON.stringify(sessionRoute(current.current.target)) &&
+      (externalTarget.workspaceCwd === undefined ||
+        externalTarget.workspaceCwd === current.current.target.workspaceCwd)
+    ) {
+      previousExternalKey.current = externalKey;
+      return;
+    }
+    runNavigationWithGuard(
+      () => {
+        if (externalRequestIdRef.current !== requestId) {
+          const latest = latestExternalRequestRef.current;
+          previousExternalKey.current = latest.key;
+          pendingSession.current = { sessionId: latest.target.sessionId };
+          commit(sessionRoute(latest.target), latest.target, 'replace');
+          return;
+        }
+        previousExternalKey.current = requestKey;
+        pendingSession.current = { sessionId: target.sessionId };
+        commit(sessionRoute(target), target, 'replace');
+      },
+      () => {
+        previousExternalKey.current = latestExternalRequestRef.current.key;
+      },
+    );
+  }, [commit, enabled, externalKey, externalTarget]);
+
+  const popStateHandlerRef = useRef<(event: PopStateEvent) => void>(
+    () => undefined,
+  );
+  const handlePopState = (event: PopStateEvent) => {
+    if (!enabled) return;
+    if (rollback.current) {
+      event.stopImmediatePropagation();
+      const prompt = rollback.current;
+      rollback.current = null;
+      prompt();
+      return;
+    }
+    const previous = lastLocationRef.current;
+    const destination = historyLocation();
+    const replay = replayTarget.current === destination.href;
+    replayTarget.current = null;
+    if (!replay && hasUnsavedNavigationGuard()) {
+      event.stopImmediatePropagation();
+      const delta = destination.index - previous.index;
+      const prompt = () =>
+        runNavigationWithGuard(() => {
+          replayTarget.current = destination.href;
+          window.history.go(delta || -1);
+        });
+      if (delta) {
+        // Return to the existing entry before prompting so Keep preserves both neighbors.
+        rollback.current = prompt;
+        window.history.go(-delta);
+      } else {
+        // Older hosts can supply entries without an index.
+        window.history.pushState(previous.state, '', previous.href);
+        prompt();
       }
-      const target =
-        route.page === 'chat'
-          ? sessionTarget(route)
-          : (readReturnTarget(true) ?? {});
-      const changed =
-        JSON.stringify(sessionRoute(target)) !==
-        JSON.stringify(sessionRoute(current.current.target));
-      pendingSession.current = changed
-        ? { sessionId: target.sessionId }
-        : undefined;
-      restoringHistory.current = changed;
-      commit(route, target, 'replay');
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, [basePath, commit, enabled, readReturnTarget, resolveMovedRoute]);
+      return;
+    }
+    const url = new URL(window.location.href);
+    const savedRoute = readNavigationUrl(url, basePath);
+    const route = resolveMovedRoute(url, savedRoute);
+    userSessionNavigation.current = false;
+    restoringHistory.current = true;
+    if (!route) {
+      lastLocationRef.current = destination;
+      return;
+    }
+    if (route !== savedRoute) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        buildNavigationUrl(url, route, basePath),
+      );
+    }
+    const target =
+      route.page === 'chat'
+        ? sessionTarget(route)
+        : (readReturnTarget(true) ?? {});
+    const changed =
+      JSON.stringify(sessionRoute(target)) !==
+      JSON.stringify(sessionRoute(current.current.target));
+    pendingSession.current = changed
+      ? { sessionId: target.sessionId }
+      : undefined;
+    restoringHistory.current = changed;
+    commit(route, target, 'replay');
+  };
+  useIsomorphicLayoutEffect(() => {
+    popStateHandlerRef.current = handlePopState;
+  });
+  // Register once in the layout phase so this listener is attached before
+  // App's passive popstate listener; Chromium runs same-target listeners in
+  // registration order even when one of them is registered for capture.
+  useIsomorphicLayoutEffect(() => {
+    const listener = (event: PopStateEvent) =>
+      popStateHandlerRef.current(event);
+    window.addEventListener('popstate', listener, { capture: true });
+    return () =>
+      window.removeEventListener('popstate', listener, { capture: true });
+  }, []);
 
   const handleSessionChange = useCallback<
     NonNullable<WebShellProps['onSessionIdChange']>
