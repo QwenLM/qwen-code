@@ -93,6 +93,16 @@ it('only announces the saved confirmation as a status', async () => {
   );
 });
 
+it('reports an unavailable preview instead of staying in loading', async () => {
+  captureWorkflow.mockResolvedValueOnce({ changed: false });
+  await render();
+  const dialog = document.querySelector('[role=alertdialog]')!;
+  expect(dialog.querySelector('[role=alert]')?.textContent).toBe(
+    'Workflow state changed before the action.',
+  );
+  expect(dialog.querySelector('[role=status]')).toBeNull();
+});
+
 it.each([
   [{ changed: false, exists: true }, 'Name already exists. Choose another.'],
   [{ changed: false }, 'Workflow state changed before the action.'],

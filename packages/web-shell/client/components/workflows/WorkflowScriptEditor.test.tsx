@@ -45,6 +45,8 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   connection.status = 'connected';
+  connection.sessionId = 's';
+  connection.supportedCommands.sessionId = 's';
   connection.supportedCommands.workflowToolFeatures.saveCopy = true;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -299,3 +301,56 @@ it('hides the edit entry when the session cannot save copies', async () => {
   expect(host.querySelector('button')).toBeNull();
   expect(host.textContent).toBe('');
 });
+
+it.each(['connection', 'commands'] as const)(
+  'hides the edit entry when the %s identity differs',
+  async (identity) => {
+    if (identity === 'connection') connection.sessionId = 'other';
+    else connection.supportedCommands.sessionId = 'other';
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <WorkflowScriptEditor
+          sessionId="s"
+          initialScript={original.script}
+          original={original}
+        />,
+      ),
+    );
+    expect(host.querySelector('button')).toBeNull();
+    expect(host.textContent).toBe('');
+  },
+);
+
+it.each(['connection', 'commands'] as const)(
+  'disables saving an open draft when the %s identity differs',
+  async (identity) => {
+    if (identity === 'connection') connection.sessionId = 'other';
+    else connection.supportedCommands.sessionId = 'other';
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <WorkflowScriptEditor
+          sessionId="s"
+          initialScript={original.script}
+          original={original}
+          draft={{
+            basePath: original.scriptPath,
+            script: 'return 2',
+            name: 'copy',
+            baseScript: original.script,
+          }}
+        />,
+      ),
+    );
+    const save = Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Save a copy',
+    )!;
+    expect(save.disabled).toBe(true);
+    expect(host.textContent).toContain('Saving copies is unavailable');
+  },
+);

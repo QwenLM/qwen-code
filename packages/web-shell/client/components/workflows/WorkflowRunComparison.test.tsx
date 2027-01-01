@@ -142,6 +142,18 @@ it('shows signed differences and only explicit failures, not prompts or cancella
         status: 'failed',
         startedAt: 1000,
       },
+      {
+        id: 'child-cancelled',
+        workflowName: 'CancelledCall',
+        status: 'cancelled',
+        startedAt: 1000,
+      },
+      {
+        id: 'child-running',
+        workflowName: 'RunningCall',
+        status: 'running',
+        startedAt: 1000,
+      },
     ],
   });
   choose('A', 'a');
@@ -154,7 +166,9 @@ it('shows signed differences and only explicit failures, not prompts or cancella
     ['Agents finished', '2', '2', '0'],
   ]);
   expect(host.textContent).toContain('Lint · Nested');
-  expect(host.textContent).not.toMatch(/Skipped|private/);
+  expect(host.textContent).not.toMatch(
+    /Skipped|private|CancelledCall|RunningCall/,
+  );
   const numericCells = Array.from(
     host.querySelectorAll('tbody tr')[1].querySelectorAll('td'),
   );
@@ -164,6 +178,15 @@ it('shows signed differences and only explicit failures, not prompts or cancella
     'ltr',
   ]);
 });
+it('offers cancelled runs in the comparison picker', () => {
+  render(a, { ...b, id: 'c', status: 'cancelled' });
+  expect(host.querySelector('select')).not.toBeNull();
+  choose('A', 'a');
+  choose('B', 'c');
+  expect(rows()[0].join(' ')).toMatch(/completed.*stopped/i);
+  expect(rows()).toHaveLength(5);
+});
+
 it('updates selected IDs in place and forgets a removed pair even if it returns', () => {
   render(a, b);
   choose('A', 'a');

@@ -73,6 +73,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 const { WorkflowRunsPage } = await import('./WorkflowRunsPage');
+const { clearWorkflowDrafts } = await import('./WorkflowScriptEditor');
 const createViaChatMock = vi.fn();
 const workflowRunStartedMock = vi.fn();
 
@@ -97,6 +98,7 @@ afterEach(() => {
   actionsMock.controlWorkflowTask.mockReset();
   actionsMock.cancelTask.mockReset();
   actionsMock.saveWorkflowCopy.mockReset();
+  clearWorkflowDrafts();
   refreshCommandsMock.mockReset();
   runSavedWorkflowMock.mockReset();
   readSavedWorkflowMock.mockReset();
@@ -699,6 +701,191 @@ describe('WorkflowRunsPage', () => {
         )?.value,
       ).toBe('return 42'),
     );
+  });
+
+  it('keeps a draft after leaving and remounting the page', async () => {
+    const { container } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'kept',
+    );
+    const index = mounted.findIndex((entry) => entry.container === container);
+    const [entry] = mounted.splice(index, 1);
+    act(() => entry.root.unmount());
+    entry.container.remove();
+
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    const toggle = () =>
+      remounted.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show details for deep-review"]',
+      )!;
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        remounted.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    expect(
+      remounted.querySelector<HTMLInputElement>('[data-workflow-detail] input')
+        ?.value,
+    ).toBe('kept');
+    expect(
+      Array.from(remounted.querySelectorAll('button')).some(
+        (item) => item.textContent === 'Close and discard draft',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps a newer draft when an older save resolves after collapse', async () => {
+    const { container, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    const save = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+    await act(async () => button('Save a copy')!.click());
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    await fill(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )!,
+      'return 66',
+    );
+    await act(async () => {
+      save.resolve({ changed: true });
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 66'),
+    );
+  });
+
+  it('retires a discarded persisted draft across remount', async () => {
+    const { container } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'kept',
+    );
+    const detach = (target: HTMLElement) => {
+      const index = mounted.findIndex((entry) => entry.container === target);
+      const [entry] = mounted.splice(index, 1);
+      act(() => entry.root.unmount());
+      entry.container.remove();
+    };
+    detach(container);
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    const openDetail = async (target: HTMLElement) => {
+      await act(async () =>
+        target
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Show details for deep-review"]',
+          )!
+          .click(),
+      );
+    };
+    await openDetail(remounted);
+    await vi.waitFor(() =>
+      expect(
+        remounted.querySelector('[data-workflow-detail] textarea'),
+      ).not.toBeNull(),
+    );
+    await act(async () =>
+      Array.from(remounted.querySelectorAll('button'))
+        .find((item) => item.textContent === 'Close and discard draft')!
+        .click(),
+    );
+    detach(remounted);
+    const third = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 30_000,
+      tasks: [],
+    });
+    await openDetail(third);
+    await vi.waitFor(() =>
+      expect(
+        Array.from(third.querySelectorAll('button')).some(
+          (item) => item.textContent === 'Edit a copy',
+        ),
+      ).toBe(true),
+    );
+    expect(third.querySelector('[data-workflow-detail] textarea')).toBeNull();
+  });
+
+  it('retires a saved draft across remount', async () => {
+    const { container } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    actionsMock.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((item) => item.textContent === 'Save a copy')!
+        .click(),
+    );
+    const index = mounted.findIndex((entry) => entry.container === container);
+    const [entry] = mounted.splice(index, 1);
+    act(() => entry.root.unmount());
+    entry.container.remove();
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    await act(async () =>
+      remounted
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Show details for deep-review"]',
+        )!
+        .click(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        Array.from(remounted.querySelectorAll('button')).some(
+          (item) => item.textContent === 'Edit a copy',
+        ),
+      ).toBe(true),
+    );
+    expect(
+      remounted.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
   });
 
   it('hides the copy editor when the session cannot save copies', async () => {

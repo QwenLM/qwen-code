@@ -7,7 +7,14 @@ import {
   WORKFLOW_NAME_PATTERN,
   WORKFLOW_NAME_MAX_LENGTH,
 } from '@qwen-code/qwen-code-core/agents/workflow-constants.js';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { DaemonSessionSavedWorkflowDetail } from '@qwen-code/sdk/daemon';
 import {
   useActions,
@@ -27,18 +34,60 @@ export interface WorkflowScriptDraft {
   basePath?: string;
 }
 
+// Survives leaving the Workflows view so an unsaved copy draft is not lost.
+let persistedWorkflowDrafts: Record<string, WorkflowScriptDraft> = {};
+const workflowDraftListeners = new Set<() => void>();
+
+function emitWorkflowDrafts() {
+  for (const listener of workflowDraftListeners) listener();
+}
+
+function subscribeWorkflowDrafts(listener: () => void) {
+  workflowDraftListeners.add(listener);
+  return () => {
+    workflowDraftListeners.delete(listener);
+  };
+}
+
+function getPersistedWorkflowDrafts() {
+  return persistedWorkflowDrafts;
+}
+
+export function clearWorkflowDrafts(prefix = '') {
+  if (prefix) {
+    const entries = Object.entries(persistedWorkflowDrafts);
+    const remaining = Object.fromEntries(
+      entries.filter(([key]) => !key.startsWith(prefix)),
+    );
+    if (Object.keys(remaining).length === entries.length) return;
+    persistedWorkflowDrafts = remaining;
+  } else {
+    if (Object.keys(persistedWorkflowDrafts).length === 0) return;
+    persistedWorkflowDrafts = {};
+  }
+  emitWorkflowDrafts();
+}
+
 export function useWorkflowDrafts() {
-  const [drafts, setDrafts] = useState<Record<string, WorkflowScriptDraft>>({});
+  const drafts = useSyncExternalStore(
+    subscribeWorkflowDrafts,
+    getPersistedWorkflowDrafts,
+  );
   return (key: string) => ({
     draft: drafts[key],
     onDraftChange(next: WorkflowScriptDraft | undefined) {
-      setDrafts((current) => {
-        if (next) return { ...current, [key]: next };
-        // A save may finish after the editor closed and another draft opened.
-        if (current[key] !== drafts[key]) return current;
-        const { [key]: _removed, ...remaining } = current;
-        return remaining;
-      });
+      if (next) {
+        if (persistedWorkflowDrafts[key] === next) return;
+        persistedWorkflowDrafts = { ...persistedWorkflowDrafts, [key]: next };
+        emitWorkflowDrafts();
+        return;
+      }
+      if (persistedWorkflowDrafts[key] === undefined) return;
+      // A save may finish after the editor closed and another draft opened.
+      if (drafts[key] !== persistedWorkflowDrafts[key]) return;
+      const { [key]: _removed, ...remaining } = persistedWorkflowDrafts;
+      persistedWorkflowDrafts = remaining;
+      emitWorkflowDrafts();
     },
   });
 }
@@ -168,12 +217,14 @@ export function WorkflowScriptEditor({
   original,
   draft,
   onDraftChange,
+  onBusyChange,
 }: {
   sessionId: string;
   initialScript: string;
   original?: DaemonSessionSavedWorkflowDetail;
   draft?: WorkflowScriptDraft;
   onDraftChange?: (draft: WorkflowScriptDraft | undefined) => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { language, t } = useI18n();
   const text = messages[language];
@@ -210,6 +261,14 @@ export function WorkflowScriptEditor({
   >('idle');
   const hintId = useId();
   const pending = state === 'pending';
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => {
+    onBusyChangeRef.current?.(pending);
+    return () => {
+      if (pending) onBusyChangeRef.current?.(false);
+    };
+  }, [pending]);
   const taken =
     state === 'taken' ||
     (state !== 'saved' &&
@@ -237,6 +296,7 @@ export function WorkflowScriptEditor({
   async function save() {
     if (!connected || !supported || pending || !valid) return;
     setState('pending');
+    onBusyChangeRef.current?.(true);
     try {
       if (original && state !== 'stale') {
         const current = await actions

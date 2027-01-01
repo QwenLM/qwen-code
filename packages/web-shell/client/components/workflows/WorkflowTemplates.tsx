@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
+  clearWorkflowDrafts,
   useWorkflowDrafts,
   WorkflowScriptEditor,
   type WorkflowScriptDraft,
@@ -72,6 +73,8 @@ const editLabels = {
   ar: ['تحرير نسخة', 'تجاهل المسودة'],
 } as const;
 
+let lastTemplateSession: string | undefined;
+
 export function WorkflowTemplates() {
   const { language } = useI18n();
   const { sessionId, supportedCommands } = useConnection();
@@ -82,26 +85,52 @@ export function WorkflowTemplates() {
       ? sessionId
       : undefined;
   const text = messages[language];
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (lastTemplateSession !== editableSession) {
+      lastTemplateSession = editableSession;
+      clearWorkflowDrafts('template:');
+    }
+  }, [editableSession]);
   return (
-    <Dialog>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!busy) setOpen(next);
+      }}
+    >
       <DialogTrigger asChild>
         <Button type="button" variant="outline" size="sm">
           {text.title}
         </Button>
       </DialogTrigger>
-      <TemplateDialog key={editableSession} editableSession={editableSession} />
+      <TemplateDialog
+        key={editableSession}
+        editableSession={editableSession}
+        busy={busy}
+        onBusyChange={setBusy}
+      />
     </Dialog>
   );
 }
 
-function TemplateDialog({ editableSession }: { editableSession?: string }) {
+function TemplateDialog({
+  editableSession,
+  busy,
+  onBusyChange,
+}: {
+  editableSession?: string;
+  busy: boolean;
+  onBusyChange: (busy: boolean) => void;
+}) {
   const { language } = useI18n();
   const text = messages[language];
   type Template = keyof typeof workflowTemplates;
   const [selected, setSelected] = useState<Template>('understand');
   const draftProps = useWorkflowDrafts();
   return (
-    <DialogContent className="grid-cols-1 sm:max-w-2xl">
+    <DialogContent className="grid-cols-1 sm:max-w-2xl" showCloseButton={!busy}>
       <DialogTitle className="pe-8">{text.title}</DialogTitle>
       <DialogDescription>{text.hint}</DialogDescription>
       <div className="flex flex-wrap gap-2">
@@ -112,7 +141,10 @@ function TemplateDialog({ editableSession }: { editableSession?: string }) {
             size="sm"
             variant={id === selected ? 'default' : 'outline'}
             aria-pressed={id === selected}
-            onClick={() => setSelected(id)}
+            disabled={busy}
+            onClick={() => {
+              if (!busy) setSelected(id);
+            }}
           >
             {text[id]}
           </Button>
@@ -120,10 +152,12 @@ function TemplateDialog({ editableSession }: { editableSession?: string }) {
       </div>
       <TemplateSource
         key={selected}
-        {...draftProps(selected)}
+        {...draftProps(`template:${editableSession ?? ''}:${selected}`)}
         sessionId={editableSession}
         source={workflowTemplates[selected]}
         label={text[selected]}
+        busy={busy}
+        onBusyChange={onBusyChange}
       />
     </DialogContent>
   );
@@ -135,12 +169,16 @@ function TemplateSource({
   sessionId,
   draft,
   onDraftChange,
+  busy,
+  onBusyChange,
 }: {
   source: string;
   label: string;
   sessionId?: string;
   draft?: WorkflowScriptDraft;
   onDraftChange: (draft: WorkflowScriptDraft | undefined) => void;
+  busy: boolean;
+  onBusyChange: (busy: boolean) => void;
 }) {
   const { language } = useI18n();
   const [edit, discard] = editLabels[language];
@@ -158,6 +196,7 @@ function TemplateSource({
             initialScript={source}
             draft={draft}
             onDraftChange={onDraftChange}
+            onBusyChange={onBusyChange}
           />
         </div>
       ) : (
@@ -176,8 +215,10 @@ function TemplateSource({
             type="button"
             size="sm"
             variant="outline"
+            disabled={busy}
             aria-expanded={editing}
             onClick={() => {
+              if (busy) return;
               if (editing) onDraftChange(undefined);
               setEditing(!editing);
             }}
@@ -196,6 +237,13 @@ function CopyTemplate({ source }: { source: string }) {
   const [showResult, flash] = useCopiedFlash();
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   return (
     <>
       <span role="status">
@@ -213,10 +261,12 @@ function CopyTemplate({ source }: { source: string }) {
           try {
             await writeClipboardText(source);
           } catch {
-            setFailed(true);
+            if (mounted.current) setFailed(true);
           } finally {
-            flash();
-            setPending(false);
+            if (mounted.current) {
+              flash();
+              setPending(false);
+            }
           }
         }}
       >

@@ -16,7 +16,10 @@ import {
 } from '@qwen-code/qwen-code-core/agents/runtime/workflow-sandbox.js';
 import { workflowModels } from './workflow-run-budget.js';
 import { workflowPreflightError } from '@qwen-code/qwen-code-core/agents/runtime/workflow-preflight.js';
-import { scanWorkflowScriptShape } from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
+import {
+  scanWorkflowDeterminismViolations,
+  scanWorkflowScriptShape,
+} from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
 import {
   resolveWorkflowSizeCaps,
   resolveWorkflowSizeGuidelineSetting,
@@ -60,16 +63,31 @@ export function buildSavedWorkflowPreview(
   config: Config,
   script: string,
 ): ServeSessionSavedWorkflowDetail['preview'] {
-  if (Buffer.byteLength(body) > MAX_WORKFLOW_PREVIEW_BYTES) return undefined;
+  // Keep the refusal even when the expensive shape scan is skipped for size.
+  let error:
+    | 'syntax'
+    | 'agent'
+    | 'parallel'
+    | 'pipeline'
+    | 'determinism'
+    | undefined;
+  try {
+    error = workflowPreflightError(script);
+    if (!error && scanWorkflowDeterminismViolations(body).length > 0) {
+      error = 'determinism';
+    }
+  } catch {
+    error = undefined;
+  }
+  if (Buffer.byteLength(body) > MAX_WORKFLOW_PREVIEW_BYTES) {
+    return error ? { error } : undefined;
+  }
   try {
     const caps = resolveWorkflowSizeCaps(
       config.getWorkflowSizeGuideline?.() ??
         resolveWorkflowSizeGuidelineSetting(undefined),
     );
     const shape = scanWorkflowScriptShape(body);
-    const error =
-      workflowPreflightError(script) ??
-      (shape.determinismViolations.length > 0 ? 'determinism' : undefined);
     return {
       ...(error ? { error } : {}),
       ...(shape.rows.some((row) => row.kind !== 'step')
@@ -83,6 +101,6 @@ export function buildSavedWorkflowPreview(
     };
   } catch {
     // Optional statistics must never invalidate a usable input declaration.
-    return undefined;
+    return error ? { error } : undefined;
   }
 }

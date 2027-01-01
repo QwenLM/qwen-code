@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeWorkflowDeterminismViolations,
+  scanWorkflowDeterminismViolations,
   scanWorkflowScriptShape,
 } from './workflow-script-shape.js';
 
@@ -256,6 +257,21 @@ describe('scanWorkflowScriptShape — determinism', () => {
     );
     expect(shape.determinismViolations).toEqual([]);
     expect(shape.agentCalls).toBe(0);
+  });
+});
+
+describe('scanWorkflowDeterminismViolations', () => {
+  it('matches the shape scan without building rows', () => {
+    const source = script(
+      '// Date.now() and Math.random()',
+      'const a = Math.random() + Date.now()',
+      "const b = new Date() + Date() + Date.parse('x') + Date.UTC(1)",
+      'const t = `template Math.random() ${Date.now()} for ${agent("x")}`',
+      'args.Date.now(); myDate()',
+    );
+    expect(scanWorkflowDeterminismViolations(source)).toEqual(
+      scanWorkflowScriptShape(source).determinismViolations,
+    );
   });
 });
 

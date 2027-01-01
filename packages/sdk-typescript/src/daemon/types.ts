@@ -3891,10 +3891,10 @@ export interface DaemonSessionSavedWorkflowDetail {
   preview?: {
     error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
     fanOut?: boolean;
-    agentCallSites: number;
-    argsMaxDepth: number;
-    warningAgents: number;
-    warningTokens: number;
+    agentCallSites?: number;
+    argsMaxDepth?: number;
+    warningAgents?: number;
+    warningTokens?: number;
     defaultModels?: string[];
   };
   /** Why `meta` is null although a meta block is present. */
@@ -4075,9 +4075,12 @@ export interface DaemonWorkflowCallTrace {
 }
 
 /**
- * Input for starting or saving a workflow. `save-run` takes only `capture`
- * (new name and digest from `preview-run`). A retry or rerun replays the original run's own
- * `args` and `sourceRef`. Mirrors the daemon's `ServeWorkflowActionInput`.
+ * Input for the workflow actions. `run-saved` and `run-saved-with-budget` read
+ * `args` and `sourceRef` (`run-saved-with-budget` also reads `budget`);
+ * `run-script` reads `args`, `sourceRef` and `script`; `preview-run` takes
+ * none; `save-run` reads `capture`; `save-copy` reads `script`. A retry or
+ * rerun replays the original run's own `args` and `sourceRef`. Mirrors the
+ * daemon's `ServeWorkflowActionInput`.
  */
 export interface DaemonWorkflowActionInput {
   capture?: { name: string; digest: string };

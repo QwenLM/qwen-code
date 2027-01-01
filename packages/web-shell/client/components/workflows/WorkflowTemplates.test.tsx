@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act } from 'react';
+import { StrictMode, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
+import { clearWorkflowDrafts } from './WorkflowScriptEditor';
 import { WorkflowTemplates } from './WorkflowTemplates';
 import { workflowTemplates } from './workflow-templates';
 
@@ -55,6 +56,7 @@ async function render(
   sessionId: string,
   saveCopy?: boolean,
   commandsId = sessionId,
+  strict = false,
 ) {
   connection = {
     status: 'connected',
@@ -68,12 +70,13 @@ async function render(
             savedWorkflows: [{ name: 'taken' }],
           },
   };
+  const tree = (
+    <I18nProvider language="en">
+      <WorkflowTemplates />
+    </I18nProvider>
+  );
   await act(async () =>
-    root.render(
-      <I18nProvider language="en">
-        <WorkflowTemplates />
-      </I18nProvider>,
-    ),
+    root.render(strict ? <StrictMode>{tree}</StrictMode> : tree),
   );
 }
 
@@ -85,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  clearWorkflowDrafts();
   vi.unstubAllGlobals();
   expect(actions.runSavedWorkflow).not.toHaveBeenCalled();
   vi.clearAllMocks();
@@ -128,6 +132,25 @@ it('clears copy feedback after the shared flash window', async () => {
   }
 });
 
+it('disables copy and suppresses feedback while the clipboard write is pending', async () => {
+  await render('s');
+  await click('Templates');
+  await click('Copy');
+  expect(status()).toBe('Copied!');
+  const pending = Promise.withResolvers<void>();
+  vi.mocked(writeClipboardText).mockReturnValueOnce(pending.promise);
+  const copy = button('Copy')!;
+  await act(async () => copy.click());
+  expect(button('Copy')!.disabled).toBe(true);
+  expect(status()).toBe('');
+  await act(async () => {
+    pending.resolve();
+    await pending.promise;
+  });
+  expect(button('Copy')!.disabled).toBe(false);
+  expect(status()).toBe('Copied!');
+});
+
 it('focuses the requested draft and saves only an explicit new project copy', async () => {
   await render('s', true);
   await click('Templates');
@@ -167,37 +190,117 @@ async function dismiss() {
   );
 }
 
-it.each([
-  { changed: true, editAgain: false },
-  { changed: false, editAgain: false },
-  { changed: true, editAgain: true },
-])(
-  'only clears the submitted draft after dismissal %j',
-  async ({ changed, editAgain }) => {
-    await render('s', true);
-    await click('Templates');
-    await click('Edit a copy');
-    await fill('input', 'first');
-    await fill('textarea', 'return 11');
-    const save = Promise.withResolvers<{ changed: boolean }>();
-    actions.saveWorkflowCopy.mockReturnValueOnce(save.promise);
-    await click('Save a copy');
-    await dismiss();
-    if (editAgain) {
-      await click('Templates');
-      await fill('textarea', 'return 22');
-      await dismiss();
-    }
-    await act(async () => save.resolve({ changed }));
-    await click('Templates');
-    if (changed && !editAgain) {
-      expect(draft()).toBeNull();
-      expect(source()).toBe(workflowTemplates.understand);
-    } else {
-      expect(draft()?.value).toBe(editAgain ? 'return 22' : 'return 11');
-    }
-  },
-);
+it('blocks dismissal and template switches while a save is in flight', async () => {
+  await render('s', true);
+  await click('Templates');
+  await click('Edit a copy');
+  await fill('input', 'fresh');
+  await fill('textarea', 'return 11');
+  const save = Promise.withResolvers<{ changed: boolean }>();
+  actions.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+  await act(async () => button('Save a copy')!.click());
+  expect(button('Saving…')!.disabled).toBe(true);
+  expect(button('Discard draft')!.disabled).toBe(true);
+  expect(button('Review and verify')!.disabled).toBe(true);
+
+  expect(document.querySelector('[data-slot=dialog-close]')).toBeNull();
+  await act(async () => {
+    draft()!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+  expect(draft()?.value).toBe('return 11');
+  await act(async () => button('Review and verify')!.click());
+  expect(draft()?.value).toBe('return 11');
+
+  await act(async () => save.resolve({ changed: false }));
+  expect(document.querySelector('[role=alert]')?.textContent).toContain(
+    'Save not confirmed',
+  );
+  expect(button('Discard draft')!.disabled).toBe(false);
+  expect(button('Review and verify')!.disabled).toBe(false);
+  expect(document.querySelector('[data-slot=dialog-close]')).not.toBeNull();
+});
+
+it('retires the draft after a successful save', async () => {
+  await render('s', true);
+  await click('Templates');
+  await click('Edit a copy');
+  await fill('input', 'fresh');
+  await fill('textarea', 'return 11');
+  actions.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+  await click('Save a copy');
+  expect(status()).toContain('.qwen/workflows/fresh.js');
+  await click('Review and verify');
+  await click('Understand code');
+  expect(draft()).toBeNull();
+  expect(source()).toBe(workflowTemplates.understand);
+});
+
+it('releases the busy lock when a save rejects', async () => {
+  await render('s', true);
+  await click('Templates');
+  await click('Edit a copy');
+  await fill('input', 'fresh');
+  await fill('textarea', 'return 11');
+  actions.saveWorkflowCopy.mockRejectedValueOnce(new Error('offline'));
+  await click('Save a copy');
+  expect(document.querySelector('[role=alert]')?.textContent).toContain(
+    'Save not confirmed',
+  );
+  expect(button('Discard draft')!.disabled).toBe(false);
+  expect(button('Review and verify')!.disabled).toBe(false);
+});
+
+it('keeps copy feedback under StrictMode', async () => {
+  await render('s', true, 's', true);
+  await click('Templates');
+  await click('Copy');
+  expect(status()).toBe('Copied!');
+  await click('Edit a copy');
+  await fill('input', 'fresh');
+  await fill('textarea', 'return 11');
+  actions.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+  await click('Save a copy');
+  expect(status()).toContain('.qwen/workflows/fresh.js');
+});
+
+it('clears template drafts when the session or capability changes', async () => {
+  await render('s', true);
+  await click('Templates');
+  await click('Edit a copy');
+  await fill('input', 'old');
+  await fill('textarea', 'return 11');
+  await render('next', true);
+  expect(draft()).toBeNull();
+  await render('s', true);
+  expect(draft()).toBeNull();
+  expect(source()).toBe(workflowTemplates.understand);
+  await click('Edit a copy');
+  await fill('input', 'temp');
+  await fill('textarea', 'return 22');
+  await render('s', false);
+  expect(draft()).toBeNull();
+  await render('s', true);
+  expect(draft()).toBeNull();
+  expect(source()).toBe(workflowTemplates.understand);
+});
+
+it('restores a template draft after the dialog host remounts', async () => {
+  await render('s', true);
+  await click('Templates');
+  await click('Edit a copy');
+  await fill('input', 'kept');
+  await fill('textarea', 'return 55');
+  act(() => root.unmount());
+  host.remove();
+  document.body.append(host);
+  root = createRoot(host);
+  await render('s', true);
+  await click('Templates');
+  expect(draft()?.value).toBe('return 55');
+  expect(document.querySelector('input')?.value).toBe('kept');
+});
 
 it('returns focus on Escape and preserves drafts until explicit discard', async () => {
   await render('s', true);

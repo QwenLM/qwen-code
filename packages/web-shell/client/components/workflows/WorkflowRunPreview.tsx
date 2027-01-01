@@ -158,18 +158,22 @@ function Definition({
             ) : (
               <p>{copy.noPhases}</p>
             )}
-            {preview && (
-              <>
-                <p>
-                  {copy.sites}: {preview.agentCallSites} · {copy.depth}:{' '}
-                  {preview.argsMaxDepth}
-                </p>
-                <p>
-                  {copy.warnings}: {preview.warningAgents} agents /{' '}
-                  {preview.warningTokens.toLocaleString(language)} tokens
-                </p>
-              </>
-            )}
+            {preview &&
+              preview.agentCallSites !== undefined &&
+              preview.argsMaxDepth !== undefined &&
+              preview.warningAgents !== undefined &&
+              preview.warningTokens !== undefined && (
+                <>
+                  <p>
+                    {copy.sites}: {preview.agentCallSites} · {copy.depth}:{' '}
+                    {preview.argsMaxDepth}
+                  </p>
+                  <p>
+                    {copy.warnings}: {preview.warningAgents} agents /{' '}
+                    {preview.warningTokens.toLocaleString(language)} tokens
+                  </p>
+                </>
+              )}
             <p>{copy.notice}</p>
           </div>
           <WorkflowPreflight detail={detail}>

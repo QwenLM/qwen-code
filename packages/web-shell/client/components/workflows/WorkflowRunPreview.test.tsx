@@ -194,6 +194,39 @@ describe('saved workflow preview', () => {
     await act(async () => confirm().click());
     expect(run).toHaveBeenCalledExactlyOnceWith('s', false, { maxAgents: 2 });
   });
+  it('blocks a refusal-only preview without requiring statistics', async () => {
+    const dialog = await open({
+      ...detail,
+      preview: { error: 'determinism' },
+    });
+    expect(dialog.querySelector('[role=alert]')?.textContent).toContain('Date');
+    expect(dialog.textContent).not.toContain('Static agent');
+    expect(confirm()).toBeUndefined();
+  });
+  it.each([
+    'agentCallSites',
+    'argsMaxDepth',
+    'warningAgents',
+    'warningTokens',
+  ] as const)(
+    'hides preview statistics when %s is missing',
+    async (missing) => {
+      const preview: Record<string, unknown> = {
+        error: 'determinism',
+        agentCallSites: 2,
+        argsMaxDepth: 64,
+        warningAgents: 15,
+        warningTokens: 1500000,
+      };
+      delete preview[missing];
+      const dialog = await open({ ...detail, preview });
+      expect(dialog.querySelector('[role=alert]')?.textContent).toContain(
+        'Date',
+      );
+      expect(dialog.textContent).not.toContain('Static agent');
+      expect(dialog.textContent).not.toContain('Warnings');
+    },
+  );
   it('keeps drafts only while the input declaration stays the same', async () => {
     const topic = { name: 'topic', type: 'string', default: 'initial' };
     const dialog = await open({ ...detail, inputs: [topic] });

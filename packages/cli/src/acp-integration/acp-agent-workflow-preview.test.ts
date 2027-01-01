@@ -84,6 +84,37 @@ it.each(['Date.now()', 'Math.random()'])(
   },
 );
 
+it.each([
+  ['Date.now()', 'determinism'],
+  ['agent(42)', 'agent'],
+] as const)(
+  'keeps the known %s refusal when the shape scan throws',
+  async (expression, error) => {
+    const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+    scan.mockImplementationOnce(() => {
+      throw new Error('preview unavailable');
+    });
+    const workflow = await readWorkflow(meta + 'return ' + expression);
+    expect(workflow).toMatchObject({ preview: { error } });
+  },
+);
+
+it('keeps determinism refusals for scripts above the preview byte cap', async () => {
+  const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+  const workflow = await readWorkflow(
+    meta + '// ' + '字'.repeat(3000) + '\nreturn Math.random()',
+  );
+  expect(scan).not.toHaveBeenCalled();
+  expect(workflow).toMatchObject({ preview: { error: 'determinism' } });
+});
+
+it('keeps preflight refusals for scripts above the preview byte cap', async () => {
+  const workflow = await readWorkflow(
+    meta + '// ' + '字'.repeat(3000) + '\nreturn await agent(42)',
+  );
+  expect(workflow).toMatchObject({ preview: { error: 'agent' } });
+});
+
 it('keeps loops advisory when clock and random calls are only text', async () => {
   const workflow = await readWorkflow(
     meta + "for (const x of [1, 2]) await agent('Date.now()') // Math.random()",

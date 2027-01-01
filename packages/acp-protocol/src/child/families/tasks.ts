@@ -199,10 +199,10 @@ export interface ServeSessionSavedWorkflowDetail {
   preview?: {
     error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
     fanOut?: boolean;
-    agentCallSites: number;
-    argsMaxDepth: number;
-    warningAgents: number;
-    warningTokens: number;
+    agentCallSites?: number;
+    argsMaxDepth?: number;
+    warningAgents?: number;
+    warningTokens?: number;
     defaultModels?: string[];
   };
   /** Why `meta` is null although a meta block is present. */
@@ -439,13 +439,13 @@ export interface ServeWorkflowCallTrace {
 }
 
 /**
- * Input for the workflow actions. `run-saved`, `run-saved-with-budget` and
- * `run-script` read the start fields below (`args`, `sourceRef`, `budget`,
- * `script`); `preview-run` takes none, `save-run` reads `capture` and
- * `save-copy` reads `script`. The control actions (`pause`, `resume`, `retry`,
- * `rerun`, `delete-history`) ignore it — a retry or rerun replays the original
- * run's own `args` and `sourceRef`, which is what makes it the same run rather
- * than a new one.
+ * Input for the workflow actions. `run-saved` and `run-saved-with-budget` read
+ * `args` and `sourceRef` (`run-saved-with-budget` also reads `budget`);
+ * `run-script` reads `args`, `sourceRef` and `script`; `preview-run` takes
+ * none; `save-run` reads `capture`; `save-copy` reads `script`. The control
+ * actions (`pause`, `resume`, `retry`, `rerun`, `delete-history`) ignore it —
+ * a retry or rerun replays the original run's own `args` and `sourceRef`,
+ * which is what makes it the same run rather than a new one.
  */
 export interface ServeWorkflowActionInput {
   /**

@@ -3718,21 +3718,21 @@ not be written.
 `workflowToolFeatures` in `GET /session/:id/supported-commands` advertises
 `runSavedArgs`, `runSavedBudget`, `saveCopy`, `captureRun`, `retryHistorical`
 and `runScript`. Clients should offer each action or start input only when
-the session advertises the corresponding feature. The flags are capability
-gates, not a guarantee that every unadvertised feature is refused by the
-daemon: `captureRun` and `retryHistorical` are advisory, so `preview-run` and
-`save-run` on SSH or execution-sandbox hosts, and historical `retry` or `rerun`
-on an older daemon (which answers `{"changed": false}`), are still accepted if
-called directly. Clients must not call them without the flag. Untrusted
-folders, SSH hosts and execution sandboxes disable both `saveCopy` and
-`captureRun`; in an untrusted workspace `save-copy`, `preview-run`, and
-`save-run` are refused. `preview-run` and `save-run` require a bound client. A
+the session advertises the corresponding feature. Untrusted folders, SSH
+hosts, and execution sandboxes disable both `saveCopy` and `captureRun`; on
+SSH and execution-sandbox hosts the workflow action method is refused by the
+session method guard, and in an untrusted workspace the workflow action routes
+answer `{"changed": false}` for every action. Clients must not call them
+without the flag. `preview-run` and `save-run` require a bound client; a
 missing client ID returns HTTP 403 (`client_id_required`). Only completed,
 unnamed runs with a script owned by the session can have `captureAvailable` on
-the task. `workflowToolFeatures` also carries `nameOnly`, true when the
-session's model may run named workflows only (`tools.workflowNameOnly`): the
-model's own `script` and `scriptPath` calls are refused. This restriction does
-not apply to user-initiated starts, including `run-script`.
+the task. `retryHistorical` is advisory: an older daemon that does not report
+it answers a history `retry` or `rerun` with `{"changed": false}`, so offer
+those controls for a history entry only when it is reported.
+`workflowToolFeatures` also carries `nameOnly`, true when the session's model
+may run named workflows only (`tools.workflowNameOnly`): the model's own
+`script` and `scriptPath` calls are refused. This restriction does not apply
+to user-initiated starts, including `run-script`.
 
 ### `GET /session/:id/lsp`
 
