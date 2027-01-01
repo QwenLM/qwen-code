@@ -186,10 +186,9 @@ public interface SessionQueryStore {
     public Map<String, TurnSummary> findLatestTurns(String tenantId,
             List<String> sessionIds);
 
-    public default Map<String, SessionSummaryMetrics> findSessionSummaryMetrics(
-            String tenantId, String actorId, List<String> sessionIds) {
-        return Map.of();
-    }
+    /** Batched summary counters for the given Sessions, in one round trip. */
+    public Map<String, SessionSummaryMetrics> findSessionSummaryMetrics(
+            String tenantId, String actorId, List<String> sessionIds);
 
     /**
      * A page of a Session's Turns, newest first: by creation time, then by

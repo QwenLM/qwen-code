@@ -27,7 +27,7 @@
   - `hasRunningBackgroundTasks`：`ACTIVE` 会话在 `ma_session_record` 中存在 `record_kind = 'DOMAIN'`、`domain IN ('child_run', 'monitor_run')`、`task_kind IN ('background_shell', 'monitor', 'child_agent', 'workflow')` 且 `task_state` 不在 `('completed', 'failed', 'cancelled', 'recovery_blocked')` 中时为 `true`（未来新增的非终态默认计入；否则或非活跃会话省略）。
   - `childSessionCount`：按 `actorId` 校验可见性的公开子会话数（`session_kind = 'PUBLIC'`、`status NOT IN ('DELETED', 'IMPORTING')`、`deleted_at IS NULL`、`retired_at IS NULL`，执行 `owner_only` 检查；为 0 时省略）。该谓词刻意对齐子会话准入规则，而非会话列表的完整 workspace 授权子句：子会话继承父会话的 workspace 绑定与 owner key，父会话可见即对同一 actor 可见；若将来出现带独立 workspace 绑定的子会话，计数会略微偏大——对一个计数徽标而言可接受，此处显式记录而不做静默近似。
 - **查询预算（每页 O(1) 常数查询）**：上述 3 项指标在 `AgentSessionQueries.findSessionSummaryMetrics` 中合并为**单条批量 `UNION ALL` SQL**（并按 `SESSION_BATCH` 分片），全部命中既有索引（`idx_ma_user_message_pending`、`uk_ma_session_record_business_key`、`idx_ma_session_parent_child_run`）。每次 `webShellSessions` 仅增加 1 次常数查询（与分页大小无关），不影响公开会话列表查询。
-- **OpenAPI 契约同步**：`info.version` 在 `main` 当前版本之上递增一档（本分支合并 `main` 后从 `1.198.0` 推进到 `1.199.0`），为每个新增字段补充 `description`（含缺省语义与 `retryCount` 取自 `consecutive_failures` 的口径），严格保持文件体积小于 1 MiB，并重新生成 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`。
+- **OpenAPI 契约同步**：`info.version` 在 `main` 当前版本之上递增一档（本分支合并 `main` 后从 `1.199.0` 推进到 `1.200.0`），为每个新增字段补充 `description`（含缺省语义与 `retryCount` 取自 `consecutive_failures` 的口径），严格保持文件体积小于 1 MiB，并重新生成 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`。
 
 ### 2. Web Shell 映射与四处入口统一对齐（`packages/web-shell`）
 
