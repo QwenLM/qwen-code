@@ -75,6 +75,12 @@ import {
   ManagedLifecycleConfirmation,
 } from './ManagedSessionActions';
 import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
+import {
+  ManagedSessionLifecycleStatusBanner,
+  fallbackLifecycleStateFromSummary,
+  lifecycleCodeText,
+  managedSessionStateLabel,
+} from './ManagedSessionLifecycleStatus';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
 import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { downloadManagedSession } from './managed-session-export';
@@ -110,6 +116,7 @@ import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages'
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
+  ManagedGatewayDraftContext,
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
@@ -131,11 +138,15 @@ import {
   type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
+  type ManagedSidebarWorkspaceOrder,
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { useManagedGitCatalog } from './managed-git-session';
-import { useManagedGitDialog } from './use-managed-git-dialog';
+import {
+  ManagedChangesTrigger,
+  useManagedGitDialog,
+} from './use-managed-git-dialog';
 import { useManagedSessionHeaderWorkspaceDisplay } from './ManagedSessionWorkspaceBadges';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
@@ -144,7 +155,11 @@ import {
   ManagedArchivedSessions,
   type ManagedArchivedSessionsStatus,
 } from './ManagedArchivedSessions';
-import { isManagedSessionRunning } from './managed-agent-provider';
+import {
+  canRetryManagedLifecycleOperation,
+  isManagedSessionRunning,
+  isManagedSessionTransitioningLifecycle,
+} from './managed-agent-provider';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import {
   hasAnyManagedRightPanelSurface,
@@ -180,7 +195,7 @@ import {
 import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { validWorkerEnvironment } from './ManagedWorkerEnvironment';
-import { useManagedTasks } from './use-managed-tasks';
+import { useManagedTaskPanel } from './use-managed-task-panel';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
 import { ManagedDiagnosticsPanel } from './ManagedDiagnosticsPanel';
 import { managedDiagnosticStatsToUsageSnapshot } from './managed-usage-stats';
@@ -246,6 +261,7 @@ export function ManagedSessionsPage({
   onWorkspacesChange,
   onSelectSession,
   onOpenSession,
+  onOpenExtensions,
   workspaceId,
   onSelectWorkspace,
   onSessionWorkspaceChange,
@@ -280,6 +296,7 @@ export function ManagedSessionsPage({
     workspaceId?: string,
   ) => void;
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
+  onOpenExtensions?: () => void;
   workspaceId?: string;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
@@ -320,6 +337,7 @@ export function ManagedSessionsPage({
         onWorkspacesChange={onWorkspacesChange}
         onSelectSession={onSelectSession}
         onOpenSession={onOpenSession}
+        onOpenExtensions={onOpenExtensions}
         workspaceId={workspaceId}
         onSelectWorkspace={onSelectWorkspace}
         onSessionWorkspaceChange={onSessionWorkspaceChange}
@@ -456,8 +474,9 @@ function ManagedSessionsContent({
   onWorkspacesChange,
   onSelectSession,
   onOpenSession,
-  workspaceId,
-  onSelectWorkspace,
+  onOpenExtensions,
+  workspaceId: hostWorkspaceId,
+  onSelectWorkspace: onHostSelectWorkspace,
   onSessionWorkspaceChange,
   provider,
   showUpgrade,
@@ -491,6 +510,7 @@ function ManagedSessionsContent({
     workspaceId?: string,
   ) => void;
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
+  onOpenExtensions?: () => void;
   workspaceId?: string;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
@@ -534,6 +554,10 @@ function ManagedSessionsContent({
   const recoveryText = useManagedRecoveryText();
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
+  const gatewayDraft = useContext(ManagedGatewayDraftContext);
+  const workspaceId = gatewayDraft?.workspaceId ?? hostWorkspaceId;
+  const onSelectWorkspace =
+    gatewayDraft?.selectWorkspace ?? onHostSelectWorkspace;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
@@ -543,7 +567,10 @@ function ManagedSessionsContent({
     sessionId,
   );
   const interactive = hostInteractive && !workersNav.page;
-  const [canOpenLibrary, setCanOpenLibrary] = useState(false);
+  const [canOpenLibrary, setCanOpenLibrary] = useState<boolean | undefined>(
+    undefined,
+  );
+  useEffect(() => setCanOpenLibrary(undefined), [provider]);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
@@ -564,6 +591,18 @@ function ManagedSessionsContent({
     recoveryRequestClock,
   );
   const summary = detail.summary;
+  const currentSummary = summary?.sessionId === sessionId ? summary : undefined;
+  // 面板关闭或隐藏保活时不再 3s 轮询任务列表；未结算的取消意图仍需后台对账
+  const [cancelPending, setCancelPending] = useState(false);
+  const { tasks, tasksEnabled, taskPanelOpen, setTaskPanelSession } =
+    useManagedTaskPanel(provider, clientId, sessionId, currentSummary, {
+      denied: !!(
+        detail.signals?.session?.final || detail.signals?.session?.authFailure
+      ),
+      interactive,
+      hostSessionOnly,
+      cancelPending,
+    });
   const deliverablesState = useManagedDeliverables({
     sessionId,
     clientId,
@@ -588,7 +627,7 @@ function ManagedSessionsContent({
         deliverablePanelOpen ? undefined : { sessionId: targetSessionId },
       );
     },
-    [deliverablePanelOpen],
+    [deliverablePanelOpen, setTaskPanelSession],
   );
   const handleTurnOutputOpen = useCallback(
     (request: TurnOutputOpenRequest) => {
@@ -608,7 +647,7 @@ function ManagedSessionsContent({
         });
       }
     },
-    [onRightPanelOpen, sessionId],
+    [onRightPanelOpen, sessionId, setTaskPanelSession],
   );
   useEffect(() => {
     const selectedId = deliverablePanelState?.selectedArtifactId;
@@ -748,25 +787,13 @@ function ManagedSessionsContent({
     if (detail.signals?.session) setDiagnosticsOwner(undefined);
   }, [detail.signals?.session]);
   const [wideTasks, setWideTasks] = useState(false);
-  const [taskPanelSession, setTaskPanelSession] = useState<string>();
-  const currentSummary = summary?.sessionId === sessionId ? summary : undefined;
   const workerEnvironment = validWorkerEnvironment(
     currentSummary?.workerEnvironment,
   );
-  const tasksEnabled = currentSummary?.capabilities.tasks === true;
-  const taskPanelOpen = !!sessionId && taskPanelSession === sessionId;
   const contentGridRef = useRef<HTMLDivElement>(null);
   const { terminalId, ensureTerminalId, clearTerminalId } =
     useManagedTerminalRegistry(provider.storageKey, sessionId);
   const publicChildren = detail.summary?.capabilities.childAgents === true;
-  // 面板关闭或隐藏保活时不再 3s 轮询任务列表；未结算的取消意图仍需后台对账
-  const [cancelPending, setCancelPending] = useState(false);
-  const tasks = useManagedTasks(
-    provider,
-    clientId,
-    sessionId,
-    interactive && ((taskPanelOpen && tasksEnabled) || cancelPending),
-  );
   const [childView, setChildView] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -789,7 +816,7 @@ function ManagedSessionsContent({
   );
   const cancelOutstanding = taskCancel.pendingTaskIds.length > 0;
   const tasksAvailable = Boolean(
-    provider.tasks && (tasksEnabled || cancelOutstanding),
+    provider.tasks && (tasksEnabled || (currentSummary && cancelOutstanding)),
   );
   const environmentAvailable =
     tasksAvailable || !!workerEnvironment || taskPanelOpen;
@@ -815,12 +842,12 @@ function ManagedSessionsContent({
     // instance; without re-running here the observer never attaches. The
     // Worker page hides the pane, so re-measure when it opens or closes.
   }, [sessionId, hostSessionOnly, workersNav.open]);
-  useEffect(() => setTaskPanelSession(undefined), [provider, sessionId]);
   useEffect(() => setDeliverablePanelState(undefined), [provider, sessionId]);
   const [sessions, setSessions] = useState<ManagedAgentSessionSummary[]>([]);
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
+  const [unfilteredTruncated, setUnfilteredTruncated] = useState(false);
   const { gitCatalog, recordGitPage, clearGitCatalog } =
     useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
@@ -1190,12 +1217,15 @@ function ManagedSessionsContent({
   }, [markSessionClosed, markSessionEnded]);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
+  const standaloneListScrollRef = useRef<HTMLDivElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const shellRequest = useRef<AbortController | undefined>(undefined);
   const listLifetime = useRef<AbortController | undefined>(undefined);
   const listBusy = useRef(false);
   const selection = useRef(sessionId);
   selection.current = sessionId;
+  const gatewayDraftId = useRef(workspaceId);
+  gatewayDraftId.current = gateway ? workspaceId : undefined;
   const composerVisible = Boolean(
     (!hostSessionOnly || !!sessionId) &&
       (hostSessionOnly ||
@@ -1261,18 +1291,6 @@ function ManagedSessionsContent({
   const [gitWorkspaces, setGitWorkspaces] = useState<ManagedAgentWorkspace[]>(
     [],
   );
-  const git = useManagedGitDialog({
-    workspaces: gitWorkspaces,
-    provider,
-    workspaceId,
-    sessionId,
-    interactive: hostInteractive,
-    summary: filesSummary,
-    findSession: (id) =>
-      lifecycleSummaries.find((s) => s.sessionId === id) ??
-      unfilteredSessions.find((s) => s.sessionId === id),
-    catalog: { rows: gitCatalog, clientId },
-  });
   const lifecycle = useManagedSessionLifecycle(
     provider,
     clientId,
@@ -1408,10 +1426,21 @@ function ManagedSessionsContent({
                     : 0
             ]) ?? summary.failure.message)
     : undefined;
+  const currentLifecycleState =
+    (sessionId ? lifecycle.states[sessionId] : undefined) ??
+    fallbackLifecycleStateFromSummary(summary);
+  const sessionTransitioningLifecycle = isManagedSessionTransitioningLifecycle(
+    summary,
+    currentLifecycleState,
+  );
   const recoveryError =
     recovery.value &&
     recovery.value.state !== 'ready' &&
-    recovery.value.reasonCode !== 'turn_active'
+    recovery.value.reasonCode !== 'turn_active' &&
+    !(
+      recovery.value.reasonCode === 'session_not_active' &&
+      sessionTransitioningLifecycle
+    )
       ? recoveryText(
           recovery.value.reasonCode === 'session_not_active'
             ? 'managed.recovery.explanation.ended'
@@ -2081,6 +2110,7 @@ function ManagedSessionsContent({
       setSessions([]);
       if (catalogChanged) {
         setUnfilteredSessions([]);
+        setUnfilteredTruncated(false);
         clearGitCatalog();
       }
       setSettledListQuery('');
@@ -2111,7 +2141,10 @@ function ManagedSessionsContent({
               : mergeManagedSessionCatalog(current, page.sessions),
           );
           recordGitPage(page.sessions);
-          if (!listTitleQuery) setUnfilteredSessions(page.sessions);
+          if (!listTitleQuery) {
+            setUnfilteredSessions(page.sessions);
+            setUnfilteredTruncated(Boolean(page.nextCursor));
+          }
           setSearchState({
             matches: page.searchMatches,
             truncated: page.truncated,
@@ -2316,6 +2349,7 @@ function ManagedSessionsContent({
         ).values(),
       ]);
       if (!listTitleQuery) {
+        setUnfilteredTruncated(Boolean(page.nextCursor));
         setUnfilteredSessions((current) => [
           ...new Map(
             [
@@ -3090,10 +3124,11 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
-  function goHome() {
+  function goHome(targetWorkspaceId?: string) {
     workersNav.close();
     approvals.cancelInboxFocus();
-    onSelectSession(undefined);
+    if (targetWorkspaceId) onSelectWorkspace?.(targetWorkspaceId);
+    else onSelectSession(undefined);
     setError(undefined);
     if (gateway) {
       setSidebarOpen(false);
@@ -3103,7 +3138,8 @@ function ManagedSessionsContent({
   }
 
   function newSession() {
-    goHome();
+    if (gateway && gatewayDraft?.workspaceId) goHome(gatewayDraft.workspaceId);
+    else goHome();
     setText('');
   }
 
@@ -3124,7 +3160,17 @@ function ManagedSessionsContent({
   const retrySearch = useCallback(() => {
     setListRevision((current) => current + 1);
   }, []);
+  const [managedWorkspaceOrder, setManagedWorkspaceOrder] =
+    useState<ManagedSidebarWorkspaceOrder>();
   const grouped = (home || gateway) && provider.workspaceBinding;
+  const sidebarSessionTitles = useMemo(
+    () =>
+      lifecycleSummaries.map((item) => ({
+        sessionId: item.sessionId,
+        title: item.title,
+      })),
+    [lifecycleSummaries],
+  );
   const {
     navigationSessions,
     workspaceLabelMap,
@@ -3148,6 +3194,14 @@ function ManagedSessionsContent({
     onRetrySearch: retrySearch,
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
+    workspaceOrder:
+      grouped && managedWorkspaceOrder?.scope === provider.storageKey
+        ? managedWorkspaceOrder
+        : undefined,
+    activeWorkspaceCwdRelative: summary?.workspace?.cwdRelative,
+    activeSessionTitle: summary?.title,
+    artifactLibraryAvailable: grouped ? canOpenLibrary : false,
+    sessionTitles: sidebarSessionTitles,
   });
   const recordWorkspaces = useCallback(
     (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
@@ -3156,12 +3210,32 @@ function ManagedSessionsContent({
     },
     [handleKnownWorkspacesChange],
   );
+  const git = useManagedGitDialog({
+    workspaces: gitWorkspaces,
+    workspaceLabels: workspaceLabelMap,
+    provider,
+    workspaceId,
+    sessionId,
+    interactive: hostInteractive,
+    summary: filesSummary,
+    findSession: (id) =>
+      lifecycleSummaries.find((s) => s.sessionId === id) ??
+      unfilteredSessions.find((s) => s.sessionId === id),
+    catalog: { rows: gitCatalog, clientId },
+  });
   const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
     summary,
+    lifecycleState: currentLifecycleState,
     workspaceLabelMap,
     showManagedSessionHeader,
   });
 
+  const inArchiveState = (session: ManagedAgentSessionSummary) =>
+    !provider.lifecycle ||
+    (session.lifecycleStatus === 'archived') === (archiveState === 'archived');
+  const catalogSessions = grouped
+    ? unfilteredSessions.filter(inArchiveState)
+    : [];
   const navigation = (
     <nav
       ref={sessionsNavRef}
@@ -3194,15 +3268,7 @@ function ManagedSessionsContent({
             ['failed', 'unconfirmed'].includes(state.status) && (
               <span>{t('managed.lifecycle.archiveIncomplete')}</span>
             )}
-          {state.code && (
-            <span>
-              {state.code === 'turn_active'
-                ? t('managed.lifecycle.stopFirst')
-                : state.code === 'storage_unavailable'
-                  ? t('managed.lifecycle.storageUnavailable')
-                  : state.code}
-            </span>
-          )}
+          {state.code && <span>{lifecycleCodeText(state.code, t)}</span>}
           {state.code === 'turn_active' && (
             <Button
               variant="outline"
@@ -3228,13 +3294,9 @@ function ManagedSessionsContent({
           {state.canConfirm &&
             !state.busy &&
             (state.status !== 'failed' ||
-              lifecycleSummaries.some(
-                (session) =>
-                  session.sessionId === id &&
-                  (session.capabilities.sessionClose ||
-                    session.capabilities.sessionDelete ||
-                    session.capabilities.sessionArchive ||
-                    session.capabilities.sessionUnarchive),
+              canRetryManagedLifecycleOperation(
+                lifecycleSummaries.find((session) => session.sessionId === id),
+                state,
               )) && (
               <Button
                 variant="outline"
@@ -3317,18 +3379,15 @@ function ManagedSessionsContent({
       )}
       {grouped ? (
         <ManagedWorkspaceNavigation
+          sessionsTruncated={unfilteredTruncated}
+          overviewSessions={catalogSessions}
           provider={provider}
           clientId={clientId}
-          sessions={(gateway || onSidebarSnapshotChange
-            ? unfilteredSessions
-            : navigationSessions
-          ).filter(
-            (session) =>
-              !provider.lifecycle ||
-              (archiveState === 'archived'
-                ? session.lifecycleStatus === 'archived'
-                : session.lifecycleStatus !== 'archived'),
-          )}
+          sessions={
+            gateway || onSidebarSnapshotChange
+              ? catalogSessions
+              : navigationSessions.filter(inArchiveState)
+          }
           renderSessionActions={(session) => sessionActions(session, true)}
           sessionId={sessionId}
           workspaceId={workspaceId}
@@ -3336,6 +3395,13 @@ function ManagedSessionsContent({
           mixed={home && sidebarHostFilters?.mixed === true}
           workspaceTargets={
             home ? sidebarHostFilters?.workspaceTargets : undefined
+          }
+          hostReorder={home ? sidebarHostFilters?.workspaceReorder : undefined}
+          scrollContainerRef={
+            gateway ? standaloneListScrollRef : sessionsNavRef
+          }
+          onWorkspaceOrderChange={
+            onSidebarSnapshotChange ? setManagedWorkspaceOrder : undefined
           }
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
@@ -3355,22 +3421,37 @@ function ManagedSessionsContent({
             sidebarHostFilters?.onWorkspaceRemoved?.(id);
             setListRevision((value) => value + 1);
             setPickerRevision((value) => value + 1);
-            if (activeManagedWorkspaceId === id) {
+            // Clearing the draft target would rebind its input to the default.
+            if (activeManagedWorkspaceId === id && (!gateway || sessionId)) {
               onSessionWorkspaceChange?.(null);
               onSelectSession(undefined);
             }
           }}
-          onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
+          onSelectWorkspace={
+            gateway && onSelectWorkspace
+              ? goHome
+              : workersNav.leave(onSelectWorkspace)
+          }
           onClearWorkspace={handleClearWorkspace}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
-          onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
+          onArtifactLibraryChange={
+            gateway || onSidebarSnapshotChange ? setCanOpenLibrary : undefined
+          }
           onOpenArtifactLibrary={
             hostInteractive
               ? (workspaceId, label) => {
                   workersNav.close();
                   setArtifactLibraryWorkspace({ workspaceId, label });
                 }
+              : undefined
+          }
+          onOpenExtensions={
+            hostInteractive &&
+            sessionId &&
+            summary?.sessionId === sessionId &&
+            summary.workspace?.workspaceId === workspaceId
+              ? workersNav.leave(onOpenExtensions)
               : undefined
           }
           onOpenGit={workersNav.leave(git.openGit)}
@@ -3435,11 +3516,10 @@ function ManagedSessionsContent({
                       {current.title || session.sessionId}
                     </span>
                     <span className="block text-xs text-muted-foreground">
-                      {t(
-                        current.lifecycleStatus &&
-                          current.lifecycleStatus !== 'active'
-                          ? `managed.sessionState.${current.lifecycleStatus}`
-                          : `managed.phase.${current.phase}`,
+                      {managedSessionStateLabel(
+                        current,
+                        lifecycle.states[current.sessionId],
+                        t,
                       )}
                     </span>
                   </span>
@@ -3743,6 +3823,13 @@ function ManagedSessionsContent({
           </Button>
           <div className="flex flex-wrap items-center gap-2">
             {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
+            {!summary && interactive && (
+              <ManagedChangesTrigger
+                action={git.conversationChanges}
+                className={pageStyles.emptyStateAction}
+                onOpen={workersNav.leave(git.conversationChanges?.open)}
+              />
+            )}
             {!summary && (
               <button
                 type="button"
@@ -3845,6 +3932,13 @@ function ManagedSessionsContent({
         >
           {!summary && (home || gateway) && (
             <div className={pageStyles.emptyStateChrome}>
+              {interactive && (
+                <ManagedChangesTrigger
+                  action={git.conversationChanges}
+                  className={pageStyles.emptyStateAction}
+                  onOpen={workersNav.leave(git.conversationChanges?.open)}
+                />
+              )}
               {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
               <button
                 type="button"
@@ -3897,6 +3991,11 @@ function ManagedSessionsContent({
                 })}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={environmentAvailable}
+                environmentLabel={
+                  tasksAvailable && !workerEnvironment
+                    ? t('managed.tasks.title')
+                    : undefined
+                }
                 onToggleEnvironment={() => {
                   if (!taskPanelOpen) {
                     setDeliverablePanelState(undefined);
@@ -3939,6 +4038,13 @@ function ManagedSessionsContent({
                   <>
                     {(home || gateway) && showUpgrade && (
                       <ManagedUpgrade actionsEnabled={interactive} />
+                    )}
+                    {interactive && (
+                      <ManagedChangesTrigger
+                        action={git.conversationChanges}
+                        className={actionClassName}
+                        onOpen={workersNav.leave(git.conversationChanges?.open)}
+                      />
                     )}
                     {interactive && terminalAvailable && (
                       <button
@@ -4041,6 +4147,15 @@ function ManagedSessionsContent({
               )}
             </div>
           )}
+          {sessionId && currentLifecycleState && (
+            <ManagedSessionLifecycleStatusBanner
+              state={currentLifecycleState}
+              summary={summary}
+              interactive={interactive}
+              onCancel={() => void cancel()}
+              onConfirm={() => lifecycle.confirm(sessionId)}
+            />
+          )}
           {provider.workspaceBinding &&
             (!sessionId || workspaceCreationOpen) && (
               <WorkspaceBindingCreator
@@ -4056,9 +4171,12 @@ function ManagedSessionsContent({
                 onGitSelection={git.onGitSelection}
                 clientId={clientId}
                 workspaceId={workspaceId}
+                guardedWorkspaceRef={gatewayDraft?.guardedWorkspaceRef}
                 onSelectWorkspace={
                   !sessionId
-                    ? (onSessionWorkspaceChange ?? onSelectWorkspace)
+                    ? (gatewayDraft?.confirmWorkspace ??
+                      onSessionWorkspaceChange ??
+                      onSelectWorkspace)
                     : undefined
                 }
                 interactive={interactive}
@@ -4075,6 +4193,11 @@ function ManagedSessionsContent({
                 onCreated={(createdId, createdWorkspaceId) => {
                   setListRevision((current) => current + 1);
                   notifyManagedWorkspaceRefresh(provider.storageKey);
+                  if (
+                    gatewayDraftId.current &&
+                    gatewayDraftId.current !== createdWorkspaceId
+                  )
+                    return;
                   onSelectSession(createdId, createdWorkspaceId);
                 }}
                 onAbandoned={() => setListRevision((current) => current + 1)}
@@ -4444,15 +4567,22 @@ function ManagedSessionsContent({
                         <ManagedComposerStatus notice={composerStatus.notice} />
                       </div>
                     )}
-                    {userMessages.snapshot && (
-                      <ManagedUserMessageQueue
-                        key={sessionId}
-                        snapshot={userMessages.snapshot}
-                        command={userMessages.command}
-                        active={active}
-                        docked
-                      />
-                    )}
+                    {userMessages.snapshot &&
+                      (!(
+                        sessionEnded ||
+                        sessionTransitioningLifecycle ||
+                        (summary?.lifecycleStatus !== undefined &&
+                          summary.lifecycleStatus !== 'active')
+                      ) ||
+                        userMessages.snapshot.messages.length > 0) && (
+                        <ManagedUserMessageQueue
+                          key={sessionId}
+                          snapshot={userMessages.snapshot}
+                          command={userMessages.command}
+                          active={active}
+                          docked
+                        />
+                      )}
                   </>
                 }
                 commands={[
@@ -5040,7 +5170,18 @@ function ManagedSessionsContent({
           <ManagedTaskPanel
             workerEnvironment={workerEnvironment}
             tasksAvailable={tasksAvailable}
-            key={`${provider.storageKey}:${sessionId}`}
+            key={JSON.stringify([
+              provider.storageKey,
+              clientId,
+              activeManagedWorkspaceId,
+              sessionId,
+            ])}
+            targetProvider={
+              hostSessionOnly || !tasksEnabled || listError
+                ? undefined
+                : provider
+            }
+            catalogRevision={listRevision}
             wide={wideTasks}
             tasks={tasks}
             waitingSessions={childApprovalSessions}
@@ -5139,6 +5280,11 @@ function ManagedSessionsContent({
               onTerminalReleased={clearTerminalId}
               restoreFocus={restoreOutputFocus}
               buildTraceUrl={buildTraceUrl}
+              onOpenChanges={
+                interactive && git.conversationChanges
+                  ? workersNav.leave(git.conversationChanges.open)
+                  : undefined
+              }
             />
           )}
         {provider.sideQueries && (
@@ -5213,6 +5359,7 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       mobileTriggerRef={sidebarTrigger}
+      listScrollRef={standaloneListScrollRef}
       navigation={navigation}
       primaryNavigation={
         <ManagedGatewayNavigation
@@ -5223,7 +5370,7 @@ function ManagedSessionsContent({
           workspace={summary?.workspace}
           workspaceLabels={workspaceLabelMap}
           openPullRequests={githubPrs.openWorkspace}
-          onHome={goHome}
+          onHome={() => goHome()}
           onSessions={() => {
             workersNav.close();
             setTitleQuery(undefined);

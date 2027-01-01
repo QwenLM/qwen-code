@@ -5,6 +5,7 @@
  */
 
 import {
+  FileDiffIcon,
   FolderIcon,
   GaugeIcon,
   LayersIcon,
@@ -159,6 +160,8 @@ export interface ManagedRightPanelProps {
   onTerminalReleased?: () => void;
   /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
   buildTraceUrl?: TraceUrlBuilder;
+  /** Opens the existing read-only workspace Git change view for this session. */
+  onOpenChanges?: (trigger: HTMLButtonElement | null) => void;
 }
 
 function fallbackTerminalId(): string {
@@ -200,12 +203,14 @@ export function ManagedRightPanel({
   ensureTerminalId,
   onTerminalReleased,
   buildTraceUrl,
+  onOpenChanges,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
   const isRtl = languageDirection(language) === 'rtl';
   const diagnosticsText = useManagedDiagnosticsText();
   const canDock = useIsLargeScreen('(min-width: 1001px)') && !floating;
   const fallbackContainerRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const localLayout = useManagedRightPanelLayout({
     containerRef: fallbackContainerRef,
     interactive,
@@ -690,23 +695,48 @@ export function ManagedRightPanel({
   // Unlike the daemon add menu (which opens fresh tabs and hides open kinds),
   // managed entries focus-or-open idempotently, so every available
   // contribution stays listed.
-  const menuEntries: RightPanelMenuEntry[] = contributions.map(
-    (contribution) => ({
+  const changesIcon = (
+    <FileDiffIcon className={shellStyles.tabIconSvg} strokeWidth={1.6} />
+  );
+  const changesHint = `${t('branchPicker.label')} · ${t('sidebar.workspaceDiff')} (${t('sidebar.workspaceReadOnly')})`;
+  const menuEntries: RightPanelMenuEntry[] = [
+    ...contributions.map((contribution) => ({
       key: contribution.kind,
       icon: contribution.icon,
       label: contribution.title,
       onSelect: () => openTab(contribution.kind, undefined, true),
-    }),
-  );
-  const emptyActions: RightPanelEmptyAction[] = contributions.map(
-    (contribution) => ({
+    })),
+    ...(onOpenChanges
+      ? [
+          {
+            key: 'changes',
+            icon: changesIcon,
+            label: t('gitDiff.title'),
+            onSelect: () => onOpenChanges(menuTriggerRef.current),
+          },
+        ]
+      : []),
+  ];
+  const emptyActions: RightPanelEmptyAction[] = [
+    ...contributions.map((contribution) => ({
       key: contribution.kind,
       icon: contribution.icon,
       title: contribution.title,
       hint: contribution.hint,
       onSelect: () => openTab(contribution.kind, undefined, true),
-    }),
-  );
+    })),
+    ...(onOpenChanges
+      ? [
+          {
+            key: 'changes',
+            icon: changesIcon,
+            title: t('gitDiff.title'),
+            hint: changesHint,
+            onSelect: () => onOpenChanges(null),
+          },
+        ]
+      : []),
+  ];
   const activeTab =
     visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
 
@@ -751,6 +781,7 @@ export function ManagedRightPanel({
       onSelectTab={selectTab}
       onCloseTab={closeTab}
       menuEntries={menuEntries}
+      menuTriggerRef={menuTriggerRef}
       emptyActions={emptyActions}
       variant={canDock ? 'docked' : 'drawer'}
       panelWidth={

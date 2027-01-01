@@ -141,6 +141,11 @@ public final class WorkspaceExecutionProfile {
                 && CAPABILITY_DIGEST.equals(request.getScope().getCapabilityDigest());
     }
 
+    /** Profile eligibility for an individually confirmed release. Ownership and idleness are checked under lock. */
+    public static boolean supportsIndividualExternalRelease(RuntimeProvisionRequest request) {
+        return isSessionFilesRequest(request) || isExternalShellRequest(request);
+    }
+
     /** Saved identity only; this predicate never admits execution or replacement provisioning. */
     public static boolean isExternalWorkspaceRetirementRequest(RuntimeProvisionRequest request) {
         return request != null

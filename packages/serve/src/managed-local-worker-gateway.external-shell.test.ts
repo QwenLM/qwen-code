@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectManagedLocalOpsStatus } from './managed-local-diagnostics.js';
 import {
   assertExternalWorkspaceShellApprovalMode,
@@ -25,6 +25,7 @@ import {
   buildManagedLocalWorkerGatewayChildEnv,
   fetchManagedLocalOpsDetail,
   formatManagedLocalOpsDetail,
+  prepareManagedStartChildEnv,
 } from './support/commands/daemon-managed.js';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import type { DaemonDiscoveryRecord } from './daemon-discovery.js';
@@ -47,6 +48,63 @@ function sampleState(): ManagedLocalState {
 }
 
 describe('managed-local external-workspace Shell opt-in', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([false, true])(
+    'keeps inherited external user and terminal grants out of daemon-managed Java startup (model Shell: %s)',
+    async (modelShell) => {
+      const aliases = [
+        'QWEN_MANAGEDAGENT_RUNTIMEBROKER_EXTERNALUSERSHELL',
+        'qwen.managed-agent.runtime-broker.external-user-shell',
+        'QWEN_MANAGEDAGENT_RUNTIMEBROKER_EXTERNALWEBTERMINAL',
+        'qwen.managed-agent.runtime-broker.externalWebTerminal',
+        'QWEN_MANAGED_AGENT_EXTERNAL_WEB_TERMINAL',
+        'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_USER_SHELL',
+      ];
+      const child: NodeJS.ProcessEnv = {
+        ...Object.fromEntries(aliases.map((key) => [key, 'true'])),
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:8780',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL: 'http://127.0.0.1:8781',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: 'provider-test-token',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL: String(modelShell),
+      };
+      await prepareManagedStartChildEnv(
+        child,
+        { managed: true, managedOnly: true, effectiveDataDir: '/private/data' },
+        undefined,
+      );
+      for (const [key, value] of Object.entries(child)) vi.stubEnv(key, value);
+      const config = resolveManagedLocalWorkerGatewayConfig({}, child);
+      if (config.mode !== 'external') throw new Error('expected external mode');
+      const java = managedLocalJavaEnvironment(
+        sampleState(),
+        '/private/data',
+        { java: '/java', serverJar: '/server.jar', cliEntry: '/cli.js' },
+        [],
+        'default',
+        undefined,
+        undefined,
+        {
+          externalWorkspaceCompanionEnabled: true,
+          externalWorkspaceShellEnabled: config.externalShell,
+        },
+      );
+      expect(aliases.filter((key) => key in java)).toEqual([]);
+      const spring = JSON.parse(java['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >;
+      expect(spring).toMatchObject({
+        'qwen.managed-agent.runtime-broker.web-terminal': true,
+        'qwen.managed-agent.runtime-broker.external-user-shell': false,
+        'qwen.managed-agent.runtime-broker.external-web-terminal': false,
+      });
+      expect(
+        spring['qwen.managed-agent.harness.external-workspace-shell-enabled'],
+      ).toBe(modelShell ? true : undefined);
+    },
+  );
+
   it('defaults externalShell to off for both spawn and external worker gateways', () => {
     const spawnCfg = resolveManagedLocalWorkerGatewayConfig(
       { dataDirectory: '/tmp/managed-local' },
@@ -175,6 +233,9 @@ describe('managed-local external-workspace Shell opt-in', () => {
     });
     expect(
       overlayEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
+    ).toBe('true');
+    expect(
+      overlayEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
     ).toBe('true');
     expect(
       overlayEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED'],
