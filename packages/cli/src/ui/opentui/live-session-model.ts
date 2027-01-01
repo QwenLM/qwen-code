@@ -30,6 +30,7 @@ import type {
   ArenaAgentCardData,
   CompressionProps,
   HistoryItemInfo,
+  HistoryItemWarning,
   HistoryItem as CanonicalHistoryItem,
   HistoryItemWithoutId as CanonicalHistoryItemWithoutId,
 } from '../types.js';
@@ -111,11 +112,15 @@ export type LiveErrorItem = {
   hint?: string;
 };
 
-/** Warning block (ink user_prompt_submit_blocked: no prefix, warning color). */
+/** Warning block in the warning color; a block with its own leading marker
+ * (ink user_prompt_submit_blocked's `✕`) renders without the warning triangle.
+ * `presentation: 'startup-warning'` marks a startup notice rendered as the
+ * compact one-line warning row. */
 export type LiveWarningItem = {
   kind: 'warning';
   id: string;
   text: string;
+  presentation?: HistoryItemWarning['presentation'];
 };
 
 /** Retry countdown (ink startRetryCountdown): two rows — the retry error
@@ -566,7 +571,12 @@ function foldLiveEventData(
     case 'warning': {
       if (last?.kind === 'assistant' && last.streaming)
         items[items.length - 1] = { ...last, streaming: false };
-      items.push({ kind: 'warning', id: nid('warn'), text: ev.text });
+      items.push({
+        kind: 'warning',
+        id: nid('warn'),
+        text: ev.text,
+        ...(ev.presentation ? { presentation: ev.presentation } : {}),
+      });
       return items;
     }
     case 'retry-countdown': {
@@ -1215,7 +1225,11 @@ function retainNativeCanonicalHistory(
       source = stamp({ type: 'error', text: event.text, hint: event.hint });
       break;
     case 'warning':
-      source = stamp({ type: 'warning', text: event.text });
+      source = stamp({
+        type: 'warning',
+        text: event.text,
+        ...(event.presentation ? { presentation: event.presentation } : {}),
+      });
       break;
     case 'compaction':
       source = stamp({ type: 'compression', compression: event.compression });
