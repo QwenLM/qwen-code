@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
+import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -65,6 +66,61 @@ class WorkspaceRuntimeResolverTest {
         assertThat(resolved.scope().getIsolationClass()).isEqualTo("session");
         verify(authority).authorizeExternal(session, null);
         verify(authority, never()).authorize(session);
+    }
+
+    @Test
+    void capabilitiesAnswerTheProjectDirectoryOfAWorktree() {
+        String worktree = ".qwen-managed-worktrees/id/queries";
+        var saved = new ContextBinding("tenant", "workspace", 7, "workspace", worktree,
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 3);
+        when(session.workspace()).thenReturn(saved);
+        when(authority.isExternal(saved)).thenReturn(true);
+        when(sessions.projectRelative("tenant", worktree)).thenReturn("queries");
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
+
+        var capabilities = ManagedRuntimeCoordinator.resolver(sessions, resolver(), properties, "", "/", null)
+                .resolveCapabilities("session", null).toCompletableFuture().join();
+        assertThat(capabilities.workspaceContext())
+                .isEqualTo(new HarnessSessionResolver.WorkspaceContext(worktree, "3", "queries"));
+        assertThat(capabilities.grepSupported()).isFalse();
+    }
+
+    @Test
+    void capabilitiesExposeGrepSupportedFromPersistedExternalRegistrationOnly(@TempDir Path mount) throws IOException {
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
+        var coordinator = ManagedRuntimeCoordinator.resolver(sessions, resolver(), properties, "", "/", null);
+
+        // Null (legacy) and explicit false fail closed.
+        assertThat(coordinator.resolveCapabilities("session", null).toCompletableFuture().join().grepSupported())
+                .isFalse();
+        when(registrations.find("tenant", "workspace"))
+                .thenReturn(Optional.of(registration("workspace", Boolean.FALSE)));
+        assertThat(coordinator.resolveCapabilities("session", null).toCompletableFuture().join().grepSupported())
+                .isFalse();
+
+        // Explicit true surfaces for both EXTERNAL_FILES and EXTERNAL_SHELL.
+        when(registrations.find("tenant", "workspace"))
+                .thenReturn(Optional.of(registration("workspace", Boolean.TRUE)));
+        for (String profile : List.of(WorkspaceToolProfiles.EXTERNAL_FILES, WorkspaceToolProfiles.EXTERNAL_SHELL)) {
+            when(session.toolProfile()).thenReturn(profile);
+            var resolved = resolver().resolve("session");
+            assertThat(resolved.grepSupported()).isTrue();
+            assertThat(coordinator.resolveCapabilities("session", null).toCompletableFuture().join().grepSupported())
+                    .isTrue();
+        }
+
+        // Local workspace stays false.
+        Path canonicalMount = mount.toRealPath();
+        properties.getRuntimeBroker().setProvisioner(RuntimeProviderKinds.LOCAL_PROCESS);
+        properties.getRuntimeBroker().setWorkspaceMounts(List.of(new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(
+                binding.getTenantId(), binding.getStorageId(), canonicalMount.toString())));
+        when(authority.isExternal(binding)).thenReturn(false);
+        when(session.toolProfile()).thenReturn(WorkspaceToolProfiles.FILES);
+        var localCoordinator = ManagedRuntimeCoordinator.resolver(sessions, resolver(), properties, "", "/", null);
+        assertThat(localCoordinator.resolveCapabilities("session", null).toCompletableFuture().join().grepSupported())
+                .isFalse();
     }
 
     @Test
@@ -164,8 +220,12 @@ class WorkspaceRuntimeResolverTest {
     }
 
     private static RegisteredExternalStorage registration(String workspace) {
+        return registration(workspace, null);
+    }
+
+    private static RegisteredExternalStorage registration(String workspace, Boolean grepSupported) {
         return new RegisteredExternalStorage("provider", "physical", 1, workspace,
-                "/aliases/registered-root", "/worker/registered-root");
+                "/aliases/registered-root", "/worker/registered-root", null, null, null, false, null, grepSupported);
     }
 
     private static void refused(Runnable action) {

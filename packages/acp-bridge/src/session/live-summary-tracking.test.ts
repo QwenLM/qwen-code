@@ -137,6 +137,10 @@ describe('live-summary-tracking primitives', () => {
         file: path.join(dir, 'idle-session-eviction.ts'),
         fns: ['hasInFlightPromptActivity'],
       },
+      {
+        file: path.join(dir, 'sub-session-parent-lifecycle.ts'),
+        fns: ['entryHasReportedHeldWork'],
+      },
     ];
 
     const auditedHelpers = new Set(targets.flatMap((target) => target.fns));

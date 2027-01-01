@@ -52,11 +52,17 @@ export interface PendingReplayToolCall {
 
 export interface HistoryReplayPageOptions {
   pendingToolCalls?: PendingReplayToolCall[];
+  ambiguousTimingIds?: TranscriptReplayStateV1['ambiguousTimingIds'];
   finalizeDangling?: boolean;
   skipFinalizeCallIds?: ReadonlySet<string>;
   gaps?: HistoryGap[];
   goalState?: GoalSnapshotV2;
   goalCause?: GoalStateCause;
+  hasConversationContent?: boolean;
+  lastModelId?: string;
+  lastReasoningEffort?: string;
+  hasRecordedSessionModel?: boolean;
+  rewindRebindActive?: boolean;
   /**
    * Emit a timing frame per `ui_telemetry` record. Paged replay opts in; the
    * bulk `replay()` path, which runs against a fixed update cap, does not.
@@ -259,6 +265,7 @@ export class HistoryReplayer {
     const cumulative = this.ctx.cumulativeUsage;
     const initialState: TranscriptReplayStateV1 = {
       v: 1,
+      ambiguousTimingIds: options.ambiguousTimingIds,
       pendingToolCalls: (options.pendingToolCalls ?? []).map(
         toPendingTranscriptToolCall,
       ),
@@ -272,6 +279,17 @@ export class HistoryReplayer {
           },
       ...(options.goalState ? { goalState: options.goalState } : {}),
       ...(options.goalCause ? { goalCause: options.goalCause } : {}),
+      ...(options.hasConversationContent
+        ? { hasConversationContent: true }
+        : {}),
+      ...(options.lastModelId ? { lastModelId: options.lastModelId } : {}),
+      ...(options.lastReasoningEffort
+        ? { lastReasoningEffort: options.lastReasoningEffort }
+        : {}),
+      ...(options.hasRecordedSessionModel
+        ? { hasRecordedSessionModel: true }
+        : {}),
+      ...(options.rewindRebindActive ? { rewindRebindActive: true } : {}),
     };
     return createTranscriptReplayMachine({
       initialState,

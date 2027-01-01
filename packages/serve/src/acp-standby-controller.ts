@@ -17,6 +17,7 @@ import {
 import {
   StandbyChannelPool,
   type StandbyChannelPoolOptions,
+  type StandbyReplenishMode,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
 
 export const SERVE_ACP_STANDBY_ENV = 'QWEN_SERVE_ACP_STANDBY';
@@ -55,11 +56,44 @@ export function isStandbyRuntimeDirCwdRelative(configured: unknown): boolean {
   );
 }
 
+/**
+ * Whole-CLI sandboxing (`tools.sandbox` / `QWEN_SANDBOX`, outside an existing
+ * `SANDBOX` session) immediately re-execs each ACP child into a fresh sandboxed
+ * process, discarding the modules pre-loaded by a standby worker.
+ */
+export function isStandbyWholeCliSandboxConfigured(input: {
+  configuredSandbox?: unknown;
+  env: Readonly<NodeJS.ProcessEnv>;
+}): boolean {
+  if (input.env['SANDBOX']) {
+    return false;
+  }
+  const envSandbox = input.env['QWEN_SANDBOX']?.toLowerCase().trim() ?? '';
+  const effective =
+    envSandbox.length > 0 ? envSandbox : input.configuredSandbox;
+  if (typeof effective === 'boolean') {
+    return effective;
+  }
+  if (typeof effective === 'string') {
+    const normalized = effective.trim().toLowerCase();
+    return (
+      normalized.length > 0 && normalized !== '0' && normalized !== 'false'
+    );
+  }
+  return false;
+}
+
 export interface ServeAcpStandbyPoolOptions {
   readonly enabled: boolean;
+  readonly standbyOnly?: boolean;
+  readonly standbyPoolSize?: number;
+  readonly standbyReplenish?: StandbyReplenishMode;
+  readonly hasLiveBoundChild?: () => boolean;
   readonly env: Readonly<NodeJS.ProcessEnv>;
   /** User/system-scope `advanced.runtimeOutputDir`, if configured. */
   readonly configuredRuntimeOutputDir?: unknown;
+  /** User/system-scope `tools.sandbox`, if configured. */
+  readonly configuredSandbox?: unknown;
   readonly resolveEnv?: (standbyCwd: string) => Readonly<NodeJS.ProcessEnv>;
   /**
    * The daemon's shared child env overrides. Applying them at warmup keeps the
@@ -99,22 +133,52 @@ export interface ServeAcpStandbyPoolOptions {
 export function createServeAcpStandbyPool(
   options: ServeAcpStandbyPoolOptions,
 ): StandbyChannelPool | undefined {
+  if (!options.enabled) {
+    return undefined;
+  }
+  if (
+    options.standbyPoolSize !== undefined &&
+    (!Number.isInteger(options.standbyPoolSize) ||
+      options.standbyPoolSize !== 1)
+  ) {
+    throw new RangeError('--standby-pool-size currently supports only 1.');
+  }
+  const standbyOnly = options.standbyOnly === true;
   if (
     !isServeAcpStandbyEnabled({ enabled: options.enabled, env: options.env })
   ) {
     return undefined;
   }
-  const runtimeEnvKey = ['QWEN_RUNTIME_DIR', 'QWEN_CODE_MEMORY_BASE_DIR'].find(
-    (key) => isStandbyRuntimeDirCwdRelative(options.env[key]),
-  );
-  const relativeSource = isStandbyRuntimeDirCwdRelative(
-    options.configuredRuntimeOutputDir,
-  )
-    ? 'advanced.runtimeOutputDir'
-    : runtimeEnvKey;
-  if (relativeSource) {
+  // Under --standby-only, direct-bind forwards the workspace env delta
+  // (including QWEN_RUNTIME_DIR and QWEN_CODE_MEMORY_BASE_DIR) without
+  // requiring a fingerprint match, so relative runtime dirs only disable
+  // non-standby-only pre-warming.
+  if (!standbyOnly) {
+    const runtimeEnvKey = [
+      'QWEN_RUNTIME_DIR',
+      'QWEN_CODE_MEMORY_BASE_DIR',
+    ].find((key) => isStandbyRuntimeDirCwdRelative(options.env[key]));
+    const relativeSource = isStandbyRuntimeDirCwdRelative(
+      options.configuredRuntimeOutputDir,
+    )
+      ? 'advanced.runtimeOutputDir'
+      : runtimeEnvKey;
+    if (relativeSource) {
+      options.onDiagnosticLine?.(
+        `ACP standby pre-warming disabled: ${relativeSource} is workspace-relative, so a pre-warmed child could never be claimed`,
+        'info',
+      );
+      return undefined;
+    }
+  }
+  if (
+    isStandbyWholeCliSandboxConfigured({
+      configuredSandbox: options.configuredSandbox,
+      env: options.env,
+    })
+  ) {
     options.onDiagnosticLine?.(
-      `ACP standby pre-warming disabled: ${relativeSource} is workspace-relative, so a pre-warmed child could never be claimed`,
+      'ACP standby pre-warming disabled: whole-CLI sandbox is configured, so a pre-warmed child would re-exec into the sandbox',
       'info',
     );
     return undefined;
@@ -218,6 +282,19 @@ export function createServeAcpStandbyPool(
       }
     },
     onDispose: removeStandbyDir,
+    ...(standbyOnly
+      ? {
+          initialWarmupDelayMs: 0,
+          idleTtlMs: 0,
+          allowSingleChildCapacity: true,
+          replenishMode: options.standbyReplenish ?? 'idle',
+        }
+      : options.standbyReplenish !== undefined
+        ? { replenishMode: options.standbyReplenish }
+        : {}),
+    ...(options.hasLiveBoundChild
+      ? { hasLiveBoundChild: options.hasLiveBoundChild }
+      : {}),
     ...options.poolOverrides,
   });
 }

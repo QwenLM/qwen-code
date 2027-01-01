@@ -119,6 +119,7 @@ import {
 import {
   isChildSessionRun,
   parseChildRun,
+  returnsAcceptedResult,
 } from './managed-child-run-record.js';
 import {
   parseChannelDelivery,
@@ -758,8 +759,14 @@ export class LocalManagedSessionAuthority {
     Omit<ManagedSessionExtensionReceipt, 'receipt'>
   >();
 
+  /** Goes back to what the journal holds once a refusal stopped the writes. */
   get committedSequence(): number {
-    return this.committed;
+    return this.writesStopped ? this.durableSequence : this.committed;
+  }
+
+  /** What the journal is known to hold; held commits are past it. */
+  get durableSequence(): number {
+    return this.journal.durableSequence?.() ?? this.committed;
   }
 
   /**
@@ -1263,7 +1270,7 @@ export class LocalManagedSessionAuthority {
       throw new ManagedSessionRecordError('readEvents limit must be positive.');
     }
     const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
-    const endSeq = Math.min(this.committed, startSeq + limit - 1);
+    const endSeq = Math.min(this.committedSequence, startSeq + limit - 1);
     if (startSeq > endSeq) return [];
     const expectedCount = endSeq - startSeq + 1;
     const inMemory = this.log.range(startSeq, endSeq);
@@ -2020,6 +2027,7 @@ export class LocalManagedSessionAuthority {
       configBinding?: ManagedConfigBinding;
     },
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionDomainReceipt> {
     const store = this.resources;
     if (store === undefined) {
@@ -2052,11 +2060,38 @@ export class LocalManagedSessionAuthority {
                 (await store.read(previous.recordRef)).toString('utf8'),
               )
             : undefined;
+          const previousRecord = isManagedExtensionConfig(saved)
+            ? parseManagedConfigInstallRecord(saved)
+            : undefined;
+          let activeRecord:
+            | ReturnType<typeof parseManagedConfigInstallRecord>
+            | undefined;
+          if (previousRecord?.phase === 'failed') {
+            let cursor:
+              | ReturnType<typeof parseManagedConfigInstallRecord>
+              | undefined = previousRecord;
+            for (
+              let step = 0;
+              step < 4096 && cursor && cursor.phase !== 'active';
+              step++
+            ) {
+              if (!cursor.previousRecordRef) {
+                cursor = undefined;
+                break;
+              }
+              const prior = JSON.parse(
+                (await store.read(cursor.previousRecordRef)).toString('utf8'),
+              );
+              cursor = isManagedExtensionConfig(prior)
+                ? parseManagedConfigInstallRecord(prior)
+                : undefined;
+            }
+            if (cursor?.phase === 'active') activeRecord = cursor;
+          }
           assertManagedConfigInstallSuccessor(
-            isManagedExtensionConfig(saved)
-              ? parseManagedConfigInstallRecord(saved)
-              : undefined,
+            previousRecord,
             content,
+            activeRecord,
           );
           if (
             content.command.operationId !== command.commandId ||
@@ -2182,6 +2217,8 @@ export class LocalManagedSessionAuthority {
             : []),
         ],
         request.configBinding ? [actor, actor] : [actor],
+        undefined,
+        options,
       );
       if (receipt.replayed) {
         throw new ManagedSessionConflictError(
@@ -2198,7 +2235,9 @@ export class LocalManagedSessionAuthority {
    * by the record's own identity and follows the journal, so the first
    * revision must open its run and each later one must be a successor of the
    * one before. An input commits in the same transaction, together with the
-   * wake the authority generates for it.
+   * wake the authority generates for it. The Store refuses both events inside
+   * a commit batch and a refusal stops this writer's appends, so a commit
+   * carrying an input must never be marked `batchWithNext`.
    */
   async commitExtensionRecord(
     command: ManagedSessionCommand,
@@ -2208,8 +2247,16 @@ export class LocalManagedSessionAuthority {
       readonly input?: ManagedSessionInputRequest;
     },
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionExtensionReceipt> {
-    return this.commitExtensionRecordWithCompaction(command, request, actor);
+    return this.commitExtensionRecordWithCompaction(
+      command,
+      request,
+      actor,
+      undefined,
+      undefined,
+      options,
+    );
   }
 
   commitHistoryMaintenance(
@@ -2247,6 +2294,7 @@ export class LocalManagedSessionAuthority {
       readonly actor: ManagedSessionActor;
     },
     maintenanceActor?: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionExtensionReceipt> {
     const body = MANAGED_EXTENSION_RECORD_BODIES[request.domain];
     if (body === undefined) {
@@ -2478,21 +2526,27 @@ export class LocalManagedSessionAuthority {
       let applied = undefined as
         | Omit<ManagedSessionExtensionReceipt, 'receipt'>
         | undefined;
-      const receipt = await this.commit(command, values, actors, {
-        eventId,
-        // Applied with the rest of the transaction's state, so no reader
-        // sees the event committed and the record not.
-        apply: () => {
-          applied = this.applyExtensionRevision(
-            sequence,
-            occurredAt,
-            command.commandId,
-            request.domain,
-            parsed,
-            recordRef,
-          );
+      const receipt = await this.commit(
+        command,
+        values,
+        actors,
+        {
+          eventId,
+          // Applied with the rest of the transaction's state, so no reader
+          // sees the event committed and the record not.
+          apply: () => {
+            applied = this.applyExtensionRevision(
+              sequence,
+              occurredAt,
+              command.commandId,
+              request.domain,
+              parsed,
+              recordRef,
+            );
+          },
         },
-      });
+        options,
+      );
       if (applied === undefined) {
         // The command key named another transaction, which the replay
         // check above refuses before anything is published.
@@ -3063,7 +3117,7 @@ export class LocalManagedSessionAuthority {
       const target = this.extensionRecord('child_run', acceptance.childRunId);
       const child =
         target === undefined ? undefined : parseChildRun(target.record);
-      if (child === undefined || !isChildSessionRun(child)) {
+      if (child === undefined || !returnsAcceptedResult(child)) {
         reject(
           'Child acceptance must name a child Session run of this Session.',
         );
@@ -3107,7 +3161,7 @@ export class LocalManagedSessionAuthority {
       // does. Before any acceptance, accepting → unknown stays legal as
       // the relay's retry vocabulary.
       const child = parseChildRun(parsed.record);
-      if (isChildSessionRun(child)) {
+      if (returnsAcceptedResult(child)) {
         const delivery = child.run.delivery!.state;
         const acceptance = this.extensionRecord(
           'child_acceptance',
@@ -4526,14 +4580,16 @@ export class LocalManagedSessionAuthority {
    * that is already gone is not an error: there is nothing left to fence.
    */
   async releaseActivation(): Promise<void> {
-    const expected = this.activation;
-    if (this.unsettledActivationRenewal) await this.settlePendingAppend();
+    if (
+      this.unsettledAppend !== undefined ||
+      this.unsettledActivationRenewal !== undefined
+    ) {
+      await this.settlePendingAppend();
+    }
     if (this.recoveryBlocked) return;
     const current = this.activation;
     if (
       current === undefined ||
-      current.activationId !== expected?.activationId ||
-      current.epoch !== expected?.epoch ||
       current.phase === 'released' ||
       current.phase === 'revoked'
     ) {

@@ -8,6 +8,8 @@ export interface ConversationSearchMatch {
   snippet: string;
   matchStart: number;
   matchEnd: number;
+  /** Full visible-text length when the match hint is shorter than the selection. */
+  matchLength?: number;
 }
 
 export function escapeConversationSearchQuery(query: string): string {

@@ -7,6 +7,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -18,12 +19,15 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import { hidden } from '../../utils/dom-visibility';
+import type { AnalysisDraft } from '../table-analysis/AnalysisQuickActions';
 import { TableChartAction } from '../table-analysis/TableChartAction';
+import { isCommandPrefix } from '../composer/shell-mode-input';
 import { Button } from '../ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
 import {
   isChartEligible,
+  isDataResultSelection,
   selectionRevision,
   selectionTag,
   type TableSelection,
@@ -31,10 +35,14 @@ import {
 
 export interface TableComposer {
   scope: string;
-  editor: RefObject<Pick<
-    EditorHandle,
-    'getText' | 'isShellMode' | 'addTags' | 'focus'
-  > | null>;
+  openReport?: (
+    blocks: import('../table-analysis/session-report').Block[],
+  ) => void;
+  editor: RefObject<
+    | (Pick<EditorHandle, 'getText' | 'isShellMode' | 'addTags' | 'focus'> &
+        Partial<Pick<EditorHandle, 'insertText'>>)
+    | null
+  >;
   enabled: boolean;
   isCurrent: () => boolean;
   reveal?: (focus: () => void) => void;
@@ -77,6 +85,17 @@ function useTableSelectionScope() {
   return useTranscriptRenderMode() === 'interactive' ? scope : undefined;
 }
 
+export function useTableTarget() {
+  const target = useContext(TableComposerContext);
+  const scope = useTableSelectionScope();
+  return scope && target?.scope === scope ? target : undefined;
+}
+
+export function useTableComposer() {
+  const target = useTableTarget();
+  return target?.enabled ? target : undefined;
+}
+
 export function useTableSelectionReset(reset: () => void) {
   const scope = useTableSelectionScope();
   const previous = useRef(scope);
@@ -92,25 +111,48 @@ export function TableSelectionAction({
   selection,
   onAdded,
   inlineMessageRow,
+  viewColumns,
+  locate,
 }: {
+  viewColumns?: number[];
+  locate?: TableSelection['locate'];
   selection?: TableSelection;
   inlineMessageRow?: string;
   onAdded?: (focus: () => void) => void;
 }) {
-  const target = useContext(TableComposerContext);
+  const target = useTableTarget();
   const file = useContext(MarkdownSourceContext);
-  const scope = useTableSelectionScope();
+  const scope = target?.scope;
   const { language } = useI18n();
   const [blocked, setBlocked] = useState(false);
+  const result =
+    selection !== undefined && isDataResultSelection(selection.source);
+  const [missingEditor, setMissingEditor] = useState(true);
+  // The sibling composer may attach its handle later in the same commit.
+  useEffect(() => {
+    if (result) setMissingEditor(!target?.editor.current);
+  }, [result, target, selection]);
   if (
-    !scope ||
-    !target?.enabled ||
+    (result && missingEditor) ||
+    !target ||
+    (!target.enabled && !target.openReport) ||
     !selection?.rowCount ||
     !selection.columns.length
   )
     return null;
   const messages = selectionMessages[language];
-  const label = selection.filtered ? messages.filtered : messages.add;
+  const label = result
+    ? messages.reference
+    : selection.filtered
+      ? messages.filtered
+      : messages.add;
+  const analysis =
+    onAdded ||
+    ((selection.source === 'Markdown' || result) &&
+      target.analysis?.destination === 'preview')
+      ? undefined
+      : target.analysis;
+  const canChart = result || isChartEligible(selection);
   const resolveSelection = (button: HTMLElement): TableSelection => {
     if (selection.source !== 'Markdown') return selection;
     const messageRow =
@@ -119,16 +161,30 @@ export function TableSelectionAction({
         .messageRowKey;
     return { ...selection, ...file, messageRow };
   };
-  const add = (snapshot: TableSelection) => {
+  const add = (snapshot: TableSelection | AnalysisDraft) => {
     const editor = target.editor.current;
     if (
+      !target.enabled ||
+      target.scope !== scope ||
       !target.isCurrent() ||
       !editor ||
-      editor.isShellMode() ||
-      /^\s*[!/]/.test(editor.getText())
+      editor.isShellMode()
     )
       return;
-    editor.addTags([selectionTag(snapshot, language)], { placement: 'top' });
+    const original = editor.getText();
+    if (isCommandPrefix(original)) return;
+    if ('tag' in snapshot) {
+      if (!editor.insertText) return;
+      const suffix =
+        (original && !original.endsWith('\n') ? '\n' : '') + snapshot.text;
+      editor.insertText(suffix, {
+        position: 'end',
+        suppressSessionSuggestion: true,
+      });
+      if (editor.getText() !== original + suffix) return;
+      editor.addTags([snapshot.tag], { placement: 'top' });
+    } else
+      editor.addTags([selectionTag(snapshot, language)], { placement: 'top' });
     const focus = () => {
       if (target.isCurrent() && target.editor.current === editor)
         editor.focus();
@@ -162,7 +218,7 @@ export function TableSelectionAction({
   );
   return (
     <>
-      {selection.source === 'Markdown' ? (
+      {!target.enabled ? null : selection.source === 'Markdown' ? (
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
           <TooltipContent side="top">{label}</TooltipContent>
@@ -170,32 +226,47 @@ export function TableSelectionAction({
       ) : (
         button
       )}
-      {selection.source !== 'XLSX' && isChartEligible(selection) && (
+      {selection.source !== 'XLSX' && (canChart || analysis) && (
         <TableChartAction
+          canChart={canChart}
+          selection={selection}
+          locate={locate ?? selection.locate}
           key={JSON.stringify([
             scope,
             selection.source,
             file?.path ?? selection.path,
             file?.version ?? selection.version,
             inlineMessageRow ?? selection.messageRow,
-            selection.filtered,
+            selection.totalRows,
+            selection.totalColumns,
+            selection.result?.returnedRows ?? selection.returnedRows,
+            selection.filteredRows,
             selection.previewTruncated,
             selection.search,
             selection.sort,
             selection.filters,
-            selection.rowCount,
-            selection.columns,
-            selection.dataRevision ??
-              selectionRevision([
-                selection.sourceRow,
-                selection.heading,
-                selection.value,
-              ]),
+            viewColumns ?? [
+              selection.filtered,
+              selection.rowCount,
+              selection.columns,
+              result
+                ? null
+                : (selection.dataRevision ??
+                  selectionRevision([
+                    selection.sourceRow,
+                    selection.heading,
+                    selection.value,
+                  ])),
+            ],
           ])}
-          analysis={onAdded ? undefined : target.analysis}
+          analysis={analysis}
           resolveSelection={resolveSelection}
-          isCurrent={target.isCurrent}
-          onAdd={add}
+          isCurrent={
+            result
+              ? () => !!target.editor.current && target.isCurrent()
+              : target.isCurrent
+          }
+          onAdd={target.enabled ? add : undefined}
         />
       )}
       {blocked && (

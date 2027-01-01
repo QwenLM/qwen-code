@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -34,7 +33,6 @@ import type { InboxAgentExecutor } from './executor.js';
 import * as github from './pr-evidence-github.js';
 import * as admission from './restricted-admission.js';
 import { createInboxRestrictedTurns } from './restricted-turn.js';
-
 const it = test.skipIf(process.platform === 'win32');
 const head = 'a'.repeat(40);
 function response() {
@@ -150,6 +148,19 @@ printf '%s\\n' "$@" >> calls
     ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
     mode: 'automatic' as const,
     workspaceIds: [workspaceId],
+    policies: [
+      {
+        id: 'p-default',
+        name: 'Default',
+        enabled: true,
+        workspaceIds: [workspaceId],
+        eventKinds: ['pr_attention' as const],
+        instructions: '',
+        mode: 'assist' as const,
+        allowedActions: ['escalate_human' as const, 'defer' as const],
+        allowedPlaybooks: [],
+      },
+    ],
   };
   const service = {
     current: () => ({
@@ -202,7 +213,6 @@ printf '%s\\n' "$@" >> calls
     request,
   };
 }
-
 async function daemon(action = '') {
   const f = await setup();
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
@@ -265,7 +275,6 @@ async function daemon(action = '') {
     ]);
   return { ...f, factory, agent, get, emit, api, auth, base, settings };
 }
-
 it.each(['create_session', 'resume_session', 'dispatch_playbook'])(
   'uses default PR evidence but denies ordinary ACP %s',
   async (action) => {
@@ -320,7 +329,6 @@ it.each(['create_session', 'resume_session', 'dispatch_playbook'])(
   },
   10000,
 );
-
 it.each(['pause', 'untrust', 'remove', 'stop'])(
   'aborts a default evidence read on %s',
   async (action) => {
@@ -358,7 +366,6 @@ it.each(['pause', 'untrust', 'remove', 'stop'])(
     expect(signal.aborted).toBe(true);
   },
 );
-
 it('previews an omitted zero thread count only with a current comments observation', async () => {
   const { e, binding, inbox, rt, sessionId } = await setup();
   const activity = { ...binding.activity!, unresolvedReviewThreads: undefined };
@@ -377,7 +384,6 @@ it('previews an omitted zero thread count only with a current comments observati
     );
   }
 });
-
 it('binds local preview to the exact observation without reading GitHub', async () => {
   const { e, event, binding, inbox, rt, sessionId, calls } = await setup();
   expect(e.source({ ...event, summary: 'PR #999' })).toEqual({
@@ -417,7 +423,6 @@ it('binds local preview to the exact observation without reading GitHub', async 
   });
   await expect(calls()).rejects.toMatchObject({ code: 'ENOENT' });
 });
-
 it('coalesces concurrent refreshes, covers exact refs and revokes a busy target', async () => {
   const { e, c, row, request, sessionId, ws } = await setup();
   expect(
@@ -446,7 +451,6 @@ it('coalesces concurrent refreshes, covers exact refs and revokes a busy target'
   expect(e.targetCurrent(request, 'dispatch_playbook', sessionId)).toBe(false);
   expect(e.snapshot(c)).toBeUndefined();
 });
-
 it.each([
   'watch',
   'cron',
@@ -478,7 +482,6 @@ it.each([
   expect(e.targetCurrent(request, 'dispatch_playbook', sessionId)).toBe(false);
   expect(e.snapshot(c)).toBeUndefined();
 });
-
 it.each([
   'head',
   'oid',
@@ -513,7 +516,6 @@ it.each([
   expect(await e.refresh(c)).toBe(false);
   expect(e.snapshot(c)).toBeUndefined();
 });
-
 it('does not authorize work through another repository or another live owner', async () => {
   const { e, c, deps, calls, ws } = await setup();
   execFileSync(
@@ -533,7 +535,6 @@ it('does not authorize work through another repository or another live owner', a
   expect(await e.refresh(c)).toBe(false);
   await expect(calls()).rejects.toMatchObject({ code: 'ENOENT' });
 });
-
 it('expires without polling through the five-minute cooldown', async () => {
   const { e, c, calls } = await setup();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
@@ -550,7 +551,6 @@ it('expires without polling through the five-minute cooldown', async () => {
     clock.mockRestore();
   }
 });
-
 it.each(['CANCELLED', 'STALE', 'SKIPPED', 'NEUTRAL'])(
   'never treats %s alone as a passed check',
   async (conclusion) => {
@@ -568,7 +568,6 @@ it.each(['CANCELLED', 'STALE', 'SKIPPED', 'NEUTRAL'])(
     });
   },
 );
-
 it('does not use an unavailable watch source or publish after in-flight revocation', async () => {
   const { deps, c, calls } = await setup();
   const watches = vi.fn(async () => undefined);
@@ -581,7 +580,6 @@ it('does not use an unavailable watch source or publish after in-flight revocati
   expect(await read).toBe(false);
   await expect(calls()).rejects.toMatchObject({ code: 'ENOENT' });
 });
-
 it('requires the exact completed turn before another read, then validates thread and receipt', async () => {
   const { e, c, store, rt, remote, respond, workspaceId, sessionId, ws, deps } =
     await setup();

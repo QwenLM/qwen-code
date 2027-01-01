@@ -59,9 +59,36 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { Storage } from '../config/storage.js';
 import { SessionService } from './sessionService.js';
 import { outputIncludesThoughts } from '../telemetry/gen-ai-usage.js';
+import {
+  buildUsageDashboardErrors,
+  type UsageDashboardErrors,
+} from './usage-dashboard-errors.js';
 import { aggregateHourly, type UsageHourly } from './usage-hourly.js';
+import {
+  loadApiErrorLedgerAcrossRoots,
+  loadApiErrorLedgerSince,
+  type ApiErrorLedgerRecord,
+} from './usage-error-ledger.js';
+import {
+  filterActiveQuotaWindows,
+  loadActiveQuotaWindows,
+  loadActiveQuotaWindowsAcrossRoots,
+  type UsageQuotaWindow,
+} from './quota-window-tracker.js';
 
 export type { UsageHourly } from './usage-hourly.js';
+export type {
+  UsageDashboardErrorReason,
+  UsageDashboardErrorDay,
+  UsageDashboardErrorModel,
+  UsageDashboardErrors,
+} from './usage-dashboard-errors.js';
+export type { ApiErrorLedgerRecord } from './usage-error-ledger.js';
+export type {
+  UsageQuotaWindow,
+  UsageQuotaWindowSource,
+  UsageQuotaWindowStatus,
+} from './quota-window-tracker.js';
 
 const debugLogger = createDebugLogger('USAGE_DASHBOARD');
 
@@ -176,6 +203,10 @@ export interface UsageDashboard {
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, UsageHeatmapDay>;
   heatmapDays: number;
+  /** Aggregated model failure breakdown for the selected range. */
+  errors?: UsageDashboardErrors;
+  /** Active observed rate-limit / quota windows, omitted when none are active. */
+  quotaWindows?: UsageQuotaWindow[];
 }
 
 export interface LoadUsageDashboardOptions {
@@ -185,6 +216,13 @@ export interface LoadUsageDashboardOptions {
   date?: string;
   /** Trailing days covered by the heatmap. Defaults to ~6 months. */
   heatmapDays?: number;
+}
+
+export interface BuildUsageDashboardOptions extends LoadUsageDashboardOptions {
+  /** Structured API error ledger records for failure analytics. */
+  errorRecords?: readonly ApiErrorLedgerRecord[];
+  /** Observed quota/rate-limit windows to filter against `nowDate`. */
+  quotaWindows?: readonly UsageQuotaWindow[];
 }
 
 /**
@@ -1344,6 +1382,7 @@ export function countActiveSessions(
   ledgerDaily?: TokenUsageDailyByModel,
   runtimeScopes?: readonly UsageDashboardSources[],
   endMs?: number,
+  errorRecords?: readonly ApiErrorLedgerRecord[],
 ): number {
   const sessions = new Set<string>();
   for (const r of records) {
@@ -1375,6 +1414,15 @@ export function countActiveSessions(
       }
     }
   }
+  for (const entry of errorRecords ?? []) {
+    if (
+      entry.sessionId &&
+      entry.localDate >= startKey &&
+      entry.localDate <= endKey
+    ) {
+      sessions.add(entry.sessionId);
+    }
+  }
   return sessions.size;
 }
 
@@ -1390,6 +1438,7 @@ function buildDaily(
   endMs: number,
   ledgerDaily?: TokenUsageDailyByModel,
   runtimeScopes?: readonly UsageDashboardSources[],
+  errorRecords?: readonly ApiErrorLedgerRecord[],
 ): UsageDailyPoint[] {
   const startKey = localDateKey(startMs);
   const endKey = localDateKey(endMs);
@@ -1428,6 +1477,9 @@ function buildDaily(
       }
     }
   }
+  for (const entry of errorRecords ?? []) {
+    addSession(entry.localDate, entry.sessionId);
+  }
   const out: UsageDailyPoint[] = [];
   let cursor = startOfLocalDay(startMs);
   const last = startOfLocalDay(endMs).getTime();
@@ -1461,7 +1513,7 @@ function shiftLocalDays(base: Date, deltaDays: number): Date {
  */
 export function buildUsageDashboard(
   records: UsageSummaryRecord[],
-  options: LoadUsageDashboardOptions = {},
+  options: BuildUsageDashboardOptions = {},
   ledgerDaily?: TokenUsageDailyByModel,
   runtimeScopes?: readonly UsageDashboardSources[],
   nowDate = new Date(),
@@ -1551,6 +1603,7 @@ export function buildUsageDashboard(
       ledgerDaily,
       runtimeScopes,
       now,
+      options.errorRecords,
     ),
     toolCalls: report.tools.totalCalls,
     linesAdded: report.files.linesAdded,
@@ -1588,6 +1641,7 @@ export function buildUsageDashboard(
     now,
     ledgerDaily,
     runtimeScopes,
+    options.errorRecords,
   );
   const recentDaily = series.slice(-RECENT_DAILY_DAYS);
   const daily = options.date
@@ -1602,8 +1656,25 @@ export function buildUsageDashboard(
     todayKey,
   );
 
+  const errors = buildUsageDashboardErrors({
+    windowRecords,
+    attributionRecords: endedRecords,
+    errorRecords: options.errorRecords,
+    table,
+    windowModels,
+    dailyDates: daily.map((point) => point.date),
+    rangeStartKey,
+    rangeEndKey,
+    baseRequests: requests,
+  });
+  const activeQuotaWindows = filterActiveQuotaWindows(
+    options.quotaWindows,
+    now,
+  );
+  summary.requests = errors.totalRequests;
+
   debugLogger.debug(
-    `built dashboard range=${range} records=${records.length} ledgerDays=${ledgerDaily?.size ?? 0} models=${models.length} skills=${skills.length} dailyPoints=${daily.length}`,
+    `built dashboard range=${range} records=${records.length} ledgerDays=${ledgerDaily?.size ?? 0} models=${models.length} skills=${skills.length} dailyPoints=${daily.length} errors=${errors.totalFailed} quotaWindows=${activeQuotaWindows.length}`,
   );
 
   return {
@@ -1617,14 +1688,20 @@ export function buildUsageDashboard(
     recentDaily,
     heatmap,
     heatmapDays,
+    errors,
+    ...(activeQuotaWindows.length > 0
+      ? { quotaWindows: activeQuotaWindows }
+      : {}),
   };
 }
 
-/** The two sources the dashboard aggregates, loaded once and cached together. */
+/** The sources the dashboard aggregates, loaded once and cached together. */
 export interface UsageDashboardSources {
   records: UsageSummaryRecord[];
   ledgerDaily: TokenUsageDailyByModel;
   runtimeScopes?: readonly UsageDashboardSources[];
+  errorRecords?: ApiErrorLedgerRecord[];
+  quotaWindows?: UsageQuotaWindow[];
 }
 
 /**
@@ -1744,18 +1821,23 @@ export async function loadUsageDashboardSources(
       : undefined;
     const requiredExecutionIdSessions =
       collectLedgerRequiredExecutionIdSessions([ledgerDaily]);
-    const records = await loadUsageHistoryWithLive({
-      readAt,
-      omitUnneededExecutionIds: true,
-      requiredExecutionIdSessions,
-      persistCacheInBackground,
-      onProgress: scanTracker
-        ? (p) => scanTracker.onRootProgress(0, p)
-        : undefined,
-    });
+    const readDate = new Date(readAt);
+    const [records, errorRecords, quotaWindows] = await Promise.all([
+      loadUsageHistoryWithLive({
+        readAt,
+        omitUnneededExecutionIds: true,
+        requiredExecutionIdSessions,
+        persistCacheInBackground,
+        onProgress: scanTracker
+          ? (p) => scanTracker.onRootProgress(0, p)
+          : undefined,
+      }),
+      loadApiErrorLedgerSince(sinceLocalDate, readDate),
+      loadActiveQuotaWindows(readDate),
+    ]);
     scanTracker?.markRootDone(0);
     setLedgerTranscriptScope(ledgerDaily, getTranscriptScope(records));
-    return { records, ledgerDaily };
+    return { records, ledgerDaily, errorRecords, quotaWindows };
   }
 
   const ledgerRoots = [
@@ -2091,10 +2173,18 @@ export async function loadUsageDashboardSources(
     )
     .map(({ scope }) => scope.records);
   deduplicateIdentifiedRootHistory(globalFirst);
+  const trustedRoots = [...uniqueLedgerRoots];
+  const readDate = new Date(readAt);
+  const [errorRecords, quotaWindows] = await Promise.all([
+    loadApiErrorLedgerAcrossRoots(trustedRoots, sinceLocalDate, readDate),
+    loadActiveQuotaWindowsAcrossRoots(trustedRoots, readDate),
+  ]);
   return {
     records: deduplicatedScopes.flatMap((scope) => scope.records),
     ledgerDaily,
     runtimeScopes: deduplicatedScopes,
+    errorRecords,
+    quotaWindows,
   };
 }
 
@@ -2393,6 +2483,11 @@ function identityConflicts(
 export async function loadUsageDashboard(
   options: LoadUsageDashboardOptions = {},
 ): Promise<UsageDashboard> {
-  const { records, ledgerDaily } = await loadUsageDashboardSources();
-  return buildUsageDashboard(records, options, ledgerDaily);
+  const { records, ledgerDaily, errorRecords, quotaWindows } =
+    await loadUsageDashboardSources();
+  return buildUsageDashboard(
+    records,
+    { ...options, errorRecords, quotaWindows },
+    ledgerDaily,
+  );
 }

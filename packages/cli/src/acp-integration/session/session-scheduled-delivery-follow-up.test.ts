@@ -60,6 +60,9 @@ describe('Session scheduled delivery follow-up', () => {
   let fire: (job: Fire) => void;
   let send: ReturnType<typeof vi.fn>;
   let scheduler: Record<string, unknown>;
+  /** The chain that armed the wakeup or recurring job still scheduled. */
+  let armedBy: string | undefined;
+  let gateSkipped: (() => void) | null;
   let shells: Array<
     Record<'id' | 'status' | 'description', string> & {
       todoWorkChainId?: string;
@@ -125,16 +128,22 @@ describe('Session scheduled delivery follow-up', () => {
 
   beforeEach(async () => {
     shells = [];
+    armedBy = undefined;
+    gateSkipped = null;
     mockBackgroundShellRegistry.getAll.mockImplementation(() => shells);
     scheduler = {
       size: 1,
       hasPendingWork: true,
-      pendingWakeupWorkChainId: undefined,
+      hasWorkFromChain: (chain: string) => chain === armedBy,
       enableDurable: vi.fn().mockResolvedValue(undefined),
       start: vi.fn((callback: (job: Fire) => void) => {
         fire = callback;
       }),
       stop: vi.fn(),
+      setJobCancelledListener: vi.fn(),
+      setGateSkippedListener: (listener: (() => void) | null) => {
+        gateSkipped = listener;
+      },
       getExitSummary: vi.fn().mockReturnValue(undefined),
     };
     mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
@@ -183,7 +192,7 @@ describe('Session scheduled delivery follow-up', () => {
 
   it('counts a loop wakeup the run armed as its work', async () => {
     send.mockImplementationOnce(async () => {
-      scheduler['pendingWakeupWorkChainId'] = cronChain();
+      armedBy = cronChain();
       return say('Waiting for the batch.');
     });
     fire({
@@ -197,14 +206,139 @@ describe('Session scheduled delivery follow-up', () => {
     await idle();
 
     send.mockResolvedValueOnce(say('72 rows verified.'));
-    const todoWorkChainId = scheduler['pendingWakeupWorkChainId'];
-    scheduler['pendingWakeupWorkChainId'] = undefined;
+    const todoWorkChainId = armedBy;
+    armedBy = undefined;
     fire({
       id: 'wakeup-1',
       prompt: 'check again',
       cronExpr: '@wakeup',
       todoWorkChainId,
     });
+    await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
+  });
+
+  describe('a recurring job', () => {
+    const progress = 'Still running, 11 chunks done.';
+    let deletion: AbortController;
+
+    /** Fires the job; the check's turn may delete it, as cron_delete does. */
+    const check = async (
+      createdByWorkChainId: string | undefined,
+      reply: string,
+      { deletes = false } = {},
+    ) => {
+      const turns = send.mock.calls.length;
+      send.mockImplementationOnce(async () => {
+        if (deletes) {
+          armedBy = undefined;
+          deletion.abort();
+        }
+        return say(reply);
+      });
+      fire({
+        id: 'loop-1',
+        prompt: 'check the batch',
+        cronExpr: '*/1 * * * *',
+        recurring: true,
+        lastFiredAt: 3_000,
+        createdByWorkChainId,
+        cancelSignal: deletion.signal,
+      });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(turns + 1));
+      await idle();
+    };
+
+    /** Runs the task; its turn creates the job. */
+    const runLoopingTask = async () => {
+      send.mockImplementationOnce(async () => {
+        armedBy = cronChain();
+        return say('Waiting for the batch.');
+      });
+      fire({
+        id: 'task-1',
+        prompt: 'scheduled prompt',
+        cronExpr: '* * * * *',
+        lastFiredAt: 2_000,
+        delivery: { kind: 'channel', target },
+      });
+      await vi.waitFor(() => expect(delivered()).toEqual([interim]));
+      await idle();
+      return armedBy!;
+    };
+
+    /** Per turn, the chain it continued; a turn registers more than once. */
+    const continuedChains = () => [
+      ...new Map(
+        vi
+          .mocked(mockConfig.startAutomaticActiveTodoWorkChain)
+          .mock.calls.map(
+            ([promptId, continuedFrom]) => [promptId, continuedFrom] as const,
+          ),
+      ).values(),
+    ];
+
+    beforeEach(() => {
+      deletion = new AbortController();
+    });
+
+    it('delivers the report of the check that deletes it', async () => {
+      const chain = await runLoopingTask();
+      await check(chain, 'Still running, 5 chunks done.');
+      await check(chain, progress);
+      expect(delivered()).toEqual([interim]);
+
+      await check(chain, '72 rows verified.', { deletes: true });
+      await vi.waitFor(() =>
+        expect(delivered()).toEqual([
+          interim,
+          {
+            ...final,
+            text: `${progress}\n\n72 rows verified.`,
+            replyStarts: [`${progress}\n\n`.length],
+          },
+        ]),
+      );
+      expect(continuedChains()).toEqual([undefined, chain, chain, chain]);
+    });
+
+    it('delivers what the checks wrote when it is cancelled from outside', async () => {
+      const chain = await runLoopingTask();
+      await check(chain, '72 rows verified.');
+      expect(delivered()).toEqual([interim]);
+
+      armedBy = undefined;
+      deletion.abort();
+      vi.mocked(
+        scheduler['setJobCancelledListener'] as (l: () => void) => void,
+      ).mock.calls.at(-1)![0]();
+      await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
+    });
+
+    it('stays out of the Channel and of its chain when no run waits for it', async () => {
+      await runLoopingTask();
+      await check('prompt-9', 'Private check.');
+      await check(undefined, 'Another private check.');
+      expect(continuedChains()).toEqual([undefined, undefined, undefined]);
+
+      await check(armedBy, '72 rows verified.', { deletes: true });
+      await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
+    });
+  });
+
+  it('delivers the buffered report when the last cron gate settles without a fire', async () => {
+    await runTask(['batch'], 'Waiting for the batch.');
+    armedBy = cronChain();
+
+    send.mockResolvedValueOnce(say(final.text));
+    finishShell('batch');
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    await idle();
+    // Let the background turn's own delivery check see the gate still pending.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(delivered()).toEqual([interim]);
+
+    armedBy = undefined;
+    gateSkipped?.();
     await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
   });
 

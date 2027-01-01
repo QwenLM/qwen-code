@@ -11,6 +11,9 @@ import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.j
 import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { DaemonClient, WorkspaceDaemonClient } from '@qwen-code/sdk/daemon';
+// Ajv's documented entry point for draft 2020-12.
+// eslint-disable-next-line import/no-internal-modules
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { SERVE_CAPABILITY_REGISTRY } from './capabilities.js';
@@ -68,6 +71,10 @@ const GUIDE_OPERATIONS: readonly string[] = [
   'GET /session/:id/context',
   'GET /session/:id/export',
   'GET /session/:id/pending-prompts',
+  'GET /session/:id/report',
+  'PUT /session/:id/report',
+  'DELETE /session/:id/report',
+  'POST /session/:id/report/preview',
   'POST /session/:id/heartbeat',
   'PATCH /session/:id/metadata',
   'POST /session/:id/model',
@@ -81,6 +88,7 @@ const GUIDE_OPERATIONS: readonly string[] = [
   'GET /stat',
   'GET /list',
   'GET /glob',
+  'GET /workspaces/:workspace/github/prs/:number/discussion-summary',
 ];
 
 const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
@@ -103,6 +111,10 @@ const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /session/:id/context': 'DaemonClient.sessionContext',
   'GET /session/:id/export': 'DaemonClient.exportSession',
   'GET /session/:id/pending-prompts': 'DaemonClient.getPendingPrompts',
+  'GET /session/:id/report': 'DaemonClient.sessionReport.get',
+  'PUT /session/:id/report': 'DaemonClient.sessionReport.put',
+  'DELETE /session/:id/report': 'DaemonClient.sessionReport.delete',
+  'POST /session/:id/report/preview': 'DaemonClient.sessionReport.preview',
   'POST /session/:id/permission/:requestId':
     'DaemonClient.respondToSessionPermission',
   'POST /permission/:requestId': 'DaemonClient.respondToPermission',
@@ -112,6 +124,8 @@ const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /stat': 'DaemonClient.fileStat',
   'GET /list': 'DaemonClient.dirList',
   'GET /glob': 'DaemonClient.glob',
+  'GET /workspaces/:workspace/github/prs/:number/discussion-summary':
+    'WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary',
 };
 
 const HTTP_METHODS = ['get', 'post', 'patch', 'put', 'delete'] as const;
@@ -178,6 +192,7 @@ function guideRouteRows(markdown: string): string[] {
     .filter(
       (line) =>
         line.startsWith('|') &&
+        !line.startsWith('| **') &&
         new RegExp('`' + ROUTE_METHODS + ' \\/').test(routeCell(line)),
     );
 }
@@ -438,7 +453,16 @@ describe('REST integration documentation contract', () => {
     const schemes = new Set(
       Object.keys(openApi.components?.securitySchemes ?? {}),
     );
-    const methods = sdkMethods();
+    const client = new DaemonClient({ baseUrl: 'http://127.0.0.1' });
+    const methodsByClient = {
+      DaemonClient: new Set([
+        ...sdkMethods(DaemonClient.prototype),
+        ...Object.entries(client.sessionReport)
+          .filter(([, method]) => typeof method === 'function')
+          .map(([method]) => `sessionReport.${method}`),
+      ]),
+      WorkspaceDaemonClient: sdkMethods(WorkspaceDaemonClient.prototype),
+    };
     const operationIds: string[] = [];
     for (const [name, operation] of openApiOperations(openApi)) {
       const operationId = operation.operationId;
@@ -456,9 +480,16 @@ describe('REST integration documentation contract', () => {
       expect(operation['x-qwen-sdk-method']).toBe(
         SDK_METHOD_BY_OPERATION[name],
       );
+      const sdkMethod = operation['x-qwen-sdk-method'] ?? '';
+      const dotIdx = sdkMethod.indexOf('.');
+      const clientName = dotIdx > 0 ? sdkMethod.slice(0, dotIdx) : '';
+      const methodName = dotIdx > 0 ? sdkMethod.slice(dotIdx + 1) : '';
       expect(
-        methods.has(
-          (operation['x-qwen-sdk-method'] ?? '').replace(/^DaemonClient\./, ''),
+        clientName === 'DaemonClient' || clientName === 'WorkspaceDaemonClient',
+      ).toBe(true);
+      expect(
+        methodsByClient[clientName as keyof typeof methodsByClient].has(
+          methodName,
         ),
       ).toBe(true);
       const ownHeadings = protocol.filter((heading) =>
@@ -550,9 +581,12 @@ describe('REST integration documentation contract', () => {
     ) as OpenApiDocument;
     const operations = openApiOperations(openApi);
     const anchors = protocolAnchors();
-    const rows = readFileSync(REFERENCE, 'utf8')
-      .split('\n')
-      .filter((line) => /^\| \[`/.test(line));
+    const reference = readFileSync(REFERENCE, 'utf8');
+    expect(reference).toContain(
+      `curated ${operations.size}-operation contract`,
+    );
+    expect(reference).toContain(`The ${operations.size} operations above`);
+    const rows = reference.split('\n').filter((line) => /^\| \[`/.test(line));
     expect(rows.length).toBe(operations.size);
     const seen = new Set<string>();
     for (const row of rows) {
@@ -582,6 +616,50 @@ describe('REST integration documentation contract', () => {
       expect(cells[4]).toBe(`\`${operation['x-qwen-sdk-method']}\``);
     }
     expect([...operations.keys()].filter((key) => !seen.has(key))).toEqual([]);
+  });
+
+  it('publishes the report request variants and validation limits', () => {
+    const { components } = JSON.parse(
+      readFileSync(OPENAPI, 'utf8'),
+    ) as OpenApiDocument;
+    const ajv = new Ajv2020({ strict: false, validateFormats: false });
+    const compile = (name: string) =>
+      ajv.compile({
+        components,
+        $ref: `#/components/schemas/${name}`,
+      });
+    const deleteRequest = compile('SessionReportDeleteRequest');
+    for (const body of [{ expectedRevision: 0 }, { discard: true }])
+      expect(deleteRequest(body)).toBe(true);
+    for (const body of [
+      {},
+      { discard: false },
+      { discard: true, expectedRevision: 3 },
+    ])
+      expect(deleteRequest(body)).toBe(false);
+
+    const validateReport = compile('SessionReportDocument');
+    const block = { id: 'text', type: 'text', title: 'Text', text: '' };
+    const report = {
+      schemaVersion: 1,
+      id: 'report',
+      title: 'Report',
+      revision: 0,
+      description: '',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00.123Z',
+      blocks: [block],
+    };
+    expect(validateReport(report)).toBe(true);
+    for (const changes of [
+      { updatedAt: '2026-12-01T00:00:00.123456Z' },
+      { updatedAt: '2026-12-01T01:00:00+01:00' },
+      { blocks: Array(31).fill(block) },
+      { blocks: [{ ...block, text: 'x'.repeat(4001) }] },
+      { blocks: [{ ...block, other: true }] },
+      { blocks: [{ ...block, type: 'unrecognized' }] },
+    ])
+      expect(validateReport({ ...report, ...changes })).toBe(false);
   });
 
   it('pins the grouped reference rows to registered capabilities and SDK methods', () => {
@@ -772,9 +850,7 @@ describe('REST integration documentation contract', () => {
 
   it('points every guide flow command at the published server', () => {
     const guide = readFileSync(GUIDE, 'utf8');
-    const minimalFlow = guide.match(
-      /## Minimal flow\n([\s\S]*?)\n## Operations/,
-    )?.[1];
+    const minimalFlow = guide.match(/## Minimal flow\n([\s\S]*?)\n## /)?.[1];
     expect(minimalFlow).toBeTruthy();
     const flowCommands = [
       ...(minimalFlow ?? '').matchAll(/```bash\n([\s\S]*?)```/g),

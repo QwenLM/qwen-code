@@ -35,6 +35,7 @@ import {
   type SessionContentGenerator,
 } from './messages/AssistantMessage';
 import { AssistantMessageRow } from './messages/AssistantMessageRow';
+import { displayAssistantContent } from './messages/autofix-pr-answer-json';
 import { SystemMessage } from './messages/SystemMessage';
 import { ToolGroup } from './messages/ToolGroup';
 import type { TurnOutputOpenRequest } from './artifacts/TurnOutputs';
@@ -55,6 +56,10 @@ import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
 import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
+import {
+  formatMessageWithReplyQuotesForPlainCopy,
+  type ReplyQuote,
+} from '../utils/reply-quote';
 
 interface MessageItemProps {
   hookTurn?: HookStatisticsTurn;
@@ -119,6 +124,9 @@ interface MessageItemProps {
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
   generateContent?: SessionContentGenerator;
+  stripAutofixAnswerJson?: boolean;
+  onQuoteReply?: (quote: ReplyQuote) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 export const MessageItem = memo(function MessageItem({
@@ -161,6 +169,9 @@ export const MessageItem = memo(function MessageItem({
   turnSources,
   onSourceOpen,
   generateContent,
+  stripAutofixAnswerJson = false,
+  onQuoteReply,
+  onLocateReplyQuote,
 }: MessageItemProps) {
   const { t } = useI18n();
   // The inline editor is owned here because the toggle (in the timestamp row)
@@ -262,9 +273,14 @@ export const MessageItem = memo(function MessageItem({
             author={message.author}
             sentFrom={message.sentFrom}
             sentTo={message.agentMessage?.sentTo}
+            onLocateReplyQuote={onLocateReplyQuote}
           />
         );
-      case 'assistant':
+      case 'assistant': {
+        const assistantContent = displayAssistantContent(message, {
+          stripAutofix: stripAutofixAnswerJson,
+          isResponding: true,
+        });
         return (
           <AssistantMessageRow
             messageId={message.id}
@@ -272,7 +288,7 @@ export const MessageItem = memo(function MessageItem({
             sourceRecordIds={message.sourceRecordIds}
             segmentId={message.segmentId}
             hookTurn={hookTurn}
-            content={message.content}
+            content={assistantContent}
             author={message.author}
             agentMessage={message.agentMessage}
             isStreaming={message.isStreaming}
@@ -288,8 +304,10 @@ export const MessageItem = memo(function MessageItem({
             customFooterInfo={assistantTurnFooterInfo}
             turnSources={turnSources}
             onSourceOpen={onSourceOpen}
+            onQuoteReply={onQuoteReply}
           />
         );
+      }
       case 'thinking':
         return (
           <ThinkingMessage
@@ -355,6 +373,7 @@ export const MessageItem = memo(function MessageItem({
             onShowContextDetail={onShowContextDetail}
             onOpenMemoryFile={onOpenMemoryFile}
             onLocateBackgroundSource={onLocateBackgroundSource}
+            onLocateReplyQuote={onLocateReplyQuote}
             onImagePreview={onImagePreview}
             onAttachmentPreview={onAttachmentPreview}
             showRetryHint={showRetryHint && message.retryable === true}
@@ -495,7 +514,9 @@ export const MessageItem = memo(function MessageItem({
       chatMode={isUserStyled}
       toolGroupSpacing={message.role === 'tool_group' && compactMode}
       copyText={
-        isUserStyled && 'content' in message ? message.content : undefined
+        isUserStyled && 'content' in message
+          ? formatMessageWithReplyQuotesForPlainCopy(message.content)
+          : undefined
       }
       copyTitle={t('common.copy')}
       onEdit={
@@ -597,6 +618,9 @@ function areMessageItemPropsEqual(
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
   if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
+  if (prev.stripAutofixAnswerJson !== next.stripAutofixAnswerJson) return false;
+  if (prev.onQuoteReply !== next.onQuoteReply) return false;
+  if (prev.onLocateReplyQuote !== next.onLocateReplyQuote) return false;
   if (
     prev.turnSources !== next.turnSources ||
     prev.onSourceOpen !== next.onSourceOpen
@@ -694,6 +718,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
+        prev.parentToolCallId === next.parentToolCallId &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)
       );
     case 'thinking':
@@ -794,6 +819,9 @@ function areToolCallsEqual(
     prev.kind === next.kind &&
     prev.startTime === next.startTime &&
     prev.endTime === next.endTime &&
+    prev.durationMs === next.durationMs &&
+    prev.subToolTimestamp === next.subToolTimestamp &&
+    prev.executionMode === next.executionMode &&
     prev.answerTimestamp === next.answerTimestamp &&
     prev.subContent === next.subContent &&
     stableJson(prev.args) === stableJson(next.args) &&

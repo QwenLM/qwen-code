@@ -43,6 +43,12 @@ const fixCiRecord: PrSuggestionFillRecord = {
   prUrl: PR_URL,
 };
 
+const scopeFor = (sessionId: string) => ({ sessionId, workspaceCwd: '/repo' });
+
+const withUrl = (url: string) => fixCiRecord.prompt.replaceAll(PR_URL, url);
+const derived = (text: string, record: PrSuggestionFillRecord = fixCiRecord) =>
+  isDerivedFromPrSuggestionFill(text, record);
+
 function createFakeEditor(
   initial = '',
   options?: { shellMode?: boolean; withReplaceTextRange?: boolean },
@@ -172,75 +178,334 @@ describe('planPrSuggestionFill', () => {
     });
     expect(
       planPrSuggestionFill('  /compact', false, null, analyzeRecord),
-    ).toEqual({
-      kind: 'reject',
-    });
+    ).toEqual({ kind: 'reject' });
     expect(
       planPrSuggestionFill('!git status', false, null, analyzeRecord),
-    ).toEqual({
-      kind: 'reject',
-    });
+    ).toEqual({ kind: 'reject' });
     expect(planPrSuggestionFill('  !ls', false, null, analyzeRecord)).toEqual({
       kind: 'reject',
     });
     expect(
       planPrSuggestionFill('', false, null, { ...analyzeRecord, prompt: '' }),
-    ).toEqual({
-      kind: 'reject',
-    });
+    ).toEqual({ kind: 'reject' });
   });
 });
 
 describe('isDerivedFromPrSuggestionFill', () => {
   it('accepts exact, extended, and partially edited prompts while rejecting unrelated or command text', () => {
+    expect(derived(analyzeRecord.prompt, analyzeRecord)).toBe(true);
     expect(
-      isDerivedFromPrSuggestionFill(analyzeRecord.prompt, analyzeRecord),
-    ).toBe(true);
-    expect(
-      isDerivedFromPrSuggestionFill(
-        `Focus on auth\n${analyzeRecord.prompt}\nThanks!`,
-        analyzeRecord,
-      ),
+      derived(`Focus on auth\n${analyzeRecord.prompt}\nThanks!`, analyzeRecord),
     ).toBe(true);
     // User trimmed the trailing instruction but kept the PR URL and one prompt line.
     expect(
-      isDerivedFromPrSuggestionFill(
-        `Summarize issues\nCheck only lint on ${PR_URL}`,
-        analyzeRecord,
-      ),
+      derived(`Summarize issues\nCheck only lint on ${PR_URL}`, analyzeRecord),
     ).toBe(true);
     // A fully rewritten unrelated prompt that only mentions the URL must not match.
-    expect(
-      isDerivedFromPrSuggestionFill(
-        `Deploy a release tomorrow ${PR_URL}`,
-        analyzeRecord,
-      ),
-    ).toBe(false);
+    expect(derived(`Deploy a release tomorrow ${PR_URL}`, analyzeRecord)).toBe(
+      false,
+    );
     // A single generic line alone must not suppress the bar; two kept lines still match.
+    expect(derived('Summarize issues please', analyzeRecord)).toBe(false);
     expect(
-      isDerivedFromPrSuggestionFill('Summarize issues please', analyzeRecord),
-    ).toBe(false);
-    expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         'Summarize issues\nRead only: make no local or remote changes.',
         analyzeRecord,
       ),
     ).toBe(true);
     const emptyPromptRecord = { ...analyzeRecord, prompt: '' };
-    expect(isDerivedFromPrSuggestionFill('x', emptyPromptRecord)).toBe(false);
+    expect(derived('x', emptyPromptRecord)).toBe(false);
     // Unrelated message replacing the whole draft must not match.
-    expect(
-      isDerivedFromPrSuggestionFill(
-        'Explain how vitest setup works here',
-        analyzeRecord,
-      ),
-    ).toBe(false);
-    // Empty and slash/shell commands never match.
-    expect(isDerivedFromPrSuggestionFill('   ', analyzeRecord)).toBe(false);
-    expect(isDerivedFromPrSuggestionFill('/clear', analyzeRecord)).toBe(false);
-    expect(isDerivedFromPrSuggestionFill('!git diff', analyzeRecord)).toBe(
+    expect(derived('Explain how vitest setup works here', analyzeRecord)).toBe(
       false,
     );
+    // Empty and slash/shell commands never match.
+    expect(derived('   ', analyzeRecord)).toBe(false);
+    expect(derived('/clear', analyzeRecord)).toBe(false);
+    expect(derived('!git diff', analyzeRecord)).toBe(false);
+    // A prompt for a different PR sharing boilerplate lines must not match.
+    const otherPr = 'https://github.com/org/repo/pull/99';
+    expect(derived(withUrl(otherPr))).toBe(false);
+    // A scheme-less reference to a different PR must not match either.
+    expect(derived(withUrl('github.com/org/repo/pull/99'))).toBe(false);
+    // A different host with the same repo path and PR number must not match.
+    expect(
+      derived(withUrl('https://github.company.test/org/repo/pull/42')),
+    ).toBe(false);
+    // Explicit cross-repo link with the same PR number must not match.
+    expect(derived(withUrl('https://github.com/x/y/pull/42'))).toBe(false);
+    // The same PR referenced without scheme or with www still matches.
+    expect(derived(withUrl('github.com/org/repo/pull/42'))).toBe(true);
+    expect(derived(withUrl('https://www.github.com/org/repo/pull/42'))).toBe(
+      true,
+    );
+    // Same-PR scheme-less URL inside parentheses still matches.
+    expect(derived(withUrl('(github.com/org/repo/pull/42)'))).toBe(true);
+    // Explicit PR shorthands (not bare #N) to a different PR must not match.
+    for (const shorthand of [
+      'PR 99',
+      'pull/99',
+      'pull request 99',
+      'PR-99',
+      'merge request 99',
+      'pull/424',
+      'org/repo#99',
+      'other/repo/pull/42',
+      'x/y#42',
+    ]) {
+      expect(derived(withUrl(shorthand))).toBe(false);
+    }
+    // A PR number that extends the filled number as a prefix must not match.
+    expect(derived(withUrl('https://github.com/org/repo/pull/424'))).toBe(
+      false,
+    );
+    // Host-less /pull/N paths to a different number still match number shorthand.
+    for (const hostless of ['org/repo/pull/99', '/pull/99']) {
+      expect(derived(withUrl(hostless))).toBe(false);
+    }
+    // Replacing the PR target line itself with a different PR reference (#999
+    // or repo/pull/999) must not match the original PR.
+    for (const targetRetarget of ['#99', 'repo/pull/999', '/pull/99']) {
+      expect(derived(withUrl(targetRetarget))).toBe(false);
+    }
+    // Same-number target and incidental issue / job-name mentions do not veto.
+    expect(derived(withUrl('#42'))).toBe(true);
+    expect(derived(`${fixCiRecord.prompt}\nFixes issue #45 (job #2)`)).toBe(
+      true,
+    );
+    expect(
+      derived(
+        `Fix CI & push\nCheck CI status\nbuild (#2) + Fixes issue #45\nCommit and push necessary changes to that branch only after verification passes.`,
+      ),
+    ).toBe(true);
+    // Replacing the entire target line with #99 (dropping the prefix) must not match.
+    expect(
+      derived(
+        fixCiRecord.prompt
+          .split('\n')
+          .map((line) => (line.includes(PR_URL) ? '#99' : line))
+          .join('\n'),
+      ),
+    ).toBe(false);
+    // Custom template with %url% alone on its line and %pr% templates.
+    const urlOnlyRecord = {
+      ...fixCiRecord,
+      prompt: `Fix CI for repo\n${PR_URL}\nInvestigate failing checks and fix root cause\nPush changes after local verification passes`,
+    };
+    expect(
+      derived(
+        urlOnlyRecord.prompt
+          .split('\n')
+          .map((line) => (line.includes(PR_URL) ? '#999' : line))
+          .join('\n'),
+        urlOnlyRecord,
+      ),
+    ).toBe(false);
+    const prTokenRecord = {
+      ...fixCiRecord,
+      prompt: `Fix #42\nCheck current state and branch of the PR carefully\nInvestigate failing checks and fix root causes\nCommit and push after local verification passes`,
+    };
+    expect(
+      derived(prTokenRecord.prompt.replace('#42', '#999'), prTokenRecord),
+    ).toBe(false);
+    // Bare number after the target prefix is also a target replacement.
+    expect(derived(withUrl('99'))).toBe(false);
+    // Same PR number with trailing issue mention on the target line still matches.
+    expect(derived(withUrl('#42 (fixes #99)'))).toBe(true);
+    // A second line sharing the target prefix never overrides a kept PR URL.
+    expect(
+      derived(
+        `${fixCiRecord.prompt}\nCheck the current state and head branch of #999`,
+      ),
+    ).toBe(true);
+    // Appending another PR to an intact prompt still handles the filled PR.
+    expect(
+      derived(
+        `${fixCiRecord.prompt}\nAlso look at https://github.com/org/repo/pull/99`,
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    'https://github.com/other/repo/pulls/42',
+    'https://github.com/other/repo/pulls/123',
+    'https://gitlab.com/other/repo/merge_requests/42',
+    'other/repo/pulls/42',
+    'other/repo/merge_requests/42',
+    'other/repo #42',
+    'other/repo# 42',
+  ])('rejects cross-repo pull variants targeting %s', (url) => {
+    expect(derived(withUrl(url))).toBe(false);
+  });
+
+  it('rejects a standalone #N target line displaced from the target slot', () => {
+    const fourLine = {
+      ...fixCiRecord,
+      prompt: `Fix CI & push\nCheck the current state and head branch of ${PR_URL}\nFailing checks: 2 failing (build, lint)\nCommit and push necessary changes to that branch only after verification passes.`,
+    };
+    const displaced = fourLine.prompt
+      .split('\n')
+      .filter((l) => !l.includes(PR_URL))
+      .join('\n');
+    expect(derived(`#999\n${displaced}`, fourLine)).toBe(false);
+    expect(derived(`${displaced}\n#999`, fourLine)).toBe(false);
+    for (const first of [
+      '#999 please',
+      '#999 (target)',
+      'Target #999',
+      'Fix #999',
+      '# 999',
+    ]) {
+      expect(derived(`${first}\n${displaced}`, fourLine)).toBe(false);
+    }
+  });
+
+  it('details trackDetails checks full block with empty prior draft', () => {
+    const prompt = `Resolve conflicts\nRun tests\nPush changes\n${PR_URL}`;
+    const text = `${prompt.replace(PR_URL, 'the PR below.')}\nRun only the affected tests.\nTarget #999`;
+    const scope = scopeFor('s1');
+    const tracker = createPrSuggestionFillTracker();
+    const rec = { ...fixCiRecord, prompt };
+    tracker.trackDetails(rec, text);
+    expect(tracker.prepareSubmit(text, scope)).toBeUndefined();
+    tracker.trackDetails(rec, prompt);
+    expect(tracker.prepareSubmit(prompt, scope)).toBeDefined();
+  });
+
+  it('excludes displaced target refs across full block while keeping pre-fill draft refs harmless', () => {
+    const url = 'https://github.com/org/repo/pull/200';
+    const prompt = ['Resolve conflicts', 'Run tests', 'Push changes', url].join(
+      '\n',
+    );
+    const base = {
+      ...fixCiRecord,
+      kind: 'conflict' as const,
+      prUrl: url,
+      prompt,
+    };
+    const tr = createPrSuggestionFillTracker();
+    tr.fill(createFakeEditor('Target #45\nKeep context').editor, base);
+    const rec = tr.getLastFill()!;
+    expect(rec).toBe(base);
+    const swapped = prompt.replace(url, 'the PR below.');
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Target #45\n${swapped}\nRun only the affected tests.`,
+        rec,
+      ),
+    ).toBe(true);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `${swapped}\nRun only the affected tests.\nTarget #999`,
+        rec,
+      ),
+    ).toBe(false);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Run only the affected tests.\nTarget #999\n${swapped}`,
+        rec,
+      ),
+    ).toBe(false);
+  });
+
+  it('locates target relative to suggestion with a non-empty pre-existing draft', () => {
+    const url = fixCiRecord.prUrl!;
+    const replaceTarget = (text: string) =>
+      text
+        .split('\n')
+        .map((line) => (line.includes(url) ? '#999' : line))
+        .join('\n');
+    expect(
+      derived(
+        `Please keep the patch minimal.\n${replaceTarget(fixCiRecord.prompt)}`,
+      ),
+    ).toBe(false);
+    expect(
+      derived(`Please keep the patch minimal.\n${fixCiRecord.prompt}`),
+    ).toBe(true);
+    const urlAlone = {
+      ...fixCiRecord,
+      prompt: `Fix conflicts\n${url}\nResolve and push after verification`,
+    };
+    expect(
+      derived(
+        `Please keep the patch minimal.\n${replaceTarget(urlAlone.prompt)}`,
+        urlAlone,
+      ),
+    ).toBe(false);
+  });
+
+  it('checks bare %pr% target number position before line similarity', () => {
+    const url = 'https://github.com/org/repo/pull/200';
+    const record = {
+      ...fixCiRecord,
+      prUrl: url,
+      prompt:
+        'Run gh pr checkout 200\nResolve all conflicts\nPush after verification',
+    };
+    expect(
+      derived(
+        'Run gh pr checkout 999\nResolve all conflicts\nPush after verification',
+        record,
+      ),
+    ).toBe(false);
+    expect(derived(record.prompt, record)).toBe(true);
+    expect(
+      derived(
+        'Run gh pr checkout 200\nResolve conflicts in 3 modules\nPush after verification',
+        record,
+      ),
+    ).toBe(true);
+  });
+
+  it('handles duplicate draft lines, bare target lines, and draft issue numbers', () => {
+    const url = fixCiRecord.prUrl!;
+    const ciRecord = {
+      ...fixCiRecord,
+      prompt: `Fix CI & push\n${url}\nPush changes after verification passes.`,
+    };
+    // Duplicate line equal to prompt line 0 must not skew the suggestion offset.
+    expect(
+      derived(
+        'Fix CI & push\n#999\nPush changes after verification passes.',
+        ciRecord,
+      ),
+    ).toBe(false);
+    // Whole target line replaced by bare number or prose ending in a number.
+    expect(
+      derived(
+        ciRecord.prompt
+          .split('\n')
+          .map((l) => (l.includes(url) ? '999' : l))
+          .join('\n'),
+        ciRecord,
+      ),
+    ).toBe(false);
+    expect(
+      derived(
+        ciRecord.prompt
+          .split('\n')
+          .map((l) => (l.includes(url) ? 'Run gh pr checkout 999' : l))
+          .join('\n'),
+        ciRecord,
+      ),
+    ).toBe(false);
+    // Bare %pr% template below a draft mentioning issue #123 stays un-vetoed.
+    const barePr = {
+      ...ciRecord,
+      prUrl: 'https://github.com/org/repo/pull/200',
+      prompt:
+        'Run gh pr checkout 200\nResolve all conflicts\nPush after verification',
+    };
+    expect(
+      derived(`See issue #123 for background.\n${barePr.prompt}`, barePr),
+    ).toBe(true);
+  });
+
+  it('does not freeze on a large slash-free paste', () => {
+    const started = performance.now();
+    expect(derived('a'.repeat(100_000))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 
@@ -253,7 +518,7 @@ describe('createPrSuggestionFillTracker', () => {
     const restored = createFakeEditor(`Note\n${analyzeRecord.prompt}`);
     expect(reloaded.fill(restored.editor, fixCiRecord)).toBe(true);
     expect(restored.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
-    reloaded.syncDraft('  ', { sessionId: 's1', workspaceCwd: '/repo' });
+    reloaded.syncDraft('  ', scopeFor('s1'));
     expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
     localStorage.setItem(
       prSuggestionFillStorageKey(analyzeRecord),
@@ -268,14 +533,10 @@ describe('createPrSuggestionFillTracker', () => {
     const submitting = createPrSuggestionFillTracker();
     const fresh = createFakeEditor('');
     expect(submitting.fill(fresh.editor, fixCiRecord)).toBe(true);
-    submitting.wrapQueuedCommit(
-      fixCiRecord.prompt,
-      's1',
-      '/repo',
-      fixCiRecord.prompt,
-      undefined,
-      vi.fn(),
-    )!();
+    submitting.prepareSubmit(fixCiRecord.prompt, {
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+    })?.();
     expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
   });
   it('scopes restored fill attribution to each draft workspace and session', () => {
@@ -301,7 +562,7 @@ describe('createPrSuggestionFillTracker', () => {
     expect(editorA.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
 
     // Clearing A's draft removes only A's attribution; B stays restorable.
-    reloadedA.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
+    reloadedA.syncDraft('', scopeFor('s1'));
     const reloadedB = createPrSuggestionFillTracker();
     const editorB = createFakeEditor(recordB.prompt);
     const recordB2 = {
@@ -397,7 +658,7 @@ describe('createPrSuggestionFillTracker', () => {
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
     expect(tracker.fill(fake.editor, fixCiRecord)).toBe(true);
     // Clearing draft in another session must not wipe this session's fill.
-    tracker.syncDraft('', { sessionId: 'other', workspaceCwd: '/repo' });
+    tracker.syncDraft('', scopeFor('other'));
     expect(tracker.getLastFill()).toEqual(fixCiRecord);
     // Submitting from another session must not match.
     expect(
@@ -409,10 +670,10 @@ describe('createPrSuggestionFillTracker', () => {
     // Prepare submit in the owning session, then clear draft (as composer does on submit).
     const commit = tracker.prepareSubmit(
       `${fixCiRecord.prompt}\nInspect tests first.`,
-      { sessionId: 's1', workspaceCwd: '/repo' },
+      scopeFor('s1'),
     );
     expect(commit).toBeTypeOf('function');
-    tracker.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
+    tracker.syncDraft('', scopeFor('s1'));
     // Commit is idempotent and notifies with the latest replaced kind ('ci').
     commit!();
     commit!();
@@ -421,10 +682,13 @@ describe('createPrSuggestionFillTracker', () => {
       owner: OWNER,
       key: 'key-1',
       kind: 'ci',
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+      prUrl: PR_URL,
     });
     // Clearing draft manually before typing an unrelated message prevents false handled marking.
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
-    tracker.syncDraft('   ', { sessionId: 's1', workspaceCwd: '/repo' });
+    tracker.syncDraft('   ', scopeFor('s1'));
     expect(tracker.getLastFill()).toBeNull();
     expect(
       tracker.prepareSubmit(analyzeRecord.prompt, {
@@ -447,7 +711,74 @@ describe('createPrSuggestionFillTracker', () => {
       owner: OWNER,
       key: 'key-1',
       kind: 'analyze',
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+      prUrl: PR_URL,
     });
+  });
+
+  it('carries prHeadSha through localStorage restore into handled notifications', () => {
+    const record = { ...fixCiRecord, prHeadSha: 'a'.repeat(40) };
+    const first = createPrSuggestionFillTracker();
+    const fake = createFakeEditor('');
+    expect(first.fill(fake.editor, record)).toBe(true);
+
+    const reloaded = createPrSuggestionFillTracker();
+    const listener = vi.fn();
+    reloaded.subscribeHandled(listener);
+    reloaded.prepareSubmit(record.prompt, {
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+    })?.();
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 's1',
+        prUrl: PR_URL,
+        prHeadSha: 'a'.repeat(40),
+      }),
+    );
+  });
+
+  it('does not emit handled when another PR prompt replaces the draft without clearing', () => {
+    const tracker = createPrSuggestionFillTracker();
+    const fake = createFakeEditor('');
+    const listener = vi.fn();
+    tracker.subscribeHandled(listener);
+    expect(tracker.fill(fake.editor, fixCiRecord)).toBe(true);
+    const otherPrompt = withUrl('https://github.com/org/repo/pull/99');
+    expect(
+      tracker.prepareSubmit(otherPrompt, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      }),
+    ).toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('committing an older fill does not wipe a newer fill sharing owner and key', () => {
+    const tracker = createPrSuggestionFillTracker();
+    const recordA: PrSuggestionFillRecord = { ...fixCiRecord, kind: 'ci' };
+    const recordB: PrSuggestionFillRecord = {
+      ...fixCiRecord,
+      kind: 'review',
+      prompt: `Review changes for ${PR_URL}\nCheck tests before merging.`,
+    };
+    expect(tracker.fill(createFakeEditor('').editor, recordA)).toBe(true);
+    const commitA = tracker.prepareSubmit(recordA.prompt, {
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+    });
+    expect(commitA).toBeDefined();
+    // User fills a newer action for the same PR before A is admitted.
+    expect(tracker.fill(createFakeEditor('').editor, recordB)).toBe(true);
+    commitA!();
+    expect(tracker.getLastFill()).toBe(recordB);
+    expect(
+      tracker.prepareSubmit(recordB.prompt, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      }),
+    ).toBeDefined();
   });
 });
 

@@ -14,6 +14,10 @@ import {
   parseManagedExecutionEvidence,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-execution-diagnostics.js';
 import { validateTodos } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
+import {
+  parseHostedRules,
+  parseHostedRulesState,
+} from './hosted-workspace-rules.js';
 import { checkHostedTodoWriteInput } from './hosted-workspace-tool-input.js';
 import { readHarnessCheckpoint } from '@qwen-code/qwen-code-core/managed-runtime/managed-checkpoint-history.js';
 import { MANAGED_MODEL_STATISTICS_RESOURCE_KINDS } from '@qwen-code/qwen-code-core/managed-runtime/managed-model-statistics.js';
@@ -191,6 +195,7 @@ const DOMAINS = [
   'file_history',
   'goal_state',
   'todo_state',
+  'rules_state',
   'session_source',
 ];
 const RESOURCE_KINDS = new Set([
@@ -200,6 +205,8 @@ const RESOURCE_KINDS = new Set([
   'managed-agent-instructions',
   'managed-workspace-instructions',
   'managed-user-instructions',
+  'managed-host-instructions',
+  'managed-workspace-rules',
   'managed-agent-skills',
   'managed-root',
   'managed-input',
@@ -519,6 +526,8 @@ export async function verifyRecoverySession(
           !validateTodos(body['todos']),
         'invalid Hosted Todo state',
       );
+    } else if (ref.kind === 'managed-rules_state') {
+      parseHostedRulesState(body);
     } else {
       const record = readerRecord(body['record'], source.sessionId);
       const subtype =
@@ -690,10 +699,10 @@ export async function verifyRecoverySession(
     const outcome = object(json(await read(outcomeRef)));
     const envelope = parseToolResultEnvelope(outcome['envelope']);
     const manifestRef = envelope.capture?.manifest ?? null;
-    const lostCancellation =
+    const lostOutput =
       outcome['version'] === 1 &&
       outcome['decision'] === 'blocked' &&
-      envelope.executionStatus === 'cancelled' &&
+      envelope.executionStatus !== 'not_started' &&
       envelope.capture?.captureStatus === 'unavailable' &&
       envelope.capture.captureReason === 'producer_lost' &&
       envelope.capture.deliveryStatus === 'pending' &&
@@ -711,7 +720,7 @@ export async function verifyRecoverySession(
             envelope.capture?.captureStatus === 'complete') ||
           (outcome['decision'] === 'blocked' &&
             envelope.capture?.captureStatus === 'detached') ||
-          lostCancellation),
+          lostOutput),
       'unsettled or conflicting Shell receipt',
     );
     if (outcome['version'] === 1) {
@@ -722,8 +731,7 @@ export async function verifyRecoverySession(
           identity['executionCallId'] === event.payload['executionCallId'],
         'local Shell identity conflicts',
       );
-      if (envelope.executionStatus === 'not_started' || lostCancellation)
-        return;
+      if (envelope.executionStatus === 'not_started' || lostOutput) return;
       requireValue(manifestRef, 'local Shell receipt has no capture');
       const parsed = await manifest(manifestRef);
       requireValue(
@@ -1137,10 +1145,14 @@ export async function verifyRecoverySession(
     } else if (
       ref.kind === 'managed-agent-instructions' ||
       ref.kind === 'managed-workspace-instructions' ||
-      ref.kind === 'managed-user-instructions'
+      ref.kind === 'managed-user-instructions' ||
+      ref.kind === 'managed-host-instructions'
     ) {
       requireValue(bytes.byteLength <= 64 * 1024, 'instructions exceed 64 KiB');
       new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } else if (ref.kind === 'managed-workspace-rules') {
+      requireValue(bytes.byteLength <= 1024 * 1024, 'rules exceed 1 MiB');
+      parseHostedRules(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } else if (ref.kind === 'managed-agent-skills') {
       await readHostedSkills(ref, { read: async () => bytes });
     } else if (ref.kind === 'managed-api-history') {

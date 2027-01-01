@@ -36,6 +36,7 @@ qwen:
       enabled: true
       provisioner: 'local-process'
       durable-local-process: true
+      physical-worker-pool-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_PHYSICAL_WORKER_POOL_ENABLED:true}'
       verified-workspace-recovery-enabled: true
       trusted-local-reboot-recovery: '${QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:false}'
       workspace-id: '${QWEN_MANAGED_AGENT_WORKSPACE_ID}'

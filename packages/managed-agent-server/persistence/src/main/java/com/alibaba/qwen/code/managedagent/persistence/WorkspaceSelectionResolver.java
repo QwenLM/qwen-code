@@ -35,7 +35,7 @@ final class WorkspaceSelectionResolver {
 
     static ResolvedBinding resolve(JdbcTemplate jdbc, JdbcManagedWorkspaceRegistry registry,
             String tenantId, String actorId, WorkspaceSelection selection,
-            boolean lock, boolean requireOwner) {
+            boolean lock, boolean requireOwner, boolean requireCreate) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException(
                     "Workspace resolution requires a transaction");
@@ -85,7 +85,7 @@ final class WorkspaceSelectionResolver {
             throw new ManagedAgentException(404,
                     "workspace_not_found", "Workspace not found.");
         }
-        if (!access.getFirst().value().canCreate()) {
+        if (requireCreate && !access.getFirst().value().canCreate()) {
             if (selection == null) {
                 throw workspaceRequired();
             }

@@ -26,6 +26,8 @@ import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { cn } from '../lib/utils';
 import { getShadowAwareActiveElement } from '../utils/dom';
+import type { PersonalWorkerBadgeStatus } from './managed/compute-nodes/personal-worker-workspace-meta';
+import { WorkspaceExecutionPill } from './managed/compute-nodes/PersonalWorkerWorkspaceBadge';
 import { Button } from './ui/button';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import {
@@ -59,6 +61,13 @@ export interface WorkspaceSelectorOption {
   trusted: boolean;
   /** Daemon host this workspace lives on; defaults to the page origin. */
   hostOrigin?: string;
+  /** Optional execution-location pill (e.g. remote worker node name or "This machine"). */
+  executionBadge?: string;
+  executionStatus?: PersonalWorkerBadgeStatus;
+  /** Marks a remote Personal Worker workspace with a remote folder badge icon. */
+  remoteWorker?: boolean;
+  /** Optional rich hover tooltip overriding raw cwd (e.g. remote node + canonical path). */
+  tooltip?: string;
 }
 
 export type WorkspaceSelectorMenuItem =
@@ -301,6 +310,53 @@ export function WorkspaceSelector({
   const triggerLabel = selectedStandalone
     ? t('sidebar.noWorkspace')
     : (selected?.label ?? t('sidebar.workspaceSelectLabel'));
+  const selectedRemoteWorker =
+    !selectedStandalone && Boolean(selected?.remoteWorker);
+  const triggerTooltip = !selectedStandalone
+    ? (selected?.tooltip ?? triggerLabel)
+    : triggerLabel;
+  const selectLabel = t('sidebar.workspaceSelectLabel');
+  const triggerAriaLabel =
+    selectedRemoteWorker && selected?.executionBadge
+      ? `${selectLabel}, ${triggerLabel}, ${selected.executionBadge}${selected.executionStatus?.suffix ?? ''}`
+      : selectLabel;
+
+  const renderTriggerIcon = () => {
+    if (selectedStandalone) {
+      return <CircleDashedIcon size={16} strokeWidth={1.2} />;
+    }
+    if (selectedRemoteWorker) {
+      return (
+        <span
+          className="relative inline-flex size-4 shrink-0 items-center justify-center"
+          data-testid="remote-workspace-folder-icon"
+        >
+          <FolderClosedIcon size={16} strokeWidth={1.2} aria-hidden="true" />
+          <Globe2Icon
+            className="absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full bg-background text-[var(--agent-blue-500)]"
+            strokeWidth={2}
+            aria-hidden="true"
+          />
+        </span>
+      );
+    }
+    return <FolderClosedIcon size={16} strokeWidth={1.2} />;
+  };
+
+  const renderExecutionBadge = (
+    workspace: WorkspaceSelectorOption,
+    isTrigger = false,
+  ) => (
+    <WorkspaceExecutionPill
+      remote={workspace.remoteWorker}
+      status={workspace.executionStatus}
+      compact={isTrigger}
+      data-slot={isTrigger ? 'execution-badge' : undefined}
+      data-testid={isTrigger ? 'workspace-selector-trigger-badge' : undefined}
+    >
+      {workspace.executionBadge}
+    </WorkspaceExecutionPill>
+  );
 
   const handleSelectOptionId = (id: string) => {
     if (standaloneSelectable && id === STANDALONE_OPTION_ID) {
@@ -349,7 +405,7 @@ export function WorkspaceSelector({
               ? workspace.hostOrigin
               : '';
           return matchesQuery(
-            `${workspace.label}\n${workspace.cwd}\n${remoteHost}`,
+            `${workspace.label}\n${workspace.cwd}\n${remoteHost}\n${workspace.executionBadge ?? ''}${workspace.executionStatus?.suffix ?? ''}\n${workspace.tooltip ?? ''}`,
           );
         }),
       }))
@@ -397,7 +453,7 @@ export function WorkspaceSelector({
                   type="button"
                   className={className}
                   data-web-shell-context-picker-trigger
-                  aria-label={t('sidebar.workspaceSelectLabel')}
+                  aria-label={triggerAriaLabel}
                   disabled={disabled || busy}
                   {...triggerTouchDownGuard}
                   onPointerEnter={() => {
@@ -415,16 +471,15 @@ export function WorkspaceSelector({
                     }
                   }}
                 >
-                  {selectedStandalone ? (
-                    <CircleDashedIcon size={16} strokeWidth={1.2} />
-                  ) : (
-                    <FolderClosedIcon size={16} strokeWidth={1.2} />
-                  )}
+                  {renderTriggerIcon()}
                   <span data-slot="select-value">{triggerLabel}</span>
+                  {!selectedStandalone &&
+                    selected?.executionBadge &&
+                    renderExecutionBadge(selected, true)}
                 </button>
               </DrawerTrigger>
             </TooltipTrigger>
-            <TooltipContent side="top">{triggerLabel}</TooltipContent>
+            <TooltipContent side="top">{triggerTooltip}</TooltipContent>
           </Tooltip>
           <DrawerContent
             aria-describedby={undefined}
@@ -624,10 +679,14 @@ export function WorkspaceSelector({
                         workspace.hostOrigin !== pageOrigin
                           ? workspace.hostOrigin
                           : undefined;
+                      const isRemote = Boolean(
+                        remoteHost || workspace.remoteWorker,
+                      );
                       const isSelected = selectedId === workspace.id;
+                      const pathMeta = workspace.tooltip ?? workspace.cwd;
                       const showPathMeta =
-                        Boolean(workspace.cwd) &&
-                        workspace.cwd !== workspace.label &&
+                        Boolean(pathMeta) &&
+                        !workspace.label.endsWith(pathMeta) &&
                         workspace.cwd !== workspace.id;
                       return (
                         <button
@@ -636,10 +695,18 @@ export function WorkspaceSelector({
                           role="menuitemradio"
                           aria-checked={isSelected}
                           disabled={!workspace.trusted}
+                          data-workspace-execution={
+                            workspace.remoteWorker
+                              ? 'remote-worker'
+                              : workspace.executionBadge
+                                ? 'local'
+                                : undefined
+                          }
                           title={
-                            remoteHost
+                            workspace.tooltip ??
+                            (remoteHost
                               ? `${remoteHost} — ${workspace.cwd}`
-                              : workspace.cwd
+                              : workspace.cwd)
                           }
                           className={cn(
                             styles.sheetItem,
@@ -651,7 +718,7 @@ export function WorkspaceSelector({
                             handleSelectOptionId(workspace.id);
                           }}
                         >
-                          {remoteHost ? (
+                          {isRemote ? (
                             <span
                               className="relative inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground"
                               data-testid="remote-workspace-folder-icon"
@@ -675,8 +742,12 @@ export function WorkspaceSelector({
                             />
                           )}
                           <span className={styles.sheetItemContent}>
-                            <span className={styles.sheetItemLabel}>
-                              {workspace.label}
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className={styles.sheetItemLabel}>
+                                {workspace.label}
+                              </span>
+                              {workspace.executionBadge &&
+                                renderExecutionBadge(workspace)}
                             </span>
                             {!workspace.trusted ? (
                               <span
@@ -694,11 +765,11 @@ export function WorkspaceSelector({
                             ) : remoteHost ? (
                               <span className={styles.sheetItemMeta}>
                                 {new URL(remoteHost).host}
-                                {showPathMeta ? ` · ${workspace.cwd}` : ''}
+                                {showPathMeta ? ` · ${pathMeta}` : ''}
                               </span>
                             ) : showPathMeta ? (
                               <span className={styles.sheetItemMeta}>
-                                {workspace.cwd}
+                                {pathMeta}
                               </span>
                             ) : null}
                           </span>
@@ -887,7 +958,8 @@ export function WorkspaceSelector({
                 ref={triggerRef}
                 type="button"
                 className={className}
-                aria-label={t('sidebar.workspaceSelectLabel')}
+                data-web-shell-context-picker-trigger
+                aria-label={triggerAriaLabel}
                 {...triggerTouchDownGuard}
                 onPointerEnter={() => {
                   if (!menuOpenRef.current) {
@@ -904,21 +976,24 @@ export function WorkspaceSelector({
                   }
                 }}
               >
-                {selectedStandalone ? (
-                  <CircleDashedIcon size={16} strokeWidth={1.2} />
-                ) : (
-                  <FolderClosedIcon size={16} strokeWidth={1.2} />
-                )}
+                {renderTriggerIcon()}
                 <span data-slot="select-value">{triggerLabel}</span>
+                {!selectedStandalone &&
+                  selected?.executionBadge &&
+                  renderExecutionBadge(selected, true)}
               </button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
-          <TooltipContent side="top">{triggerLabel}</TooltipContent>
+          <TooltipContent side="top">{triggerTooltip}</TooltipContent>
         </Tooltip>
         <DropdownMenuContent
           side={contentSide}
           align="start"
-          className="min-w-56"
+          className={
+            workspaces.some((workspace) => workspace.executionBadge)
+              ? 'w-auto min-w-64 max-w-80'
+              : 'min-w-56'
+          }
           onPointerDownCapture={() => {
             pointerDismissedRef.current = true;
           }}
@@ -952,19 +1027,30 @@ export function WorkspaceSelector({
                     workspace.hostOrigin && workspace.hostOrigin !== pageOrigin
                       ? workspace.hostOrigin
                       : undefined;
+                  const isRemote = Boolean(
+                    remoteHost || workspace.remoteWorker,
+                  );
                   return (
                     <DropdownMenuRadioItem
                       key={workspace.id}
                       value={workspace.id}
                       disabled={!workspace.trusted}
+                      data-workspace-execution={
+                        workspace.remoteWorker
+                          ? 'remote-worker'
+                          : workspace.executionBadge
+                            ? 'local'
+                            : undefined
+                      }
                       title={
-                        remoteHost
+                        workspace.tooltip ??
+                        (remoteHost
                           ? `${remoteHost} — ${workspace.cwd}`
-                          : workspace.cwd
+                          : workspace.cwd)
                       }
                     >
                       <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
-                        {remoteHost && (
+                        {isRemote && (
                           <span
                             className="relative inline-flex size-3.5 shrink-0 items-center justify-center"
                             data-testid="remote-workspace-folder-icon"
@@ -981,9 +1067,13 @@ export function WorkspaceSelector({
                             />
                           </span>
                         )}
-                        {workspace.label}
+                        <span className="min-w-0 truncate">
+                          {workspace.label}
+                        </span>
                       </span>
-                      {remoteHost && (
+                      {workspace.executionBadge &&
+                        renderExecutionBadge(workspace)}
+                      {remoteHost && !workspace.executionBadge && (
                         <span className="max-w-[45%] truncate text-xs text-muted-foreground">
                           {new URL(remoteHost).host}
                         </span>

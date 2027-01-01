@@ -106,6 +106,8 @@ export function compressionFor(
         session.skills?.instructions(),
         session.userInstructions,
         session.workspaceContext,
+        session.rules?.baseline,
+        session.rules?.active,
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -253,10 +255,13 @@ export function registerHostedLifecycleRoutes({
       )
     )
       return error(res, 400, 'invalid_context_compression');
+    let modelSelection: ReturnType<typeof parseHostedModelSelection>;
     try {
-      const modelSelection = parseHostedModelSelection(
-        body?.['modelSelection'],
-      );
+      modelSelection = parseHostedModelSelection(body?.['modelSelection']);
+    } catch {
+      return error(res, 400, 'invalid_hosted_model_selection');
+    }
+    try {
       const status = await compressionFor(session).admit({
         operationId,
         expectedCompactionRevision: expectedCompactionRevision as number,
@@ -384,7 +389,7 @@ export function registerHostedLifecycleRoutes({
           cwd: session.cwd,
           sources: [
             ...(session.monitors ? ['monitor'] : []),
-            ...(session.childAgents ? ['child_agent'] : []),
+            ...(session.childAgents ? CHILD_NOTIFICATION_SOURCES : []),
             ...(session.messages ? [SESSION_MESSAGE_INPUT_SOURCE] : []),
             ...(session.automations ? [AUTOMATION_INPUT_SOURCE] : []),
             ...(session.channels ? [CHANNEL_INPUT_SOURCE] : []),
@@ -402,31 +407,40 @@ export function registerHostedLifecycleRoutes({
           // stops also land their finalize through the still-open publisher
           // closed below. Two drains because the debt is recorded in two places
           // — a descriptor here, a held Runtime below (R24-1).
-          if (brokerOptions)
-            await retryHostedCleanup(
-              session,
-              {
-                ...brokerOptions,
-                lifecycleAuthority: () => session.lifecycle,
-              },
-              true,
-            );
+          const lifecycleOptions = brokerOptions && {
+            ...brokerOptions,
+            lifecycleAuthority: () => session.lifecycle,
+          };
+          if (lifecycleOptions)
+            await retryHostedCleanup(session, lifecycleOptions, true);
           else if (hasHostedCleanupDebt(session.managed))
             throw new Error('Runtime cleanup remains owed after drain.');
           // The Hook owner's terminal close drains its own background processes.
           // This loop covers ordinary turn holds and restored cleanup obligations.
           let heldDrainUnproven = false;
-          if (brokerOptions)
+          if (lifecycleOptions)
             for (const heldTurn of [...session.heldRuntimeTurns]) {
-              // No reload-stable exemption here: both v2 lifecycle operations
-              // end the Session (#16728/#16882), so nothing recomputes these
-              // ids afterwards. The v1 detach below keeps the exemption,
-              // because that is the route a reload can follow.
+              const runtimeSessionId = hostedRuntimeSessionId(heldTurn);
+              // The Runtime refuses to release an owner whose Hooks or MCP
+              // servers are still in use, and that refusal would keep the
+              // Session from closing. Their own terminal close below releases
+              // it (#23127).
+              if (
+                runtimeSessionId === session.hooks?.broker.runtimeSessionId ||
+                runtimeSessionId === session.mcp?.broker.runtimeSessionId
+              ) {
+                session.heldRuntimeTurns.delete(heldTurn);
+                continue;
+              }
+              // No other reload-stable exemption here: both v2 lifecycle
+              // operations end the Session (#16728/#16882), so nothing
+              // recomputes these ids afterwards. The v1 detach below keeps the
+              // exemption, because that is the route a reload can follow.
               try {
                 await new HostedWorkspaceBroker(
-                  brokerOptions,
+                  lifecycleOptions,
                   session.managed.authority.sessionHeader.sessionKey,
-                  hostedRuntimeSessionId(heldTurn),
+                  runtimeSessionId,
                 ).release({ drain: true });
                 session.heldRuntimeTurns.delete(heldTurn);
               } catch (cause) {
@@ -479,6 +493,7 @@ export function registerHostedLifecycleRoutes({
           for (const loop of session.backgroundLane?.monitorLoops?.values() ??
             [])
             await loop.stop(stopSettle);
+          await session.backgroundLane?.publisher?.readStaged();
           await session.shell?.publisher?.close();
           await session.backgroundLane?.publisher?.close();
           // Terminal on a close as on a delete; HostedMcpSession.closeResources
@@ -709,11 +724,26 @@ export function registerHostedFileAndTitleRoutes({
         return error(res, 409, 'hosted_file_history_refused');
       }
       await commitHostedFileHistory(session.managed, pending);
-      const result = await broker.fileHistory({
-        kind: 'raw-file-history',
-        action: 'rewind',
-        promptId,
-      });
+      let result;
+      try {
+        result = await broker.fileHistory({
+          kind: 'raw-file-history',
+          action: 'rewind',
+          promptId,
+        });
+      } catch (cause) {
+        // The Runtime answers this code before it touches a file, so the undo
+        // never started and must not stay pending.
+        if (
+          !(cause instanceof HostedWorkspaceBrokerRejection) ||
+          cause.status !== 409 ||
+          cause.code !== 'managed_runtime_owner_hold_pending'
+        )
+          throw cause;
+        await commitHostedFileHistory(session.managed, saved);
+        if (!session.hooks && !session.mcp) await broker.release();
+        return error(res, 409, 'hosted_file_history_refused');
+      }
       if (result.filesFailed.length)
         throw new Error('Hosted file undo only partially completed.');
       const undo = {
@@ -1075,7 +1105,8 @@ export function registerHostedCloseRoutes({
           throw new Error('Runtime cleanup remains owed after drain.');
         // The drains above stopped the Session's background Shells and
         // watches, and their exits settled through this publisher; it
-        // closes last.
+        // closes last. An external Worker left them with the Broker.
+        await session.backgroundLane?.publisher?.readStaged();
         await session.shell?.publisher?.close();
         await session.backgroundLane?.publisher?.close();
         const mcpLease = session.runtimeLeaseHeld;

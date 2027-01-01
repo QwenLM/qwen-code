@@ -7,6 +7,7 @@
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
+import { withHistoryOwners } from '../legacy-transcript/history-owner.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
   TOOL_GUARD_ENV,
@@ -14,14 +15,30 @@ import {
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
 import { DaemonHookRunner } from './daemon-hook-runner.js';
+import { DaemonSessionAccessPlugin } from './daemon-session-access.js';
+import { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
+import { DaemonSubSessionsPlugin } from './daemon-sub-sessions.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
+import { wrapConnectionWithUpdateMeta } from './update-meta.js';
 
 export class QwenAcpAppFramework extends AcpAppFramework {
   // Read here, before the framework starts MCP servers and hooks that would
   // otherwise inherit these variables.
   private readonly parentCapability = takeEnv(PRIVATE_PARENT_CAPABILITY_ENV);
   private readonly toolGuard = createToolGuard();
+  private readonly subSessions =
+    this.parentCapability !== undefined
+      ? new DaemonSubSessionsPlugin()
+      : undefined;
+  private readonly sessionAccess =
+    this.parentCapability !== undefined
+      ? new DaemonSessionAccessPlugin()
+      : undefined;
+  private readonly skillHookTrust =
+    this.parentCapability !== undefined
+      ? new DaemonSkillHookTrustPlugin()
+      : undefined;
 
   constructor(
     ...[signal, settings, input]: ConstructorParameters<typeof AcpAppFramework>
@@ -29,26 +46,47 @@ export class QwenAcpAppFramework extends AcpAppFramework {
     super(
       signal,
       settings,
-      process.env[PRIVATE_PARENT_CAPABILITY_ENV] === undefined
-        ? input
-        : {
-            ...input,
-            createHookRunner: (config) => new DaemonHookRunner(config),
-          },
+      withHistoryOwners(
+        process.env[PRIVATE_PARENT_CAPABILITY_ENV] === undefined
+          ? input
+          : {
+              ...input,
+              createHookRunner: (config) => new DaemonHookRunner(config),
+            },
+      ),
     );
   }
 
   protected override createAppPlugins(): readonly AppPlugin[] {
-    const plugins = super.createAppPlugins();
-    return this.toolGuard ? [...plugins, this.toolGuard] : plugins;
+    return [
+      ...super.createAppPlugins(),
+      ...(this.toolGuard ? [this.toolGuard] : []),
+      ...(this.subSessions ? [this.subSessions] : []),
+      ...(this.sessionAccess ? [this.sessionAccess] : []),
+      ...(this.skillHookTrust ? [this.skillHookTrust] : []),
+    ];
   }
 
   override createAcpServer(params: AcpServerParams): AcpServer {
-    this.toolGuard?.connect(params.connection);
-    return new QwenAcpServer(params, {
-      parentCapability: this.parentCapability,
-      toolGuardInstalled: this.toolGuard !== undefined,
-    });
+    const { connection, tracker } = wrapConnectionWithUpdateMeta(
+      params.connection,
+      { daemonModeVocabulary: this.parentCapability !== undefined },
+    );
+    this.toolGuard?.connect(connection);
+    return new QwenAcpServer(
+      { ...params, connection },
+      {
+        parentCapability: this.parentCapability,
+        toolGuardInstalled: this.toolGuard !== undefined,
+        subSessions: this.subSessions,
+        sessionAccess: this.sessionAccess,
+        skillHookTrust: this.skillHookTrust,
+        updateMeta: tracker,
+        flagSettings: this.input?.settings?.flag?.settings as
+          | Record<string, unknown>
+          | undefined,
+      },
+    );
   }
 }
 

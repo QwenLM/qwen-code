@@ -5,10 +5,9 @@
  */
 
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
-import {
-  parseManagedDeliveryEntry,
-  type ManagedDeliveryEntry,
-} from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
+import type { StagedDeliveries } from './hosted-staged-delivery-reader.js';
+import { workerLabels } from './hosted-worker-environment.js';
+import { parseManagedDeliveryEntry } from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
 import {
   parseManagedRuntimeProviderResult,
   type DeliverableFileChunkOperation,
@@ -81,7 +80,14 @@ export interface HostedWorkspaceBrokerOptions {
 }
 
 const BROKER_REQUEST_TIMEOUT_MS = 30_000;
-const CONTENTION_RETRY_DELAY_MS = 250;
+/**
+ * How long a Turn repeats a request that the Broker refuses over a held claim.
+ * A lost Broker keeps its claim for `EmbeddedRuntimeBroker.LEASE` = 30 s, the
+ * next recovery may take four times as long, and the last attempt needs its own
+ * 30 s. The grants of the Turn's Hooks and tools outlive all of it.
+ */
+export const BROKER_CLAIM_WAIT_MS = 180_000;
+const RETRY_DELAY_MS = 250;
 /**
  * A retry is only worth issuing if the remaining budget covers a whole
  * contention attempt. The broker's own guard answers inside
@@ -139,13 +145,26 @@ export function isBrokerContention(cause: unknown): boolean {
   );
 }
 
+/**
+ * Whether the provider confirmed that the Runtime of this request is gone for
+ * good, so that nothing of it runs any more. Without the confirmation the same
+ * code only means that the Worker is lost, and it may still run.
+ */
+export function isRuntimeTerminated(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.code === 'runtime_broker_runtime_lost' &&
+    cause.details?.['terminated'] === true
+  );
+}
+
 export class HostedWorkspaceBrokerTransportError extends Error {
   constructor(cause: TypeError | DOMException) {
     super(`Runtime Broker execution poll failed: ${cause.message}`, { cause });
   }
 }
 
-function isBrokerTransportFailure(
+export function isBrokerTransportFailure(
   cause: unknown,
 ): cause is TypeError | DOMException {
   return (
@@ -153,6 +172,31 @@ function isBrokerTransportFailure(
     (cause instanceof DOMException && cause.name === 'TimeoutError')
   );
 }
+
+/**
+ * Whether a request ended without an answer about the Worker: the connection
+ * broke, no reply came in time, a proxy replied instead of the Broker, or the
+ * Broker or its call to the Worker failed. The request may still have reached
+ * the Worker, so only one that is safe to repeat may be sent again.
+ */
+export function isBrokerOutage(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerTransportError ||
+    isBrokerTransportFailure(cause) ||
+    cause instanceof SyntaxError ||
+    (cause instanceof HostedWorkspaceBrokerRejection &&
+      cause.status >= 500 &&
+      !isBrokerContention(cause))
+  );
+}
+
+/**
+ * Until when a caller that waits `claimWaitMs` asks for a running tool again
+ * after it got no answer. The last read needs its own 30 s, so a caller with
+ * the plain request budget never asks again.
+ */
+const outageEnd = (answeredAt: number, claimWaitMs: number): number =>
+  answeredAt + claimWaitMs - BROKER_REQUEST_TIMEOUT_MS;
 
 export function isHostedFileHistoryRefusal(
   cause: unknown,
@@ -315,6 +359,8 @@ export class HostedWorkspaceBroker {
   private capabilityResolution?: Promise<void>;
   provisionerKind?: string;
   mcpParkable = false;
+  /** The external Worker declared that it supervises background work. */
+  backgroundWork = false;
   private readonly identity: {
     harnessSessionId: string;
     runtimeSessionId: string;
@@ -424,11 +470,15 @@ export class HostedWorkspaceBroker {
   /** The binding the latest warm selected; each warm replaces it. */
   warmedRuntime?: { initialBindingId: string; initialGeneration: string };
 
+  workerEnvironment?: ReturnType<typeof workerLabels>;
+
   async warm(): Promise<void> {
     this.warmedRuntime = undefined;
+    this.workerEnvironment = undefined;
     const response = await this.harnessRequest('/runtimes:warm', {});
     if (response['runtime'] === undefined) return;
     this.readRuntime(response);
+    this.workerEnvironment = workerLabels(response['workerEnvironment']);
     this.warmedRuntime = {
       initialBindingId: this.runtime!.bindingId,
       initialGeneration: this.runtime!.generation,
@@ -471,33 +521,39 @@ export class HostedWorkspaceBroker {
       }));
   }
 
-  async readWorkspaceContext(): Promise<{
+  /** With a `turnSignal`, the read is repeated while the Broker is out. */
+  async readWorkspaceContext(turnSignal?: AbortSignal): Promise<{
     cwdRelative: string;
     contextRevision: string;
+    projectRelative?: string;
   } | null> {
-    const response = await this.harnessRequest('/runtimes:capabilities', {});
+    const response = await (turnSignal
+      ? this.repeatRequest(
+          '/runtimes:capabilities',
+          {},
+          turnSignal,
+          true,
+          isBrokerOutage,
+        )
+      : this.harnessRequest('/runtimes:capabilities', {}));
     this.readRuntime(response);
     if (response['workspaceContext'] == null) return null;
     const context = object(response['workspaceContext']);
     const cwd = context['cwdRelative'];
     const revision = context['contextRevision'];
+    const project = context['projectRelative'];
     if (
-      typeof cwd === 'string' &&
-      [...cwd].some((character) => character.codePointAt(0)! < 32)
-    )
-      throw new Error('Invalid saved Workspace context.');
-    if (
-      typeof cwd !== 'string' ||
-      !cwd ||
-      cwd.startsWith('/') ||
-      cwd.includes('\\') ||
-      cwd.includes('://') ||
-      cwd.split('/').some((part) => !part || part === '..') ||
+      !isRelativeDirectory(cwd) ||
+      (project !== undefined && !isRelativeDirectory(project)) ||
       typeof revision !== 'string' ||
       !/^[1-9][0-9]{0,18}$/.test(revision)
     )
       throw new Error('Invalid saved Workspace context.');
-    return { cwdRelative: cwd, contextRevision: revision };
+    return {
+      cwdRelative: cwd,
+      contextRevision: revision,
+      ...(project === undefined ? {} : { projectRelative: project }),
+    };
   }
 
   async mcpDefinitions(
@@ -572,6 +628,7 @@ export class HostedWorkspaceBroker {
       throw new Error('Runtime did not acquire the Session.');
     this.readRuntime(response);
     this.mcpParkable = response['mcpParkable'] === true;
+    this.backgroundWork = response['backgroundWork'] === true;
     this.leaseAcquired = true;
   }
 
@@ -615,6 +672,12 @@ export class HostedWorkspaceBroker {
         !/^[1-9][0-9]{0,18}$/u.test(workspaceGeneration)
       )
         throw new Error('Runtime Broker binding is invalid.');
+      if (
+        this.runtime?.bindingId !== binding['bindingId'] ||
+        this.runtime.generation !== generation ||
+        this.runtime.workspaceGeneration !== workspaceGeneration
+      )
+        this.workerEnvironment = undefined;
       this.runtime = {
         bindingId: binding['bindingId'],
         generation,
@@ -697,7 +760,7 @@ export class HostedWorkspaceBroker {
   async listStagedDeliveries(writer: {
     readonly writerId: string;
     readonly writerGeneration: number;
-  }): Promise<ManagedDeliveryEntry[]> {
+  }): Promise<StagedDeliveries> {
     const response = await this.request(
       `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/list`,
       {
@@ -708,10 +771,16 @@ export class HostedWorkspaceBroker {
       16 * 1024 * 1024,
     );
     const entries = response['entries'];
-    if (!Array.isArray(entries)) {
+    // An older Broker never gives a background run up.
+    const givenUp = response['givenUp'] ?? [];
+    if (
+      !Array.isArray(entries) ||
+      !Array.isArray(givenUp) ||
+      !givenUp.every((id) => typeof id === 'string')
+    ) {
       throw new Error('Runtime Broker staged deliveries response is invalid.');
     }
-    return entries.map(parseManagedDeliveryEntry);
+    return { entries: entries.map(parseManagedDeliveryEntry), givenUp };
   }
 
   async acknowledgeStagedDeliveries(
@@ -736,11 +805,13 @@ export class HostedWorkspaceBroker {
     }
   }
 
+  /** An aborted `turnSignal` ends the repeats of the reservation. */
   async prepare(
     callId: string,
     digest: string,
     inputDigest?: string,
     turnId = this.identity.runtimeSessionId,
+    turnSignal?: AbortSignal,
   ): Promise<string> {
     const reservation = {
       idempotencyKey: `${this.identity.runtimeSessionId}:${callId}`,
@@ -758,17 +829,11 @@ export class HostedWorkspaceBroker {
         ...(inputDigest ? { runtimeProtocol: 3, inputDigest } : {}),
       },
     };
-    let response: Record<string, unknown>;
-    try {
-      response = await this.request('/executions:prepare', reservation);
-    } catch (cause) {
-      if (
-        !(cause instanceof TypeError) &&
-        !(cause instanceof DOMException && cause.name === 'TimeoutError')
-      )
-        throw cause;
-      response = await this.request('/executions:prepare', reservation);
-    }
+    const response = await this.repeatRequest(
+      '/executions:prepare',
+      reservation,
+      turnSignal,
+    );
     const id = response['executionCallId'];
     if (
       typeof id !== 'string' ||
@@ -843,33 +908,38 @@ export class HostedWorkspaceBroker {
     requestDigest: string,
     publicationId: string,
     turnId: string,
+    turnSignal: AbortSignal,
   ): Promise<{
     executionCallId: string;
     runtimeBindingId: string;
     bindingGeneration: string;
   }> {
-    const response = await this.request('/executions:prepare', {
-      idempotencyKey: `${this.identity.runtimeSessionId}:${callId}`,
-      // One pair, two axes, same as the publisher registration: the
-      // logical turn id on the checkpoint axis (the reserve's reference
-      // and the persisted execution must both carry it, or the
-      // publication store's `execution.turnId == reference.promptId`
-      // refuses), the mapped Runtime Session on the execution axis.
-      turnId,
-      toolCallId: callId,
-      requestDigest,
-      toolProtocol: 'v3',
-      publicationId,
-      reference: {
-        sessionId: this.identity.runtimeSessionId,
-        promptId: turnId,
-        callId,
-        argsDigest,
-        ...(isMeasuredWorkspaceCapability(this.capability ?? '')
-          ? { resultProtocol: 4 }
-          : {}),
+    const response = await this.repeatRequest(
+      '/executions:prepare',
+      {
+        idempotencyKey: `${this.identity.runtimeSessionId}:${callId}`,
+        // One pair, two axes, same as the publisher registration: the
+        // logical turn id on the checkpoint axis (the reserve's reference
+        // and the persisted execution must both carry it, or the
+        // publication store's `execution.turnId == reference.promptId`
+        // refuses), the mapped Runtime Session on the execution axis.
+        turnId,
+        toolCallId: callId,
+        requestDigest,
+        toolProtocol: 'v3',
+        publicationId,
+        reference: {
+          sessionId: this.identity.runtimeSessionId,
+          promptId: turnId,
+          callId,
+          argsDigest,
+          ...(isMeasuredWorkspaceCapability(this.capability ?? '')
+            ? { resultProtocol: 4 }
+            : {}),
+        },
       },
-    });
+      turnSignal,
+    );
     const executionCallId = response['executionCallId'];
     const runtimeBindingId = response['runtimeBindingId'];
     const bindingGeneration = response['bindingGeneration'];
@@ -899,26 +969,25 @@ export class HostedWorkspaceBroker {
     let startUncertain = false;
     let startAttempts = 0;
     let preparedObservations = 0;
+    let resumable = false;
+    let resumedAt = 0;
     const definiteStartFailure = (failure: unknown): boolean =>
       failure instanceof HostedWorkspaceBrokerRejection &&
       ([400, 401, 403, 404, 409].includes(failure.status) ||
         (failure.status === 501 &&
           failure.code === 'runtime_tool_v3_unsupported') ||
-        (!signal.aborted &&
-          failure.status === 503 &&
-          failure.code === 'tenant_guard_contended'));
+        (!signal.aborted && isBrokerContention(failure)));
     if (!signal.aborted) {
       startAttempts++;
       try {
-        response = await this.request(
+        response = await this.claimRequest(
           `${path}:start`,
           {
             payloadJson,
             publicationId,
             publicationToken,
           },
-          false,
-          undefined,
+          BROKER_CLAIM_WAIT_MS,
           signal,
         );
       } catch (failure) {
@@ -927,12 +996,50 @@ export class HostedWorkspaceBroker {
       }
     }
     const deadline = Date.now() + 30 * 60_000;
+    let answeredAt = Date.now();
     while (Date.now() < deadline) {
-      if (signal.aborted && !cancellationSent) {
-        cancellationSent = true;
-        response = await this.request(`${path}:cancel`, {});
+      const cancelling = signal.aborted && !cancellationSent;
+      try {
+        if (cancelling) {
+          cancellationSent = true;
+          response = await this.claimRequest(
+            `${path}:cancel`,
+            {},
+            BROKER_CLAIM_WAIT_MS,
+          );
+        } else if (resumable) {
+          // The Broker that started the command is gone. Only this grant lets
+          // another one move the output; it never starts the command again.
+          resumedAt = Date.now();
+          response = await this.claimRequest(
+            `${path}:start`,
+            { payloadJson, publicationId, publicationToken },
+            BROKER_CLAIM_WAIT_MS,
+            cancellationSent ? undefined : signal,
+          );
+        }
+        resumable = false;
+        response ??= await this.pollExecution(
+          path,
+          BROKER_CLAIM_WAIT_MS,
+          cancellationSent ? undefined : signal,
+        );
+      } catch (cause) {
+        // An abort ended the repeats of a refused read, so the cancel is due.
+        if (!cancellationSent && signal.aborted && isBrokerContention(cause))
+          continue;
+        if (
+          !isBrokerOutage(cause) ||
+          Date.now() >= outageEnd(answeredAt, BROKER_CLAIM_WAIT_MS)
+        )
+          throw cause;
+        // An unanswered cancel may never have arrived, so it is due again.
+        if (cancelling) cancellationSent = false;
+        response = undefined;
+        await delay(RETRY_DELAY_MS);
+        continue;
       }
-      response ??= await this.pollExecution(path);
+      answeredAt = Date.now();
       if (response['executionCallId'] !== id)
         throw new Error('Tool v3 execution identity changed.');
       const status = object(response['status']);
@@ -955,15 +1062,14 @@ export class HostedWorkspaceBroker {
           startAttempts++;
           preparedObservations = 0;
           try {
-            response = await this.request(
+            response = await this.claimRequest(
               `${path}:start`,
               {
                 payloadJson,
                 publicationId,
                 publicationToken,
               },
-              false,
-              undefined,
+              BROKER_CLAIM_WAIT_MS,
               signal,
             );
             startUncertain = false;
@@ -980,6 +1086,8 @@ export class HostedWorkspaceBroker {
         )
       )
         throw new Error('Tool v3 execution outcome is unknown.');
+      resumable =
+        response['resumable'] === true && Date.now() - resumedAt >= 2_000;
       response = undefined;
       await delay(100);
     }
@@ -993,20 +1101,18 @@ export class HostedWorkspaceBroker {
     observationMs = 120_000,
     waitForUnknown = false,
     reconcileUnknownOnce = false,
+    claimWaitMs = BROKER_REQUEST_TIMEOUT_MS,
   ): Promise<
     ManagedToolResultPayload & { capture?: ToolResultCapture | null }
   > {
     const path = `/executions/${encodeURIComponent(id)}`;
     let response: Record<string, unknown> | undefined;
-    let cancellationSent = false;
-    let reconciledUnknown = false;
     if (!signal.aborted) {
       try {
-        response = await this.request(
+        response = await this.claimRequest(
           `${path}:start`,
           { payloadJson },
-          false,
-          undefined,
+          claimWaitMs,
           signal,
         );
       } catch (error) {
@@ -1019,30 +1125,62 @@ export class HostedWorkspaceBroker {
             // invocation, so no poll can turn it into a reply.
             (error.status === 400 &&
               error.code === 'runtime_payload_invalid') ||
-            (!signal.aborted &&
-              error.status === 503 &&
-              error.code === 'tenant_guard_contended'))
+            (!signal.aborted && isBrokerContention(error)))
         )
           throw error;
         // A lost start reply is not permission to start another invocation.
       }
     }
+    return this.observe(
+      id,
+      signal,
+      observationMs,
+      waitForUnknown,
+      reconcileUnknownOnce,
+      response,
+      claimWaitMs,
+    );
+  }
+
+  /** Waits for the result of an execution without ever starting it. */
+  async observe(
+    id: string,
+    signal: AbortSignal,
+    observationMs = 120_000,
+    waitForUnknown = false,
+    reconcileUnknownOnce = false,
+    response?: Record<string, unknown>,
+    claimWaitMs = BROKER_REQUEST_TIMEOUT_MS,
+  ): Promise<
+    ManagedToolResultPayload & { capture?: ToolResultCapture | null }
+  > {
+    const path = `/executions/${encodeURIComponent(id)}`;
+    let cancellationSent = false;
+    let reconciledUnknown = false;
     const end = Date.now() + observationMs;
+    let answeredAt = Date.now();
     while (Date.now() < end) {
       const cancelling = signal.aborted && !cancellationSent;
       try {
         if (cancelling) {
           cancellationSent = true;
-          response = await this.request(`${path}:cancel`, {});
+          response = await this.claimRequest(`${path}:cancel`, {}, claimWaitMs);
         }
         response ??= await this.pollExecution(
           waitForUnknown ? `${path}?reconcile=true` : path,
+          claimWaitMs,
+          cancellationSent ? undefined : signal,
         );
       } catch (cause) {
+        // An abort ended the repeats of a refused read, so the cancel is due.
+        if (!cancellationSent && signal.aborted && isBrokerContention(cause))
+          continue;
         const transportFailed =
           cause instanceof HostedWorkspaceBrokerTransportError ||
           isBrokerTransportFailure(cause);
-        if (cancelling && transportFailed) cancellationSent = false;
+        const unanswered = isBrokerOutage(cause);
+        // An unanswered cancel may never have arrived, so it is due again.
+        if (cancelling && unanswered) cancellationSent = false;
         const stillUnknown =
           cause instanceof HostedWorkspaceBrokerRejection &&
           cause.status === 409 &&
@@ -1069,14 +1207,23 @@ export class HostedWorkspaceBroker {
           }
           if (object(response['status'])['state'] !== 'settled')
             throw new HostedWorkspaceBrokerExecutionUnresolved();
-        } else if (waitForUnknown && (stillUnknown || transportFailed)) {
+        } else if (
+          (waitForUnknown && (stillUnknown || transportFailed)) ||
+          (unanswered &&
+            Date.now() <
+              Math.min(
+                end - RETRY_DELAY_MS,
+                outageEnd(answeredAt, claimWaitMs),
+              ))
+        ) {
           response = undefined;
-          await delay(250);
+          await delay(RETRY_DELAY_MS);
           continue;
         } else {
           throw cause;
         }
       }
+      answeredAt = Date.now();
       if (response['executionCallId'] !== id)
         throw new Error('Runtime execution identity changed.');
       const status = object(response['status']);
@@ -1495,30 +1642,27 @@ export class HostedWorkspaceBroker {
     return this.status(`${executionCallId}:process`);
   }
 
-  async acknowledge(id: string, receipt: LocalShellReceipt): Promise<void> {
-    const path = `/executions/${encodeURIComponent(id)}:acknowledge`;
-    const body = {
-      receipt: {
-        executionCallId: receipt.executionCallId,
-        manifest: receipt.manifest,
-        deliveryStatus: receipt.deliveryStatus,
-        historyRevision: receipt.historyRevision,
+  /** An aborted `turnSignal` ends the repeats of the acknowledgement. */
+  async acknowledge(
+    id: string,
+    receipt: LocalShellReceipt,
+    turnSignal?: AbortSignal,
+  ): Promise<void> {
+    // The acknowledgement runs after every durable record is committed, so
+    // a lost reply is replayed the way prepare() replays its reservation:
+    // the runtime deduplicates an identical receipt.
+    const response = await this.repeatRequest(
+      `/executions/${encodeURIComponent(id)}:acknowledge`,
+      {
+        receipt: {
+          executionCallId: receipt.executionCallId,
+          manifest: receipt.manifest,
+          deliveryStatus: receipt.deliveryStatus,
+          historyRevision: receipt.historyRevision,
+        },
       },
-    };
-    let response: Record<string, unknown>;
-    try {
-      response = await this.request(path, body);
-    } catch (cause) {
-      // The acknowledgement runs after every durable record is committed, so
-      // a lost reply is replayed the way prepare() replays its reservation:
-      // the runtime deduplicates an identical receipt.
-      if (
-        !(cause instanceof TypeError) &&
-        !(cause instanceof DOMException && cause.name === 'TimeoutError')
-      )
-        throw cause;
-      response = await this.request(path, body);
-    }
+      turnSignal,
+    );
     if (
       response['executionCallId'] !== id ||
       response['acknowledged'] !== true
@@ -1613,9 +1757,71 @@ export class HostedWorkspaceBroker {
     return this.request(path, body, true);
   }
 
-  private async pollExecution(path: string): Promise<Record<string, unknown>> {
+  /**
+   * Repeats a refused request for up to `claimWaitMs`. An aborted `turnSignal`
+   * stops the repeats, never a request in flight.
+   */
+  private claimRequest(
+    path: string,
+    body: Record<string, unknown> | undefined,
+    claimWaitMs?: number,
+    turnSignal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      path,
+      body,
+      false,
+      undefined,
+      turnSignal,
+      undefined,
+      claimWaitMs,
+    );
+  }
+
+  /**
+   * Repeats a request that the Broker deduplicates while `repeats` accepts its
+   * failure, by default until it gets an answer, for up to
+   * `BROKER_CLAIM_WAIT_MS` over all attempts. An aborted `turnSignal` ends the
+   * repeats, never a request in flight.
+   */
+  private async repeatRequest(
+    path: string,
+    body: Record<string, unknown>,
+    turnSignal?: AbortSignal,
+    harnessScoped = false,
+    repeats: (cause: unknown) => boolean = isBrokerTransportFailure,
+  ): Promise<Record<string, unknown>> {
+    const end = Date.now() + BROKER_CLAIM_WAIT_MS;
+    for (;;) {
+      try {
+        return await this.request(
+          path,
+          body,
+          harnessScoped,
+          undefined,
+          turnSignal,
+          undefined,
+          end - Date.now(),
+        );
+      } catch (cause) {
+        if (
+          !repeats(cause) ||
+          turnSignal?.aborted ||
+          Date.now() >= end - BROKER_REQUEST_TIMEOUT_MS
+        )
+          throw cause;
+        await delay(RETRY_DELAY_MS);
+      }
+    }
+  }
+
+  private async pollExecution(
+    path: string,
+    claimWaitMs?: number,
+    turnSignal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
     try {
-      return await this.request(path);
+      return await this.claimRequest(path, undefined, claimWaitMs, turnSignal);
     } catch (cause) {
       if (isBrokerTransportFailure(cause))
         throw new HostedWorkspaceBrokerTransportError(cause);
@@ -1713,7 +1919,7 @@ export class HostedWorkspaceBroker {
             retrySignal && requestSignal
               ? AbortSignal.any([retrySignal, requestSignal])
               : (retrySignal ?? requestSignal);
-          await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, sleepSignal);
+          await waitContentionRetry(RETRY_DELAY_MS, sleepSignal);
           // A late retry timer can also leave too little budget for the next
           // attempt to be answered inside the broker's guard window, where it
           // would abort on its own timeout and turn a confirmed refusal into
@@ -1739,6 +1945,17 @@ export class HostedWorkspaceBroker {
       return parsed;
     }
   }
+}
+
+function isRelativeDirectory(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.startsWith('/') &&
+    !value.includes('\\') &&
+    !value.includes('://') &&
+    !value.split('/').some((part) => !part || part === '..') &&
+    ![...value].some((character) => character.codePointAt(0)! < 32)
+  );
 }
 
 /** The settled result of an execution status, in Tool v2's shape. */

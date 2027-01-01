@@ -16,6 +16,7 @@ import { useI18n, type WebShellLanguage } from '../i18n';
 import {
   buildTrackedPromptLinkUrl,
   MAX_PROMPT_LINK_LENGTH,
+  promptLinkTextStartsWithCommand,
 } from '../utils/prompt-link';
 import {
   formatPromptLinkActor,
@@ -593,8 +594,7 @@ export function PromptLinksManagerDialog({
     const trimmedDraft = draft?.trim() ?? '';
     if (
       trimmedDraft &&
-      !trimmedDraft.startsWith('/') &&
-      !trimmedDraft.startsWith('!') &&
+      !promptLinkTextStartsWithCommand(trimmedDraft) &&
       trimmedDraft.length <= MAX_PROMPT_LINK_LENGTH
     ) {
       setText(trimmedDraft);
@@ -626,7 +626,7 @@ export function PromptLinksManagerDialog({
       setFormError(copy.validationTooLong);
       return;
     }
-    if (trimmed.startsWith('/') || trimmed.startsWith('!')) {
+    if (promptLinkTextStartsWithCommand(trimmed)) {
       setFormError(copy.validationCommand);
       return;
     }

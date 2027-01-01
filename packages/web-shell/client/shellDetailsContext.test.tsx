@@ -14,6 +14,7 @@ import {
   OptionalShellDetailsProvider,
   SessionShellDetailsProvider,
   ShellDetailsOpenerProvider,
+  ShellDetailsProvider,
   openShellDetailsOnce,
   useShellDetails,
   useShellDetailsOpener,
@@ -207,6 +208,112 @@ describe('shellDetailsContext', () => {
 
     expect(readOpener).toBe(opener);
     expect(readDetails).toBeUndefined();
+  });
+
+  it('ShellDetailsProvider exposes only the shell-opener fields', () => {
+    const onOpen = vi.fn().mockResolvedValue(true);
+    const getTask = vi.fn().mockReturnValue(undefined);
+    let latest: ShellDetailsContextValue | undefined;
+
+    function Probe() {
+      latest = useShellDetails();
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <ShellDetailsProvider onOpen={onOpen} getTask={getTask} canOpen>
+          <Probe />
+        </ShellDetailsProvider>,
+      );
+    });
+
+    expect(latest).toEqual({ onOpen, getTask, canOpen: true });
+    expect(latest?.sessionId).toBeUndefined();
+    expect(latest?.runningShells).toBeUndefined();
+  });
+
+  it('refreshes snapshotAt only when the task snapshot changes', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000);
+      const task = makeShellTask('bg_1a2b3c4d');
+      const tasks = [task];
+      const actions = {
+        getTasks: vi.fn(),
+      } as unknown as DaemonSessionActions;
+      let latest: ShellDetailsContextValue | undefined;
+
+      function Probe() {
+        latest = useShellDetails();
+        return null;
+      }
+
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      const render = (
+        nextTasks: DaemonSessionShellTaskStatus[],
+        sessionActions: DaemonSessionActions,
+      ) => {
+        act(() => {
+          root!.render(
+            <SessionShellDetailsProvider
+              tasks={nextTasks}
+              sessionId="sess-snapshot"
+              sessionActions={sessionActions}
+              onOpenShell={() => undefined}
+            >
+              <Probe />
+            </SessionShellDetailsProvider>,
+          );
+        });
+      };
+
+      render(tasks, actions);
+      expect(latest?.snapshotAt).toBe(1_000);
+      vi.setSystemTime(20_000);
+      render(tasks, { getTasks: vi.fn() } as unknown as DaemonSessionActions);
+      expect(latest?.snapshotAt).toBe(1_000);
+      render([task], actions);
+      expect(latest?.snapshotAt).toBe(20_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not count legacy tasks without isBackgrounded as confirmed background shells', () => {
+    const legacy = makeShellTask('bg_1a2b3c4d');
+    delete legacy.isBackgrounded;
+    let latest: ShellDetailsContextValue | undefined;
+
+    function Probe() {
+      latest = useShellDetails();
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <SessionShellDetailsProvider
+          tasks={[legacy]}
+          sessionId="sess-legacy"
+          sessionActions={
+            { getTasks: vi.fn() } as unknown as DaemonSessionActions
+          }
+          onOpenShell={undefined}
+        >
+          <Probe />
+        </SessionShellDetailsProvider>,
+      );
+    });
+
+    expect(latest?.runningShells).toEqual([]);
   });
 
   it('sets canOpen=false when live tasks exist without an opener callback', () => {

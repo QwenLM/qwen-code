@@ -45,12 +45,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -91,6 +93,116 @@ public class RuntimeHarnessDrainTest {
 
     javax.sql.DataSource createSource() {
         return source();
+    }
+
+    private JdbcTemplate activeWorkspaceSession() {
+        var jdbc = new JdbcTemplate(source);
+        jdbc.update("""
+                INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,
+                    display_name, config_ref, policy_ref, state)
+                VALUES ('tenant', 'workspace', 1, 'storage', 'Workspace', 'config', 'policy', 'ACTIVE')
+                """);
+        jdbc.update("""
+                INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified,
+                    workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,
+                    context_revision, workspace_config_ref, workspace_policy_ref)
+                VALUES ('tenant', 'harness', 'qwen-code', 1, 1, 'workspace', 1, 'storage', '.', 'context', 1, 'config', 'policy')
+                """);
+        return jdbc;
+    }
+
+    @Test
+    void idleReleaseFencesAdmissionWithoutClosingTheWorkspaceOrHarness() throws Exception {
+        var jdbc = activeWorkspaceSession();
+        var first = ready();
+        var id = first.getBindingId();
+        long generation = first.getGeneration();
+        provisioner.stop = new CompletableFuture<>();
+        transport.allowAcquire = true;
+        try (var service = warmingService()) {
+            assertFalse(service.isIdleBinding("tenant", id, generation));
+            provisioner.registered = true;
+            service.acquire("harness", "first", "bootstrap").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+            assertTrue(service.release("harness", "first").toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertFalse(service.isIdleBinding("other", id, generation));
+            assertFalse(service.isIdleBinding("tenant", id, generation + 1));
+            jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='other'");
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+            String actor = new ClassPathResource("managed-local/actor-id.txt").getContentAsString(StandardCharsets.UTF_8).strip();
+            jdbc.update("UPDATE ma_session SET owner_actor_key=?", actor);
+            assertTrue(service.isIdleBinding("tenant", id, generation));
+            var release = service.releaseIdleBinding("tenant", id, generation).toCompletableFuture();
+            await().atMost(Duration.ofSeconds(5)).until(() -> bindings.findById(id).isDrainRequested());
+            assertThrows(RuntimeBrokerException.class, () -> bindings.admitSession(sessions, candidate(first, "late")));
+            provisioner.stop.complete(receipt(first));
+            assertTrue(release.get(5, TimeUnit.SECONDS));
+            assertEquals(1, provisioner.stops);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, bindings.findById(id).getState());
+            assertNotNull(bindings.findById(id).getDrainReceipt());
+            assertFalse(bindings.isHarnessDraining("tenant", "harness"));
+            assertEquals("ACTIVE", jdbc.queryForObject("SELECT state FROM ma_workspace", String.class));
+            assertEquals("ACTIVE", jdbc.queryForObject("SELECT status FROM ma_session", String.class));
+            provisioner.resource = CompletableFuture.completedFuture(handle());
+            provisioner.allowReprovision = true;
+            var next = service.acquire("harness", "next", "bootstrap").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(1, provisioner.provisions);
+            assertTrue(next.getRuntimeGeneration() > generation);
+            assertNotEquals(id, next.getBindingId());
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+        }
+    }
+
+    @Test
+    void idleReleaseAcceptsRegisteredPidWithoutProcessLocalOwnership() throws Exception {
+        activeWorkspaceSession();
+        var first = ready();
+        var id = first.getBindingId();
+        try (var service = service()) {
+            provisioner.registered = true;
+            provisioner.usable = false;
+            assertFalse(provisioner.isUsable(first.getLease()));
+            assertNotNull(provisioner.registeredLocalPid(first.getProvisionSeed().getProvisionRequestId(),
+                    first.getResourceHandle().toJson()));
+            assertTrue(service.isIdleBinding("tenant", id, first.getGeneration()));
+            assertTrue(service.releaseIdleBinding("tenant", id, first.getGeneration()).toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS));
+            assertEquals(1, provisioner.stops);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, bindings.findById(id).getState());
+        }
+    }
+
+    @Test
+    void idleDrainRechecksTurnsAndExecutionHoldsAfterClaim() {
+        var jdbc = activeWorkspaceSession();
+        var first = ready();
+        var id = first.getBindingId();
+        try (var service = service()) {
+            provisioner.registered = true;
+            assertTrue(service.isIdleBinding("tenant", id, first.getGeneration()));
+            var claim = bindings.claimOperation(id, "release", Duration.ofSeconds(30));
+            var draining = claim.withDrainRequested(true, Instant.now())
+                    .withState(RuntimeBindingRecord.State.DRAINING, claim.getLease(), Instant.now());
+            jdbc.update("""
+                    INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,
+                        status, gmt_create, gmt_modified) VALUES ('tenant','harness','turn','prompt','[]','digest','ACCEPTED',1,1)
+                    """);
+            assertNull(bindings.beginIdleDrain(claim, draining));
+            jdbc.update("UPDATE ma_turn SET status = 'COMPLETED'");
+            assertTrue(bindings.isIdleBinding(claim));
+            jdbc.update("""
+                    INSERT INTO ma_tool_execution (execution_call_id, idempotency_key, binding_id, runtime_generation,
+                        harness_session_id, runtime_session_id, turn_id, tool_call_id, request_digest, reference_json,
+                        execution_state, last_sequence, is_cancel_requested, dispatch_generation, record_version)
+                    VALUES ('terminal-attach:test:process','hold',?,?,'harness','terminal','turn','tool','digest','{}',
+                        'EXECUTING',0,0,1,1)
+                    """, id, first.getGeneration());
+            assertNull(bindings.beginIdleDrain(claim, draining));
+            assertEquals(RuntimeBindingRecord.State.READY, bindings.findById(id).getState());
+            assertEquals(0, provisioner.stops);
+            var sharedBinding = ready(bindings, shared);
+            assertFalse(service.isIdleBinding("tenant", sharedBinding.getBindingId(), sharedBinding.getGeneration()));
+        }
     }
 
     @Test
@@ -996,6 +1108,63 @@ public class RuntimeHarnessDrainTest {
         }
     }
 
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void brokerCloseWithQueuedLocalStartupClearsThePlaceholderForRetry(@TempDir Path directory) throws Exception {
+        var marker = directory.resolve("worker-spawned");
+        var command = List.of("/bin/sh", "-c",
+                "printf '%s\\n' \"$$\" >> \"$1\"; shift; exec node \"$@\"",
+                "fixture", marker.toString(),
+                Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath().toString());
+        var http = new HttpRuntimeTransport();
+        var initial = bindings.findOrCreate(request);
+        var seed = initial.getProvisionSeed();
+        try (var local = new LocalProcessRuntimeProvisioner(command, directory, http, ignored -> "storage")) {
+            var first = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                    local, http, bindings, sessions, executions, "close-queued",
+                    Duration.ofSeconds(10), Duration.ofSeconds(10));
+            try {
+                var executor = LocalProcessExecutorTest.pool(local, "executor");
+                try (var held = new LocalProcessExecutorTest.Saturation(executor, 16, false)) {
+                    var warm = first.warm("harness").toCompletableFuture();
+                    await().atMost(Duration.ofSeconds(5)).until(() -> executor.getQueue().size() == 1);
+                    var claimed = bindings.findById(initial.getBindingId());
+                    assertEquals(RuntimeBindingRecord.State.PROVISIONING, claimed.getState());
+                    assertNotNull(claimed.getResourceHandle());
+                    assertEquals("local-process", claimed.getResourceHandle().getKind());
+                    assertEquals(1, claimed.getResourceHandle().getVersion());
+                    assertEquals(seed, claimed.getProvisionSeed());
+                    assertFalse(warm.isDone());
+                    assertTrue(Files.notExists(marker));
+                    first.close();
+                }
+                await().atMost(Duration.ofSeconds(5)).until(
+                        () -> bindings.findById(initial.getBindingId()).getOperationOwner() == null);
+                var retained = bindings.findById(initial.getBindingId());
+                assertEquals(RuntimeBindingRecord.State.PROVISIONING, retained.getState());
+                assertNull(retained.getResourceHandle());
+                assertEquals(seed, retained.getProvisionSeed());
+                assertTrue(Files.notExists(marker));
+            } finally {
+                first.close();
+            }
+        }
+        var retryHttp = new HttpRuntimeTransport();
+        try (var retryLocal = new LocalProcessRuntimeProvisioner(command, directory, retryHttp, ignored -> "storage");
+                var second = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                        retryLocal, retryHttp, bindings, sessions, executions, "retry-queued",
+                        Duration.ofSeconds(10), Duration.ofSeconds(10))) {
+            var ready = second.warm("harness").toCompletableFuture().get(15, TimeUnit.SECONDS);
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(initial.getBindingId(), ready.getBindingId());
+            assertEquals(seed, ready.getProvisionSeed());
+            assertTrue(Files.exists(marker));
+            assertEquals(1, Files.readAllLines(marker).size());
+        } finally {
+            retryHttp.close();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void capacityCodeOrRejectionCauseAloneCannotBypassRecoveryBlocking(boolean matchingCode) throws Exception {
@@ -1747,6 +1916,11 @@ public class RuntimeHarnessDrainTest {
 
     private class Provider implements RuntimeProvisioner {
         RuntimeBindingRecord original;
+        boolean registered;
+        public Long registeredLocalPid(String requestId, String handleJson) {
+            return registered && requestId.equals(original.getProvisionSeed().getProvisionRequestId())
+                    && handleJson.equals(original.getResourceHandle().toJson()) ? 123L : null;
+        }
         CompletableFuture<RuntimeDrainReceipt> stop;
         CompletableFuture<RuntimeObservation> observation;
         CompletableFuture<RuntimeResourceHandle> resource;
@@ -1765,6 +1939,15 @@ public class RuntimeHarnessDrainTest {
         public RuntimeProvisionRequest createRequest(RuntimeScope scope, String id) { return request; }
         public java.util.concurrent.CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
                 RuntimeProvisionSeed seed, RuntimeResourceHandle known) { return resource; }
+        boolean allowReprovision;
+        public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+            if (!allowReprovision) {
+                return provision(request);
+            }
+            provisions++;
+            return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
+                    URI.create("http://127.0.0.1:9998"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
+        }
         public java.util.concurrent.CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
             provisions++;
             throw new AssertionError("Close must not provision");

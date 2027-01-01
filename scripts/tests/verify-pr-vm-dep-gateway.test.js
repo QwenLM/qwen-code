@@ -1067,7 +1067,6 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       );
       expect(xmlProbe.status, xmlProbe.stderr).toBe(0);
     },
-    30_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1163,7 +1162,6 @@ print(f"stdout trace registry={reg} auth={api_tok}")
         cdnTarget.close();
       }
     },
-    20_000,
   );
 
   const nodePasswdUid = (() => {
@@ -1294,7 +1292,6 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(summary.droppedRootToUser).toBe('node');
       expect(summary.mavenMirrorConfigured).toBe(true);
     },
-    20_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1418,6 +1415,5 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         cdnServer.close();
       }
     },
-    15_000,
   );
 });

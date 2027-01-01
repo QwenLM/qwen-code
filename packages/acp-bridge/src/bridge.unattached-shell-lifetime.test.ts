@@ -384,7 +384,7 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
     }
   });
 
-  it('(f) exempts person-sent workspace_send sessions from parent-close cascade while closing sub_session children', async () => {
+  it('(f) keeps workspace sends and scheduled runs alive while closing model children on parent close', async () => {
     const closeCalls: Array<Record<string, unknown>> = [];
     const handle = makeChannel({
       initializeImpl: () => activeWorkInitializeResponse(),
@@ -412,6 +412,13 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
       parentSessionId: parent.sessionId,
       sourceType: WORKSPACE_SEND_SOURCE_TYPE,
     });
+    const scheduledRun = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+      sourceType: 'default',
+      sourceId: 'scheduled_task_run:task-1',
+    });
     const modelChild = await bridge.spawnOrAttach({
       workspaceCwd: WS_A,
       sessionScope: 'thread',
@@ -422,6 +429,11 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
     await sendActiveWorkSnapshot(handle, 1, [
       {
         sessionId: personSent.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+      {
+        sessionId: scheduledRun.sessionId,
         holds: [{ category: 'shell', id: 'background-shells' }],
         hasRunningBackgroundTasks: true,
       },
@@ -444,6 +456,10 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
         .listWorkspaceSessions(WS_A)
         .map((s) => s.sessionId);
       expect(remaining).toContain(personSent.sessionId);
+      expect(remaining).toContain(scheduledRun.sessionId);
+      expect(closeCalls.map((c) => c['sessionId'])).not.toContain(
+        scheduledRun.sessionId,
+      );
       expect(closeCalls.map((c) => c['sessionId'])).toContain(
         modelChild.sessionId,
       );

@@ -32,6 +32,7 @@ import { DAEMON_PLAN_TOOL_CALL_ID } from './types.js';
 import { createDaemonToolResultTextPreview } from './toolPreview.js';
 import {
   capDetails,
+  capToolName,
   getFirstString,
   getOutputText,
   getString,
@@ -117,15 +118,29 @@ export function normalizeDaemonEvent(
     case 'permission_already_resolved':
       return normalizePermissionResolved(event, base);
     case 'model_switched':
-      if (isRecord(event.data) && event.data['subscriptionSignedOut'] === true)
+      if (
+        isRecord(event.data) &&
+        (event.data['initialSelection'] === true ||
+          event.data['subscriptionSignedOut'] === true ||
+          event.data['reconciled'] === true)
+      )
         return [];
-      return [
-        {
-          ...base,
-          type: 'model.changed',
-          modelId: getString(event.data, 'modelId') ?? 'unknown',
-        },
-      ];
+      {
+        const modelId = getString(event.data, 'modelId') ?? 'unknown';
+        const previousModelId = getString(event.data, 'previousModelId');
+        const modelLabel = getString(event.data, 'modelLabel');
+        const previousModelLabel = getString(event.data, 'previousModelLabel');
+        return [
+          {
+            ...base,
+            type: 'model.changed',
+            modelId,
+            ...(previousModelId ? { previousModelId } : {}),
+            ...(modelLabel ? { modelLabel } : {}),
+            ...(previousModelLabel ? { previousModelLabel } : {}),
+          },
+        ];
+      }
     case 'model_switch_failed':
       return [
         {
@@ -505,6 +520,34 @@ export function normalizeDaemonEvent(
         Number.isInteger(revision) &&
         revision >= 0
         ? [{ ...base, type: 'session.source.changed', sessionId, revision }]
+        : [];
+    }
+
+    case 'swarm_updated': {
+      const sessionId = getString(event.data, 'sessionId');
+      const swarmId = getString(event.data, 'swarmId');
+      const head = isRecord(event.data) ? event.data['head'] : undefined;
+      const revision = isRecord(event.data)
+        ? event.data['revision']
+        : undefined;
+      return sessionId &&
+        swarmId &&
+        typeof head === 'number' &&
+        Number.isSafeInteger(head) &&
+        head >= 0 &&
+        typeof revision === 'number' &&
+        Number.isSafeInteger(revision) &&
+        revision >= 0
+        ? [
+            {
+              ...base,
+              type: 'session.swarm.updated',
+              sessionId,
+              swarmId,
+              head,
+              revision,
+            },
+          ]
         : [];
     }
 
@@ -1214,13 +1257,23 @@ function normalizeSessionUpdate(
         const lifecycle = extractToolLifecycle(update);
         const lifecycleCallId =
           getString(update, 'toolCallId') ?? lifecycle?.callId;
-        if (!lifecycle?.toolName || !lifecycleCallId) return [];
+        const lifecycleToolName = capToolName(lifecycle?.toolName);
+        if (!lifecycleToolName || !lifecycleCallId) return [];
+        const rawParentToolCallId = extractParentToolCallId(update);
+        const parentToolCallId =
+          rawParentToolCallId && rawParentToolCallId !== lifecycleCallId
+            ? rawParentToolCallId
+            : undefined;
         return [
           {
             ...base,
             type: 'tool.update' as const,
             toolCallId: lifecycleCallId,
-            toolName: lifecycle.toolName,
+            toolName: lifecycleToolName,
+            ...(lifecycle?.subagentId
+              ? { subagentId: lifecycle.subagentId }
+              : {}),
+            ...(parentToolCallId ? { parentToolCallId } : {}),
             nameOnly: true,
           },
         ];
@@ -1270,7 +1323,30 @@ function normalizeSessionUpdate(
     }
     case 'plan':
       return [normalizePlanUpdate(update, base)];
-    case 'config_option_update':
+    case 'config_option_update': {
+      const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
+      if (meta?.['qwenInitialSelection'] === true) return [];
+      const change = isRecord(meta?.['qwenReasoningEffortChange'])
+        ? meta['qwenReasoningEffortChange']
+        : undefined;
+      const next = getString(change, 'next');
+      const previous = getString(change, 'previous');
+      if (!next || previous === next) return [];
+      return [
+        {
+          ...base,
+          type: 'status',
+          source: 'reasoning_effort_change',
+          data: {
+            ...(previous ? { previous } : {}),
+            next,
+          },
+          text: previous
+            ? `Thinking Effort: ${previous} → ${next}`
+            : `Thinking Effort: ${next}`,
+        },
+      ];
+    }
     case 'current_mode_update':
     case 'session_info_update':
     case 'usage_update':
@@ -1304,12 +1380,14 @@ function extractParentToolCallId(
 }
 
 /**
- * Reads the producer identity the daemon stamps as `_meta.agent`.
+ * Reads the agent identity the daemon stamps as `_meta.agent`.
  *
- * Rejects partial or malformed shapes rather than half-populating them: a
- * client that keys rendering or policy on `agentName` must never see an
- * identity whose `depth`/`kind` disagree with it. Absent means the frame came
- * from the session's root agent, which callers render unattributed.
+ * Validates each field independently (`agentName` non-empty, `kind` one of
+ * `'root' | 'subagent' | 'teammate'`, `depth >= 0`) and drops the whole object
+ * when any field is missing or invalid; it does not cross-check `agentName`
+ * against `depth` or `kind`. Ordinary root-agent frames omit `_meta.agent` and
+ * stay unattributed, though explicit `kind: 'root'` stamps are accepted when
+ * present.
  */
 function extractAgentIdentity(
   update: Record<string, unknown>,
@@ -1424,18 +1502,20 @@ function normalizeToolUpdate(
   const resultPreview = createDaemonToolResultTextPreview(
     getString(transcript, 'resultPreviewText') ?? '',
   );
-  const toolName =
+  const lifecycle = extractToolLifecycle(update);
+  const toolName = capToolName(
     getString(update, 'toolName') ??
-    getString(update, 'name') ??
-    (metadata ? getString(metadata, 'toolName') : undefined) ??
-    (metadata ? getString(metadata, 'name') : undefined) ??
-    // Lifecycle frames name the tool only under `_meta.toolLifecycle` (see
-    // transcript-replay's `createTranscriptToolLifecycleUpdate`), so a
-    // subagent tool call whose surviving frame carries no explicit title or
-    // toolName would otherwise project as the generic "Tool". Explicit names
-    // above still win. Read it through the same validator as the metadata-only
-    // arm so one payload gets one trust decision. #16301
-    extractToolLifecycle(update)?.toolName;
+      getString(update, 'name') ??
+      (metadata ? getString(metadata, 'toolName') : undefined) ??
+      (metadata ? getString(metadata, 'name') : undefined) ??
+      // Lifecycle frames name the tool only under `_meta.toolLifecycle` (see
+      // transcript-replay's `createTranscriptToolLifecycleUpdate`), so a
+      // subagent tool call whose surviving frame carries no explicit title or
+      // toolName would otherwise project as the generic "Tool". Explicit names
+      // above still win. Read it through the same validator as the metadata-only
+      // arm so one payload gets one trust decision. #16301
+      lifecycle?.toolName,
+  );
   const toolKind = getString(update, 'kind');
   const explicitTitle = getString(update, 'title');
   const titleIsMachine = metadata?.['titleIsMachine'];
@@ -1511,6 +1591,10 @@ function normalizeToolUpdate(
   const subagentType =
     getString(update, 'subagentType') ??
     (metadata ? getString(metadata, 'subagentType') : undefined);
+  const subagentId =
+    getString(update, 'subagentId') ??
+    (metadata ? getString(metadata, 'subagentId') : undefined) ??
+    lifecycle?.subagentId;
   const agent = extractAgentIdentity(update);
   const startedAt = numberField(metadata, 'startedAt');
   const durationMs = numberField(metadata, 'durationMs');
@@ -1533,6 +1617,7 @@ function normalizeToolUpdate(
     ...(serverId ? { serverId } : {}),
     ...(parentToolCallId ? { parentToolCallId } : {}),
     ...(subagentType ? { subagentType } : {}),
+    ...(subagentId ? { subagentId } : {}),
     ...(agent ? { agent } : {}),
     ...(typeof subagentSessionReady === 'boolean'
       ? { subagentSessionReady }

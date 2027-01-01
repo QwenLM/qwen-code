@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -7,11 +8,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Map;
+import java.util.function.Function;
 
 final class ManagedConfigStore {
     static final String UNSETTLED = "SELECT record_id FROM ma_session_record WHERE tenant_id=?"
             + " AND session_id=? AND record_kind='DOMAIN' AND domain='config_install' AND record_id=?"
             + " AND settled_at IS NULL";
+    private static final int MAX_CHAIN_STEPS = 4096;
 
     private ManagedConfigStore() { }
 
@@ -45,7 +48,7 @@ final class ManagedConfigStore {
             return false;
         }
         Map<String, Object> initial = creation.initialSelection(tenantId, sessionId);
-        // A second Turn row would keep the install from ever settling (beforeInitialTurnSubmission).
+        // Only the first Turn may arrive while the install activates; a later one waits until it settles.
         return initial != null && json.valueToTree(initial).equals(install.path("command"))
                 && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? LIMIT 1",
                         tenantId, sessionId).isEmpty();
@@ -56,6 +59,40 @@ final class ManagedConfigStore {
                 && body.path("configRevision").asLong(-1) == 1
                 || "recoverPrevious".equals(body.path("mode").asText()) && body.path("previousConfigRevision").asLong(-1) == 1
                 && body.path("configRevision").asLong(-1) == 2;
+    }
+
+    static boolean beforeInitialTurnSubmission(JdbcTemplate jdbc, String tenantId, String sessionId) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND (status NOT IN ('CANCELLED', 'FAILED')"
+                        + " OR harness_event_epoch IS NOT NULL)", Integer.class, tenantId, sessionId) <= 1
+                && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1"
+                        + JdbcLockClauses.share(jdbc), tenantId, sessionId).isEmpty();
+    }
+
+    static JsonNode findActivePredecessor(JsonNode previous, Function<JsonNode, JsonNode> readPredecessor) {
+        JsonNode cursor = previous;
+        for (int step = 0; step < MAX_CHAIN_STEPS && ManagedConfigInstall.isPackageConfig(cursor)
+                && !"active".equals(cursor.path("phase").asText()); step++) {
+            JsonNode predecessor = cursor.get("previousRecordRef");
+            if (predecessor == null || predecessor.isNull()) {
+                return null;
+            }
+            cursor = readPredecessor.apply(predecessor);
+        }
+        return ManagedConfigInstall.isPackageConfig(cursor) && "active".equals(cursor.path("phase").asText())
+                ? cursor : null;
+    }
+
+    static boolean isMove(JdbcTemplate jdbc, ManagedExtensionRecordReader configRecords,
+            String tenantId, String sessionId, JsonNode body) {
+        JsonNode previous = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
+        if (!ManagedConfigInstall.isPackageConfig(previous)) {
+            return false;
+        }
+        JsonNode active = "failed".equals(previous.path("phase").asText())
+                ? configRecords == null ? null : findActivePredecessor(previous,
+                        ref -> configRecords.readRecordResource(tenantId, sessionId, ref))
+                : previous;
+        return ManagedConfigInstall.moves(previous, body, active);
     }
 
     private static ManagedAgentException recoveryRequired() {

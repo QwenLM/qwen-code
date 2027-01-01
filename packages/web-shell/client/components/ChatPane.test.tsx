@@ -862,6 +862,36 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it.each([{ embedded: false }, { embedded: true }])(
+    'updates command and skill suggestions and still forwards /approval-mode (embedded=$embedded)',
+    (pane) => {
+      connectionState.commands = [{ name: 'Deploy', source: 'skill' }];
+      connectionState.skills = ['Deploy', 'review'];
+      const hiddenCommands = new Set(['approval-mode', 'deploy']);
+      const names = (key: 'commands' | 'skills') =>
+        latestChatEditorProps[key].map((item: { name: string }) => item.name);
+      render(pane, { hiddenCommands, hiddenSlashCommandScope: 'builtins' });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
+
+      rerender(pane, { hiddenCommands });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).not.toContain('Deploy');
+      expect(names('commands')).toContain('help');
+      expect(names('skills')).toEqual(['review']);
+      const input = '/approval-mode';
+      act(() => void latestOnSubmit!(input));
+      expect(sendPrompt).toHaveBeenCalledWith(input, expect.anything());
+      expect(setApprovalMode).not.toHaveBeenCalled();
+
+      rerender(pane);
+      expect(names('commands')).toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
+    },
+  );
+
   it('rejects /approval-mode in a pane when the backend disables approval', () => {
     // Panes must gate through the same predicate the primary composer uses.
     const onError = vi.fn();
@@ -1711,6 +1741,35 @@ describe('ChatPane', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('rejects a changed Goal after budget-resume confirmation', async () => {
+    const snapshot = (goalId: string) => ({
+      v: 2,
+      activity: 'idle',
+      goal: {
+        goalId,
+        revision: 2,
+        objective: goalId,
+        status: 'usage_limited',
+        limitKind: 'token_budget',
+      },
+    });
+    const onError = vi.fn();
+    connectionState.goalState = snapshot('goal-a');
+    getGoal.mockResolvedValueOnce({ snapshot: snapshot('goal-b') });
+    render({ onError });
+    const resume = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-status-strip"] button[aria-label="Authorize and resume"]',
+    );
+    act(() => resume!.click());
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click();
+    });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(controlGoal).not.toHaveBeenCalled();
+  });
+
   it('releases Goal control busy state after a same-session reattach', async () => {
     const current = {
       v: 2 as const,
@@ -1752,22 +1811,51 @@ describe('ChatPane', () => {
     ).toBe(false);
   });
 
-  it('reports an edit failure after the edited Goal disappears', async () => {
-    const current = {
-      v: 2 as const,
-      activity: 'running' as const,
-      goal: {
-        goalId: 'goal-1',
-        revision: 5,
-        objective: 'ship it',
-        status: 'active' as const,
-        evidenceCursor: { recordId: 'record-1' },
-        turnCount: 1,
-        activeTimeMs: 10,
-        createdAt: 1,
-        updatedAt: 1,
-      },
+  const activeGoalSnapshot = {
+    v: 2 as const,
+    activity: 'running' as const,
+    goal: {
+      goalId: 'goal-1',
+      revision: 5,
+      objective: 'ship it',
+      status: 'active' as const,
+      evidenceCursor: { recordId: 'record-1' },
+      turnCount: 1,
+      activeTimeMs: 10,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  };
+
+  it('hides goal controls when goalReadOnly is true and blocks controlGoal if getGoal returns readOnly', async () => {
+    connectionState = {
+      ...connectionState,
+      goalState: activeGoalSnapshot,
+      goalReadOnly: true,
     };
+    render();
+    expect(
+      container?.querySelector('button[aria-label="Pause goal"]'),
+    ).toBeNull();
+    await act(async () => latestOnSubmit?.('/review staged'));
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    connectionState = { ...connectionState, goalReadOnly: false };
+    getGoal.mockResolvedValueOnce({
+      snapshot: activeGoalSnapshot,
+      readOnly: true,
+    });
+    rerender();
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Pause goal"]')!
+        .click();
+    });
+    expect(getGoal).toHaveBeenCalledTimes(1);
+    expect(controlGoal).not.toHaveBeenCalled();
+  });
+
+  it('reports an edit failure after the edited Goal disappears', async () => {
+    const current = activeGoalSnapshot;
     const pendingGoal = deferred<{
       snapshot: { v: 2; activity: 'idle'; goal: null };
     }>();
@@ -1963,6 +2051,34 @@ describe('ChatPane', () => {
     const stopped = testid('workspace-runtime-stopped');
     expect(stopped).not.toBeNull();
     expect(stopped?.querySelector('button')).toBeNull();
+  });
+
+  it('fetches tasks for a cold-restored pane with an active wait', async () => {
+    getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'sess-1',
+      now: 1,
+      tasks: [],
+    });
+    messagesState = [
+      {
+        id: 'wait-group',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'wait-call',
+            toolName: 'run_shell_command',
+            status: 'in_progress',
+            args: { command: 'sleep 6', description: 'Wait' },
+          },
+        ],
+      },
+    ];
+    render();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getTasks).toHaveBeenCalledWith({ silent: true });
   });
 
   it('opens a pane monitor in the shared right panel', async () => {
@@ -3573,7 +3689,7 @@ describe('ChatPane', () => {
         await latestChatEditorProps.onSelectReasoningEffort('medium');
       });
       expect(setReasoningEffort).toHaveBeenCalledWith('medium', {
-        persistIfUnset: !standalone,
+        persistModelPreference: !standalone,
       });
     },
   );
@@ -4251,6 +4367,36 @@ describe('ChatPane', () => {
     expect(submitPermission).toHaveBeenCalledOnce();
   });
 
+  it('opens a dispatched plan in the active pane workspace', async () => {
+    connectionState.currentMode = 'plan';
+    connectionState.planExecutionMode = 'default';
+    const id = 'execute_in_sub_session';
+    pendingPermission = {
+      id: 'req',
+      toolCallId: 'call',
+      toolName: 'exit_plan_mode',
+      toolKind: 'switch_mode',
+      options: [{ id, kind: 'allow_once' }],
+      content: [],
+    };
+    const open = vi.fn();
+    const props = { isActive: true, onOpenSessionInChat: open };
+    render(props);
+    await act(async () => latestToolApprovalProps!.onConfirm('req', id));
+    expect(open).not.toHaveBeenCalled();
+    pendingPermission = null;
+    const rawOutput = {
+      type: 'plan_summary',
+      planApprovalId: 'req',
+      childSessionId: 'child',
+    };
+    blocksState = [
+      { kind: 'tool', toolCallId: 'call', status: 'completed', rawOutput },
+    ];
+    rerender(props);
+    expect(open).toHaveBeenCalledExactlyOnceWith('child', '/w');
+  });
+
   it('holds plan handoff until authoritative mode exit, blocking permission and Plan changes', async () => {
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'yolo';
@@ -4786,6 +4932,10 @@ describe('ChatPane continuation errors', () => {
       Object.assign(daemonActions, { continueSession: continueAction });
       try {
         render({ onError });
+        expect(latestChatEditorProps.continueAction).toMatchObject({
+          label: 'Continue execution',
+          pending: false,
+        });
         expect(
           testid('session-recovery-banner')?.querySelector(
             '[aria-label="Switch model and continue"]',
@@ -4796,12 +4946,14 @@ describe('ChatPane continuation errors', () => {
         );
         expect(button).toBeTruthy();
         act(() => {
-          button!.click();
+          latestChatEditorProps.continueAction.onClick();
+          expect(continueRequest).toHaveBeenCalledOnce();
           button!.click();
         });
         rerender({ onError });
         expect(continueRequest).toHaveBeenCalledOnce();
         expect(connectionState.context.recovery.canContinue).toBe(false);
+        expect(latestChatEditorProps.continueAction).toBeUndefined();
         expect(
           testid('session-recovery-banner')?.querySelector('button'),
         ).toBeFalsy();
@@ -4865,6 +5017,28 @@ describe('ChatPane continuation errors', () => {
     expect(
       document.querySelector('[aria-label="Switch model and continue"]'),
     ).toBeNull();
+  });
+
+  it('withholds composer Play for approvals, active prompts and read-only panes', () => {
+    connectionState.context = {
+      v: 1,
+      sessionId: 'sess-1',
+      workspaceCwd: '/w',
+      state: {},
+      recovery: { kind: 'interrupted_prompt', canContinue: true },
+    };
+    render({ onError: vi.fn() });
+    expect(latestChatEditorProps.continueAction).toBeDefined();
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender({ onError: vi.fn() });
+    expect(latestChatEditorProps?.continueAction).toBeUndefined();
+    pendingPermission = null;
+    sessionHasActivePromptValue = true;
+    rerender();
+    expect(latestChatEditorProps.continueAction).toBeUndefined();
+    sessionHasActivePromptValue = false;
+    rerender({ readOnly: true, onError: vi.fn() });
+    expect(container!.querySelector('[data-web-shell-composer]')).toBeNull();
   });
 });
 
@@ -5962,7 +6136,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             expect.objectContaining({
               type: 'status',
               clearActiveText: false,
-              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url>]',
+              text: 'Bound PRs: #7 (open)\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
             }),
           ]);
         });
@@ -6008,6 +6182,10 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       const cases: Array<Parameters<NonNullable<typeof latestOnSubmit>>> = [
         ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]],
         [
+          '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+          [{ data: 'abc', media_type: 'image/png' }],
+        ],
+        [
           '/pr 16865',
           undefined,
           [{ name: 'note.txt', media_type: 'text/plain', text: 'abc' }],
@@ -6046,6 +6224,29 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
         expect(enqueuePrompt).not.toHaveBeenCalled();
       }
+    });
+
+    it('forwards /pr depends from the pane call site through the prompt path', async () => {
+      streamingStateValue = 'responding';
+      render();
+      await act(async () => {
+        latestOnSubmit?.(
+          '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+        );
+      });
+      expect(enqueuePrompt).toHaveBeenCalled();
+      expect(enqueuePrompt.mock.calls[0]?.[0]).toBe(
+        '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+      );
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+      expect(transcriptDispatch).not.toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:/),
+          }),
+        ]),
+      );
     });
 
     it('falls through when a custom command shadows /pr, when /pr is disabled, or in standalone/Live sessions', async () => {
@@ -6170,6 +6371,8 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
           sessionId: 'pane-sess-1',
           workspaceCwd: '/work/second',
+          failureFallback: 'Could not start /autofix-pr',
+          surfaceFailure: true,
         });
         expect(startInNewSession).not.toHaveBeenCalled();
 

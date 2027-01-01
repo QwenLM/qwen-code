@@ -77,6 +77,72 @@ describe('withChildAgentConsumption', () => {
     expect(session.blocked).toBe(false);
     expect(session.managed.sink.write).not.toHaveBeenCalled();
   });
+  it('waits for the settings before anything of the turn is written', async () => {
+    const { session } = world();
+    const readSettings = vi
+      .fn(async () => undefined)
+      .mockRejectedValueOnce(new MonitorWakeTransientReadError('offline'));
+    const execute = vi.fn(async () => ({
+      systemPayload: { state: 'completed' },
+    }));
+    const params = {
+      session,
+      sessionId: 'session-1',
+      cwd: '/work',
+      executeHostedTurn: execute,
+      busy: () => false,
+      needsRecovery: () => false,
+      writeStderr: () => {},
+      readSettings,
+    };
+    const runTurn = createMonitorWakeRunTurn(params);
+    await expect(runTurn(TURN)).resolves.toBe('busy');
+    expect(execute).not.toHaveBeenCalled();
+    expect(session.blocked).toBe(false);
+    expect(session.managed.sink.write).not.toHaveBeenCalled();
+    await expect(runTurn(TURN)).resolves.toBe('settled');
+    expect(readSettings).toHaveBeenCalledWith(TURN.turnId);
+
+    // A cancelled turn runs nothing, so it asks for nothing.
+    readSettings.mockClear();
+    await createMonitorWakeRunTurn({ ...params, cancelled: () => true })(TURN);
+    expect(readSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'waits for the settings before it resumes an interrupted turn (cancelled: %s)',
+    async (cancelled) => {
+      const { session } = world();
+      const writeStderr = vi.fn();
+      session.managed.sink.project.mockResolvedValue([
+        { daemonPromptId: TURN.turnId } as unknown as ChatRecord,
+      ]);
+      const resume = vi.fn(async () => ({
+        systemPayload: { state: 'completed' },
+      }));
+      const runTurn = createMonitorWakeRunTurn({
+        session,
+        sessionId: 'session-1',
+        cwd: '/work',
+        executeHostedTurn: vi.fn(),
+        busy: () => false,
+        needsRecovery: () => false,
+        writeStderr,
+        cancelled: () => cancelled,
+        resumeInterrupted: async () => resume,
+        readSettings: vi
+          .fn(async () => undefined)
+          .mockRejectedValueOnce(new MonitorWakeTransientReadError('offline')),
+      });
+      await expect(runTurn(TURN)).resolves.toBe('busy');
+      expect(resume).not.toHaveBeenCalled();
+      expect(session.blocked).toBe(false);
+      // The reads report the wait themselves, once per turn.
+      expect(writeStderr).not.toHaveBeenCalled();
+      await expect(runTurn(TURN)).resolves.toBe('settled');
+    },
+  );
+
   it('settles a queued cancellation without entering the model', async () => {
     const { session } = world();
     const execute = vi.fn();
@@ -102,6 +168,67 @@ describe('withChildAgentConsumption', () => {
         }),
       }),
     );
+  });
+
+  it('ends a turn without its input, and asks for nothing else first', async () => {
+    const { session, agents } = world();
+    const cancelled = vi.fn();
+    const readSettings = vi.fn();
+    const execute = vi.fn();
+    const runTurn = withChildAgentConsumption(
+      createMonitorWakeRunTurn({
+        session,
+        sessionId: 'session-1',
+        cwd: '/work',
+        executeHostedTurn: execute,
+        busy: () => false,
+        needsRecovery: () => false,
+        writeStderr: () => {},
+        cancelled,
+        readSettings,
+      }),
+      session,
+    );
+    const turn = { ...TURN, text: '', unreadable: new Error('gone') };
+    session.managed.sink.write.mockRejectedValueOnce(new Error('offline'));
+    await expect(runTurn(turn)).resolves.toBe('busy');
+    await expect(runTurn(turn)).resolves.toBe('settled_incomplete');
+    expect(session.managed.sink.write).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        subtype: 'turn_result',
+        systemPayload: expect.objectContaining({
+          promptId: TURN.turnId,
+          state: 'error',
+          stopReason: 'input_unreadable',
+        }),
+      }),
+    );
+    for (const call of [cancelled, readSettings, execute, agents.markConsumed])
+      expect(call).not.toHaveBeenCalled();
+    expect(session.blocked).toBe(false);
+  });
+
+  it('leaves a started turn without its input to the crash recovery', async () => {
+    const { session } = world();
+    session.managed.sink.project.mockResolvedValue([
+      { daemonPromptId: TURN.turnId } as unknown as ChatRecord,
+    ]);
+    const resumeInterrupted = vi.fn();
+    const runTurn = createMonitorWakeRunTurn({
+      session,
+      sessionId: 'session-1',
+      cwd: '/work',
+      executeHostedTurn: vi.fn(),
+      busy: () => false,
+      needsRecovery: () => false,
+      writeStderr: () => {},
+      resumeInterrupted,
+    });
+    await expect(
+      runTurn({ ...TURN, text: '', unreadable: new Error('gone') }),
+    ).resolves.toBe('recovery');
+    expect(resumeInterrupted).not.toHaveBeenCalled();
+    expect(session.managed.sink.write).not.toHaveBeenCalled();
   });
 
   it('rechecks cancellation after awaiting the attempt read', async () => {

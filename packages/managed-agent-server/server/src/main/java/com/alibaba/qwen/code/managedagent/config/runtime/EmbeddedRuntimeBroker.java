@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config.runtime;
 
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
@@ -10,20 +11,25 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProv
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcExternalOwnerRecoveryRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.RuntimeRecoveryCoordinator;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -37,6 +43,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
@@ -66,24 +73,28 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class EmbeddedRuntimeBroker implements RuntimeWarmer,
+public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacement,
         com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway,
-        AutoCloseable {
+        WorkerEnvironmentRouting.Source, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(
             EmbeddedRuntimeBroker.class);
     public static final Duration LEASE = Duration.ofSeconds(30);
     private final RuntimeBrokerService service;
     private final RuntimeRecoveryCoordinator recovery;
     private final WorkspaceRuntimeResolver workspaces;
+    private final JdbcWorkspaceExecutionStore listWorkspaces;
     private final ChildWorkspaceProvider childWorkspaces;
     private final ManagedRuntimeCoordinator coordinator;
     private final ExecutorService extensionExecutor;
@@ -101,6 +112,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final ExternalShellPublicationProducer externalShellProducer;
     private final JdbcTemplate jdbc;
     private final JdbcRuntimeStageStore stageStore;
+    private final WorkerEnvironmentCache workerEnvironmentCache;
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
             ManagedAgentProperties properties,
@@ -227,6 +239,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         this.brokerSettings = broker;
         this.externalRegistrations = jdbc == null || manager == null ? null
                 : new ExternalStorageRegistrationStore(jdbc, manager);
+        this.listWorkspaces = workspaceExecutionStore;
         this.workspaces = workspaceExecutionStore == null ? null
                 : new WorkspaceRuntimeResolver(store, workspaceExecutionStore, properties, ssh, externalRegistrations);
         if (this.workspaces != null) {
@@ -410,6 +423,12 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                     transport, bindingRepository, sessionRepository,
                     executionRepository, brokerOwnerId, LEASE,
                     LEASE, verifier, v3ResultWindow);
+            this.service.configureConfirmFreshness(RuntimeBrokerService.DEFAULT_CONFIRM_FRESHNESS);
+            this.workerEnvironmentCache = new WorkerEnvironmentCache(
+                    this.service::isBindingWarm,
+                    this.extensionTransport::observeWorkerEnvironment,
+                    RuntimeBrokerService.DEFAULT_CONFIRM_FRESHNESS,
+                    Clock.systemUTC());
             this.ownerLossDeclaration = ownerRecoveryHolderReleaser != null
                     ? new RuntimeOwnerLossDeclaration(
                             bindingRepository, sessionRepository, executionRepository,
@@ -447,6 +466,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     }
 
     @Override
+    public Map<String, String> observe(RuntimeBindingRecord binding) {
+        return workerEnvironmentCache.observe(binding);
+    }
+
+    @Override
     public boolean isEnabled() {
         return coordinator.isEnabled();
     }
@@ -455,11 +479,34 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         coordinator.configureExtensions(packages);
     }
 
+    public void configureExtensions(ManagedExtensionPackageService packages, ManagedSessionSkills sessionSkills) {
+        coordinator.configureExtensions(packages, sessionSkills);
+    }
+
     @Override
     public void recordPrewarmedDigests(
-            com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord binding,
-            java.util.Collection<String> digests) {
+            RuntimeBindingRecord binding,
+            Collection<String> digests) {
         coordinator.recordPrewarmedDigests(binding, digests);
+    }
+
+    @Override
+    public CompletionStage<Set<String>> prewarmExtensionPackages(
+            RuntimeBindingRecord binding,
+            Collection<ManagedExtensionPackages.Pin> pins) {
+        return coordinator.prewarmExtensionPackages(binding, pins);
+    }
+
+    @Override
+    public void prewarmReadyWorkspaceExtensions(
+            String tenantId, String sessionId, Collection<ManagedExtensionPackages.Pin> pins) {
+        coordinator.prewarmReadyWorkspaceExtensions(tenantId, sessionId, pins);
+    }
+
+    @Override
+    public void invalidateConfirmedDigests(String leaseId) {
+        workerEnvironmentCache.invalidateLease(leaseId);
+        coordinator.invalidateConfirmedDigests(leaseId);
     }
 
     public void configureTracer(ManagedTracer tracer) {
@@ -489,6 +536,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     @Override
     public CompletionStage<Void> warm(String sessionId) {
         return coordinator.warm(sessionId);
+    }
+
+    @Override
+    public boolean isWarm(String sessionId) {
+        return coordinator.isWarm(sessionId);
     }
 
     @Override
@@ -525,6 +577,35 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     @Override
     public boolean supportsWorkspaceContextChange(ContextBinding binding) {
         return coordinator.supportsWorkspaceContextChange(binding);
+    }
+
+    @Override
+    public Map<String, LocalHints> localHints(String tenant, List<SessionRecord> sessions, Set<String> terminalCandidates) {
+        if (listWorkspaces == null || !RuntimeProviderKinds.LOCAL_PROCESS.equals(brokerSettings.getProvisioner())
+                || !RuntimeProviderKinds.LOCAL_PROCESS.equals(primaryProvisioner.kind())
+                || !(extensionBindings instanceof JdbcRuntimeBindingRepository bindings)) {
+            return Map.of();
+        }
+        var candidates = sessions.stream().filter(session -> tenant.equals(session.tenantId())
+                && session.workspace() != null && tenant.equals(session.workspace().getTenantId())
+                && !WorkspaceToolProfiles.isExternal(session.toolProfile())).toList();
+        var local = listWorkspaces.localListStorages(tenant, candidates.stream()
+                .map(session -> session.workspace().getStorageId()).distinct().toList());
+        var placed = candidates.stream().filter(session -> local.contains(session.workspace().getStorageId())).toList();
+        var terminals = workspaces.localTerminalEnabled() ? placed.stream()
+                .filter(session -> terminalCandidates.contains(session.sessionId())).toList() : List.<SessionRecord>of();
+        var roots = listWorkspaces.listCreatedRoots(tenant, terminals.stream().map(SessionRecord::workspace)
+                .filter(binding -> !workspaces.hasConfiguredMount(binding)).map(ContextBinding::getStorageId).distinct().toList());
+        var mounted = terminals.stream().filter(session -> workspaces.listMountAvailable(session.workspace(), roots))
+                .map(SessionRecord::sessionId).toList();
+        var ready = bindings.latestReadyForList(tenant, mounted);
+        Map<String, LocalHints> hints = new HashMap<>();
+        boolean close = coordinator.localWorkspaceCloseSupported();
+        for (var session : placed) {
+            hints.put(session.sessionId(), new LocalHints(close,
+                    WorkspaceRuntimeResolver.terminalDigestReady(ready.get(session.sessionId()))));
+        }
+        return hints;
     }
 
     @Override
@@ -686,6 +767,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         // calls, so it is torn down only after that, never underneath an
         // invocation that is still running.
         service.close();
+        workerEnvironmentCache.clear();
         if (externalShellProducer != null) {
             externalShellProducer.close();
         }

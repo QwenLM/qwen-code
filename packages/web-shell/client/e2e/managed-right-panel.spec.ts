@@ -10,7 +10,10 @@ test('Managed tool results open in the shared docked right panel @smoke', async 
 }, testInfo) => {
   await mockManagedRightPanelRoutes(page);
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   const aside = page.locator('aside[aria-label="Right panel"]');
   await expect(aside).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Outputs' })).toBeVisible();
@@ -49,18 +52,24 @@ test('Managed tool results open in the shared docked right panel @smoke', async 
   await expect(page.getByRole('tab', { name: 'Outputs' })).toBeVisible();
 
   // Header toggle closes the panel.
-  await page.locator('button[aria-label="Toggle right panel"]').click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await expect(aside).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
-test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode root) @smoke', async ({
+test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode root)', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await mockManagedRightPanelRoutes(page);
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   const aside = page.locator('aside[aria-label="Right panel"]');
   await expect(aside).toBeVisible();
 
@@ -68,15 +77,13 @@ test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode ro
   // floating drawer and back when the task panel closes. The app root renders
   // under StrictMode; a stale unmountedRef would let the hand-over's FocusScope
   // unmount steal focus back to the Outputs opener while the panel stays open.
-  const tasks = page.getByRole('button', { name: 'Session tasks' });
+  const tasks = page.locator('[data-web-shell-environment-toggle]');
   await tasks.click();
   await expect(page.locator('[role="dialog"]')).toBeVisible();
   // The modal drawer makes the background inert, so reach the toggle via DOM.
   await page.evaluate(() => {
-    const button = [...document.querySelectorAll('button')].find((node) =>
-      (node.getAttribute('aria-label') || node.textContent || '').includes(
-        'Session tasks',
-      ),
+    const button = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-environment-toggle]',
     );
     button?.focus();
     button?.click();
@@ -85,10 +92,11 @@ test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode ro
   await expect(page.locator('[role="dialog"]')).toHaveCount(0);
   const focused = await page.evaluate(
     () =>
-      document.activeElement?.getAttribute('aria-label') ||
-      document.activeElement?.textContent,
+      document.activeElement?.hasAttribute(
+        'data-web-shell-environment-toggle',
+      ) ?? false,
   );
-  expect(focused).toContain('Session tasks');
+  expect(focused).toBe(true);
   expect(errors).toEqual([]);
 });
 
@@ -97,13 +105,19 @@ test('Managed right panel never carries tabs across sessions', async ({
 }) => {
   await mockManagedRightPanelRoutes(page);
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await expect(page.locator('[data-managed-output-bytes="5"]')).toContainText(
     'hello',
   );
   await page.getByText('Second conversation').click();
   await expect(page.locator('aside[aria-label="Right panel"]')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await expect(page.locator('[data-managed-output-bytes="7"]')).toContainText(
     'world!!',
   );

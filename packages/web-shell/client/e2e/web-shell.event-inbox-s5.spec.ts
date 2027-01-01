@@ -13,7 +13,7 @@ import {
 
 for (const mode of ['retry', 'switch', 'wrong workspace']) {
   const switchModel = mode !== 'retry';
-  test(`inbox keeps related errors separate and retries only the selected child (${mode}) @smoke`, async ({
+  test(`inbox keeps related errors separate and retries only the selected child (${mode})`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 1360, height: 860 });

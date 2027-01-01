@@ -9,10 +9,12 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import express, { type Request, type Response } from 'express';
+import type { Request, Response } from 'express';
+import { createManagedRuntimeHttpApp } from './managed-runtime-http.js';
 import {
   authorizeManagedRuntime,
   handleManagedRuntimeJsonError,
+  managedRuntimeJsonBody,
   managedRuntimeNoStore,
   nameManagedRuntimeIncarnation,
   ownedManagedRuntimeRouteGate,
@@ -204,7 +206,7 @@ export async function startManagedCsiFileWorker(
     historyFailed = true;
     void executor.close().catch(() => {});
   };
-  const app = express();
+  const app = createManagedRuntimeHttpApp();
   app.disable('x-powered-by');
   const refuse = (res: Response, code = 'managed_csi_identity_conflict') =>
     res.status(409).json({
@@ -215,11 +217,7 @@ export async function startManagedCsiFileWorker(
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot.context),
     nameManagedRuntimeIncarnation(boot.context),
-    express.json({
-      inflate: false,
-      limit: 16 * 1024,
-      strict: true,
-      type: 'application/json',
+    managedRuntimeJsonBody(16 * 1024, {
       verify: (_req, _res, bytes) => {
         try {
           parseManagedCsiFileJson(bytes, 16 * 1024);

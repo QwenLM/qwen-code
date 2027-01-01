@@ -85,6 +85,7 @@ export interface TurnCollapseHead {
 export interface ContentBlock {
   type: 'text' | 'image' | 'diff';
   text?: string;
+  autoModeFallback?: { reason: string; detail?: string; inPlan?: true };
   path?: string;
   oldText?: string;
   newText?: string;

@@ -296,10 +296,11 @@ class RuntimeStageStoreTest {
         // Reserved terminal slot ALWAYS admits terminal even above the Session hard cap!
         StageOutcome terminalAtCap = stageStore.stageBatch(new StageBatchRequest(
                 claim, TENANT, WORKSPACE, session, callId,
-                List.of(terminalEntry(callId, 3L, "man-term", "stop_requested", "cancelled", true))));
+                List.of(terminalEntry(callId, 3L, "man-term", "stop_requested", "error", true))));
         assertThat(terminalAtCap.stagedThrough()).isEqualTo(3L);
         assertThat(terminalAtCap.terminalSettled()).isTrue();
-        assertThat(executionRepo.findByExecutionCallId(callId + ":process").getExecutionStatus()).isEqualTo("cancelled");
+        // A requested stop keeps the status that the Worker wrote to the output manifest.
+        assertThat(executionRepo.findByExecutionCallId(callId + ":process").getExecutionStatus()).isEqualTo("error");
     }
 
     @Test
@@ -503,6 +504,17 @@ class RuntimeStageStoreTest {
         }
         List<PullableRun> runs = stageStore.findPullableRuns();
         assertThat(runs).extracting(PullableRun::executionCallId).containsExactly("call-bg");
+    }
+
+    @Test
+    void everyRunOnAnExternalWorkerIsPullable() {
+        for (int i = 0; i < 300; i++) {
+            seedPreparedBackgroundProcess("call-" + i);
+        }
+        assertThat(stageStore.findPullableRuns()).hasSize(256);
+        jdbc.update("UPDATE ma_runtime_binding SET provisioner_kind = 'external-workspace'");
+        assertThat(stageStore.findPullableRuns()).extracting(PullableRun::executionCallId)
+                .hasSize(300).doesNotHaveDuplicates();
     }
 
     @Test

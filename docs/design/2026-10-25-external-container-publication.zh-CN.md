@@ -32,7 +32,7 @@ boot 不能通过字段自比证明注册。adapter 必须在启动 worker 前�
 
 ## Publication 契约
 
-external 准入成功后，在容器内启动普通 worker 监听器（控制端口默认 `43190`）和独立 publication 监听器。该模式专用端口 `43191`，控制监听器须选择其他端口。ready 回执增加 `publication: { url, paths }`。adapter 必须显式转发 publication 端口，它不是公开 HTTP 服务。普通监听器以及 v1、本地 v2 和 CSI worker 均不提供 publication 路径。
+external 准入成功后，在容器内启动普通 worker 监听器（控制端口默认 `43190`）和独立 publication 监听器。publication 监听器默认使用端口 `43191`，容器启动器可通过 `--publication-port` 选择其他端口；控制端口与 publication 端口必须不同。ready 回执增加 `publication: { url, paths }`。adapter 必须显式转发 publication 端口，它不是公开 HTTP 服务。普通监听器以及 v1、本地 v2 和 CSI worker 均不提供 publication 路径。
 
 所有 publication 路由均为 POST，要求 `Cache-Control: no-store`、现有 bearer token 和 lease ID/epoch 请求头，并额外要求 `X-Qwen-Managed-Runtime-Incarnation` 与 `X-Qwen-Managed-Storage-Revision`。请求体为 closed JSON，上限 64 KiB；除 `publication:read` 为容纳 256 KiB base64 数据块与回执元数据将响应上限放宽到 512 KiB 外，其余响应仍保持在 64 KiB 以内。认证、lease、revision 和 incarnation 失败返回 `401` 或 `409 managed_runtime_identity_conflict`，不会返回存储身份或原始错误详情。
 
@@ -40,9 +40,10 @@ external 准入成功后，在容器内启动普通 worker 监听器（控制端
 - `/internal/managed-runtime/v2/publication:read`：`{ protocolVersion: 2, channelId, streamId, sequence, acknowledgedSequence }`。stream 为 `stdout` 或 `stderr`。sequence 从零开始，acknowledgement 从 `-1` 开始，只能推进到已交付的 sequence。前台 capture finalize 前返回 `pending`，之后返回 `ready`，含 base64 字节与持久回执：channel、stream、sequence、长度、SHA-256 digest 和 EOF。每个 `ready` 回包还携带进程结局的 `exitCode` 与 `signal`，缺失时为显式 JSON null（信号 kill 时 exit code 为 null，正常退出时 signal 为 null）。`exitCode` 是有符号 32 位范围整数，`signal` 匹配 `SIG[A-Z0-9]{1,16}`，两个键始终存在。每块不超过 256 KiB。EOF 直接合并到最后一个数据块上（`lastSequence = max(0, ceil(byteLength / 256 KiB) - 1)` 处返回 `eof: true`）；空流则在 sequence `0` 返回空字节与 `eof: true`。停止后仍可重放旧 sequence。
 - `/internal/managed-runtime/v2/publication:renew`：`{ protocolVersion: 2, channelId, expiresAt }`。将 channel 的 horizon 单调前推（或复活）到 Broker 当前的 grant horizon。
 - `/internal/managed-runtime/v2/publication:ack`：`{ protocolVersion: 2, channelId, acknowledged: { stdout, stderr } }`。在单次往返中同时确认两个 stream 已交付的最终序列，无需重读负载字节；两个值都必须是 `[-1, delivered[stream]]` 范围内的整数，按单调幂等方式推进 `acknowledged[stream]`。
+- `/internal/managed-runtime/v2/publication:discard`：`{ protocolVersion: 2, executionCallId }`。回收尚未启动执行的 channel，立即释放 worker slot；已启动、已准备或已结束的 channel 保持不变。确认表示请求已处理，包含这种受保护的 no-op。
 - `/internal/managed-runtime/v2/publication:stop-drained`：`{ protocolVersion: 2, channel: "all" }`。封闭新执行与新 publication。未结束或未确认的 channel 返回 `undrained` 及 channel ID。每个 stream 的最终 EOF 序列都确认后，现有 executor retirement 检查要求结果已 committed acknowledgement，并证明进程组已停止。证明缺失或失败返回 `unknown`。成功 retirement 后，先持久化 worker 域的 stop 回执，再返回 `drained`；所有 channel lease 仍有效时，重试返回同一证明。
 
-读取遇到未知 channel、过期 publication lease、冲突输入或过时 Runtime 域时关闭式拒绝。worker 最多保留 64 路 capture，需要腾出空间时，只能回收所有 stream 的 EOF 均已确认的 capture；到期本身不构成 drain 证明。以 `not_started` 结束的前台 Shell 没有需要排空的字节，其 channel 会立即回收；已启动的执行（包括失败或未产出完整 capture 的执行）在排空前会保留其 channel。回收后，相同的 `begin` 仍返回原 channel ID，但不会重新打开 capture，也不能再读取原始字节。worker 本地的 stop 证明包含已回收的回执，大小受限的回包只列仍驻留的回执。重启会创建新的私有 publication 目录，不能证明旧 channel 已排空。不会回退为无 capture 执行。
+读取遇到未知 channel、过期 publication lease、冲突输入或过时 Runtime 域时关闭式拒绝。worker 最多保留 64 路 capture，需要腾出空间时，只能回收所有 stream 的 EOF 均已确认的 capture；到期本身不构成 drain 证明。以 `not_started` 结束的前台 Shell 没有需要排空的字节，其 channel 会在 broker discard 成功后立即回收；受保护或失败的清理会将其保留给 `stop-drained`。已启动的执行（包括失败或未产出完整 capture 的执行）在排空前会保留其 channel。为 `UNKNOWN` 恢复保留的未准备、从未启动 channel 仍占用 64 个常驻槽位之一；`begin` 找不到可回收的已排空 channel 时会关闭式失败，直到 worker `stop-drained` 回收该 channel。回收后，相同的 `begin` 仍返回原 channel ID，但不会重新打开 capture，也不能再读取原始字节。worker 本地的 stop 证明包含已回收的回执，大小受限的回包只列仍驻留的回执。重启会创建新的私有 publication 目录，不能证明旧 channel 已排空。不会回退为无 capture 执行。
 
 在外部前台 Shell 尚未正式上线、仍受其 capability digest 门控期间，Broker 与 Worker 镜像按此 v2 契约同步发布与同步回滚；刻意不支持跨版本混跑，遇不匹配直接关闭式失败，而不协商回退到旧块大小或旧空 EOF 布局。
 

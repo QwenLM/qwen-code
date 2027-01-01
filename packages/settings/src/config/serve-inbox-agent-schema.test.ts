@@ -11,6 +11,7 @@ import {
   DEFAULT_INBOX_AGENT_LEARNING,
   DEFAULT_INBOX_AGENT_SETTINGS as defaults,
   inboxAgentLearningSchema,
+  inboxAgentModelPoolSchema,
   inboxAgentSettingsSchema,
   resolveInboxAgentLearningSettings,
   type InboxAgentPolicy,
@@ -47,6 +48,7 @@ it('ignores repository grants even in a trusted project', () => {
       settings: {
         serve: {
           inboxAgent: inboxAgentSettingsSchema.parse(valid),
+          inboxHttpModelBaseUrls: ['http://example.test/v1'],
           channels: ['test'],
         },
       },
@@ -56,9 +58,21 @@ it('ignores repository grants even in a trusted project', () => {
   );
   expect(loaded.merged.serve?.channels).toEqual(['test']);
   expect(loaded.merged.serve?.inboxAgent).toBeUndefined();
+  expect(loaded.merged.serve?.inboxHttpModelBaseUrls).toBeUndefined();
   expect(getSettingsSchema().serve.properties.inboxAgent.default).toEqual(
     defaults,
   );
+});
+
+it('allows Inbox HTTP IDs only for decisions, not session execution', () => {
+  const settings = { ...valid, modelServiceId: 'inbox-http:channel' };
+  expect(inboxAgentSettingsSchema.parse(settings)).toEqual(settings);
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...settings,
+      executionModelServiceId: settings.modelServiceId,
+    }).success,
+  ).toBe(false);
 });
 
 it('accepts a scoped policy and both knowledge forms', () => {
@@ -71,6 +85,143 @@ it('accepts a scoped policy and both knowledge forms', () => {
     ],
   };
   expect(inboxAgentSettingsSchema.parse(settings)).toEqual(settings);
+});
+
+it('accepts an optional model pool with canonical reasoning effort', () => {
+  const modelPools = [
+    {
+      id: 'flash',
+      name: 'Flash maintenance',
+      purpose: 'pr-review',
+      costTier: 'flash',
+      members: [
+        { modelServiceId: 'deepseek-v4.1-flash-1214', enabled: true },
+        {
+          modelServiceId: 'kimi-k3.2-flash',
+          reasoningEffort: 'medium',
+          enabled: true,
+        },
+      ],
+    },
+  ] as const;
+  expect(inboxAgentModelPoolSchema.parse(modelPools[0])).toEqual(modelPools[0]);
+  expect(inboxAgentSettingsSchema.parse({ ...valid, modelPools })).toEqual({
+    ...valid,
+    modelPools,
+  });
+  const pool = modelPools[0];
+  expect(
+    inboxAgentModelPoolSchema.parse({ ...pool, allowFallback: false })
+      .allowFallback,
+  ).toBe(false);
+  expect(
+    inboxAgentModelPoolSchema.safeParse({ ...pool, allowFallback: 'false' })
+      .success,
+  ).toBe(false);
+  expect(
+    inboxAgentSettingsSchema.safeParse({ ...valid, modelPools: [pool, pool] })
+      .success,
+  ).toBe(false);
+  const members = [
+    { modelServiceId: 'm', reasoningEffort: 'max', enabled: false },
+    { modelServiceId: 'm', enabled: true },
+    { modelServiceId: 'm', reasoningEffort: 'low', enabled: true },
+  ];
+  const ordered = {
+    ...defaults,
+    modelPools: [
+      { ...pool, members },
+      { ...pool, id: 'other', members },
+    ],
+  };
+  expect(inboxAgentSettingsSchema.parse(ordered)).toEqual(ordered);
+});
+
+it('rejects an empty model pool list in settings', () => {
+  expect(
+    inboxAgentSettingsSchema.safeParse({ ...valid, modelPools: [] }).success,
+  ).toBe(false);
+});
+
+it('accepts multiline knowledge text and rejects malformed model pool fields', () => {
+  const text = 'line one\nline two';
+  expect(
+    inboxAgentSettingsSchema.parse({
+      ...valid,
+      knowledge: [{ workspaceId: 'a', text }],
+    }).knowledge,
+  ).toEqual([{ workspaceId: 'a', text }]);
+  const pool = {
+    id: 'flash',
+    name: 'Flash',
+    purpose: 'maintenance',
+    costTier: 'flash',
+    members: [{ modelServiceId: 'm', enabled: true }],
+  } as const;
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...valid,
+      modelPools: [{ ...pool, costTier: 'medium' }],
+    }).success,
+  ).toBe(false);
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...valid,
+      modelPools: [{ ...pool, extra: true }],
+    }).success,
+  ).toBe(false);
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...valid,
+      modelPools: [
+        {
+          ...pool,
+          members: [{ modelServiceId: 'inbox-http:demo', enabled: true }],
+        },
+      ],
+    }).success,
+  ).toBe(false);
+  const withoutMembers: Record<string, unknown> = { ...pool };
+  delete withoutMembers['members'];
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...valid,
+      modelPools: [withoutMembers],
+    }).success,
+  ).toBe(false);
+});
+
+it.each([
+  { members: [] },
+  {
+    members: [{ modelServiceId: 'm', reasoningEffort: 'ultra', enabled: true }],
+  },
+  { members: [{ modelServiceId: 'm', enabled: false }] },
+  {
+    members: [{ modelServiceId: 'm', enabled: true }, { modelServiceId: 'x' }],
+  },
+  {
+    members: [
+      { modelServiceId: 'm', reasoningEffort: 'low', enabled: true },
+      { modelServiceId: 'm', reasoningEffort: 'low', enabled: false },
+    ],
+  },
+  {
+    members: [
+      { modelServiceId: 'm', enabled: true },
+      { modelServiceId: 'm', enabled: true },
+    ],
+  },
+])('rejects invalid model pool %j', (change) => {
+  expect(
+    inboxAgentModelPoolSchema.safeParse({
+      id: 'flash',
+      name: 'Flash',
+      purpose: 'pr-review',
+      costTier: 'flash',
+      members: change.members,
+    }).success,
+  ).toBe(false);
 });
 
 it('accepts optional learning settings, resolves defaults when omitted, and enforces bounds', () => {
@@ -132,6 +283,18 @@ it('accepts diagnose_pr_readonly in allowedPlaybooks and rejects unknown playboo
 it.each([
   { mode: 'auto' },
   { modelServiceId: undefined },
+  {
+    modelServiceId: undefined,
+    modelPools: [
+      {
+        id: 'flash',
+        name: 'Flash',
+        purpose: 'pr-review',
+        costTier: 'flash',
+        members: [{ modelServiceId: 'm', enabled: true }],
+      },
+    ],
+  },
   { executionModelServiceId: '' },
   { enabled: true },
   { workspaceIds: [] },

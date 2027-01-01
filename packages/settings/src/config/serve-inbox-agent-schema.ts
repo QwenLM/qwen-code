@@ -4,45 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { z } from 'zod';
+import {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
+} from '@qwen-code/qwen-code-core/utils/inbox-policy-vocabulary.js';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type { SettingDefinition } from './settingsSchema.js';
 
+export {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
+};
 export const INBOX_AGENT_MODES = [
   'off',
   'observe',
   'assist',
   'automatic',
-] as const;
-export const INBOX_AGENT_EVENT_KINDS = [
-  'permission_requested',
-  'question_asked',
-  'turn_errored',
-  'sub_session_failed',
-  'turn_completed',
-  'sub_session_completed',
-  'pr_attention',
-  'pr_ready_to_merge',
-  'pr_merged_cleanup',
-  'daemon_issue',
-] as const;
-export const INBOX_AGENT_PR_SIGNALS = [
-  'conflict',
-  'failingCi',
-  'changesRequested',
-  'unresolvedThreads',
-  'behind',
-  'mergeReady',
-  'merged',
-] as const;
-export const INBOX_AGENT_PLAYBOOK_IDS = [
-  'maintain_pr',
-  'diagnose_pr_readonly',
-  'resolve_pr_conflict',
-  'investigate_pr_ci',
-  'address_pr_review',
-  'post_merge_worktree_cleanup',
-  'retry_transient_error',
-  'summarize_sub_session',
 ] as const;
 export const INBOX_AGENT_ACTION_IDS = [
   'defer',
@@ -69,11 +50,38 @@ export const INBOX_AGENT_SESSION_STRATEGIES = [
   'new_per_case',
 ] as const;
 export const INBOX_AGENT_ARCHIVE_MODES = ['never', 'on_completion'] as const;
+export const INBOX_AGENT_MODEL_POOL_COST_TIERS = ['flash', 'high'] as const;
+
+const inboxAgentReasoningEffortSchema = z.enum(REASONING_EFFORT_TIERS);
 
 const id = z
   .string()
   .min(1)
   .refine((s) => s.trim().length > 0 && !/\p{Cc}/u.test(s));
+export const inboxAgentModelPoolMemberSchema = z.strictObject({
+  modelServiceId: id.refine((value) => !isInboxHttpModelId(value)),
+  reasoningEffort: inboxAgentReasoningEffortSchema.optional(),
+  enabled: z.boolean(),
+});
+export const inboxAgentModelPoolSchema = z
+  .strictObject({
+    id,
+    name: id,
+    purpose: id,
+    costTier: z.enum(INBOX_AGENT_MODEL_POOL_COST_TIERS),
+    allowFallback: z.boolean().optional(),
+    members: z.array(inboxAgentModelPoolMemberSchema).min(1),
+  })
+  .refine((pool) => pool.members.some((member) => member.enabled))
+  .refine(
+    (pool) =>
+      new Set(
+        pool.members.map(
+          (member) =>
+            `${member.modelServiceId}\u0000${member.reasoningEffort ?? ''}`,
+        ),
+      ).size === pool.members.length,
+  );
 export const inboxAgentModeSchema = z.enum(INBOX_AGENT_MODES);
 const mode = inboxAgentModeSchema;
 export const inboxAgentEventKindSchema = z.enum(INBOX_AGENT_EVENT_KINDS);
@@ -122,7 +130,10 @@ export const inboxAgentSettingsSchema = z
     mode,
     workspaceIds: z.array(id),
     modelServiceId: id.optional(),
-    executionModelServiceId: id.optional(),
+    executionModelServiceId: id
+      .refine((value) => !isInboxHttpModelId(value))
+      .optional(),
+    modelPools: z.array(inboxAgentModelPoolSchema).min(1).optional(),
     instructions: z.string(),
     session: z.strictObject({
       strategy: z.enum(INBOX_AGENT_SESSION_STRATEGIES),
@@ -153,7 +164,12 @@ export const inboxAgentSettingsSchema = z
       s.knowledge.every((k) => allowed.has(k.workspaceId)) &&
       s.policies.every((p) => p.workspaceIds.every((w) => allowed.has(w)))
     );
-  });
+  })
+  .refine(
+    (s) =>
+      !s.modelPools ||
+      new Set(s.modelPools.map((pool) => pool.id)).size === s.modelPools.length,
+  );
 
 export type InboxAgentMode = z.infer<typeof inboxAgentModeSchema>;
 export type InboxAgentEventKind = z.infer<typeof inboxAgentEventKindSchema>;
@@ -163,6 +179,12 @@ export type InboxAgentAction = z.infer<typeof inboxAgentActionSchema>;
 export type InboxAgentLearningSettings = z.infer<
   typeof inboxAgentLearningSchema
 >;
+export type InboxAgentModelPoolMember = z.infer<
+  typeof inboxAgentModelPoolMemberSchema
+>;
+export type InboxAgentModelPool = z.infer<typeof inboxAgentModelPoolSchema>;
+export type InboxAgentModelPoolCostTier =
+  (typeof INBOX_AGENT_MODEL_POOL_COST_TIERS)[number];
 export type InboxAgentSettings = z.infer<typeof inboxAgentSettingsSchema>;
 export type InboxAgentPolicy = z.infer<typeof policy>;
 

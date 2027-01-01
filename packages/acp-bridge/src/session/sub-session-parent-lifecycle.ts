@@ -16,7 +16,10 @@ import {
   SERVE_CONTROL_EXT_METHODS,
 } from '../status.js';
 import { requestChild } from '../channel/request-child.js';
-import { WORKSPACE_SEND_SOURCE_TYPE } from './session-source.js';
+import {
+  isScheduledTaskRunSource,
+  WORKSPACE_SEND_SOURCE_TYPE,
+} from './session-source.js';
 
 export const MAX_CLOSED_PARENT_SESSIONS = 1024;
 
@@ -35,6 +38,7 @@ export interface SubSessionLineageEntry {
   readonly sessionId: string;
   readonly parentSessionId?: string;
   readonly sourceType?: string;
+  readonly sourceId?: string;
   readonly attachCount: number;
   readonly clientIds: ReadonlyMap<string, number>;
   readonly modelSpawnClientId?: string;
@@ -53,11 +57,15 @@ export function isUnattachedSubSession(entry: SubSessionLineageEntry): boolean {
 }
 
 export function isCascadeEligibleChildSubSession(
-  entry: Pick<SubSessionLineageEntry, 'parentSessionId' | 'sourceType'>,
+  entry: Pick<
+    SubSessionLineageEntry,
+    'parentSessionId' | 'sourceType' | 'sourceId'
+  >,
 ): boolean {
   return (
     entry.parentSessionId !== undefined &&
-    entry.sourceType !== WORKSPACE_SEND_SOURCE_TYPE
+    entry.sourceType !== WORKSPACE_SEND_SOURCE_TYPE &&
+    !isScheduledTaskRunSource(entry)
   );
 }
 

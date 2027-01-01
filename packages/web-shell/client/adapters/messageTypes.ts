@@ -82,15 +82,20 @@ export interface DaemonMessageToolCall {
   kind?: DaemonMessageToolKind;
   startTime?: number;
   endTime?: number;
-  /** 回答气泡的显示时间，与用于统计耗时的客户端时间分开。 */
+  /** Server execution time in milliseconds; zero is measured, absent is unknown. */
+  durationMs?: number;
+  snapshotTime?: number;
+  subToolTimestamp?: number;
+  /** 回答气泡的显示时间，独立于工具耗时。 */
   answerTimestamp?: number;
   wasCancelled?: boolean;
   subContent?: string;
   /**
-   * Path-style identity of the agent that produced this call's sub-content,
-   * e.g. `/root/general-purpose`. Carried from the transcript block's `agent`
-   * field so the panel can name a subagent precisely instead of by type alone
-   * — two parallel subagents of the same type are otherwise indistinguishable.
+   * Path-style role identity carried from the transcript block's `agent`
+   * field, e.g. `/root/general-purpose` or `/root/security/deps`. This is a
+   * readable role path, not a unique execution id: concurrent subagents of the
+   * same type share it. Use `callId` (or `parentToolCallId` on child calls) to
+   * distinguish parallel executions.
    */
   agentPath?: string;
   subTools?: DaemonMessageToolCall[];

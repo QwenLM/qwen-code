@@ -93,8 +93,11 @@ export function getToolbarExpansionBudget({
   currentExpansionWidth: number;
   gap: number;
 }): number {
-  const fixedLeadingWidth = Math.max(0, leadingWidth - currentExpansionWidth);
-  return Math.max(0, toolbarWidth - rightWidth - fixedLeadingWidth - gap);
+  const fixedWidth = Math.max(
+    0,
+    leadingWidth + rightWidth - currentExpansionWidth,
+  );
+  return Math.max(0, toolbarWidth - fixedWidth - gap);
 }
 
 export type MobileComposerLayoutTier = 'narrow' | 'medium' | 'wide';
@@ -251,6 +254,7 @@ export function measureMobileLiveToolbarBudget({
   showAddMenuAction,
   mobileVoiceActive,
   liveVoiceSupported,
+  liveInlineAllowed,
 }: {
   toolbarWidth: number;
   leadingWidth: number;
@@ -263,6 +267,7 @@ export function measureMobileLiveToolbarBudget({
   showAddMenuAction: boolean;
   mobileVoiceActive: boolean;
   liveVoiceSupported: boolean;
+  liveInlineAllowed: boolean;
 }): {
   labelBudget: number;
   mobileLiveTriggerFits: boolean;
@@ -276,7 +281,9 @@ export function measureMobileLiveToolbarBudget({
       )
     : null;
   const liveInlineSpace = liveInline
-    ? liveInline.getBoundingClientRect().width + rightGap
+    ? liveInline.getBoundingClientRect().width +
+      (Number.parseFloat(getComputedStyle(liveInline).marginInlineStart) || 0) +
+      rightGap
     : 0;
   const liveInlineActive = liveInline?.dataset.active === 'true';
   // Measure direct visible children excluding optional controls so a transient
@@ -324,7 +331,7 @@ export function measureMobileLiveToolbarBudget({
     isMobile &&
     showAddMenuAction &&
     !mobileVoiceActive &&
-    liveVoiceSupported &&
+    liveInlineAllowed &&
     availableWidth >= liveSlotWidth;
   // When the inactive trigger does not fit on narrow screens (e.g. 375px), an
   // active Live call still force-mounts the trigger; deduct its live width from

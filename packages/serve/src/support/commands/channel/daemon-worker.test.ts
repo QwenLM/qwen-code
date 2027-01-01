@@ -2,9 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'node:os';
 import { CHANNEL_WORKER_KILL_GRACE_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import {
+  buildChannelWorkerClientId,
+  isChannelWorkerClientIdHint,
+} from '@qwen-code/acp-bridge/channelWorkerClientId';
+import {
   BoundSessionGoneError,
   BoundSessionQueueFullError,
   BoundSessionUnavailableError,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
   CHANNEL_PROMPT_META_KEY,
 } from '@qwen-code/channel-base';
@@ -639,10 +644,11 @@ describe('createDaemonSessionFactory', () => {
 
   it('routes worktree resets through resetWorktree', async () => {
     const sdk = createSdk();
+    const workerClientId = buildChannelWorkerClientId(process.pid);
     const factory = createDaemonSessionFactory({
       client: sdk.client,
       DaemonSessionClient: sdk.DaemonSessionClient,
-      clientId: 'qwen-channel-worker',
+      clientId: workerClientId,
     });
 
     await factory({
@@ -660,6 +666,7 @@ describe('createDaemonSessionFactory', () => {
         sourceType: 'channel',
         sourceId: 'dingtalk-main',
       },
+      workerClientId,
     );
     expect(sdk.DaemonSessionClient.createOrAttach).not.toHaveBeenCalled();
     expect(sdk.DaemonSessionClient.resume).not.toHaveBeenCalled();
@@ -2939,12 +2946,14 @@ describe('runChannelDaemonWorker', () => {
 
       await boundSessions.deliverPrompt('bound-1', 'event text');
 
+      const workerClientId = buildChannelWorkerClientId(process.pid);
+      expect(isChannelWorkerClientIdHint(workerClientId)).toBe(true);
       expect(sdk.DaemonSessionClient.resume).toHaveBeenCalledTimes(1);
       expect(sdk.DaemonSessionClient.resume).toHaveBeenCalledWith(
         sdk.client,
         'bound-1',
         { workspaceCwd: '/ws/bound', sessionScope: 'thread' },
-        `qwen-channel-worker:${process.pid}`,
+        workerClientId,
       );
       const retryInit = sdk.client.requestRest.mock.calls[2]![1] as RequestInit;
       expect(JSON.parse(String(retryInit.body))).toEqual({
@@ -5949,7 +5958,7 @@ describe('createBoundSessionsAccessor', () => {
     ).rejects.toBeInstanceOf(BoundSessionUnavailableError);
   });
 
-  it('carries the idempotency key on the initial and the post-wake POST (W4)', async () => {
+  it('carries the idempotency key and attendance through a wake and retry', async () => {
     const requestRest = vi
       .fn()
       .mockResolvedValueOnce(bindingsResponse())
@@ -5959,7 +5968,7 @@ describe('createBoundSessionsAccessor', () => {
     const accessor = createBoundSessionsAccessor(makeClient(requestRest), wake);
     await accessor.listPrBindings();
 
-    await accessor.deliverPrompt('session-1', 'event text', 'task-42');
+    await accessor.deliverPrompt('session-1', 'event text', 'task-42', 'human');
 
     // The first POST was a 404 (never admitted); the retry must carry the
     // SAME key so a lost acceptance mark or a lost 202 deduplicates.
@@ -5969,8 +5978,14 @@ describe('createBoundSessionsAccessor', () => {
     ]) {
       const body = JSON.parse(String((call[1] as RequestInit).body)) as {
         idempotencyKey?: string;
+        _meta: Record<string, unknown>;
       };
       expect(body.idempotencyKey).toBe('task-42');
+      expect(body._meta).toEqual({
+        [CHANNEL_PROMPT_META_KEY]: true,
+        [CHANNEL_BOUND_RELAY_META_KEY]: true,
+        [CHANNEL_ATTENDANCE_META_KEY]: 'human',
+      });
     }
   });
 

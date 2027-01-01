@@ -97,7 +97,7 @@ final class AgentStoreRows {
                                 new StreamCounters(
                                         result.getLong("list_last_sequence"),
                                         result.getLong("list_floor_sequence"),
-                                        optionalLong(result, "list_last_activity")));
+                                        optionalLong(result, "list_last_activity")), false);
         this.turnSummaryMapper = (result, row) ->
                         new TurnSummary(
                                 result.getString("session_id"),
@@ -163,7 +163,10 @@ final class AgentStoreRows {
                     + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
                     + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
                     + " ma_session.public_child_agents_version, ma_session.model_config_digest,"
-                    + " ma_session.is_model_config_reasoning, ma_session.memory_store_id,"
+                    + " ma_session.is_model_config_reasoning, ma_session.is_ask_user_question_enabled,"
+                    + " ma_session.shell_environment_revision, ma_session.host_instructions_revision,"
+                    + " ma_session.disabled_skills_revision,"
+                    + " ma_session.memory_store_id,"
                     + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
                     + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
                     + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
@@ -192,8 +195,10 @@ final class AgentStoreRows {
      */
     static final String AUTHORIZED_SESSION_WHERE =
             " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
-                    + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
-                    + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
+                    + " ma_session.status NOT IN ('DELETED', 'IMPORTING') AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
+                    + " FROM ma_workspace_access wa WHERE NOT EXISTS (SELECT 1 FROM ma_workspace retired"
+                    + " WHERE retired.tenant_id = wa.tenant_id AND retired.workspace_id = wa.workspace_id"
+                    + " AND retired.state = 'REMOVED') AND wa.tenant_id ="
                     + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
                     + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
                     + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
@@ -203,7 +208,12 @@ final class AgentStoreRows {
 
     final RowMapper<SessionRecord> sessionListMapper;
 
-    SessionRecord readSession(ResultSet result, StreamCounters counters) throws SQLException {
+    private SessionRecord readSession(ResultSet result, StreamCounters counters) throws SQLException {
+        return readSession(result, counters, result.getString("parent_session_id") == null
+                && !result.getBoolean("is_plan_enabled") && !result.wasNull());
+    }
+
+    private SessionRecord readSession(ResultSet result, StreamCounters counters, boolean confirmedNonPlanRoot) throws SQLException {
         return new SessionRecord(
                 result.getString("tenant_id"),
                 result.getString("session_id"),
@@ -226,7 +236,10 @@ final class AgentStoreRows {
                 result.getString("agent_definition_digest"), result.getInt("public_child_agents_version"),
                 result.getString("model_config_digest"), result.getString("memory_store_id"), result.getBoolean("owner_only"),
                 result.getString("preview"), counters.lastActivity(),
-                result.getBoolean("is_model_config_reasoning"));
+                result.getBoolean("is_model_config_reasoning"),
+                result.getBoolean("is_ask_user_question_enabled"), confirmedNonPlanRoot,
+                result.getLong("shell_environment_revision") > 0, result.getLong("host_instructions_revision") > 0,
+                result.getLong("disabled_skills_revision") > 0);
     }
 
     private static Long optionalLong(ResultSet result, String column)
@@ -271,9 +284,21 @@ final class AgentStoreRows {
 
     Optional<SessionRecord> findSession(String tenantId,
             String sessionId) {
+        return findSession(tenantId, sessionId, false);
+    }
+
+    private Optional<SessionRecord> findSession(String tenantId, String sessionId, boolean historyPage) {
+        // H2 REPEATABLE_READ snapshots tables on first access. The first session query
+        // already reads stream progress, so open every table a history page reads in
+        // the same statement.
+        String pageTables = historyPage && JdbcLockClauses.isH2(jdbc)
+                ? " LEFT JOIN ma_message m ON 1 = 0 LEFT JOIN ma_resource r ON 1 = 0"
+                        + " LEFT JOIN ma_public_event e ON 1 = 0 LEFT JOIN ma_turn t ON 1 = 0"
+                : "";
         List<SessionRecord> rows =
                 jdbc.query(
-                        SESSION_WITH_STREAM + " WHERE ma_session.session_kind = 'PUBLIC' AND"
+                        SESSION_WITH_STREAM + pageTables + " WHERE ma_session.session_kind = 'PUBLIC' AND"
+                                + " ma_session.status <> 'IMPORTING' AND"
                                 + " ma_session.tenant_id = ? AND ma_session.session_id = ?",
                         sessionMapper,
                         tenantId,
@@ -303,7 +328,11 @@ final class AgentStoreRows {
     }
 
     SessionRecord requireSession(String tenantId, String sessionId) {
-        return findSession(tenantId, sessionId).orElseThrow(() ->
+        return requireSession(tenantId, sessionId, false);
+    }
+
+    SessionRecord requireSession(String tenantId, String sessionId, boolean historyPage) {
+        return findSession(tenantId, sessionId, historyPage).orElseThrow(() ->
                 new ManagedAgentException(404, "session_not_found",
                         "The Session was not found."));
     }
@@ -316,7 +345,7 @@ final class AgentStoreRows {
                         + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
     }
 
-    record LockedSessionPolicy(SessionRecord session, boolean planEnabled,
+    record LockedSessionPolicy(SessionRecord session,
             String effectiveApprovalMode, Long approvalRevision) {
     }
 
@@ -336,8 +365,8 @@ final class AgentStoreRows {
         try {
             return jdbc.queryForObject(
                     "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session")
-                            + " FROM ma_session WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id ="
-                            + " ? AND ma_session.session_id = ? FOR UPDATE",
+                            + " FROM ma_session WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.status <>"
+                            + " 'IMPORTING' AND ma_session.tenant_id = ? AND ma_session.session_id = ? FOR UPDATE",
                     (rows, rowNumber) -> {
                         // H2 can retain pre-wait outer-join values after locking the Session.
                         // Read its stream only after acquiring that lock.
@@ -356,7 +385,7 @@ final class AgentStoreRows {
                         SessionRecord session = readSession(rows, streams.getFirst());
                         String selected = rows.getString("selected_approval_mode");
                         String effectiveMode = selected != null ? selected : rows.getString("approval_mode");
-                        return new LockedSessionPolicy(session, rows.getBoolean("is_plan_enabled"),
+                        return new LockedSessionPolicy(session,
                                 effectiveMode, nullableLong(rows, "approval_revision"));
                     },
                     tenantId,
@@ -480,6 +509,14 @@ final class AgentStoreRows {
         } catch (JsonProcessingException error) {
             throw new IllegalStateException("Stored event is invalid", error);
         }
+    }
+
+    List<String> readDisabledSkills(String value) {
+        return JdbcDisabledSkillsStore.names(objectMapper, value);
+    }
+
+    Map<String, String> readShellEnvironment(String value) {
+        return value == null ? null : JdbcShellEnvironmentStore.read(objectMapper, value, JdbcShellEnvironmentStore.VALUES);
     }
 
     static ContextBinding readBinding(ResultSet result)

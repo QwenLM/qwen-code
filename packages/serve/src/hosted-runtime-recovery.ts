@@ -57,7 +57,7 @@ import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/m
 import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.js';
 import {
   childRunEndedText,
-  childWorkspaceAnswerSuffix,
+  childAnswerSuffix,
   type HostedChildAgentSession,
 } from './hosted-child-agent-session.js';
 import type { HostedSessionMessageSession } from './hosted-session-message-session.js';
@@ -97,13 +97,8 @@ import {
   type HostedTeamSession,
 } from './hosted-team-session.js';
 import {
-  CHILD_LEDGER_TOOL_NAMES,
   fitChildResultInline as baseFitChildResultInline,
-  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
-  HOSTED_AGENT_WAIT_ABANDONED_TEXT,
-  HOSTED_CHILD_LEDGER_UNKNOWN_TEXT,
   HostedToolRecoveryRequiredError,
-  hostedChildBackgroundStartedText,
   hostedBroadcastCommitted,
   hostedChildRunIdFor,
   hostedMessageToChildText,
@@ -129,6 +124,17 @@ import {
   readHostedActionOptions,
   readHostedApprovalDefinition,
 } from './hosted-tool-approval.js';
+import type { SessionDelegationRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
+import {
+  CHILD_LEDGER_TOOL_NAMES,
+  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
+  HOSTED_CHILD_LEDGER_UNKNOWN_TEXT,
+  hostedChildBackgroundStartedText,
+} from './hosted-child-call-answers.js';
+import {
+  abandonChildWait,
+  hostedDelegationSentAnswer,
+} from './hosted-session-delegation.js';
 import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 import {
   commitHostedFileHistory,
@@ -510,7 +516,7 @@ async function settledToolRecord(
   return { record, outcome };
 }
 
-async function recoveredShellCancellationReceipt(input: {
+async function recoveredShellReceipt(input: {
   session: ManagedSession;
   promptId: string;
   item: HarnessToolItem;
@@ -569,7 +575,7 @@ async function recoveredShellCancellationReceipt(input: {
     if (!settled) return undefined;
     const capture = settled.result.capture;
     if (
-      settled.result.executionStatus !== 'cancelled' ||
+      settled.result.executionStatus === 'not_started' ||
       capture?.deliveryStatus !== 'blocked' ||
       (!capture.manifest &&
         (capture.captureStatus !== 'unavailable' ||
@@ -588,7 +594,7 @@ async function recoveredShellCancellationReceipt(input: {
     input.shell.resources,
   );
   const key = authority.sessionHeader.sessionKey;
-  const receipt = await admission.acceptRecoveredCancelled(
+  const receipt = await admission.acceptRecovered(
     {
       reference: {
         sessionId: broker.runtimeSessionId,
@@ -699,7 +705,7 @@ export async function settleParkedTurnCancelled(input: {
       input.shell &&
       item.toolName === 'run_shell_command' &&
       !input.unobserved?.has(item.executionCallId)
-        ? await recoveredShellCancellationReceipt({
+        ? await recoveredShellReceipt({
             session: input.session,
             promptId: input.promptId,
             item,
@@ -942,7 +948,7 @@ async function answerAbandonedTurnCalls(input: {
     // their answers: what committed is answered as committed, never as a
     // call that never ran.
     const launched = CHILD_LEDGER_TOOL_NAMES.has(call.name)
-      ? input.children?.record(callKey)
+      ? input.children?.acceptedRun(callKey)
       : undefined;
     const sent =
       call.name === 'send_message'
@@ -992,7 +998,32 @@ async function answerAbandonedTurnCalls(input: {
       parts = convertToFunctionResponse(call.name, functionCallId, [
         { text: sent },
       ]);
-    } else if (launched?.completion === 'sent') {
+    } else if (
+      launched?.kind === 'session_delegation' &&
+      launched.completion === 'sent'
+    ) {
+      parts = delegationSentParts(
+        input.session,
+        launched,
+        call.name,
+        functionCallId,
+      );
+    } else if (
+      launched?.kind === 'session_delegation' &&
+      uncommitted === 'all'
+    ) {
+      // Its record would still start the target after this Turn ends.
+      parts = convertToFunctionErrorResponse(
+        call.name,
+        functionCallId,
+        [],
+        await abandonChildWait(input.children, callKey),
+      );
+    } else if (
+      launched !== undefined &&
+      launched.kind !== 'session_delegation' &&
+      launched.completion === 'sent'
+    ) {
       const member = input.teams?.membership(callKey);
       parts = convertToFunctionResponse(call.name, functionCallId, [
         {
@@ -1666,13 +1697,33 @@ export function answerResumedTurnCalls(input: {
   });
 }
 
+/** What an interrupted `sent` delegation call answers from its record. */
+function delegationSentParts(
+  session: ManagedSession,
+  record: SessionDelegationRun,
+  name: string,
+  callId: string,
+): Part[] {
+  const sent = hostedDelegationSentAnswer(
+    record,
+    managedChildTaskId(
+      session.authority.sessionHeader.sessionKey.sessionId,
+      record.childRunId,
+    ),
+  );
+  return sent.error
+    ? convertToFunctionErrorResponse(name, callId, [], sent.text)
+    : convertToFunctionResponse(name, callId, [{ text: sent.text }]);
+}
+
 /**
  * The agent wait's cancellation settlement (#13708): every outstanding
  * wait run folds the live arm's own abandoned answer and the resolve
  * moves the checkpoint past the wait, so the terminal record can land.
  * The journaled set keeps a replayed cancel silent; the abandoned child
- * is never revoked. Shared by the cancel route and the interrupted-turn
- * funnel: both call the same code the wedge suite pins.
+ * is never revoked, while a delegation is asked to stop. Shared by the
+ * cancel route and the interrupted-turn funnel: both call the same code the
+ * wedge suite pins.
  */
 export async function settleCancelledAgentWaitRuns(input: {
   managed: ManagedSession;
@@ -1680,6 +1731,7 @@ export async function settleCancelledAgentWaitRuns(input: {
   promptId: string;
   cwd: string;
   runs: readonly HarnessAgentWaitRun[];
+  children?: HostedChildAgentSession;
 }): Promise<void> {
   const harness = createManagedHarnessHandle(input.managed);
   const journaled = await journaledToolResultIds(input.managed, input.promptId);
@@ -1688,7 +1740,7 @@ export async function settleCancelledAgentWaitRuns(input: {
       run.toolName,
       run.functionCallId,
       [],
-      HOSTED_AGENT_WAIT_ABANDONED_TEXT,
+      await abandonChildWait(input.children, run.childRunId),
     );
     if (!journaled.has(run.functionCallId))
       await writeRecoveryRecord(input.managed, {
@@ -1917,7 +1969,7 @@ export async function fillParkedRoundAgentGaps(input: {
     const admitted =
       children === undefined
         ? undefined
-        : children.record(hostedChildRunIdFor(input.promptId, callId));
+        : children.acceptedRun(hostedChildRunIdFor(input.promptId, callId));
     if (admitted)
       recoveredTasks.set(
         callId,
@@ -1945,9 +1997,13 @@ export async function fillParkedRoundAgentGaps(input: {
             hostedChildRunIdFor(input.promptId, callId),
         );
         await writeFold(
-          convertToFunctionResponse(name, callId, [
-            { text: hostedChildBackgroundStartedText(admitted.kind, taskId) },
-          ]),
+          admitted.kind === 'session_delegation'
+            ? delegationSentParts(input.managed, admitted, name, callId)
+            : convertToFunctionResponse(name, callId, [
+                {
+                  text: hostedChildBackgroundStartedText(admitted.kind, taskId),
+                },
+              ]),
         );
         filled += 1;
       }
@@ -1966,14 +2022,14 @@ export async function fillParkedRoundAgentGaps(input: {
                 name,
                 callId,
                 [],
-                HOSTED_AGENT_WAIT_ABANDONED_TEXT,
+                await abandonChildWait(children, runId),
               ),
             );
             filled += 1;
           }
           break;
         }
-        const record = children.record(runId);
+        const record = children.acceptedRun(runId);
         // #14387: a recovery-blocked child is an ending too — its outcome
         // is unwitnessed, but the orphan fill must not poll forever.
         if (
@@ -2010,10 +2066,8 @@ export async function fillParkedRoundAgentGaps(input: {
             callId,
             text,
             fits,
-            await childWorkspaceAnswerSuffix(
-              record?.kind === 'child_agent' ? record : undefined,
-              acceptance,
-              (ref) => input.managed.resources.read(ref),
+            await childAnswerSuffix(record, acceptance, (ref) =>
+              input.managed.resources.read(ref),
             ),
           );
           if (foldOwed) {
@@ -2283,8 +2337,7 @@ export async function fillParkedRoundCommandGaps(input: {
  * decline — an owed Runtime call cannot be proven stopped or never run.
  */
 const JOURNAL_ONLY_ANSWERABLE_TOOLS: ReadonlySet<string> = new Set([
-  'agent',
-  'workflow',
+  ...CHILD_LEDGER_TOOL_NAMES,
   'send_message',
   'team_plan_approval',
   ...HOSTED_TEAM_TOOL_NAMES,
@@ -2602,6 +2655,7 @@ export async function settleInterruptedTurnRuntime(input: {
           promptId: input.promptId,
           cwd: input.cwd,
           runs: outstanding,
+          children: input.children,
         });
       }
       // The funnel settles the way the takeover cancellation does — so it
@@ -2741,6 +2795,22 @@ export async function settleInterruptedTurnRuntime(input: {
 }
 
 /**
+ * The result of a Shell command the dead owner started. The command keeps
+ * running without its output receiver, and the Worker still reports how it
+ * ended. One that was reserved but never started is cancelled: only its own
+ * owner could have received its output.
+ */
+async function originalShellResult(
+  broker: HostedWorkspaceBroker,
+  id: string,
+  signal: AbortSignal,
+  limitMs?: number,
+): Promise<ManagedToolResultPayload> {
+  if ((await broker.status(id))?.state === 'prepared') await broker.cancel(id);
+  return broker.observe(id, signal, limitMs, true);
+}
+
+/**
  * Reconciles a parked Runtime turn on a replacement Harness. A continuation
  * load (`passive: false`) re-dispatches every in-progress execution under its
  * original `executionCallId` — the Broker's durable record keeps that
@@ -2788,6 +2858,17 @@ export async function recoverHostedRuntimeTurn(input: {
    * release persists RELEASED and wedges every later redrive on
    * runtime_session_not_acquirable. */
   leaseAlreadyHeld?: boolean;
+  /** Set when the caller waits beside an attached Session until the tools of
+   * the dead owner have ended, a Shell command included. */
+  wait?: {
+    /** An abort stops the tools. */
+    signal: AbortSignal;
+    /** For each tool. An outcome the Broker lost sight of is asked for again
+     * until then, because the tool may still be running. */
+    limitMs: number;
+    /** Records the receipt a Shell result needs before its Session can close. */
+    shell?: HostedShellTurnOptions;
+  };
 }): Promise<HostedRuntimeRecoveryOutcome> {
   const { session, promptId, passive } = input;
   // One entry to the journal-only settle (#13847): every decline arm
@@ -3113,7 +3194,10 @@ export async function recoverHostedRuntimeTurn(input: {
     } else {
       // The Shell profile's drives need the original publisher, which a
       // replacement cannot rebuild; refuse rather than risk a replay.
-      if (pending.some((item) => item.toolName === 'run_shell_command')) {
+      if (
+        !input.wait &&
+        pending.some((item) => item.toolName === 'run_shell_command')
+      ) {
         return declined('shell_in_flight');
       }
       try {
@@ -3137,39 +3221,50 @@ export async function recoverHostedRuntimeTurn(input: {
             'argsRef'
           ] as ManagedSessionDurableRef | undefined;
           if (argsRef === undefined) throw new RecoveryDeclined();
-          const stored = JSON.parse(
-            (await session.resources.read(argsRef)).toString('utf8'),
-          ) as { payloadJson?: unknown };
-          if (typeof stored.payloadJson !== 'string')
+          const shell = item.toolName === 'run_shell_command';
+          const stored = shell
+            ? {}
+            : (JSON.parse(
+                (await session.resources.read(argsRef)).toString('utf8'),
+              ) as { payloadJson?: unknown });
+          if (!shell && typeof stored.payloadJson !== 'string')
             throw new RecoveryDeclined();
           if (input.canStart?.() === false)
             throw new HostedRecoveryQuiescingError('The Harness is quiescing.');
-          const result = await broker
-            .execute(
-              item.executionCallId,
-              stored.payloadJson,
-              new AbortController().signal,
-              undefined,
-              false,
-              // A record the dead owner left UNKNOWN is reconciled once:
-              // its settled answer is journaled below, and anything still
-              // unproved is reported unknown instead of re-dispatched.
-              true,
+          const signal = input.wait?.signal ?? new AbortController().signal;
+          const result = await (
+            shell
+              ? originalShellResult(
+                  broker,
+                  item.executionCallId,
+                  signal,
+                  input.wait?.limitMs,
+                )
+              : broker.execute(
+                  item.executionCallId,
+                  stored.payloadJson as string,
+                  signal,
+                  input.wait?.limitMs,
+                  input.wait !== undefined,
+                  // A record the dead owner left UNKNOWN is reconciled once:
+                  // its settled answer is journaled below, and anything still
+                  // unproved is reported unknown instead of re-dispatched.
+                  input.wait === undefined,
+                )
+          ).catch((cause) => {
+            if (isTerminalUnknownRejection(cause)) {
+              // Fenced permanently: the outcome can never be observed, so
+              // the report keeps it for the cancel route to settle.
+              states.set(item.executionCallId, { state: 'abandoned' });
+              return undefined;
+            }
+            if (
+              cause instanceof HostedWorkspaceBrokerExecutionUnresolved ||
+              isUnprovableExecutionAnswer(cause)
             )
-            .catch((cause) => {
-              if (isTerminalUnknownRejection(cause)) {
-                // Fenced permanently: the outcome can never be observed, so
-                // the report keeps it for the cancel route to settle.
-                states.set(item.executionCallId, { state: 'abandoned' });
-                return undefined;
-              }
-              if (
-                cause instanceof HostedWorkspaceBrokerExecutionUnresolved ||
-                isUnprovableExecutionAnswer(cause)
-              )
-                return undefined;
-              throw cause;
-            });
+              return undefined;
+            throw cause;
+          });
           if (result === undefined) continue;
           const { record, outcome } = await settledToolRecord(
             input,
@@ -3177,10 +3272,17 @@ export async function recoverHostedRuntimeTurn(input: {
             result,
             broker,
           );
-          const outcomeRef = await session.resources.publish(
-            'managed-tool-outcome',
-            outcome,
-          );
+          const outcomeRef =
+            (shell && input.wait?.shell
+              ? await recoveredShellReceipt({
+                  session,
+                  promptId,
+                  item,
+                  broker,
+                  shell: input.wait.shell,
+                })
+              : undefined) ??
+            (await session.resources.publish('managed-tool-outcome', outcome));
           await recordManagedToolMeasurements(
             session,
             item.executionCallId,
