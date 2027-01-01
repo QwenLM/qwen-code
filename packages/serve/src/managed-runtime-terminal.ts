@@ -330,10 +330,10 @@ export class ManagedRuntimeTerminals {
     return undefined;
   }
 
-  private liveCount(selector: string): number {
+  private liveCount(selector?: string): number {
     let live = 0;
     for (const [terminalId, owner] of this.owners) {
-      if (owner !== selector) continue;
+      if (selector !== undefined && owner !== selector) continue;
       // A terminal mid-creation already charges the Session's budget; the
       // registry counts in-flight creations against its own ceiling too.
       if (this.registry.isCreating(terminalId)) {
@@ -346,24 +346,12 @@ export class ManagedRuntimeTerminals {
     return live;
   }
 
-  activeCount(): number {
-    let active = 0;
-    for (const terminalId of this.owners.keys()) {
-      if (this.registry.isCreating(terminalId)) {
-        active += 1;
-        continue;
-      }
-      const state = this.registry.readState(terminalId);
-      if (state && !state.exited && !state.failed) active += 1;
-    }
-    for (const state of this.commands.values()) {
-      if (state.exitCode === undefined) active += 1;
-    }
-    return active;
-  }
-
   hasActiveTerminals(): boolean {
-    return this.activeCount() > 0;
+    if (this.liveCount() > 0) return true;
+    for (const state of this.commands.values()) {
+      if (state.exitCode === undefined) return true;
+    }
+    return false;
   }
 
   sealAdmission(): void {

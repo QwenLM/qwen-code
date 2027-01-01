@@ -13,7 +13,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ManagedExternalPublication,
   ManagedRuntimeBusyError,
-  type ManagedExternalPublicationTerminals,
 } from './managed-external-publication.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import { createManagedRuntimeHttpApp } from './managed-runtime-http.js';
@@ -68,12 +67,13 @@ describe('ManagedExternalPublication active-terminal fail-closed guard', () => {
     tempDirs.push(dir);
     const boot = makeBoot(dir);
 
-    let activeTerminals = 1;
+    const publication = new ManagedExternalPublication(dir, boot);
+    let active = true;
     const sealTerminalAdmission = vi.fn();
-    const terminals: ManagedExternalPublicationTerminals = {
-      hasActiveTerminals: () => activeTerminals > 0,
+    publication.attachTerminals({
+      hasActiveTerminals: () => active,
       sealAdmission: sealTerminalAdmission,
-    };
+    });
 
     const sealExecutorAdmission = vi.fn();
     const retireSsh = vi.fn(async () => undefined);
@@ -82,7 +82,6 @@ describe('ManagedExternalPublication active-terminal fail-closed guard', () => {
       retireSsh,
     } as unknown as ManagedToolExecutor;
 
-    const publication = new ManagedExternalPublication(dir, boot, terminals);
     const app = createManagedRuntimeHttpApp();
     publication.register(app, executor);
     const server = createServer(app);
@@ -104,8 +103,14 @@ describe('ManagedExternalPublication active-terminal fail-closed guard', () => {
       ),
     };
 
-    // Direct call fails with ManagedRuntimeBusyError and leaves admission unsealed.
-    await expect(publication.stopDrained(executor)).rejects.toBeInstanceOf(
+    // Change state before the serialized callback can run, in both directions.
+    const busyOnEntry = publication.stopDrained(executor);
+    active = false;
+    await expect(busyOnEntry).rejects.toBeInstanceOf(ManagedRuntimeBusyError);
+
+    const busyWhileQueued = publication.stopDrained(executor);
+    active = true;
+    await expect(busyWhileQueued).rejects.toBeInstanceOf(
       ManagedRuntimeBusyError,
     );
     expect(sealExecutorAdmission).not.toHaveBeenCalled();
@@ -128,7 +133,7 @@ describe('ManagedExternalPublication active-terminal fail-closed guard', () => {
     expect(retireSsh).not.toHaveBeenCalled();
 
     // Once active terminals drop to 0, stopDrained seals terminals & executor and succeeds.
-    activeTerminals = 0;
+    active = false;
     const drainedRes = await fetch(stopUrl, {
       method: 'POST',
       headers,

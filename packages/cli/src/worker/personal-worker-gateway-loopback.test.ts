@@ -40,6 +40,7 @@ const tempDirs: string[] = [];
 const originalTmpdir = process.env['TMPDIR'];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const agent of agents.splice(0)) {
     await agent.stop().catch(() => {});
   }
@@ -685,6 +686,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
   });
 
   it('runs full WSS lifecycle: externalStorage provision, file R/W, live PTY terminal, reconnect, cross-agent 4409 takeover + publication:stop-drained auto-retirement', async () => {
+    vi.stubEnv('SHELL', undefined);
     const gateway = await startMockWorkerGateway();
     const workspace = await makeTempDir('qwen-pw-e2e-ws-');
     const outside = await makeTempDir('qwen-pw-e2e-out-');
@@ -865,7 +867,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
         cwd: workspace,
       });
       await term.waitForOpened();
-      term.sendText('echo personal-pty-ok\r');
+      term.sendText("printf 'personal-pty-%s\\n' ok\r");
       expect(await term.waitForOutput('personal-pty-ok')).toContain(
         'personal-pty-ok',
       );
