@@ -298,6 +298,16 @@ it('keeps ordinary words with a credential prefix in separate groups', () => {
     'cookie consent banner shown',
     'authorization header is missing',
     'authorization policy is required',
+    'Authorization failed with code 401',
+    'Authorization failed with code 403',
+    'Cookie expired at 2027-01-01',
+    'Cookie expired at 2026-01-01',
+    'Cookie missing in response (403)',
+    'Cookie is disabled for 2 sites',
+    'Cookie settings',
+    'Cookie header rejected: invalid domain',
+    'Cookie header exceeds 4096 bytes',
+    'Cookie jar has 12 entries',
     '{"tokenizer":"unavailable"}',
   ];
   let rounds: DiagnosticRounds = { current: [] };

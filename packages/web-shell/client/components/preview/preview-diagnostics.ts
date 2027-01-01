@@ -99,11 +99,13 @@ const whitespaceKeys = new RegExp(
 );
 
 function replaceJoinedHeader(match: string, prefix: string, raw: string) {
-  // A status word can precede a whole cookie list. Check the entire line.
-  const value = raw.trimEnd();
-  if (proseWords.has(value.toLowerCase())) return match;
-  if (/^[a-z]+[ \t]+[a-z]+(?:[ \t]+[A-Za-z-]+)*[.!?]?$/.test(value))
-    return match;
+  // A status word can precede a cookie list. Otherwise the sentence may
+  // contain a date, response code or punctuation after its opening words.
+  if (!/[=;]/.test(raw)) {
+    const first = raw.split(/[ \t]/, 1)[0].toLowerCase();
+    if (proseWords.has(first) || first === 'settings') return match;
+    if (/^[a-z]+[ \t]+[a-z]+(?:[ \t:,.!?]|$)/.test(raw)) return match;
+  }
   return `${prefix}[redacted]`;
 }
 
