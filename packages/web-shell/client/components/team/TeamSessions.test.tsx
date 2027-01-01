@@ -128,10 +128,10 @@ it('paginates visible sessions and renders only projected messages, older first'
       }),
     }),
   );
-  for (const [, init] of request.mock.calls)
+  for (const [, init] of request.mock.calls) {
+    expect(init).not.toHaveProperty('mode');
     expect(init).toMatchObject({
       method: 'POST',
-      mode: 'same-origin',
       redirect: 'error',
       cache: 'no-store',
       headers: {
@@ -139,10 +139,51 @@ it('paginates visible sessions and renders only projected messages, older first'
         'Content-Type': 'application/json',
       },
     });
+  }
   reply({ data: [] });
   fireEvent.click(screen.getByText('Back to sessions'));
   await screen.findByText('No sessions');
   expect(screen.queryByText('Answer')).toBeNull();
+});
+
+it('waits for older pages before declaring a transcript empty', async () => {
+  reply({ data: [mine] });
+  open();
+  reply({
+    items: Array.from({ length: 50 }, (_, i) => ({
+      itemId: String(i),
+      type: 'tool_call',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: 'Hidden' }],
+    })),
+    hasMore: true,
+    nextCursor: 'older',
+  });
+  fireEvent.click(await screen.findByText('Read'));
+  const earlier = await screen.findByText('Load earlier messages');
+  expect(screen.queryByText('No text messages')).toBeNull();
+  expect(screen.queryByRole('article')).toBeNull();
+  reply({
+    items: [
+      {
+        itemId: 'old',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Earlier question' }],
+      },
+    ],
+    hasMore: false,
+  });
+  fireEvent.click(earlier);
+  await screen.findByText('Earlier question');
+  expect(screen.queryByText('Load earlier messages')).toBeNull();
+});
+
+it('shows the empty state when the last page has no text', async () => {
+  reply({ data: [mine] });
+  open();
+  reply({ items: [], hasMore: false });
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('No text messages');
 });
 
 it('confirms workspace scope in both directions and trusts only the returned state', async () => {

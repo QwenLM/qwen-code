@@ -6,8 +6,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
-import type { JavaAgentItem } from '../managed/java-managed-agent-client';
-import { projectJavaAgentItem } from '../managed/java-managed-agent-event-projector';
 import { Button } from '../ui/button';
 import { getTeamCopy } from './team-copy';
 import styles from './TeamSessions.module.css';
@@ -33,20 +31,18 @@ interface Page {
   nextCursor?: string;
 }
 
-function message(item: JavaAgentItem) {
-  const text = projectJavaAgentItem(item)
-    .flatMap(({ type, data }) => {
-      const fields = data as Record<string, unknown>;
-      if (type === 'assistant_delta' && typeof fields['text'] === 'string')
-        return [fields['text']];
-      const prompt = fields['prompt'];
-      if (type !== 'accepted' || !Array.isArray(prompt)) return [];
-      return prompt.flatMap((part) =>
-        part?.type === 'text' && typeof part.text === 'string'
-          ? [part.text]
-          : [],
-      );
-    })
+interface TeamMessage {
+  itemId: string;
+  type?: string;
+  role: 'user' | 'assistant';
+  content: Array<{ type: string; text: string }>;
+}
+
+function message(item: TeamMessage) {
+  const type = item.role === 'user' ? 'input_text' : 'output_text';
+  const text = (item.content ?? [])
+    .filter((part) => part.type === type && typeof part.text === 'string')
+    .map((part) => part.text)
     .join('\n');
   return { id: item.itemId, user: item.role === 'user', text };
 }
@@ -88,7 +84,6 @@ export function TeamSessions({
       try {
         const response = await fetch(`/team/workspaces/sessions/${action}`, {
           method: 'POST',
-          mode: 'same-origin',
           redirect: 'error',
           cache: 'no-store',
           signal,
@@ -154,12 +149,19 @@ export function TeamSessions({
       setOlder(undefined);
       heading.current?.focus();
     }
-    void run<Page & { items: JavaAgentItem[] }>(
+    void run<Page & { items: TeamMessage[] }>(
       'read',
       { sessionId: session.sessionId, cursor: next, limit: 50 },
       ({ items, hasMore, nextCursor }) => {
         if (hasMore && !nextCursor) throw new Error();
-        const page = items.map(message).filter((m) => m.text);
+        const page = items
+          .filter(
+            (item) =>
+              (item.type === undefined || item.type === 'message') &&
+              (item.role === 'user' || item.role === 'assistant'),
+          )
+          .map(message)
+          .filter((m) => m.text);
         setMessages((previous) => (next ? [...page, ...previous] : page));
         setOlder(hasMore ? nextCursor : undefined);
       },
@@ -227,7 +229,9 @@ export function TeamSessions({
               {copy.earlier}
             </Button>
           )}
-          {!busy && !failed && !messages.length && <p>{copy.noMessages}</p>}
+          {!busy && !failed && !older && !messages.length && (
+            <p>{copy.noMessages}</p>
+          )}
           {messages.map((m) => (
             <article key={m.id}>
               <strong>{m.user ? copy.user : copy.assistant}</strong>

@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -54,7 +55,22 @@ public class ManagedLocalWorkspaceSessionsController {
         var page = sessions.read(caller, workspace, session, () -> service.recentTranscriptItems(
                 caller.tenantId(), caller.actorId(), session, (String) body.get("cursor"), limit));
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("items", page.items());
+        var messages = new ArrayList<Map<String, Object>>();
+        for (var item : page.items()) {
+            if (!"message".equals(item.type())
+                    || !("user".equals(item.role()) || "assistant".equals(item.role()))) {
+                continue;
+            }
+            String type = "user".equals(item.role()) ? "input_text" : "output_text";
+            var content = item.content().stream()
+                    .filter(part -> type.equals(part.type()) && part.text() != null)
+                    .map(part -> Map.of("type", type, "text", part.text()))
+                    .toList();
+            if (!content.isEmpty()) {
+                messages.add(Map.of("itemId", item.itemId(), "role", item.role(), "content", content));
+            }
+        }
+        result.put("items", messages);
         result.put("hasMore", page.hasMore());
         result.put("nextCursor", page.nextCursor());
         return result;

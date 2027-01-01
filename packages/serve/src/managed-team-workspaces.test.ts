@@ -155,15 +155,46 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       );
       expect(JSON.parse(String(init?.body))).toEqual(body);
     }
+    await post('sessions/share', m, { ...session, shared: false }).expect(200);
+    const page = {
+      items: [
+        {
+          itemId: 'u',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Question' }],
+        },
+        {
+          itemId: 'a',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Answer' }],
+        },
+      ],
+      hasMore: true,
+      nextCursor: 'older',
+    };
+    fetch.mockResolvedValueOnce(Response.json(page));
+    await post('sessions/read', m, { ...session, limit: 20 }).expect(200, page);
     const recent = await api
       .get('/team/audit')
       .auth(a, { type: 'bearer' })
       .expect(200);
-    expect(recent.body.records[0]).toMatchObject({
-      operation: 'sessions.share',
+    const sharing = {
+      timestamp,
       actorId: member.actorId,
       workspaceId: 'w',
-    });
+      status: 200,
+      outcome: 'allowed',
+    };
+    expect(recent.body.records.slice(0, 2)).toEqual([
+      { ...sharing, operation: 'sessions.unshare' },
+      { ...sharing, operation: 'sessions.share' },
+    ]);
+    expect(recent.body.records).toContainEqual(
+      expect.objectContaining({
+        operation: 'sessions.setSharing',
+        status: 400,
+      }),
+    );
     expect(recent.text).not.toContain(session.sessionId);
   } finally {
     fetch.mockRestore();

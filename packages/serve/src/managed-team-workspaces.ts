@@ -22,6 +22,8 @@ const page = z.strictObject({
   cursor: z.string().max(4096).nullish(),
 });
 const create = selection.extend({ idempotencyKey: z.uuidv4() });
+const session = selection.extend({ sessionId: z.uuid() });
+const share = session.extend({ shared: z.boolean() });
 
 export type TeamWorkspaceConfig = Pick<
   ManagedLocalWebOptions,
@@ -63,6 +65,8 @@ export function mountTeamWorkspaces(
       }
       const scope = auditScope.safeParse(input.data);
       if (scope.success) res.locals['teamWorkspaceId'] = scope.data.workspaceId;
+      if (schema === share)
+        res.locals['teamShared'] = share.parse(input.data).shared;
       if (schema === assignment) {
         const { actorId, role } = assignment.parse(input.data);
         const target = users.get(actorId);
@@ -111,7 +115,6 @@ export function mountTeamWorkspaces(
   route('/workspaces/query', `${prefix}/workspaces/query`, page);
   route('/workspaces/sessions/create', `${prefix}/sessions/create`, create);
   const sessions = '/internal/managed-workspaces/v1/sessions';
-  const session = selection.extend({ sessionId: z.uuid() });
   route(
     '/workspaces/sessions/query',
     `${sessions}/query`,
@@ -122,11 +125,7 @@ export function mountTeamWorkspaces(
     `${sessions}/read`,
     session.extend(page.shape),
   );
-  route(
-    '/workspaces/sessions/share',
-    `${sessions}/share`,
-    session.extend({ shared: z.boolean() }),
-  );
+  route('/workspaces/sessions/share', `${sessions}/share`, share);
   route(
     '/workspaces/members/query',
     `/internal/managed-workspaces/v1/members/query`,

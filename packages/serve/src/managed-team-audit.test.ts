@@ -17,6 +17,7 @@ it('records share changes but not session browsing or private fields', async () 
     app.post(path, (_req, res) => {
       res.locals['teamActorId'] = 'member';
       res.locals['teamWorkspaceId'] = 'ws';
+      res.locals['teamShared'] = true;
       res.json({ content: 'private' });
     });
     await request(app)
@@ -34,6 +35,27 @@ it('records share changes but not session browsing or private fields', async () 
       actorId: 'member',
       workspaceId: 'ws',
     },
+  ]);
+});
+
+it('retains login and failed authentication across successful status polls', async () => {
+  const audit = createTeamAudit();
+  const app = express().use(audit.observe);
+  app.post('/auth/login', (_req, res) => res.sendStatus(200));
+  app.get('/auth/me', (req, res) =>
+    res.sendStatus(req.headers.authorization ? 200 : 401),
+  );
+  const api = request(app);
+  await api.post('/auth/login').expect(200);
+  await api.get('/auth/me').expect(401);
+  for (let i = 0; i < 201; i++) {
+    await api.get('/auth/me').auth('test', { type: 'bearer' }).expect(200);
+  }
+  expect(
+    audit.recent().map(({ operation, status }) => [operation, status]),
+  ).toEqual([
+    ['auth.me', 401],
+    ['auth.login', 200],
   ]);
 });
 
