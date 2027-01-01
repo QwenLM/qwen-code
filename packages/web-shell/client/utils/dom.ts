@@ -34,17 +34,26 @@ export function hasOpenModalSurface(portalRoot: ParentNode | null): boolean {
 export function hasOpenOverlaySurface(
   portalRoot: ParentNode | null,
   target?: EventTarget | null,
+  panel?: Element | null,
 ): boolean {
-  if (
-    target instanceof Element &&
-    target.closest(OPEN_OVERLAY_SURFACE_SELECTOR) !== null
-  ) {
-    return true;
+  const isAbovePanel = (overlay: Element) => !panel || !overlay.contains(panel);
+  if (target instanceof Element) {
+    const overlay = target.closest(OPEN_OVERLAY_SURFACE_SELECTOR);
+    if (overlay && isAbovePanel(overlay)) return true;
   }
-  return (
-    document.querySelector(OPEN_OVERLAY_SURFACE_SELECTOR) !== null ||
-    (portalRoot?.querySelector(OPEN_OVERLAY_SURFACE_SELECTOR) ?? null) !== null
-  );
+  for (const overlay of document.querySelectorAll(
+    OPEN_OVERLAY_SURFACE_SELECTOR,
+  )) {
+    if (isAbovePanel(overlay)) return true;
+  }
+  if (portalRoot) {
+    for (const overlay of portalRoot.querySelectorAll(
+      OPEN_OVERLAY_SURFACE_SELECTOR,
+    )) {
+      if (isAbovePanel(overlay)) return true;
+    }
+  }
+  return false;
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
