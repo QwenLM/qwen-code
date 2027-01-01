@@ -657,6 +657,14 @@ describe('create_sub_session admission', () => {
       [{ ...ARGS, name: '' }, 'name must be a nonempty string'],
       [{ ...ARGS, model: 'other' }, 'unsupported argument "model"'],
       [
+        { prompt: 'x', baseSessionId: 'child-a' },
+        'takes baseSessionId only with isolation "worktree"',
+      ],
+      [
+        { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+        'takes dependsOnSessionIds only with isolation "worktree"',
+      ],
+      [
         { ...ARGS, sessionId: 'target-session', name: 'Build' },
         'takes no name with sessionId',
       ],

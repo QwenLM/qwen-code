@@ -461,6 +461,25 @@ class SessionWorktreeGitTest {
     }
 
     @Test
+    void stackSourceRefusesMissingDirectoryAtBaseAndSubmoduleEntry() throws Exception {
+        String base = run(repository, "rev-parse", "HEAD").strip();
+        assertThat(git.sourceForStack(root, "project/src", base, List.of(base)).offset()).isEqualTo("src");
+        run(repository, "rm", "src/module.txt");
+        run(repository, "commit", "-m", "drop module");
+        String missingDirectory = run(repository, "rev-parse", "HEAD").strip();
+        Files.createDirectories(repository.resolve("src"));
+        assertThatThrownBy(() -> git.sourceForStack(root, "project/src", missingDirectory, List.of(base)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("delegation_base_unavailable"));
+        run(repository, "update-index", "--add", "--cacheinfo", "160000," + base + ",submodule");
+        run(repository, "commit", "-m", "add submodule");
+        String submodule = run(repository, "rev-parse", "HEAD").strip();
+        assertThatThrownBy(() -> git.sourceForStack(root, "project", submodule, List.of(base)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("worktree_submodule_unsupported"));
+    }
+
+    @Test
     void keepsLegacyLocalMarkersReadableWithoutSshNodeId() throws Exception {
         Plan plan = plan("project", null);
         String identity = git.prepare(plan);

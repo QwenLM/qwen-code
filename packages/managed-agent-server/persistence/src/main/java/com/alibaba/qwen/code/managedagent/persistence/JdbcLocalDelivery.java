@@ -166,7 +166,8 @@ public final class JdbcLocalDelivery {
 
     List<DelegationOrigin.LocalReceipt> resolveAll(String tenant, String parent, String workspace,
             List<String> sessions, ChildResultRelayStore records) {
-        if (!enabled() || sessions == null || sessions.isEmpty() || sessions.size() > 16 || records == null) {
+        if (!enabled() || sessions == null || sessions.isEmpty()
+                || sessions.size() > DelegationOrigin.MAX_STACK_DEPENDENCIES || records == null) {
             throw baseUnavailable("The referenced local delivery is unavailable.");
         }
         var unique = new LinkedHashSet<>(sessions);
@@ -195,7 +196,8 @@ public final class JdbcLocalDelivery {
 
     void verifyFrozen(String tenant, String parent, String workspace, DelegationOrigin.LocalStack stack, Plan worktree) {
         if (!enabled() || stack == null || worktree == null
-                || stack.dependsOnSessionIds().isEmpty() || stack.dependsOnSessionIds().size() > 16
+                || stack.dependsOnSessionIds().isEmpty()
+                || stack.dependsOnSessionIds().size() > DelegationOrigin.MAX_STACK_DEPENDENCIES
                 || stack.receipts().size() != stack.dependsOnSessionIds().size()
                 || stack.dependsOnSessionIds().contains(parent)) {
             throw baseUnavailable("The referenced local delivery is unavailable.");

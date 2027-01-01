@@ -149,6 +149,16 @@ describe('hosted local stacked worktree delegation', () => {
         ),
       ).toBeDefined();
     }
+
+    const overMerged = hostedDelegationArgumentError(
+      { ...base, baseSessionId: 'child-extra', dependsOnSessionIds: sixteen },
+      'workspace-a',
+      session.authority,
+    );
+    expect(overMerged).toContain(
+      'at most 16 distinct non-self IDs in total including baseSessionId',
+    );
+    expect(overMerged).toContain('duplicates allowed');
   });
 
   it('persists stacked references in the launch envelope and rejects altered replay input', async () => {

@@ -107,7 +107,7 @@ export function hostedDelegationTool(
   return {
     name: HOSTED_DELEGATION_TOOL.name,
     description:
-      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt (completion sent); optionally pass baseSessionId (a settled sent worktree Session in this repository to seed from) and/or dependsOnSessionIds (1-16 settled sent worktree Sessions recorded as metadata only, without waiting, dispatch or merge). To continue your own local worktree, supply current workspace, its sessionId and prompt without isolation. Use sent for a durable completion notification or first-turn (default for continuation) to wait.' +
+      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt (completion sent); optionally pass baseSessionId (a settled sent worktree Session in this repository to seed from) and/or dependsOnSessionIds (settled sent worktree Sessions recorded as metadata only, without waiting, dispatch or merge; at most 16 distinct IDs in total, including baseSessionId). To continue your own local worktree, supply current workspace, its sessionId and prompt without isolation. Use sent for a durable completion notification or first-turn (default for continuation) to wait.' +
       (cross
         ? ' Alternatively omit isolation and specify another workspace to create or continue a Session there.'
         : ''),
@@ -138,7 +138,7 @@ export function hostedDelegationTool(
           minItems: 1,
           maxItems: MAX_WORKTREE_DELEGATION_DEPENDENCIES,
           description:
-            'Optional 1-16 settled local worktree Session IDs (completion "sent") recorded as metadata-only dependencies; baseSessionId is merged in. Does not wait, dispatch or merge. Only with isolation "worktree".',
+            'Optional settled local worktree Session IDs (completion "sent") recorded as metadata-only dependencies; baseSessionId is merged in, and the merged set including baseSessionId may contain at most 16 distinct IDs after deduplication (duplicates are allowed). Does not wait, dispatch or merge. Only with isolation "worktree".',
         },
       },
       required: ['prompt'],
@@ -334,8 +334,12 @@ export function hostedDelegationArgumentError(
       !args['prompt'].trim() ||
       Buffer.byteLength(args['prompt']) > MANAGED_CHILD_LIMITS.maxEnvelopeBytes
     )
-      return 'Hosted worktree delegation requires only isolation "worktree", a nonempty prompt, optional current workspace, completion "sent", and valid baseSessionId / dependsOnSessionIds (1-16 unique non-self IDs).';
+      return 'Hosted worktree delegation requires only isolation "worktree", a nonempty prompt, optional current workspace, completion "sent", and valid baseSessionId / dependsOnSessionIds (at most 16 distinct non-self IDs in total including baseSessionId; duplicates allowed).';
     return undefined;
+  }
+  for (const key of ['baseSessionId', 'dependsOnSessionIds'] as const) {
+    if (key in args)
+      return `Hosted create_sub_session takes ${key} only with isolation "worktree".`;
   }
   const unsupported = Object.keys(args).find((key) => !ARGUMENTS.includes(key));
   if (unsupported !== undefined)
