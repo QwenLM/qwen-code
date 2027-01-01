@@ -32,7 +32,11 @@ beforeEach(async () => {
   vi.stubEnv('TMP', parent);
   vi.stubEnv('HOME', parent);
   vi.stubEnv('USERPROFILE', parent);
-  agent = new PersonalWorkerAgent({
+  agent = makeAgent([root]);
+});
+
+function makeAgent(allowedRoots: string[]) {
+  return new PersonalWorkerAgent({
     config: {
       version: 1,
       serverUrl: 'http://127.0.0.1:8780',
@@ -40,11 +44,11 @@ beforeEach(async () => {
       displayName: 'test',
       deviceToken: 'fixture',
       allowShell: true,
-      allowedRoots: [root],
+      allowedRoots,
     },
     clientVersion: 'test',
   });
-});
+}
 
 afterEach(async () => {
   await agent.stop();
@@ -229,8 +233,18 @@ describe.skipIf(process.platform === 'win32')(
 
     it('cleans a read-only command home while preserving the command result', async () => {
       const runtime = await provision(false);
+      const outside = path.join(root, 'sub', 'outside');
+      await fs.mkdir(outside);
+      await fs.chmod(outside, 0o555);
       const reply = await runtime.run(
-        'mkdir -p "$HOME/cache"; touch "$HOME/cache/file"; chmod 0555 "$HOME/cache"; touch "$PWD/ran"; printf done',
+        [
+          'mkdir "$HOME/cache"',
+          'touch "$HOME/cache/file"',
+          'ln -s "$PWD/outside" "$HOME/cache/link"',
+          'chmod 0555 "$HOME/cache"',
+          'touch "$PWD/ran"',
+          'printf done',
+        ].join(' && '),
       );
       expect(reply.status).toBe(200);
       expect(JSON.parse(reply.body!)).toMatchObject({
@@ -238,6 +252,7 @@ describe.skipIf(process.platform === 'win32')(
         output: 'done',
       });
       expect(await fs.readFile(path.join(root, 'sub', 'ran'), 'utf8')).toBe('');
+      expect((await fs.stat(outside)).mode & 0o777).toBe(0o555);
       expect(await homes()).toEqual([]);
     });
 
@@ -245,19 +260,11 @@ describe.skipIf(process.platform === 'win32')(
       const other = path.join(parent, 'other-root');
       await fs.mkdir(other);
       await agent.stop();
-      agent = new PersonalWorkerAgent({
-        config: {
-          version: 1,
-          serverUrl: 'http://127.0.0.1:8780',
-          nodeId: 'pw',
-          displayName: 'test',
-          deviceToken: 'fixture',
-          allowShell: true,
-          allowedRoots: [root, other],
-        },
-        clientVersion: 'test',
-      });
+      agent = makeAgent([root, other]);
       const runtime = await provision(false);
+      vi.stubEnv('TMPDIR', other);
+      expect((await runtime.run('touch refused')).status).toBe(409);
+      vi.stubEnv('TMPDIR', parent);
       expect((await runtime.run('printf ok')).status).toBe(200);
       await fs.rm(other, { recursive: true, force: true });
       const afterRemoval = await runtime.run(
@@ -277,6 +284,19 @@ describe.skipIf(process.platform === 'win32')(
       await fs.rm(root, { recursive: true, force: true });
       const vanished = await runtime.run('touch started');
       expect(vanished.status).toBe(409);
+      expect(await homes()).toEqual([]);
+    });
+
+    it('refuses a workspace after its only allowed root disappears', async () => {
+      const link = path.join(parent, 'allowed');
+      await fs.symlink(root, link);
+      await agent.stop();
+      agent = makeAgent([link]);
+      const runtime = await provision(true);
+      expect((await runtime.run('printf ok')).status).toBe(200);
+      await fs.unlink(link);
+      expect((await runtime.run('touch started')).status).toBe(409);
+      expect(await fs.readdir(path.join(root, 'sub'))).toEqual(['cwd-marker']);
       expect(await homes()).toEqual([]);
     });
 

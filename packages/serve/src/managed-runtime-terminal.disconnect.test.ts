@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { connect as netConnect, type AddressInfo, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -54,11 +55,12 @@ async function start(
   return (server!.address() as AddressInfo).port;
 }
 
-function rawUpgrade(
+async function rawUpgrade(
   port: number,
   terminalId: string,
   selector: string,
-): Socket {
+): Promise<{ client: Socket; worker: Socket }> {
+  const upgraded = once(server!, 'upgrade');
   const socket = netConnect(port, '127.0.0.1', () => {
     socket.write(
       `GET ${MANAGED_RUNTIME_TERMINAL_ROUTE.path}?terminalId=${terminalId}` +
@@ -74,7 +76,8 @@ function rawUpgrade(
   });
   socket.on('error', () => {});
   sockets.push(socket);
-  return socket;
+  const [, worker] = await upgraded;
+  return { client: socket, worker };
 }
 
 function op(
@@ -99,13 +102,11 @@ describe('ManagedRuntimeTerminals lookup disconnects', () => {
         }),
     );
     const port = await start(resolve);
-    const first = rawUpgrade(port, 'term-gone', 'harness');
-    const second = rawUpgrade(port, 'term-gone', 'harness');
-    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce(), {
-      timeout: 5_000,
-    });
-    first.destroy();
-    second.destroy();
+    const first = await rawUpgrade(port, 'term-gone', 'harness');
+    const second = await rawUpgrade(port, 'term-gone', 'harness');
+    expect(resolve).toHaveBeenCalledOnce();
+    first.client.destroy();
+    second.client.destroy();
     const failed = {
       operationId: 'term-gone',
       state: 'exited',
@@ -137,16 +138,19 @@ describe('ManagedRuntimeTerminals lookup disconnects', () => {
         }),
     );
     const port = await start(resolve);
-    const closed = rawUpgrade(port, 'term-keep', 'harness');
-    rawUpgrade(port, 'term-keep', 'harness');
-    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce(), {
-      timeout: 5_000,
-    });
-    closed.destroy();
+    const first = await rawUpgrade(port, 'term-keep', 'harness');
+    const second = await rawUpgrade(port, 'term-keep', 'harness');
+    expect(resolve).toHaveBeenCalledOnce();
+    const closed = once(first.worker, 'close');
+    first.client.destroy();
+    await closed;
     expect(terminals!.control(op('terminal-status', 'term-keep')).state).toBe(
       'unknown',
     );
+    const response = once(second.client, 'data');
     finish(WORKSPACE_CWD);
+    const [data] = await response;
+    expect(data.toString()).toContain('101 Switching Protocols');
     await vi.waitFor(
       () =>
         expect(
@@ -167,10 +171,8 @@ describe('ManagedRuntimeTerminals lookup disconnects', () => {
         }),
     );
     const port = await start(resolve);
-    rawUpgrade(port, 'term-stop', 'harness');
-    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce(), {
-      timeout: 5_000,
-    });
+    await rawUpgrade(port, 'term-stop', 'harness');
+    expect(resolve).toHaveBeenCalledOnce();
     expect(
       terminals!.control(op('terminal-terminate', 'term-stop')),
     ).toMatchObject({

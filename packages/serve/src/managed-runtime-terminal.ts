@@ -157,7 +157,7 @@ function parseTerminalOperation(value: unknown): ManagedTerminalLook {
 }
 
 type TerminalOwner = { selector: string } & (
-  | { resolving: Map<Duplex, (directory?: string) => void> }
+  | { resolving: Set<(directory?: string) => void> }
   | { exitCode: number }
   | { workspaceCwd: string }
 );
@@ -328,12 +328,9 @@ export class ManagedRuntimeTerminals {
       if (environment) {
         try {
           await environment.dispose();
-        } catch (error) {
+        } catch {
           // Cleanup must not turn a completed command into an unknown outcome.
-          debugLogger.warn(
-            'Managed user shell environment cleanup failed:',
-            error,
-          );
+          debugLogger.warn('Managed user shell environment cleanup failed.');
         }
       }
     }
@@ -461,6 +458,7 @@ export class ManagedRuntimeTerminals {
     }
     const disconnect = () => socket.destroy();
     const upgrade = (workspaceCwd?: string) => {
+      socket.off('end', disconnect);
       if (socket.destroyed) return;
       if (this.disposed) {
         socket.destroy();
@@ -477,6 +475,7 @@ export class ManagedRuntimeTerminals {
       }
       socket.off('error', disconnect);
       this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.owners.set(terminalId, { selector, workspaceCwd });
         const workspace = { workspaceCwd, env: this.env };
         const handler = createTerminalWsHandler(this.registry, () => workspace);
         Promise.resolve(handler.onConnection(ws, req)).catch(() =>
@@ -496,42 +495,8 @@ export class ManagedRuntimeTerminals {
     }
     // Node detaches the HTTP error listener on upgrade, before ws takes over.
     socket.once('error', disconnect);
-    const waitFor = (
-      pending: {
-        selector: string;
-        resolving: Map<Duplex, (directory?: string) => void>;
-      },
-      waiter: Duplex,
-      attach: (directory?: string) => void,
-    ) => {
-      pending.resolving.set(waiter, attach);
-      const disconnectWaiter = () => {
-        if (!pending.resolving.delete(waiter)) return;
-        if (
-          pending.resolving.size === 0 &&
-          this.owners.get(terminalId) === pending
-        ) {
-          // The outer relay may already have accepted a hold. Record the
-          // failure and invalidate the late lookup instead of leaving it
-          // `unknown` with no PTY to release.
-          this.owners.set(terminalId, {
-            selector,
-            exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE,
-          });
-        }
-      };
-      waiter.once('close', disconnectWaiter);
-      waiter.once('end', () => {
-        if (!pending.resolving.has(waiter)) return;
-        disconnectWaiter();
-        waiter.destroy();
-      });
-    };
-    if (owner && 'resolving' in owner) {
-      waitFor(owner, socket, upgrade);
-      return;
-    }
-    if (this.liveCount(selector) >= MAX_MANAGED_SESSION_TERMINALS) {
+    const waiting = owner && 'resolving' in owner ? owner : undefined;
+    if (!waiting && this.liveCount(selector) >= MAX_MANAGED_SESSION_TERMINALS) {
       refuseUpgrade(
         socket,
         429,
@@ -541,46 +506,39 @@ export class ManagedRuntimeTerminals {
       return;
     }
     if (typeof this.workspace === 'string') {
-      this.owners.set(terminalId, { selector, workspaceCwd: this.workspace });
       upgrade(this.workspace);
       return;
     }
+    const pending = waiting ?? {
+      selector,
+      resolving: new Set<typeof upgrade>(),
+    };
+    const failed = { selector, exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE };
+    pending.resolving.add(upgrade);
+    socket.once('end', disconnect);
+    socket.once('close', () => {
+      pending.resolving.delete(upgrade);
+      if (!pending.resolving.size && this.owners.get(terminalId) === pending) {
+        this.owners.set(terminalId, failed);
+      }
+    });
+    if (waiting) return;
+
     // TerminalHolds.admit installs this dedicated Runtime Session before the
     // relay connects. The selector is a Harness id, never a directory.
     const key = createHash('sha256')
       .update(`${selector}:${terminalId}`)
       .digest('hex');
-    const pending = {
-      selector,
-      resolving: new Map<Duplex, (directory?: string) => void>(),
-    };
     this.owners.set(terminalId, pending);
-    waitFor(pending, socket, upgrade);
     void this.workspace.executor
       .resolveSessionDirectory(`terminal-${key}`)
       .catch(() => undefined)
       .then((workspaceCwd) => {
         if (this.owners.get(terminalId) !== pending) return;
-        for (const waiter of pending.resolving.keys()) {
-          if (waiter.destroyed) pending.resolving.delete(waiter);
-        }
-        if (pending.resolving.size === 0) {
-          pending.resolving.clear();
-          this.owners.set(terminalId, {
-            selector,
-            exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE,
-          });
-          return;
-        }
-        // A proxy may already have accepted the outer upgrade. Its hold
-        // needs failed-start evidence even when the inner upgrade is refused.
-        this.owners.set(
-          terminalId,
-          workspaceCwd
-            ? { selector, workspaceCwd }
-            : { selector, exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE },
-        );
-        for (const attach of pending.resolving.values()) attach(workspaceCwd);
+        // A proxy may already hold an outer socket. Only a successful inner
+        // upgrade replaces this receipt, even if the peer just disconnected.
+        this.owners.set(terminalId, failed);
+        for (const attach of pending.resolving) attach(workspaceCwd);
         pending.resolving.clear();
       });
   }
@@ -657,7 +615,7 @@ export class ManagedRuntimeTerminals {
           selector,
           exitCode: TERMINAL_RELEASE_EXIT_CODE,
         });
-        for (const attach of owner.resolving.values()) attach();
+        for (const attach of owner.resolving) attach();
         owner.resolving.clear();
       }
       return {
@@ -752,7 +710,7 @@ export class ManagedRuntimeTerminals {
     this.registry.dispose();
     for (const owner of this.owners.values()) {
       if ('resolving' in owner) {
-        for (const attach of owner.resolving.values()) attach();
+        for (const attach of owner.resolving) attach();
         owner.resolving.clear();
       }
     }
