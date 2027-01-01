@@ -3158,6 +3158,13 @@ ${v.url}`
   'sidebar.filterAll': 'すべて',
   'sidebar.restoreDefaults': 'デフォルトに戻す',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '表示方法',
+        'sidebar.recentlyVisited': '最近開いたセッション',
+        'sidebar.recentActivity': '最近のアクティビティ',
+      }),
   'sidebar.standalonePinUnavailable':
     'ワークスペースなしのセッションのピン留めはまだサポートされていません。',
   'sidebar.workspaceSelectLabel': 'ワークスペース',

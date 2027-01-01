@@ -41,6 +41,8 @@ let client: DaemonClient;
 async function render(
   options: {
     refreshPaused?: boolean;
+    refreshKey?: number;
+    workspaceListRef?: { current: HTMLDivElement };
     workspaces?: DaemonWorkspaceCapability[];
     includeStandalone?: boolean;
     onNewSession?: () => void;
@@ -51,6 +53,8 @@ async function render(
     root.render(
       <RecentSessions
         client={client}
+        refreshKey={options.refreshKey}
+        workspaceListRef={options.workspaceListRef}
         onNewSession={options.onNewSession ?? (() => {})}
         newSessionDisabled={options.newSessionDisabled ?? false}
         workspaces={
@@ -75,6 +79,40 @@ async function render(
     ),
   );
 }
+
+it.each([false, true])(
+  'finds newly hidden rows on refresh without polling (existing row: %s)',
+  async (existing) => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:recent-sessions',
+      'false',
+    );
+    const tree = document.createElement('div');
+    const visible = session('seen', '2026-10-20');
+    if (existing) {
+      tree.dataset.workspaceRow = JSON.stringify(['/project', 'seen']);
+      listWorkspaceSessionsPage.mockImplementation(async (cwd) => ({
+        sessions: cwd === '/project' ? [visible] : [],
+      }));
+    }
+    const options = { workspaceListRef: { current: tree } };
+    const surface = document.createElement('div');
+    surface.appendChild(tree);
+    await render(options);
+    expect(container.childElementCount).toBe(0);
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('new', '2026-10-21', { sourceType: 'standalone' })],
+    });
+    await render({ ...options, refreshKey: 1 });
+    const toggle = container.querySelector<HTMLButtonElement>('button')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await click(toggle);
+    expect(rowButtons().map((button) => button.textContent)).toEqual(['new']);
+  },
+);
 
 function rowButtons() {
   return [
@@ -134,9 +172,7 @@ describe('recent sessions scope reset and header controls', () => {
       includeStandalone: false,
     });
     expect(container.textContent).not.toContain('sidebar.loadFailed');
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'common.loading',
-    );
+    expect(container.childElementCount).toBe(0);
     expect(rowButtons()).toHaveLength(0);
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
     expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
@@ -162,6 +198,9 @@ describe('recent sessions scope reset and header controls', () => {
 
   it('respects newSessionDisabled and expands and persists Recent on new-task click', async () => {
     const onNewSession = vi.fn();
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('chat', '2026-10-20', { sourceType: 'standalone' })],
+    });
     await render({ onNewSession, newSessionDisabled: true });
     const toggle = () =>
       container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
@@ -205,5 +244,26 @@ describe('recent sessions scope reset and header controls', () => {
     expect(
       sortRecentSessions(entries).map((entry) => entry.session.sessionId),
     ).toEqual(['newer-created', 'older-updated']);
+  });
+
+  it('moves focus to the first revealed row when Show more unmounts', async () => {
+    const sessions = Array.from({ length: 12 }, (_, index) =>
+      session(
+        `s${index + 1}`,
+        new Date(Date.UTC(2026, 9, 20, 0, 30 - index)).toISOString(),
+      ),
+    );
+    listWorkspaceSessionsPage.mockImplementation(async (cwd) => ({
+      sessions: cwd === '/project' ? sessions : [],
+    }));
+    await render();
+    const showMore = container.querySelector<HTMLButtonElement>(
+      '[data-focus-key="show-all"]',
+    )!;
+    expect(showMore).not.toBeNull();
+    showMore.focus();
+    await click(showMore);
+    expect(container.querySelector('[data-focus-key="show-all"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('title')).toBe('s6 · project');
   });
 });

@@ -4989,7 +4989,13 @@ export class DaemonClient {
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({ prompt, daemon, workspace, targetSessionId }),
+        body: JSON.stringify({
+          prompt,
+          daemon,
+          workspace,
+          targetSessionId,
+          idempotencyKey: req.idempotencyKey,
+        }),
       },
       async (res) => {
         if (!res.ok) {
