@@ -289,6 +289,29 @@ it.each([
   },
 );
 
+it('labels an unknown node state as a last report even while online', async () => {
+  await renderPage(async (path) =>
+    Response.json(
+      path.startsWith('/v1/personal-workers/nodes')
+        ? {
+            nodes: [
+              {
+                nodeId: 'n1',
+                online: true,
+                onlineState: 'UNKNOWN',
+                capabilities: ['terminal/1'],
+              },
+            ],
+          }
+        : opsBody(),
+    ),
+  );
+  expect(
+    host.querySelector<HTMLButtonElement>('li button[aria-expanded]')
+      ?.textContent,
+  ).toBe('Node capabilities · Last report');
+});
+
 it('does not call an unreported offline snapshot a last report', async () => {
   await renderPage(async (path) =>
     Response.json(

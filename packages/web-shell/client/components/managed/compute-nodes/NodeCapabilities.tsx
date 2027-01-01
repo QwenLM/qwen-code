@@ -62,7 +62,7 @@ const labels: Record<WebShellLanguage, Labels> = {
   },
   'zh-TW': {
     title: '節點能力宣告',
-    last: '上次回報',
+    last: '上次報告',
     declared: '已宣告',
     absent: '未宣告',
     missing: '未上報',
@@ -136,8 +136,9 @@ export function NodeCapabilities({
   const copy = labels[language] ?? labels.en;
   const hasReport = keys.some((key) => reported.includes(capabilities[key]));
 
+  const stale = !connected || state === 'UNKNOWN';
   const title =
-    !connected && hasReport ? `${copy.title} · ${copy.last}` : copy.title;
+    stale && hasReport ? `${copy.title} · ${copy.last}` : copy.title;
 
   return (
     <Collapsible className="w-full min-w-0 text-xs text-foreground [overflow-wrap:anywhere]">
