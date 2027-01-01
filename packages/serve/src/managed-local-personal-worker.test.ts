@@ -629,8 +629,14 @@ if (action === 'connect') {
     );
     expect(readCliEntryPackageVersion(distEntry)).toBeUndefined();
 
-    // Near-miss names must not be accepted.
-    for (const nearMiss of ['@qwen-code/qwen', '@qwen-code/qwen-code-']) {
+    // Near-miss names must not be accepted. `@qwen-code/cli` is the Harness
+    // kernel shipped as 1.0.0-rc.0; accepting it would mark every 0.x Worker
+    // as outdated.
+    for (const nearMiss of [
+      '@qwen-code/qwen',
+      '@qwen-code/qwen-code-',
+      '@qwen-code/cli',
+    ]) {
       await writeFile(
         path.join(pkgRoot, 'package.json'),
         JSON.stringify({ name: nearMiss, version: '9.9.9' }),
@@ -641,7 +647,6 @@ if (action === 'connect') {
     // Every allowlisted CLI package name must resolve.
     for (const allowedName of [
       '@qwen-code/qwen-code',
-      '@qwen-code/cli',
       '@qwen-code/qwen-code-next',
     ]) {
       await writeFile(

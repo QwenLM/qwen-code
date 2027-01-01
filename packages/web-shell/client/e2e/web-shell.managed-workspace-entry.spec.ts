@@ -108,30 +108,50 @@ test.describe('mixed workspace names on touch', () => {
   });
 });
 
-test('keeps remote worker names visible beside version badges on narrow screens @smoke', async ({
+test('keeps remote worker names and long version badges visible on narrow screens @smoke', async ({
   page,
 }) => {
-  await openManagedHome(page, false);
+  const longVersion = '0.30.6-nightly.20261219.202fdcdb';
   const nodes = ['Alpha', 'Bravo'].map((displayName) => ({
     nodeId: displayName,
     displayName,
     online: true,
     platform: 'darwin',
-    clientVersion: '0.35.1',
+    clientVersion: longVersion,
     allowedRoots: ['/srv/project'],
   }));
+  // Register the route before the app boots: the catalog loads once during
+  // startup, so a late registration would leave the remote choice hidden.
   await page.route('**/v1/personal-workers/nodes*', (route) =>
     route.fulfill({ json: { nodes } }),
   );
+  await openManagedHome(page, false);
   await page.locator('[data-add-workspace-trigger]').click();
   await page.getByTestId('workspace-target-remote-worker').click();
   await page.setViewportSize({ width: 320, height: 820 });
-  for (const { displayName } of nodes) {
+  for (const { displayName, nodeId } of nodes) {
     const row = page
       .getByTestId('workspace-remote-node-option')
       .filter({ hasText: displayName });
     await expectNameFits(row, displayName);
-    await expectNameFits(row, 'v0.35.1');
+    // Measure the badge itself: the inner <bdi> wraps, so its own
+    // scrollWidth never exceeds its clientWidth even when the badge clips.
+    const badge = row.getByTestId(`workspace-remote-node-version-${nodeId}`);
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText(`v${longVersion}`);
+    const overflow = await badge.evaluate(
+      (el) => el.scrollWidth - el.clientWidth,
+    );
+    expect(overflow, `${displayName} version badge`).toBeLessThanOrEqual(0);
+    const [badgeBox, rowBox] = await Promise.all([
+      badge.boundingBox(),
+      row.boundingBox(),
+    ]);
+    expect(badgeBox).not.toBeNull();
+    expect(rowBox).not.toBeNull();
+    expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(
+      rowBox!.x + rowBox!.width + 1,
+    );
   }
 });
 

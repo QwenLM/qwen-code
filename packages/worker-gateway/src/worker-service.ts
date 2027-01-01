@@ -1747,7 +1747,7 @@ function sanitizeWorkspaceDisplayName(
 // emoji TAG block are deliberately preserved so joined emoji and scripts survive.
 // The stateful `g` variant is only for replace(); validation uses the
 // stateless variant because `.test()` on a `g` regex mutates `lastIndex`.
-const DISALLOWED_DISPLAY_CONTROL_SOURCE = String.raw`[\p{Cc}\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]`;
+const DISALLOWED_DISPLAY_CONTROL_SOURCE = String.raw`[\p{Cc}\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2028\u2029\uFEFF]`;
 const DISALLOWED_DISPLAY_CONTROL_RE = new RegExp(
   DISALLOWED_DISPLAY_CONTROL_SOURCE,
   'gu',

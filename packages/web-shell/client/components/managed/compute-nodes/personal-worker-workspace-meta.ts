@@ -299,7 +299,7 @@ export function subscribePersonalWorkerCatalogRefresh(
 
 const MAX_WORKER_VERSION_LENGTH = 64;
 const DISALLOWED_VERSION_CHAR_RE =
-  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/gu;
 
 export function normalizeWorkerDisplayVersion(
   raw: unknown,
@@ -363,7 +363,7 @@ export function describeWorkerNodeVersion(
     !isRevoked &&
     Boolean(expectedLabel) &&
     isWorkerVersionOutdated(node.clientVersion, expectedClientVersion);
-  const protocolVersion = node.protocolVersion;
+  const protocolVersion = node.protocolVersion ?? 1;
   const outdatedNotice =
     outdated && expectedLabel
       ? copy.versionOutdatedTooltip(

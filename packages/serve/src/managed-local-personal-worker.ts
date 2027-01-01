@@ -21,10 +21,9 @@ const GATEWAY_ACK_TTL_MS = 45_000;
 const MAX_VERSION_LENGTH = 64;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 const DISALLOWED_VERSION_CHAR_RE =
-  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/u;
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/u;
 const ALLOWED_CLI_PACKAGE_NAMES = new Set([
   '@qwen-code/qwen-code',
-  '@qwen-code/cli',
   '@qwen-code/qwen-code-next',
 ]);
 

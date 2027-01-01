@@ -404,7 +404,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                             variant="outline"
                             title={versionLabel}
                             className="h-auto min-h-5 max-w-full whitespace-normal font-mono tabular-nums [overflow-wrap:anywhere]"
-                            data-testid="workspace-remote-node-version"
+                            data-testid={`workspace-remote-node-version-${node.nodeId}`}
                           >
                             <bdi dir="ltr">{versionLabel}</bdi>
                           </Badge>

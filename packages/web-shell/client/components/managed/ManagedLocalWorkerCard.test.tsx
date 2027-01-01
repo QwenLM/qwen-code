@@ -369,7 +369,7 @@ it('displays the worker version badge and restart hint when running an older ver
   ).toBe('Restart worker to apply v0.36.0.');
 });
 
-it('omits the restart hint when paired and stopped or when running matches cliVersion after normalization', async () => {
+it('omits the restart hint when paired and stopped', async () => {
   request.mockResolvedValueOnce(
     Response.json({
       ...running,
@@ -385,7 +385,11 @@ it('omits the restart hint when paired and stopped or when running matches cliVe
   expect(
     host.querySelector('[data-managed-local-worker-restart-required="true"]'),
   ).toBeNull();
+});
 
+it('omits the restart hint when the running version only differs by a leading v', async () => {
+  // Separate mount: the fetch effect runs once per mount, so reusing the root
+  // would leave the second mock unconsumed and the assertion vacuous.
   request.mockResolvedValueOnce(
     Response.json({
       ...running,

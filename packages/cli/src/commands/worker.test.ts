@@ -601,8 +601,14 @@ describe('worker status', () => {
 
     const parsed = JSON.parse(output) as Record<string, unknown>;
     expect(parsed['nodeId']).toBe('pw_node_status');
-    expect(parsed['clientVersion']).toBe('0.99.1-test');
-    expect(parsed['protocolVersion']).toBe(PERSONAL_WORKER_PROTOCOL_VERSION);
+    // The version describes the querying CLI, not the worker config, so it is
+    // nested the same way `worker service status` reports it.
+    expect(parsed['queryingCli']).toEqual({
+      clientVersion: '0.99.1-test',
+      protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+    });
+    expect(parsed['clientVersion']).toBeUndefined();
+    expect(parsed['protocolVersion']).toBeUndefined();
     expect(parsed['deviceToken']).toBeUndefined();
   });
 });

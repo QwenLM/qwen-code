@@ -174,6 +174,9 @@ describe('RemoteComputeNodesCard version display and drift hints', () => {
       container.querySelector('[data-testid="compute-node-outdated-pwn_dev"]'),
     ).toBeNull();
     expect(
+      container.querySelector('[data-testid="compute-node-version-pwn_dev"]'),
+    ).toBeNull();
+    expect(
       container.querySelector(
         '[data-testid="compute-node-version-pwn_unknown"]',
       ),

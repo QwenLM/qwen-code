@@ -2958,7 +2958,6 @@ function DaemonStatusDialogInner({
                   expectedClientVersion={[
                     managedOps.status?.runtime?.hostCliVersion,
                     managedOps.status?.runtime?.cliVersion,
-                    daemon.qwenCodeVersion,
                   ].find((candidate) => !isPlaceholderVersion(candidate))}
                   onWorkspaceCreated={
                     isPageOriginDaemon(workspace.baseUrl)

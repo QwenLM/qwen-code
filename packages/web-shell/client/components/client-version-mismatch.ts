@@ -93,9 +93,15 @@ export function compareSemver(a: string, b: string): number | undefined {
     const numA = NUMERIC_ID_RE.test(segA);
     const numB = NUMERIC_ID_RE.test(segB);
     if (numA && numB) {
-      const diff = Number(segA) - Number(segB);
-      if (diff !== 0) return diff > 0 ? 1 : -1;
-      continue;
+      // Compare digit strings, not numbers: two long identifiers can collide
+      // when coerced to a double, which would report them as equal.
+      const digitsA = segA.replace(/^0+(?=\d)/, '');
+      const digitsB = segB.replace(/^0+(?=\d)/, '');
+      if (digitsA.length !== digitsB.length) {
+        return digitsA.length > digitsB.length ? 1 : -1;
+      }
+      if (digitsA === digitsB) continue;
+      return digitsA > digitsB ? 1 : -1;
     }
     if (numA !== numB) {
       return numA ? -1 : 1;

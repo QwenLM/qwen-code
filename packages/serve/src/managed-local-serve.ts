@@ -229,7 +229,7 @@ function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
 
 const MAX_HOST_VERSION_LENGTH = 64;
 const DISALLOWED_HOST_VERSION_CHAR_RE =
-  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/gu;
 const PLACEHOLDER_HOST_VERSIONS = new Set(['unknown', 'dev', 'test']);
 
 function normalizeHostVersion(value: unknown): string | undefined {

@@ -505,11 +505,15 @@ export const workerCommand: CommandModule = {
                 nodeId: loaded.nodeId,
                 displayName: loaded.displayName,
                 serverUrl: loaded.serverUrl,
-                clientVersion,
-                protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
                 allowedRoots: loaded.allowedRoots,
                 allowShell: loaded.allowShell,
                 configPath,
+                // This command only reads the on-disk config, so the version
+                // here describes the CLI doing the query, not the worker.
+                queryingCli: {
+                  clientVersion,
+                  protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+                },
               },
               null,
               2,
