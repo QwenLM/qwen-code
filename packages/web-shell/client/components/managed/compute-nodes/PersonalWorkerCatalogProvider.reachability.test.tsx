@@ -116,6 +116,7 @@ describe('PersonalWorkerCatalogProvider reachability', () => {
 
   it('refreshes bound workers without capacity limits at 30s and on visibility return, without fast 10s polling', async () => {
     let online = true;
+    let fail = false;
     let nodeCalls = 0;
     let workspaceCalls = 0;
     const request = vi.fn<WorkerGatewayRequester>(async (path) => {
@@ -124,6 +125,7 @@ describe('PersonalWorkerCatalogProvider reachability', () => {
         return jsonResponse({ workspaces: [workspace] });
       }
       nodeCalls += 1;
+      if (fail) return jsonResponse({ error: '503' }, 503);
       return jsonResponse({
         nodes: [
           makeWorkerNode({
@@ -166,6 +168,84 @@ describe('PersonalWorkerCatalogProvider reachability', () => {
     expect(nodeCalls).toBe(3);
     expect(workspaceCalls).toBe(1);
     expect(meta()?.nodeState).toBe('ONLINE');
+
+    // A transient failure without capacity limits retries at 10s until the cap.
+    fail = true;
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(nodeCalls).toBe(4);
+    expect(meta()?.nodeState).toBe('UNKNOWN');
+    expect(meta()?.lastKnownNodeState).toBe('ONLINE');
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(nodeCalls).toBe(5);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(nodeCalls).toBe(6);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(nodeCalls).toBe(6);
+  });
+
+  it.each([408, 429])(
+    'treats %i node errors as transient and keeps last-known state',
+    async (status) => {
+      let fail = false;
+      let nodeCalls = 0;
+      const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+        if (!path.includes('/nodes')) {
+          return jsonResponse({ workspaces: [workspace] });
+        }
+        nodeCalls += 1;
+        if (fail) return jsonResponse({ error: 'transient' }, status);
+        return jsonResponse({ nodes: [makeWorkerNode()] });
+      });
+      render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(nodeCalls).toBe(1);
+      fail = true;
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(nodeCalls).toBe(2);
+      expect(meta()?.nodeState).toBe('UNKNOWN');
+      expect(meta()?.lastKnownNodeState).toBe('ONLINE');
+      await act(async () => vi.advanceTimersByTimeAsync(50_000));
+      expect(nodeCalls).toBe(4);
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(nodeCalls).toBe(4);
+    },
+  );
+
+  it('caps /workspaces retries for a loaded workspace while /nodes keeps polling', async () => {
+    let failWs = false;
+    let nodeCalls = 0;
+    let wsCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path.includes('/nodes')) {
+        nodeCalls += 1;
+        return jsonResponse({ nodes: [makeWorkerNode()] });
+      }
+      wsCalls += 1;
+      return failWs
+        ? jsonResponse({ error: '503' }, 503)
+        : jsonResponse({ workspaces: [workspace] });
+    });
+    render(
+      <PersonalWorkerCatalogProvider enabled request={request}>
+        <Probe />
+      </PersonalWorkerCatalogProvider>,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect([nodeCalls, wsCalls]).toEqual([1, 1]);
+    failWs = true;
+    await act(async () => catalog.refresh());
+    expect([nodeCalls, wsCalls]).toEqual([2, 2]);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect([nodeCalls, wsCalls]).toEqual([3, 3]);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect([nodeCalls, wsCalls]).toEqual([4, 4]);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(wsCalls).toBe(4);
+    expect(nodeCalls).toBeGreaterThan(4);
   });
 
   it('does not poll periodically or on visibility when there are no bound workspaces', async () => {
@@ -395,6 +475,19 @@ describe('PersonalWorkerCatalogProvider reachability', () => {
     expect(formatPersonalWorkerTooltip('fastjson2', staleMeta, en, '.')).toBe(
       'fastjson2 · Remote worker: MacBook Pro (Status unavailable · last known: Online) · /Users/wenshao/git/fastjson2',
     );
+    const alreadyUnknown = resolvePersonalWorkerWorkspaceMeta(
+      workspace.workspaceId,
+      [workspace],
+      [makeWorkerNode({ online: false, onlineState: 'UNKNOWN' })],
+      true,
+    )!;
+    expect(alreadyUnknown.nodeState).toBe('UNKNOWN');
+    expect(alreadyUnknown.lastKnownNodeState).toBeUndefined();
+    expect(
+      formatPersonalWorkerTooltip('fastjson2', alreadyUnknown, en, '.'),
+    ).toBe(
+      'fastjson2 · Remote worker: MacBook Pro (Unknown) · /Users/wenshao/git/fastjson2',
+    );
 
     const unknownNode = makeWorkerNode({
       nodeId: 'n-unknown',
@@ -479,6 +572,8 @@ describe('PersonalWorkerCatalogProvider reachability', () => {
       'ru',
       'ar',
     ];
+    const englishUnknown = formatPersonalWorkerNodeStateLabel('UNKNOWN', en);
+    const englishLastKnown = en.statusUnknownLastKnown(en.statusOnline);
     for (const locale of locales) {
       const msg = getWorkerWorkspaceMessages(locale);
       const unknownLabel = formatPersonalWorkerNodeStateLabel('UNKNOWN', msg);
@@ -486,6 +581,12 @@ describe('PersonalWorkerCatalogProvider reachability', () => {
       expect(msg.statusUnknownLastKnown(msg.statusOnline)).toContain(
         msg.statusOnline,
       );
+      if (locale !== 'en') {
+        expect(unknownLabel).not.toBe(englishUnknown);
+        expect(msg.statusUnknownLastKnown(msg.statusOnline)).not.toBe(
+          englishLastKnown,
+        );
+      }
     }
   });
 });

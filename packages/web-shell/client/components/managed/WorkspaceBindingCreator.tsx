@@ -52,8 +52,8 @@ import { WorkspaceExecutionSelect } from '../workspaces/WorkspaceExecutionSelect
 import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
 import { readPersonalWorkspace } from './compute-nodes/personal-worker-binding';
 import {
-  isPersonalWorkerNodeOnline,
   isPersonalWorkerWorkspaceId,
+  resolvePersonalWorkerNodeState,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkspaceBindingWorkerSupport } from './WorkspaceBindingWorkerSupport';
 import type {
@@ -457,7 +457,7 @@ export function WorkspaceBindingCreator({
   >([]);
   const scopedCatalog =
     catalog.active &&
-    catalog.supported !== false &&
+    catalog.supported === true &&
     (catalog.managedProviderStorageKey ?? catalog.scopeKey) ===
       provider.storageKey;
   const personalWorkerNodes = useMemo(() => {
@@ -465,13 +465,22 @@ export function WorkspaceBindingCreator({
     // The catalog may restrict a binding, never grant access or replace its roots.
     return bindingNodes.map((node) => {
       const live = catalog.nodes.find((item) => item.nodeId === node.nodeId);
-      if (live && isPersonalWorkerNodeOnline(live)) return node;
+      if (!live) {
+        return {
+          ...node,
+          online: false,
+          onlineState: 'UNKNOWN',
+          draining: undefined,
+          status: node.status === 'REVOKED' ? 'REVOKED' : node.status,
+        };
+      }
+      const liveState = resolvePersonalWorkerNodeState(live);
       return {
         ...node,
-        online: false,
-        onlineState: live?.onlineState ?? 'UNKNOWN',
-        draining: live?.draining,
-        status: live?.status === 'REVOKED' ? 'REVOKED' : node.status,
+        online: liveState === 'ONLINE' || liveState === 'DRAINING',
+        onlineState: liveState === 'UNKNOWN' ? 'UNKNOWN' : live.onlineState,
+        draining: live.draining,
+        status: live.status === 'REVOKED' ? 'REVOKED' : node.status,
       };
     });
   }, [bindingNodes, catalog.nodes, scopedCatalog, workspaceDialogOpen]);

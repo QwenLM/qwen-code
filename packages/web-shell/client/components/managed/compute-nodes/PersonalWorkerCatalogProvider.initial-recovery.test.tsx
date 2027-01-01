@@ -240,6 +240,106 @@ describe('PersonalWorkerCatalogProvider initial transient /nodes recovery', () =
     await dispatchVisibility();
     await tick(0);
     expect(calls).toEqual(['nodes', 'nodes', 'workspaces']);
+
+    // A manual refresh that fails transiently after confirmed-empty stays silent.
+    failNodes = true;
+    await act(async () => catalog.refresh());
+    await tick(0);
+    const afterRefresh = [...calls];
+    expect(afterRefresh).toEqual(['nodes', 'nodes', 'workspaces', 'nodes']);
+    await tick(60_000);
+    await dispatchVisibility();
+    await tick(0);
+    expect(calls).toEqual(afterRefresh);
+  });
+
+  it('renews the node retry budget after a failed manual refresh exhausts it', async () => {
+    let nodeCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (!path.includes('/nodes')) {
+        return jsonResponse({ workspaces: [workspace] });
+      }
+      nodeCalls += 1;
+      return jsonResponse({ error: 'down' }, 503);
+    });
+    render(
+      <PersonalWorkerCatalogProvider enabled request={request}>
+        <Probe />
+      </PersonalWorkerCatalogProvider>,
+    );
+    await tick(0);
+    await tick(60_000);
+    expect(nodeCalls).toBe(3);
+    await tick(60_000);
+    expect(nodeCalls).toBe(3);
+
+    await act(async () => catalog.refresh());
+    await tick(0);
+    expect(nodeCalls).toBe(4);
+    await tick(10_000);
+    expect(nodeCalls).toBe(5);
+    await tick(10_000);
+    expect(nodeCalls).toBe(6);
+    await tick(60_000);
+    expect(nodeCalls).toBe(6);
+  });
+
+  it('stops visibility retries when a pending workspace failure meets a permanent node 403', async () => {
+    let nodeCalls = 0;
+    let wsCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (!path.includes('/nodes')) {
+        wsCalls += 1;
+        return jsonResponse({ error: '503' }, 503);
+      }
+      nodeCalls += 1;
+      return nodeCalls === 1
+        ? jsonResponse({ nodes: [makeWorkerNode(noLimits)] })
+        : jsonResponse({ error: '403' }, 403);
+    });
+    render(
+      <PersonalWorkerCatalogProvider enabled request={request}>
+        <Probe />
+      </PersonalWorkerCatalogProvider>,
+    );
+    await tick(0);
+    expect([nodeCalls, wsCalls]).toEqual([1, 1]);
+    await tick(10_000);
+    expect([nodeCalls, wsCalls]).toEqual([2, 1]);
+    await dispatchVisibility();
+    await tick(0);
+    await tick(60_000);
+    expect(nodeCalls).toBe(2);
+  });
+
+  it('classifies a timed-out initial node probe as transient and retries', async () => {
+    let nodeCalls = 0;
+    let firstSignal: AbortSignal | undefined;
+    const request = vi.fn<WorkerGatewayRequester>((path, init) => {
+      if (!path.includes('/nodes')) {
+        return Promise.resolve(jsonResponse({ workspaces: [] }));
+      }
+      nodeCalls += 1;
+      if (nodeCalls === 1) {
+        firstSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(jsonResponse({ error: 'down' }, 503));
+    });
+    render(
+      <PersonalWorkerCatalogProvider enabled request={request}>
+        <Probe />
+      </PersonalWorkerCatalogProvider>,
+    );
+    await tick(0);
+    expect(nodeCalls).toBe(1);
+    expect(catalog.error).toBeNull();
+    await tick(30_000);
+    expect(firstSignal?.aborted).toBe(true);
+    expect(catalog.error).toMatch(/timed out/);
+    expect(catalog.supported).toBeNull();
+    await tick(10_000);
+    expect(nodeCalls).toBe(2);
   });
 
   it('bounds retries on persistent initial 503, retries boundedly after visibility return, and stops permanently on 403', async () => {

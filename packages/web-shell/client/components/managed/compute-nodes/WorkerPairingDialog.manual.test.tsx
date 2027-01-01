@@ -201,7 +201,15 @@ it('cancels a pending request on manual address edit and blocks direct 503 defau
   );
   await setup(request);
   await generate(manual);
-  fireEvent.change(screen.getByLabelText('Worker gateway URL'), {
+  const serverInput =
+    screen.getByLabelText<HTMLInputElement>('Worker gateway URL');
+  expect(serverInput.disabled).toBe(false);
+  expect(
+    screen
+      .getByLabelText<HTMLInputElement>('Remote directory path')
+      .closest('fieldset')?.disabled,
+  ).toBe(true);
+  fireEvent.change(serverInput, {
     target: { value: 'https://other.example.invalid' },
   });
   expect(request.mock.calls[2][1]?.signal?.aborted).toBe(true);

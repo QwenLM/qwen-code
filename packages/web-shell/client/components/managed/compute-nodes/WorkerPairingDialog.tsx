@@ -597,34 +597,34 @@ export const WorkerPairingDialog = React.forwardRef<
                       }
                     />
                   </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="worker-enrollment-server">
-                      {copy.gatewayAddress}
-                    </Label>
-                    <Input
-                      id="worker-enrollment-server"
-                      required
-                      type="url"
-                      value={server}
-                      onChange={(event) => setManualServer(event.target.value)}
-                      placeholder="https://gateway.example.com"
-                      aria-invalid={invalidSettings || undefined}
-                      aria-describedby={
-                        invalidSettings
-                          ? 'worker-server-hint worker-enrollment-error'
-                          : 'worker-server-hint'
-                      }
-                    />
-                    <p
-                      id="worker-server-hint"
-                      className="text-xs text-muted-foreground"
-                    >
-                      {copy.gatewayHint}
-                    </p>
-                    {setupTunnelGuidance &&
-                      renderLoopbackTunnelGuidance(setupTunnelGuidance)}
-                  </div>
                 </fieldset>
+                <div className="space-y-1">
+                  <Label htmlFor="worker-enrollment-server">
+                    {copy.gatewayAddress}
+                  </Label>
+                  <Input
+                    id="worker-enrollment-server"
+                    required
+                    type="url"
+                    value={server}
+                    onChange={(event) => setManualServer(event.target.value)}
+                    placeholder="https://gateway.example.com"
+                    aria-invalid={invalidSettings || undefined}
+                    aria-describedby={
+                      invalidSettings
+                        ? 'worker-server-hint worker-enrollment-error'
+                        : 'worker-server-hint'
+                    }
+                  />
+                  <p
+                    id="worker-server-hint"
+                    className="text-xs text-muted-foreground"
+                  >
+                    {copy.gatewayHint}
+                  </p>
+                  {setupTunnelGuidance &&
+                    renderLoopbackTunnelGuidance(setupTunnelGuidance)}
+                </div>
                 <Button
                   type="submit"
                   size="sm"

@@ -332,7 +332,12 @@ describe('bind dialog retry guards', () => {
       allowedRoots: ['/root/Work'],
     });
 
-  const renderDialog = async (client: WorkerGatewayClient, open = true) => {
+  const renderDialog = async (
+    client: WorkerGatewayClient,
+    open = true,
+    catalogNodes?: readonly WorkerGatewayNode[],
+    fromWizard = false,
+  ) => {
     await act(async () => {
       root.render(
         <WebShellPortalRootContext.Provider value={portal}>
@@ -341,6 +346,8 @@ describe('bind dialog retry guards', () => {
               open={open}
               onOpenChange={() => {}}
               node={node()}
+              catalogNodes={catalogNodes}
+              fromWizard={fromWizard}
               client={client}
             />
           </I18nProvider>
@@ -390,17 +397,33 @@ describe('bind dialog retry guards', () => {
     const submit = portal.querySelector<HTMLButtonElement>(
       'button[type="submit"]',
     )!;
+    const dialogTitle = () =>
+      portal.querySelector('[role="dialog"]')?.textContent ?? '';
+    expect(dialogTitle()).toContain('Bind workspace on orangepi6plus');
+    expect(dialogTitle()).not.toContain('(Unknown)');
     await act(async () => setInputValue(input, '/root/Work/project'));
     await act(async () => probe.click());
     expect(client.probeDirectory).toHaveBeenCalledOnce();
-    for (const nodes of [
-      [{ ...selected, online: false, onlineState: 'UNKNOWN' }],
-      [makeWorkerNode({ nodeId: 'other' })],
-      [{ ...selected, draining: true }],
+    for (const { nodes, suffix } of [
+      {
+        nodes: [{ ...selected, online: false, onlineState: 'UNKNOWN' }],
+        suffix: '(Unknown)',
+      },
+      {
+        nodes: [makeWorkerNode({ nodeId: 'other' })],
+        suffix: '(Unknown)',
+      },
+      {
+        nodes: [{ ...selected, draining: true }],
+        suffix: '(Draining)',
+      },
     ]) {
       await show(nodes);
       expect(probe.disabled).toBe(true);
       expect(submit.disabled).toBe(true);
+      expect(dialogTitle()).toContain(
+        `Bind workspace on orangepi6plus ${suffix}`,
+      );
       await act(async () => {
         probe.click();
         submit.form!.requestSubmit();
@@ -410,6 +433,8 @@ describe('bind dialog retry guards', () => {
     }
     await show([selected]);
     expect(input.value).toBe('/root/Work/project');
+    expect(dialogTitle()).not.toContain('(Unknown)');
+    expect(dialogTitle()).not.toContain('(Draining)');
     expect(probe.disabled).toBe(false);
     expect(submit.disabled).toBe(false);
     await act(async () => submit.click());
@@ -417,6 +442,72 @@ describe('bind dialog retry guards', () => {
       expect.objectContaining({ nodeId: selected.nodeId, path: input.value }),
       expect.anything(),
     );
+  });
+
+  it('cancels an in-flight probe on availability loss and requires a fresh probe', async () => {
+    const selected = node();
+    let resolveProbe!: (value: {
+      exists: boolean;
+      allowed: boolean;
+      isDirectory: boolean;
+      canonicalPath: string;
+    }) => void;
+    const probeDirectory = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProbe = resolve;
+          }),
+      )
+      .mockResolvedValue({
+        exists: true,
+        allowed: true,
+        isDirectory: true,
+        canonicalPath: '/root/Work',
+      });
+    const client = {
+      probeDirectory,
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+    await renderDialog(client, true, [selected], true);
+    const probe = () =>
+      portal.querySelector<HTMLButtonElement>(
+        '[data-testid="worker-directory-probe"]',
+      )!;
+    const submit = () =>
+      portal.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+    await act(async () => {
+      probe().click();
+      await flush();
+    });
+    expect(probeDirectory).toHaveBeenCalledOnce();
+    await renderDialog(
+      client,
+      true,
+      [{ ...selected, online: false, onlineState: 'UNKNOWN' }],
+      true,
+    );
+    expect(probe().disabled).toBe(true);
+    await act(async () => {
+      resolveProbe({
+        exists: true,
+        allowed: true,
+        isDirectory: true,
+        canonicalPath: '/root/Work',
+      });
+      await flush();
+    });
+    await renderDialog(client, true, [selected], true);
+    expect(probe().disabled).toBe(false);
+    expect(submit().disabled).toBe(true);
+    expect(client.createWorkspace).not.toHaveBeenCalled();
+    await act(async () => {
+      probe().click();
+      await flush();
+    });
+    expect(probeDirectory).toHaveBeenCalledTimes(2);
+    expect(submit().disabled).toBe(false);
   });
 
   it('recovers after a failed probe request when a later probe succeeds', async () => {

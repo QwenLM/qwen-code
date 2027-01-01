@@ -24,6 +24,7 @@ import {
 import type {
   DirectoryListResult,
   WorkerGatewayNode,
+  WorkerGatewayRequester,
 } from './compute-nodes/worker-gateway-client';
 
 vi.mock('../ChatEditor', async () => {
@@ -127,6 +128,34 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     expect(button, `button ${label}`).toBeDefined();
     await act(async () => {
       button!.click();
+      await flush();
+    });
+    await act(flush);
+  }
+
+  async function renderWithCatalog(request: WorkerGatewayRequester) {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellCustomizationProvider value={{}}>
+            <PersonalWorkerCatalogProvider
+              enabled
+              request={request}
+              scopeKey="gateway"
+              managedProviderStorageKey={provider.storageKey}
+            >
+              <WorkspaceBindingCreator
+                provider={provider}
+                clientId="client-a"
+                workspaceCreationOpen
+                onCreated={vi.fn()}
+                onSelectWorkspace={onSelectWorkspace}
+                onWorkspaceCreated={onWorkspaceCreated}
+              />
+            </PersonalWorkerCatalogProvider>
+          </WebShellCustomizationProvider>
+        </I18nProvider>,
+      );
       await flush();
     });
     await act(flush);
@@ -723,5 +752,267 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
       expect.anything(),
     );
     expect(onWorkspaceCreated).toHaveBeenCalledWith('ws_new');
+  });
+
+  it('restores the preserved draft when the live catalog confirms its worker online', async () => {
+    const node = makeNode();
+    const listNodes = vi
+      .fn()
+      .mockResolvedValue({ supported: true, nodes: [node] });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes,
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+    const request = vi.fn(async (path: string) =>
+      jsonResponse(
+        path.includes('/nodes')
+          ? { nodes: [node] }
+          : { workspaces: [makePersonalWorkspace({ nodeId: node.nodeId })] },
+      ),
+    );
+    await renderWithCatalog(request);
+    await selectMacLocation();
+    listNodes.mockResolvedValueOnce({ supported: true, nodes: [] });
+    await clickButton('Refresh nodes');
+    const option = () =>
+      document.querySelector<HTMLButtonElement>('[data-node-id="pwn_mac_1"]')!;
+    await vi.waitFor(() =>
+      expect(option().getAttribute('data-node-state')).toBe('ONLINE'),
+    );
+    expect(option().getAttribute('aria-checked')).toBe('true');
+    expect(option().disabled).toBe(false);
+    expect(
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Create workspace',
+      )?.disabled,
+    ).toBe(false);
+  });
+
+  it('keeps a connected draining node online for resources without allowing submission', async () => {
+    const live = makeNode();
+    const draining = {
+      ...live,
+      draining: true,
+      resources: {
+        arch: 'arm64',
+        cpuCount: 8,
+        cpuPercent: 4,
+        totalMemoryBytes: 8 * 1024 ** 3,
+        availableMemoryBytes: 4 * 1024 ** 3,
+        singleRootFreeBytes: 10 * 1024 ** 3,
+        sampledAt: new Date().toISOString(),
+      },
+    };
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      list: vi.fn().mockResolvedValue({
+        data: [],
+        supported: true,
+        canCreateWorkspace: false,
+        canImportLocalDirectory: false,
+      }),
+      createWorkspace: undefined,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [draining] }),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+    const request = vi.fn(async (path: string) =>
+      jsonResponse(
+        path.includes('/nodes')
+          ? { nodes: [draining] }
+          : { workspaces: [makePersonalWorkspace({ nodeId: live.nodeId })] },
+      ),
+    );
+    await renderWithCatalog(request);
+    const option = () =>
+      document.querySelector<HTMLButtonElement>('[data-node-id="pwn_mac_1"]')!;
+    await vi.waitFor(() =>
+      expect(option().getAttribute('data-node-state')).toBe('DRAINING'),
+    );
+    expect(option().disabled).toBe(true);
+    expect(option().getAttribute('aria-checked')).toBe('true');
+    expect(document.body.textContent).not.toContain('This device is offline');
+    expect(document.body.textContent).toContain('CPU 4%');
+    expect(
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Create workspace',
+      )?.disabled,
+    ).toBe(true);
+  });
+
+  it('does not auto-select an offline row while the scoped catalog is unresolved', async () => {
+    const offline = {
+      ...makeNode(),
+      nodeId: 'offline',
+      displayName: 'offline',
+      online: false,
+      onlineState: 'OFFLINE' as const,
+    };
+    const online = { ...makeNode(), nodeId: 'online', displayName: 'online' };
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      list: vi.fn().mockResolvedValue({
+        data: [],
+        supported: true,
+        canCreateWorkspace: false,
+        canImportLocalDirectory: false,
+      }),
+      createWorkspace: undefined,
+      personalWorker: {
+        listNodes: vi.fn().mockResolvedValue({
+          supported: true,
+          nodes: [offline, online],
+        }),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+    const pending = deferred<Response>();
+    const request = vi.fn<WorkerGatewayRequester>(() => pending.promise);
+    await renderWithCatalog(request);
+    const onlineOption = document.querySelector<HTMLButtonElement>(
+      '[data-node-id="online"]',
+    )!;
+    expect(onlineOption).not.toBeNull();
+    expect(onlineOption.getAttribute('aria-checked')).toBe('true');
+    expect(onlineOption.getAttribute('data-node-state')).toBe('ONLINE');
+    expect(
+      document
+        .querySelector<HTMLButtonElement>('[data-node-id="offline"]')!
+        .getAttribute('aria-checked'),
+    ).toBe('false');
+    await act(async () => {
+      pending.resolve(
+        jsonResponse({
+          nodes: [online],
+          workspaces: [makePersonalWorkspace({ nodeId: online.nodeId })],
+        }),
+      );
+      await flush();
+    });
+  });
+
+  it('reloads the scoped catalog when the inline refresh button is clicked', async () => {
+    const node = makeNode();
+    let down = false;
+    const request = vi.fn(async (path: string) =>
+      path.includes('/nodes')
+        ? down
+          ? jsonResponse({ error: 'maintenance' }, 503)
+          : jsonResponse({ nodes: [node] })
+        : jsonResponse({
+            workspaces: [makePersonalWorkspace({ nodeId: node.nodeId })],
+          }),
+    );
+    const listNodes = vi
+      .fn()
+      .mockResolvedValue({ supported: true, nodes: [node] });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes,
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+    await renderWithCatalog(request);
+    await selectMacLocation();
+    down = true;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flush();
+    });
+    const option = () =>
+      document.querySelector<HTMLButtonElement>('[data-node-id="pwn_mac_1"]')!;
+    await vi.waitFor(() =>
+      expect(option().getAttribute('data-node-state')).toBe('UNKNOWN'),
+    );
+    down = false;
+    request.mockClear();
+    const listCallsBeforeRefresh = listNodes.mock.calls.length;
+    await clickButton('Refresh nodes');
+    await vi.waitFor(() =>
+      expect(option().getAttribute('data-node-state')).toBe('ONLINE'),
+    );
+    expect(
+      request.mock.calls.some(([path]) => String(path).includes('/nodes')),
+    ).toBe(true);
+    expect(listNodes.mock.calls.length).toBeGreaterThan(listCallsBeforeRefresh);
+    expect(option().disabled).toBe(false);
+  });
+
+  it('does not switch to a spare worker when the active remote target is clicked', async () => {
+    const node = makeNode();
+    const spare = {
+      ...node,
+      nodeId: 'spare',
+      displayName: 'spare',
+      allowedRoots: ['/spare'],
+    };
+    let catalogNodes: WorkerGatewayNode[] = [node, spare];
+    const request = vi.fn(async (path: string) =>
+      jsonResponse(
+        path.includes('/nodes')
+          ? { nodes: catalogNodes }
+          : { workspaces: [makePersonalWorkspace({ nodeId: node.nodeId })] },
+      ),
+    );
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [node, spare] }),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+    await renderWithCatalog(request);
+    await selectMacLocation();
+    catalogNodes = [{ ...node, online: false, onlineState: 'UNKNOWN' }, spare];
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flush();
+    });
+    const option = () =>
+      document.querySelector<HTMLButtonElement>('[data-node-id="pwn_mac_1"]')!;
+    await vi.waitFor(() =>
+      expect(option().getAttribute('data-node-state')).toBe('UNKNOWN'),
+    );
+    const remoteRadio = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-target-remote-worker"]',
+    )!;
+    await act(async () => {
+      remoteRadio.click();
+      await flush();
+    });
+    expect(option().getAttribute('aria-checked')).toBe('true');
+    expect(
+      document
+        .querySelector<HTMLButtonElement>('[data-node-id="spare"]')!
+        .getAttribute('aria-checked'),
+    ).toBe('false');
+    expect(
+      document.querySelector<HTMLInputElement>('#managed-personal-worker-path')
+        ?.value,
+    ).toBe(node.allowedRoots[0]);
+    expect(
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Create workspace',
+      )?.disabled,
+    ).toBe(true);
   });
 });
