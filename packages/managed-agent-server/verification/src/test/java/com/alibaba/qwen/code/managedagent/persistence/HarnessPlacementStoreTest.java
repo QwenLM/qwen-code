@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -745,6 +746,20 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.findReservedClaims("pod-c", "boot-c", 10)).isEmpty();
     }
 
+    @Test
+    void abandoningAnOldPlacementOnlyDemandDoesNotReserveAnotherSlot() {
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        ageDemand(SESSION);
+        var first = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), "pod-b", "boot-b"));
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                first.placement().epoch()))).isTrue();
+
+        assertThat(placements.findClaimCandidates(10)).isEmpty();
+        assertThat(placements.demandBacklog()).isEqualTo(new DemandBacklog(0, 0));
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+        assertThat(claimWithDemand(SESSION, first.placement(), "pod-c", "boot-c").placement().epoch()).isEqualTo(2);
+    }
+
     // #22650: otherwise a call that gave up keeps taking a slot, one reservation after another.
     @Test
     void aPlacementOnlyClaimThatLapsesUnusedEndsItsDemand() {
@@ -767,8 +782,9 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.holder(TENANT, SESSION)).isEqualTo(new Holder(second.placement(), true, true));
     }
 
-    @Test
-    void aWaitingTurnKeepsItsDemandWhenItsPlacementOnlyClaimLapses() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWaitingTurnKeepsItsDemandWhenItsPlacementOnlyClaimLapses(boolean abandon) {
         var agents = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(),
                 Clock.systemUTC(), events -> {}, mock(JdbcManagedWorkspaceRegistry.class), new ManagedAgentProperties(),
                 new SdkHarnessRules());
@@ -779,7 +795,13 @@ public class HarnessPlacementStoreTest {
         tx.execute(status -> placements.recordDemand(TENANT, session));
         var candidate = placements.findClaimCandidates(10).getFirst().placement();
         var claimed = tx.execute(status -> placements.claim(TENANT, session, candidate, "pod-b", "boot-b")).placement();
-        elapse(session, 31_000);
+        if (abandon) {
+            ageDemand(session);
+            assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, session, "pod-b", "boot-b",
+                    claimed.epoch()))).isTrue();
+        } else {
+            elapse(session, 31_000);
+        }
 
         assertThat(tx.execute(status -> placements.claim(TENANT, session, claimed, "pod-c", "boot-c")).placement().epoch())
                 .isEqualTo(2);
@@ -812,6 +834,7 @@ public class HarnessPlacementStoreTest {
     void aRefusedClaimLapsesAtOnceAndKeepsItsDemandForASuccessor() {
         var released = released();
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        ageDemand(SESSION);
         Long requestedAt = jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class);
         var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b"));
         var claimed = claim.placement();
@@ -1395,6 +1418,11 @@ public class HarnessPlacementStoreTest {
 
     private Placement place(String instance, String boot) {
         return claimWithDemand(SESSION, unplaced(), instance, boot).placement();
+    }
+
+    private void ageDemand(String session) {
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = harness_claim_requested_at - 31000"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, session);
     }
 
     /** Ages the Session's demand and its claim, as if that much time had passed. */
