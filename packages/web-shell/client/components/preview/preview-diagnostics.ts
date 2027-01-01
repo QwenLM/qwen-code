@@ -171,17 +171,27 @@ function draftFrame(stack?: string) {
     : '';
 }
 
+function redactQueryTail(token: string) {
+  const location = token.match(/:\d+:\d+\)?$/);
+  return `[redacted]${location ? location[0] : ''}`;
+}
+
 function sanitize(value: string, proxyOrigin: string) {
   return value
     .replaceAll(proxyOrigin, '[preview]')
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1[redacted]@')
     .replace(
-      /\b((?:[a-z][a-z0-9+.-]*:\/\/)[^\s?#]*)[?#][^\s]*/gi,
-      '$1[redacted]',
+      /\b((?:[a-z][a-z0-9+.-]*:\/\/)[^\s?#]*)([?#][^\s]*)/gi,
+      (_match, prefix: string, query: string) =>
+        prefix + redactQueryTail(query),
     )
-    .replace(/(^|[\s("'=:,])(\/[^\s?#]*)[?#][^\s]*/g, '$1$2[redacted]')
+    .replace(
+      /(^|[\s("'=:,])(\/[^\s?#]*)([?#][^\s]*)/g,
+      (_match, lead: string, path: string, query: string) =>
+        lead + path + redactQueryTail(query),
+    )
     .replace(/[?#][^\s]*/g, (token) =>
-      token.includes('=') ? '[redacted]' : token,
+      token.includes('=') ? redactQueryTail(token) : token,
     )
     .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '[redacted]')
     .replace(
@@ -243,24 +253,30 @@ export function recordDiagnostic(
   if (stack && header && !frameHeader) {
     const marker = header + '\n';
     const body = stack.slice(marker.length);
-    for (
-      let inline = summary.indexOf(marker);
-      inline >= 0;
-      inline = summary.indexOf(marker, inline + 1)
-    ) {
-      const afterHeader = summary.slice(inline + marker.length);
-      let suffix: string | undefined;
-      if (body && afterHeader.startsWith(body)) {
-        suffix = afterHeader.slice(body.length);
-      } else {
-        const withoutClip = afterHeader.endsWith('…')
-          ? afterHeader.slice(0, -1)
-          : afterHeader;
-        if (body.startsWith(withoutClip)) suffix = '';
-      }
-      if (suffix !== undefined) {
-        summary = summary.slice(0, inline + header.length) + suffix;
-        break;
+    if (isStackFrame(body.split('\n', 1)[0] ?? '')) {
+      for (
+        let inline = summary.indexOf(marker);
+        inline >= 0;
+        inline = summary.indexOf(marker, inline + 1)
+      ) {
+        const afterHeader = summary.slice(inline + marker.length);
+        let nextSummary: string | undefined;
+        if (body && afterHeader.startsWith(body)) {
+          nextSummary =
+            summary.slice(0, inline + header.length) +
+            afterHeader.slice(body.length);
+        } else {
+          const withoutClip = afterHeader.endsWith('…')
+            ? afterHeader.slice(0, -1)
+            : afterHeader;
+          if (body.startsWith(withoutClip)) {
+            nextSummary = summary.slice(0, inline + header.length);
+          }
+        }
+        if (nextSummary !== undefined) {
+          summary = nextSummary;
+          break;
+        }
       }
     }
   }

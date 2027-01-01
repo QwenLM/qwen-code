@@ -533,6 +533,67 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
   expect(proseDraft).not.toContain('password');
 });
 
+it('keeps multiline Error messages distinct and out of draft frames', () => {
+  const record = (message: string, stack: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message, stack }, proxy);
+  const alphaEvent = {
+    ...event,
+    message: 'Error: Build failed\nMissing module alpha',
+    stack: 'Error: Build failed\n at app.js:1:1',
+  };
+  const betaEvent = {
+    ...event,
+    message: 'Error: Build failed\nMissing module beta',
+    stack: 'Error: Build failed\n at app.js:2:2',
+  };
+  const alpha = record(alphaEvent.message, alphaEvent.stack);
+  const beta = record(betaEvent.message, betaEvent.stack);
+  expect(alpha.current[0]!.message).toBe(alphaEvent.message);
+  expect(beta.current[0]!.message).toBe(betaEvent.message);
+  expect(alpha.current[0]!.key).not.toBe(beta.current[0]!.key);
+  const duplicate = recordDiagnostic(alpha, alphaEvent, proxy);
+  expect(duplicate.current[0]).toMatchObject({
+    count: 2,
+    message: alphaEvent.message,
+  });
+  const afterRefresh = recordDiagnostic(
+    { current: [], previous: alpha.current },
+    betaEvent,
+    proxy,
+  );
+  expect(afterRefresh.current[0]!.key).not.toBe(afterRefresh.previous![0]!.key);
+
+  const validation = record(
+    'Error: Validation failed\nat least two rows are required',
+    'Error: Validation failed\n at app.js:3:10',
+  ).current;
+  const draft = repairDraft(validation, 'Current', 'Fix');
+  expect(draft).not.toContain('at least two rows');
+  expect(draft).toContain('at app.js:3:10');
+});
+
+it('preserves source locations when redacting cached script URLs', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  expect(record('at /src/App.tsx?t=123:2:17)').message).toBe(
+    'at /src/App.tsx[redacted]:2:17)',
+  );
+  expect(record('at https://host/src/App.tsx?t=123:2:17)').message).toBe(
+    'at https://host/src/App.tsx[redacted]:2:17)',
+  );
+  const stack = 'Error: boom\n    at /src/App.tsx?t=123:2:17)';
+  const draft = repairDraft(
+    recordDiagnostic(
+      { current: [] },
+      { ...event, message: `Error: boom\n${stack.split('\n')[1]}`, stack },
+      proxy,
+    ).current,
+    'Current',
+    'Fix',
+  );
+  expect(draft).toContain('at /src/App.tsx[redacted]:2:17)');
+});
+
 it('keeps distinct error text for normalized bare stacks and ignores frame headers', () => {
   const record = (message: string, stack: string) =>
     recordDiagnostic({ current: [] }, { ...event, message, stack }, proxy)

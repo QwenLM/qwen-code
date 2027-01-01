@@ -174,17 +174,26 @@ export function buildPreviewBridgeScript(
     return str.length > max ? str.slice(0, max - 1) + '\\u2026' : str;
   };
 
+  const errorHeader = (err) => {
+    const name = err.name || 'Error';
+    return err.message ? name + ': ' + err.message : name;
+  };
+
   const normalizeStack = (err) => {
     if (!err) return undefined;
-    const name = err.name || 'Error';
-    const header = err.message ? name + ': ' + err.message : name;
+    const header = errorHeader(err);
+    const headerLine = header.split('\\n')[0];
     const raw = typeof err.stack === 'string' ? err.stack : '';
-    if (!raw) return header;
-    return raw.startsWith(header) ? raw : header + '\\n' + raw;
+    if (!raw) return headerLine;
+    let frames = raw;
+    if (raw.startsWith(header)) frames = raw.slice(header.length);
+    else if (raw === headerLine) frames = '';
+    if (!frames) return headerLine;
+    return headerLine + (frames.startsWith('\\n') ? frames : '\\n' + frames);
   };
 
   const formatArg = (arg) => {
-    if (arg instanceof Error) return normalizeStack(arg);
+    if (arg instanceof Error) return errorHeader(arg);
     if (typeof arg === 'string') return arg;
     try { return JSON.stringify(arg); } catch { return String(arg); }
   };
