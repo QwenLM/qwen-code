@@ -6308,6 +6308,8 @@ export const ZH: Messages = {
         'worktreeRestore.workspace': '工作区不匹配。请核对原工作区和会话目录。',
         'worktreeRestore.session':
           '无法在活跃列表中唯一定位会话。请刷新列表并检查已归档会话。',
+        'worktreeRestore.superseded':
+          '该工作树会话已被较新会话替代。请刷新会话列表并打开替代会话。',
         'worktreeRestore.checkout':
           '工作树不存在或无法访问。请检查原目录及其访问权限。',
         'worktreeRestore.integrity':

@@ -20,6 +20,7 @@ import { act } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { reportRetainedRestoreFailure } from './App-retained-worktree';
 import { WorktreeSnapshotUnavailableError } from './daemon/session/worktree-restore-error.js';
+import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
 import { getTranslator } from './i18n';
 
 const canLeave = vi.hoisted(() => vi.fn(() => true));
@@ -67,6 +68,7 @@ describe('App — overview restore handoff', () => {
       [['error', '快照已恢复，但未能打开会话。请刷新会话列表后重新打开。']],
     ],
     [new DOMException('cancelled', 'AbortError'), []],
+    [Object.assign(new Error('turn failed'), { _daemonTurnError: true }), []],
     [Object.assign(new Error('reported'), { _alreadyDispatched: true }), []],
     [undefined, []],
   ] as const)(
@@ -142,6 +144,10 @@ describe('App — retained worktree restore', () => {
       '服务器负载过高。请稍后再查看会话状态。',
     ],
     [
+      Object.assign(new Error('turn failed'), { _daemonTurnError: true }),
+      undefined,
+    ],
+    [
       Object.assign(new Error('handled'), { _alreadyDispatched: true }),
       undefined,
     ],
@@ -209,12 +215,101 @@ describe('App — retained worktree restore', () => {
     },
   );
 
+  it('sets and expires the 15-second overload refusal state on retained restore 503', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-12-31T12:00:00Z').getTime();
+    vi.setSystemTime(now);
+    const t = getTranslator('zh-CN');
+    const setOverloadRefusal = vi.fn();
+    const unitToast = vi.fn();
+    const overloadError = new DaemonHttpError(
+      503,
+      { code: 'system_overloaded' },
+      'private detail',
+    );
+    reportRetainedRestoreFailure(
+      overloadError,
+      t,
+      setOverloadRefusal,
+      unitToast,
+      'restore',
+    );
+    expect(setOverloadRefusal).toHaveBeenCalledExactlyOnceWith({
+      message: t('worktreeRestore.overloaded'),
+      expiresAt: now + OVERLOAD_REFUSAL_TTL_MS,
+    });
+    expect(unitToast).toHaveBeenCalledExactlyOnceWith(
+      'warning',
+      t('worktreeRestore.overloaded'),
+    );
+
+    const target = {
+      sessionId: 'session-1',
+      workspaceCwd: mockConnection.workspaceCwd,
+    };
+    const connection = Object.assign(mockConnection, {
+      status: 'error' as const,
+      sessionContext: {
+        kind: 'workspace' as const,
+        cwd: target.workspaceCwd,
+      },
+      retainedWorktree: target,
+    });
+    connection.capabilities.features = ['session_worktree_restore_v1'];
+    const actions = Object.assign(mockSessionActions, {
+      restoreWorktreeSession: vi.fn().mockRejectedValueOnce(overloadError),
+    });
+    const onToast = vi.fn();
+    try {
+      const { container, rerender } = renderApp({ language: 'zh-CN', onToast });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            `button[aria-label="${t('chatHeader.toggleRightPanel')}"]`,
+          )
+          ?.click();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(testState.latestArtifactPanelProps?.overloadPaused).toBe(false);
+
+      const button = container.querySelector<HTMLButtonElement>(
+        '[data-testid="retained-worktree"] button',
+      )!;
+      await act(async () => {
+        button.click();
+        await Promise.resolve();
+      });
+      expect(testState.latestArtifactPanelProps?.overloadPaused).toBe(true);
+
+      vi.setSystemTime(now + OVERLOAD_REFUSAL_TTL_MS - 1);
+      rerender();
+      expect(testState.latestArtifactPanelProps?.overloadPaused).toBe(true);
+
+      vi.setSystemTime(now + OVERLOAD_REFUSAL_TTL_MS);
+      rerender();
+      expect(testState.latestArtifactPanelProps?.overloadPaused).toBe(false);
+    } finally {
+      Reflect.deleteProperty(connection, 'retainedWorktree');
+      Reflect.deleteProperty(actions, 'restoreWorktreeSession');
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     [
       new Error('private load detail'),
       '快照已恢复，但未能打开会话。请刷新会话列表后重新打开。',
     ],
     [new DOMException('cancelled', 'AbortError'), undefined],
+    [
+      Object.assign(new Error('turn failed'), { _daemonTurnError: true }),
+      undefined,
+    ],
     [
       Object.assign(new Error('handled'), { _alreadyDispatched: true }),
       undefined,

@@ -8336,6 +8336,8 @@ export const ZH_TW: Record<string, MessageValue> = {
           '工作區不符。請核對原工作區和工作階段目錄。',
         'worktreeRestore.session':
           '無法在使用中清單中確定唯一的工作階段。請重新整理清單並檢查已封存的工作階段。',
+        'worktreeRestore.superseded':
+          '此工作樹工作階段已被較新的工作階段取代。請重新整理工作階段清單並開啟取代工作階段。',
         'worktreeRestore.checkout':
           '工作樹不存在或無法存取。請檢查原目錄及其存取權限。',
         'worktreeRestore.integrity':
