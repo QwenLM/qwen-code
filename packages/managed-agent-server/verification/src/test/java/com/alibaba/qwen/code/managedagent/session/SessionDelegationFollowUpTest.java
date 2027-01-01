@@ -110,6 +110,8 @@ class SessionDelegationFollowUpTest extends SessionDelegationFixture {
         String session = session("ws-a", "default");
         jdbc.update("UPDATE ma_session SET approval_mode = ? WHERE tenant_id = ? AND session_id = ?", caller, tenant,
                 session);
+        jdbc.update("UPDATE ma_turn SET approval_mode = ? WHERE tenant_id = ? AND session_id = ?", caller, tenant,
+                session);
         followUp(session, RUN, "ws-b", target);
 
         Row row = dispatches.settle(tenant, session, RUN);
@@ -128,6 +130,22 @@ class SessionDelegationFollowUpTest extends SessionDelegationFixture {
         String session = session("ws-a", "default");
         followUp(session, RUN, "ws-b", target);
         assertThat(dispatches.settle(tenant, session, RUN).hasTarget()).isTrue();
+    }
+
+    @Test
+    void admissionRechecksFollowerGrantsInsideTheTransaction() {
+        String session = session("ws-a", "default");
+        String target = session("ws-b", "default");
+        idle(target);
+        grant("ws-b", OWNER, "READER");
+        var origin = followUpOrigin(session, target);
+        assertThatThrownBy(() -> delegations.admitTurn(tenant, origin, OWNER, () -> {
+            throw new AssertionError("admission must recheck grants before target work");
+        })).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(403);
+            assertThat(error.getCode()).isEqualTo("workspace_forbidden");
+        });
+        assertThat(turnsOf(target)).hasSize(1);
     }
 
     @Test
@@ -182,7 +200,7 @@ class SessionDelegationFollowUpTest extends SessionDelegationFixture {
         assertThat(delegations.recordWithoutTarget(tenant, session, RUN, SessionDelegationStore.STOP_REQUESTED, null))
                 .isTrue();
 
-        var origin = new DelegationOrigin(session, RUN, Set.of());
+        var origin = followUpOrigin(session, target);
         assertThatThrownBy(() -> sessions.submitDelegatedTurn(tenant, OWNER, origin, target, "Too late",
                 admission -> delegations.admitTurn(tenant, origin, OWNER, admission)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode())
@@ -193,6 +211,29 @@ class SessionDelegationFollowUpTest extends SessionDelegationFixture {
                 + " = ? AND operation = 'SUBMIT_TURN'", Integer.class, tenant, target)).isZero();
         assertThat(dispatches.settle(tenant, session, RUN).failureCode())
                 .isEqualTo(SessionDelegationStore.STOP_REQUESTED);
+    }
+
+    @Test
+    void rollsBackAFollowUpWhenTheDestinationChangedAfterSelection() {
+        String session = session("ws-a", "default");
+        String target = session("ws-b", "default");
+        idle(target);
+        followUp(session, RUN, "ws-b", target);
+        var origin = followUpOrigin(session, target);
+        sessions.changeWebShellSessionApproval(tenant, OWNER, target, "widen", "yolo", 0);
+
+        assertThatThrownBy(() -> sessions.submitDelegatedTurn(tenant, OWNER, origin, target, "Too late",
+                admission -> delegations.admitTurn(tenant, origin, OWNER, admission)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode())
+                        .isEqualTo("delegation_approval_mode"));
+        assertThat(turnsOf(target)).hasSize(1);
+        assertThat(delegations.find(tenant, session, RUN)).isNull();
+        assertThat(dispatches.settle(tenant, session, RUN).failureCode()).isEqualTo("delegation_approval_mode");
+    }
+
+    private DelegationOrigin followUpOrigin(String session, String target) {
+        return new DelegationOrigin(session, RUN, Set.of(), new DelegationOrigin.Binding(
+                promptOf(session), "default", 0, "ws-b", target, "default", 0, false));
     }
 
     private String existing(String assignment) {

@@ -636,9 +636,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_RENAME',
   },
-  workspace_order: NO_MANAGED_EQUIVALENT(
-    'daemon-local workspace presentation order',
-  ),
+  workspace_order: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_ORDER_SET',
+  },
   scratch_workspace_registration: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_CREATE',
@@ -847,6 +848,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'ACTION_LIST',
   'WORKSPACE_GET',
   'WORKSPACE_LIST',
+  'WORKSPACE_ORDER_GET',
   'WORKSPACE_DIRECTORY_CHECK',
   'WORKSPACE_FILES_QUERY',
   'WORKSPACE_FILES_READ',
@@ -866,11 +868,14 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // capability.
   'EXTERNAL_STORAGE_REGISTER',
   'EXTERNAL_STORAGE_UPDATE_CAPABILITIES',
+  'EXTERNAL_WORKSPACE_MANAGE',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
   'DEFAULT_USER_INSTRUCTIONS_GET',
   'DEFAULT_USER_INSTRUCTIONS_SET',
   'OPERATOR_WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SYNC',
+  'OPERATOR_WORKSPACE_RULES_GET',
+  'WORKSPACE_RULES_SYNC',
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
@@ -921,6 +926,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_SESSION_PR_RECORD',
   'STORE_DELEGATION_DISPATCH',
   'STORE_RESTORE',
+  'STORE_SESSION_IMPORT',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',
   'STORE_SNAPSHOT_PAGES',

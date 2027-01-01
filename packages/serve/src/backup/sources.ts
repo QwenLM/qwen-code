@@ -23,6 +23,16 @@ export function isGlobalContextBackupPath(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/i.test(name);
 }
 
+export const BACKUP_SOURCES = [
+  'global',
+  'user-memory',
+  'project-memory',
+  'sessions',
+  'managed',
+] as const;
+
+export type BackupSource = (typeof BACKUP_SOURCES)[number];
+
 const statOptions = { bigint: true } as const;
 
 async function optionalStat(path: string) {
@@ -119,7 +129,7 @@ async function* scan(
 
   async function* add(
     path: string,
-    source: 'global' | 'user-memory' | 'project-memory' | 'sessions',
+    source: Exclude<BackupSource, 'managed'>,
     physical: string,
     initial?: BigIntStats,
   ): AsyncGenerator<BackupStreamFile> {

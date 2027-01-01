@@ -199,6 +199,7 @@ export function SidebarNavigationSheet({
   promoteLive?: boolean;
 }) {
   const { t } = useI18n();
+  const contentRef = useRef<HTMLDivElement>(null);
   const railStripCount =
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const brand = useBrandName();
@@ -254,6 +255,12 @@ export function SidebarNavigationSheet({
           />
         </DrawerPortal>
         <DrawerContent
+          ref={contentRef}
+          tabIndex={-1}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            contentRef.current?.focus({ preventScroll: true });
+          }}
           aria-describedby={undefined}
           data-web-shell-sidebar-more
           className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] px-3 pb-[max(1rem,env(safe-area-inset-bottom))]"

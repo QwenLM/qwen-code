@@ -49,7 +49,7 @@ import {
   WorkspaceFileError,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
-import { sanitizeGitHubPrErrorMessage } from './routes/workspace-github-prs.js';
+import { sanitizeGitHubPrErrorMessage } from './server/github-pr-error-message.js';
 import { isAllowedPrSelectorHost } from './server/pr-watch-gh-hosts.js';
 
 export type ManagedGitHubAuth =

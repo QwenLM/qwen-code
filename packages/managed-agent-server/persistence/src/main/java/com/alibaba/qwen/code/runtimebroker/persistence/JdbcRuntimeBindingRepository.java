@@ -1098,7 +1098,7 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public boolean isIdleBinding(RuntimeBindingRecord expected) {
-        return JdbcRepositorySupport.read(dataSource, connection -> IdleBindingCheck.allowed(connection, expected));
+        return IdleBindingCheck.preview(dataSource, expected);
     }
 
     @Override
@@ -1135,7 +1135,7 @@ public final class JdbcRuntimeBindingRepository
                     if (current == null || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
                             || !current.sameOperation(expected) || !current.hasLiveOperationAt(now)
-                            || idleDrain && !IdleBindingCheck.allowed(connection, current)) {
+                            || idleDrain && !IdleBindingCheck.beginDrain(connection, current)) {
                         return null;
                     }
                     if (!current.isActive() && replacement.isActive()) {

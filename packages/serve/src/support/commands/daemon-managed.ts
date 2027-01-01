@@ -23,17 +23,22 @@ import {
   type DaemonDiscoveryRecord,
 } from '../../daemon-discovery.js';
 import {
+  listenerIdentityVerified,
   pidResolvableHere,
   processStartMatchesRecord,
   processStartTime,
 } from '../../daemon-identity.js';
-import { isLoopbackBind } from '../../loopback-binds.js';
+import {
+  formatHostForAuthority,
+  isLoopbackBind,
+} from '../../loopback-binds.js';
 import { openNoFollowRegularFileForRead } from '../../no-follow-open.js';
 import {
   checkManagedLocalMySqlRestartCompatibility,
   inspectManagedLocalStorageState,
   type ManagedLocalStorageState,
 } from '../../managed-local-storage-doctor.js';
+import { scrubFileSourcedDelegation } from '../../managed-local-delegation-env.js';
 import { resolveManagedLocalSecurityProfile } from '../../managed-local-frontdoor-options.js';
 import { readManagedLocalStateFile } from '../../managed-local-state.js';
 import {
@@ -439,6 +444,7 @@ export async function prepareManagedStartChildEnv(
   childCwd: string = process.cwd(),
   deps: ResolveManagedLocalDatabaseDeps = {},
 ): Promise<void> {
+  scrubFileSourcedDelegation(env);
   if (token === undefined) {
     // An inherited empty/whitespace QWEN_SERVER_TOKEN would make
     // `serve --managed` fail explicit-token validation instead of reusing
@@ -715,7 +721,8 @@ export function resolveManagedLocalLogFile(
 }
 
 /**
- * Probe the pre-auth WebShell root (`GET /`) for a managed-local front door
+ * Team restarts require a live, initialized account gateway, not just static HTML.
+ * Otherwise probe the pre-auth WebShell root (`GET /`) for a managed-local front door
  * started on loopback without an explicit bearer token. While `bootstrapApp`
  * is still starting `runtimeApp`, `GET /` hits `bearerAuth` and answers 401;
  * once `runtimeApp` mounts (after Java readiness, Hosted Harness readiness,
@@ -724,8 +731,35 @@ export function resolveManagedLocalLogFile(
 export async function probeManagedLocalFrontDoorReady(
   record: DaemonDiscoveryRecord,
   timeoutMs: number = 1_500,
+  requireInitializedSetup: boolean = true,
 ): Promise<boolean> {
   try {
+    if (record.managedLocal?.team) {
+      if (
+        !record.managedLocal.managedOnly ||
+        !record.managedLocal.dataDirectory ||
+        !record.managedOnlyWorkspaces ||
+        record.auth !== 'bearer' ||
+        !record.requireAuth ||
+        !['127.0.0.1', '::1', '[::1]'].includes(record.hostname) ||
+        !record.url.startsWith('http://') ||
+        record.url !==
+          `http://${formatHostForAuthority(record.hostname)}:${record.port}` ||
+        !listenerIdentityVerified(record)
+      )
+        return false;
+      const status = await fetch(new URL('/team/auth/status', record.url), {
+        signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'error',
+      });
+      const body = await status.json();
+      return (
+        status.status === 200 &&
+        typeof body.needsSetup === 'boolean' &&
+        (!requireInitializedSetup || body.needsSetup === false) &&
+        listenerIdentityVerified(record)
+      );
+    }
     const response = await fetch(new URL('/', record.url), {
       signal: AbortSignal.timeout(timeoutMs),
       redirect: 'manual',
@@ -901,9 +935,17 @@ export function buildManagedLocalRestartPlan(
     }
   }
 
-  const explicitToken = options.token?.trim() || undefined;
-  const token =
-    explicitToken ?? (baseEnv['QWEN_SERVER_TOKEN']?.trim() || undefined);
+  if (managedLocal.team && options.token !== undefined) {
+    return {
+      error: 'After team setup, run `qwen daemon restart` without --token.',
+    };
+  }
+  // Neither the stop preflight nor the replacement's --wait can use a setup bearer.
+  const token = managedLocal.team
+    ? undefined
+    : options.token?.trim() ||
+      baseEnv['QWEN_SERVER_TOKEN']?.trim() ||
+      undefined;
   if (!isLoopbackBind(record.hostname) && !token) {
     return {
       error:
@@ -934,6 +976,7 @@ export function buildManagedLocalRestartPlan(
   );
 
   const env = { ...baseEnv };
+  scrubFileSourcedDelegation(env);
   if (token) {
     env['QWEN_SERVER_TOKEN'] = token;
   } else {
@@ -1100,9 +1143,9 @@ export async function validateManagedLocalRestartDatabase(
     managedLocal.managedOnly === true
       ? process.cwd()
       : (plan.workspaces?.[0] ?? process.cwd());
-  if (managedLocal.team && !storageState) {
+  if (managedLocal.team && (!storageState || !plan.env)) {
     throw new Error(
-      'Cannot restart --team without the original data directory.',
+      'Cannot verify the original team data directory. Check it and restart manually with the original `qwen serve --managed --team` arguments.',
     );
   }
   if (storageState && plan.env) {
@@ -1116,6 +1159,24 @@ export async function validateManagedLocalRestartDatabase(
       throw new Error(
         'Team mode does not match the recorded state. Restart manually with the original serve arguments.',
       );
+    }
+    if (persistedState?.team) {
+      const { adminActorId, users } = persistedState.team;
+      if (
+        !users.find((user) => user.actorId === adminActorId)?.passwordDigest
+      ) {
+        throw new Error(
+          'Finish team administrator setup before running `qwen daemon restart`.',
+        );
+      }
+      if (
+        storageState.canonicalDataDirectory !== dataDirectory ||
+        !(await probeManagedLocalFrontDoorReady(record))
+      ) {
+        throw new Error(
+          'Cannot verify the initialized team daemon. Check the original directory and restart manually with the original `qwen serve --managed --team` arguments.',
+        );
+      }
     }
     if (persistedState) {
       const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(

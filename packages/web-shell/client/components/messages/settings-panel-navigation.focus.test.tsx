@@ -14,8 +14,41 @@ import {
 } from '../../hooks/use-settings-panel-navigation';
 
 describe('useSettingsPanelNavigation focus deep links', () => {
+  it('does not queue category, scope, focus or status changes when leaving is denied', () => {
+    const setDaemonStatusTabRequest = vi.fn();
+    const closeMobileDrawer = vi.fn();
+    const { result } = renderHook(() =>
+      useSettingsPanelNavigation({
+        activePanel: 'event-inbox',
+        initialConnectionsSettingsCategory: undefined,
+        navigation: undefined,
+        navigationRef: { current: undefined },
+        openPanel: () => false,
+        closeMobileDrawer,
+        setDaemonStatusTabRequest,
+      }),
+    );
+    act(() => result.current.handleOpenModelSettings());
+    expect(result.current.settingsInitialCategory).toBeUndefined();
+    act(() => result.current.handleOpenLocalControlSettings());
+    expect(result.current.settingsInitialCategory).toBeUndefined();
+    act(() => {
+      result.current.handleOpenSettingTarget({
+        category: 'General',
+        scope: 'user',
+        targetId: 'setting:model.reasoningEffort',
+      });
+      result.current.handleOpenDaemonStatus();
+    });
+    expect(result.current.settingsInitialCategory).toBeUndefined();
+    expect(result.current.settingsInitialScope).toBeUndefined();
+    expect(result.current.settingsFocusRequest).toBeUndefined();
+    expect(setDaemonStatusTabRequest).not.toHaveBeenCalled();
+    expect(closeMobileDrawer).not.toHaveBeenCalled();
+  });
+
   it('preserves the last settings scope across a status round trip', () => {
-    const openPanel = vi.fn();
+    const openPanel = vi.fn(() => true);
     const closeMobileDrawer = vi.fn();
     const setDaemonStatusTabRequest = vi.fn();
     const navigationRef: MutableRefObject<
@@ -68,7 +101,7 @@ describe('useSettingsPanelNavigation focus deep links', () => {
   });
 
   it('honors an explicit target scope over the preserved route scope', () => {
-    const openPanel = vi.fn();
+    const openPanel = vi.fn(() => true);
     const navigationRef: MutableRefObject<
       SettingsNavigationSyncController | undefined
     > = { current: undefined };

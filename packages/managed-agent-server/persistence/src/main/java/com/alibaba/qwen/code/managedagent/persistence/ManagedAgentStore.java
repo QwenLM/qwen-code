@@ -59,9 +59,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.managedagent.persistence.ManagedOpsAuditStore.admitSessionCreation;
-import static com.alibaba.qwen.code.managedagent.persistence.ManagedOpsAuditStore.admitTurnUnderTenantThrottle;
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
@@ -191,8 +192,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return admitSessionCreation(jdbc, tenantId, input, () -> turnSettings().created(tenantId, sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId, askUserQuestionEnabled), hostInstructions, disabledSkills));
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
     public Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
         return admitSessionCreation(jdbc, command.tenantId(), command.input(), () -> turnSettings().created(command, sessionAdmissions.insertWorkspaceSessionCommand(command)));
     }
@@ -215,8 +215,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return sessionAdmissions.replayWorkspaceSessionCommand(tenantId, actorId, idempotencyKey, requestDigest);
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
     public Admission insertChildSessionCommand(String tenantId,
             String parentSessionId, String idempotencyKey,
             String requestDigest, String title, List<Map<String, Object>> input,
@@ -287,23 +286,24 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         sessionPolicies.requireConfigurationCommit(tenantId, workspaceId, sessionId, body);
     }
 
-    @Transactional
+    @Override @Transactional
     public Admission insertTurnCommand(String tenantId, String operation, String idempotencyKey, String requestDigest,
             String sessionId, List<Map<String, Object>> input, String payloadDigest) {
-        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, null, TurnOverrides.NONE);
+        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, null);
     }
 
-    @Transactional
+    @Override @Transactional
     public Admission insertTurnCommand(String tenantId, String operation, String idempotencyKey, String requestDigest,
             String sessionId, List<Map<String, Object>> input, String payloadDigest, String actorId) {
-        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId, TurnOverrides.NONE);
+        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId, TurnOverrides.NONE, Supplier::get);
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
     public Admission insertTurnCommand(String tenantId, String operation, String idempotencyKey, String requestDigest, String sessionId,
-            List<Map<String, Object>> input, String payloadDigest, String actorId, TurnOverrides overrides) {
-        return admitTurnUnderTenantThrottle(jdbc, tenantId, () -> turnSettings().admitted(tenantId, sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId), overrides));
+            List<Map<String, Object>> input, String payloadDigest, String actorId, TurnOverrides overrides, Function<Supplier<Admission>, Admission> admit) {
+        Supplier<Admission> insert = () -> turnSettings().admitted(tenantId, sessionCommands.insertTurnCommand(
+                tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId), overrides);
+        return ManagedOpsAuditStore.admitTurnUnderTenantThrottle(jdbc, tenantId, () -> admit.apply(insert));
     }
 
     @Transactional
@@ -597,36 +597,36 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return sessionModels.direct(tenantId, actorId, sessionId, key, digest, selection, expectedRevision, supported);
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
     public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId, String sessionId, String key, String digest, String mode, long expectedRevision, boolean supported, boolean agentDefinitionSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, null, false, false, null, false, false);
+        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, null, false);
     }
 
-    @Override
-    @Transactional
-    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
-            String sessionId, String key, String digest, String mode, long expectedRevision,
-            boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, false, null, false, false);
+    @Override @Transactional
+    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId, String sessionId, String key, String digest, String mode, long expectedRevision, boolean supported, boolean agentDefinitionSupported, Boolean planMode, boolean planModeSupported) {
+        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, planMode, planModeSupported, false);
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
+    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId, String sessionId, String key, String digest, String mode, long expectedRevision, boolean supported, boolean agentDefinitionSupported,
+            Boolean planMode, boolean planModeSupported, boolean liveSupported) {
+        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, planMode, planModeSupported, liveSupported, null, false, false);
+    }
+
+    @Override @Transactional
+    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId, String sessionId, String key, String digest, String mode, long expectedRevision, boolean supported, boolean agentDefinitionSupported,
+            Boolean planMode, boolean planModeSupported, boolean liveSupported, Map<String, List<String>> rules, boolean rulesSupported, boolean autoSupported) {
+        return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, planMode, planModeSupported, liveSupported, rules, rulesSupported, autoSupported, false);
+    }
+
+    @Override @Transactional
     public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
-            boolean liveSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported, null, false, false);
-    }
-
-    @Override
-    @Transactional
-    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
-            String sessionId, String key, String digest, String mode, long expectedRevision,
-            boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
-            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported, requestedRules, rulesSupported, autoSupported);
+            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported, boolean externalShellFullApprovalSupported) {
+        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
+                supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported,
+                requestedRules, rulesSupported, autoSupported, externalShellFullApprovalSupported);
     }
 
     @Override

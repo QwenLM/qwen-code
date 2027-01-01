@@ -372,6 +372,23 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getWorkspaceOrder(
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post('/workspaces/order/query', {}, signal);
+  }
+
+  setWorkspaceOrder(
+    workspaceIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post(
+      '/workspaces/order/set',
+      { workspaceIds: [...workspaceIds] },
+      signal,
+    );
+  }
+
   bindSessionPr(
     request: {
       sessionId: string;
@@ -865,8 +882,13 @@ export class JavaManagedAgentClient {
   getSessionOptions(
     agentId: string,
     signal?: AbortSignal,
+    workspaceId?: string,
   ): Promise<Schemas['WebShellSessionOptions']> {
-    return this.post('/session-options/query', { agentId }, signal);
+    return this.post(
+      '/session-options/query',
+      { agentId, workspaceId },
+      signal,
+    );
   }
 
   lifecycleCommand(

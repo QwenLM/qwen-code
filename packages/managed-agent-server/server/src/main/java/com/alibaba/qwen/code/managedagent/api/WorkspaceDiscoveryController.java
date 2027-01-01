@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceOrderStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.WorkspaceSummary;
@@ -41,10 +42,16 @@ public class WorkspaceDiscoveryController {
     private ManagedGitHubPrPreview preview;
     private ManagedGitHubPrService github;
     private WorkspaceGitCapabilities gitCapabilities;
+    private ManagedWorkspaceOrderStore workspaceOrder;
 
     @Autowired(required = false)
     public void configureGitCapabilities(WorkspaceGitCapabilities value) {
         gitCapabilities = value;
+    }
+
+    @Autowired(required = false)
+    public void configureWorkspaceOrder(ManagedWorkspaceOrderStore value) {
+        workspaceOrder = value;
     }
 
     @Autowired
@@ -110,14 +117,19 @@ public class WorkspaceDiscoveryController {
                         settings.getArtifacts().isEnabled() && artifacts.supported(),
                         previewAvailable ? 1 : null,
                         previewCache,
-                        github != null && github.listCacheAvailable() ? 1 : null)));
+                        github != null && github.listCacheAvailable() ? 1 : null,
+                        workspaceOrder != null)));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/get")
     public ResponseEntity<WebShellItem> webShellGet(TenantContext tenant,
             @Valid @RequestBody GetRequest request) {
-        return noStore(webShellItem(tenant, service.get(tenant.tenantId(),
-                tenant.requireActorId(), request.workspaceId())));
+        WorkspaceSummary item = service.get(tenant.tenantId(),
+                tenant.requireActorId(), request.workspaceId());
+        if (Boolean.TRUE.equals(request.includeRemoved()) && "REMOVED".equals(item.state())) {
+            return noStore(webShellItem(tenant, item, null));
+        }
+        return noStore(webShellItem(tenant, item));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/create")
@@ -250,7 +262,10 @@ public class WorkspaceDiscoveryController {
     public record QueryRequest(String cursor, Integer limit) {
     }
 
-    public record GetRequest(@NotBlank String workspaceId) {
+    public record GetRequest(@NotBlank String workspaceId, Boolean includeRemoved) {
+        public GetRequest(String workspaceId) {
+            this(workspaceId, null);
+        }
     }
 
     public record WebShellCapabilities(boolean workspaceBinding,
@@ -259,7 +274,8 @@ public class WorkspaceDiscoveryController {
             boolean workspaceArtifactLibrary,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrCiPreview,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrPreviewCache,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrListCache) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer githubPrListCache,
+            boolean workspaceOrder) {
         @JsonProperty("workspaceRestore")
         public boolean workspaceRestore() {
             return workspaceDirectorySelection;
@@ -267,9 +283,20 @@ public class WorkspaceDiscoveryController {
 
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
+                boolean workspaceDirectorySelection, boolean localDirectoryImport,
+                boolean workspaceArtifactLibrary,
+                Integer githubPrCiPreview, Integer githubPrPreviewCache, Integer githubPrListCache) {
+            this(workspaceBinding, workspaceContext, workspaceCreation, approvalModeSelection,
+                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary,
+                    githubPrCiPreview, githubPrPreviewCache, githubPrListCache, false);
+        }
+
+        public WebShellCapabilities(boolean workspaceBinding,
+                boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,
                 boolean workspaceDirectorySelection, boolean localDirectoryImport, boolean workspaceArtifactLibrary) {
             this(workspaceBinding, workspaceContext, workspaceCreation, approvalModeSelection,
-                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null, null);
+                    workspaceDirectorySelection, localDirectoryImport, workspaceArtifactLibrary, null, null, null,
+                    false);
         }
         public WebShellCapabilities(boolean workspaceBinding,
                 boolean workspaceContext, boolean workspaceCreation, boolean approvalModeSelection,

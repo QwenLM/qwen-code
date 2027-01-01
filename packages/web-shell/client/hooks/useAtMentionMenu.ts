@@ -225,6 +225,33 @@ export function isBuiltinProviderEnabled(
   return true;
 }
 
+export function resolveActionScopedBuiltinAtProviders(
+  actions: AtMentionWorkspaceActions | undefined,
+  config: WebShellBuiltinAtProvidersConfig | undefined,
+): WebShellBuiltinAtProvidersConfig {
+  const supported: WebShellBuiltinAtProviderId[] = [];
+  if (
+    actions?.globWorkspace ||
+    actions?.listDirectory ||
+    actions?.searchWorkspaceFiles
+  ) {
+    supported.push(FILE_PROVIDER_ID);
+  }
+  if (actions?.loadExtensionsStatus) {
+    supported.push(EXTENSIONS_PROVIDER_ID);
+  }
+  if (actions?.loadMcpStatus) {
+    supported.push(MCP_RESOURCES_PROVIDER_ID);
+  }
+  if (actions?.listSessionReferences) {
+    supported.push(SESSION_PROVIDER_ID);
+  }
+  const allowed = supported.filter((id) =>
+    isBuiltinProviderEnabled(id, config),
+  );
+  return allowed.length > 0 ? allowed : false;
+}
+
 function getRegisteredCustomProviders(
   customProviders: readonly WebShellAtProvider[],
   sessionProviderEnabled: boolean,
@@ -607,6 +634,21 @@ export function useAtMentionMenu({
     },
     [clearPendingLoad, setMenu],
   );
+
+  useLayoutEffect(() => {
+    const current = stateRef.current;
+    if (!current) return;
+    const providerIds = new Set(providerViews.map((provider) => provider.id));
+    if (
+      providerViews.length === 0 ||
+      (current.selectedProviderId !== undefined &&
+        !providerIds.has(current.selectedProviderId)) ||
+      (current.level === 'categories' &&
+        current.providers.some((provider) => !providerIds.has(provider.id)))
+    ) {
+      close();
+    }
+  }, [providerViews, close]);
 
   const closeIfOpen = useCallback(() => {
     const current = stateRef.current;
@@ -1019,8 +1061,8 @@ export function useAtMentionMenu({
           )
         : providerViewsRef.current;
       if (
-        shellMode &&
-        (shellKindRef.current === undefined || activeProviderViews.length === 0)
+        activeProviderViews.length === 0 ||
+        (shellMode && shellKindRef.current === undefined)
       ) {
         close();
         return false;

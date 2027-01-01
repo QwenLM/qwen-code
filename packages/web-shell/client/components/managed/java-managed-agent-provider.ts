@@ -1618,6 +1618,7 @@ export function createJavaManagedAgentProvider(
                   : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
+                workspaceOrder: page.capabilities?.workspaceOrder === true,
               };
             },
             async get(workspaceId, request) {
@@ -1631,6 +1632,17 @@ export function createJavaManagedAgentProvider(
               client.renameWorkspace(workspaceId, displayName),
             removeWorkspace: (workspaceId) =>
               client.removeWorkspace(workspaceId),
+            async getOrder(request) {
+              const result = await client.getWorkspaceOrder(request.signal);
+              return result.workspaceIds;
+            },
+            async setOrder(workspaceIds, request) {
+              const result = await client.setWorkspaceOrder(
+                workspaceIds,
+                request.signal,
+              );
+              return result.workspaceIds;
+            },
             createWorkspace: (request, command) =>
               client.createWorkspace(
                 { ...request, idempotencyKey: command.idempotencyKey },
@@ -1639,7 +1651,11 @@ export function createJavaManagedAgentProvider(
             directories: (request, command) =>
               client.workspaceDirectories(request, command.signal),
             getSessionOptions: (agentId, request) =>
-              client.getSessionOptions(agentId, request.signal),
+              client.getSessionOptions(
+                agentId,
+                request.signal,
+                request.workspaceId,
+              ),
             createEmpty: (
               {
                 agentId,

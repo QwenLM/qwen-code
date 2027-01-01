@@ -100,8 +100,26 @@ describe('Session — sub-session query and deferred tool registration', () => {
     expect(mockLlmClient.refreshStartupContextReminder).toHaveBeenCalledTimes(
       1,
     );
+    expect(mockLlmClient.refreshSystemInstruction).toHaveBeenCalledTimes(1);
     expect(mockLlmClient.setTools.mock.invocationCallOrder[0]).toBeLessThan(
       mockLlmClient.refreshStartupContextReminder.mock.invocationCallOrder[0],
     );
+    expect(mockLlmClient.setTools.mock.invocationCallOrder[0]).toBeLessThan(
+      mockLlmClient.refreshSystemInstruction.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('defers setTools and prompt refreshes together when deferSetTools is true', async () => {
+    mockConfig.getSubSessionSpawner = vi.fn().mockReturnValue(vi.fn());
+    mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+
+    const changed = await registerCreateSubSessionTool(mockConfig, {
+      deferSetTools: true,
+    });
+
+    expect(changed).toBe(true);
+    expect(mockLlmClient.setTools).not.toHaveBeenCalled();
+    expect(mockLlmClient.refreshStartupContextReminder).not.toHaveBeenCalled();
+    expect(mockLlmClient.refreshSystemInstruction).not.toHaveBeenCalled();
   });
 });

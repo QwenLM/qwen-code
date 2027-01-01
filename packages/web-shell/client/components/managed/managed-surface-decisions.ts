@@ -331,8 +331,8 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
       '评审、变更概览、网页预览与侧任务',
     ],
     reason: [
-      'Managed provides Outputs, Tasks and Diagnostics panels. The daemon review, change-overview, web-preview and side-task panels have no Managed equivalent.',
-      'Managed 提供输出、任务和诊断面板。daemon 的评审、变更概览、网页预览和侧任务面板没有对应功能。',
+      'Managed provides Outputs, Tasks, Diagnostics and a conversation Changes action for read-only workspace Git diffs. Per-turn review, daemon change-overview, web-preview and side-task panels have no Managed equivalent.',
+      'Managed 提供输出、任务、诊断面板以及会话内的工作区只读 Git 变更入口。按轮次评审、daemon 变更概览、网页预览和侧任务面板没有对应功能。',
     ],
   },
   {

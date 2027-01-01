@@ -334,6 +334,7 @@ import {
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
+import { useViewShortcuts } from './hooks/use-view-shortcuts';
 import type {
   Admission,
   PendingApproval,
@@ -507,6 +508,10 @@ import {
   saveManagedSelection,
 } from './components/managed/managed-session-storage';
 import {
+  AppArtifactsLibraryBody,
+  useAppManagedToolsState,
+} from './App-managed-tools';
+import {
   createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
 } from './components/workspace-agents/useAgentChatEntry';
@@ -619,6 +624,14 @@ import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
+import {
+  stampTerminalSessionId,
+  useTerminalTabs,
+} from './components/artifacts/terminal-tabs';
+import {
+  applyPanelTerminalTarget,
+  useTerminalShortcutState,
+} from './components/artifacts/terminal-shortcut-state';
 import { Drawer, DrawerContent, DrawerTitle } from './components/ui/drawer';
 import type {
   TurnOutputFileChange,
@@ -661,10 +674,10 @@ import {
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
 } from './components/artifacts/artifactUtils';
-import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
+import { useSessionReport } from './components/table-analysis/useSessionReport';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
@@ -801,11 +814,12 @@ import {
   navigateToDaemon,
 } from './config/daemon';
 import { Button } from './components/ui/button';
-import {
-  ParentSubSessionOverview,
-  useParentSubSessionOverview,
-} from './App-parent-sub-session-overview';
+import * as subSessionsTabs from './App-parent-sub-session-overview';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
+import {
+  DESKTOP_PANEL_TAB_KINDS,
+  writeUiPreference,
+} from './config/desktop-ui-preferences';
 import {
   installWebShellShadowStyles,
   resolveWebShellShadowDom,
@@ -2118,10 +2132,7 @@ function readSidebarCollapsed(defaultCollapsed: boolean): boolean {
 
 function writeSidebarCollapsed(collapsed: boolean): void {
   try {
-    window.localStorage.setItem(
-      SIDEBAR_COLLAPSED_STORAGE_KEY,
-      String(collapsed),
-    );
+    writeUiPreference(SIDEBAR_COLLAPSED_STORAGE_KEY, String(collapsed));
   } catch {
     // localStorage can be unavailable in private or embedded contexts.
   }
@@ -2162,7 +2173,7 @@ function writeStoredBooleanMap(
       if (!oldestSessionKey) break;
       delete value[oldestSessionKey];
     }
-    window.localStorage.setItem(key, JSON.stringify({ v: 1, ...value }));
+    writeUiPreference(key, JSON.stringify({ v: 1, ...value }));
   } catch (error) {
     console.warn(
       '[web-shell] failed to persist environment panel state:',
@@ -2312,7 +2323,7 @@ type PersistedArtifactPanelTab =
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'terminal' }>,
-      'id' | 'kind' | 'title' | 'workspaceCwd'
+      'id' | 'kind' | 'title' | 'workspaceCwd' | 'selectedAt' | 'sessionId'
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'trajectory' }>,
@@ -2333,6 +2344,7 @@ type PersistedArtifactPanelTab =
     >
   | teamTabs.TeamPanelTabData
   | swarmTabs.SwarmPanelTabData
+  | subSessionsTabs.TabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'artifacts' }>,
       'id' | 'kind' | 'title' | 'sessionId'
@@ -2663,6 +2675,9 @@ function parsePersistedArtifactPanelTab(
         ...common,
         kind: 'terminal',
         workspaceCwd: tab['workspaceCwd'],
+        sessionId: tab['sessionId'],
+        selectedAt:
+          typeof tab['selectedAt'] === 'number' ? tab['selectedAt'] : undefined,
       } as PersistedArtifactPanelTab;
     case 'trajectory':
       if (typeof tab['sessionId'] !== 'string') return;
@@ -2694,6 +2709,8 @@ function parsePersistedArtifactPanelTab(
       return teamTabs.parsePersistedTeamTab(tab, common);
     case 'swarm':
       return swarmTabs.parsePersistedSwarmTab(tab, common);
+    case 'sub_sessions':
+      return subSessionsTabs.parseTab(tab, common);
     case 'artifacts':
       return {
         ...common,
@@ -2852,7 +2869,9 @@ function serializeArtifactPanelTabs(
             id,
             kind: tab.kind,
             title,
+            selectedAt: tab.selectedAt,
             workspaceCwd: tab.workspaceCwd,
+            sessionId: tab.sessionId,
           },
         ];
       case 'trajectory':
@@ -2876,6 +2895,8 @@ function serializeArtifactPanelTabs(
         return [teamTabs.serializePersistedTeamTab(tab)];
       case 'swarm':
         return [swarmTabs.serializePersistedSwarmTab(tab)];
+      case 'sub_sessions':
+        return [subSessionsTabs.serializeTab(tab)];
       case 'artifacts':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'pr':
@@ -3037,6 +3058,26 @@ function readStoredArtifactPanelStates(
   return {};
 }
 
+function desktopPanelStates(
+  states: Record<string, ArtifactPanelPersistedState>,
+) {
+  const result: Record<string, ArtifactPanelPersistedState> = {};
+  for (const [key, state] of Object.entries(states)) {
+    const tabs = state.tabs.filter((tab) =>
+      DESKTOP_PANEL_TAB_KINDS.has(tab.kind),
+    );
+    if (!tabs.length) continue;
+    result[key] = {
+      open: state.open,
+      activeTabId: tabs.some((tab) => tab.id === state.activeTabId)
+        ? state.activeTabId
+        : null,
+      tabs,
+    };
+  }
+  return JSON.stringify({ v: 1, ...result });
+}
+
 function writeStoredArtifactPanelStates(
   key: string,
   states: Record<string, ArtifactPanelPersistedState>,
@@ -3048,7 +3089,9 @@ function writeStoredArtifactPanelStates(
     )) {
       delete states[evictedKey];
     }
-    window.localStorage.setItem(key, JSON.stringify({ v: 1, ...states }));
+    writeUiPreference(key, JSON.stringify({ v: 1, ...states }), () =>
+      desktopPanelStates(states),
+    );
   } catch (error) {
     console.warn('[web-shell] failed to persist right panel state:', error);
   }
@@ -3071,7 +3114,7 @@ function readChatWidthMode(): ChatWidthMode {
 
 function writeChatWidthMode(mode: ChatWidthMode): void {
   try {
-    window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, mode);
+    writeUiPreference(CHAT_WIDTH_STORAGE_KEY, mode);
   } catch {
     // localStorage can be unavailable in private or embedded contexts.
   }
@@ -3941,6 +3984,18 @@ export function App({
   const managedWorkspaceCreationOpenRef = useRef(managedWorkspaceCreationOpen);
   managedWorkspaceCreationOpenRef.current = managedWorkspaceCreationOpen;
   const managedProviderKey = managedAgentProvider?.storageKey;
+  // A snapshot published by the previous provider must not drive the new one.
+  // Only workspaceOrder carries its own scope marker; keeping the rows and
+  // search entries for the one render before the new provider publishes avoids
+  // an empty-sidebar flash, and the group renderers re-check the order scope.
+  const scopedManagedSidebarSnapshot = useMemo(() => {
+    if (!managedSidebarSnapshot) return undefined;
+    const order = managedSidebarSnapshot.workspaceOrder;
+    if (!order || order.scope === managedProviderKey) {
+      return managedSidebarSnapshot;
+    }
+    return { ...managedSidebarSnapshot, workspaceOrder: undefined };
+  }, [managedProviderKey, managedSidebarSnapshot]);
   const [managedWorkspaceCatalog, setManagedWorkspaceCatalog] = useState<{
     providerKey: string;
     workspaces: ManagedAgentWorkspace[];
@@ -4162,6 +4217,7 @@ export function App({
       const preserve =
         options?.exitFoldBand !== true && splitFoldedSidebarRef.current;
       const target = preserve ? sidebarCollapsedRef.current : collapsed;
+      sidebarCollapsedRef.current = target;
       const layout = sidebarLayoutRef.current;
       const root = layout?.getRootNode();
       const focused =
@@ -4620,6 +4676,8 @@ export function App({
         : cwds,
     );
   }, []);
+  const { activeSplitPaneRef, reportActiveSplitPane, deferredTerminalExitRef } =
+    useTerminalShortcutState();
   const [overviewLiveStateWorkspaceCwds, setOverviewLiveStateWorkspaceCwds] =
     useState<readonly string[]>([]);
   const reportOverviewLiveStateWorkspaceCwds = useCallback(
@@ -6488,23 +6546,6 @@ export function App({
     },
     [],
   );
-  const openTerminalTab = useCallback(() => {
-    const id = `terminal:${randomUUID()}`;
-    const count = artifactPanelTabsRef.current.filter(
-      (tab) => tab.kind === 'terminal',
-    ).length;
-    const base = t('terminal.title');
-    const tab: ArtifactPanelTab = {
-      id,
-      kind: 'terminal',
-      title: count === 0 ? base : `${base} (${count + 1})`,
-      workspaceCwd: panelWorkspaceCwd,
-      initialized: true,
-    };
-    setArtifactPanelTabs((tabs) => [...tabs, tab]);
-    setActiveArtifactPanelTabId(tab.id);
-    setArtifactPanelOpen(true);
-  }, [panelWorkspaceCwd, t]);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -8214,8 +8255,8 @@ export function App({
     (tabId: string) => {
       setArtifactPanelTabs((tabs) =>
         tabs.map((tab) =>
-          tab.id === tabId && tab.kind === 'terminal' && !tab.initialized
-            ? { ...tab, initialized: true }
+          tab.id === tabId && tab.kind === 'terminal'
+            ? { ...tab, initialized: true, selectedAt: Date.now() }
             : tab,
         ),
       );
@@ -8237,6 +8278,28 @@ export function App({
       hydrateReviewTurnHistoryTab,
     ],
   );
+  const {
+    createTerminalTab,
+    renameTerminalTab,
+    setTerminalUnavailable,
+    confirmTerminalLive,
+    isTerminalPanelReady,
+    openTerminalTab,
+    canCloseTabs,
+  } = useTerminalTabs({
+    t,
+    tabsRef: artifactPanelTabsRef,
+    activeIdRef: activeArtifactPanelTabIdRef,
+    panelOpen: artifactPanelOpen,
+    panelStateKey,
+    restoredKeyRef: artifactPanelRestoredSessionKeyRef,
+    workspaceCwd: panelWorkspaceCwd,
+    sessionId: connection.sessionId,
+    setTabs: setArtifactPanelTabs,
+    setActiveId: setActiveArtifactPanelTabId,
+    selectTab: selectArtifactPanelTab,
+    setOpen: setArtifactPanelOpen,
+  });
   const sessionAgentTraceSupported =
     connection.capabilities?.features.includes(SESSION_AGENT_TRACE_FEATURE) ===
     true;
@@ -8284,6 +8347,7 @@ export function App({
             }
           }
           artifactPanelStateBySessionRef.current.delete(evictedKey);
+          deferredTerminalExitRef.current.delete(evictedKey);
         }
       }
     }
@@ -8336,6 +8400,7 @@ export function App({
         artifactPanelDeferredPersistedTabsRef.current.get(previousSessionId) ??
         [];
       artifactPanelDeferredPersistedTabsRef.current.delete(previousSessionId);
+      deferredTerminalExitRef.current.move(previousSessionId, nextSessionId);
       if (deferredDraftTabs.length > 0) {
         setBoundedMapEntry(
           artifactPanelDeferredPersistedTabsRef.current,
@@ -8350,13 +8415,25 @@ export function App({
       // next panel change.
       const carriedState = artifactPanelSessionStateRef.current;
       if (carriedState) {
+        const carriedTabs = stampTerminalSessionId(
+          carriedState.tabs,
+          materializedSessionId,
+        );
+        if (carriedTabs !== carriedState.tabs) {
+          artifactPanelTabsRef.current = carriedTabs;
+          artifactPanelSessionStateRef.current = {
+            ...carriedState,
+            tabs: carriedTabs,
+          };
+          setArtifactPanelTabs(carriedTabs);
+        }
         setArtifactPanelWidth(carriedState.width);
         setArtifactPanelFullscreen(artifactPanelFullscreenRef.current);
         artifactPanelPersistedStatesRef.current[nextSessionId] = {
           open: carriedState.open,
           activeTabId: carriedState.activeTabId,
           tabs: mergePersistedArtifactPanelTabs(
-            serializeArtifactPanelTabs(carriedState.tabs),
+            serializeArtifactPanelTabs(carriedTabs),
             deferredDraftTabs,
             previousDraftPersisted?.tabs,
           ),
@@ -8381,19 +8458,13 @@ export function App({
           tab.sessionId === connection.sessionId &&
           sessionAgentTraceSupported),
     );
+    // A new-task panel adopted by its first session survives transcript loading.
     if (
       artifactPanelRestoredSessionKeyRef.current === nextSessionId &&
-      !connection.loadingTranscript &&
-      !newlyAvailableDeferredTab
+      !newlyAvailableDeferredTab &&
+      (!connection.loadingTranscript ||
+        artifactPanelAdoptedSessionRef.current === nextSessionId)
     ) {
-      return;
-    }
-    if (
-      artifactPanelAdoptedSessionRef.current === nextSessionId &&
-      !newlyAvailableDeferredTab
-    ) {
-      // An adopted new-task panel stays untouched through the session's
-      // first load (transcript/artifact flips included).
       return;
     }
     const saveCurrentState = () => {
@@ -8484,6 +8555,7 @@ export function App({
       artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;
     if (!persisted && savedRuntimeTabs.length === 0) {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
+      deferredTerminalExitRef.current.delete(nextSessionId);
       for (const tab of savedState?.tabs ?? []) {
         if (tab.kind === 'terminal') {
           releaseDetachedWebTerminal(
@@ -8503,6 +8575,8 @@ export function App({
       }
       return;
     }
+    // A capability change can restart restoration without changing the key.
+    artifactPanelRestoredSessionKeyRef.current = undefined;
     const deferredPersistedTabs = (persisted?.tabs ?? []).filter(
       (tab) =>
         (tab.kind === 'terminal' && !webTerminalAvailable) ||
@@ -8522,6 +8596,13 @@ export function App({
     } else {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
     }
+    const deferredExits = deferredTerminalExitRef.current;
+    deferredExits.sync(
+      nextSessionId,
+      deferredPersistedTabs,
+      savedState?.tabs,
+      persisted?.tabs,
+    );
     const restoredOpen = savedState?.open ?? persisted?.open ?? false;
     setArtifactPanelRestoring(restoredOpen);
     setSuppressArtifactDockOpenAnimation(restoredOpen);
@@ -8807,7 +8888,12 @@ export function App({
                   return tab.sessionId ? tab : undefined;
                 case 'terminal':
                   return webTerminalAvailable
-                    ? { ...tab, initialized: false }
+                    ? deferredExits.restore(
+                        nextSessionId,
+                        tab,
+                        savedState?.tabs,
+                        connection.sessionId,
+                      )
                     : undefined;
                 case 'trajectory': {
                   if (!tab.sessionId) return undefined;
@@ -8862,6 +8948,13 @@ export function App({
                   return teamTabs.restoreTeamTab(tab, connection.sessionId);
                 case 'swarm':
                   return swarmTabs.restoreSwarmTab(tab, connection.sessionId);
+                case 'sub_sessions':
+                  return subSessionsTabs.restoreTab(tab, {
+                    managedMode: managedModeRef.current,
+                    sessionId: connection.sessionId,
+                    workspaceCwd: connection.workspaceCwd,
+                    lockedWorkspaceCwd: lockedWorkspaceCwdRef.current,
+                  });
                 case 'artifacts':
                   // A stored tab outlives the host's opt-in, like the sibling
                   // restore arms: a host that hides the artifacts header entry
@@ -8895,6 +8988,7 @@ export function App({
       ];
       if (cancelled) return;
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
+      deferredExits.forgetRestored(nextSessionId, mergedRestoredTabs);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       const desiredActiveTabId = dedupedRestored.activeTabId;
@@ -8997,6 +9091,7 @@ export function App({
     panelStateKey,
     supportsTasks,
     resetEmptyArtifactPanel,
+    deferredTerminalExitRef,
     restoreScheduledTaskFromLiveSource,
     rightPanelItems,
     sessionAgentTraceSupported,
@@ -9616,7 +9711,7 @@ export function App({
   }, [artifactPanelOpen, artifactPanelFullscreen]);
   const closeArtifactPanelTabs = useCallback(
     (tabIds: ReadonlySet<string>) => {
-      if (tabIds.size === 0) return;
+      if (!tabIds.size || !canCloseTabs(tabIds)) return;
       for (const tab of artifactPanelTabsRef.current) {
         if (tabIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
@@ -9638,10 +9733,10 @@ export function App({
             nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
           setActiveArtifactPanelTabId(nextActive.id);
           const activatedTabs =
-            nextActive.kind === 'terminal' && !nextActive.initialized
+            nextActive.kind === 'terminal'
               ? nextTabs.map((tab) =>
                   tab.id === nextActive.id
-                    ? { ...tab, initialized: true }
+                    ? { ...tab, initialized: true, selectedAt: Date.now() }
                     : tab,
                 )
               : nextTabs;
@@ -9662,6 +9757,7 @@ export function App({
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,
       resetEmptyArtifactPanel,
+      canCloseTabs,
     ],
   );
   const closeArtifactPanelTab = useCallback(
@@ -11824,9 +11920,12 @@ export function App({
   // Sessions to seed the split view with (e.g. the selection from the overview).
   const [splitSessionIds, setSplitSessionIds] = useState<string[]>([]);
   const [outerSplitPanePending, setOuterSplitPanePending] = useState(false);
+  const splitPendingSessionIdsRef = useRef<string[]>([]);
   const handleSplitPendingPanesChange = useCallback(
-    (ids: string[]) =>
-      setOuterSplitPanePending(ids.includes(connection.sessionId ?? '')),
+    (ids: string[]) => {
+      splitPendingSessionIdsRef.current = ids;
+      setOuterSplitPanePending(ids.includes(connection.sessionId ?? ''));
+    },
     [connection.sessionId],
   );
   // False until the split bootstrap has decided whether a split view is
@@ -12020,6 +12119,18 @@ export function App({
     if (managedAgentProvider)
       saveManagedSelection(managedMode, managedSessionId);
   }, [managedAgentProvider, managedMode, managedSessionId]);
+  const managedTools = useAppManagedToolsState({
+    managedMode,
+    managedAgentProvider,
+    managedProviderKey,
+    managedSessionId,
+    managedWorkspaceId,
+    managedSidebarSnapshot,
+    managedWorkspaceCatalog,
+    projectFeaturesAvailable,
+    workspaceArtifactLibraryAvailable,
+  });
+  const { activeManagedToolContext, artifactsPageAvailable } = managedTools;
   const chatActive =
     !managedMode &&
     !activePanel &&
@@ -12144,7 +12255,8 @@ export function App({
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      if (panel !== activePanelRef.current && !canLeaveRef.current()) return;
+      if (panel !== activePanelRef.current && !canLeaveRef.current())
+        return false;
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       const currentNavigation = navigationRef.current;
@@ -12162,6 +12274,7 @@ export function App({
           pendingCustomPanelRef,
         );
       }
+      return true;
     },
     [showChat],
   );
@@ -12191,8 +12304,7 @@ export function App({
       ...hostCustomization,
       modelPicker: {
         onManageModels: ({ workspaceCwd }) => {
-          setSettingsWorkspaceCwd(workspaceCwd);
-          handleOpenModelSettings();
+          if (handleOpenModelSettings()) setSettingsWorkspaceCwd(workspaceCwd);
         },
         ...hostCustomization.modelPicker,
       },
@@ -12210,7 +12322,7 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
-      if (!canLeaveRef.current()) return;
+      if (!canLeaveRef.current()) return false;
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
       // Route through showChat so leaving the cockpit strips its ?view=cockpit
@@ -12220,6 +12332,7 @@ export function App({
       if (!navigationRef.current) showChat();
       setMainView(view);
       navigationRef.current?.openPage(page);
+      return true;
     },
     [showChat],
   );
@@ -12228,12 +12341,13 @@ export function App({
     [openFullPage],
   );
   const openWorkflows = useCallback(() => {
-    if (!projectFeaturesAvailable || !workflowsEnabled) return;
-    if (!canLeaveRef.current()) return;
+    if (!projectFeaturesAvailable || !workflowsEnabled) return false;
+    if (!canLeaveRef.current()) return false;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     showChat();
     setMainView('workflows');
+    return true;
   }, [projectFeaturesAvailable, showChat, workflowsEnabled]);
   useEffect(() => {
     if (
@@ -12263,27 +12377,20 @@ export function App({
     }
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
-    if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
-    if (!canLeaveRef.current()) return;
+    if (!artifactsPageAvailable) return false;
+    if (!canLeaveRef.current()) return false;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
     if (!navigationRef.current) showChat();
     setMainView('artifacts');
     navigationRef.current?.openPage('artifacts');
-  }, [projectFeaturesAvailable, showChat, workspaceArtifactLibraryAvailable]);
+    return true;
+  }, [artifactsPageAvailable, showChat]);
   useEffect(() => {
-    if (
-      mainView === 'artifacts' &&
-      (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable)
-    ) {
+    if (mainView === 'artifacts' && !artifactsPageAvailable) {
       showChat();
     }
-  }, [
-    mainView,
-    projectFeaturesAvailable,
-    showChat,
-    workspaceArtifactLibraryAvailable,
-  ]);
+  }, [artifactsPageAvailable, mainView, showChat]);
   const returnToChat = useCallback(() => {
     if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
       if (pendingCustomPanelRef.current) closePanel();
@@ -12327,11 +12434,11 @@ export function App({
         sidebarPrimaryNav.items.some((item) => {
           if (item === 'newTask') return false;
           if (item === 'managed') return externalManagedAgentAvailable;
+          if (item === 'artifacts') return artifactsPageAvailable;
           if (!projectFeaturesAvailable) return false;
           if (item === 'live') return sidebarOptions.showLive;
           if (item === 'workflows') return workflowsEnabled;
           if (item === 'prWatches') return prWatchesAvailable;
-          if (item === 'artifacts') return workspaceArtifactLibraryAvailable;
           return true;
         }),
     );
@@ -12534,10 +12641,11 @@ export function App({
         ? settingsAvailable &&
           hostSidebar?.footer !== false &&
           (hostSidebar?.footer?.items?.includes('settings') ?? true)
-        : (projectFeaturesAvailable &&
+        : ((projectFeaturesAvailable ||
+            (page === 'artifacts' && artifactsPageAvailable)) &&
             (page !== 'live' || liveSidebarEnabled) &&
             (page !== 'pr-watches' || prWatchesAvailable) &&
-            (page !== 'artifacts' || workspaceArtifactLibraryAvailable) &&
+            (page !== 'artifacts' || artifactsPageAvailable) &&
             (page !== 'channel-events' || channelEventsRouteAllowed) &&
             (hostSidebar?.primaryNav?.items?.some((item) =>
               page === 'channel-events'
@@ -12590,7 +12698,7 @@ export function App({
     visibleNavigationPage,
     liveSidebarEnabled,
     prWatchesAvailable,
-    workspaceArtifactLibraryAvailable,
+    artifactsPageAvailable,
     channelEventsRouteAllowed,
     workspaceCapabilitiesReady,
   ]);
@@ -12749,9 +12857,9 @@ export function App({
         // No classification can start past this guard, so the split decision
         // is final here: settle so pane-bound reclaim is not stranded.
         setSplitViewSettled(true);
-        return;
+        return false;
       }
-      if (!canLeaveRef.current()) return;
+      if (!canLeaveRef.current()) return false;
       if (explicitReturnTarget !== undefined) {
         splitReturnTargetRef.current = explicitReturnTarget;
       } else if (
@@ -12785,7 +12893,7 @@ export function App({
         );
         setMainView('split');
         setSplitViewSettled(true);
-        return;
+        return true;
       }
       void sanitizeSplitSessionIds(requested).then((result) => {
         settlePendingSplitOpen(generation);
@@ -12815,6 +12923,7 @@ export function App({
         setSplitSessionIds(result.kept);
         setMainView('split');
       });
+      return true;
     },
     [
       beginSplitClassification,
@@ -12851,23 +12960,28 @@ export function App({
   const requestSplitWithIds = useCallback(
     (ids: string[]) => {
       if (externalSplitControlled) {
-        onSplitSessionIdsChangeRef.current?.(ids);
-      } else {
-        openSplitView(ids);
+        const notify = onSplitSessionIdsChangeRef.current;
+        if (!notify) return false;
+        if (!canLeaveRef.current()) return false;
+        notify(ids);
+        return true;
       }
+      return openSplitView(ids);
     },
     [externalSplitControlled, openSplitView],
   );
   const requestOpenSplitView = useCallback(() => {
-    if (!projectFeaturesAvailable) return;
-    if (!externalSplitControlled) {
-      openSplitView();
-      return;
-    }
-    if (!workspaceContextActive && splitSessionIds.length === 0) return;
+    if (!projectFeaturesAvailable) return false;
+    if (!externalSplitControlled) return openSplitView();
+    if (!workspaceContextActive && splitSessionIds.length === 0) return false;
+    const notify = onSplitSessionIdsChangeRef.current;
+    if (!notify) return false;
     const requested =
       splitSessionIds.length > 0 ? splitSessionIds : splitSeedIds();
-    onSplitSessionIdsChangeRef.current?.(requested);
+    if (!requested.length) return false;
+    if (!canLeaveRef.current()) return false;
+    notify(requested);
+    return true;
   }, [
     externalSplitControlled,
     openSplitView,
@@ -12956,16 +13070,21 @@ export function App({
         splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
         true,
       );
+      const notify = onSplitSessionIdsChangeRef.current;
+      if (externalSplitControlled && !notify) return false;
       if (!externalSplitControlled) {
         setSplitSessionIds(sessionIds);
       }
-      onSplitSessionIdsChangeRef.current?.(sessionIds);
+      notify?.(sessionIds);
+      return true;
     },
     [closeUsageTabs, externalSplitControlled],
   );
   const addSessionToSplitView = useCallback(
     (sessionId: string) => {
-      if (!isLargeScreen || !projectFeaturesAvailable) return;
+      if (!isLargeScreen || !projectFeaturesAvailable) return false;
+      if (externalSplitControlled && !onSplitSessionIdsChangeRef.current)
+        return false;
       const pending = pendingSplitOpenRef.current;
       // Only merge an opening request that navigation has not superseded.
       const previous =
@@ -12978,20 +13097,24 @@ export function App({
         previous &&
         (previous.includes(sessionId) || previous.length >= MAX_SPLIT_PANES)
       ) {
-        return;
+        return false;
       }
-      closeMobileDrawer();
       if (mainView === 'split' && previous) {
-        handleSplitPanesChange([...previous, sessionId]);
-        return;
+        if (!canLeaveRef.current()) return false;
+        if (!handleSplitPanesChange([...previous, sessionId])) return false;
+        closeMobileDrawer();
+        return true;
       }
       const requested = Array.from(
         new Set([...(previous ?? splitSeedIds()), sessionId]),
       );
-      requestSplitWithIds(requested);
+      if (!requestSplitWithIds(requested)) return false;
+      closeMobileDrawer();
+      return true;
     },
     [
       closeMobileDrawer,
+      externalSplitControlled,
       handleSplitPanesChange,
       isLargeScreen,
       mainView,
@@ -13232,13 +13355,18 @@ export function App({
       openPanel('sessions');
     }
   }, [notifyControlledSplitClose, openPanel, returnToChat]);
-  const { canOpenLocalControlSettings, canOpenDaemonStatus } =
-    resolveSettingsCrossLinkGates({
-      settingsAvailable,
-      managedMode,
-      hostFooter: hostSidebar?.footer,
-      settingsPresentation,
-    });
+  const {
+    canOpenLocalControlSettings,
+    canOpenDaemonStatus,
+    canAddModelInSettings,
+    canOpenModelManagement,
+  } = resolveSettingsCrossLinkGates({
+    settingsAvailable,
+    managedMode,
+    hostFooter: hostSidebar?.footer,
+    settingsPresentation,
+    allowAddModel: modelManagementPolicy.allowAdd,
+  });
   // Built-in per-pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -20310,13 +20438,11 @@ export function App({
         sessionActions.refreshModels(undefined, { reloadProviders: false }),
       navigateToMessage,
       openSplitView: () => {
-        closeMobileDrawer();
-        requestOpenSplitView();
+        if (requestOpenSplitView()) closeMobileDrawer();
       },
       openSessionOverview: () => {
         if (!projectFeaturesAvailable) return;
-        closeMobileDrawer();
-        openPanel('sessions');
+        if (openPanel('sessions')) closeMobileDrawer();
       },
       openSessionDrawer,
       createNewSession: () => createNewSession({ kind: 'global' }),
@@ -20373,6 +20499,7 @@ export function App({
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
+      onRestoreAccepted?: () => void,
     ) => {
       if (!canLeaveRef.current()) return;
       // Suppress the generation bump for the jump's own load so a rejection
@@ -20444,7 +20571,7 @@ export function App({
       // Explicit navigation cancels any pending shrink-fold split restore.
       splitFoldedByShrinkRef.current = false;
       try {
-        await sessionActions.loadSession(sessionId, {
+        const loading = sessionActions.loadSession(sessionId, {
           workspaceCwd:
             targetContext?.kind === 'workspace'
               ? targetContext.cwd
@@ -20455,6 +20582,9 @@ export function App({
           artifactCountHint,
           ...(restoredSession ? { restoredSession } : {}),
         });
+        // loadSession owns cleanup even when its promise later rejects.
+        onRestoreAccepted?.();
+        await loading;
         if (
           sessionOpenInvocationRef.current === invocation &&
           pendingSessionContextRef.current === targetContext
@@ -20623,13 +20753,17 @@ export function App({
     ],
   );
 
+  const restoredSubmitRef = RetainedUi.useRetainedSubmitRef();
   const retainedWorktree = RetainedUi.useAppRetainedWorktree(
     sessionOpenInvocationRef,
     navigation?.historyRevision,
     navigationRef,
-    (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
+    { t, setOverloadRefusal, pushToast },
     currentSessionSummary,
+    restoredSubmitRef,
+    sessionWriteBlocked,
   );
+  const finishOverview = RetainedUi.useOverviewOpen(t, pushToast, reportError);
 
   const retrySessionPreview = () => {
     const { sessionId, workspaceCwd, sessionContext } = connection;
@@ -20925,7 +21059,7 @@ export function App({
       workspaceCwd?: string,
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
-      options?: { historyMode?: 'replace' },
+      options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
     ) => {
       setManagedHome(false);
       splitClassificationGenerationRef.current += 1;
@@ -20964,25 +21098,27 @@ export function App({
         workspaceCwd === undefined && currentContext?.kind !== 'workspace'
           ? currentContext
           : undefined;
-      void loadSidebarSession(
-        sessionId,
-        workspaceCwd,
-        explicitContext ?? inheritedContext,
-        undefined,
-        restoredSession,
-        options?.historyMode,
-      ).catch((error: unknown) => {
-        reportError(error, 'Failed to open session');
-      });
+      return finishOverview(
+        loadSidebarSession(
+          sessionId,
+          workspaceCwd,
+          explicitContext ?? inheritedContext,
+          undefined,
+          restoredSession,
+          options?.historyMode,
+          options?.onRestoreAccepted,
+        ),
+        options?.onRestoreAccepted,
+      );
     },
     [
       closeMobileDrawer,
       closePanel,
+      finishOverview,
       loadSidebarSession,
       mainView,
       notifyControlledSplitClose,
       resumeChatBottomFollow,
-      reportError,
       showChat,
     ],
   );
@@ -25390,6 +25526,7 @@ export function App({
     null,
   );
   useDaemonPromptSettled((event) => {
+    if (event.queued) return;
     const takeBack = cancelledPromptTakeBackRef.current;
     if (
       !takeBack ||
@@ -25809,13 +25946,14 @@ export function App({
   );
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
-      if (item.disabled) return;
-      if (item.renderContent && !canLeaveRef.current()) return;
+      if (item.disabled) return false;
+      if (item.renderContent && !canLeaveRef.current()) return false;
       closeMobileDrawer();
       if (item.renderContent) {
         openCustomSidebarPanel(item.id);
       }
       item.onClick?.();
+      return true;
     },
     [closeMobileDrawer, openCustomSidebarPanel],
   );
@@ -25858,12 +25996,14 @@ export function App({
     onActiveCustomSidebarItemChange?.(activeCustomPanelId);
   }, [activeCustomPanelId, onActiveCustomSidebarItemChange]);
   const openSessionsOverviewFromSidebar = useCallback(() => {
+    if (!openPanel('sessions')) return false;
     closeMobileDrawer();
-    openPanel('sessions');
+    return true;
   }, [closeMobileDrawer, openPanel]);
   const openSplitViewFromSidebar = useCallback(() => {
+    if (!openSplitView()) return false;
     closeMobileDrawer();
-    openSplitView();
+    return true;
   }, [closeMobileDrawer, openSplitView]);
   // The sidebar buttons' own availability gates, passed to WebShellSidebar
   // below and shared with the view hotkeys; the rail table reads the same
@@ -25891,69 +26031,29 @@ export function App({
   const splitViewHotkeyAvailable =
     canOpenSplitView && sidebarFooterItems.includes('splitView');
 
-  useEffect(() => {
-    // View navigation hotkeys (#13175): Cmd/Ctrl+Shift+O presses the Session
-    // Overview button, Cmd/Ctrl+\ the Split View button. Match the physical
-    // key (e.code) rather than the produced character so the chords work on
-    // non-QWERTY layouts; ISO keyboards report the key that types "\" as
-    // IntlBackslash. Capture phase, so the chords also work while the
-    // composer has focus.
-    const onViewShortcut = (e: KeyboardEvent) => {
-      if (e.repeat || e.isComposing) return;
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      let open: (() => void) | undefined;
-      if (e.shiftKey && e.code === 'KeyO') {
-        if (sessionsOverviewHotkeyAvailable) {
-          open = openSessionsOverviewFromSidebar;
-        }
-      } else if (
-        !e.shiftKey &&
-        (e.code === 'Backslash' || e.code === 'IntlBackslash')
-      ) {
-        if (splitViewHotkeyAvailable) {
-          open =
-            mainViewRef.current === 'split' && activePanelRef.current === null
-              ? handleSplitExit
-              : openSplitViewFromSidebar;
-        }
-      }
-      if (!open) return;
-      // Covering surfaces keep the keyboard: a shell modal or a host
-      // interaction block (both in modalDialogOpen), the docked fullscreen
-      // artifact panel, a component-owned modal (dialog, confirm, drawer),
-      // and the web terminal.
-      if (modalDialogOpen || artifactPanelFullscreen) return;
-      if (isWebTerminalTarget(e)) return;
-      // Other editable targets — Session Overview search, session rename,
-      // settings inputs, the Live shortcut recorder — must not have the view
-      // yanked away while the user is typing, matching the codebase's
-      // isEditableTarget convention. The composer stays exempt: the chords
-      // produce no text there (issue #13175). Shadow-DOM portal hosts
-      // retarget the event to the host element, so resolve the real target.
-      const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (
-        isEditableTarget(target) &&
-        !target?.closest('[data-web-shell-composer-editor]')
-      ) {
-        return;
-      }
-      if (hasOpenModalSurface(portalRoot)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      open();
-    };
-    window.addEventListener('keydown', onViewShortcut, true);
-    return () => window.removeEventListener('keydown', onViewShortcut, true);
-  }, [
-    artifactPanelFullscreen,
-    handleSplitExit,
+  useViewShortcuts({
+    webTerminalAvailable,
+    managedModeRef,
     modalDialogOpen,
+    activePanelRef,
+    mainViewRef,
+    pendingApproval,
+    isTerminalPanelReady,
+    artifactPanelOpenRef,
+    artifactPanelTabsRef,
+    activeArtifactPanelTabIdRef,
+    activeSplitPaneRef,
+    splitPendingSessionIdsRef,
+    artifactPanelFullscreen,
+    closeArtifactPanel,
+    openTerminalTab,
+    handleSplitExit,
     openSessionsOverviewFromSidebar,
     openSplitViewFromSidebar,
     portalRoot,
     sessionsOverviewHotkeyAvailable,
     splitViewHotkeyAvailable,
-  ]);
+  });
 
   const resetEscapeState = useCallback(() => {
     escArmedActionRef.current = null;
@@ -26811,8 +26911,7 @@ export function App({
       canAdd:
         modelDialogMode !== null &&
         settingsDialogKeyRef.current === `${modelDialogMode}Model` &&
-        modelManagementPolicy.allowAdd &&
-        isItemVisible('builtin:model-management', settingsPresentation) &&
+        canAddModelInSettings &&
         isSettingVisible(settingsDialogKeyRef.current, settingsPresentation),
     });
 
@@ -27257,9 +27356,31 @@ export function App({
       ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
   }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
-  const parentOverview = useParentSubSessionOverview(
+  const openSubSessionsOverviewTab = useCallback(
+    (tab: subSessionsTabs.TabData) => {
+      setArtifactPanelTabs((tabs) => subSessionsTabs.upsertTab(tabs, tab));
+      setActiveArtifactPanelTabId(tab.id);
+      if (!artifactPanelOpenRef.current)
+        setArtifactPanelWidth(getDefaultReviewPanelWidth());
+      setArtifactPanelOpen(true);
+    },
+    [getDefaultReviewPanelWidth],
+  );
+  const parentOverview = subSessionsTabs.useParentSubSessionOverview(
     managedMode,
     lockedWorkspaceCwd,
+    {
+      tabs: artifactPanelTabs,
+      open: artifactPanelOpen,
+      dockedOpen: artifactPanelOpen && !useFloatingArtifactPanel,
+      openTab: openSubSessionsOverviewTab,
+      closeTab: closeArtifactPanelTab,
+      triggerRef: artifactPanelTriggerRef,
+      onReturnFocus: handleReturnToEditor,
+      panelKeyMatchesSession:
+        artifactPanelSessionIdRef.current === panelStateKey,
+    },
+    t('environment.subSessions'),
   );
   const composerSubSessionFleet = useMemo(
     () => ({
@@ -27459,6 +27580,7 @@ export function App({
       submitAgentChat,
     ],
   );
+  restoredSubmitRef.current = submitComposerInput;
   const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
     sessionId: connection.sessionId,
     runs: sessionAgentRuns.runs,
@@ -28416,26 +28538,51 @@ export function App({
     drawer: isCoarsePointer || !isLargeScreen || !canDockArtifactPanel,
     fullscreen: artifactPanelFullscreen,
   });
+  const sessionReadyForWrites =
+    connected &&
+    !connection.catchingUp &&
+    !sessionWriteBlocked &&
+    !connection.runtimeStopped &&
+    !pendingSessionContext &&
+    !sidebarSwitchingSessionId;
+  const reportSessionId = connection.sessionId;
+  const sessionReport = useSessionReport(
+    !managedMode &&
+      connection.sessionContext?.kind !== 'standalone' &&
+      reportSessionId &&
+      panelWorkspaceCwd &&
+      panelWorkspaceCwd === activeWorkspaceCwd &&
+      activeWorkspaceTrusted &&
+      workspace.client?.sessionReport &&
+      chatHeaderItems.includes('sessionReport')
+      ? {
+          api: workspace.client.sessionReport,
+          sessionId: reportSessionId,
+          cwd: panelWorkspaceCwd,
+          isCurrent: () =>
+            connectionRef.current.sessionId === reportSessionId &&
+            connectionRef.current.workspaceCwd === panelWorkspaceCwd,
+        }
+      : undefined,
+    !sessionReadyForWrites,
+    !chatActive || projectHooksApprovalActive,
+  );
+  const openHeaderReport = sessionReport.openFromHeader;
+  const tableActionsEnabled =
+    sessionReadyForWrites &&
+    !activePanel &&
+    !composerUnavailable &&
+    !showMissingSessionState &&
+    !projectHooksApprovalActive &&
+    (!workspaceContextActive || panelWorkspaceCwd === composerWorkspaceCwd);
   const tableComposer: TableComposer | undefined =
     !managedMode && mainView === 'chat' && panelStateKey
       ? {
           scope: panelStateKey,
           analysis: analysis.chat,
+          openReport: tableActionsEnabled ? sessionReport.open : undefined,
           editor: editorRef,
-          enabled:
-            connected &&
-            !activePanel &&
-            !composerUnavailable &&
-            !composerShellMode &&
-            !pendingSessionContext &&
-            !sidebarSwitchingSessionId &&
-            !connection.loadingTranscript &&
-            !connection.catchingUp &&
-            !connection.runtimeStopped &&
-            !showMissingSessionState &&
-            !projectHooksApprovalActive &&
-            (!workspaceContextActive ||
-              panelWorkspaceCwd === composerWorkspaceCwd),
+          enabled: tableActionsEnabled && !composerShellMode,
           isCurrent: sessionOwnerGuard.capture().isCurrent,
           reveal: expandMobileComposerIfCollapsed,
         }
@@ -28494,6 +28641,25 @@ export function App({
     error: artifactsError,
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
+    onTerminalUnavailable: setTerminalUnavailable,
+    onTerminalLive: confirmTerminalLive,
+    onOpenTerminal: webTerminalAvailable
+      ? () =>
+          applyPanelTerminalTarget(
+            mainView,
+            activeSplitPaneRef.current,
+            openTerminalTab,
+          )
+      : undefined,
+    onCreateTerminal: webTerminalAvailable
+      ? () =>
+          applyPanelTerminalTarget(
+            mainView,
+            activeSplitPaneRef.current,
+            createTerminalTab,
+          )
+      : undefined,
+    onRenameTerminal: webTerminalAvailable ? renameTerminalTab : undefined,
     onOpenFilePreview: openFilePreview,
     onOpenMemoryFile: openMemoryFilePreview,
     onOpenFiles: filesAvailable ? openFilesPanel : undefined,
@@ -28545,6 +28711,7 @@ export function App({
       : undefined,
     items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
+    sideTaskLiveStateEnabled: daemonAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
@@ -28621,6 +28788,15 @@ export function App({
     workflow: goalStagesWorkflow.panelWorkflow,
     teamPanelMessages: toolActivityMessages,
     onOpenTeamMemberSession: openSessionPanel,
+    subSessionsOverview: {
+      tasks: subSessions.tasks,
+      refresh: () => setSubSessionTasksRefresh((n) => n + 1),
+      workspaceCwd: lockedWorkspaceCwd,
+      managedMode,
+      onOpenSession: handleOpenSessionFromOverview,
+      onOpenSessionInPanel: openSubSessionInPanel,
+      focusRequestRef: parentOverview.focusRequestRef,
+    },
     onImageIngestionNotice: pushToast,
     deferSubagentMount,
     onClose: closeArtifactPanel,
@@ -29170,6 +29346,11 @@ export function App({
             }}
             initialFocusRef={focusRefs.headingRef}
             onSettingsDirtyChange={onSettingsDirtyChange}
+            onOpenModelSettings={
+              standalone && projectFeaturesAvailable && canOpenModelManagement
+                ? handleOpenModelSettings
+                : undefined
+            }
           />
         );
       case 'sessions':
@@ -29297,6 +29478,7 @@ export function App({
           })}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          {sessionReport.editor}
           <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
@@ -29907,7 +30089,7 @@ export function App({
                   containerWidth={sidebarLayoutWidth}
                   activePage={sidebarPage}
                   onOpenHome={() => {
-                    if (!canLeaveRef.current()) return;
+                    if (!canLeaveRef.current()) return false;
                     // No handleSidebarCollapsedChange here in the general
                     // case: the rail's openNavigation already restores the
                     // column when it is actually collapsed, and writing from
@@ -29930,15 +30112,15 @@ export function App({
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() => {
+                    if (!openPanel('settings')) return false;
                     closeMobileDrawer();
-                    openPanel('settings');
                   }}
                   commandPalette={appCommandPalette}
                   onOpenLive={
                     liveSidebarEnabled
                       ? () => {
+                          if (!openPanel('live')) return false;
                           closeMobileDrawer();
-                          openPanel('live');
                           // Leaving split view for a section column restores
                           // the rail column just like the Home entry does.
                           if (splitFoldedSidebarRef.current) {
@@ -29953,24 +30135,24 @@ export function App({
                   onOpenAgents={
                     collaborationAvailable
                       ? (view = 'agents') => {
+                          if (!openPanel('agents')) return false;
                           setAgentsNav((current) => ({
                             view,
                             request: current.request + 1,
                           }));
                           closeMobileDrawer();
                           setAgentsCreateScope(null);
-                          openPanel('agents');
                         }
                       : undefined
                   }
                   onOpenPlugins={() => {
+                    if (!openPanel('plugins')) return false;
                     setPluginInitialTab('extensions');
                     closeMobileDrawer();
-                    openPanel('plugins');
                   }}
                   onOpenChannels={() => {
+                    if (!openPanel('channels')) return false;
                     closeMobileDrawer();
-                    openPanel('channels');
                     if (
                       splitFoldedSidebarRef.current &&
                       channelSidebarEnabled
@@ -29983,19 +30165,19 @@ export function App({
                   onOpenChannelEvents={
                     channelNavigationEnabled
                       ? () => {
+                          if (!openPanel('channel-events')) return false;
                           closeMobileDrawer();
-                          openPanel('channel-events');
                         }
                       : undefined
                   }
                   onOpenEventInbox={() => {
+                    if (!openPanel('event-inbox')) return false;
                     closeMobileDrawer();
-                    openPanel('event-inbox');
                   }}
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
-                          if (!canLeaveRef.current()) return;
+                          if (!canLeaveRef.current()) return false;
                           closeMobileDrawer();
                           closePanel();
                           setManagedHome(true);
@@ -30005,22 +30187,22 @@ export function App({
                   }
                   onOpenDaemonStatus={handleOpenDaemonStatus}
                   onOpenScheduledTasks={() => {
+                    if (!openScheduledTasks()) return false;
                     closeMobileDrawer();
-                    openScheduledTasks();
                   }}
                   onOpenWorkflows={() => {
+                    if (!openWorkflows()) return false;
                     closeMobileDrawer();
-                    openWorkflows();
                   }}
                   onOpenGoals={() => {
+                    if (!openGoals()) return false;
                     closeMobileDrawer();
-                    openGoals();
                   }}
-                  {...(workspaceArtifactLibraryAvailable
+                  {...(artifactsPageAvailable
                     ? {
                         onOpenArtifacts: () => {
+                          if (!openArtifacts()) return false;
                           closeMobileDrawer();
-                          openArtifacts();
                         },
                       }
                     : {})}
@@ -30070,12 +30252,12 @@ export function App({
                   // every mode, so the badge has to count them here too.
                   daemonIssues={daemonIssues}
                   onInspectOverload={() => {
+                    if (!openPanel('status')) return false;
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
                       tab: 'metrics',
                       key: prev.key + 1,
                     }));
-                    openPanel('status');
                   }}
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
@@ -30097,12 +30279,12 @@ export function App({
                   }
                   showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
+                    if (!openPanel('status')) return false;
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
                       tab: 'overview',
                       key: prev.key + 1,
                     }));
-                    openPanel('status');
                   }}
                   onOverloadRefused={() => {
                     pushToast(
@@ -30138,7 +30320,9 @@ export function App({
                   }
                   managedWorkspaceImport={managedImport.sidebarActions}
                   managedSidebarSnapshot={
-                    managedAgentProvider ? managedSidebarSnapshot : undefined
+                    managedAgentProvider
+                      ? scopedManagedSidebarSnapshot
+                      : undefined
                   }
                   onManagedHostFiltersChange={
                     managedAgentProvider
@@ -30308,41 +30492,34 @@ export function App({
                   lockedWorkspace={sidebarOptions.lockedWorkspace}
                   workspaceOverview={sidebarOptions.workspaceOverview}
                   onOpenWorkspaceManagement={(target, workspaceCwd) => {
-                    closeMobileDrawer();
                     if (
                       target === 'mcp' ||
                       target === 'skills' ||
                       target === 'extensions'
                     ) {
+                      if (!openPanel('plugins')) return;
                       setPluginInitialTab(target);
                       setPluginWorkspaceCwd(workspaceCwd);
                       setPluginNavigationRequest((n) => (n ?? 0) + 1);
-                      openPanel('plugins');
-                      return;
-                    }
-                    if (target === 'channels') {
+                    } else if (target === 'channels') {
+                      if (!openPanel('channels')) return;
                       channelNav.setChannelsWorkspaceCwd(workspaceCwd);
                       channelNav.setChannelsNavigationRequest((n) => (n ?? 0) + 1);
-                      openPanel('channels');
-                      return;
-                    }
-                    if (target === 'settings') {
+                    } else if (target === 'settings') {
+                      if (!openPanel('settings')) return;
                       setSettingsWorkspaceCwd(workspaceCwd);
-                      openPanel('settings');
-                      return;
-                    }
-                    if (target === 'context') {
+                    } else if (target === 'context') {
                       setMemoryDialogWorkspaceCwd(workspaceCwd);
                       setShowMemoryDialog(true);
-                      return;
-                    }
-                    if (target === 'hooks') {
+                    } else if (target === 'hooks') {
                       setHooksDialogWorkspaceCwd(workspaceCwd);
                     }
+                    closeMobileDrawer();
                   }}
                   onOpenWorkspacesOverview={() => {
+                    if (!openPanel('workspaces')) return false;
                     closeMobileDrawer();
-                    openPanel('workspaces');
+                    return true;
                   }}
                   onNewWorktreeSession={handleNewWorktreeSession}
                   branding={sidebarOptions.branding}
@@ -30469,6 +30646,7 @@ export function App({
                                 ),
                             }
                           : {}),
+                        onOpenReport: openHeaderReport,
                         ...artifactsHeaderEntry,
                         scheduledTaskCount:
                           scheduledTasksHeaderItemVisible
@@ -30611,6 +30789,7 @@ export function App({
                               )
                           : undefined
                       }
+                      onOpenReport={openHeaderReport}
                       onOpenTokenUsage={
                         tokenUsageHeaderItemVisible && connection.sessionId
                           ? () =>
@@ -30834,15 +31013,18 @@ export function App({
                       }
                       primaryWorkspaceCwd={workspace.capabilities?.workspaceCwd}
                       lockedWorkspace={lockedWorkspaceCapability}
+                      activeManagedContext={activeManagedToolContext}
                       currentSession={
-                        currentSessionSummary
-                          ? {
-                              ...currentSessionSummary,
-                              hasActivePrompt:
-                                currentSessionSummary.hasActivePrompt === true ||
-                                sessionHasActivePrompt,
-                            }
-                          : undefined
+                        managedMode
+                          ? undefined
+                          : currentSessionSummary
+                            ? {
+                                ...currentSessionSummary,
+                                hasActivePrompt:
+                                  currentSessionSummary.hasActivePrompt ===
+                                    true || sessionHasActivePrompt,
+                              }
+                            : undefined
                       }
                       currentSessionSchedulingAvailable={workspace.capabilities?.features?.includes(
                         'scheduled_task_session_reuse',
@@ -30881,37 +31063,41 @@ export function App({
                       onTaskDeleted={(task) =>
                         confirmDurableTaskDeletedRef.current(task)
                       }
-                      onCreateViaChat={() => {
-                        // Start a FRESH session and jump to it so the task-
-                        // creation chat doesn't pile onto the current
-                        // conversation, then prime the composer so the user can
-                        // describe the task in natural language; the agent
-                        // creates it via its cron_create tool. Focus is deferred
-                        // so the new session's composer is mounted/visible first.
-                        const targetCwd =
-                          resolveWorkspaceMaintenanceTargetCwd();
-                        if (!targetCwd) return;
-                        void createNewSession({
-                          kind: 'workspace',
-                          cwd: targetCwd,
-                        }).then((created) => {
-                          // If the new session couldn't be started,
-                          // createNewSession already surfaced the error — do NOT
-                          // prime the (still-current) session with the task
-                          // starter, which would land in the wrong conversation.
-                          if (!created) return;
-                          onSessionIdChange?.(undefined);
-                          expandMobileComposerIfCollapsed();
-                          window.setTimeout(() => {
-                            expandMobileComposerIfCollapsed();
-                            editorRef.current?.insertText(
-                              t('scheduledTasks.chatStarter'),
-                              { mode: 'replace' },
-                            );
-                            editorRef.current?.focus();
-                          }, 0);
-                        });
-                      }}
+                      onCreateViaChat={
+                        managedMode
+                          ? undefined
+                          : () => {
+                              // Start a FRESH session and jump to it so the task-
+                              // creation chat doesn't pile onto the current
+                              // conversation, then prime the composer so the user can
+                              // describe the task in natural language; the agent
+                              // creates it via its cron_create tool. Focus is deferred
+                              // so the new session's composer is mounted/visible first.
+                              const targetCwd =
+                                resolveWorkspaceMaintenanceTargetCwd();
+                              if (!targetCwd) return;
+                              void createNewSession({
+                                kind: 'workspace',
+                                cwd: targetCwd,
+                              }).then((created) => {
+                                // If the new session couldn't be started,
+                                // createNewSession already surfaced the error — do NOT
+                                // prime the (still-current) session with the task
+                                // starter, which would land in the wrong conversation.
+                                if (!created) return;
+                                onSessionIdChange?.(undefined);
+                                expandMobileComposerIfCollapsed();
+                                window.setTimeout(() => {
+                                  expandMobileComposerIfCollapsed();
+                                  editorRef.current?.insertText(
+                                    t('scheduledTasks.chatStarter'),
+                                    { mode: 'replace' },
+                                  );
+                                  editorRef.current?.focus();
+                                }, 0);
+                              });
+                            }
+                      }
                       onOpenSession={(sessionId, workspaceCwd) => {
                         // The task's bound session IS its run history — switch
                         // to the chat view and load that session's transcript,
@@ -31041,12 +31227,16 @@ export function App({
                             : undefined
                         }
                         defaultWorkspaceCwd={defaultAutofixWorkspaceCwd}
+                        primaryWorkspaceCwd={
+                          workspace.capabilities?.workspaceCwd
+                        }
                         workspaces={
                           lockedWorkspaceCwd
                             ? visibleWorkspaces
                             : ordinaryWorkspaces
                         }
                         lockedWorkspace={lockedWorkspaceCapability}
+                        activeManagedContext={activeManagedToolContext}
                         onOpenSession={(sessionId, workspaceCwd) => {
                           showChat();
                           loadSidebarSession(sessionId, workspaceCwd).catch(
@@ -31240,9 +31430,7 @@ export function App({
                   </div>
                 </div>
               )}
-              {projectFeaturesAvailable &&
-                workspaceArtifactLibraryAvailable &&
-                mainView === 'artifacts' && (
+              {artifactsPageAvailable && mainView === 'artifacts' && (
                   <div
                     className={styles.fullPage}
                     data-testid="artifacts-library-page"
@@ -31276,8 +31464,10 @@ export function App({
                       </div>
                     </div>
                     <div className={styles.fullPageBody}>
-                      <WorkspaceArtifactLibraryPage
-                        workspaceCwd={
+                      <AppArtifactsLibraryBody
+                        managedTools={managedTools}
+                        managedAgentProvider={managedAgentProvider}
+                        daemonWorkspaceCwd={
                           resolveWorkspaceMaintenanceTargetCwd() ??
                           workspace.capabilities?.workspaceCwd
                         }
@@ -31368,6 +31558,7 @@ export function App({
                             : reportSplitPaneWorkspaces
                         }
                         onPendingPanesChange={handleSplitPendingPanesChange}
+                        onActivePaneChange={reportActiveSplitPane}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}
@@ -32261,17 +32452,6 @@ export function App({
                             />
                           )}
                         </div>
-                        {parentOverview.dialog && (
-                          <ParentSubSessionOverview
-                            {...parentOverview.dialog}
-                            tasks={subSessions.tasks}
-                            refresh={() => setSubSessionTasksRefresh((n) => n + 1)}
-                            workspaceCwd={lockedWorkspaceCwd}
-                            onOpenSession={handleOpenSessionFromOverview}
-                            onOpenSessionInPanel={openSubSessionInPanel}
-                            onReturnFocus={handleReturnToEditor}
-                          />
-                        )}
                         {prBar}
                         {goalStagesWorkflow.inlineCardProps && (
                           <GoalStagesInlineCard
@@ -32370,9 +32550,9 @@ export function App({
                           </>
                         }
                         composerRef={setEditorHandle}
-                        onComposerSubmit={submitComposerInput}
+                        onComposerSubmit={retainedWorktree?.send ?? submitComposerInput}
                         onComposerCancel={handleCancel}
-                        composerSubmitBlocked={sessionWriteBlocked}
+                        composerSubmitBlocked={retainedWorktree ? retainedWorktree.submitBlocked || rewindSyncBlocked : sessionWriteBlocked}
                         commands={commands}
                         atWorkspaceCwd={composerWorkspaceCwd}
                         composerScopeKey={resolveComposerScopeKey(
@@ -32411,7 +32591,9 @@ export function App({
                           oneShotShellMode: true,
                           onImageIngestionNotice: pushToast,
                           preparePastedImage:
-                            canInjectMidTurnMedia && !sessionWriteBlocked
+                            canInjectMidTurnMedia &&
+                            !sessionWriteBlocked &&
+                            !connection.retainedWorktree
                               ? preparePastedImage
                               : undefined,
                           onImagePreview: openImagePanel,
@@ -32744,6 +32926,9 @@ export function App({
                 tasks={sessionTasks}
                 agentTasks={environmentAgentTasks}
                 {...subSessions.props}
+                onOpenSubSessionsOverview={
+                  composerSubSessionFleet.onOpenOverview
+                }
                 scheduledTasks={sessionScheduledTasks.tasks}
                 scheduledTaskBusyIds={sessionScheduledTasks.busyIds}
                 manualRunActive={sessionScheduledTasks.manualRunActive}
@@ -32855,6 +33040,7 @@ export function App({
                 }}
               >
                 <DrawerContent
+                  data-artifact-panel-drawer="true"
                   overlayProps={
                     suppressArtifactDockOpenAnimation
                       ? {
@@ -32877,20 +33063,14 @@ export function App({
                       ? '!duration-0 !transition-none data-[state=open]:!animate-none'
                       : ''
                   }`}
-                  onCloseAutoFocus={(event) => {
-                    const trigger = artifactPanelTriggerRef.current;
-                    artifactPanelTriggerRef.current = null;
-                    const focusComposer = panelComposerFocusRef.current;
-                    if (focusComposer) {
-                      panelComposerFocusRef.current = null;
-                      event.preventDefault();
-                      focusComposer();
-                      return;
-                    }
-                    if (!trigger?.isConnected) return;
-                    event.preventDefault();
-                    trigger.focus();
-                  }}
+                  onCloseAutoFocus={(event) =>
+                    subSessionsTabs.handleDrawerCloseAutoFocus(
+                      event,
+                      panelComposerFocusRef,
+                      artifactPanelTriggerRef,
+                      handleReturnToEditor,
+                    )
+                  }
                   onEscapeKeyDown={(event) => {
                     if (event.defaultPrevented) return;
                     if (isWebTerminalTarget(event)) {
@@ -32935,9 +33115,6 @@ export function App({
                     <WebShellCustomizationProvider value={customization}>
                       <ArtifactPanel
                         {...artifactPanelSharedProps}
-                        onOpenTerminal={
-                          webTerminalAvailable ? openTerminalTab : undefined
-                        }
                         variant="drawer"
                       />
                     </WebShellCustomizationProvider>
@@ -33012,9 +33189,6 @@ export function App({
                     <div className={styles.artifactPanelClip}>
                       <ArtifactPanel
                         {...artifactPanelSharedProps}
-                        onOpenTerminal={
-                          webTerminalAvailable ? openTerminalTab : undefined
-                        }
                         panelWidth={artifactPanelWidth}
                       />
                     </div>

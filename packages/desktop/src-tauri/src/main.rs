@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tauri::ipc::{CapabilityBuilder, CommandArg, CommandItem, InvokeError};
+use tauri::utils::acl::ExecutionContext;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
 use tauri::{
     AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WindowEvent,
@@ -311,8 +313,10 @@ fn main() {
             conversations_dir_state,
             open_download_page,
             open_logs,
+            read_ui_preferences,
             reset_conversations_dir,
             restart_runtime,
+            set_ui_preference,
             set_web_preview_origin,
             install_update,
         ])
@@ -752,6 +756,51 @@ fn conversations_dir_state(
     })
 }
 
+// Tauri keeps dynamic grants across daemon restarts. Check the IPC caller's
+// matched grant as well as the top-level URL: a preview frame can be served
+// from a different loopback port, including a previously used one.
+struct PreferenceAccess;
+
+fn current_preference_grant(context: &ExecutionContext, origin: &Url) -> bool {
+    matches!(context, ExecutionContext::Remote { url } if url.as_str() == origin.as_str())
+}
+
+impl<'de> CommandArg<'de, tauri::Wry> for PreferenceAccess {
+    fn from_command(item: CommandItem<'de, tauri::Wry>) -> Result<Self, InvokeError> {
+        let acl = item.acl.as_deref().unwrap_or_default();
+        let webview = WebviewWindow::from_command(item)?;
+        let origin = require_runtime_origin(&webview)?;
+        if acl
+            .iter()
+            .any(|grant| current_preference_grant(&grant.context, &origin))
+        {
+            return Ok(Self);
+        }
+        Err("Desktop UI preferences require the current Web Shell origin.".into())
+    }
+}
+
+#[tauri::command]
+fn read_ui_preferences(
+    _access: PreferenceAccess,
+    state: State<'_, ApplicationState>,
+) -> desktop_state::UiPreferences {
+    state.settings.ui_preferences()
+}
+
+#[tauri::command]
+fn set_ui_preference(
+    _access: PreferenceAccess,
+    state: State<'_, ApplicationState>,
+    key: String,
+    value: Option<String>,
+) -> Result<(), String> {
+    if state.settings.stage_ui_preference(key, value)? {
+        state.window_dirty.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
 // Live Web Preview tabs in Web Shell render an outer `about:srcdoc` iframe
 // containing an inner `<iframe src="<preview url>">`. WebKitGTK and WKWebView
 // invoke `on_navigation` for subframe loads too, so Web Shell registers each
@@ -1065,6 +1114,15 @@ pub(crate) fn start_runtime_async(
                         return;
                     }
                 };
+                let preferences = CapabilityBuilder::new("web-shell-preferences")
+                    .local(false)
+                    .window("main")
+                    .remote(origin.to_string())
+                    .permission("allow-read-ui-preferences")
+                    .permission("allow-set-ui-preference");
+                if let Err(error) = app.add_capability(preferences) {
+                    eprintln!("Failed to enable desktop UI preferences: {error}");
+                }
                 *lock(&state.origin) = Some(origin);
                 let Some(window) = app.get_webview_window("main") else {
                     *lock(&state.origin) = None;
@@ -2258,6 +2316,21 @@ mod tests {
         assert!(!take_pending_fullscreen_hide(first_hide));
         assert!(FULLSCREEN_HIDE_PENDING.load(Ordering::Relaxed));
         assert!(take_pending_fullscreen_hide(second_hide));
+    }
+
+    #[test]
+    fn ui_preferences_require_the_exact_active_runtime_grant() {
+        use super::{current_preference_grant, ExecutionContext};
+        let origin = Url::parse("http://127.0.0.1:49152/").unwrap();
+        let grant = |pattern: &str| ExecutionContext::Remote {
+            url: pattern.parse().unwrap(),
+        };
+        assert!(current_preference_grant(&grant(origin.as_str()), &origin));
+        assert!(!current_preference_grant(&ExecutionContext::Local, &origin));
+        assert!(!current_preference_grant(
+            &grant("http://127.0.0.1:49153/"),
+            &origin
+        ));
     }
 
     #[test]

@@ -14,6 +14,10 @@ Apply the same rule to direct requests and workspace adapters. When the sidebar 
 
 Use `restoreWorktreeSession` with the original workspace. Reject repeated clicks while pending. Validate the returned workspace and session, detach stale results and pass the hydrated client to `loadSession` as `restoredSession`. A failure must not start an automatic restore.
 
+## Overview handoff
+
+The overview owns the restored client through catalog refresh and navigation checks. It waits for the open callback and detaches once unless the callback acknowledges handing the client to `loadSession`. That action owns cleanup even if loading later fails. Since navigation closes the overview, the App displays one localized open failure unless cancelled or already reported. Ordinary and source-link opens do not opt into this contract.
+
 ## Acceptance
 
 Check a real reclaimed checkout in an isolated repository and browser: one ordinary load, no automatic restore, one restore on activation, no second load. Test unrelated conflicts, target switches and duplicate clicks separately.

@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { writeUiPreference } from '../config/desktop-ui-preferences';
+
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'qwen-code-web-shell-sidebar-width';
 export const SIDEBAR_DEFAULT_WIDTH = 300;
 export const SIDEBAR_RAIL_WIDTH = 56;
@@ -73,7 +75,7 @@ export function readSidebarWidth(
 
 export function writeSidebarWidth(width: number): void {
   try {
-    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+    writeUiPreference(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
   } catch {
     // localStorage can be unavailable in private or embedded contexts.
   }
