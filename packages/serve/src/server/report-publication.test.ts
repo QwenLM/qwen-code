@@ -449,6 +449,9 @@ describe('report publication preflight', () => {
     { description: '密码策略值: hunter two' },
     { description: 'Password Value (raw): hunter two' },
     { description: 'Password Value — raw: hunter two' },
+    { description: 'Access—Key: hunter two' },
+    { description: 'API—Key: hunter two' },
+    { description: 'Access–Key: hunter two' },
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
@@ -458,8 +461,8 @@ describe('report publication preflight', () => {
   it.each([
     'Secret Name: hunter two',
     'Credential Store: hunter two',
-    'Password Strength: correct horse battery staple',
-    'Token Lifetime: abcdef123456',
+    'Password History: hunter two',
+    'Token Prefix: hunter two',
     'Secret Name: "hunter two"',
     'Secret Name: hunter&#32;two',
     'Credential Store: hunter<!-- --> two',
@@ -480,6 +483,8 @@ describe('report publication preflight', () => {
     ['Password Requirements', 'hunter two'],
     ['Token Refresh Interval', 'hunter two'],
     ['Secret Scanning Results', 'hunter two'],
+    ['Password History', 'hunter two'],
+    ['Token Prefix', 'hunter two'],
   ])(
     'warns on plaintext cells in descriptive column %s / %s',
     (label, cell) => {
@@ -498,6 +503,52 @@ describe('report publication preflight', () => {
       expect(preview.html).toBe(renderReportHtml(doc));
     },
   );
+
+  it.each([
+    ['Secret Manager', 'postgres://u:p@h'],
+    ['Password Strength', 'sk-abcdefghijklmnop123'],
+    ['Token Budget', 'Bearer 9f8e7d6c5b4a'],
+    ['API Key Status', 'AKIAIOSFODNN7EXAMPLE'],
+    ['Password Requirements', '-----BEGIN RSA PRIVATE KEY-----'],
+    ['Secret Scanning Results', 'ghp_abcdefghijklmnopqrstuvwxyz01'],
+    ['Secret Name', '9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c'],
+    ['Secret Name', 'Tr0ub4dor&3'],
+    ['Password History', 'correct horse battery staple'],
+    ['Secret Name', 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdo'],
+    ['Secret Name', 'sk-abcdefghijklmno'],
+    ['Password History', 'AKIAIOSFODNN7EXA'],
+    ['Secret Name', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0'],
+  ])(
+    'blocks recognisable credentials under descriptive column %s / %s',
+    (label, cell) => {
+      expect(() =>
+        new ReportPublicationPreflight().prepare(local, {
+          ...report,
+          blocks: [
+            {
+              ...table,
+              columns: [{ key: 'A', label }, table.columns[1]],
+              rows: [[cell, 0]],
+            },
+          ],
+        }),
+      ).toThrow(/^report-credential$/);
+    },
+  );
+
+  it.each([
+    'Secret Name: correct horse battery staple',
+    'Password History: Tr0ub4dor&3',
+    'Secret Name: 9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c',
+    'Password History: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0',
+  ])('blocks unformatted secrets in descriptive prose: %s', (value) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        description: value,
+      }),
+    ).toThrow(/^report-credential$/);
+  });
 
   it.each([
     ['Secret Manager', 'postgres://u:p@h'],
@@ -667,6 +718,9 @@ describe('report publication preflight', () => {
     ['B', 'Password Value (raw)'],
     ['B', 'Secret Value Status (computed)'],
     ['B', 'Personal Password Policy Notes'],
+    ['B', 'Access—Key'],
+    ['B', 'API—Key'],
+    ['B', 'Access–Key'],
     ['auth_key', 'Value'],
     ['password1', 'Value'],
     ['c', 'C · 用户密码'],
@@ -764,6 +818,26 @@ describe('report publication preflight', () => {
     ['Password Strength (score)', 'strong'],
     ['Secret Manager (read-only)', '1Password'],
     ['API key status — last check', 'ok'],
+    ['Token Estimated', '500'],
+    ['Token Consumption', '500'],
+    ['Token Consumed', '500'],
+    ['Token Spend', '500'],
+    ['Token Quota', '1000'],
+    ['Token Remaining', '100'],
+    ['Token Rate', '10/min'],
+    ['Token Allowance', '1000'],
+    ['Password Rules', '12 characters'],
+    ['Password Guidance', 'enabled'],
+    ['Password Complexity', 'high'],
+    ['Password Checklist', 'enabled'],
+    ['Password Best Practices', 'enabled'],
+    ['Password Standard', 'strong'],
+    ['API Key Category', 'service'],
+    ['Secret Handling', 'managed'],
+    ['Credential Category', 'oauth'],
+    ['Password (policy)', 'managed'],
+    ['Token (estimated)', '500'],
+    ['API Key (owner)', 'alice'],
   ])('warns on %s: %s in a descriptive column', (label, value) => {
     const doc = {
       ...report,
@@ -802,6 +876,10 @@ describe('report publication preflight', () => {
     ['Password Strength (score)', 'strong'],
     ['API key status — last check', 'ok'],
     ['Token Refresh Interval (minutes)', '60'],
+    ['Token (estimated)', '500'],
+    ['Token — estimated', '500'],
+    ['Password (policy)', 'managed'],
+    ['API Key (owner)', 'alice'],
   ])('warns on metadata prose: %s: %s', (label, value) => {
     const doc = { ...report, description: label + ': ' + value };
     const preview = new ReportPublicationPreflight().prepare(local, doc);
