@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelSegmentRe
 import com.alibaba.qwen.code.managedagent.contracts.persistence.PrWatchInjectionRepository;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
-import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceGit;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
@@ -190,7 +189,7 @@ public class ManagedAgentConfiguration {
 
     @Bean(destroyMethod = "close")
     @Nullable
-    public ExternalWorkspaceGit managedExternalWorkspaceGit(ManagedAgentProperties properties,
+    public ExternalWorkspaceGitService managedExternalWorkspaceGit(ManagedAgentProperties properties,
             @Nullable ExternalRuntimeClient externalRuntime) {
         if (externalRuntime != null) {
             return new ExternalWorkspaceGitService(externalRuntime, properties, false);

@@ -97,6 +97,7 @@ export function createManagedWorkspaceFiles(
   message: (kind: 'load' | 'save') => string,
   draftKey = `managed:${sessionId}:${clientId}`,
   onReady?: (scopeRevision: string) => void,
+  readOnly = false,
 ) {
   const options = { clientId, signal };
   let revision: string | undefined;
@@ -167,7 +168,7 @@ export function createManagedWorkspaceFiles(
         revision = result.scopeRevision;
         prunePendingScope(pendingPrefix, revision);
         if (request === latestQuery) {
-          fullRead = result.maxEditBytes === MAX_EDIT_BYTES;
+          fullRead = !readOnly && result.maxEditBytes === MAX_EDIT_BYTES;
           editable = fullRead && typeof api.save === 'function';
           setEditable(editable);
           onReady?.(revision);
@@ -244,6 +245,8 @@ export function createManagedWorkspaceFiles(
         file.byteLength !== bytes.length ||
         bytesToHex(sha256(bytes)) !== file.sha256
       )
+        throw new Error();
+      if (readOnly && (!bytes.length || bytes.length > 24 * 1024))
         throw new Error();
       if (bytes.length > MAX_EDIT_BYTES) {
         if (useEditor) throw new WorkspaceFileReadError('tooLarge');

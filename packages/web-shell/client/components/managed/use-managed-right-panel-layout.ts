@@ -207,7 +207,9 @@ export function managedPanelFiles(
       summary.lifecycleStatus !== 'active') ||
     !workspace?.workspaceId?.trim() ||
     !workspace.cwdRelative ||
-    workspace.filesSupported === false ||
+    (workspace.filesSupported === false &&
+      workspace.filePreviewSupported !== true) ||
+    (workspace.filePreviewSupported === true && worktree) ||
     (workspace.state !== undefined && workspace.state !== 'ready') ||
     (worktree &&
       (worktree.state !== 'ready' ||
@@ -220,6 +222,7 @@ export function managedPanelFiles(
   return {
     api: provider.workspaceFiles,
     sessionId,
+    readOnly: workspace.filePreviewSupported === true,
     key: JSON.stringify([
       provider.storageKey,
       sessionId,
@@ -228,6 +231,7 @@ export function managedPanelFiles(
       workspace.contextRevision,
       worktree?.id,
       worktree?.revision,
+      ...(workspace.filePreviewSupported ? ['preview'] : []),
     ]),
   };
 }

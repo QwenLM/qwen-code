@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceGit;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -17,7 +18,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-public final class ExternalWorkspaceGitService implements ExternalWorkspaceGit, AutoCloseable {
+public final class ExternalWorkspaceGitService implements ExternalWorkspaceGit, ExternalWorkspaceFiles, AutoCloseable {
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     private final ExternalRuntimeClient client;
     private final ManagedAgentSettings properties;
@@ -33,14 +34,29 @@ public final class ExternalWorkspaceGitService implements ExternalWorkspaceGit, 
     @Override
     public Map<String, Object> git(ContextBinding binding, RegisteredExternalStorage storage,
             Map<String, Object> git) {
+        return exchange(binding, storage, "git", git);
+    }
+
+    @Override
+    public Map<String, Object> readFiles(ContextBinding binding, RegisteredExternalStorage storage,
+            Map<String, Object> files) {
+        return exchange(binding, storage, "files", files);
+    }
+
+    private Map<String, Object> exchange(ContextBinding binding, RegisteredExternalStorage storage,
+            String kind, Map<String, Object> payload) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            throw new IllegalStateException("External Workspace Git access must run outside SQL transactions");
+            throw new IllegalStateException("External Workspace reads must run outside SQL transactions");
         }
-        if (binding == null || storage == null || git == null) {
+        if (binding == null || storage == null || payload == null) {
             throw new RuntimeBrokerException(400, "invalid_request",
-                    "Invalid external Workspace Git request.", false);
+                    "Invalid external Workspace read request.", false);
         }
+        boolean files = "files".equals(kind);
         Map<String, Object> scope = new LinkedHashMap<>();
+        if (files) {
+            scope.put("actorId", storage.privateOwnerActorId());
+        }
         scope.put("tenantId", binding.getTenantId());
         scope.put("workspaceId", binding.getWorkspaceId());
         scope.put("cwdRelative", binding.getCwdRelative());
@@ -55,24 +71,24 @@ public final class ExternalWorkspaceGitService implements ExternalWorkspaceGit, 
         request.put("protocolVersion", 1);
         request.put("scope", scope);
         request.put("storage", storagePayload);
-        request.put("git", git);
+        request.put(kind, payload);
 
         Duration configuredTimeout = properties.getRuntimeBroker().getExternalRequestTimeout();
         long timeoutMillis = configuredTimeout != null && !configuredTimeout.isNegative() && !configuredTimeout.isZero()
                 ? configuredTimeout.toMillis()
                 : DEFAULT_TIMEOUT.toMillis();
-        var future = client.workspaceGit(request).toCompletableFuture();
+        var future = (files ? client.workspaceFiles(request) : client.workspaceGit(request)).toCompletableFuture();
         try {
             return future.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw new RuntimeBrokerException(503, "runtime_external_provider_failed",
-                    "External Workspace Git request was interrupted.", true);
+                    "External Workspace read request was interrupted.", true);
         } catch (TimeoutException timeout) {
             future.cancel(true);
             throw new RuntimeBrokerException(504, "runtime_external_provider_failed",
-                    "External Workspace Git request timed out.", true);
+                    "External Workspace read request timed out.", true);
         } catch (ExecutionException failure) {
             Throwable cause = failure.getCause();
             if (cause instanceof RuntimeBrokerException brokerError) {
@@ -82,7 +98,7 @@ public final class ExternalWorkspaceGitService implements ExternalWorkspaceGit, 
                 throw managedError;
             }
             throw new RuntimeBrokerException(502, "runtime_external_provider_failed",
-                    "External Workspace Git request failed.", true);
+                    "External Workspace read request failed.", true);
         }
     }
 

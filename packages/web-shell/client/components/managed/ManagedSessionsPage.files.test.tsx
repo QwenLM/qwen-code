@@ -346,6 +346,34 @@ describe('Managed session Files contribution', () => {
     );
     expect(browser()).toBeTruthy();
   });
+  it('opens only a read-only Files tab for preview-capable EXTERNAL sessions without probing attachments', async () => {
+    const external = makeManagedSessionSummary('s1', {
+      workspace: {
+        ...workspace,
+        filesSupported: false,
+        filePreviewSupported: true,
+      },
+      capabilities: { ...capabilities, inputAttachments: true },
+    });
+    const provider = makeProvider(external);
+    await render(provider, true);
+    expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+    expect(browser()).toBeNull();
+    await act(async () => folder()!.click());
+    expect(
+      container.querySelector('[role="tab"][aria-selected="true"]')
+        ?.textContent,
+    ).toBe('Files');
+    expect(container.textContent).toContain('External · Files only');
+    await act(async () => {
+      await actions.listDirectory('.');
+    });
+    expect(provider.workspaceFiles?.query).toHaveBeenCalledWith(
+      { sessionId: 's1', directory: '.', query: '' },
+      expect.anything(),
+    );
+    expect(provider.workspaceFiles?.query).toHaveBeenCalledTimes(1);
+  });
   it('hides Files for workspaces whose storage does not support files', async () => {
     const external = makeManagedSessionSummary('s1', {
       workspace: { ...workspace, filesSupported: false },
