@@ -313,7 +313,7 @@ export function diagnoseAutoModeConfig(
       if (!distinctEndpointLabels.has(key)) {
         distinctEndpointLabels.set(
           key,
-          formatEndpointIdentityLabel(route.summary, route.endpointIdentity),
+          formatEndpointIdentityLabel(route.summary, stage),
         );
       }
     }
@@ -912,28 +912,15 @@ function endpointMatchesMain(
   ) {
     return false;
   }
-  if (
-    candidateIdentity === undefined ||
-    mainIdentity === undefined ||
-    candidateIdentity !== mainIdentity
-  ) {
+  if (mainIdentity === undefined || candidateIdentity !== mainIdentity) {
     return false;
   }
   return true;
 }
 
-function shortIdentityHash(identity: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < identity.length; i += 1) {
-    hash ^= identity.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
-
 function formatEndpointIdentityLabel(
   endpoint: ClassifierModelRouteSummary,
-  endpointIdentity: string | undefined,
+  stage: string,
 ): string {
   const parts: string[] = [];
   if (endpoint.provider) {
@@ -946,15 +933,10 @@ function formatEndpointIdentityLabel(
     parts.push(endpoint.authType);
   }
   if (endpoint.baseUrl) {
-    const suffix =
-      endpointIdentity !== undefined && endpointIdentity !== endpoint.baseUrl
-        ? `#${shortIdentityHash(endpointIdentity)}`
-        : '';
-    parts.push(`${endpoint.baseUrl}${suffix}`);
-  } else if (endpointIdentity !== undefined) {
-    parts.push(`endpoint:${shortIdentityHash(endpointIdentity)}`);
+    parts.push(endpoint.baseUrl);
   }
-  return parts.length > 0 ? parts.join(' @ ') : 'unknown endpoint';
+  const rendered = parts.length > 0 ? parts.join(' @ ') : 'unknown endpoint';
+  return `${rendered} (${stage})`;
 }
 
 function resolveProviderId(

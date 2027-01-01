@@ -482,6 +482,11 @@ describe('diagnoseAutoModeConfig', () => {
     expect(report.findings.map((f) => f.code)).toContain(
       'cross_provider_data_flow',
     );
+    const notice = report.findings.find(
+      (f) => f.code === 'cross_provider_data_flow',
+    );
+    expect(notice?.message).toContain('openai (stage1)');
+    expect(notice?.message).toContain('openai (stage2)');
   });
 
   it('does not leak credentials through finding messages', () => {
@@ -582,11 +587,9 @@ describe('diagnoseAutoModeConfig', () => {
     const notice = report.findings.find(
       (f) => f.code === 'cross_provider_data_flow',
     );
-    const labels =
-      notice?.message.match(/https:\/\/gw\.corp#[0-9a-f]{8}/g) ?? [];
-    expect(new Set(labels).size).toBe(2);
-    expect(notice?.message).not.toContain('@ https://gw.corp)');
-    expect(notice?.message).not.toContain('@ https://gw.corp,');
+    expect(notice?.message).toContain('https://gw.corp (stage1)');
+    expect(notice?.message).toContain('https://gw.corp (stage2)');
+    expect(notice?.message).not.toMatch(/#[0-9a-f]{8}/);
   });
 
   it('preserves origins for non-allowlisted preset paths and still detects distinct endpoints', () => {
