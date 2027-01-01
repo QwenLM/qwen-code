@@ -5,14 +5,17 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 
 export async function createGitShim(
   root: string,
-  options: { version?: string; log?: string; logEnv?: boolean } = {},
+  options: {
+    version?: string;
+    log?: string;
+    logEnv?: boolean;
+    stripNoLazy?: boolean;
+  } = {},
 ) {
   const bin = join(root, 'bin');
   await mkdir(bin, { recursive: true });
@@ -31,26 +34,8 @@ export async function createGitShim(
     lines.push(
       `case " $* " in *" --version "*) printf '%s\\n' '${options.version}'; exit 0;; esac`,
     );
+  if (options.stripNoLazy) lines.push('unset GIT_NO_LAZY_FETCH');
   lines.push(`exec '${realGit}' "$@"`);
   await writeFile(join(bin, 'git'), `${lines.join('\n')}\n`, { mode: 0o755 });
   return bin;
-}
-
-export function installSupportedGitEnv() {
-  let root = '';
-  let path = '';
-  beforeAll(async () => {
-    root = await mkdtemp(join(tmpdir(), 'pr-git-shim-'));
-    const bin = await createGitShim(root, { version: 'git version 2.56.0' });
-    path = `${bin}:${process.env['PATH'] ?? ''}`;
-  });
-  beforeEach(() => {
-    vi.stubEnv('PATH', path);
-  });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-  afterAll(async () => {
-    if (root) await rm(root, { recursive: true, force: true });
-  });
 }

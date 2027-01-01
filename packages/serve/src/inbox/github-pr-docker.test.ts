@@ -21,9 +21,6 @@ import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/utils/env-p
 import { expect, it, vi, onTestFinished } from 'vitest';
 import { dockerPrArgs, dockerPrChannel } from './github-pr-docker.js';
 import { dockerPrIsolation } from './github-pr-isolation.js';
-import { installSupportedGitEnv } from './pr-test-git.test-helper.js';
-
-installSupportedGitEnv();
 
 it('builds hardened Docker args and rejects unsafe configuration', async () => {
   const options = {
