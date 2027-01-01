@@ -65,14 +65,22 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
     vi.restoreAllMocks();
   });
 
-  it.each(['mid-turn', 'promoted'])(
-    'restores the removal receipt only for the original session (%s)',
-    async (mode) => {
+  it.each([
+    ['mid-turn', '/workspace', 'stay'],
+    ['promoted', '/workspace', 'stay'],
+    ['mid-turn', undefined, 'stay'],
+    ['promoted', '/old', 'stay'],
+    ['promoted', '/workspace', 'switch'],
+    ['promoted', '/workspace', 'switch and refuse'],
+  ] as const)(
+    'restores only the original session receipt (%s, cwd %s, %s)',
+    async (mode, initialCwd, duringDelete) => {
       const onRemoved = vi.fn();
       const onAdmitted = vi.fn();
       const text = 'Retarget verification';
       let id = '';
       let promoted = false;
+      const reply = Promise.withResolvers<{ removed: boolean }>();
       const sessionActions = {
         enqueueMidTurnMessage: vi.fn(
           async (_text: string, options: { messageId: string }) => {
@@ -91,15 +99,21 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
           promotedMessageIds: promoted ? [id] : [],
         })),
         removeMidTurnMessage: vi.fn().mockResolvedValue({ removed: true }),
-        removePendingPrompt: vi.fn().mockResolvedValue({ removed: true }),
+        removePendingPrompt: vi.fn().mockReturnValue(reply.promise),
       } as unknown as DaemonSessionActions;
       const store = createDaemonTranscriptStore();
       let api: UseQueuedPromptsResult;
-      function Harness({ sessionId }: { sessionId: string }) {
+      function Harness({
+        sessionId,
+        workspaceCwd,
+      }: {
+        sessionId: string;
+        workspaceCwd?: string;
+      }) {
         api = useQueuedPrompts({
           connected: true,
           sessionId,
-          workspaceCwd: '/workspace',
+          workspaceCwd,
           canMutateMidTurn: true,
           canQueryMidTurn: true,
           canQueryPendingPrompts: true,
@@ -116,15 +130,17 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
       }
       container = document.createElement('div');
       root = createRoot(container);
-      const render = (sessionId: string) =>
+      const render = (sessionId: string, workspaceCwd?: string) =>
         act(async () => {
-          root!.render(<Harness sessionId={sessionId} />);
+          root!.render(
+            <Harness sessionId={sessionId} workspaceCwd={workspaceCwd} />,
+          );
         });
       const remove = () =>
         act(async () => {
           api.removeQueuedPrompt(api.queuedPrompts[0]!.id);
         });
-      await render('a');
+      await render('a', initialCwd);
       await act(async () => {
         api.enqueuePrompt(
           text,
@@ -142,16 +158,25 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
       });
       expect(onAdmitted).toHaveBeenCalledOnce();
       expect(api!.queuedPrompts[0]?.midTurnMessageId).toBe(id);
-      await render('b');
+      await render('b', '/workspace');
       await remove();
       expect(onRemoved).not.toHaveBeenCalled();
       promoted = mode === 'promoted';
-      await render('a');
+      await render('a', '/workspace');
       expect(api!.queuedPrompts[0]).toMatchObject(
         promoted ? { serverPromptId: id } : { midTurnMessageId: id },
       );
       await remove();
-      expect(onRemoved).toHaveBeenCalledOnce();
+      const removed = duringDelete !== 'switch and refuse';
+      if (promoted) {
+        expect(sessionActions.removePendingPrompt).toHaveBeenCalledWith(id, {
+          sessionId: 'a',
+        });
+        expect(onRemoved).not.toHaveBeenCalled();
+        if (duringDelete !== 'stay') await render('b', '/workspace');
+        await act(async () => reply.resolve({ removed }));
+      }
+      expect(onRemoved).toHaveBeenCalledTimes(removed ? 1 : 0);
       expect(onAdmitted).toHaveBeenCalledOnce();
     },
   );
