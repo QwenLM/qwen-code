@@ -34,7 +34,7 @@ import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { diagnoseBackup } from './backup-doctor.js';
-import { previewPrune } from './backup-prune.js';
+import { PreviewPolicyError, previewPrune } from './backup-prune.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { backupStatus, configuredStatus } from './backup-status.js';
 import { commandMetadata } from './command-metadata.js';
@@ -665,7 +665,11 @@ async function execute(options: Options) {
     // a credential or provider text. Argument validation is composed here from
     // the operator's own flags, so hiding it leaves them with no reason at all
     // — and the documented OSS command line is exactly that case.
-    if (oss && step !== 'validate --restore-parent')
+    if (
+      oss &&
+      step !== 'validate --restore-parent' &&
+      !(cause instanceof PreviewPolicyError)
+    )
       throw new Error(`Backup failed to ${step}.`);
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
@@ -759,8 +763,6 @@ export const backupCommand: CommandModule = {
                 'Keep at least this many recent snapshots, including ties and the latest per source',
             }),
         (argv) => {
-          if (argv._.length !== 2)
-            throw new Error('Unexpected prune arguments');
           const dryRun = argv['dry-run'];
           if (dryRun !== true && dryRun !== 'true')
             throw new Error('Pass --dry-run once and only as true');

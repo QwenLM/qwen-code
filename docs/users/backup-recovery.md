@@ -89,7 +89,7 @@ For one repository, reuse `target` and `opts` from [Prepare a repository](#prepa
 
 For read-only OSS access, allow STS credentials to list `snapshots/` and read `repository.json` and the manifests under the repository prefix. Only `doctor` also needs to read referenced blocks under `objects/`. These queries require no writes, deletes or `GetBucketVersioning`.
 
-**A readable manifest does not prove a snapshot is recoverable.** `status`, `list` and `list --stats` authenticate visible manifests without reading data blocks. They cannot detect missing blocks or unpublished objects. Enumeration is not atomic.
+**A readable manifest does not prove a snapshot is recoverable.** `status`, `list`, `list --stats` and `prune --dry-run` authenticate visible manifests without reading data blocks. They cannot detect missing blocks or unpublished objects. Enumeration is not atomic.
 
 **How recent are my backups?** Run `status` for one repository:
 
@@ -120,6 +120,8 @@ qwen backup list --stats --from "$target" "${opts[@]}"
 The report has `"dataBlocksVerified": false` and orders `snapshots` by `createdAt` (oldest first, by UTC millisecond), breaking same-millisecond ties by lowercase hexadecimal `snapshotId` in locale-independent code-point order. Each row adds `logicalBytes` (sum of plaintext file sizes) and `growthBytes` (this snapshot minus the previous one, possibly negative, `null` for the first). `totalLogicalBytes` counts repeated content in every snapshot. **Do not use these figures to estimate disk usage or OSS charges.**
 
 A complete report exits 0, even for an empty repository (`snapshotCount` and `totalLogicalBytes` both zero). Unlike plain `list`, a single invalid manifest causes exit 1 with no partial report. The same applies to a missing listed manifest, a read or listing failure, or a total above `Number.MAX_SAFE_INTEGER`.
+
+**What would a retention rule drop?** Run `qwen backup prune --dry-run --keep-last N --from "$target" "${opts[@]}"`, where `N` is a canonical positive safe integer (`1` through `Number.MAX_SAFE_INTEGER`) and `--dry-run` is required (`--apply` does not exist). The report contains `"dryRun": true`, `kept` and `candidates` (`snapshotId` and `logicalBytes`), `"dataBlocksVerified": false` and a warning. Nothing is deleted or written, and no data blocks are read. `kept` can exceed `N`: same-millisecond ties at the cutoff, the latest snapshot of each source (`global`, `user-memory`, `project-memory`, `sessions`, `managed`) and the latest ordinary-only snapshot (no sessions, no Managed) are also kept. `candidates` is **not** a safe-to-delete list, and `logicalBytes` does not estimate reclaimable space or OSS billing. A failed page, missing or invalid listed manifest, unknown source or invalid timestamp causes exit 1 with no partial report. On OSS, storage errors show only the generic stage failure, while local preview policy errors (bad creation time or sources) also show the affected `snapshotId`.
 
 **Are the data blocks intact?** [Run `doctor`](#verify-a-repository-without-restoring) to verify visible snapshots, including their blocks. Add `--restore-parent DIR` to check for interrupted staging on Linux. Exit 0 requires `"ok": true`; exit 1 can also mean an empty repository, residue, a refused root or an unfinished check. Even a passing check cannot detect missing history or replace a restore drill.
 

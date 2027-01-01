@@ -89,7 +89,7 @@ qwen backup create --to "$target" "${opts[@]}" --managed-data-dir /srv/managed
 
 只读查询 OSS 时，给 STS 凭据授予列举仓库前缀下 `snapshots/`、读取 `repository.json` 和清单的权限。只有 `doctor` 还需读取 `objects/` 下被引用的数据块。这些查询均不需要写入、删除或 `GetBucketVersioning` 权限。
 
-**清单可读不代表快照可恢复。** `status`、`list` 和 `list --stats` 只认证可见清单，不读取数据块，无法发现数据块缺失或未发布的对象。列举也不是原子操作。
+**清单可读不代表快照可恢复。** `status`、`list`、`list --stats` 和 `prune --dry-run` 只认证可见清单，不读取数据块，无法发现数据块缺失或未发布的对象。列举也不是原子操作。
 
 **最近一次备份是什么时候？** 用 `status` 查询单个仓库：
 
@@ -120,6 +120,8 @@ qwen backup list --stats --from "$target" "${opts[@]}"
 报告标明 `"dataBlocksVerified": false`，`snapshots` 按 `createdAt` 从早到晚排序（按 UTC 毫秒），同一毫秒内按小写十六进制 `snapshotId` 的码位升序排列（与区域设置无关）。每行增加 `logicalBytes`（明文文件大小之和）和 `growthBytes`（本次减去上次，可为负，首行为 `null`）。`totalLogicalBytes` 在每份快照中重复计算相同内容。**不要用这些数值估算磁盘占用或 OSS 费用。**
 
 完整报告退出 0，空仓库也一样（`snapshotCount` 和 `totalLogicalBytes` 均为零）。与普通 `list` 不同，哪怕只有一份清单无效，统计也会退出 1，不返回部分报告。已列出的清单缺失、读取或列举失败、总数超过 `Number.MAX_SAFE_INTEGER` 时也一样。
+
+**保留规则会淘汰哪些快照？** 运行 `qwen backup prune --dry-run --keep-last N --from "$target" "${opts[@]}"`，其中 `N` 是规范的十进制正安全整数（`1` 到 `Number.MAX_SAFE_INTEGER`），且必须传入 `--dry-run`（没有 `--apply`）。报告包含 `"dryRun": true`、`kept` 和 `candidates`（各含 `snapshotId` 与 `logicalBytes`）、`"dataBlocksVerified": false` 及警告。命令不会删除或写入任何内容，也不读取数据块。`kept` 的数量可能超过 `N`：边界时刻同毫秒并列的快照、每个来源（`global`、`user-memory`、`project-memory`、`sessions`、`managed`）最新的快照，以及最新一份纯普通数据快照（不含会话、不含 Managed）也会被保留。`candidates` **不是**可安全删除的清单，`logicalBytes` 也不代表可释放空间或 OSS 计费。分页失败、已列出的清单缺失或无效、来源未知或时间异常时，退出 1 且不返回部分报告。在 OSS 上，存储错误只显示通用阶段失败信息，而本地预览策略错误（创建时间或来源异常）还会显示受影响的 `snapshotId`。
 
 **数据块是否完好？** [运行 `doctor`](#只校验仓库而不恢复) 校验可见快照及其数据块。在 Linux 上可加 `--restore-parent DIR` 检查中断的恢复暂存。只有 `"ok": true` 才退出 0；退出 1 也可能是仓库为空、发现残留、扫描起点被拒或检查未完成。即使校验通过，也无法发现历史缺失，不能替代恢复演练。
 
