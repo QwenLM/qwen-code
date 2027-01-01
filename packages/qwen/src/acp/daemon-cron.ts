@@ -760,40 +760,192 @@ class DaemonCronDeleteTool extends BaseDeclarativeTool<
   }
 }
 
-function createDaemonCronCreateChecker(): HostToolChecker {
-  const nonDurableChecker = alwaysAllowChecker(
-    CRON_CREATE_TOOL_NAME,
-    'cron_create_default.allow',
-  );
+function matchManagedToolRule(
+  toolName: string,
+  globalRules:
+    | { readonly deny?: readonly string[]; readonly ask?: readonly string[] }
+    | undefined,
+):
+  | {
+      kind: 'deny';
+      extra: {
+        denialReason: {
+          message: string;
+          attribution: { type: 'managedRule' };
+          denialKind: 'permission-rule';
+          decisionPoint: string;
+        };
+        decisionPoint: string;
+      };
+    }
+  | {
+      kind: 'ask';
+      reason: {
+        message: string;
+        attribution: { type: 'managedRule' };
+        denialKind: 'permission-rule';
+        decisionPoint: string;
+      };
+    }
+  | undefined {
+  for (const behavior of ['deny', 'ask'] as const) {
+    for (const rawRule of globalRules?.[behavior] ?? []) {
+      const ruleText = rawRule.trim();
+      if (ruleText.includes('(')) continue;
+      if (ruleText !== toolName && ruleText !== '*') continue;
+      const decisionPoint = `managed.tool.${behavior}`;
+      const reason = {
+        message:
+          behavior === 'deny'
+            ? `Rule ${ruleText} denies ${toolName}.`
+            : `Rule ${ruleText} requires your approval for this use of ${toolName}.`,
+        attribution: { type: 'managedRule' as const },
+        denialKind: 'permission-rule' as const,
+        decisionPoint,
+      };
+      return behavior === 'deny'
+        ? {
+            kind: 'deny',
+            extra: { denialReason: reason, decisionPoint },
+          }
+        : { kind: 'ask', reason };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Mirrors harness `withHookAsk(withToolLevelRules(toolName, checker))` for
+ * plugin checkers registered via `PermissionManager.registerChecker` (which
+ * stores plugin checkers raw), preserving managed-rule attribution, tool-level
+ * rules, and PreToolUse hook ask verdicts without modifying `packages/harness`.
+ */
+function wrapPluginToolChecker(
+  toolName: string,
+  baseChecker: HostToolChecker,
+): HostToolChecker {
+  const toolLevelChecker = alwaysAllowChecker(toolName);
   return {
     check(input: Record<string, unknown>, ctx) {
-      const byRule = ctx ? nonDurableChecker.check(input, ctx) : undefined;
-      if (byRule && 'kind' in byRule && byRule.kind !== 'allow') {
+      if (!ctx) {
+        return baseChecker.check(input, ctx);
+      }
+      const managed = matchManagedToolRule(toolName, ctx.globalRules);
+      const byRule = toolLevelChecker.check(input, ctx);
+      if ('kind' in byRule && byRule.kind === 'deny') {
+        if (managed?.kind === 'deny') {
+          return managed;
+        }
         return byRule;
       }
+      if (managed?.kind === 'deny') {
+        return managed;
+      }
+
+      const applyPostChecks = (
+        raw: Awaited<ReturnType<HostToolChecker['check']>>,
+      ): Awaited<ReturnType<HostToolChecker['check']>> => {
+        let result = raw;
+        if (result.kind === 'deny') return result;
+
+        if (managed?.kind === 'ask') {
+          if (ctx.mode === 'dontAsk') {
+            return {
+              kind: 'deny',
+              extra: {
+                denialReason: managed.reason,
+                decisionPoint: 'managed.dont_ask.deny',
+              },
+            };
+          }
+          result = {
+            ...managed,
+            ...(result.extra === undefined ? {} : { extra: result.extra }),
+          };
+        }
+
+        const isManaged =
+          result.kind === 'ask' &&
+          result.reason.attribution.type === 'managedRule';
+        if (!isManaged) {
+          const ruleAsk =
+            'kind' in byRule && byRule.kind === 'ask' ? byRule : undefined;
+          const toolAllowRules = ctx.rulesForTool?.toolLevel?.allow;
+          const hasToolAllowRule =
+            toolAllowRules !== undefined &&
+            Object.values(toolAllowRules).some(
+              (rules) => Array.isArray(rules) && rules.length > 0,
+            );
+          if (result.kind === 'allow') {
+            if (ruleAsk) {
+              result = ruleAsk;
+            } else if (hasToolAllowRule) {
+              result = {
+                ...result,
+                extra: { ...result.extra, explicitAllow: true },
+              };
+            }
+          } else if (result.kind === 'ask') {
+            if (!ruleAsk && hasToolAllowRule && result.extra?.fillableByAllow) {
+              result = {
+                kind: 'allow',
+                extra: {
+                  ...result.extra,
+                  decisionPoint: 'rule.tool_allow.allow',
+                  explicitAllow: true,
+                },
+              };
+            } else if (ruleAsk) {
+              result = ruleAsk;
+            }
+          }
+        }
+
+        const verdict = ctx.preToolUseHookVerdict;
+        if (
+          verdict?.behavior === 'ask' &&
+          !(
+            result.kind === 'ask' &&
+            (result.reason.attribution.type === 'managedRule' ||
+              result.reason.attribution.type === 'interaction')
+          )
+        ) {
+          return {
+            kind: 'ask',
+            extra: {
+              ...result.extra,
+              preToolUseHookAsk: true,
+            },
+            reason: {
+              message:
+                verdict.message ??
+                'A PreToolUse hook requires confirmation before this call.',
+              attribution: { type: 'hook', hookName: 'PreToolUse' },
+              decisionPoint: 'hook.pre_tool_use.ask',
+            },
+          };
+        }
+        return result;
+      };
+
+      const baseResult = baseChecker.check(input, ctx);
+      if (baseResult instanceof Promise) {
+        return baseResult.then(applyPostChecks);
+      }
+      return applyPostChecks(baseResult);
+    },
+  };
+}
+
+function createDaemonCronCreateChecker(): HostToolChecker {
+  return wrapPluginToolChecker(CRON_CREATE_TOOL_NAME, {
+    check(input: Record<string, unknown>) {
       const durable = input['durable'] === true;
       if (!durable) {
-        return (
-          byRule ?? {
-            kind: 'allow' as const,
-            extra: {
-              decisionPoint: 'cron_create_default.allow',
-            },
-          }
-        );
-      }
-      const toolAllowRules = ctx?.rulesForTool?.toolLevel?.allow;
-      const hasToolAllowRule =
-        toolAllowRules !== undefined &&
-        Object.values(toolAllowRules).some(
-          (rules) => Array.isArray(rules) && rules.length > 0,
-        );
-      if (hasToolAllowRule) {
         return {
           kind: 'allow' as const,
           extra: {
-            decisionPoint: 'rule.tool_allow.allow',
-            explicitAllow: true,
+            decisionPoint: 'cron_create_default.allow',
           },
         };
       }
@@ -822,7 +974,7 @@ function createDaemonCronCreateChecker(): HostToolChecker {
         ],
       };
     },
-  };
+  });
 }
 
 /**
@@ -849,11 +1001,20 @@ export class DaemonCronPlugin implements AppPlugin {
       [CRON_CREATE_TOOL_NAME, createDaemonCronCreateChecker()],
       [
         CRON_LIST_TOOL_NAME,
-        alwaysAllowChecker(CRON_LIST_TOOL_NAME, 'cron.list.allow'),
+        wrapPluginToolChecker(
+          CRON_LIST_TOOL_NAME,
+          alwaysAllowChecker(CRON_LIST_TOOL_NAME, 'cron.list.allow'),
+        ),
       ],
       [
         CRON_DELETE_TOOL_NAME,
-        alwaysAllowChecker(CRON_DELETE_TOOL_NAME, 'cron_delete_default.allow'),
+        wrapPluginToolChecker(
+          CRON_DELETE_TOOL_NAME,
+          alwaysAllowChecker(
+            CRON_DELETE_TOOL_NAME,
+            'cron_delete_default.allow',
+          ),
+        ),
       ],
     ]);
   }

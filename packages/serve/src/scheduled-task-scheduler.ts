@@ -13,9 +13,11 @@ import {
   type CronJob,
 } from '@qwen-code/qwen-code-core/services/cronScheduler.js';
 import {
+  appendCronRun,
   getCronTaskDeliveries,
   isValidCronTaskRoutingId,
   readCronTasks,
+  updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -35,6 +37,12 @@ import { writeStderrLine } from './support/utils/stdioHelpers.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DRAIN_TIMEOUT_MS = 5_000;
+const LOOP_SENTINEL_PROMPTS = new Set([
+  '<<loop.md>>',
+  '<<loop.md-dynamic>>',
+  '<<autonomous-loop>>',
+  '<<autonomous-loop-dynamic>>',
+]);
 
 export type DaemonScheduledTaskBridge = KeepaliveBridge &
   ScheduledTasksSessionBridge & {
@@ -83,6 +91,10 @@ function resolveRecurringMaxAgeMs(
         defaultMs,
       );
     }
+    writeStderrLine(
+      `qwen serve: QWEN_CODE_CRON_MAX_AGE_DAYS="${raw}" is invalid; recurring cron jobs will expire after the ${DEFAULT_RECURRING_MAX_AGE_DAYS}-day default.`,
+    );
+    return defaultMs;
   }
   if (overrideMs !== undefined) {
     return normalizeRecurringMaxAge(overrideMs, defaultMs);
@@ -171,9 +183,11 @@ export function startDaemonScheduledTaskScheduler(
     durableOwnerMode: 'workspace',
     confirmBeforeFire: true,
   });
-  // Gated tasks are not triggered automatically in this PR: skip before
-  // stamping lastFiredAt or removing from disk.
-  scheduler.setSkipDurableFire((job) => Boolean(job.gate));
+  // Gated tasks and legacy /loop sentinel tasks are not triggered
+  // automatically by serve: skip before stamping lastFiredAt or removing.
+  scheduler.setSkipDurableFire(
+    (job) => Boolean(job.gate) || LOOP_SENTINEL_PROMPTS.has(job.prompt.trim()),
+  );
 
   let stopped = false;
   let activeDispatches = 0;
@@ -305,7 +319,7 @@ export function startDaemonScheduledTaskScheduler(
     }
 
     if (isCancelled(signal)) return undefined;
-    if (job.recurring !== false && !job.missed) {
+    if (job.recurring !== false && !job.missed && !job.final) {
       // Recurring task was deleted from disk before dispatch started.
       return undefined;
     }
@@ -410,6 +424,7 @@ export function startDaemonScheduledTaskScheduler(
         {
           triggeredAt,
           trigger: 'scheduled',
+          signal,
         },
       );
       await record({ sessionId: childSessionId });
@@ -451,12 +466,59 @@ export function startDaemonScheduledTaskScheduler(
     }
   };
 
+  const restoreRemovedTasksPaused = async (
+    tasksToRestore: readonly DurableCronTask[],
+    firedAt: number,
+  ): Promise<void> => {
+    if (tasksToRestore.length === 0) return;
+    await runInRuntime(() =>
+      updateCronTasks(workspaceCwd, (tasks) => {
+        const existingKeys = new Set(
+          tasks.map((t) => `${t.sessionId ?? ''}\0${t.id}`),
+        );
+        const restored = tasksToRestore
+          .filter((t) => !existingKeys.has(`${t.sessionId ?? ''}\0${t.id}`))
+          .map((t) => ({
+            ...t,
+            enabled: false,
+            runs: appendCronRun(t.runs, {
+              at: firedAt,
+              kind: 'scheduled',
+              sessionDispatchFailed: true,
+            }),
+          }));
+        return restored.length > 0 ? [...tasks, ...restored] : tasks;
+      }),
+    ).catch((error) => {
+      writeStderrLine(
+        `qwen serve: could not restore failed scheduled task(s): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  };
+
   const recordDispatchFailure = async (
     job: CronJob,
     originalBoundSessionId: string | null,
     sessionId: string | undefined,
   ): Promise<void> => {
-    if (job.missed) return;
+    if (job.missed) {
+      if (job.missedTasks && job.missedTasks.length > 0) {
+        await restoreRemovedTasksPaused(
+          job.missedTasks,
+          job.lastFiredAt ?? Date.now(),
+        );
+      }
+      return;
+    }
+    if (job.final) {
+      if (job.finalTask) {
+        await restoreRemovedTasksPaused(
+          [job.finalTask],
+          job.lastFiredAt ?? Date.now(),
+        );
+      }
+      return;
+    }
     if (job.recurring === false) {
       await runInRuntime(() =>
         scheduler.restoreConsumedOneShot(job.id, originalBoundSessionId),

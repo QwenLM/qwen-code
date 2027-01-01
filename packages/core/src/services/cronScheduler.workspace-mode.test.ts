@@ -478,7 +478,7 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
     });
   });
 
-  it('re-arms durable jobs and restores lastFiredAt when a confirmBeforeFire tick persist fails', async () => {
+  it('re-arms durable jobs, preserves one-shot restore snapshots, and restores lastFiredAt when a confirmBeforeFire tick persist fails', async () => {
     await inRuntime(async () => {
       const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
       await writeCronTasks(projectRoot, [
@@ -512,15 +512,21 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       await scheduler.enableDurable('daemon:persist-fail');
       scheduler.start((job) => fired.push(job));
 
-      const tasksDir = path.dirname(getLockFilePath(projectRoot));
-      await fs.chmod(tasksDir, 0o555);
-      try {
-        scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
-        await new Promise((r) => setTimeout(r, 80));
-      } finally {
-        await fs.chmod(tasksDir, 0o755);
+      // Obstruct the tasks-file directory on non-root hosts (root bypasses
+      // chmod 0o555); wait for the scheduler's persist promise to settle.
+      if (process.getuid?.() !== 0) {
+        const tasksDir = path.dirname(getLockFilePath(projectRoot));
+        await fs.chmod(tasksDir, 0o555);
+        try {
+          scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+          await (
+            scheduler as unknown as { pendingPersist: Promise<void> }
+          ).pendingPersist.catch(() => {});
+        } finally {
+          await fs.chmod(tasksDir, 0o755);
+        }
+        expect(fired).toHaveLength(0);
       }
-      expect(fired).toHaveLength(0);
 
       // Once the directory is writable again, the next tick must retry both
       // the one-shot and the recurring task without needing an external write.
@@ -528,6 +534,180 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       await vi.waitFor(() => {
         expect(fired.map((j) => j.id).sort()).toEqual(['onefail0', 'recfail0']);
       });
+
+      // The one-shot's restore snapshot must have survived the failed persist
+      // so a subsequent pre-admission dispatch failure still restores it paused.
+      const restored = await scheduler.restoreConsumedOneShot(
+        'onefail0',
+        'sess-pfail',
+      );
+      expect(restored).toBe(true);
+      await scheduler.stopAndRelease();
+
+      const after = await readCronTasks(projectRoot);
+      const restoredTask = after.find((t) => t.id === 'onefail0');
+      expect(restoredTask?.enabled).toBe(false);
+      expect(restoredTask?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+    });
+  });
+
+  it('does not commit or leave uncompensated missed/catch-up writes when stopped immediately after start', async () => {
+    await inRuntime(async () => {
+      const past = Date.now() - 10 * 60_000;
+      await writeCronTasks(projectRoot, [
+        {
+          id: 'stopmiss',
+          cron: '* * * * *',
+          prompt: 'missed one-shot stopped mid-commit',
+          recurring: false,
+          createdAt: past,
+          lastFiredAt: past,
+          enabled: true,
+          sessionId: 'sess-sm',
+        },
+        {
+          id: 'stopcu01',
+          cron: '* * * * *',
+          prompt: 'catch-up stopped mid-commit',
+          recurring: true,
+          createdAt: past,
+          lastFiredAt: past,
+          enabled: true,
+          sessionId: 'sess-sm',
+        },
+      ]);
+
+      const scheduler = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      const fired: CronJob[] = [];
+      await scheduler.enableDurable('daemon:stop-mid-load');
+      scheduler.start((job) => fired.push(job));
+      await scheduler.stopAndRelease();
+
+      const after = await readCronTasks(projectRoot);
+      const missed = after.find((t) => t.id === 'stopmiss');
+      if (fired.every((j) => !j.missed)) {
+        expect(missed).toBeDefined();
+      }
+      const cu = after.find((t) => t.id === 'stopcu01');
+      if (fired.every((j) => j.id !== 'stopcu01')) {
+        const lastRun = cu?.runs?.at(-1);
+        expect(!lastRun || lastRun.sessionDispatchFailed === true).toBe(true);
+      }
+    });
+  });
+
+  it('allows catch-up and tick right after a mid-minute prLink.coveredUntil expires', async () => {
+    await inRuntime(async () => {
+      const lastFiredAt = Date.UTC(2027, 0, 1, 9, 55, 0);
+      const coveredUntil = Date.UTC(2027, 0, 1, 10, 1, 23);
+      vi.setSystemTime(new Date(Date.UTC(2027, 0, 1, 10, 1, 30)));
+      await writeCronTasks(projectRoot, [
+        {
+          id: 'midcov01',
+          cron: '* * * * *',
+          prompt: 'mid-minute coverage catch-up',
+          recurring: true,
+          createdAt: lastFiredAt,
+          lastFiredAt,
+          enabled: true,
+          sessionId: 'sess-mc',
+          prLink: {
+            url: 'https://github.com/QwenLM/qwen-code/pull/23653',
+            owner: 'sess-mc',
+            changedAt: lastFiredAt,
+            state: 'active',
+            coveredUntil,
+          },
+        },
+      ]);
+
+      const s1 = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      const fired1: CronJob[] = [];
+      await s1.enableDurable('daemon:mid-cov-cu');
+      s1.start((job) => fired1.push(job));
+      await vi.waitFor(() => {
+        expect(fired1).toHaveLength(1);
+      });
+      await s1.stopAndRelease();
+
+      // Tick twin: load inside coverage at 10:01:10, then tick at 10:01:24.
+      vi.setSystemTime(new Date(Date.UTC(2027, 0, 1, 10, 1, 10)));
+      await writeCronTasks(projectRoot, [
+        {
+          id: 'midcov02',
+          cron: '* * * * *',
+          prompt: 'mid-minute coverage tick',
+          recurring: true,
+          createdAt: lastFiredAt,
+          lastFiredAt,
+          enabled: true,
+          sessionId: 'sess-mc',
+          prLink: {
+            url: 'https://github.com/QwenLM/qwen-code/pull/23653',
+            owner: 'sess-mc',
+            changedAt: lastFiredAt,
+            state: 'active',
+            coveredUntil,
+          },
+        },
+      ]);
+      const s2 = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      const fired2: CronJob[] = [];
+      await s2.enableDurable('daemon:mid-cov-tick');
+      s2.start((job) => fired2.push(job));
+      s2.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 24)));
+      await vi.waitFor(() => {
+        expect(fired2).toHaveLength(1);
+      });
+      await s2.stopAndRelease();
+    });
+  });
+
+  it('awaits tick stop-recovery before stopAndRelease resolves and delivers distinct per-tick snapshots with refreshed prompt', async () => {
+    await inRuntime(async () => {
+      const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+      await writeCronTasks(projectRoot, [
+        {
+          id: 'snap0001',
+          cron: '* * * * *',
+          prompt: 'original prompt',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-snap',
+        },
+      ]);
+
+      const scheduler = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      const fired: CronJob[] = [];
+      await scheduler.enableDurable('daemon:snap');
+      scheduler.start((job) => fired.push(job));
+
+      // Trigger two distinct slots back-to-back while persist is async:
+      // each delivered job must preserve its own lastFiredAt & runId and
+      // carry a live cancelSignal.
+      scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+      scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 2, 20)));
+      await vi.waitFor(() => {
+        expect(fired).toHaveLength(2);
+      });
+      expect(fired[0]!.lastFiredAt).not.toBe(fired[1]!.lastFiredAt);
+      expect(fired[0]!.runId).not.toBe(fired[1]!.runId);
+      expect(fired[0]!.cancelSignal).toBeDefined();
+      expect(fired[1]!.cancelSignal).toBeDefined();
       await scheduler.stopAndRelease();
     });
   });

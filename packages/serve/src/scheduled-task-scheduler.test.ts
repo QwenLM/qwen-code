@@ -829,4 +829,194 @@ describe('startDaemonScheduledTaskScheduler', () => {
     expect(restored?.enabled).toBe(false);
     expect(restored?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
   });
+
+  it('delivers unbound aged-out final recurring fire, restores failed missed one-shots, and skips /loop sentinels', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const eightDaysAgo = Date.now() - 8 * dayMs;
+    const past = Date.now() - 10 * 60_000;
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'unbfinal',
+          cron: '* * * * *',
+          prompt: 'Unbound aged-out final run',
+          recurring: true,
+          createdAt: eightDaysAgo,
+          lastFiredAt: past,
+          enabled: true,
+        },
+        {
+          id: 'missfail',
+          cron: '* * * * *',
+          prompt: 'Missed one-shot whose restore fails',
+          recurring: false,
+          createdAt: past,
+          lastFiredAt: past,
+          enabled: true,
+          sessionId: 'sess-miss-fail',
+        },
+        {
+          id: 'loopsent',
+          cron: '* * * * *',
+          prompt: '<<autonomous-loop>>',
+          recurring: true,
+          createdAt: past,
+          lastFiredAt: past,
+          enabled: true,
+          sessionId: 'sess-loop',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: async (req) => {
+        if (req.sessionId === 'sess-miss-fail') {
+          throw new Error('archived session');
+        }
+        return fake.bridge.resumeSession(req);
+      },
+      recurringMaxAgeMs: 7 * dayMs,
+      runtimeEnv: {},
+    });
+    await controller.ready;
+    await waitFor(() =>
+      fake.sentPrompts.some((p) => p.text === 'Unbound aged-out final run'),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    await controller.stopAndRelease();
+
+    // Unbound final fire delivered; raw loop sentinel never sent.
+    expect(
+      fake.sentPrompts.some((p) => p.text.includes('<<autonomous-loop>>')),
+    ).toBe(false);
+
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    // Unbound final was deleted after delivery; failed missed one-shot restored paused.
+    expect(after.find((t) => t.id === 'unbfinal')).toBeUndefined();
+    const restoredMissed = after.find((t) => t.id === 'missfail');
+    expect(restoredMissed?.enabled).toBe(false);
+    expect(restoredMissed?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+    // Loop sentinel stayed untouched on disk.
+    const sentinel = after.find((t) => t.id === 'loopsent');
+    expect(sentinel?.enabled).toBe(true);
+    expect(sentinel?.lastFiredAt).toBe(past);
+  });
+
+  it('cancels in-flight per_run fresh-session dispatch and tears down child when stopped before sendPrompt', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'pruncanc',
+          cron: '* * * * *',
+          prompt: 'Cancelled per_run',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-owner',
+          sessionMode: 'per_run',
+        },
+      ]),
+    );
+
+    let releaseSpawn!: () => void;
+    const spawnGate = new Promise<void>((r) => {
+      releaseSpawn = r;
+    });
+    let spawnStarted!: () => void;
+    const spawnStartedPromise = new Promise<void>((r) => {
+      spawnStarted = r;
+    });
+
+    const fake = createFakeBridge(workspaceCwd);
+    const cleaned: string[] = [];
+    fake.bridge.spawnOrAttach = vi.fn(async () => {
+      spawnStarted();
+      await spawnGate;
+      fake.resident.add('child-cancelled');
+      return { sessionId: 'child-cancelled', modelApplied: true };
+    });
+
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+      cleanupSession: async (sessionId) => {
+        cleaned.push(sessionId);
+      },
+      drainTimeoutMs: 2_000,
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await spawnStartedPromise;
+
+    const stopping = controller.stopAndRelease();
+    releaseSpawn();
+    await stopping;
+
+    expect(fake.sentPrompts).toHaveLength(0);
+    expect(cleaned).toContain('child-cancelled');
+  });
+
+  it('falls back to 7-day default on invalid QWEN_CODE_CRON_MAX_AGE_DAYS and honors bounded drainTimeoutMs', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const eightDaysAgo = Date.UTC(2027, 0, 1, 10, 0, 0) - 8 * dayMs;
+    const recentFire = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'badenv01',
+          cron: '* * * * *',
+          prompt: 'Invalid env fallback',
+          recurring: true,
+          createdAt: eightDaysAgo,
+          lastFiredAt: recentFire,
+          enabled: true,
+          sessionId: 'sess-badenv',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    fake.resident.add('sess-badenv');
+    fake.bridge.sendPrompt = vi.fn(
+      async () => new Promise<{ stopReason: string }>(() => {}),
+    );
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+      recurringMaxAgeMs: 30 * dayMs,
+      runtimeEnv: { QWEN_CODE_CRON_MAX_AGE_DAYS: 'not-a-number' },
+      drainTimeoutMs: 50,
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(
+      () =>
+        (fake.bridge.sendPrompt as ReturnType<typeof vi.fn>).mock.calls
+          .length === 1,
+    );
+
+    // Hung sendPrompt must not wedge stopAndRelease past drainTimeoutMs.
+    await controller.stopAndRelease();
+
+    // Invalid env fell back to 7-day default (not 30-day override), so the
+    // 8-day-old recurring task fired final and was removed from disk.
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    expect(after.find((t) => t.id === 'badenv01')).toBeUndefined();
+  });
 });

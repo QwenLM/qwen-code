@@ -927,6 +927,7 @@ export async function dispatchTaskToFreshSession(
     promptText?: string;
     triggeredAt?: number;
     trigger?: 'scheduled' | 'manual';
+    signal?: AbortSignal;
     revalidateBeforePrompt?: () => Promise<{
       promptText: string;
       task: DurableCronTask;
@@ -938,6 +939,12 @@ export async function dispatchTaskToFreshSession(
   if (!bridge || !sendPrompt || !task.sessionId) {
     throw new Error('Fresh-session dispatch is unavailable for this task');
   }
+  const assertNotCancelled = () => {
+    if (options?.signal?.aborted) {
+      throw new Error('Scheduled task dispatch cancelled');
+    }
+  };
+  assertNotCancelled();
   const triggeredAt = options?.triggeredAt ?? task.lastFiredAt ?? Date.now();
   const trigger = options?.trigger ?? 'manual';
   const child = await runWithScheduledTaskTarget(target, () =>
@@ -951,6 +958,7 @@ export async function dispatchTaskToFreshSession(
     }),
   );
   try {
+    assertNotCancelled();
     target.assertGenerationOpen?.();
     if (task.modelServiceId && child.modelApplied === false) {
       throw new Error(
@@ -982,6 +990,7 @@ export async function dispatchTaskToFreshSession(
     } catch {
       // The prompt can still run with the generated session id as its label.
     }
+    assertNotCancelled();
     target.assertGenerationOpen?.();
     let markPromptAdmitted!: () => void;
     const promptAdmitted = new Promise<void>((resolve) => {
@@ -999,7 +1008,7 @@ export async function dispatchTaskToFreshSession(
           },
         ],
       },
-      undefined,
+      options?.signal,
       {
         onPromptAdmitted: markPromptAdmitted,
       },

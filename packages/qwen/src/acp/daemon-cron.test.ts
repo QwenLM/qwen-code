@@ -214,6 +214,57 @@ describe('DaemonCronPlugin', () => {
       extra: {
         decisionPoint: 'rule.tool_allow.allow',
         explicitAllow: true,
+        fillableByAllow: true,
+      },
+    });
+
+    const hookAskCtx = {
+      rulesForTool: {
+        toolLevel: { deny: {}, ask: {}, allow: {} },
+        toolDetailLevel: { deny: {}, ask: {}, allow: {} },
+      },
+      preToolUseHookVerdict: {
+        behavior: 'ask',
+        message: 'Hook requires confirmation',
+      },
+    } as unknown as Parameters<NonNullable<typeof checker>['check']>[1];
+    expect(
+      checker!.check({ cron: '*/5 * * * *', prompt: 'ping' }, hookAskCtx),
+    ).toMatchObject({
+      kind: 'ask',
+      extra: { preToolUseHookAsk: true },
+      reason: {
+        attribution: { type: 'hook', hookName: 'PreToolUse' },
+        decisionPoint: 'hook.pre_tool_use.ask',
+      },
+    });
+    const deleteChecker = plugin.getToolCheckers().get(CRON_DELETE_TOOL_NAME)!;
+    expect(deleteChecker.check({ id: 'task-1' }, hookAskCtx)).toMatchObject({
+      kind: 'ask',
+      extra: { preToolUseHookAsk: true },
+      reason: {
+        attribution: { type: 'hook', hookName: 'PreToolUse' },
+        decisionPoint: 'hook.pre_tool_use.ask',
+      },
+    });
+
+    const managedAskCtx = {
+      rulesForTool: {
+        toolLevel: { deny: {}, ask: {}, allow: {} },
+        toolDetailLevel: { deny: {}, ask: {}, allow: {} },
+      },
+      globalRules: { ask: [CRON_CREATE_TOOL_NAME] },
+    } as unknown as Parameters<NonNullable<typeof checker>['check']>[1];
+    expect(
+      checker!.check(
+        { cron: '*/5 * * * *', prompt: 'ping', durable: true },
+        managedAskCtx,
+      ),
+    ).toMatchObject({
+      kind: 'ask',
+      reason: {
+        attribution: { type: 'managedRule' },
+        decisionPoint: 'managed.tool.ask',
       },
     });
   });
