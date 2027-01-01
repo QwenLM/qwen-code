@@ -497,7 +497,19 @@ async function readTaskDeletionGenerations(
     throw error;
   }
 
-  const parsedRaw: unknown = JSON.parse(raw);
+  return parseTaskDeletionGenerations(raw, statePath);
+}
+
+function parseTaskDeletionGenerations(
+  raw: string,
+  statePath: string,
+): CronTaskDeletionState {
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(raw);
+  } catch {
+    throw new Error(`Malformed JSON in ${statePath}`);
+  }
   if (typeof parsedRaw !== 'object' || parsedRaw === null) {
     throw new Error(`Invalid scheduled-task deletion state: ${statePath}`);
   }
@@ -678,7 +690,7 @@ type WriteCronFile = (
 ) => Promise<void>;
 
 // Publish the task file last. Even an empty schedule wins over a stale
-// copy in tmp. Retrying after interruption keeps an already moved sidecar.
+// copy in tmp. Only identical sidecars prove a copy already succeeded.
 async function migrateLegacyFiles(
   { filePath, legacyPath }: CronPaths,
   write: WriteCronFile,
@@ -743,11 +755,35 @@ async function migrateLegacyFiles(
   }
   if (tasks) parseCronTasks(tasks.toString('utf8'), legacyPath);
   if (deletions) {
-    if (!(await statIfPresent(`${filePath}.deletions`))) {
-      await write(deletions, '.deletions');
+    const destination = `${filePath}.deletions`;
+    const existing = await statIfPresent(destination);
+    const current = existing?.isFile()
+      ? await readRegularFile(destination)
+      : undefined;
+    if (existing && !current) {
+      throw new Error(
+        `Cannot verify deletion history. Repair ${destination} and retry.`,
+      );
     }
-    assertCanCommit();
-    await fs.rm(oldHistory, { force: true });
+    if (current && !current.equals(deletions)) {
+      // A deletion can create its own history before the legacy schedule
+      // is repaired. Invalidate observations from both histories, including
+      // those taken before either file existed.
+      await writeTaskDeletionGenerations(write, {
+        ...parseTaskDeletionGenerations(current.toString('utf8'), destination),
+        incarnation: null,
+        historyLost: true,
+      });
+      assertCanCommit();
+      const saved = `${legacyPath}.${randomUUID()}.superseded.deletions`;
+      await fs.rename(oldHistory, saved);
+      // eslint-disable-next-line no-console -- preserve the recovery location for the operator
+      console.warn(`Conflicting legacy deletion history saved at ${saved}.`);
+    } else {
+      if (!current) await write(deletions, '.deletions');
+      assertCanCommit();
+      await fs.rm(oldHistory, { force: true });
+    }
   }
   if (tasks) {
     await write(tasks);

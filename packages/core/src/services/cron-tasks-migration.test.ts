@@ -265,8 +265,36 @@ describe('durable scheduled task storage', () => {
     });
   });
 
-  it('cleans up a sidecar left after its write without rolling back newer history', async () => {
+  it('reuses an identical deletion history after an interrupted copy', async () => {
     await seedLegacy();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(`${file}.deletions`, state);
+    expect(await readCronTasks(tmpDir)).toEqual([task]);
+    expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(state);
+    expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
+  });
+
+  it('fences restores when a deletion preceded repair of the legacy schedule', async () => {
+    await fs.mkdir(legacy);
+    await fs.writeFile(`${legacy}.deletions`, state);
+    expect(await removeCronTasks(tmpDir, ['x'])).toBe(0);
+    const pending = JSON.parse(await fs.readFile(`${file}.deletions`, 'utf8'));
+    await fs.rmdir(legacy);
+    await fs.writeFile(legacy, raw);
+    expect(await readCronTasks(tmpDir)).toEqual([task]);
+
+    const current = JSON.parse(await fs.readFile(`${file}.deletions`, 'utf8'));
+    expect(current).toMatchObject({ historyLost: true, entries: [['x', 1]] });
+    expect(current.incarnation).not.toBe(pending.incarnation);
+    const [saved] = await fs.readdir(path.dirname(legacy));
+    expect(saved).toMatch(/\.superseded\.deletions$/);
+    expect(
+      await fs.readFile(path.join(path.dirname(legacy), saved), 'utf8'),
+    ).toBe(state);
+  });
+
+  it('keeps newer deletion generations when only the histories remain', async () => {
+    await fs.writeFile(`${legacy}.deletions`, state);
     const newer = JSON.stringify({
       version: 2,
       watermark: 10,
@@ -274,10 +302,34 @@ describe('durable scheduled task storage', () => {
     });
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(`${file}.deletions`, newer);
-    expect(await readCronTasks(tmpDir)).toEqual([task]);
-    expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(newer);
-    expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
+    expect(await readCronTasks(tmpDir)).toEqual([]);
+    expect(
+      JSON.parse(await fs.readFile(`${file}.deletions`, 'utf8')),
+    ).toMatchObject({
+      watermark: 10,
+      entries: [['old', 10]],
+      historyLost: true,
+    });
   });
+
+  it.each(['symlink', 'malformed'])(
+    'keeps the legacy pair intact when the destination history is %s',
+    async (kind) => {
+      await seedLegacy();
+      const destination = `${file}.deletions`;
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      if (kind === 'symlink')
+        await fs.symlink(`${legacy}.deletions`, destination);
+      else await fs.writeFile(destination, '{');
+      await expect(readCronTasks(tmpDir)).rejects.toThrow(destination);
+      expect(await fs.readFile(legacy, 'utf8')).toBe(raw);
+      expect(await fs.readFile(`${legacy}.deletions`, 'utf8')).toBe(state);
+      if (kind === 'symlink')
+        expect((await fs.lstat(destination)).isSymbolicLink()).toBe(true);
+      else expect(await fs.readFile(destination, 'utf8')).toBe('{');
+      await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
 
   it.each([
     ['newer pair', 3, 3],

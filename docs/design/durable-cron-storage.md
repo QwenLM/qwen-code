@@ -12,7 +12,9 @@ Before dispatching an unbound task, the scheduler checks its ownership token. If
 
 ## Upgrade
 
-Stop older writers before upgrading. Keep each project's `tmp/<project-hash>/` directory in place because other features still use it. On first access, recheck the destination under the existing update lock. A new schedule, even `[]`, wins to prevent deleted jobs from returning. Otherwise validate the old schedule, copy the missing deletion state first, then publish the original task bytes. Remove each source after its write succeeds. This order lets a retry reuse the deletion state.
+Stop older writers before upgrading. Keep each project's `tmp/<project-hash>/` directory in place because other features still use it. On first access, recheck the destination under the existing update lock. A new schedule, even `[]`, wins to prevent deleted jobs from returning. Otherwise validate the old schedule, copy the missing deletion state first, then publish the original task bytes. Remove each source after its write succeeds.
+
+Before the schedule is published, a retry can reuse a byte-identical copy of the old deletion history. If the two histories differ, keep the durable entries, start a new incarnation and set `historyLost` so earlier observations cannot authorize a restore. Save the original history as `scheduled_tasks.json.<id>.superseded.deletions` in its original directory. If the destination cannot be verified or the conflicting destination cannot be parsed, leave both histories in place for repair.
 
 A malformed schedule blocks migration until repaired. Leave links, non-regular files and legacy files whose identity cannot be verified in place for manual recovery. If the schedule is skipped, leave its deletion history untouched. If the legacy schedule is readable but its deletion history is unsafe, keep both files in place and reject writes until the history is repaired. Publishing a new schedule would prevent the repaired history from being imported. Warn once per skipped path per process. Reads recheck both sources so a repair can take effect without a restart, and skip taking the update lock while either source remains unsafe.
 

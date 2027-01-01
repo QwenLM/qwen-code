@@ -22,7 +22,7 @@ When upgrading, stop older processes and open each project's schedule. Qwen Code
 
 If you see a migration warning, review the named files. Qwen Code leaves symbolic links and files it cannot safely identify in place for manual recovery. If the old schedule is readable but its deletion history is unsafe, tasks stay hidden and writes are blocked. Restore `scheduled_tasks.json.deletions` as a regular file alongside the old schedule and reopen the task list to retry.
 
-If the old files may contain a conflicting update, Qwen Code saves a `scheduled_tasks.json.<id>.superseded` copy and any matching deletion history in the same directory. Remove only legacy `scheduled_tasks.json`, `scheduled_tasks.json.deletions` and recovery copies you have confirmed are redundant.
+If the old files may contain a conflicting update, Qwen Code saves a `scheduled_tasks.json.<id>.superseded` copy and any matching deletion history in the same directory. If only the deletion histories conflict during migration, Qwen Code keeps the entries under `cron/` and saves the old history as `scheduled_tasks.json.<id>.superseded.deletions` under `tmp/<project-hash>/`. Back up that copy before cleaning `tmp/`. Remove only legacy `scheduled_tasks.json`, `scheduled_tasks.json.deletions` and recovery copies you have confirmed are redundant.
 
 ## Workspace in Web Shell
 
