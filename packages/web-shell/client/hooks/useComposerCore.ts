@@ -52,6 +52,7 @@ import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './useIsTouchComposer';
+import { useKeyboardLayoutMap } from './use-keyboard-layout-map';
 import {
   clearCompletionHoverInfo,
   hasCommandHoverInfo,
@@ -3766,45 +3767,7 @@ export function useComposerCore(
       onHistoryChanged: handleInputHistoryChanged,
     });
 
-  const keyboardLayoutRef = useRef<ReadonlyMap<string, string> | null>(null);
-  useEffect(() => {
-    let generation = 0;
-    const keyboard =
-      typeof navigator === 'undefined'
-        ? undefined
-        : (
-            navigator as Navigator & {
-              keyboard?: {
-                getLayoutMap?: () => Promise<ReadonlyMap<string, string>>;
-                addEventListener?: (
-                  type: 'layoutchange',
-                  listener: () => void,
-                ) => void;
-                removeEventListener?: (
-                  type: 'layoutchange',
-                  listener: () => void,
-                ) => void;
-              };
-            }
-          ).keyboard;
-    if (!keyboard?.getLayoutMap) return;
-    const refresh = () => {
-      const request = ++generation;
-      keyboardLayoutRef.current = null;
-      void keyboard.getLayoutMap?.().then(
-        (map) => {
-          if (generation === request) keyboardLayoutRef.current = map;
-        },
-        () => {},
-      );
-    };
-    keyboard.addEventListener?.('layoutchange', refresh);
-    refresh();
-    return () => {
-      generation++;
-      keyboard.removeEventListener?.('layoutchange', refresh);
-    };
-  }, []);
+  const keyboardLayoutRef = useKeyboardLayoutMap();
 
   const openHistorySearch = useCallback(() => {
     if (disabledRef.current) return;

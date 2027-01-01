@@ -30,6 +30,17 @@ for (const width of [1440, 390]) {
       });
     }
     scenario.capabilities.features.push('session_side_task');
+    await page.addInitScript(() => {
+      const layoutMap = new Map([['KeyN', 'n']]);
+      Object.defineProperty(navigator, 'keyboard', {
+        configurable: true,
+        value: {
+          getLayoutMap: async () => layoutMap,
+          addEventListener() {},
+          removeEventListener() {},
+        },
+      });
+    });
     const daemon = await installMockDaemon(page, scenario, {
       baseURL: String(baseURL),
     });

@@ -25808,6 +25808,7 @@ export function App({
 
   const sideTaskHotkeyAvailable =
     sideTasksAvailable &&
+    chatHeaderEnabled &&
     rightPanelHeaderItemVisible &&
     rightPanelItems.includes('sideTask') &&
     !interactionBlocked &&
@@ -25819,6 +25820,8 @@ export function App({
     !mobileDrawerOpen &&
     // The catalog only starts loading once the panel opens.
     !(artifactPanelOpen && sideTasksLoading);
+  const sideTaskShortcutHintAvailable =
+    sideTaskHotkeyAvailable && Boolean(keyboardLayoutRef.current?.has('KeyN'));
 
   useEffect(() => {
     const onViewShortcut = (e: KeyboardEvent) => {
@@ -28459,7 +28462,7 @@ export function App({
       : undefined,
     items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
-    sideTaskShortcutAvailable: sideTaskHotkeyAvailable,
+    sideTaskShortcutAvailable: sideTaskShortcutHintAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,

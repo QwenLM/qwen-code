@@ -21,6 +21,14 @@ beforeEach(() => {
   mockConnection.sessionId = 'parent';
   mockConnection.workspaceCwd = '/workspace';
   mockConnection.capabilities.features = ['session_side_task'];
+  Object.defineProperty(window.navigator, 'keyboard', {
+    configurable: true,
+    value: {
+      getLayoutMap: vi.fn().mockResolvedValue(new Map([['KeyN', 'n']])),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    },
+  });
 });
 
 function press(
@@ -69,6 +77,17 @@ it('leaves the chord alone when the header hides the right panel entry', async (
   renderApp({ header: { items: ['title'] } });
   await flush();
   expect(press()).toBe(false);
+});
+
+it('leaves the chord alone when no chat header is rendered', async () => {
+  renderApp({ header: undefined });
+  await flush();
+  expect(press()).toBe(false);
+  expect(
+    testState.latestArtifactPanelProps?.tabs.some(
+      (tab) => tab.kind === 'side_task',
+    ),
+  ).not.toBe(true);
 });
 
 it.each([
@@ -154,6 +173,176 @@ it.each([
     expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
       expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
     );
+  },
+);
+
+it('withholds the shortcut hint while keeping the fallback chord when the layout API is unavailable', async () => {
+  const navigator = window.navigator as Navigator & { keyboard?: unknown };
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'keyboard');
+  delete navigator.keyboard;
+  try {
+    const { container } = renderApp();
+    await flush();
+    await openRightPanel(container);
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      false,
+    );
+    expect(press()).toBe(true);
+    await flush();
+    expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
+      expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
+    );
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(navigator, 'keyboard', descriptor);
+    } else {
+      delete navigator.keyboard;
+    }
+  }
+});
+
+it('withholds the shortcut hint while the layout map is still loading', async () => {
+  let resolveMap!: (map: ReadonlyMap<string, string>) => void;
+  const keyboard = {
+    getLayoutMap: vi.fn(
+      () =>
+        new Promise<ReadonlyMap<string, string>>((resolve) => {
+          resolveMap = resolve;
+        }),
+    ),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  const navigator = window.navigator as Navigator & { keyboard?: unknown };
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'keyboard');
+  Object.defineProperty(navigator, 'keyboard', {
+    configurable: true,
+    value: keyboard,
+  });
+  try {
+    const { container } = renderApp();
+    await flush();
+    await openRightPanel(container);
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      false,
+    );
+    await act(async () => {
+      resolveMap(new Map([['KeyN', 'n']]));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      true,
+    );
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(navigator, 'keyboard', descriptor);
+    } else {
+      delete navigator.keyboard;
+    }
+  }
+});
+
+it('hides the shortcut hint during a layout refresh and restores it after KeyN resolves', async () => {
+  let onLayoutChange = () => {};
+  let resolveFirst!: (map: ReadonlyMap<string, string>) => void;
+  let resolveSecond!: (map: ReadonlyMap<string, string>) => void;
+  const keyboard = {
+    getLayoutMap: vi
+      .fn<() => Promise<ReadonlyMap<string, string>>>()
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (resolveFirst = resolve)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (resolveSecond = resolve)),
+      ),
+    addEventListener: vi.fn((_type: string, listener: () => void) => {
+      onLayoutChange = listener;
+    }),
+    removeEventListener: vi.fn(),
+  };
+  const navigator = window.navigator as Navigator & { keyboard?: unknown };
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'keyboard');
+  Object.defineProperty(navigator, 'keyboard', {
+    configurable: true,
+    value: keyboard,
+  });
+  try {
+    const { container } = renderApp();
+    await flush();
+    await act(async () => {
+      resolveFirst(new Map([['KeyN', 'n']]));
+      await Promise.resolve();
+    });
+    await openRightPanel(container);
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      true,
+    );
+    act(() => onLayoutChange());
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      false,
+    );
+    await act(async () => {
+      resolveSecond(new Map([['KeyN', 'n']]));
+      await Promise.resolve();
+    });
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      true,
+    );
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(navigator, 'keyboard', descriptor);
+    } else {
+      delete navigator.keyboard;
+    }
+  }
+});
+
+it.each([
+  ['empty', async () => new Map<string, string>()],
+  ['missing KeyN', async () => new Map([['KeyM', 'm']])],
+  [
+    'rejected',
+    async () => {
+      throw new Error('layout unavailable');
+    },
+  ],
+])(
+  'withholds the shortcut hint when the layout map is %s',
+  async (_state, getLayoutMap) => {
+    const keyboard = {
+      getLayoutMap: vi.fn(getLayoutMap),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const navigator = window.navigator as Navigator & { keyboard?: unknown };
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'keyboard');
+    Object.defineProperty(navigator, 'keyboard', {
+      configurable: true,
+      value: keyboard,
+    });
+    try {
+      const { container } = renderApp();
+      await flush();
+      await openRightPanel(container);
+      expect(
+        testState.latestArtifactPanelProps?.sideTaskShortcutAvailable,
+      ).toBe(false);
+      expect(press()).toBe(true);
+      await flush();
+      expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
+        expect.objectContaining({
+          kind: 'side_task',
+          parentSessionId: 'parent',
+        }),
+      );
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(navigator, 'keyboard', descriptor);
+      } else {
+        delete navigator.keyboard;
+      }
+    }
   },
 );
 
