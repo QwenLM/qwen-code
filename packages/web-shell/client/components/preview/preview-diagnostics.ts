@@ -96,6 +96,11 @@ const whitespaceKeys = new RegExp(
   `(\\b${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
   'gi',
 );
+// A joined header can span several cookie pairs or an entire auth scheme.
+const joinedHeaders = new RegExp(
+  `(\\b(?:cookie|authorization)["']?[ \\t]+)(?!(?:${[...proseWords].join('|')}|settings)(?=\\s|$))\\S[^\\r\\n]*`,
+  'gi',
+);
 
 function isDiagnosticText(
   prefix: string,
@@ -117,7 +122,7 @@ function isDiagnosticText(
     (/^[a-z]+$/.test(suffix) && !/(?:reset|expiry|policy)$/.test(suffix))
   )
     return /^[a-z]+$/i.test(value);
-  return /^(?:ready|completed|cleared|initialized|enabled|disabled|retry)$/i.test(
+  return /^(?:ready|completed|cleared|initialized|enabled|disabled|retry|started|loaded|exceeded|weak|strong)$/i.test(
     value,
   );
 }
@@ -274,6 +279,7 @@ function sanitize(value: string, proxyOrigin: string) {
     .replace(assignmentLineKeys, replaceAssignment)
     .replace(quotedKeys, replaceAssignment)
     .replace(/\b(?:cookie|authorization)[ \t]*[:=][^\r\n]*/gi, '[redacted]')
+    .replace(joinedHeaders, '$1[redacted]')
     .replace(assignmentKeys, replaceAssignment)
     .replace(punctuationKeys, replacePunctuationKey)
     .replace(whitespaceKeys, replaceWhitespaceKey)

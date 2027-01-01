@@ -268,6 +268,11 @@ it('keeps ordinary words with a credential prefix in separate groups', () => {
     'sessionStorage=42',
     'sessionClosed: retry',
     'sessionPolicy: enabled',
+    'sessionStore: started',
+    'sessionStore: loaded',
+    'sessionManager: started',
+    'sessionLimit: exceeded',
+    'passwordStrength: weak',
     '{"tokenizer":"unavailable"}',
   ];
   let rounds: DiagnosticRounds = { current: [] };
@@ -306,6 +311,10 @@ it.each([
   'apikeys',
   'sessionids',
   'sessionkeys',
+  'sessioncookie',
+  'sessionstore',
+  'cookie',
+  'authorization',
 ])('masks labeled %s values before retaining a diagnostic', (key) => {
   for (const message of [
     `${key} SAMPLE42`,
@@ -321,6 +330,21 @@ it.each([
     expect(current[0]!.message).toContain('[redacted]');
     expect(current[0]!.stack).toContain('[redacted]');
     expect(JSON.stringify(current)).not.toContain('SAMPLE42');
+  }
+});
+
+it('masks the complete joined header without consuming the next line', () => {
+  for (const message of [
+    'request failed Cookie sid=SAMPLE42; next=SAMPLE43',
+    'Authorization\tScheme SAMPLE42',
+  ]) {
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, message, stack: `Error: ${message}\n at /app.js:1:2` },
+      proxy,
+    );
+    expect(JSON.stringify(current)).not.toContain('SAMPLE');
+    expect(current[0]!.stack).toContain('[redacted]\n at /app.js:1:2');
   }
 });
 
@@ -459,6 +483,9 @@ it('keeps benign diagnostic prose readable', () => {
     'the basic setup failed',
     'Basic auth',
     'the bearer of this message',
+    'Cookie is disabled',
+    'Cookie settings are disabled',
+    'Authorization failed',
     "Failed to read the 'sessionStorage' property from 'Window': Access is denied",
     'sessionStorage quota exceeded',
     'sessionStorage: Access is denied',
