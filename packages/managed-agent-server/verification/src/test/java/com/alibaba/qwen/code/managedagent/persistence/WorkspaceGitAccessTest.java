@@ -311,6 +311,55 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void linkedSessionRejectsSwitchBranchAcrossAccessMutationsAndRunnerEvenWithSwitchCapability() throws Exception {
+        String cwd = readySessionWorktree();
+        Locator session = new Locator("session", null, null);
+        var refs = resolve(session, "refs");
+        scopeInvalid(session, "switchBranch");
+        scopeInvalid(new Locator(null, workspace, cwd), "switchBranch");
+        assertThatThrownBy(() -> access.recheck("tenant", "actor", session, "switchBranch", refs.target()))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        var fence = new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles());
+        String operation = "a".repeat(32);
+        String execution = fence.acquire(refs.binding(), refs.physicalId(), refs.commonId(), refs.worktreeId(),
+                operation, 1, ignored -> {});
+        try {
+            assertThatThrownBy(() -> access.recheckHeld("tenant", "actor", session, "switchBranch",
+                    refs.target(), operation, 1, execution))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        } finally {
+            fence.release(refs.binding(), refs.physicalId(), refs.commonId(), refs.worktreeId(),
+                    operation, 1, execution, () -> {});
+        }
+        var supervisor = mock(LocalGitSupervisor.class);
+        when(supervisor.capabilities()).thenReturn(new ObjectMapper().writeValueAsBytes(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1,
+                        "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1, "workspaceGitSwitchPlan", 1))));
+        var witness = new WorkspaceGitWitness(supervisor);
+        var runner = new WorkspaceGitLocalRunner(witness, identities());
+        var service = new WorkspaceGitMutations(access, fence,
+                new WorkspaceGitJournal(jdbc, manager, witness::verify), runner);
+        var switchBranch = Map.<String, Object>of("sessionId", "session", "operation", "switchBranch",
+                "target", refs.target(), "requestId", "switch-1", "name", "topic",
+                "expectedHead", "a".repeat(40), "refsVersion", "b".repeat(64));
+        assertThatThrownBy(() -> service.handle("tenant", "actor", switchBranch))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid");
+                });
+        assertThatThrownBy(() -> runner.inspect(refs, Map.of("operation", "refs")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(503));
+        assertThatThrownBy(() -> runner.begin("b".repeat(32), 1, new WorkspaceGitMutations.Host("host", "boot"), refs))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(503));
+        verifyNoInteractions(supervisor);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
+    }
+
+    @Test
     void readyWorktreeSharesCommonIdentityButCannotSwitchOrReuseOldRevision() throws Exception {
         String cwd = readySessionWorktree();
         Locator session = new Locator("session", null, null);

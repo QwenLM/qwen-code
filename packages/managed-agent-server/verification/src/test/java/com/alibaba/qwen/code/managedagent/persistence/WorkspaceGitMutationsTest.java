@@ -503,8 +503,138 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThatThrownBy(() -> wire.checkPlan(new Plan(before, intended, "domain"))).isInstanceOf(ManagedAgentException.class);
     }
 
+    @Test
+    void switchBranchPlanChecksAllSixSnapshotFields() {
+        var wire = new WorkspaceGitMutationsWire(request("switchBranch"));
+        var before = snapshot("switchBranch", VERSION);
+        var sameCommit = new HashMap<>(before);
+        sameCommit.put("symbolicRef", OTHER);
+        wire.checkPlan(new Plan(before, sameCommit, "domain"));
+        var differentCommitSameTree = new HashMap<>(sameCommit);
+        differentCommitSameTree.put("head", NEXT);
+        wire.checkPlan(new Plan(before, differentCommitSameTree, "domain"));
+        var differentCommitAndTree = new HashMap<>(differentCommitSameTree);
+        differentCommitAndTree.put("index", OTHER);
+        wire.checkPlan(new Plan(before, differentCommitAndTree, "domain"));
+        var sameCommitDifferentIndex = new HashMap<>(sameCommit);
+        sameCommitDifferentIndex.put("index", OTHER);
+        wire.checkPlan(new Plan(before, sameCommitDifferentIndex, "domain"));
+        var unchangedSymbolicRef = new HashMap<>(before);
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, unchangedSymbolicRef, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        for (String field : List.of("refs", "config", "files")) {
+            var tampered = new HashMap<>(sameCommit);
+            tampered.put(field, "e".repeat(64));
+            assertThatThrownBy(() -> wire.checkPlan(new Plan(before, tampered, "domain")))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+        var badHead = new HashMap<>(sameCommit);
+        badHead.put("head", "not-a-head");
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, badHead, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        var badIndex = new HashMap<>(sameCommit);
+        badIndex.put("index", "short");
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, badIndex, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sameCommit", "differentCommitAndTree", "missingSwitchCapability", "lostSwitchCapability",
+            "planMutatesRefs", "planMutatesConfig", "planMutatesFiles", "planUnchangedSymbolicRef"})
+    void localSwitchBranchDispatchBoundary(String mode) throws Exception {
+        var request = request("switchBranch");
+        var supervisor = mock(LocalGitSupervisor.class);
+        var domain = mock(LocalGitSupervisor.Domain.class);
+        var witness = new WorkspaceGitWitness(supervisor);
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        journal = new WorkspaceGitJournal(jdbc, manager, witness::verify);
+        service = new WorkspaceGitMutations(new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (binding, physical) -> true),
+                new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles()), journal,
+                new WorkspaceGitLocalRunner(witness, identities()));
+        when(supervisor.hostId()).thenReturn("local");
+        when(supervisor.bootId()).thenReturn("boot");
+        when(supervisor.reserve(repo)).thenReturn(domain);
+        when(domain.id()).thenReturn("domain");
+        when(domain.sealed()).thenReturn(true);
+        var json = new ObjectMapper();
+        byte[] refsOnly = json.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1)));
+        byte[] withSwitch = json.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1,
+                "workspaceGitSwitchPlan", 1)));
+        if (mode.equals("missingSwitchCapability")) {
+            when(supervisor.capabilities()).thenReturn(refsOnly);
+        } else if (mode.equals("lostSwitchCapability")) {
+            when(supervisor.capabilities()).thenReturn(withSwitch, withSwitch, refsOnly);
+        } else {
+            when(supervisor.capabilities()).thenReturn(withSwitch);
+        }
+        var before = snapshot("switchBranch", VERSION);
+        var intended = new HashMap<>(before);
+        if (!mode.equals("planUnchangedSymbolicRef")) {
+            intended.put("symbolicRef", OTHER);
+        }
+        if (mode.equals("differentCommitAndTree")) {
+            intended.put("head", NEXT);
+            intended.put("index", OTHER);
+        } else if (mode.equals("planMutatesRefs")) {
+            intended.put("refs", "e".repeat(64));
+        } else if (mode.equals("planMutatesConfig")) {
+            intended.put("config", "e".repeat(64));
+        } else if (mode.equals("planMutatesFiles")) {
+            intended.put("files", "e".repeat(64));
+        }
+        String expectedHead = (String) intended.get("head");
+        when(supervisor.read(eq(repo), any())).thenAnswer(call -> {
+            byte[] bytes = call.getArgument(1);
+            var tree = json.readTree(bytes);
+            if (tree.has("gitPlan")) {
+                var phase = tree.at("/gitPlan/phase").asText();
+                return switch (phase) {
+                    case "prepare" -> reply("gitPlan", phase, Map.of("v", 1, "before", before, "intended", Map.copyOf(intended)));
+                    case "actual" -> reply("gitPlan", phase, Map.of("v", 1, "actual", Map.copyOf(intended)));
+                    default -> throw new AssertionError("unexpected phase " + phase);
+                };
+            }
+            return reply("gitRefs", "refs", Map.of("v", 1, "head", HEAD, "refsVersion", VERSION,
+                    "branches", List.of(Map.of("name", "main", "oid", HEAD, "current", true, "occupied", false)),
+                    "remotes", List.of()));
+        });
+        when(domain.dispatch(any())).thenAnswer(call -> {
+            byte[] bytes = call.getArgument(0);
+            var tree = json.readTree(bytes);
+            assertThat(tree.has("gitRefs")).isTrue();
+            assertThat(tree.has("gitIndex")).isFalse();
+            assertThat(tree.at("/gitRefs/operation").asText()).isEqualTo("switchBranch");
+            return reply("gitRefs", "switchBranch", Map.of("v", 1, "head", expectedHead));
+        });
+        boolean succeeds = mode.equals("sameCommit") || mode.equals("differentCommitAndTree");
+        if (succeeds) {
+            assertThat(handle(request)).isEqualTo(Map.of("operation", "switchBranch",
+                    "data", Map.of("v", 1, "head", expectedHead)));
+        } else {
+            refused(request, 409);
+        }
+        boolean missing = mode.equals("missingSwitchCapability");
+        boolean lost = mode.equals("lostSwitchCapability");
+        verify(supervisor, times(missing ? 2 : 3)).capabilities();
+        verify(supervisor, times(succeeds ? 3 : missing ? 1 : 2)).read(eq(repo), any());
+        verify(supervisor, times(missing || lost ? 0 : 1)).reserve(any());
+        verify(domain, times(succeeds ? 1 : 0)).dispatch(any());
+        verify(domain, times(missing || lost ? 0 : 1)).close();
+        witness.begin("next", 1, "local", "boot").end();
+        var entry = journal.get("tenant", "actor",
+                jdbc.queryForObject("SELECT operation_id FROM ma_workspace_git_journal", String.class));
+        var facts = (Map<?, ?>) entry.data().get("evidence");
+        assertThat(entry.state()).isEqualTo(succeeds ? "succeeded" : "failed");
+        assertThat(holder()).isNull();
+        assertThat(facts.containsKey("isolationId")).isEqualTo(succeeds);
+        assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo(succeeds ? "exited" : "notDispatched");
+    }
+
     @ParameterizedTest
     @CsvSource({"stage,config", "unstage,config", "commit,index", "createBranch,config",
+            "switchBranch,refs", "switchBranch,config", "switchBranch,files",
             "addRemote,refs", "setRemote,refs", "removeRemote,refs"})
     void rejectsOutOfScopePlanChangesBeforeDispatch(String operation, String extraField) {
         var write = request(operation);

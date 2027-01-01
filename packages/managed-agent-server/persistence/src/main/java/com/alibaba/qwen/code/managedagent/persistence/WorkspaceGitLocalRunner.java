@@ -29,6 +29,8 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
     private static final String INDEX = "gitIndex";
     private static final String PLAN = "gitPlan";
     private static final String REFS = "gitRefs";
+    private static final String SWITCH_BRANCH = "switchBranch";
+    private static final Set<String> INDEX_WRITES = Set.of("stage", "unstage", "commit");
     public static final List<String> REF_WRITES = List.of("createBranch", "addRemote", "setRemote", "removeRemote");
     private final WorkspaceGitWitness supervisor;
     private final StorageIdentityReader identities;
@@ -63,6 +65,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
 
     @Override
     public Execution begin(String operationId, long generation, Host host, Target target) {
+        require(ordinaryCheckout(target));
         var attempt = supervisor.begin(operationId, generation, host.hostId(), host.bootId());
         var start = new Execution(operationId, generation, attempt.executionId(), host, null);
         active.set(new Claim(start, target, attempt));
@@ -88,6 +91,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
 
     @Override
     public Map<String, Object> inspect(Target target, Map<String, Object> input) {
+        require(ordinaryCheckout(target) && input != null);
         boolean refs = input.equals(Map.of("operation", "refs"));
         require(refs || input.equals(Map.of("operation", "preview")));
         requireCapabilities(supervisor.capabilities(), refs);
@@ -100,24 +104,37 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
     }
 
     public static void requireCapabilities(byte[] bytes, boolean refs) {
+        requireCapabilities(bytes, refs, false);
+    }
+
+    public static void requireCapabilities(byte[] bytes, boolean refs, boolean switchBranch) {
         var help = parse(bytes, 65536);
         var capabilities = object(help.get("capabilities"));
         require(Integer.valueOf(1).equals(help.get("protocolVersion"))
                 && Integer.valueOf(1).equals(capabilities.get("workspaceGitIndex"))
                 && Integer.valueOf(1).equals(capabilities.get("workspaceGitPlan")));
-        if (refs) {
+        if (refs || switchBranch) {
             require(Integer.valueOf(1).equals(capabilities.get("workspaceGitRefs"))
                     && Integer.valueOf(1).equals(capabilities.get("workspaceGitRefsPlan")));
+        }
+        if (switchBranch) {
+            require(Integer.valueOf(1).equals(capabilities.get("workspaceGitSwitchPlan")));
         }
     }
 
     @Override
     public Plan prepare(Execution start, Path root, Map<String, Object> input) {
         Claim claim = current(start);
+        String operation = input != null && input.get("operation") instanceof String value ? value : null;
         require(start.isolationId() == null && claim.target.root().equals(root) && !claim.rejected && claim.input == null
-                && (REF_WRITES.contains(input.get("operation")) || Set.of("stage", "unstage", "commit").contains(input.get("operation"))));
+                && operation != null && (usesRefs(operation) || INDEX_WRITES.contains(operation)));
+        boolean switchBranch = SWITCH_BRANCH.equals(operation);
+        if (switchBranch) {
+            // Do not probe an older worker's gitPlan prepare path for switchBranch without explicit support.
+            requireCapabilities(supervisor.capabilities(), true, true);
+        }
         claim.input = JSON.convertValue(input, new TypeReference<Map<String, Object>>() { });
-        if ("commit".equals(claim.input.get("operation"))) {
+        if ("commit".equals(operation)) {
             claim.commitTime = Instant.now().getEpochSecond();
         }
         var data = plan(claim, "prepare");
@@ -125,7 +142,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         var before = snapshot(data.get("before"));
         var intended = snapshot(data.get("intended"));
         // Once isolationId is journaled, notDispatched can no longer release the fence.
-        requireCapabilities(supervisor.capabilities(), REF_WRITES.contains(claim.input.get("operation")));
+        requireCapabilities(supervisor.capabilities(), usesRefs(operation), switchBranch);
         claim.isolationId = claim.attempt.reserve(root);
         return new Plan(before, intended, claim.isolationId);
     }
@@ -141,7 +158,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
             payload.put("commitTime", claim.commitTime);
         }
         String operation = (String) claim.input.get("operation");
-        String key = REF_WRITES.contains(operation) ? REFS : INDEX;
+        String key = usesRefs(operation) ? REFS : INDEX;
         byte[] request = request(claim.target, key, payload);
         var result = reply(claim.attempt.dispatch(claim.isolationId, request), key);
         // Even a worker conflict may follow partial effects. Only a closed success envelope is conclusive.
@@ -260,8 +277,23 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         return Map.copyOf(snapshot);
     }
 
+    private static boolean usesRefs(String operation) {
+        return REF_WRITES.contains(operation) || SWITCH_BRANCH.equals(operation);
+    }
+
+    private static boolean ordinaryCheckout(Target target) {
+        if (target == null) {
+            return false;
+        }
+        if (target.binding() == null) {
+            return true;
+        }
+        String cwd = target.binding().getCwdRelative();
+        return ".".equals(cwd) || WorkspaceGitProtocol.path(cwd);
+    }
+
     private static Map<String, Object> parse(byte[] bytes, int limit) {
-        require(bytes.length <= limit);
+        require(bytes != null && bytes.length <= limit);
         try {
             return JSON.readValue(bytes, new TypeReference<Map<String, Object>>() { });
         } catch (IOException error) {

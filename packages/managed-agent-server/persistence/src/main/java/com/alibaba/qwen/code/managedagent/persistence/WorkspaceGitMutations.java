@@ -25,7 +25,8 @@ public final class WorkspaceGitMutations {
 
     /**
      * Trusted LOCAL adapter. Require matching worker capabilities on the selected worker, including reads:
-     * workspaceGitIndex:1 and workspaceGitPlan (index), workspaceGitRefs:1 and workspaceGitRefsPlan (refs).
+     * workspaceGitIndex:1 and workspaceGitPlan (index), workspaceGitRefs:1 and workspaceGitRefsPlan (refs),
+     * and workspaceGitSwitchPlan:1 (switchBranch).
      * Only input goes on the wire; bind root and cancellation out of band. Never retry.
      * inspect and run return the inner {operation, data} envelope without protocolVersion or outer worker keys;
      * inspect turns a worker workspace_git_unsupported error into ManagedAgentException(409, "workspace_git_unsupported").

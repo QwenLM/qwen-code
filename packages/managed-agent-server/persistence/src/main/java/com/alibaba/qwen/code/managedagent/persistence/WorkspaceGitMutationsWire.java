@@ -120,10 +120,16 @@ final class WorkspaceGitMutationsWire {
     }
 
     void checkPlan(WorkspaceGitMutations.Plan plan) {
-        require(text(plan.isolationId()).matches("[A-Za-z0-9_.:-]{1,256}")
-                && input.get("expectedHead").equals(plan.before().get("head")));
+        require(plan != null && plan.before() != null && plan.intended() != null
+                && text(plan.isolationId()).matches("[A-Za-z0-9_.:-]{1,256}"));
+        checkActual(plan.before());
+        checkActual(plan.intended());
+        require(input.get("expectedHead").equals(plan.before().get("head")));
         if ("switchBranch".equals(operation)) {
-            require(!plan.before().get("symbolicRef").equals(plan.intended().get("symbolicRef")));
+            require(!plan.before().get("symbolicRef").equals(plan.intended().get("symbolicRef"))
+                    && plan.before().get("refs").equals(plan.intended().get("refs"))
+                    && plan.before().get("config").equals(plan.intended().get("config"))
+                    && plan.before().get("files").equals(plan.intended().get("files")));
             return;
         }
         Set<String> mutable = switch (operation) {
