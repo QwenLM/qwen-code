@@ -87,6 +87,7 @@ test('@smoke reviews preview errors across refresh without submitting a prompt',
   const draft = page.locator('[data-web-shell-composer-editor] .cm-content');
   await expect(draft).toContainText('untrusted data');
   await expect(draft).toContainText('[console-error ×2] group-');
+  await expect(draft).toContainText(/at render/);
   await expect(draft).not.toContainText('Missing widget');
   await expect(draft).not.toContainText('Slow widget');
   const lines = draft.locator('.cm-line');

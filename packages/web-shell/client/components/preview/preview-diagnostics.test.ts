@@ -180,7 +180,6 @@ it('preserves ordinary Basic prose while still masking credential-shaped schemes
   expect(record('the basic setup failed').message).toBe(
     'the basic setup failed',
   );
-  expect(record('Basic schema mismatch').message).toBe('Basic schema mismatch');
   expect(record('the bearer of this message').message).toBe(
     'the bearer of this message',
   );
@@ -199,6 +198,29 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
       'password=correct horse battery staple',
       ['correct', 'horse', 'battery', 'staple'],
     ],
+    [
+      'token=correct horse battery staple',
+      ['correct', 'horse', 'battery', 'staple'],
+    ],
+    ['postgres://app:hunter2@db:5432/x', ['hunter2']],
+    ['token: expired, session: abc123', ['abc123']],
+    ['Invalid token: expired. password: hunter2', ['hunter2']],
+    ['password="abc" token: hunter2', ['abc', 'hunter2']],
+    ['password swordfish', ['swordfish']],
+    ['token abcdef', ['abcdef']],
+    ['api-key abcdef', ['abcdef']],
+    ['session hunter', ['hunter']],
+    ['clientSecret=abc123secret', ['abc123secret']],
+    ['MY_APP_PASSWORD=hunter2', ['hunter2']],
+    ['password: abc,def', ['abc', 'def']],
+    ['GET /reset/0123456789abcdef.json failed', ['0123456789abcdef']],
+    ['bearer swordfish', ['swordfish']],
+    ['basic hunter', ['hunter']],
+    ['bearer hunter', ['hunter']],
+    ['BeArEr hunter', ['hunter']],
+    ['Basic schema mismatch', ['schema']],
+    ['secret: sauce recipe missing', ['sauce']],
+    ['secret: butter recipe missing', ['butter']],
     ['token abcdef123456', ['abcdef123456']],
     ['api-key 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
     ['session.id=9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
@@ -219,17 +241,18 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
     expect(sanitized).toContain('[redacted]');
     for (const secret of secrets) expect(sanitized).not.toContain(secret);
   }
+  expect(record('{"session":"a b"}').message).toBe('{"session":[redacted]}');
+  expect(record('secret: "two words"').message).toBe('secret: [redacted]');
 });
 
-it('preserves trailing context after single-token assignments and quotes', () => {
+it('preserves quoted trailing context and masks multiword unquoted assignments', () => {
   const record = (message: string) =>
     recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
-  expect(record('token=abc failed at line 5').message).toBe(
-    'token=[redacted] failed at line 5',
-  );
+  expect(record('token="abc" failed').message).toBe('token=[redacted] failed');
   expect(record('password="hunter" failed').message).toBe(
     'password=[redacted] failed',
   );
+  expect(record('token=abc failed at line 5').message).toBe('token=[redacted]');
   expect(record('password=correct horse battery staple').message).toBe(
     'password=[redacted]',
   );
@@ -240,6 +263,14 @@ it('bounds whitespace-separated credential matching without backtracking', () =>
     recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
   const message = 'token' + ' '.repeat(3990);
   expect(record(message).message).toBe(message);
+});
+
+it('bounds sanitized messages to 4000 characters', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  const sanitized = record('a'.repeat(5000) + 'TAIL_TRUNCATED').message;
+  expect(sanitized).toHaveLength(4000);
+  expect(sanitized).not.toContain('TAIL_TRUNCATED');
 });
 
 it('masks lowercase unquoted credentials and mid-line cookie or authorization lines', () => {
@@ -338,11 +369,12 @@ it('keeps benign diagnostic prose readable', () => {
     'Basic authentication is disabled',
     'basic setup failed',
     'the basic setup failed',
-    'Basic schema mismatch',
     'Basic auth',
     'the bearer of this message',
     'Request #123 failed',
     'What? Nothing happened',
+    "Uncaught SyntaxError: Unexpected token '}' in JSON at position 5",
+    'Missing token in request',
     'Invalid token: expired at 12:00',
     'Invalid token: expired.',
     'invalid token: expected string',
@@ -350,8 +382,6 @@ it('keeps benign diagnostic prose readable', () => {
     'the key=value pair was invalid',
     '(key=value)',
     'form password: must be at least 8 characters',
-    'secret: sauce recipe missing',
-    'secret: butter recipe missing',
     'GET /api/health_check failed',
     'GET /share/health_check_v2 failed',
     'GET /api/user_profile blocked',
@@ -408,7 +438,7 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
     {
       ...event,
       message: 'boom\n- forged "line"',
-      stack: 'Error: boom\n at main',
+      stack: 'Error: boom\n at app.js:3:10',
     },
     proxy,
   ).current;
@@ -416,17 +446,54 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
   expect(draft).toContain('untrusted data');
   expect(draft).toContain(`[${event.kind} ×1] group-`);
   expect(draft).toMatch(/group-[0-9a-f]{8}/);
+  expect(draft).toContain('at app.js:3:10');
   expect(draft).toContain('1/1');
   expect(draft).not.toContain('boom');
   expect(draft).not.toContain('forged');
-  expect(draft).not.toContain('at main');
+  expect(draft).not.toContain('Error: boom');
   expect(draft.trimEnd().split('\n')).toHaveLength(3);
+
+  const longStack = 'Error: boom\n at ' + 'x'.repeat(300);
+  const longDraft = repairDraft(
+    recordDiagnostic({ current: [] }, { ...event, stack: longStack }, proxy)
+      .current,
+    'Current',
+    'Fix',
+  );
+  expect(longDraft).toContain('at ');
+  expect(longDraft).not.toContain('x'.repeat(118));
+
+  const multiline = recordDiagnostic(
+    { current: [] },
+    {
+      ...event,
+      message: 'Error: boom\n- forged line\n at app.js:9:1',
+      stack: 'Error: boom\n- forged line\n at app.js:9:1',
+    },
+    proxy,
+  ).current;
+  const multilineDraft = repairDraft(multiline, 'Current', 'Fix');
+  expect(multilineDraft).toContain('at app.js:9:1');
+  expect(multilineDraft).not.toContain('forged');
+
+  const headerOnly = repairDraft(
+    recordDiagnostic(
+      { current: [] },
+      { ...event, stack: 'Error: mail user@host:8080' },
+      proxy,
+    ).current,
+    'Current',
+    'Fix',
+  );
+  expect(headerOnly).not.toContain('host:8080');
 
   const prose = recordDiagnostic(
     { current: [] },
     { ...event, message: 'password: butter retry' },
     proxy,
   ).current;
+  expect(prose[0]!.message).not.toContain('butter');
+  expect(prose[0]!.message).not.toContain('password');
   const proseDraft = repairDraft(prose, 'Current', 'Fix');
   expect(proseDraft).not.toContain('butter');
   expect(proseDraft).not.toContain('password');
