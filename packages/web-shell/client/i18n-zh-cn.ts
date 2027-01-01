@@ -364,8 +364,12 @@ export const ZH: Messages = {
   'managed.searchTruncated': '仅显示最先命中的结果，请输入更具体的关键词。',
   'managed.prompt': '向托管 Agent 发送消息',
   'managed.queue.title': '待发消息',
+  'managed.queue.pausedTitle': '消息队列 · 已暂停',
+  'managed.queue.emptyPausedNotice':
+    '当前没有排队消息。恢复队列前，新发送的消息会先暂存并保持暂停。',
   'managed.queue.paused': '已暂停',
   'managed.queue.resume': '继续发送',
+  'managed.queue.resumeEmpty': '恢复队列',
   'managed.queue.edit': '编辑',
   'managed.queue.withdraw': '撤回',
   'managed.queue.discard': '从队列丢弃',

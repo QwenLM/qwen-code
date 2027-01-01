@@ -107,6 +107,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | `scanner-pages-per-scan` | — | 整数 | `1` | 每轮定时扫描最多读取的候选页数，每页最多 100 条定义。扫描队列满时停止翻页。开启自动化时必须为正数。 |
 | `scanner-queue-capacity` | — | 整数 | `100` | 扫描池和投递池各自的最大排队任务数。被拒绝的工作留待后续扫描。开启自动化时必须为正数。 |
 | `scanner-threads` | — | 整数 | `4` | 扫描池和投递池各自的工作线程数。定时扫描提交后即返回，不等待投递完成。租约从认领时开始计算。开启自动化时必须为正数。 |
+| `sharding-enabled` | `QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED` | 布尔 | `false` | 在活跃扫描器间分配 256 个虚拟分片。扫描器成功完成候选发现后按数据库时钟续约。同时开启自动化和分片时，`lease` 必须大于 `scan-delay`，并应为扫描本身留出时间。迁移前停止旧版写入进程，迁移后统一开启所有副本的分片。规则租约和 Occurrence 唯一性仍是正确性依据。 |
 
 ## `qwen.managed-agent.channels`
 

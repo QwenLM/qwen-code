@@ -82,13 +82,13 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
       label: 'files-only external session',
       foregroundShell: undefined,
       expectedMode: 'external-files',
-      expectedText: 'External · Files only',
+      expectedText: 'External · Agent files only',
     },
     {
       label: 'external-shell enabled session',
       foregroundShell: true,
       expectedMode: 'external-shell',
-      expectedText: 'External · Files + Shell',
+      expectedText: 'External · Agent files + Shell',
     },
     {
       label: 'external-shell disabled session',
@@ -472,4 +472,80 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     expect(refWarnings).toHaveLength(0);
     errorSpy.mockRestore();
   });
+
+  it.each([
+    {
+      language: 'en' as const,
+      terminal: false,
+      userShell: false,
+      expectedLabel: 'External · Agent files + Shell',
+      expectedTitle:
+        'Agent tools: files and foreground Shell commands. Your controls: file browser, interactive terminal, and direct shell commands are unavailable.',
+    },
+    {
+      language: 'en' as const,
+      terminal: true,
+      userShell: false,
+      expectedLabel: 'External · Agent files + Shell',
+      expectedTitle:
+        'Agent tools: files and foreground Shell commands. Your controls: interactive terminal available; file browser and direct shell commands are unavailable.',
+    },
+    {
+      language: 'en' as const,
+      terminal: false,
+      userShell: true,
+      expectedLabel: 'External · Agent files + Shell',
+      expectedTitle:
+        'Agent tools: files and foreground Shell commands. Your controls: direct shell commands available; file browser and interactive terminal are unavailable.',
+    },
+    {
+      language: 'en' as const,
+      terminal: true,
+      userShell: true,
+      expectedLabel: 'External · Agent files + Shell',
+      expectedTitle:
+        'Agent tools: files and foreground Shell commands. Your controls: interactive terminal and direct shell commands available; file browser is unavailable.',
+    },
+    {
+      language: 'zh-CN' as const,
+      terminal: false,
+      userShell: false,
+      expectedLabel: '外部工作区 · Agent 文件 + Shell',
+      expectedTitle:
+        'Agent 工具：支持文件操作与前台 Shell 命令。当前界面：不支持文件浏览、交互式终端和直接 Shell 命令。',
+    },
+  ])(
+    'distinguishes agent tools from user controls in $language (terminal=$terminal, userShell=$userShell)',
+    async ({ language, terminal, userShell, expectedLabel, expectedTitle }) => {
+      const summary = makeManagedSessionSummary('s-cap', {
+        workspace: {
+          workspaceId: 'pw_ws_1',
+          cwdRelative: '.',
+          contextRevision: 1,
+          filesSupported: false,
+        },
+        capabilities: {
+          canSend: true,
+          canCancel: false,
+          workspaceTurns: true,
+          foregroundShell: true,
+          terminal,
+          userShell,
+        },
+      });
+      await act(async () =>
+        root.render(
+          <ExternalWorkspaceExecutionBadge
+            summary={summary}
+            language={language}
+          />,
+        ),
+      );
+      const badge = container.querySelector(
+        '[data-managed-session-execution-mode="external-shell"]',
+      );
+      expect(badge?.textContent).toBe(expectedLabel);
+      expect(badge?.getAttribute('title')).toBe(expectedTitle);
+    },
+  );
 });

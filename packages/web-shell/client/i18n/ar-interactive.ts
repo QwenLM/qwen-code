@@ -265,8 +265,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.searchTruncated': 'يتم عرض أبرز النتائج. عدّل البحث لعرض المزيد.',
   'managed.prompt': 'أرسل رسالة إلى الوكيل المُدار',
   'managed.queue.title': 'الرسائل في قائمة الانتظار',
+  'managed.queue.pausedTitle': 'قائمة انتظار الرسائل · متوقف مؤقتًا',
+  'managed.queue.emptyPausedNotice':
+    'لا توجد رسائل في قائمة الانتظار. ستبقى الرسائل الجديدة متوقفة مؤقتًا في القائمة حتى تستأنفها.',
   'managed.queue.paused': 'متوقف مؤقتًا',
   'managed.queue.resume': 'متابعة الإرسال',
+  'managed.queue.resumeEmpty': 'استئناف القائمة',
   'managed.queue.edit': 'تعديل',
   'managed.queue.withdraw': 'سحب',
   'managed.queue.discard': 'تجاهل من قائمة الانتظار',
