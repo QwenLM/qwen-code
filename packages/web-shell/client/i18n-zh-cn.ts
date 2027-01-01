@@ -2886,6 +2886,16 @@ export const ZH: Messages = {
         'webPreview.stopCaptureHint': '撤销审查桥接会话，恢复直连预览',
       } satisfies Messages)),
   'terminal.title': '终端',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'terminal.tabs.new': '新建终端',
+        'terminal.tabs.rename': '重命名终端',
+        'terminal.tabs.close': '终止并关闭',
+        'terminal.tabs.confirm':
+          '终止并关闭以下终端？正在运行的命令可能中断。如需保留，请改为收起面板。',
+        'terminal.tabs.duplicateTitle': '已存在同名终端。',
+      } satisfies Messages)),
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `错误：${v?.message ?? ''}`,
@@ -6318,6 +6328,8 @@ export const ZH: Messages = {
         'worktreeRestore.workspace': '工作区不匹配。请核对原工作区和会话目录。',
         'worktreeRestore.session':
           '无法在活跃列表中唯一定位会话。请刷新列表并检查已归档会话。',
+        'worktreeRestore.superseded':
+          '该工作树会话已被较新会话替代。请刷新会话列表并打开替代会话。',
         'worktreeRestore.checkout':
           '工作树不存在或无法访问。请检查原目录及其访问权限。',
         'worktreeRestore.integrity':

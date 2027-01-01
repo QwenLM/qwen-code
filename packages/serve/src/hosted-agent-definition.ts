@@ -111,7 +111,12 @@ export async function readHostedAgentInstructions(
 const INSTRUCTION_KINDS = {
   workspace: 'managed-workspace-instructions',
   user: 'managed-user-instructions',
+  rules: 'managed-workspace-rules',
 } as const;
+
+function instructionBytes(kind: string): number {
+  return kind === INSTRUCTION_KINDS.rules ? 1024 * 1024 : 64 * 1024;
+}
 
 /** One instruction layer the Session pinned; an absent ref is an empty layer. */
 export function parseHostedInstructionsRef(
@@ -127,7 +132,7 @@ export function parseHostedInstructionsRef(
     ref.kind !== INSTRUCTION_KINDS[layer] ||
     ref.schemaVersion !== 1 ||
     ref.byteLength < 1 ||
-    ref.byteLength > 64 * 1024
+    ref.byteLength > instructionBytes(ref.kind)
   )
     throw new Error(`Invalid ${layer} instructions reference.`);
   return ref;
@@ -141,7 +146,7 @@ export async function readHostedInstructions(
   const bytes = await resources.read(ref);
   if (
     bytes.byteLength !== ref.byteLength ||
-    bytes.byteLength > 64 * 1024 ||
+    bytes.byteLength > instructionBytes(ref.kind) ||
     createHash('sha256').update(bytes).digest('hex') !== ref.digest
   )
     throw new Error('Instructions do not match their reference.');

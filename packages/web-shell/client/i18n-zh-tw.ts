@@ -2666,6 +2666,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.stopCapture': '停止擷取',
   'webPreview.stopCaptureHint': '撤銷審查橋接工作階段，恢復直接預覽',
   'terminal.title': '終端',
+  'terminal.tabs.new': '新增終端',
+  'terminal.tabs.rename': '重新命名終端',
+  'terminal.tabs.close': '終止並關閉',
+  'terminal.tabs.confirm':
+    '終止並關閉以下終端？執行中的命令可能中斷。如需保留，請改為收合面板。',
+  'terminal.tabs.duplicateTitle': '已存在同名終端。',
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `錯誤：${v?.message ?? ''}`,
@@ -8341,6 +8347,8 @@ export const ZH_TW: Record<string, MessageValue> = {
           '工作區不符。請核對原工作區和工作階段目錄。',
         'worktreeRestore.session':
           '無法在使用中清單中確定唯一的工作階段。請重新整理清單並檢查已封存的工作階段。',
+        'worktreeRestore.superseded':
+          '此工作樹工作階段已被較新的工作階段取代。請重新整理工作階段清單並開啟取代工作階段。',
         'worktreeRestore.checkout':
           '工作樹不存在或無法存取。請檢查原目錄及其存取權限。',
         'worktreeRestore.integrity':
