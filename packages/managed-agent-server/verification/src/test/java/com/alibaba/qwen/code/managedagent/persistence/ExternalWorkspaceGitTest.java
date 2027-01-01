@@ -45,13 +45,17 @@ class ExternalWorkspaceGitTest {
     private ExternalWorkspaceMaterializationStore materializations;
     private JdbcManagedWorkspaceRegistry registry;
     private ManagedAgentProperties properties;
-    private WorkspaceFileStore files;
+    WorkspaceFileStore files;
     private ExternalWorkspaceGit externalGit;
 
     @BeforeEach
     void setUp() {
         DataSource source = new DriverManagerDataSource("jdbc:h2:mem:external-git-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        initialize(source);
+    }
+
+    void initialize(DataSource source) {
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
@@ -211,13 +215,13 @@ class ExternalWorkspaceGitTest {
         assertManagedError(query, 404, "session_not_found");
     }
 
-    private static Map<String, Object> textFrame(String text, String mime) {
+    static Map<String, Object> textFrame(String text, String mime) {
         return Map.of("files", Map.of("protocolVersion", 1, "path", "dir/a.txt", "name", "a.txt",
                 "mimeType", mime, "text", text, "byteLength", text.getBytes(StandardCharsets.UTF_8).length,
                 "sha256", DigestUtils.sha256Hex(text)));
     }
 
-    private Map<String, String> reference(String text) {
+    Map<String, String> reference(String text) {
         var locator = privateSession();
         String revision = files.readScope("tenant", "actor", locator).revision();
         return Map.of("path", "dir/a.txt", "scopeRevision", revision, "sha256", DigestUtils.sha256Hex(text));
