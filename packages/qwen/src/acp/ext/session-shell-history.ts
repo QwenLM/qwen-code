@@ -74,7 +74,7 @@ export interface SessionShellHistoryController {
   flushBeforePrompt(
     sessionId: string,
     isCancelled?: () => boolean,
-  ): Promise<'flushed' | 'cancelled'> | undefined;
+  ): Promise<'flushed' | 'cancelled' | 'deferred'> | undefined;
   flushAfterPrompt(sessionId: string): Promise<void> | undefined;
   beginRewind(sessionId: string): Promise<void>;
   endRewind(sessionId: string): void;
@@ -207,8 +207,13 @@ export function createSessionShellHistoryController(
   const waitForKernelIdle = async (
     sessionId: string,
     state: SessionShellHistoryState,
-    isCancelled?: () => boolean,
-  ): Promise<'idle' | 'cancelled'> => {
+    options?: {
+      isCancelled?: () => boolean;
+      abortOnCancel?: boolean;
+    },
+  ): Promise<'idle' | 'cancelled' | 'timeout'> => {
+    const isCancelled = options?.isCancelled;
+    const abortOnCancel = options?.abortOnCancel !== false;
     const deadline = Date.now() + KERNEL_IDLE_WAIT_MAX_MS;
     let cancelledBySignal = false;
     while (
@@ -222,7 +227,9 @@ export function createSessionShellHistoryController(
         return 'cancelled';
       }
       const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
+      if (remaining <= 0) {
+        return 'timeout';
+      }
       await new Promise<void>((resolve) => {
         let settled = false;
         const finish = () => {
@@ -234,10 +241,12 @@ export function createSessionShellHistoryController(
         };
         const waiter: IdleWaiter = {
           wake: finish,
-          cancel: () => {
-            cancelledBySignal = true;
-            finish();
-          },
+          cancel: abortOnCancel
+            ? () => {
+                cancelledBySignal = true;
+                finish();
+              }
+            : noop,
         };
         state.idleWaiters.add(waiter);
         const timer = setTimeout(
@@ -532,7 +541,7 @@ export function createSessionShellHistoryController(
       ) {
         return undefined;
       }
-      return (async (): Promise<'flushed' | 'cancelled'> => {
+      return (async (): Promise<'flushed' | 'cancelled' | 'deferred'> => {
         state.flushingForPrompt = true;
         try {
           if (
@@ -541,11 +550,9 @@ export function createSessionShellHistoryController(
             !state.rewinding &&
             isBusyNow(sessionId, state)
           ) {
-            const waitOutcome = await waitForKernelIdle(
-              sessionId,
-              state,
+            const waitOutcome = await waitForKernelIdle(sessionId, state, {
               isCancelled,
-            );
+            });
             if (waitOutcome === 'cancelled') {
               return 'cancelled';
             }
@@ -563,7 +570,15 @@ export function createSessionShellHistoryController(
           ) {
             await scheduleFlush(sessionId).catch(() => {});
           }
-          return isCancelled?.() ? 'cancelled' : 'flushed';
+          if (isCancelled?.()) return 'cancelled';
+          if (
+            states.get(sessionId) === state &&
+            host.isLive(sessionId) &&
+            (state.pending.length > 0 || state.flushPromise !== undefined)
+          ) {
+            return 'deferred';
+          }
+          return 'flushed';
         } finally {
           state.flushingForPrompt = false;
         }
@@ -637,6 +652,7 @@ export function createSessionShellHistoryController(
       const state = states.get(sessionId);
       if (!state) return;
       const throwOnError = options?.throwOnError === true;
+      let waitOutcome: 'idle' | 'cancelled' | 'timeout' | undefined;
       if (
         options?.waitForIdle === true &&
         state.pending.length > 0 &&
@@ -644,7 +660,9 @@ export function createSessionShellHistoryController(
         !state.rewinding &&
         isBusyNow(sessionId, state)
       ) {
-        await waitForKernelIdle(sessionId, state);
+        waitOutcome = await waitForKernelIdle(sessionId, state, {
+          abortOnCancel: false,
+        });
       }
       if (state.flushPromise) {
         if (throwOnError) {
@@ -664,6 +682,18 @@ export function createSessionShellHistoryController(
         } else {
           await scheduleFlush(sessionId).catch(() => {});
         }
+      }
+      if (
+        options?.waitForIdle === true &&
+        states.get(sessionId) === state &&
+        host.isLive(sessionId) &&
+        (state.pending.length > 0 || state.flushPromise !== undefined)
+      ) {
+        throw new Error(
+          waitOutcome === 'timeout'
+            ? 'Timed out waiting for session to become idle before flushing shell history'
+            : 'Pending shell history could not be flushed before session close',
+        );
       }
     },
     cleanupSession(rawSessionId) {

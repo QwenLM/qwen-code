@@ -50,20 +50,26 @@ function createHarness(options?: {
       ? options.transcriptPath
       : '/tmp/session-1.jsonl';
   let messages: Message[] = [...(options?.initialMessages ?? [])];
-  let fileReadStateEntries: Array<[string, { mtime: number }]> = [
-    ...(options?.initialFileReadState ?? []),
-  ];
+  const makeFileReadState = (
+    initial: ReadonlyArray<readonly [string, { mtime: number }]> = [],
+  ): ShellHistoryFileReadState => {
+    let entries: Array<[string, { mtime: number }]> = initial.map(([k, v]) => [
+      k,
+      { ...v },
+    ]);
+    return {
+      dump: () => entries.map(([k, v]) => [k, { ...v }] as const),
+      load: (next: unknown) => {
+        entries = (next as Array<readonly [string, { mtime: number }]>).map(
+          ([k, v]) => [k, { ...v }],
+        );
+      },
+    };
+  };
 
-  const makeFileReadState = (): ShellHistoryFileReadState => ({
-    dump: () => fileReadStateEntries.map(([k, v]) => [k, { ...v }] as const),
-    load: (entries: unknown) => {
-      fileReadStateEntries = (
-        entries as Array<readonly [string, { mtime: number }]>
-      ).map(([k, v]) => [k, { ...v }]);
-    },
-  });
-
-  let currentFileReadState = makeFileReadState();
+  let currentFileReadState = makeFileReadState(
+    options?.initialFileReadState ?? [],
+  );
   const recordedBatches: Array<{
     messages: readonly Message[];
     parent: string | null | undefined;
@@ -76,8 +82,8 @@ function createHarness(options?: {
     getMessages: () => messages,
     replaceMessages: vi.fn((next: readonly Message[]) => {
       messages = [...next];
-      // Simulate SessionQueryRunner.rebuildAttachmentContext wiping live cache.
-      fileReadStateEntries = [];
+      // Simulate SessionQueryRunner.rebuildAttachmentContext replacing the
+      // FileReadState instance with a brand-new empty store.
       currentFileReadState = makeFileReadState();
     }),
     getFileReadState: () => currentFileReadState,
@@ -126,7 +132,8 @@ function createHarness(options?: {
     acquireWriter,
     recordedBatches,
     getMessages: () => messages,
-    getFileReadStateEntries: () => fileReadStateEntries,
+    getFileReadStateEntries: () =>
+      currentFileReadState.dump() as Array<[string, { mtime: number }]>,
     getWriterCounts: () => ({ open: writerOpenCount, close: writerCloseCount }),
     setLive: (v: boolean) => {
       live = v;
@@ -167,9 +174,12 @@ describe('createSessionShellHistoryController', () => {
       expect(added.message.content).toEqual([
         {
           type: 'text',
-          text: formatShellHistoryText('echo hello', 'hello\n'),
+          text: 'I ran the following shell command:\n```sh\necho hello\n```\n\nThis produced the following result:\n```\nhello\n\n```',
         },
       ]);
+      expect(formatShellHistoryText('echo hello', 'hello\n')).toBe(
+        'I ran the following shell command:\n```sh\necho hello\n```\n\nThis produced the following result:\n```\nhello\n\n```',
+      );
     }
     expect(h.recordedBatches).toHaveLength(1);
     expect(h.recordedBatches[0]).toMatchObject({
@@ -278,14 +288,16 @@ describe('createSessionShellHistoryController', () => {
     await Promise.resolve();
     expect(h.getMessages()).toHaveLength(0);
 
-    // Turn finishes -> flush runs via event, not timers.
+    // Turn finishes -> flush runs via event, not timers or a subsequent flushBeforePrompt.
     h.setBusy(false);
     h.controller.onTurnSettled('sess-busy');
-    await h.controller.flushBeforePrompt('sess-busy');
 
-    expect(h.getMessages()).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(h.getMessages()).toHaveLength(1);
+    });
     expect(h.recordedBatches).toHaveLength(1);
     expect(h.getWriterCounts()).toEqual({ open: 1, close: 1 });
+    expect(h.controller.flushBeforePrompt('sess-busy')).toBeUndefined();
   });
 
   it('flushes deferred and in-flight records before the next prompt starts', async () => {
@@ -355,9 +367,9 @@ describe('createSessionShellHistoryController', () => {
           : '',
       );
     expect(texts).toEqual([
-      formatShellHistoryText('cmd-1', 'out-1'),
-      formatShellHistoryText('cmd-2', 'out-2'),
-      formatShellHistoryText('cmd-3', 'out-3'),
+      'I ran the following shell command:\n```sh\ncmd-1\n```\n\nThis produced the following result:\n```\nout-1\n```',
+      'I ran the following shell command:\n```sh\ncmd-2\n```\n\nThis produced the following result:\n```\nout-2\n```',
+      'I ran the following shell command:\n```sh\ncmd-3\n```\n\nThis produced the following result:\n```\nout-3\n```',
     ]);
     expect(h.recordedBatches).toHaveLength(1);
     expect(h.recordedBatches[0]!.messages).toHaveLength(3);
@@ -566,42 +578,48 @@ describe('createSessionShellHistoryController', () => {
   });
 
   it('waits in flushBeforePrompt while a cancelled turn unwinds and flushes as soon as it settles', async () => {
-    let promptRegistered = false;
-    let kernelBusy = true;
-    const h = createHarness({ busy: true });
-    const controller = createSessionShellHistoryController({
-      ...h.host,
-      isBusy: () => promptRegistered || kernelBusy,
-      isKernelBusy: () => kernelBusy,
-      hasOtherActivePrompt: () => false,
-    });
+    vi.useFakeTimers();
+    try {
+      let promptRegistered = false;
+      let kernelBusy = true;
+      const h = createHarness({ busy: true });
+      const controller = createSessionShellHistoryController({
+        ...h.host,
+        isBusy: () => promptRegistered || kernelBusy,
+        isKernelBusy: () => kernelBusy,
+        hasOtherActivePrompt: () => false,
+      });
 
-    await controller.handle({
-      sessionId: 'sess-cancel-unwind',
-      command: 'echo during-cancelled-turn',
-      output: 'cancelled-out',
-      exitCode: 0,
-    });
+      await controller.handle({
+        sessionId: 'sess-cancel-unwind',
+        command: 'echo during-cancelled-turn',
+        output: 'cancelled-out',
+        exitCode: 0,
+      });
 
-    // Next prompt arrives while cancelled turn is still unwinding in kernel.
-    promptRegistered = true;
-    let settled = false;
-    const flush = controller.flushBeforePrompt('sess-cancel-unwind');
-    expect(flush).toBeDefined();
-    const wait = flush!.then((outcome) => {
-      settled = true;
-      return outcome;
-    });
+      // Next prompt arrives while cancelled turn is still unwinding in kernel.
+      promptRegistered = true;
+      let settled = false;
+      const flush = controller.flushBeforePrompt('sess-cancel-unwind');
+      expect(flush).toBeDefined();
+      const wait = flush!.then((outcome) => {
+        settled = true;
+        return outcome;
+      });
 
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    expect(h.getMessages()).toHaveLength(0);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(h.getMessages()).toHaveLength(0);
 
-    // Kernel unwind finishes and fires onTurnSettled -> immediately flushes before prompt proceeds.
-    kernelBusy = false;
-    controller.onTurnSettled('sess-cancel-unwind');
-    await expect(wait).resolves.toBe('flushed');
-    expect(h.getMessages()).toHaveLength(1);
+      // Kernel unwind finishes and fires onTurnSettled -> immediately wakes waiter
+      // without advancing fake timers past the 50ms fallback tick.
+      kernelBusy = false;
+      controller.onTurnSettled('sess-cancel-unwind');
+      await expect(wait).resolves.toBe('flushed');
+      expect(h.getMessages()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('aborts flushBeforePrompt wait immediately when cancelled via onCancel', async () => {
@@ -692,6 +710,11 @@ describe('createSessionShellHistoryController', () => {
     expect(done).toBe(false);
     expect(h.getMessages()).toHaveLength(0);
 
+    // Duplicate cancel notification while close is waiting must not abort the wait.
+    h.controller.onCancel('sess-close-wait');
+    await Promise.resolve();
+    expect(done).toBe(false);
+
     h.setBusy(false);
     h.controller.onTurnSettled('sess-close-wait');
     await flushing;
@@ -726,5 +749,152 @@ describe('createSessionShellHistoryController', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('returns deferred from flushBeforePrompt when isKernelBusy stays true past the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness({ busy: true });
+      const controller = createSessionShellHistoryController({
+        ...h.host,
+        isBusy: () => true,
+        isKernelBusy: () => true,
+        hasOtherActivePrompt: () => false,
+      });
+
+      await controller.handle({
+        sessionId: 'sess-timeout',
+        command: 'echo stuck',
+        output: 'stuck',
+        exitCode: 0,
+      });
+
+      const flush = controller.flushBeforePrompt('sess-timeout');
+      expect(flush).toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(5_500);
+      await expect(flush).resolves.toBe('deferred');
+      expect(controller.hasPending('sess-timeout')).toBe(true);
+      expect(h.getMessages()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects flushBeforeClose with waitForIdle when the session never becomes idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness({ busy: true });
+
+      await h.controller.handle({
+        sessionId: 'sess-close-timeout',
+        command: 'echo stuck-close',
+        output: 'out',
+        exitCode: 0,
+      });
+
+      const closeOutcome = h.controller
+        .flushBeforeClose('sess-close-timeout', {
+          waitForIdle: true,
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await vi.advanceTimersByTimeAsync(5_500);
+      await expect(closeOutcome).resolves.toMatchObject({
+        message:
+          'Timed out waiting for session to become idle before flushing shell history',
+      });
+      expect(h.controller.hasPending('sess-close-timeout')).toBe(true);
+      expect(h.getMessages()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips rollback when another writer appends messages while recordMessages is awaiting', async () => {
+    const prior = createUserMessage('hello');
+    const concurrentExtra = createUserMessage('appended-during-write');
+    const h = createHarness({
+      initialMessages: [prior],
+      onRecordMessages: async () => {
+        h.setMessages([...h.getMessages(), concurrentExtra]);
+        throw new Error('EIO_CONCURRENT');
+      },
+    });
+
+    await expect(
+      h.controller.handle({
+        sessionId: 'sess-concurrent-append',
+        command: 'echo fail-mid-append',
+        output: 'fail',
+        exitCode: 0,
+      }),
+    ).rejects.toThrow('EIO_CONCURRENT');
+
+    expect(h.getMessages()).toContainEqual(concurrentExtra);
+    expect(h.getMessages()).toHaveLength(3);
+  });
+
+  it('skips flushBeforePrompt when another prompt is already active', async () => {
+    let otherActive = true;
+    const h = createHarness({ busy: true });
+    const controller = createSessionShellHistoryController({
+      ...h.host,
+      isBusy: () => true,
+      isKernelBusy: () => true,
+      hasOtherActivePrompt: () => otherActive,
+    });
+
+    await controller.handle({
+      sessionId: 'sess-other-prompt',
+      command: 'echo concurrent-prompt',
+      output: 'out',
+      exitCode: 0,
+    });
+
+    expect(controller.flushBeforePrompt('sess-other-prompt')).toBeUndefined();
+    expect(h.getMessages()).toHaveLength(0);
+    expect(controller.hasPending('sess-other-prompt')).toBe(true);
+
+    // If another prompt arrives mid-wait while kernel is still busy, outcome is deferred, not flushed.
+    otherActive = false;
+    const flush = controller.flushBeforePrompt('sess-other-prompt');
+    expect(flush).toBeDefined();
+    otherActive = true;
+    controller.onTurnSettled('sess-other-prompt');
+    await expect(flush).resolves.toBe('deferred');
+    expect(h.getMessages()).toHaveLength(0);
+    expect(controller.hasPending('sess-other-prompt')).toBe(true);
+  });
+
+  it('rejects when persistence is enabled with a transcript path but writer is unavailable', async () => {
+    const h = createHarness();
+    h.acquireWriter.mockImplementationOnce(async () => undefined);
+
+    await expect(
+      h.controller.handle({
+        sessionId: 'sess-no-writer',
+        command: 'echo missing-writer',
+        output: 'out',
+        exitCode: 0,
+      }),
+    ).rejects.toThrow('History recording writer is unavailable');
+
+    expect(h.getMessages()).toHaveLength(0);
+    expect(h.recordedBatches).toHaveLength(0);
+
+    // A subsequent call once the writer is available commits cleanly.
+    await expect(
+      h.controller.handle({
+        sessionId: 'sess-no-writer',
+        command: 'echo recovered',
+        output: 'ok',
+        exitCode: 0,
+      }),
+    ).resolves.toEqual({ sessionId: 'sess-no-writer', injected: true });
+    expect(h.getMessages()).toHaveLength(1);
+    expect(h.recordedBatches).toHaveLength(1);
   });
 });

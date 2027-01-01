@@ -984,7 +984,6 @@ export class QwenAcpServer extends AcpServer {
       },
       onRewound: (sessionId, userMessageId) => {
         const key = normalizeSessionId(sessionId);
-        this.sessionShellHistory.onRewound(key);
         this.turnLedger.truncateFrom(key, userMessageId);
         this.sessionSideActions.clearBtwHistory(key);
       },
@@ -1219,8 +1218,10 @@ export class QwenAcpServer extends AcpServer {
         (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 0,
       isTurnRunning: (sessionId) =>
         this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
-      persistSessionCheckpoint: (sessionId) =>
-        this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+      persistSessionCheckpoint: async (sessionId) => {
+        await this.sessionShellHistory.flushBeforeClose(sessionId);
+        await this.manager.requireSession(sessionId).persistSessionCheckpoint();
+      },
       getLiveMessages: (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
       getSessionWorkspaceCwd: (sessionId) => {
@@ -1306,6 +1307,7 @@ export class QwenAcpServer extends AcpServer {
                 await this.cancel({ sessionId }).catch(() => {});
                 await this.sessionShellHistory.flushBeforeClose(sessionId, {
                   waitForIdle: true,
+                  throwOnError: true,
                 });
               } else {
                 await this.sessionShellHistory.flushBeforeClose(sessionId);
@@ -2420,6 +2422,13 @@ export class QwenAcpServer extends AcpServer {
         if (outcome === 'cancelled' || record.cancelledAt !== undefined) {
           return { stopReason: 'cancelled' };
         }
+        if (outcome === 'deferred') {
+          throw new RequestError(
+            -32000,
+            'Session is still busy flushing pending shell history. Retry the prompt.',
+            { errorKind: 'session_busy' },
+          );
+        }
       }
       if (
         !isContinue &&
@@ -2785,6 +2794,11 @@ export class QwenAcpServer extends AcpServer {
     const sessionIds = this.manager.getActiveSessionIds?.() ?? [];
     await Promise.allSettled(
       sessionIds.map(async (sessionId) => {
+        try {
+          await this.sessionShellHistory.flushBeforeClose(sessionId);
+        } catch {
+          // Best-effort shell history flush during shutdown preparation.
+        }
         const persisted = await this.persistInterruptedShellsForSession(
           sessionId,
           'daemon_shutdown',
