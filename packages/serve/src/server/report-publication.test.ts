@@ -445,10 +445,104 @@ describe('report publication preflight', () => {
     { description: 'pass&#32;word=fixture' },
     { description: 'pass word=fixture' },
     { description: '%E5%AF%86%E7%A0%81%3Afixture' },
+    { description: '密码值: hunter two' },
+    { description: '密码策略值: hunter two' },
+    { description: 'Password Value (raw): hunter two' },
+    { description: 'Password Value — raw: hunter two' },
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
     ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    'Secret Name: hunter two',
+    'Credential Store: hunter two',
+    'Password Strength: correct horse battery staple',
+    'Token Lifetime: abcdef123456',
+    'Secret Name: "hunter two"',
+    'Secret Name: hunter&#32;two',
+    'Credential Store: hunter<!-- --> two',
+    'Secret Name: hunter, two',
+  ])('warns on plaintext under descriptive labels: %s', (value) => {
+    const doc = { ...report, description: value };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it.each([
+    ['Secret Name', 'hunter two'],
+    ['Credential Store', 'hunter two'],
+    ['Password Policy', 'hunter two'],
+    ['Password Strength', 'hunter two'],
+    ['Secret Manager', 'hunter two'],
+    ['Password Requirements', 'hunter two'],
+    ['Token Refresh Interval', 'hunter two'],
+    ['Secret Scanning Results', 'hunter two'],
+  ])(
+    'warns on plaintext cells in descriptive column %s / %s',
+    (label, cell) => {
+      const doc = {
+        ...report,
+        blocks: [
+          {
+            ...table,
+            columns: [{ key: 'A', label }, table.columns[1]],
+            rows: [[cell, 0]],
+          },
+        ],
+      };
+      const preview = new ReportPublicationPreflight().prepare(local, doc);
+      expect(preview.checks.blocks[0].sensitiveColumns).toEqual([0]);
+      expect(preview.html).toBe(renderReportHtml(doc));
+    },
+  );
+
+  it.each([
+    ['Secret Manager', 'postgres://u:p@h'],
+    ['Password Strength', 'sk-abcdefghijklmnop123'],
+    ['Token Budget', 'Bearer 9f8e7d6c5b4a'],
+    ['API Key Status', 'AKIAIOSFODNN7EXAMPLE'],
+    ['Password Requirements', '-----BEGIN RSA PRIVATE KEY-----'],
+    ['Secret Scanning Results', 'ghp_abcdefghijklmnopqrstuvwxyz01'],
+  ])(
+    'blocks recognisable credentials under descriptive column %s / %s',
+    (label, cell) => {
+      expect(() =>
+        new ReportPublicationPreflight().prepare(local, {
+          ...report,
+          blocks: [
+            {
+              ...table,
+              columns: [{ key: 'A', label }, table.columns[1]],
+              rows: [[cell, 0]],
+            },
+          ],
+        }),
+      ).toThrow(/^report-credential$/);
+    },
+  );
+
+  it.each([
+    'dbpassword_old',
+    'dbpassword-new',
+    'dbpassword_backup',
+    'dbpassword.old',
+  ])('warns on trailing qualifiers on credential identifier %s', (key) => {
+    const preflight = new ReportPublicationPreflight();
+    const prose = preflight.prepare(local, {
+      ...report,
+      description: key + ': hunter two',
+    });
+    expect(prose.checks.sensitiveHeader).toBe(true);
+    const column = preflight.prepare(local, {
+      ...report,
+      blocks: [
+        { ...table, columns: [{ key, label: 'Value' }, table.columns[1]] },
+      ],
+    });
+    expect(column.checks.blocks[0].sensitiveColumns).toEqual([0]);
   });
 
   it.each([
@@ -569,6 +663,10 @@ describe('report publication preflight', () => {
     ['B', 'DB Password New'],
     ['B', 'Password Value Policy'],
     ['B', 'Token Value Usage'],
+    ['B', 'Secret Value Status'],
+    ['B', 'Password Value (raw)'],
+    ['B', 'Secret Value Status (computed)'],
+    ['B', 'Personal Password Policy Notes'],
     ['auth_key', 'Value'],
     ['password1', 'Value'],
     ['c', 'C · 用户密码'],
@@ -579,6 +677,8 @@ describe('report publication preflight', () => {
     ['session_id', 'Session ID'],
     ['passphrase', 'Value'],
     ['B', 'B · PIN'],
+    ['B', 'B · 密码'],
+    ['B', 'B · 密码值'],
     ['otp_code', 'Code'],
     ['B', 'B · otp_code'],
     ['user_pin', 'Value'],
@@ -610,20 +710,64 @@ describe('report publication preflight', () => {
 
   it.each([
     ['Password Policy', '90 days'],
+    ['Password Policy', '90 days.'],
+    ['Password Policy', '90 days, rotate monthly'],
+    ['Password Requirements', '12 to 16 characters'],
     ['Password Strength', 'strong'],
+    ['Password Strength', '"strong"'],
+    ['Password Strength', 'very strong'],
+    ['Secret Name', '"api-key"'],
     ['Password Requirements', '12 characters'],
     ['Secret Manager', 'enabled'],
+    ['Secret Name', 'api-key'],
+    ['Secret Name', 'prod/db'],
+    ['Password Requirements', '12+ chars'],
+    ['Credential Store', 'vault'],
+    ['API Key Owner', 'alice'],
+    ['API Key Owner', 'Jane Doe'],
+    ['API Key Owner', 'platform team'],
+    ['Secret Manager', 'AWS Secrets Manager'],
+    ['API Key Algorithm', 'bcrypt12'],
+    ['Token Lifetime', '30 days'],
+    ['Password Expiry', '90 days'],
+    ['Password Rotation Log', 'enabled'],
     ['Cost per token', '1.2e-4'],
     ['Token usage', '12.5%'],
+    ['Token usage', 'N/A'],
     ['Token budget', '500'],
     ['API key status', 'ok'],
     ['API key rotation', 'monthly'],
     ['Token refresh interval', '60s'],
     ['Secret scanning results', '3 findings'],
-  ])('warns on %s in both prose and a column', (label, value) => {
+    ['API Key Algorithm', 'HS256'],
+    ['API Key Protocol', 'TLS 1.3'],
+    ['Token Version', 'v1.2.3'],
+    ['Token Expires', '2027-06-01'],
+    ['Token TTL', '48 hours'],
+    ['Secret Version', 'v3'],
+    ['Credential Type', 'oauth'],
+    ['Password Age', '30 days'],
+    ['Secret Rotation Schedule', 'quarterly'],
+    ['Token Issuer', 'idp'],
+    ['Password Hash Algorithm', 'argon2id'],
+    ['API Key Name', 'ci'],
+    ['Secret Backend', 'kms'],
+    ['Credential Scope', 'read-only'],
+    ['Password policies', '90 days'],
+    ['Password Requirement', '12 characters'],
+    ['密码强度', '强'],
+    ['令牌用量', '128'],
+    ['密钥类型', 'RSA'],
+    ['密码策略', '90 天'],
+    ['令牌有效期', '30 天'],
+    ['Token Refresh Interval (minutes)', '60'],
+    ['Password Strength (score)', 'strong'],
+    ['Secret Manager (read-only)', '1Password'],
+    ['API key status — last check', 'ok'],
+  ])('warns on %s: %s in a descriptive column', (label, value) => {
     const doc = {
       ...report,
-      description: label + ': ' + value,
+      description: '',
       blocks: [
         {
           ...table,
@@ -633,8 +777,50 @@ describe('report publication preflight', () => {
       ],
     };
     const preview = new ReportPublicationPreflight().prepare(local, doc);
-    expect(preview.checks.sensitiveHeader).toBe(true);
     expect(preview.checks.blocks[0].sensitiveColumns).toEqual([0]);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it.each([
+    ['Token budget', '500'],
+    ['API key status', 'ok'],
+    ['Token refresh interval', '60s'],
+    ['Secret scanning results', '3 findings'],
+    ['Secret Manager', 'enabled'],
+    ['Credential Store', 'vault'],
+    ['API Key Owner', 'alice'],
+    ['API Key Owner', 'Jane Doe'],
+    ['API Key Owner', 'platform team'],
+    ['Token Lifetime', '30 days'],
+    ['API Key Algorithm', 'HS256'],
+    ['API Key Algorithm', 'bcrypt12'],
+    ['API Key Protocol', 'TLS 1.3'],
+    ['Token Version', 'v1.2.3'],
+    ['Secret Name', 'prod/db'],
+    ['密码策略', '90 天'],
+    ['令牌有效期', '30 天'],
+    ['Password Strength (score)', 'strong'],
+    ['API key status — last check', 'ok'],
+    ['Token Refresh Interval (minutes)', '60'],
+  ])('warns on metadata prose: %s: %s', (label, value) => {
+    const doc = { ...report, description: label + ': ' + value };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it.each([
+    ['Password Policy', '90 days'],
+    ['Password Strength', 'strong'],
+    ['Password Rotation', 'weekly'],
+    ['Password Expiry', '90 days'],
+    ['Password Rotation Log', 'enabled'],
+    ['Cost per token', '1.2e-4'],
+    ['Token usage', '128'],
+  ])('warns on credential-related prose: %s: %s', (label, value) => {
+    const doc = { ...report, description: label + ': ' + value };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
     expect(preview.html).toBe(renderReportHtml(doc));
   });
 

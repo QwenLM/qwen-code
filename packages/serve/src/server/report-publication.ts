@@ -57,8 +57,14 @@ const confirmationSchema = z.strictObject({
 
 const credentialName = new RegExp(REPORT_CREDENTIAL_NAME_SOURCE, 'iu');
 // Match the whole label so "Password Value Policy" still identifies a value.
-const metadataLabel =
-  /^(?:password (?:policy|strength|requirements?)|token (?:usage|budget|refresh interval)|api key (?:rotation|status)|secret (?:manager|scanning results))$/i;
+const metadataWord =
+  '(?:policy|policies|strength|requirements?|manager|management|scanning|results?|store|name|owner|expiry|expiration|expires?|lifetime|ttl|issuer|refresh|interval|rotation|usage|budget|status|count|limit|length|timeout|window|mode|type|source|format|version|notes?|logs?|settings|scope|description|total|history|audit|schedule|details|age|state|provider|backend|location|config(?:uration)?|vault|prefix|suffix|created|updated|changed|last|at|alerts?|reports?|summary|info(?:rmation)?|permissions?|algorithm|algs?|protocol|encoding|scheme|engine|hash[ _-]?(?:algorithm|function|length|type))';
+const chineseMetadataWord =
+  '(?:策略|政策|强度|要求|管理器|管理|扫描|结果|存储|名称|所有者|到期|过期|有效期|有效|生命周期|刷新|间隔|轮换|用量|预算|状态|计数|数量|限制|长度|超时|窗口|模式|类型|来源|格式|版本|备注|日志|设置|范围|描述|总计|历史|审计|计划|详情|年龄|提供方|后端|位置|配置|保管库|前缀|后缀|创建|更新|修改|最后|告警|报告|摘要|权限|算法|协议|编码|方案|引擎|次数)';
+const metadataLabel = new RegExp(
+  String.raw`^(?:(?:(?:password|passwd|passphrase|token|secrets?|credentials?|cookie|dsn|pin|otp|authorization|session)|(?:api|auth)[ _-]?keys?|(?:access|refresh|auth|session|id)[ _-]?tokens?|(?:client|app)[ _-]?secrets?|secret[ _-]?access[ _-]?keys?|access[ _-]?keys?|private[ _-]?keys?|session[ _-]?(?:id|key)s?|basic[ _-]?auth|connection[ _-]?strings?)\s+${metadataWord}(?:\s+${metadataWord})*|(?:密码|密钥|令牌|口令|私钥|凭证)${chineseMetadataWord}+)$`,
+  'iu',
+);
 const tokenColumn =
   /^(?:(?:input|output|total|总|prompt|completion|(?:cost|price) per(?: \d+[kmb]?)?|输入|输出)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
 const amount =
@@ -70,7 +76,7 @@ const metricValue = new RegExp(
 const numericCell = new RegExp(String.raw`^(?:${amount.source}|n/a)$`, 'iu');
 // Keep the identifier intact, including compound keys and multi-word labels.
 const assignment =
-  /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+(?:[ \t]+[\p{L}\p{N}_.-]+){0,3})[*~]{0,3}(["']?\s*[:=]\s*["']?)(?=\s*\S)/gu;
+  /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.\-—–]+(?:[ \t]+[\p{L}\p{N}_.\-—–]+){0,3}(?:[ \t]*\([^()\n]*\))?)[*~]{0,3}(["']?\s*[:=]\s*["']?)(?=\s*\S)/gu;
 const encodedCharacter =
   /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|%u[\da-fA-F]{4}|(?:\\x|%)[\da-fA-F]{2}|\\[0-7]{1,3}/g;
 // Match the entire instruction. A verb alone can introduce a literal password.
@@ -163,10 +169,21 @@ function isPolicyLine(line: string, name: string) {
   );
 }
 
+function metadataLabelText(name: string): string {
+  return name
+    .replace(/\s*\([^()]*\)/g, ' ')
+    .replace(/\s+[—–-]\s+.*$/, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function isReportCredential(name: string): boolean {
-  if (metadataLabel.test(name)) return false;
+  if (metadataLabel.test(metadataLabelText(name))) return false;
+  if (/^(?:密码|密钥|令牌|口令|私钥|凭证)/u.test(name)) return true;
+  const normalized = name.replace(/[—–]/g, '-');
   return (
-    isReportCredentialName(name.replace(/\s+/g, '')) || isCredentialName(name)
+    isReportCredentialName(normalized.replace(/\s+/g, '')) ||
+    isCredentialName(normalized)
   );
 }
 
@@ -179,13 +196,15 @@ function reportAssignments(value: string) {
     for (const word of label.matchAll(/\S+/g)) {
       const name = label.slice(word.index);
       const metric = tokenColumn.test(name) && !/^tokens?$/i.test(name);
-      if (metric || isReportCredential(name)) {
+      const metadata = metadataLabel.test(metadataLabelText(name));
+      if (metric || metadata || isReportCredential(name)) {
         fields.push({
           start: match.index + word.index,
           end: match.index + prefix.length,
           name,
           separator,
           metric,
+          metadata,
         });
         break;
       }
@@ -202,11 +221,12 @@ function inspectText(input: string): boolean {
   const assignments = reportAssignments(value);
   for (const [
     index,
-    { end, name, separator, metric },
+    { end, name, separator, metric, metadata },
   ] of assignments.entries()) {
     const next = assignments[index + 1];
     const rest = value.slice(end, next?.start);
     if (metric && metricValue.test(rest.trim())) continue;
+    if (metadata) continue;
     if (separator.trim() === ':') {
       const trailing = /\n[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?$/;
       if (!next || trailing.test(rest)) {
@@ -329,14 +349,15 @@ function inspectBlock(block: ReportBlock) {
       fields.push(block.alt);
     } else {
       block.columns.forEach(({ key, label }, index) => {
-        const credentials = [key, label]
-          .map((header) =>
-            matchingText(header)
-              .trim()
-              .replace(/^[A-Z]+ · /, ''),
-          )
-          .filter(isReportCredential);
-        const metric = credentials.every((name) => tokenColumn.test(name));
+        const headersText = [key, label].map((header) =>
+          matchingText(header)
+            .trim()
+            .replace(/^[A-Z]+ · /, ''),
+        );
+        const credentials = headersText.filter(isReportCredential);
+        const metric =
+          credentials.length > 0 &&
+          credentials.every((name) => tokenColumn.test(name));
         const headers = [key, label].map(inspectText);
         let flagged = credentials.length > 0 || headers.includes(true);
         for (const row of block.rows) {

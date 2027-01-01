@@ -51,7 +51,7 @@ Core locks the owning project's draft before removing the transcript, even when 
 
 ### Publication checks
 
-Serve checks report text, scope labels, table headers and cells, and chart alt text. Normalize text only for matching. Bind and return the original rendered HTML. Reuse the shared credential scanner and block explicit assignments without echoing values. A usage note such as `输出 Token：128`, a price such as `Cost per token: $0.0001`, or a numeric `Token` column may trigger a warning. Each must remain confirmable with the original content, including when the editor prefixes a column label with its letter.
+Serve checks report text, scope labels, table headers and cells, and chart alt text. Normalize text only for matching. Bind and return the original rendered HTML. Reuse the shared credential scanner and block explicit assignments without echoing values. A usage note such as `输出 Token：128`, a price such as `Cost per token: $0.0001`, or a numeric `Token` column may trigger a warning. Each must remain confirmable with the original content, including when the editor prefixes a column label with its letter. Credential-like words that describe metadata, such as password policy or token lifetime, remain publishable with a warning in table headers and in prose assignments. Recognisable credential formats still block publication under those labels.
 
 For matching, decode HTML entities and common log escapes until the text stabilizes. Reject text that still needs decoding after eight passes. Block detected assignments, including multi-word passwords. Allow abbreviated usage counts with a warning.
 
