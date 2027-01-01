@@ -4,14 +4,14 @@
 
 ## Problem and current state
 
-Long session titles compete with inline Pin, row accessories, and the PR badge. This is most restrictive in the mobile drawer, but desktop narrow-embed layouts have the same constraint. PR number and state are useful metadata; removing their visible status is not an acceptable density improvement.
+Long session titles compete with inline Pin, row accessories, and the PR badge. This is most restrictive in the mobile drawer, but desktop narrow-embed layouts have the same constraint. PR number and state are useful metadata; removing their visible status is not an acceptable density improvement, except for the narrow-container ordinary open glyph exception recorded in [PR signals in compact desktop session rows](sidebar-pr-signals.md).
 
 The implementation in this PR keeps the existing session-list, PR, organization, archive, and rename models. It changes presentation and action routing rather than introducing a second list or persistence layer.
 
 ## Goals and scope
 
 - Give session titles more space on touchscreens and desktop.
-- Keep PR number/state icons, links, and accessible descriptions visible.
+- Keep PR number/state icons, links, and accessible descriptions visible, subject to the narrow-container ordinary open glyph exception in [PR signals in compact desktop session rows](sidebar-pr-signals.md).
 - Keep caption/status markers and workflow actions available without adding lines to each row.
 - Preserve capability, disabled, and standalone behavior for Session and Recent rows.
 - Keep the originally supported desktop plain-title double-click Rename gesture.
@@ -26,7 +26,7 @@ The default desktop More menu owns optional Pin, along with the existing Rename,
 
 Recent rows keep their desktop Pin/Archive buttons. Their coarse-pointer representation uses the same `SessionMenu` and Pin/Archive handlers, including the existing capability, busy, running/current, and standalone restrictions. A coarse touch viewport at most 280px wide, or a measured host of that width, omits the decorative Git/source icon; it does not remove PR or goal information, nor change hover-details data. The meta slot keeps status markers in the flex layout and anchors only More at the row's right edge, so these markers neither widen the More slot nor cover the goal marker. For a row whose PR badge or goal marker reserves the action width, the presence of attention, continuation or running metadata in that reserved slot enables wrapping; it does not trigger a fit calculation. Status-only rows without a PR badge or goal marker are outside this wrapping rule. A long title can occupy the first line while the PR badge, goal marker and status markers flow into one or more later lines, depending on their content. The markers are not required to occupy a fixed vertical order. On those wrapping rows, More and its action container remain in the top-right with a 26px button, while the left status slot and tree toggle stay aligned with the title. The wrapped-line gap keeps More from reaching the next metadata line. Rows without those markers retain the original vertically centred action layer. This preserves the 26px hit area without covering statuses or swallowing row clicks outside the action area.
 
-The PR badge uses compact spacing without dropping its number, visible state icon, link, count, or ARIA description. Other badge consumers retain their non-compact presentation.
+The PR badge uses compact spacing without dropping its number, link, count, or ARIA description. It keeps its visible state icon except inside the `compact-pr-row` container at 244px or less, where only an explicitly open, non-draft PR with visible signals omits the ordinary open glyph as recorded in [PR signals in compact desktop session rows](sidebar-pr-signals.md). Other badge consumers retain their non-compact presentation.
 
 ## Interaction boundaries
 
@@ -57,7 +57,7 @@ Base visual captures inject only the missing scenario and fixture. Their expecta
 
 ## Acceptance criteria
 
-1. Long titles have usable space in touch drawers and desktop layouts, while PR state remains visible and operable.
+1. Long titles have usable space in touch drawers and desktop layouts, while PR numbers, links, signals, and applicable state icons remain visible and operable, subject to the narrow-container ordinary open glyph exception in [PR signals in compact desktop session rows](sidebar-pr-signals.md).
 2. Every existing action remains reachable under its previous capability and disabled rules.
 3. Menu keyboard/touch ownership and double-click isolation work through actual browser event paths; normal desktop renaming still works.
 4. Visual evidence has a genuine base counterpart and behavioral checks are not hidden behind best-effort capture steps.
