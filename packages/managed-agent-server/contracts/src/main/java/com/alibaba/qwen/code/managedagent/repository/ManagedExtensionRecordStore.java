@@ -124,7 +124,23 @@ public interface ManagedExtensionRecordStore {
     public Map<String, TaskRow> findTasks(String tenantId, String sessionId,
             List<String> taskIds);
 
-    public record ChildTaskDetails(String sessionId, Boolean stopRequested, String approvalMode) { }
+    /** The Sessions a task names: a child Session, or the target of a delegation. */
+    public record ChildTaskDetails(String sessionId, Boolean stopRequested, String approvalMode,
+            String targetWorkspaceId, String targetSessionId, String targetTurnId) {
+        public static final ChildTaskDetails NONE = new ChildTaskDetails(null, null, null);
+
+        public ChildTaskDetails(String sessionId, Boolean stopRequested, String approvalMode) {
+            this(sessionId, stopRequested, approvalMode, null, null, null);
+        }
+
+        public static ChildTaskDetails ofDelegation(JsonNode record) {
+            return new ChildTaskDetails(null,
+                    record.get("stopRequested").booleanValue(), null,
+                    record.get("targetWorkspaceId").textValue(),
+                    record.get("targetSessionId").textValue(),
+                    record.get("targetTurnId").textValue());
+        }
+    }
 
     public Long activeChildCount(String tenantId, String sessionId);
 

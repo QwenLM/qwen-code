@@ -168,6 +168,17 @@ describe('SessionService.removeTransferredSession', () => {
     ).resolves.toBe(false);
   });
 
+  it('does not rewrite a draft directory failure as report state', async () => {
+    const file = writeTranscript();
+    const chats = source.getChatsDirForArchiveState('active');
+    const reportDrafts = path.join(path.dirname(chats), 'report-drafts');
+    writeFileSync(reportDrafts, 'occupied');
+    await expect(
+      source.removeTransferredSession(SESSION_ID, vi.fn()),
+    ).rejects.toThrow('Invalid report directory');
+    expect(readFileSync(file, 'utf8')).toContain('"uuid":"a1"');
+  });
+
   it('keeps the transcript when source removal finds a PR binding', async () => {
     const file = writeTranscript();
     const prFile = source.getPrSessionPathForArchiveState(SESSION_ID, 'active');

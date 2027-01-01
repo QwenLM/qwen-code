@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { SERVE_STATUS_EXT_METHODS } from '../methods.js';
+import type {
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+} from '../methods.js';
 import type {
   ServeStatusCell,
   STATUS_SCHEMA_VERSION,
@@ -18,6 +21,36 @@ export interface SkillsRequests {
     params: { sessionId: string };
     result: ServeSessionResourcesStatus;
   };
+  [SERVE_STATUS_EXT_METHODS.workspaceSkills]: {
+    params: { cwd: string };
+    result: WorkspaceSkillsResult;
+  };
+  /** Refused with `-32602` when one of `sessionIds` is not live. */
+  [SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh]: {
+    params: SkillsRefreshParams;
+    result: ServeWorkspaceSkillsRefreshResult;
+  };
+}
+
+export type SkillsRefreshParams = {
+  cwd: string;
+  /** What to read again. All of it when absent. */
+  reason?: ServeWorkspaceSkillsRefreshReason;
+  /** Every live session when absent. */
+  sessionIds?: readonly string[];
+  /** The user's settings too. Not allowed for `content`. */
+  includeUserSettings?: boolean;
+};
+
+export type ServeWorkspaceSkillsRefreshReason = 'settings' | 'content' | 'all';
+
+export interface ServeWorkspaceSkillsRefreshResult {
+  sessionsRefreshed: number;
+  sessionsFailed: number;
+  /** Counts what holds the skill files; 0 for `settings`. */
+  configsRefreshed: number;
+  configsFailed: number;
+  reason: ServeWorkspaceSkillsRefreshReason;
 }
 
 /** The skills that a config of the child knows. */

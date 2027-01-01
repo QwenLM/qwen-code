@@ -276,6 +276,7 @@ describe('session task projection helpers', () => {
     );
     expect(projected).toEqual({
       kind: 'shell',
+      isBackgrounded: true,
       id: 'b-101',
       label: 'Run unit tests',
       description: 'Run unit tests',
@@ -357,6 +358,7 @@ describe('session task projection helpers', () => {
     );
     expect(projected).toMatchObject({
       kind: 'agent',
+      isIdle: false,
       id: 'explore-1',
       label: 'Auth Explorer',
       subagentType: 'explore',
@@ -489,6 +491,20 @@ describe('session task projection helpers', () => {
 });
 
 describe('qwen/status/session/tasks', () => {
+  it('identifies foreground shells and idle teammates', async () => {
+    const env = makeController();
+    env.registry.register(makeBashTask({ isBackgrounded: false }));
+    env.registry.register(
+      makeAgentTask({ type: 'in_process_teammate', isIdle: true }),
+    );
+    expect(await env.callTasks({ sessionId: SID })).toMatchObject({
+      tasks: [
+        { id: 'b-101', isBackgrounded: false },
+        { id: 'explore-1', status: 'running', isIdle: true },
+      ],
+    });
+  });
+
   it('assembles tasks, deduplicated workflow history, and scheduled tasks', async () => {
     const histRunningDup = makeWorkflowSnapshot({ runId: 'wf_run_1' });
     const histOld = makeWorkflowSnapshot({ runId: 'wf_hist_1' });

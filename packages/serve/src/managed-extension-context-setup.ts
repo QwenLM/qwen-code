@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -16,6 +15,10 @@ import {
   type CompiledManagedPackage,
   type ManagedPackageContributions,
 } from '@qwen-code/qwen-code-core/extension/managed-package.js';
+import {
+  MANAGED_SHELL_ENVIRONMENT_FIELD,
+  withManagedShellEnvironment,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { parseManagedExtensionPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import type { ManagedExtensionRuntimeConfiguration } from './managed-extension-profile.js';
@@ -25,6 +28,7 @@ import {
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
+import { resolveManagedExtensionConfigurationDirectory } from './managed-extension-cache.js';
 import {
   ManagedExtensionCommandRuntime,
   registerManagedExtensionCommandRoute,
@@ -139,13 +143,9 @@ export function setupManagedExtensionContext(
     trackExtensionAssetKey,
   } = params;
 
-  const configurationDirectory = path.join(
+  const configurationDirectory = resolveManagedExtensionConfigurationDirectory(
     extensionConfiguration.cacheDirectory,
-    createHash('sha256')
-      .update(
-        `${boot.tenantId}\0${boot.workspaceId}\0${boot.workspaceGeneration}`,
-      )
-      .digest('hex'),
+    boot,
   );
   const relativeCache = path.relative(
     path.resolve(boot.mountRoot),
@@ -637,14 +637,16 @@ export function setupManagedExtensionContext(
           configRevision: Number(context['configRevision']),
           command: String(input['command']),
           cwd: original.directory!,
-          environment: managedExtensionEnvironment(
-            getHostEnv(),
-            original.directory!,
-            selected.environment,
-            {
-              preserveHome: transport === 'external',
-              ...(passthroughEnv ? { passthroughEnv } : {}),
-            },
+          environment: withManagedShellEnvironment(
+            managedExtensionEnvironment(
+              getHostEnv(),
+              original.directory!,
+              selected.environment,
+              {
+                preserveHome: transport === 'external',
+                ...(passthroughEnv ? { passthroughEnv } : {}),
+              },
+            ),
           ),
           signal,
           capture,
@@ -698,7 +700,12 @@ export function setupManagedExtensionContext(
         if (operation.toolName === 'shell') {
           if (
             Object.keys(input).some(
-              (key) => !['command', 'timeout'].includes(key),
+              (key) =>
+                ![
+                  'command',
+                  'timeout',
+                  MANAGED_SHELL_ENVIRONMENT_FIELD,
+                ].includes(key),
             ) ||
             typeof input['command'] !== 'string'
           )

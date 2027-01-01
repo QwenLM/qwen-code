@@ -19,9 +19,11 @@ export type WorkspaceIsolationClass = 'session' | 'workspace';
 export type RelayKind =
   | 'PROBE_DIR'
   | 'LIST_DIR'
+  | 'WORKSPACE_GIT'
   | 'REGISTER_STORAGE'
   | 'PROVISION'
   | 'OBSERVE'
+  | 'STOP'
   | 'RUNTIME_HTTP';
 
 export type RuntimeLeaseState = 'RUNNING' | 'STOPPED';
@@ -68,7 +70,18 @@ export interface WorkerNodeRecord {
   readonly updatedAt: number;
 }
 
+export interface WorkerResourceSnapshot {
+  readonly sampledAt: string;
+  readonly arch?: string;
+  readonly cpuCount?: number;
+  readonly cpuPercent?: number;
+  readonly totalMemoryBytes?: number;
+  readonly availableMemoryBytes?: number;
+  readonly singleRootFreeBytes?: number;
+}
+
 export interface PublicWorkerNode {
+  readonly resources?: WorkerResourceSnapshot;
   readonly nodeId: string;
   readonly displayName: string;
   readonly status: WorkerNodeStatus;
@@ -115,6 +128,7 @@ export interface PersonalWorkspaceRecord {
 }
 
 export interface RuntimeLeaseRecord {
+  readonly filesDrain?: boolean;
   readonly leaseId: string;
   readonly leaseTokenHash: string;
   readonly leaseEpoch: number;
@@ -160,6 +174,7 @@ export interface DirectoryProbeResult {
   readonly isDirectory: boolean;
   readonly allowed: boolean;
   readonly canonicalPath?: string;
+  readonly diskFreeBytes?: number;
   readonly reason?: string;
 }
 
@@ -234,4 +249,5 @@ export interface WorkerGatewayConfig {
   readonly maxPayloadBytes?: number;
   readonly sweepIntervalMs?: number;
   readonly now?: () => number;
+  readonly monotonic?: () => number;
 }

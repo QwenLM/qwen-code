@@ -60,7 +60,7 @@ export async function readModFile(
   }
 }
 
-async function readManifest(
+export async function readManifest(
   root: string,
   relative: string,
 ): Promise<Record<string, unknown> | undefined> {

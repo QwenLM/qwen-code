@@ -23,6 +23,7 @@ import {
   ComposerTaskChips,
   type ComposerSubSessionFleetProps,
 } from './ComposerTaskChips';
+import { subSessionSummaryKey } from './panels/sub-session-fleet-model';
 
 function makeSubSession(
   overrides: Partial<DaemonSessionSubSessionTaskStatus> = {},
@@ -281,6 +282,99 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     ).not.toBeNull();
   });
 
+  it('keeps the overview reachable after acknowledging the last issue', () => {
+    const failed = makeSubSession({ id: 'f', status: 'failed' });
+    const onOpenOverview = vi.fn();
+    renderChips({
+      tasks: [failed],
+      fleet: {
+        subSessions: [],
+        hasOverviewHistory: true,
+        onOpenOverview,
+      },
+    });
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session-overview"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button?.getAttribute('data-testid')).toBe(
+      'composer-fleet-open-overview',
+    );
+    expect(container.querySelector('button[data-kind="session"]')).toBeNull();
+    act(() => button!.click());
+    expect(onOpenOverview).toHaveBeenCalledWith(button);
+  });
+
+  it('hides the overview chip when no history exists', () => {
+    renderChips({
+      tasks: [],
+      fleet: {
+        subSessions: [],
+        hasOverviewHistory: false,
+        onOpenOverview: vi.fn(),
+      },
+    });
+    expect(
+      container.querySelector('button[data-kind="session-overview"]'),
+    ).toBeNull();
+  });
+
+  it('returns focus to the composer when the last issue is acknowledged while overview history remains', () => {
+    const failed = makeSubSession({ id: 'f', status: 'failed' });
+    const rawTasks = [failed];
+    const inputRef = createRef<HTMLInputElement>();
+    const slotRef = createRef<HTMLDivElement>();
+    const onReturnToInput = vi.fn(() => inputRef.current?.focus());
+    const onOpenOverview = vi.fn();
+    function Stateful() {
+      const [tasks, setTasks] = useState(rawTasks);
+      return (
+        <>
+          <input ref={inputRef} />
+          <div ref={slotRef} />
+          <ComposerTaskChips
+            tasks={rawTasks}
+            sessionKey="s"
+            includeAgents={false}
+            onSelectTask={vi.fn()}
+            listContainerRef={slotRef}
+            onReturnToInput={onReturnToInput}
+            subSessionFleet={{
+              subSessions: tasks,
+              hasOverviewHistory: true,
+              onOpenOverview,
+              onAcknowledge: (items) =>
+                setTasks((current) =>
+                  current.filter((task) => !items.includes(task)),
+                ),
+            }}
+          />
+        </>
+      );
+    }
+    act(() =>
+      root!.render(
+        <I18nProvider language="en">
+          <Stateful />
+        </I18nProvider>,
+      ),
+    );
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    act(() => chip.click());
+    const acknowledge = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Acknowledge')!;
+    act(() => acknowledge.focus());
+    act(() => acknowledge.click());
+    expect(onReturnToInput).toHaveBeenCalled();
+    expect(document.activeElement).toBe(inputRef.current);
+    expect(
+      container.querySelector('button[data-kind="session-overview"]'),
+    ).not.toBeNull();
+  });
+
   it('returns focus to the composer when the last issue is acknowledged', () => {
     const failed = makeSubSession({ id: 'f', status: 'failed' });
     const rawTasks = [failed];
@@ -397,7 +491,8 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     expect(rowText(interrupted)).not.toContain('Status unknown');
     expect(rowText(tasks[4]!)).toContain('Status unknown');
     expect(rowText(tasks[4]!)).not.toContain('Interrupted');
-    expect(rowText(tasks[2]!)).toContain('Needs your answer');
+    expect(rowText(tasks[2]!)).toContain('Input');
+    expect(rowText(tasks[2]!)).not.toContain('Needs your answer');
     expect(rowText(tasks[3]!)).toContain('reconnecting to task stream');
     expect(onAcknowledge).not.toHaveBeenCalled();
     const buttons = Array.from(container.querySelectorAll('button'));
@@ -525,7 +620,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
 
     const summaries = new Map<string, DaemonSessionSummary>([
       [
-        'sess-local',
+        subSessionSummaryKey('sess-local', '/work/other-repo'),
         {
           sessionId: 'sess-local',
           workspaceCwd: '/work/other-repo',

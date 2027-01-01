@@ -122,6 +122,7 @@ import {
   splitImageParts,
   ToolNames,
 } from '@qwen-code/qwen-code-core';
+import { toolSkillActivation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import type { Part, PartListUnion } from '@google/genai';
 import {
   createEventMapper,
@@ -217,6 +218,7 @@ export interface LivePromptOptions {
    * documented rule that continuations carry no provenance.
    */
   submittedPrompt?: string;
+  skillInvocation?: import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillInvocation;
   promptHook?: UserPromptSubmitDecision;
   humanInput?: HumanPromptInput;
   workflowModeEligible?: boolean;
@@ -1121,6 +1123,10 @@ async function* runLivePromptEvents(
               ? SendMessageType.Notification
               : SendMessageType.UserQuery,
           ...(videoTaskId ? { userTurn: { promptId } } : {}),
+          ...(!options?.retry &&
+            options?.skillInvocation && {
+              skillInvocation: options.skillInvocation,
+            }),
           ...(!options?.retry && options?.workflowModeEligible === true
             ? { workflowModeEligible: true }
             : {}),
@@ -1572,6 +1578,7 @@ async function* runLivePromptEvents(
               type: 'tool-start',
               id: callId,
               tool: c.tool.name,
+              ...toolSkillActivation(c.tool.name, c.request.args),
               title: c.tool.displayName,
             });
           }

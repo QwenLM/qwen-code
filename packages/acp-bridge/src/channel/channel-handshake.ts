@@ -58,7 +58,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function createChannelInitializeRequest(
   privateParentCapability: string,
-  delegateReadTextFileToClient: boolean,
+  fileCapabilities: { readTextFile: boolean; writeTextFile: boolean },
   sameHostStaging?: SameHostStagingCapability,
   desktopProject?: boolean,
 ): InitializeRequest {
@@ -85,7 +85,9 @@ export function createChannelInitializeRequest(
         [META_KEYS.goalProposals]: true,
         [META_KEYS.asyncQuestions]: true,
         [QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY]: true,
-        [META_KEYS.videoArtifacts]: true,
+        ...(fileCapabilities.writeTextFile
+          ? { [META_KEYS.videoArtifacts]: true }
+          : {}),
         [META_KEYS.mcpAppHost]: true,
         ...(desktopProject ? { [DESKTOP_PROJECT_CAPABILITY]: true } : {}),
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
@@ -94,10 +96,7 @@ export function createChannelInitializeRequest(
           ? { [SAME_HOST_STAGING_CAPABILITY_META_KEY]: sameHostStaging }
           : {}),
       },
-      fs: {
-        readTextFile: delegateReadTextFileToClient,
-        writeTextFile: true,
-      },
+      fs: fileCapabilities,
     },
     clientInfo: { name: 'qwen-serve-bridge', version: '0' },
   };

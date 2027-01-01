@@ -15,6 +15,13 @@ import {
   type InboxKnowledgeDraft,
 } from './knowledge-capture.js';
 
+export class InboxKnowledgePreferencesUnavailableError extends Error {
+  constructor() {
+    super('Inbox knowledge preferences unavailable');
+    this.name = 'InboxKnowledgePreferencesUnavailableError';
+  }
+}
+
 export type InboxKnowledgePreference = Pick<
   InboxKnowledgeDraft,
   'workspaceId' | 'eventKind' | 'prSignal'

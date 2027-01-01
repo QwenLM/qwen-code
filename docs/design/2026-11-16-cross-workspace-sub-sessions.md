@@ -461,7 +461,9 @@ would fill the chip.
 
 - Should every `sent` sub-session notify its caller, not only one that names
   a workspace? That would make the tool consistent, but it would change
-  existing fire-and-forget calls by adding an automatic turn.
+  existing fire-and-forget calls by adding an automatic turn. The 0.x CLI
+  lets callers request a notice. See
+  [Telling the caller when a background sub-session ends](2026-12-29-sub-session-notify-on-completion.md).
 
 ## Verification
 

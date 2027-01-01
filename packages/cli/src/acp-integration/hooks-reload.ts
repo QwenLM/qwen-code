@@ -81,7 +81,7 @@ export async function reloadHooks(
   sessions: ReadonlyMap<string, { getConfig(): Config }>,
   cwd: string,
   extraConfigs: Iterable<Config> = [],
-): Promise<Record<string, unknown>> {
+): Promise<{ reloaded: boolean }> {
   const root = normalizeProjectRoot(cwd);
   const initializing = new Set(extraConfigs);
   const configs = new Set(

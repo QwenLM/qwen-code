@@ -28,6 +28,8 @@ const VARS: Record<string, string | number> = {
   current: 1,
   total: 3,
   title: 'Core schema',
+  delivery: 'org/repo#42',
+  upstream: 7,
 };
 const evalEntry = (
   e: string | ((v?: Record<string, string | number>) => string),
@@ -49,6 +51,10 @@ describe('pr-panel-messages i18n pack', () => {
         const val = evalEntry(pack[k]!);
         expect(val.trim().length).toBeGreaterThan(0);
         expect(val).not.toBe(evalEntry(realMessages.PR_PANEL_MESSAGES_EN[k]!));
+        if (k === 'prPanel.dependency.candidate') {
+          expect(val).toContain(String(VARS.delivery));
+          expect(val).toContain(`#${VARS.upstream}`);
+        }
         if (label === 'ZH_TW') {
           expect(val).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }

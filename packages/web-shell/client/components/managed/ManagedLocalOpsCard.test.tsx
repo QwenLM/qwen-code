@@ -472,6 +472,28 @@ describe('ManagedLocalOpsCard', () => {
     ).toBeNull();
   });
 
+  it('keeps a standalone runner reachable if ops status is unsupported', async () => {
+    const request = vi.fn(async (path: string) =>
+      path === '/v1/personal-workers/nodes'
+        ? Response.json({ nodes: [{ nodeId: 'ci', fleet: { enabled: true } }] })
+        : new Response(null, { status: 404 }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    expect(request.mock.calls.map(([path]) => path)).toContain(
+      '/managed/local/ops/status',
+    );
+    expect(
+      container.querySelector('[data-managed-local-ops="true"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Drain runner');
+  });
+
   it('renders localized Simplified Chinese copy cleanly', async () => {
     const request = vi.fn(
       async () =>
@@ -747,7 +769,17 @@ describe('ManagedLocalOpsCard', () => {
           },
         },
       });
+      let nodeReads = 0;
       const request = vi.fn(async (path: string) => {
+        if (path === '/v1/personal-workers/nodes') {
+          nodeReads++;
+          return Response.json({
+            nodes:
+              nodeReads === 1
+                ? []
+                : [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
+        }
         if (path === '/managed/local/worker')
           return new Response(null, { status: 404 });
         fetchCalls += 1;
@@ -765,6 +797,7 @@ describe('ManagedLocalOpsCard', () => {
         );
       });
       expect(fetchCalls).toBe(1);
+      expect(nodeReads).toBe(1);
 
       // Derived Issues summary surfaces Java DOWN, recovery blocked, claim backlog, and DB pool pressure.
       const issuesRegion = container.querySelector(
@@ -809,10 +842,13 @@ describe('ManagedLocalOpsCard', () => {
       expect(copyBtn.textContent).toBe('Copied');
 
       // 5s interval polls silently while visible.
+      expect(nodeReads).toBe(1);
+      expect(container.textContent).not.toContain('GitHub Actions');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(2);
+      expect(nodeReads).toBe(1);
 
       // Hidden document suppresses timer polls; returning to visible triggers a catch-up poll.
       docHidden = true;
@@ -826,6 +862,7 @@ describe('ManagedLocalOpsCard', () => {
         document.dispatchEvent(new Event('visibilitychange'));
       });
       expect(fetchCalls).toBe(3);
+      expect(container.textContent).toContain('Report expired');
 
       // Pause refresh stops polling; Resume refresh re-enables it.
       const pauseBtn = container.querySelector<HTMLButtonElement>(
@@ -840,16 +877,24 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       expect(fetchCalls).toBe(3);
+      expect(nodeReads).toBe(2);
 
       // Resuming immediately catches up and restarts the 5s timer.
       await act(async () => {
         pauseBtn.click();
       });
       expect(fetchCalls).toBe(4);
+      expect(nodeReads).toBe(3);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(5);
+      expect(nodeReads).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(6);
+      expect(nodeReads).toBe(4);
     } finally {
       if (originalHidden) {
         Object.defineProperty(document, 'hidden', originalHidden);
@@ -860,12 +905,57 @@ describe('ManagedLocalOpsCard', () => {
     }
   });
 
+  it('stops polling unsupported worker routes but still refreshes local status', async () => {
+    vi.useFakeTimers();
+    let nodes = 0;
+    let status = 0;
+    const request = async (path: string) => {
+      if (path === '/v1/personal-workers/nodes') {
+        nodes++;
+        if (nodes > 1)
+          return Response.json({
+            nodes: [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
+      }
+      if (path === '/managed/local/ops/status') {
+        status++;
+        return Response.json(makeStatus());
+      }
+      return new Response(null, { status: 404 });
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    for (let tick = 0; tick < 3; tick++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+    }
+    expect(status).toBe(4);
+    expect(nodes).toBe(1);
+    expect(container.textContent).not.toContain('GitHub Actions');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-managed-local-ops-refresh]')!
+        .click(),
+    );
+    expect(nodes).toBe(2);
+    expect(container.textContent).toContain('Drain runner');
+  });
+
   it('clears the derived lease-takeover issue when the countdown expires while refresh is paused', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
     let fetchCalls = 0;
     const request = vi.fn(async (path: string) => {
-      if (path === '/managed/local/worker')
+      if (
+        path === '/managed/local/worker' ||
+        path === '/v1/personal-workers/nodes'
+      )
         return new Response(null, { status: 404 });
       fetchCalls += 1;
       return new Response(JSON.stringify(makeStatus()), {
@@ -908,5 +998,52 @@ describe('ManagedLocalOpsCard', () => {
       ),
     ).toBeNull();
     expect(container.textContent).toContain('Steady');
+  });
+
+  it('keeps standalone fleet polling after the ops status becomes unavailable', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let statusCalls = 0;
+    let nodeCalls = 0;
+    const request = vi.fn(async (path: string) =>
+      path === '/managed/local/ops/status'
+        ? ++statusCalls > 1
+          ? new Response(null, { status: 404 })
+          : new Response(JSON.stringify(makeStatus()), { status: 200 })
+        : path === '/v1/personal-workers/nodes'
+          ? (nodeCalls++,
+            new Response(
+              JSON.stringify({
+                nodes: [{ nodeId: 'a', fleet: { enabled: true } }],
+              }),
+              { status: 200 },
+            ))
+          : new Response(null, { status: 404 }),
+    );
+    const click = (selector: string) =>
+      container.querySelector<HTMLButtonElement>(selector)!.click();
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedLocalOpsCard request={request} standalone />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => click('[data-managed-local-pause-toggle="true"]'));
+      await act(async () => click('[data-managed-local-ops-refresh="true"]'));
+      expect(
+        container.querySelector('[data-managed-local-ops="true"]'),
+      ).toBeNull();
+      expect(container.textContent).toContain('GitHub Actions');
+      const callsAfterUnavailable = nodeCalls;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(nodeCalls).toBeGreaterThan(callsAfterUnavailable);
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

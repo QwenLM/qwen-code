@@ -11,6 +11,15 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  hasDeferredLazyPath,
+  isLazyWorktree,
+  materializeLazyWorktree,
+} from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import {
+  canonicalizeLazyWorktreePath,
+  findLazyWorktreeRoot,
+} from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
@@ -933,6 +942,33 @@ export async function verifyOwnedManagedWorktree(
     return false;
   }
 
+  const markerOwner = await readBoundedRegularFile(
+    path.join(candidateWorktreeReal, WORKTREE_SESSION_FILE),
+    256,
+    { allowHardLinks: true },
+  );
+  if (markerOwner?.trim() !== sessionId) {
+    return false;
+  }
+  return (
+    (await verifiedWorktreeGitDir(
+      runtime,
+      canonicalWorkspace,
+      candidateWorktreeReal,
+      precomputed,
+    )) !== null
+  );
+}
+
+export async function verifiedWorktreeGitDir(
+  runtime: WorkspaceRuntime,
+  canonicalWorkspace: string,
+  candidateWorktreeReal: string,
+  precomputed?: {
+    readonly workspaceCommonDir?: string | null;
+    readonly candidateCommonDir?: string | null;
+  },
+): Promise<string | null> {
   const [workspaceCommonDir, candidateCommonDir, candidateGitDir] =
     await Promise.all([
       precomputed?.workspaceCommonDir !== undefined
@@ -961,29 +997,20 @@ export async function verifyOwnedManagedWorktree(
     candidateGitDir === null ||
     candidateCommonDir !== workspaceCommonDir
   ) {
-    return false;
-  }
-
-  const markerOwner = await readBoundedRegularFile(
-    path.join(candidateWorktreeReal, WORKTREE_SESSION_FILE),
-    256,
-    { allowHardLinks: true },
-  );
-  if (markerOwner?.trim() !== sessionId) {
-    return false;
+    return null;
   }
 
   const metadataRoot = await fsPromises
     .realpath(path.join(workspaceCommonDir, 'worktrees'))
     .catch(() => null);
   if (metadataRoot === null || path.dirname(candidateGitDir) !== metadataRoot) {
-    return false;
+    return null;
   }
   const backpointer = await readBoundedRegularFile(
     path.join(candidateGitDir, 'gitdir'),
     4096,
   );
-  if (!backpointer?.trim()) return false;
+  if (!backpointer?.trim()) return null;
   const [actualGitFile, expectedGitFile] = await Promise.all([
     fsPromises
       .realpath(path.resolve(candidateGitDir, backpointer.trim()))
@@ -992,11 +1019,9 @@ export async function verifyOwnedManagedWorktree(
       .realpath(path.join(candidateWorktreeReal, '.git'))
       .catch(() => null),
   ]);
-  return (
-    actualGitFile !== null &&
-    expectedGitFile !== null &&
-    actualGitFile === expectedGitFile
-  );
+  return actualGitFile !== null && actualGitFile === expectedGitFile
+    ? candidateGitDir
+    : null;
 }
 
 async function isLinkedWorktreeOrUnknown(cwd: string): Promise<boolean> {
@@ -1027,11 +1052,26 @@ async function isLinkedWorktreeOrUnknown(cwd: string): Promise<boolean> {
   }
 }
 
+export interface ResolveSessionManagedGitCwdOptions {
+  materialize?: boolean;
+  requireWorktreeRoot?: boolean;
+  onDeferredSubdirectory?: (relativePath: string) => void;
+}
+
 export async function resolveSessionManagedGitCwd(
   req: Request,
   runtime: WorkspaceRuntime,
-  requireWorktreeRoot = false,
+  optionsOrRequireWorktreeRoot:
+    | boolean
+    | ResolveSessionManagedGitCwdOptions = false,
 ): Promise<string | null> {
+  const {
+    materialize,
+    requireWorktreeRoot = false,
+    onDeferredSubdirectory,
+  } = typeof optionsOrRequireWorktreeRoot === 'boolean'
+    ? { requireWorktreeRoot: optionsOrRequireWorktreeRoot }
+    : optionsOrRequireWorktreeRoot;
   const rawCwd = req.query['cwd'];
   if (requireWorktreeRoot && !rawCwd) return null;
   if (rawCwd === undefined) return runtime.workspaceCwd;
@@ -1039,15 +1079,31 @@ export async function resolveSessionManagedGitCwd(
 
   let requested: string;
   let workspace: string;
+  let missing = false;
   try {
-    requested = await fsPromises.realpath(path.resolve(rawCwd));
     workspace = await fsPromises.realpath(runtime.workspaceCwd);
   } catch {
     return null;
   }
+  try {
+    requested = await fsPromises.realpath(path.resolve(rawCwd));
+  } catch (error) {
+    if (
+      requireWorktreeRoot ||
+      !runtime.trusted ||
+      (error as NodeJS.ErrnoException).code !== 'ENOENT'
+    ) {
+      return null;
+    }
+    const candidate = await canonicalizeLazyWorktreePath(path.resolve(rawCwd));
+    if (!candidate || !findLazyWorktreeRoot(candidate)) return null;
+    requested = candidate;
+    missing = true;
+  }
 
   // The Git UI accepts plain subdirectories too; a Files root must instead
   // pass every ownership check below, never the ordinary-directory branches.
+  const allowPlainDirectory = !requireWorktreeRoot && !missing;
   if (
     requireWorktreeRoot &&
     (requested === workspace || requested !== rawCwd || !req.query['sessionId'])
@@ -1076,7 +1132,7 @@ export async function resolveSessionManagedGitCwd(
     if (
       typeof stderr === 'string' &&
       /not a git repository/i.test(stderr) &&
-      !requireWorktreeRoot &&
+      allowPlainDirectory &&
       isWithinRoot(requested, workspace) &&
       !(await isLinkedWorktreeOrUnknown(requested))
     ) {
@@ -1086,7 +1142,7 @@ export async function resolveSessionManagedGitCwd(
   }
   const repoTop = await fsPromises.realpath(stdout.trim()).catch(() => null);
   if (repoTop === null) return null;
-  if (requested === workspace) return requested;
+  if (requested === workspace) return allowPlainDirectory ? requested : null;
   const configuredRoot = tryReadRuntimeWorktreeRoot(runtime);
   if (requireWorktreeRoot && !configuredRoot) return null;
   const parsedWorktreeRoot = configuredRoot ?? parseWorktreeRoot(undefined);
@@ -1105,7 +1161,7 @@ export async function resolveSessionManagedGitCwd(
   );
   const managedRoot: string | null = contained ? candidateManagedRoot : null;
   if (
-    !requireWorktreeRoot &&
+    allowPlainDirectory &&
     isWithinRoot(requested, workspace) &&
     (managedRoot === null || !isWithinRoot(requested, managedRoot))
   ) {
@@ -1169,14 +1225,15 @@ export async function resolveSessionManagedGitCwd(
       await Promise.all([
         resolveGitCommonDir(workspace, runtime.env?.effectiveEnv),
         resolveGitCommonDir(worktreeRoot, runtime.env?.effectiveEnv),
-        resolveGitCommonDir(requested, runtime.env?.effectiveEnv),
+        missing
+          ? undefined
+          : resolveGitCommonDir(requested, runtime.env?.effectiveEnv),
       ]);
     if (
       workspaceCommonDir === null ||
       worktreeCommonDir === null ||
-      requestedCommonDir === null ||
       worktreeCommonDir !== workspaceCommonDir ||
-      requestedCommonDir !== workspaceCommonDir
+      (!missing && requestedCommonDir !== workspaceCommonDir)
     ) {
       return null;
     }
@@ -1234,6 +1291,43 @@ export async function resolveSessionManagedGitCwd(
     ) {
       return null;
     }
+    const shouldMaterialize =
+      runtime.trusted &&
+      (materialize === true ||
+        (materialize !== false &&
+          req.method !== undefined &&
+          !['GET', 'HEAD'].includes(req.method)));
+    if (missing) {
+      // Only inspect the index after checking the live session and ownership.
+      const deferred =
+        (await isLazyWorktree(worktreeRoot)) &&
+        (await hasDeferredLazyPath(worktreeRoot, requested, {
+          directoryOnly: true,
+        }));
+      if (deferred && !shouldMaterialize) {
+        onDeferredSubdirectory?.(path.relative(worktreeRoot, requested));
+        return worktreeRoot;
+      }
+      // A concurrent checkout can clear the index flags before releasing
+      // its lock. Only accept an unflagged directory that now exists.
+      if (
+        !deferred &&
+        (await fsPromises.realpath(path.resolve(rawCwd))) !== requested
+      ) {
+        return null;
+      }
+    }
+    if (shouldMaterialize) {
+      await materializeLazyWorktree(worktreeRoot);
+    }
+    if (
+      missing &&
+      ((await fsPromises.realpath(path.resolve(rawCwd))) !== requested ||
+        (await resolveGitCommonDir(requested, runtime.env?.effectiveEnv)) !==
+          workspaceCommonDir)
+    ) {
+      return null;
+    }
     return requested;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -1256,10 +1350,11 @@ export async function resolveSessionManagedGitCwdForRoute(
   runtime: WorkspaceRuntime,
   route: string,
   sendBridgeError: SendBridgeError,
+  options?: boolean | ResolveSessionManagedGitCwdOptions,
 ): Promise<string | undefined> {
   let cwd: string | null;
   try {
-    cwd = await resolveSessionManagedGitCwd(req, runtime);
+    cwd = await resolveSessionManagedGitCwd(req, runtime, options);
     runtime.generationGuard?.assertOpen();
   } catch (error) {
     sendBridgeError(res, error, { route });

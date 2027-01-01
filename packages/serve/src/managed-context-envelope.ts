@@ -201,7 +201,16 @@ export interface ManagedContextAttestationResponse {
   readonly isolationClass: ManagedContextIsolationClass;
 }
 
+export interface WorkerEnvironment {
+  readonly platform: string;
+  readonly arch: string;
+  readonly osVersion?: string;
+  readonly shell?: string;
+  readonly executionEnvironment?: string;
+}
+
 export interface ManagedContextReceipt {
+  readonly workerEnvironment?: WorkerEnvironment;
   readonly protocolVersion: typeof PROTOCOL_VERSION;
   readonly managedContext: typeof MANAGED_CONTEXT_PROTOCOL;
   readonly operationId: string;

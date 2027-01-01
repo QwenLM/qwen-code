@@ -127,6 +127,7 @@ describe('Hosted Harness tool approvals', () => {
 
   it.each([
     'success',
+    'background-hold',
     'conflict',
     'closing',
     'old-history-unavailable',
@@ -411,8 +412,35 @@ describe('Hosted Harness tool approvals', () => {
         }
         return;
       }
+      if (scenario === 'background-hold') {
+        // The Runtime refuses an undo beside a live background run before it
+        // touches a file, but only after the undo was recorded as pending.
+        const physical = control.getMockImplementation()!;
+        control.mockImplementation(async (operation) => {
+          if (operation.action === 'rewind')
+            throw new HostedWorkspaceBrokerRejection(
+              409,
+              'managed_runtime_owner_hold_pending',
+            );
+          return physical(operation);
+        });
+        const refused = await undo();
+        expect(refused.status).toBe(409);
+        expect(refused.body.code).toBe('hosted_file_history_refused');
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', clientId);
+        expect(status.body.recoveryBlocked).toBe(false);
+        const kept = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/files/history`),
+        ).set('X-Qwen-Client-Id', clientId);
+        expect(kept.body.history).toEqual(before.body.history);
+        control.mockImplementation(physical).mockClear();
+        request.requestId = randomUUID();
+      }
       if (
         scenario !== 'success' &&
+        scenario !== 'background-hold' &&
         scenario !== 'conflict' &&
         scenario !== 'release' &&
         scenario !== 'old-history-unavailable'

@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -18,7 +19,6 @@ import {
   ArrowLeftIcon,
   CheckIcon,
   CopyIcon,
-  MessageSquareIcon,
   RefreshCwIcon,
 } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
@@ -55,6 +55,11 @@ import {
 } from '../ui/select';
 import { Spinner } from '../ui/spinner';
 import { githubEventNumber, githubEventWebUrl } from './channel-platform';
+import {
+  ambiguousJournalNames,
+  ChannelSessionNavigation,
+  ChannelSessionButton,
+} from './ChannelSessionNavigation';
 import styles from './ChannelEventsPage.module.css';
 
 interface ChannelEventsPageProps {
@@ -64,11 +69,12 @@ interface ChannelEventsPageProps {
   workspaceCwd?: string;
   onWorkspaceCwdChange?: (cwd: string) => void;
   initialChannel?: string;
+  onChannelChange?: (channel: string | undefined) => void;
 }
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
 type EventTypeFilter = (typeof EVENT_TYPES)[number] | 'all';
-const ALL_CHANNELS = '__all__';
+const CHANNEL_PREFIX = 'channel:';
 
 /**
  * Outcomes the page knows how to label. Anything else renders as its raw
@@ -239,10 +245,12 @@ export function ChannelEventsPage({
   workspaceCwd: controlledWorkspaceCwd,
   onWorkspaceCwdChange,
   initialChannel,
+  onChannelChange,
 }: ChannelEventsPageProps) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const workspace = useWorkspace();
+  const navigation = useContext(ChannelSessionNavigation);
   const supportsChannelEvents =
     workspace.capabilities?.features.includes('channel_management') === true;
   // The provider's cwd is the daemon-wide primary workspace, so a Channel
@@ -252,17 +260,26 @@ export function ChannelEventsPage({
     const listed = (workspace.capabilities?.workspaces ?? []).filter(
       (entry) => entry.kind !== 'live',
     );
-    if (listed.length > 0) return listed;
-    if (!workspace.workspaceCwd) return [];
-    return [
-      {
-        id: 'primary',
-        cwd: workspace.workspaceCwd,
-        primary: true,
-        trusted: true,
-      },
-    ];
-  }, [workspace.capabilities?.workspaces, workspace.workspaceCwd]);
+    const available =
+      listed.length > 0
+        ? listed
+        : workspace.workspaceCwd
+          ? [
+              {
+                id: 'primary',
+                cwd: workspace.workspaceCwd,
+                primary: true,
+                trusted: true,
+              },
+            ]
+          : [];
+    if (navigation && !navigation.legacyPrimary) {
+      return available.filter((entry) =>
+        navigation.workspaces.includes(entry.cwd),
+      );
+    }
+    return available;
+  }, [navigation, workspace.capabilities?.workspaces, workspace.workspaceCwd]);
   const defaultWorkspace =
     registeredWorkspaces.find((entry) => entry.primary) ??
     registeredWorkspaces.find((entry) => entry.trusted) ??
@@ -272,12 +289,43 @@ export function ChannelEventsPage({
   >(() => controlledWorkspaceCwd);
   const effectiveWorkspaceCwd = controlledWorkspaceCwd ?? selectedWorkspaceCwd;
   const activeWorkspace =
-    registeredWorkspaces.find((entry) => entry.cwd === effectiveWorkspaceCwd) ??
-    defaultWorkspace;
-  const workspaceCwd = activeWorkspace?.cwd;
-  const [channel, setChannel] = useState<string>(
-    () => initialChannel || ALL_CHANNELS,
-  );
+    effectiveWorkspaceCwd === undefined
+      ? defaultWorkspace
+      : registeredWorkspaces.find(
+          (entry) => entry.cwd === effectiveWorkspaceCwd,
+        );
+  const workspaceCwd = activeWorkspace?.trusted
+    ? activeWorkspace.cwd
+    : undefined;
+  const resolvedWorkspaceRef = useRef(workspaceCwd !== undefined);
+  const userSelectedWorkspaceRef = useRef(false);
+  const [selection, setSelection] = useState({
+    workspaceCwd,
+    channel: initialChannel,
+  });
+  const channel =
+    selection.workspaceCwd === workspaceCwd ? selection.channel : undefined;
+  if (selection.workspaceCwd !== workspaceCwd) {
+    const preserveInitial =
+      selection.workspaceCwd === undefined &&
+      !resolvedWorkspaceRef.current &&
+      !userSelectedWorkspaceRef.current &&
+      initialChannel !== undefined &&
+      selection.channel === initialChannel;
+    setSelection({
+      workspaceCwd,
+      channel: preserveInitial ? initialChannel : undefined,
+    });
+  } else if (
+    workspaceCwd === undefined &&
+    !resolvedWorkspaceRef.current &&
+    !userSelectedWorkspaceRef.current &&
+    selection.channel === undefined &&
+    initialChannel !== undefined
+  ) {
+    setSelection({ workspaceCwd, channel: initialChannel });
+  }
+  if (workspaceCwd !== undefined) resolvedWorkspaceRef.current = true;
   const [type, setType] = useState<EventTypeFilter>('all');
   const [result, setResult] = useState('all');
   const [copyState, setCopyState] = useState<{
@@ -287,7 +335,6 @@ export function ChannelEventsPage({
   const copyTokenRef = useRef(0);
   const copyTimerRef = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
-  const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -323,34 +370,39 @@ export function ChannelEventsPage({
     }
   }, []);
 
-  useEffect(() => {
-    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
-    prevWorkspaceCwdRef.current = workspaceCwd;
-    setChannel(ALL_CHANNELS);
-  }, [workspaceCwd]);
-
   const handleSelectWorkspace = useCallback(
     (cwd: string) => {
+      if (cwd !== workspaceCwd) {
+        userSelectedWorkspaceRef.current = true;
+        setSelection({ workspaceCwd, channel: undefined });
+      }
       setSelectedWorkspaceCwd(cwd);
       onWorkspaceCwdChange?.(cwd);
     },
-    [onWorkspaceCwdChange],
+    [onWorkspaceCwdChange, workspaceCwd],
   );
 
   const { data, loading, error, reload } = useChannelEvents({
     enabled: supportsChannelEvents && Boolean(workspaceCwd),
     workspaceCwd,
-    ...(channel === ALL_CHANNELS ? {} : { channel }),
+    ...(channel ? { channel } : {}),
     ...(type === 'all' ? {} : { types: [type] }),
     limit: CHANNEL_EVENTS_LIMIT,
   });
-  const { channels } = useChannels({
-    autoLoad: supportsChannelEvents,
-    enabled: supportsChannelEvents,
+  const {
+    channels,
+    reload: reloadChannels,
+    error: channelsError,
+  } = useChannels({
+    autoLoad: supportsChannelEvents && Boolean(workspaceCwd),
+    enabled: supportsChannelEvents && Boolean(workspaceCwd),
     workspaceCwd,
   });
 
-  const events = useMemo(() => data?.events ?? [], [data?.events]);
+  const events = useMemo(
+    () => (workspaceCwd ? (data?.events ?? []) : []),
+    [data?.events, workspaceCwd],
+  );
   const visibleEvents =
     result === 'all'
       ? events
@@ -362,10 +414,14 @@ export function ChannelEventsPage({
   const truncatedEmptyWindow = events.length === 0 && data?.truncated === true;
   const noMatches =
     data !== undefined && events.length > 0 && visibleEvents.length === 0;
+  const ambiguousNames = useMemo(
+    () => ambiguousJournalNames(channels),
+    [channels],
+  );
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
-    if (channel !== ALL_CHANNELS) names.add(channel);
+    if (channel) names.add(channel);
     return [...names].sort((left, right) => left.localeCompare(right));
   }, [channel, channels, events]);
   const timeFormatter = useMemo(
@@ -422,6 +478,38 @@ export function ChannelEventsPage({
               {t('channelEvents.unavailable')}
             </AlertDescription>
           </Alert>
+        ) : !workspaceCwd &&
+          (effectiveWorkspaceCwd ||
+            activeWorkspace ||
+            (navigation && !navigation.legacyPrimary)) ? (
+          <Alert role="alert">
+            <AlertCircleIcon />
+            <AlertTitle>
+              {t('capacityChoice.blocked.runtime_unavailable')}
+            </AlertTitle>
+            <AlertDescription>
+              {registeredWorkspaces.some((entry) => entry.trusted) ? (
+                <div className="flex flex-col items-start gap-2">
+                  {registeredWorkspaces
+                    .filter((entry) => entry.trusted)
+                    .map((entry) => (
+                      <Button
+                        key={entry.id}
+                        variant="outline"
+                        className="max-w-full"
+                        onClick={() => handleSelectWorkspace(entry.cwd)}
+                      >
+                        <span className="truncate" dir="auto">
+                          {entry.cwd}
+                        </span>
+                      </Button>
+                    ))}
+                </div>
+              ) : (
+                t('channels.workspace.noneAvailable')
+              )}
+            </AlertDescription>
+          </Alert>
         ) : (
           <>
             <div className={styles.toolbar}>
@@ -453,7 +541,17 @@ export function ChannelEventsPage({
                     </SelectContent>
                   </Select>
                 )}
-                <Select value={channel} onValueChange={setChannel}>
+                <Select
+                  value={channel ? CHANNEL_PREFIX + channel : 'all'}
+                  onValueChange={(value) => {
+                    const next =
+                      value === 'all'
+                        ? undefined
+                        : value.slice(CHANNEL_PREFIX.length);
+                    setSelection({ workspaceCwd, channel: next });
+                    onChannelChange?.(next);
+                  }}
+                >
                   <SelectTrigger
                     className={styles.channelSelect}
                     aria-label={t('channelEvents.filterChannel')}
@@ -461,11 +559,11 @@ export function ChannelEventsPage({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={ALL_CHANNELS}>
+                    <SelectItem value="all">
                       {t('channelEvents.allChannels')}
                     </SelectItem>
                     {channelOptions.map((name) => (
-                      <SelectItem key={name} value={name}>
+                      <SelectItem key={name} value={CHANNEL_PREFIX + name}>
                         {name}
                       </SelectItem>
                     ))}
@@ -512,8 +610,11 @@ export function ChannelEventsPage({
               <Button
                 variant="outline"
                 className={styles.refreshButton}
-                disabled={loading}
-                onClick={() => void reload()}
+                disabled={loading || !workspaceCwd}
+                onClick={() => {
+                  void reloadChannels();
+                  void reload();
+                }}
               >
                 {loading ? <Spinner /> : <RefreshCwIcon />}
                 {t('channelEvents.refresh')}
@@ -525,6 +626,14 @@ export function ChannelEventsPage({
                 <AlertCircleIcon />
                 <AlertTitle>{t('channelEvents.errorTitle')}</AlertTitle>
                 <AlertDescription>{extractErrorDetail(error)}</AlertDescription>
+              </Alert>
+            ) : channelsError ? (
+              <Alert>
+                <AlertCircleIcon />
+                <AlertTitle>{t('channelEvents.channelsErrorTitle')}</AlertTitle>
+                <AlertDescription>
+                  {extractErrorDetail(channelsError)}
+                </AlertDescription>
               </Alert>
             ) : null}
 
@@ -777,34 +886,13 @@ export function ChannelEventsPage({
                               ) : null}
                             </>
                           ) : null}
-                          {event.sessionId ? (
-                            <Button
-                              variant="ghost"
-                              size="icon"
+                          {event.sessionId &&
+                          !ambiguousNames.has(event.channel) ? (
+                            <ChannelSessionButton
+                              event={event}
+                              workspaceCwd={workspaceCwd}
                               className={styles.sessionButton}
-                              aria-label={t('channelEvents.openSession')}
-                              title={t('channelEvents.openSession')}
-                              onClick={() => {
-                                // Same navigation path as markdown session
-                                // links and turn notifications. Older
-                                // records lack the owner workspace; the
-                                // journal's own workspace is the fallback
-                                // (correct for the Channel's own reply
-                                // session).
-                                window.dispatchEvent(
-                                  new CustomEvent('qwen:open-session', {
-                                    detail: {
-                                      sessionId: event.sessionId,
-                                      workspaceCwd:
-                                        event.sessionWorkspaceCwd ??
-                                        workspaceCwd,
-                                    },
-                                  }),
-                                );
-                              }}
-                            >
-                              <MessageSquareIcon />
-                            </Button>
+                            />
                           ) : null}
                         </span>
                         {rowCopyState === 'failed' && deniedActor ? (

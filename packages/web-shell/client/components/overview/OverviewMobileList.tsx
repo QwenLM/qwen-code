@@ -916,6 +916,11 @@ export function OverviewMobileList({
                             {card.stack && cardsById && (
                               <OverviewStackBadge
                                 stack={card.stack}
+                                groupMembers={
+                                  groupKind === 'stack'
+                                    ? groupMembers
+                                    : undefined
+                                }
                                 currentSessionId={card.sessionId}
                                 cardsById={cardsById}
                                 onOpenCard={onOpenSession}

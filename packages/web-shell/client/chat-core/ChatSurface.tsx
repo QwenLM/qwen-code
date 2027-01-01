@@ -833,6 +833,7 @@ export function ChatSurface({
     <ReplyQuoteBridgeContext.Provider value={replyQuoteBridge}>
       <div
         className={className ? `${styles.root} ${className}` : styles.root}
+        data-web-shell-chat-surface
         data-testid="chat-surface"
       >
         {header}

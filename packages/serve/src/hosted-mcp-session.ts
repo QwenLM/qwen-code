@@ -33,10 +33,12 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
   type HostedWorkspaceBrokerOptions,
+  isRuntimeTerminated,
 } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
 
 export const HOSTED_MCP_PROFILE = 'hosted-workspace-mcp/1';
+const RUNTIME_TERMINATED = 'managed_mcp_runtime_terminated';
 
 export {
   parseHostedMcpServers,
@@ -1287,7 +1289,7 @@ export class HostedMcpSession {
     if (!kept) return false;
     // Not the reuse form: a recovery-blocked turn may have handed the mount
     // back, and a parked owner must hold it to be found and reclaimed.
-    await this.acquireOwner();
+    if (!(await this.acquireOrForget())) return false;
     if (!this.broker.mcpParkable) return false;
     for (const entry of configurations)
       if (entry.releaseState !== 'released' && !kept.has(entry.configurationId))
@@ -1366,7 +1368,7 @@ export class HostedMcpSession {
       )
     )
       throw new HostedMcpRecoveryRequiredError();
-    const configurations = this.configurations().filter(
+    let configurations = this.configurations().filter(
       (entry) => entry.releaseState !== 'released',
     );
     const hookOwner = this.session.authority
@@ -1378,16 +1380,12 @@ export class HostedMcpSession {
       );
     if (!this.acquired && !configurations.length && !hookOwner) return;
     if (
-      configurations.some(
+      (configurations.some(
         (entry) =>
           entry.releaseState === 'releasing' &&
           entry.connectionGeneration !== null,
       ) &&
-      configurations.every((entry) => entry.releaseState !== 'active')
-    ) {
-      await this.acquireOwner();
-    }
-    if (
+        configurations.every((entry) => entry.releaseState !== 'active')) ||
       configurations.some(
         (entry) =>
           entry.releaseState === 'active' &&
@@ -1395,7 +1393,7 @@ export class HostedMcpSession {
           !(entry.run.state === 'failed' && entry.run.execution === 'settled'),
       )
     ) {
-      await this.acquireOwner();
+      if (!(await this.acquireOrForget())) configurations = [];
     }
     await this.drainConfigurations(configurations);
     if (!terminal) {
@@ -1472,11 +1470,14 @@ export class HostedMcpSession {
         });
       }
       // The owner is acquired, so a binding conflict means that the worker
-      // has no such connection and nothing is left to release.
+      // has no such connection and nothing is left to release. Neither is
+      // there on a Runtime that is gone for good.
       if (
         response.state !== 'settled' ||
         (response.error &&
-          response.error.code !== 'managed_mcp_binding_conflict')
+          !['managed_mcp_binding_conflict', RUNTIME_TERMINATED].includes(
+            response.error.code,
+          ))
       )
         throw new HostedMcpRecoveryRequiredError();
       await this.commitConfiguration({
@@ -1522,6 +1523,32 @@ export class HostedMcpSession {
             .map((entry) => entry.configRevision),
         );
     await this.configure(command.operationId, pin, revision);
+  }
+
+  /** Nothing is left to stop on a Runtime that is gone for good. */
+  async forgetRuntime(): Promise<void> {
+    await this.reconcileEffects();
+    const configurations = this.configurations().filter(
+      (entry) => entry.releaseState !== 'released',
+    );
+    for (const configuration of configurations)
+      if (configuration.releaseState === 'active')
+        await this.commitConfiguration({
+          ...configuration,
+          releaseState: 'releasing',
+        });
+    await this.markReleased(configurations);
+  }
+
+  private async acquireOrForget(): Promise<boolean> {
+    try {
+      await this.acquireOwner();
+      return true;
+    } catch (cause) {
+      if (!isRuntimeTerminated(cause)) throw cause;
+      await this.forgetRuntime();
+      return false;
+    }
   }
 
   private async markReleased(
@@ -1722,8 +1749,14 @@ export class HostedMcpSession {
         await this.acquireOwner();
         return await this.broker.control(operation);
       }
-    } catch {
-      return { operationId, state: 'outcome_unknown' };
+    } catch (cause) {
+      return isRuntimeTerminated(cause)
+        ? {
+            operationId,
+            state: 'settled',
+            error: { code: RUNTIME_TERMINATED },
+          }
+        : { operationId, state: 'outcome_unknown' };
     }
   }
 

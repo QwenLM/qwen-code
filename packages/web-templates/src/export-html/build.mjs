@@ -1012,7 +1012,33 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
 // inputs unchanged and the forbidden-input guard passing. Re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_330;
+// Keeping the main prompt answer visible when later background updates land
+// (#23155) adds transcript-reachable background-marker ownership helpers in
+// background-turn.ts wired into MessageList.tsx's applyTurnCollapse. CI's
+// Build lane (Linux, Node 22.23.4) measures 2,196,334 injected JS bytes on
+// head 884870e69a5 against 2,195,535 on merged main 089d431c11e (+799),
+// component CSS unchanged at 2,075,631, forbidden-input guard passing, and
+// third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+// Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
+// in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
+// no transcript component code or third-party input is added and the
+// forbidden-input guard passes. CI's Build unit-test tree lane (Linux, Node
+// 22.23.4, job 163834054897 on run 52918790578) measures 2,198,084 injected JS
+// bytes on the merged tree (component CSS 2,079,859, local Node 26 build
+// 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
+// with the same 713 / 1,713 margins.
+// Unifying timed-wait presentation across completed summaries, TurnExecution,
+// ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
+// shared sleep parsing/duration helpers, the `waited` summary stat, and four
+// localized i18n keys across the transcript-inlined EN/ZH-CN/AR catalogs so
+// exported documents render completed timed waits consistently without empty
+// shell output chrome. On Linux (Node 26.12.1) against origin/main
+// 753aac7146079 (2,197,887 JS / 2,080,993 CSS), this merged tree measures
+// 2,202,989 injected JS bytes (+5,102) and 2,082,746 component CSS bytes
+// (+1,753), with third-party top inputs unchanged and the forbidden-input
+// guard passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_989;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

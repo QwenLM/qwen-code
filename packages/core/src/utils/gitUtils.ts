@@ -69,10 +69,26 @@ export const NO_EXEC_CONFIG = NO_EXEC_CONFIG_SETTINGS.flatMap((setting) => [
 
 const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+export const FILTER_NEUTRALIZATION_FIELDS = [
+  ['clean', ''],
+  ['smudge', ''],
+  ['process', ''],
+  ['required', 'false'],
+] as const;
+
+function parseConfiguredFilterNames(stdout: string): string[] {
+  const names = new Set<string>();
+  for (const key of stdout.split('\n')) {
+    if (!key.startsWith('filter.')) continue;
+    const lastDot = key.lastIndexOf('.');
+    if (lastDot <= 'filter.'.length) continue;
+    names.add(key.slice('filter.'.length, lastDot));
+  }
+  return [...names];
+}
+
 /**
- * Names of repository-configured filters. Names that cannot be expressed
- * safely as `-c filter.<name>...` (for example one containing `=`) throw so
- * callers fail closed instead of letting the configured command run.
+ * Names of repository-configured filters.
  */
 export async function getConfiguredFilterNames(
   cwd: string,
@@ -115,18 +131,25 @@ export async function getConfiguredFilterNames(
     }
     throw error;
   }
-  const names = new Set<string>();
-  for (const key of stdout.split('\n')) {
-    if (!key.startsWith('filter.')) continue;
-    const lastDot = key.lastIndexOf('.');
-    if (lastDot <= 'filter.'.length) continue;
-    const name = key.slice('filter.'.length, lastDot);
-    if (!SAFE_FILTER_NAME.test(name)) {
-      throw new Error(`Unsupported git filter name in config: ${name}`);
+  return parseConfiguredFilterNames(stdout);
+}
+
+export async function getFilterDisabledConfigEnv(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<Record<string, string>> {
+  const names = await getConfiguredFilterNames(cwd, env);
+  const configEnv: Record<string, string> = {};
+  let index = 0;
+  for (const name of names) {
+    for (const [field, value] of FILTER_NEUTRALIZATION_FIELDS) {
+      configEnv[`GIT_CONFIG_KEY_${index}`] = `filter.${name}.${field}`;
+      configEnv[`GIT_CONFIG_VALUE_${index}`] = value;
+      index += 1;
     }
-    names.add(name);
   }
-  return [...names];
+  if (index > 0) configEnv['GIT_CONFIG_COUNT'] = String(index);
+  return configEnv;
 }
 
 export async function getFilterDisabledConfigSettings(
@@ -136,12 +159,12 @@ export async function getFilterDisabledConfigSettings(
   const names = await getConfiguredFilterNames(cwd, env);
   const settings: string[] = [];
   for (const name of names) {
-    settings.push(
-      `filter.${name}.clean=`,
-      `filter.${name}.smudge=`,
-      `filter.${name}.process=`,
-      `filter.${name}.required=false`,
-    );
+    if (!SAFE_FILTER_NAME.test(name)) {
+      throw new Error(`Unsafe filter name: ${name}`);
+    }
+    for (const [field, value] of FILTER_NEUTRALIZATION_FIELDS) {
+      settings.push(`filter.${name}.${field}=${value}`);
+    }
   }
   return settings;
 }
@@ -150,8 +173,22 @@ export async function getFilterDisabledConfigArgs(
   cwd: string,
   env?: NodeJS.ProcessEnv,
 ): Promise<string[]> {
-  const settings = await getFilterDisabledConfigSettings(cwd, env);
-  return settings.flatMap((setting) => ['-c', setting]);
+  const names = await getConfiguredFilterNames(cwd, env);
+  const targetEnv = env ?? process.env;
+  const args: string[] = [];
+  let envIndex = 0;
+  for (const name of names) {
+    for (const [field, value] of FILTER_NEUTRALIZATION_FIELDS) {
+      if (SAFE_FILTER_NAME.test(name)) {
+        args.push('-c', `filter.${name}.${field}=${value}`);
+      } else {
+        const envName = `QWEN_DISABLED_FILTER_${envIndex++}`;
+        targetEnv[envName] = value;
+        args.push(`--config-env=filter.${name}.${field}=${envName}`);
+      }
+    }
+  }
+  return args;
 }
 
 // Bound the read: these files are one short line, never megabytes.

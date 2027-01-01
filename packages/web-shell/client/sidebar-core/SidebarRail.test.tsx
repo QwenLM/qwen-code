@@ -112,21 +112,35 @@ describe('SidebarRail', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a single bottom-left trigger with brand mark and marks it active when Settings is active', () => {
-    mount({
-      settingsVisible: true,
-      settingsActive: true,
-      onSettingsClick: vi.fn(),
-    });
-    const footer = host!.querySelector('[data-web-shell-rail-footer]')!;
-    expect(footer.querySelectorAll('button').length).toBe(1);
-    expect(host!.querySelector('[data-web-shell-rail-settings]')).toBeNull();
-    const trigger = footer.querySelector('[data-web-shell-rail-more-trigger]')!;
-    expect(trigger.getAttribute('aria-current')).toBe('page');
-    expect(
-      trigger.querySelector('[data-testid="qwen-brand-mark"]'),
-    ).not.toBeNull();
-  });
+  it.each([true, false])(
+    'keeps More active when Settings is its only entry (expanded: %s)',
+    (expanded) => {
+      mount({
+        expandedFooter: expanded ? {} : undefined,
+        settingsVisible: true,
+        settingsActive: true,
+      });
+      expect(host!.querySelector('button[aria-label="Settings"]')).toBeNull();
+      const trigger = host!.querySelector(
+        '[data-web-shell-rail-more-trigger]',
+      )!;
+      expect(trigger.getAttribute('aria-current')).toBe('page');
+      expect(trigger.getAttribute('aria-label')).toBe('More');
+    },
+  );
+
+  it.each([true, false])(
+    'omits More when Settings is hidden and no entries remain (expanded: %s)',
+    (expanded) => {
+      mount({
+        expandedFooter: expanded ? {} : undefined,
+        settingsVisible: false,
+      });
+      expect(
+        host!.querySelectorAll('[data-web-shell-rail-more-trigger]'),
+      ).toHaveLength(0);
+    },
+  );
 
   it('moves overflowing entries into the More popover', () => {
     stubRailHeight(130);
@@ -331,6 +345,42 @@ describe('SidebarRail', () => {
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
   });
 
+  it('suppresses navigation hints on focus while the resource details popover is open', () => {
+    mount({
+      collapsedHeadroom: (
+        <button
+          type="button"
+          data-web-shell-resource-trigger
+          aria-expanded="false"
+        />
+      ),
+    });
+    const button = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => button.focus());
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Nav 1',
+    );
+    act(() => root!.unmount());
+    host!.remove();
+
+    mount({
+      collapsedHeadroom: (
+        <button
+          type="button"
+          data-web-shell-resource-trigger
+          aria-expanded="true"
+        />
+      ),
+    });
+    const openButton = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => openButton.focus());
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
   it('renders the collapse control in the fixed top rail slot', () => {
     mount({ collapseControl: <button data-testid="collapse" /> });
     expect(
@@ -345,7 +395,7 @@ describe('SidebarRail', () => {
     ).toBeNull();
   });
 
-  it('keeps a single More trigger in the expanded footer and stacks readings only while collapsed', () => {
+  it('keeps Activity in the rail even with an expanded host footer', () => {
     mount({
       expandedFooter: {},
       hasBaseMoreContent: true,
@@ -356,7 +406,7 @@ describe('SidebarRail', () => {
         '[data-web-shell-unified-footer] [data-web-shell-rail-footer] [data-web-shell-rail-more-trigger]',
       ),
     ).toHaveLength(1);
-    expect(host!.querySelector('[data-testid="rail-headroom"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="rail-headroom"]')).not.toBeNull();
     act(() => root!.unmount());
     host!.remove();
     mount({

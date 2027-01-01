@@ -178,7 +178,7 @@ export function ExtensionsManagerDialog({
     return (
       <Box flexDirection="column" width={boxWidth}>
         <Box
-          borderStyle="single"
+          borderStyle="round"
           borderColor={theme.border.default}
           padding={1}
           width={boxWidth}
@@ -221,7 +221,7 @@ export function ExtensionsManagerDialog({
       ) : null}
       <Box
         display={hasPendingRequest ? 'none' : 'flex'}
-        borderStyle="single"
+        borderStyle="round"
         borderColor={theme.border.default}
         flexDirection="column"
         paddingLeft={1}
@@ -229,7 +229,12 @@ export function ExtensionsManagerDialog({
         width={boxWidth}
         gap={1}
       >
-        <TabBar tabs={TABS} activeTab={activeTab} canSwitch={!tabLocked} />
+        <TabBar
+          tabs={TABS}
+          activeTab={activeTab}
+          canSwitch={!tabLocked}
+          onSelectTab={setActiveTab}
+        />
 
         <Box flexDirection="column">
           <DialogSizeProvider

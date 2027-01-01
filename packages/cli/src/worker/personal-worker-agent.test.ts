@@ -42,7 +42,7 @@ async function gateway(managed: boolean, fetchImpl?: typeof fetch) {
       allowedRoots: [process.cwd()],
     },
     clientVersion: 'test',
-    heartbeatIntervalMs: 50,
+    heartbeatIntervalMs: 500,
     initialReconnectDelayMs: 5000,
     fetchImpl,
   });
@@ -102,6 +102,26 @@ it.each([true, false])(
     if (!managed) expect(events()).toEqual([]);
   },
 );
+
+it('sends resource snapshots on hello and heartbeat', async () => {
+  const { ws, welcome, close } = await gateway(false);
+  try {
+    const [hello] = await once(ws, 'message');
+    ws.send(JSON.stringify(welcome));
+    const [heartbeat] = await once(ws, 'message');
+    for (const [type, frame] of Object.entries({ hello, heartbeat })) {
+      expect(JSON.parse(String(frame))).toMatchObject({
+        type,
+        resources: {
+          arch: process.arch,
+          singleRootFreeBytes: expect.any(Number),
+        },
+      });
+    }
+  } finally {
+    await close();
+  }
+});
 
 it('ignores duplicate welcome frames after the stream is established', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -199,4 +219,10 @@ it('requires a matching poll response and invalidates it on transport failure', 
     await close();
   }
   expect(events().at(-1)).toEqual(event('offline'));
+  expect(
+    JSON.parse(String(poll.mock.calls[0][1]?.body)).resources,
+  ).toMatchObject({
+    arch: process.arch,
+    singleRootFreeBytes: expect.any(Number),
+  });
 });

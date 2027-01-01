@@ -100,6 +100,45 @@ it('reads only a matching numbered event and accepts legacy analysis', async () 
   }
 });
 
+it('validates PR task fields in inbox event and analysis responses', () => {
+  const event = {
+    id: 'pr-task',
+    version: 'v1',
+    kind: 'pr_push',
+    summary: 'Pull request updated #42',
+    occurredAt: 1,
+    eventNumber: 123,
+    workspaceId: 'ws-1',
+    taskKey: 'github.com/example/widget#42:review',
+    payload: {
+      deliveryId: 'delivery-1',
+      repository: 'github.com/example/widget',
+      prNumber: 42,
+      headSha: 'abc123',
+      workspaceId: 'ws-1',
+      action: 'review',
+    },
+  };
+  const [, , { validate }] = val.getInboxEventRequest(123);
+  expect(validate({ event })).toEqual({ event });
+  expect(val.validateInboxAnalysis(an({ events: [event] })).events).toEqual([
+    event,
+  ]);
+  for (const patch of [
+    { taskKey: 42 },
+    { taskKey: '' },
+    { payload: null },
+    { payload: { ...event.payload, prNumber: '42' } },
+    { payload: { ...event.payload, action: 'archive' } },
+  ]) {
+    const invalid = { ...event, ...patch };
+    expect(() => validate({ event: invalid })).toThrow('Invalid inbox event');
+    expect(() => val.validateInboxAnalysis(an({ events: [invalid] }))).toThrow(
+      'Invalid inbox analysis',
+    );
+  }
+});
+
 it('uses authenticated daemon REST for discovery and explicit analysis', async () => {
   const state = { models: [{ id: 'm', label: 'Model' }], messages: [] };
   const reply = { answer: 'Review', groups: [], events: [], reset: true };

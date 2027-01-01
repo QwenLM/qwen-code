@@ -68,6 +68,7 @@ import {
   HostedWorkspaceBrokerRejection,
   isBrokerContention,
   isBrokerOutage,
+  isRuntimeTerminated,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -269,13 +270,15 @@ const HOOK_CLAIM_WAIT_MS = BROKER_CLAIM_WAIT_MS;
  * recomputed on every load of that configRevision, so a terminal release
  * tombstones the id a later load must re-acquire (R13-1). One builder for every
  * producer, so the predicate below cannot silently stop recognising an owner
- * the Harness still constructs.
+ * the Harness still constructs. The Broker ties an owner to one Runtime, so a
+ * bundle that `movedTo` another one names a new owner.
  */
 export function hostedConfigScopedOwnerId(
   sessionKey: ManagedSessionKey,
   configRevision: number,
+  movedTo?: string,
 ): string {
-  return `${CONFIG_SCOPED_OWNER_PREFIX}${digest([sessionKey, configRevision])}`;
+  return `${CONFIG_SCOPED_OWNER_PREFIX}${digest([sessionKey, configRevision, ...(movedTo === undefined ? [] : [movedTo])])}`;
 }
 
 /**
@@ -1074,13 +1077,16 @@ export class HostedHookSession {
       if (record.run.state === 'recovery_blocked') return true;
       if (record.resultRef || record.run.execution === 'not_started_proven')
         return false;
-      if (record.hookId === '__plan__') return true;
-      const marker = this.session.authority.extensionRecord(
-        'hook_execution',
-        record.occurrenceId,
-      );
-      return !marker || savedExecution(marker.record).resultRef === null;
+      return record.hookId === '__plan__' || !this.occurrenceSettled(record);
     });
+  }
+
+  private occurrenceSettled(record: HookExecution): boolean {
+    const marker = this.session.authority.extensionRecord(
+      'hook_execution',
+      record.occurrenceId,
+    );
+    return !!marker && savedExecution(marker.record).resultRef !== null;
   }
 
   /**
@@ -2404,8 +2410,13 @@ export class HostedHookSession {
         return await broker.hookControl(operation, budgetMs, retrySignal);
       }
     } catch (cause) {
+      const operationId = record.hookExecutionId;
+      if (isRuntimeTerminated(cause))
+        return cancel || this.occurrenceSettled(record)
+          ? { operationId, state: 'settled', result: cancelledResult() }
+          : { operationId, state: 'outcome_unknown' };
       return {
-        operationId: record.hookExecutionId,
+        operationId,
         state: 'outcome_unknown',
         refused: isBrokerContention(cause),
         unanswered: isBrokerOutage(cause),

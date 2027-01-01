@@ -55,6 +55,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_JA } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_JA } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_JA } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_JA } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_JA } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_JA } from './components/pr-panel/pr-panel-messages.js';
 import { PR_DISCUSSION_MESSAGES_JA } from './components/pr/pr-discussion-messages.js';
 import { WATCH_FLEET_MESSAGES_JA } from './components/autofixPr/watch-fleet-messages.js';
@@ -67,6 +68,7 @@ import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-m
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_JA } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_JA } from './components/swarm/swarm-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
@@ -356,8 +358,12 @@ ${v.url}`
     '上位の一致結果を表示しています。さらに表示するには検索条件を絞り込んでください。',
   'managed.prompt': '管理対象エージェントにメッセージを送信',
   'managed.queue.title': 'キュー内のメッセージ',
+  'managed.queue.pausedTitle': 'メッセージキュー · 一時停止中',
+  'managed.queue.emptyPausedNotice':
+    'キュー内のメッセージはありません。再開するまで、新しいメッセージはキューに一時停止されたままになります。',
   'managed.queue.paused': '一時停止中',
   'managed.queue.resume': '送信を続ける',
+  'managed.queue.resumeEmpty': 'キューを再開',
   'managed.queue.edit': '編集',
   'managed.queue.withdraw': '撤回',
   'managed.queue.discard': 'キューから破棄',
@@ -1331,6 +1337,8 @@ ${v.url}`
     '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。`,
   'approval.option.allowOnce': 'はい、1 回のみ許可',
   'approval.option.approvalScopes': '承認オプション',
   'approval.option.allowOnceAndSwitchToDefault':
@@ -1703,7 +1711,7 @@ ${v.url}`
 
 メインセッションは、上記の質問に私が答えるのを待っています。答える前に詳細を理解したいです。まず関連するコードとコンテキストを読んでください。すべての主張は検証した事実に基づき、未検証のものは明示してください。
 
-説明は、単一ファイルで完結する HTML（インライン CSS、外部リソースなし）として書いてください。言語要件: ページ全体を英語で書くこと — すべての見出し、本文の文、リスト項目、ラベルは英語でなければなりません。他の言語を混在させないでください。ASD-STE100 管理言語の文規則に従ってください: 1 文に 1 つの概念、能動態、短い文（最大約 20 語）、1 つの概念に 1 つの用語、条件を動作の前に置く、3 つ以上の項目はリストにする、比喩や感嘆表現は使わない。コード、コマンド、パス、設定キーは原文のまま保持してください。各質問の背景、すべての選択肢の意味、違い、影響とリスク、理由付きの推奨事項を網羅してください。私の代わりに質問に答えたり、メインセッションを変更したりしないでください。ファイルを .qwen/tmp/ 配下（例: .qwen/tmp/ask-details.html）に保存し、そのパスと 1 文の要約を返信してください。`,
+説明は、単一ファイルで完結する HTML（インライン CSS、外部リソースなし）として書いてください。言語要件: ページ全体を英語で書くこと — すべての見出し、本文の文、リスト項目、ラベルは英語でなければなりません。他の言語を混在させないでください。ASD-STE100 管理言語の文規則に従ってください: 1 文に 1 つの概念、能動態、短い文（最大約 20 語）、1 つの概念に 1 つの用語、条件を動作の前に置く、3 つ以上の項目はリストにする、比喩や感嘆表現は使わない。コード、コマンド、パス、設定キーは原文のまま保持してください。各質問の背景、すべての選択肢の意味、違い、影響とリスク、理由付きの推奨事項を網羅してください。私の代わりに質問に答えたり、メインセッションを変更したりしないでください。ファイルを .qwen/tmp/ 配下（例: .qwen/tmp/ask-details.html）に保存してください。.qwen/tmp/ 配下のファイルは自動的にセッション成果物として登録されないため、保存後に record_artifact ツールを呼び出してください（title は短い見出し、kind は html、workspacePath は保存したファイル）。そうするとページが turn-output カードとして Preview 操作付きで表示されます。最後にファイルパスと 1 文の要約を返信してください。`,
   'askUser.multiHint': '複数選択',
   'askUser.recommended': '推奨',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 件の質問`,
@@ -2344,6 +2352,34 @@ ${v.url}`
     'このデーモンでは現在の会話のスケジュールは利用できません。',
   'scheduledTasks.session.currentUnavailable':
     '現在の会話を選択する前に、既存の会話を開いてください。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Managed 会話では利用できません。スケジュールタスクはローカルデーモンの会話でのみ実行されます。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `スケジュールタスクは Managed ワークスペース ${v?.workspace ?? ''} ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'スケジュールタスクは現在の Managed 会話ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。',
+  'scheduledTasks.workspace.chooseLocal':
+    'ローカルデーモンのワークスペースを選択…',
+  'scheduledTasks.workspace.notSelected':
+    '未選択（ローカルデーモンのワークスペースを選択）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。',
+  'scheduledTasks.error.workspaceRequired':
+    'スケジュールタスクを作成する前に、ローカルデーモンのワークスペースを選択してください。',
+  'workspaceTools.service.localDaemon': 'ローカルデーモン',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'ローカルデーモン専用',
+  'workspaceTools.scope.service': 'サービス',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 監視は Managed ワークスペース ${v?.workspace ?? ''} ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 監視は現在の Managed 会話ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPr.dialog.chooseLocalWorkspace':
+    'ローカルデーモンのワークスペースを選択…',
+  'autofixPr.dialog.workspaceRequired':
+    'PR 監視を開始する前に、ローカルデーモンのワークスペースを選択してください。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 監視は現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。対象のローカルワークスペースを選択してください。',
   'scheduledTasks.session.currentBusy':
     '現在のターンまたは保留中の操作が完了するまで待ってください。',
   'scheduledTasks.session.currentIneligible':
@@ -2403,7 +2439,21 @@ ${v.url}`
   'workflowRuns.starting': '開始しています…',
   'workflowRuns.runNamed': (v) => `実行 ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
-    '保存されたワークフローを開始できませんでした。更新して再試行してください。',
+    '開始を確認できません。保存済み一覧を更新し、ワークスペースの信頼設定と実行記録を確認してください。',
+  'workflowRuns.startInvalid':
+    '検証に失敗しました。ワークフローの定義と入力を確認してください。',
+  'workflowRuns.startBusy':
+    'セッションまたはサービスがビジーです。処理が終わってから更新してください。',
+  'workflowRuns.startAccess':
+    'アクセスが拒否されました。ログイン状態とワークスペースの権限を確認してください。',
+  'workflowRuns.startSession':
+    'セッションを利用できません。再接続するか、このプロジェクトでセッションを開いてください。',
+  'workflowRuns.startTimeout':
+    '開始要求がタイムアウトしました。すでに開始された可能性があります。再度開始する前に更新し、「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnknown':
+    '開始を確認できません。接続を確認し、再度開始する前に更新して「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnsupported':
+    'このセッションはワークフローの引数に対応していません。再接続してから再試行してください。',
   'scheduledTasks.reference.extension': '拡張機能',
   'scheduledTasks.reference.skill': 'スキル',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -2891,6 +2941,12 @@ ${v.url}`
           'インスペクターブリッジセッションを取り消して、直接プレビューに戻る',
       }),
   'terminal.title': 'ターミナル',
+  'terminal.tabs.new': '新しいターミナル',
+  'terminal.tabs.rename': 'ターミナル名を変更',
+  'terminal.tabs.close': '終了して閉じる',
+  'terminal.tabs.confirm':
+    '次のターミナルを終了して閉じますか？実行中のコマンドが停止する場合があります。続行するにはパネルを折りたたんでください。',
+  'terminal.tabs.duplicateTitle': '同じ名前のターミナルが既に存在します。',
   'terminal.open': 'ターミナルを開く',
   'terminal.notice.exited': (v) =>
     `プロセスが終了しました。終了コード ${v?.exitCode ?? '?'}`,
@@ -3121,6 +3177,7 @@ ${v.url}`
   'sidebar.workspaceOrderError':
     'ワークスペースの並び順を読み込みまたは保存できませんでした。再読み込みして、もう一度お試しください。',
   'sidebar.workspaceReadOnly': '読み取り専用',
+  'sidebar.workspaceDiff': '差分',
   'sidebar.workspaceTrustToOpen':
     'セッションを開くには、このワークスペースを信頼してください。',
   'sidebar.addWorkspace': 'ワークスペースを追加',
@@ -3225,6 +3282,7 @@ ${v.url}`
   'workspaceDirectories.removeFailed': 'ディレクトリを削除できませんでした',
   'sidebar.removeWorkspace': 'ワークスペースを削除',
   'sidebar.workspaceActions': 'ワークスペースの操作',
+  'sidebar.workerWorkspaceActions': 'リモートワークスペースの操作',
   'sidebar.renameWorkspace': '名前を変更…',
   'sidebar.renameWorkspaceTitle': 'ワークスペース名を変更',
   'sidebar.workspaceNamePrompt': '表示名',
@@ -3327,6 +3385,12 @@ ${v.url}`
   'update.restarting': '再起動中…',
   'update.readyTitle': (v) => `更新: v${v?.version} して再起動`,
   'update.manualTitle': (v) => `更新: v${v?.version} (手動)`,
+  'update.adoptTitle': (v) => `更新: v${v?.version} (承認が必要)`,
+  'update.retryTitle': (v) =>
+    v?.version ? `更新: v${v.version} を再試行` : '更新を再試行',
+  'update.adoptButton': '許可して更新を準備',
+  'update.adoptHint':
+    '更新後、Local Managed は Qwen がバージョンごとにキャッシュしたランタイムを使用します。元のランタイムは変更されません。',
   'update.manualHint':
     'このインストールは Web Shell から更新できません。更新手順:',
   'update.failed':
@@ -3774,6 +3838,9 @@ ${v.url}`
   'shell.result.empty': '出力なし',
   'shell.result.unavailable': 'このツール呼び出しの出力は利用できません。',
   'shell.result.exited': (v) => `終了コード ${v?.code}`,
+  'shell.wait.title': '待機',
+  'shell.wait.planned': '予定時間',
+  'shell.wait.actual': '実際の時間',
   'shell.card.aborted': '中止されました',
   'shell.card.timedOut': 'タイムアウトしました',
   'shell.card.failed': '失敗',
@@ -3842,11 +3909,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url>]',
+    '使い方: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url>]',
+    'PR の参照が不正です。使用法: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -4585,6 +4652,10 @@ ${v.url}`
   'plan.toggle.off': (v) =>
     `計画中。実行するには ${v?.mode} 承認後。クリックしてプランニングを終了します。`,
   'toolName.exit_plan_mode': '計画の実行を確認',
+  'plan.result.started': (v) =>
+    `[サブセッション ${v?.id}](${v?.href}) で実行を開始しました。このセッションはプランモードのままです。`,
+  'plan.result.unconfirmed': (v) =>
+    `サブセッションの開始を確認できませんでした（${v?.reason}）。このセッションはプランモードのままです。再度承認を求める前に、実行中のサブセッションがないか確認してください。`,
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
   'approval.option.executeHereShort': 'このセッションで実行',
@@ -5392,7 +5463,8 @@ ${v.url}`
   'tasks.kind.mcpEvents': 'MCP イベント',
   'tasks.kind.workflow': 'ワークフロー',
   'workflow.graph.waiting': '最初のエージェントのディスパッチを待っています…',
-  'workflow.graph.notRecorded': 'この実行の実行グラフは保存されていません。',
+  'workflow.graph.notRecorded':
+    'エージェントのディスパッチの詳細はありません。',
   'workflow.inline.loading': 'ワークフローのライブ実行を読み込み中…',
   'workflow.inline.unavailable':
     'このワークフロー実行は現在のセッションでは利用できなくなりました。',
@@ -5585,6 +5657,7 @@ ${v?.facts ?? ''}`,
     `タスクリストを更新しました${v?.count === 1 ? '' : ` ${v?.count ?? 0} 回`}`,
   'toolGroup.summary.provideInformation': '情報を提供',
   'toolGroup.summary.askedQuestions': actionCount('question', '質問済み '),
+  'toolGroup.summary.waited': (v) => `待機 ${v?.count ?? 0} 回`,
   'toolGroup.summary.otherTools': actionCount(
     '件のその他の呼び出し',
     '呼び出し ',
@@ -5930,6 +6003,9 @@ ${v?.facts ?? ''}`,
   'channels.editor.section.access': 'アクセス制御',
   'channels.editor.section.access.description':
     'ダイレクトメッセージとグループのアクセスを個別に設定します。',
+  'channels.editor.draftPreview': '下書きのプレビュー',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    '名前付きタスクと競合',
   'channels.editor.section.advanced': '詳細設定',
   'channels.editor.section.advanced.description':
     '接続、ルーティング、セッション動作に関する、変更頻度の低い調整設定です。',
@@ -6412,6 +6488,10 @@ ${v?.facts ?? ''}`,
     `このチャンネルには、オブジェクトではないグループエントリが保存されています: ${v?.repositories ?? ''}. そのエントリがある間、デーモンはすべての保存を拒否し、フォームには対応する行がありません。settings.json のそのエントリを修正または削除してから、チャンネルを再読み込みしてください。`,
   'channels.editor.validation.invalidOption':
     '許可リストにない値を削除します。',
+  'channels.editor.validation.requiresUserScope':
+    '会話の分離で「ユーザー別」を選ぶか、「名前付きタスク」を無効にしてください。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '「PR に紐づくセッションへ配信」を有効にするか、アクションテンプレートを削除してください。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'アクティブなウォッチを必須にするには、"PR に紐づくセッションに配信" を有効にしてください。',
   'channels.editor.validation.repoFilterRequired':
@@ -6523,6 +6603,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_PRS_S2_MESSAGES_JA,
   ...WORKSPACE_PRS_S3_MESSAGES_JA,
   ...WORKSPACE_PRS_S4_MESSAGES_JA,
+  ...SKILL_EDITOR_MESSAGES_JA,
   ...PR_PANEL_MESSAGES_JA,
   ...PR_DISCUSSION_MESSAGES_JA,
   ...WATCH_FLEET_MESSAGES_JA,
@@ -6530,10 +6611,43 @@ ${v?.facts ?? ''}`,
   ...MANAGED_LOCAL_OPS_MESSAGES_JA,
   ...MONITOR_MESSAGES_JA,
   ...WORKTREE_LOCK_MESSAGES_JA,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'セッション数またはプロセス数が上限に達しました。空きができてから確認してください。',
+        'worktreeRestore.untrusted':
+          'ワークスペースが信頼されていません。元のディレクトリと信頼設定を確認してください。',
+        'worktreeRestore.runtime':
+          'ワークスペースの準備ができていません。再試行の前に状態を確認してください。',
+        'worktreeRestore.unavailable':
+          'スナップショットを復元できません。一覧を更新し、元のワークスペースで利用可能か確認してください。',
+        'worktreeRestore.busy':
+          'セッションは使用中です。処理が終わってから一覧を更新してください。',
+        'worktreeRestore.overloaded':
+          'サーバーが過負荷です。しばらくしてからセッションの状態を確認してください。',
+        'worktreeRestore.unsupported':
+          'ここでは復元できません。元のワークスペースでセッションを確認してください。',
+        'worktreeRestore.workspace':
+          'ワークスペースが一致しません。元のワークスペースとセッションのディレクトリを確認してください。',
+        'worktreeRestore.session':
+          'アクティブな一覧でセッションを特定できません。一覧を更新し、アーカイブも確認してください。',
+        'worktreeRestore.superseded':
+          'この作業ツリーセッションは新しいセッションに置き換えられました。セッション一覧を更新し、後継セッションを開いてください。',
+        'worktreeRestore.checkout':
+          '作業ツリーがないか、アクセスできません。元のディレクトリと権限を確認してください。',
+        'worktreeRestore.integrity':
+          '作業ツリーを検証できません。変更前に所有者とメタデータを確認してください。',
+        'worktreeRestore.unknown':
+          '復元結果を確認できません。再試行の前に接続を確認し、セッション一覧を更新してください。',
+        'worktreeRestore.openFailed':
+          '復元しましたが、セッションを開けませんでした。一覧を更新して開き直してください。',
+      }),
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,
   ...TEAM_PANEL_MESSAGES_JA,
+  ...SWARM_PANEL_MESSAGES_JA,
   ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,

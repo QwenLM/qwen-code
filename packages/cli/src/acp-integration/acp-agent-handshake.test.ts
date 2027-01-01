@@ -1131,6 +1131,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       agent.extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {}),
     ).rejects.toThrow('trusted private ACP parent');
     await expect(
+      agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+        { sessionId: 'sess-1' },
+      ),
+    ).rejects.toThrow('trusted private ACP parent');
+    await expect(
       agent.extMethod(SERVE_STATUS_EXT_METHODS.channelPing, {
         v: CHANNEL_LIVENESS_VERSION,
         nonce: 42,

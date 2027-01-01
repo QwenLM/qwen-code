@@ -5,8 +5,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { afterAll, expect, vi } from 'vitest';
 import type { ToolArtifact } from '../../src/child/families/artifacts.js';
 import { CLIENT_MCP_OVER_WS_CONFIG_FLAG } from '../../src/child/families/mcp.js';
@@ -26,6 +24,7 @@ import {
   startFakeMcpServer,
   TOOLS,
 } from '../fake-mcp-server.js';
+import { changeSettings } from '../settings-file.js';
 
 type Params = Record<string, unknown>;
 interface Context {
@@ -47,20 +46,17 @@ const refusedAs = (code: number, errorKind: string, serverName: string) => ({
 const notFound = (serverName: string) =>
   refusedAs(-32004, 'mcp_server_not_found', serverName);
 
-/** Makes these the servers in the user's settings, as the daemon does. */
-async function configure({ home }: Context, ...names: string[]) {
-  const file = path.join(home, '.qwen', 'settings.json');
-  const settings = JSON.parse(await readFile(file, 'utf8').catch(() => '{}'));
-  settings.mcpServers = Object.fromEntries(
-    names.map((name) => [
-      name,
-      // Children read the address from different fields.
-      { type: 'http', url: server.url(name), httpUrl: server.url(name) },
-    ]),
-  );
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(settings));
-}
+/** Makes these the servers in the user's settings. */
+const configure = ({ home }: Context, ...names: string[]) =>
+  changeSettings(home, {
+    mcpServers: Object.fromEntries(
+      names.map((name) => [
+        name,
+        // Children read the address from different fields.
+        { type: 'http', url: server.url(name), httpUrl: server.url(name) },
+      ]),
+    ),
+  });
 
 const statusOf = ({ daemon, project }: Context) =>
   daemon.request(SERVE_STATUS_EXT_METHODS.workspaceMcp, { cwd: project });

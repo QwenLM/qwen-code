@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'node:os';
 import { CHANNEL_WORKER_KILL_GRACE_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import {
+  buildChannelWorkerClientId,
+  isChannelWorkerClientIdHint,
+} from '@qwen-code/acp-bridge/channelWorkerClientId';
+import {
   BoundSessionGoneError,
   BoundSessionQueueFullError,
   BoundSessionUnavailableError,
@@ -640,10 +644,11 @@ describe('createDaemonSessionFactory', () => {
 
   it('routes worktree resets through resetWorktree', async () => {
     const sdk = createSdk();
+    const workerClientId = buildChannelWorkerClientId(process.pid);
     const factory = createDaemonSessionFactory({
       client: sdk.client,
       DaemonSessionClient: sdk.DaemonSessionClient,
-      clientId: 'qwen-channel-worker',
+      clientId: workerClientId,
     });
 
     await factory({
@@ -661,6 +666,7 @@ describe('createDaemonSessionFactory', () => {
         sourceType: 'channel',
         sourceId: 'dingtalk-main',
       },
+      workerClientId,
     );
     expect(sdk.DaemonSessionClient.createOrAttach).not.toHaveBeenCalled();
     expect(sdk.DaemonSessionClient.resume).not.toHaveBeenCalled();
@@ -2940,12 +2946,14 @@ describe('runChannelDaemonWorker', () => {
 
       await boundSessions.deliverPrompt('bound-1', 'event text');
 
+      const workerClientId = buildChannelWorkerClientId(process.pid);
+      expect(isChannelWorkerClientIdHint(workerClientId)).toBe(true);
       expect(sdk.DaemonSessionClient.resume).toHaveBeenCalledTimes(1);
       expect(sdk.DaemonSessionClient.resume).toHaveBeenCalledWith(
         sdk.client,
         'bound-1',
         { workspaceCwd: '/ws/bound', sessionScope: 'thread' },
-        `qwen-channel-worker:${process.pid}`,
+        workerClientId,
       );
       const retryInit = sdk.client.requestRest.mock.calls[2]![1] as RequestInit;
       expect(JSON.parse(String(retryInit.body))).toEqual({

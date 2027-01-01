@@ -5,9 +5,10 @@
  */
 
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Text } from 'ink';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
 import { type SlashCommand } from '../commands/types.js';
 import { t } from '../../i18n/index.js';
 import {
@@ -18,9 +19,17 @@ import {
   getCommandSubcommandNames,
 } from '../../services/commandMetadata.js';
 import { useKeypress } from '../hooks/useKeypress.js';
+import { useMouseEvents } from '../hooks/useMouseEvents.js';
+import { useTerminalSize } from '../hooks/useTerminalSize.js';
+import {
+  layoutRowForEvent,
+  measureElementPosition,
+} from '../utils/measure-element-position.js';
+import type { MouseEvent } from '../utils/mouse.js';
 import type { HelpTab } from '../contexts/UIActionsContext.js';
 import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { ScrollableList } from './shared/ScrollableList.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 
 export type { HelpTab };
 
@@ -41,7 +50,7 @@ type CommandGroup = {
 };
 
 const DEFAULT_WIDTH = 100;
-const KEY_COL_WIDTH = 20;
+const KEY_COL_WIDTH = 12;
 const COMMAND_LIST_VISIBLE_LINES = 18;
 const TAB_DEFS: Array<{ tab: HelpTab; labelKey: string }> = [
   { tab: 'general', labelKey: 'general' },
@@ -90,7 +99,7 @@ export const Help: React.FC<HelpProps> = ({
     <Box flexDirection="column" width={safeWidth}>
       <Box
         borderColor={theme.border.default}
-        borderStyle="single"
+        borderStyle="round"
         width={safeWidth}
       >
         <Box
@@ -99,7 +108,7 @@ export const Help: React.FC<HelpProps> = ({
           paddingY={1}
           width={safeWidth - 2}
         >
-          <HelpTabs activeTab={activeTab} />
+          <HelpTabs activeTab={activeTab} onTabChange={onTabChange} />
           <Box marginTop={1}>
             {activeTab === 'general' &&
               (bounds.isDialog ? (
@@ -148,27 +157,64 @@ export const Help: React.FC<HelpProps> = ({
   );
 };
 
-const HelpTabs: React.FC<{ activeTab: HelpTab }> = ({ activeTab }) => (
-  <Box flexDirection="row">
-    <Text bold color={theme.text.accent}>
-      Qwen Code
-    </Text>
-    <Text color={theme.text.secondary}> </Text>
-    {TAB_DEFS.map(({ tab, labelKey }) => {
-      const active = tab === activeTab;
-      return (
-        <Box key={tab} marginLeft={1}>
-          <Text
-            color={active ? theme.background.primary : theme.text.primary}
-            backgroundColor={active ? theme.text.accent : undefined}
-          >
-            {` ${t(labelKey)} `}
-          </Text>
-        </Box>
-      );
-    })}
-  </Box>
-);
+const HelpTabs: React.FC<{
+  activeTab: HelpTab;
+  onTabChange?: (tab: HelpTab) => void;
+}> = ({ activeTab, onTabChange }) => {
+  const activeTheme = themeManager.getActiveTheme();
+  const activeTabBg =
+    activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#ECEAF8'
+        : '#252236';
+  const hoverBg =
+    theme.background?.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
+  return (
+    <Box flexDirection="row">
+      <Text bold color={theme.text.primary}>
+        Qwen Code
+      </Text>
+      <Text color={theme.text.secondary}> </Text>
+      {TAB_DEFS.map(({ tab, labelKey }) => {
+        const active = tab === activeTab;
+        return (
+          <Box key={tab} marginLeft={1}>
+            <MouseTarget
+              isActive={Boolean(onTabChange)}
+              onClick={() => onTabChange?.(tab)}
+            >
+              {({ hovered }) =>
+                active ? (
+                  <Text
+                    bold
+                    color={theme.text.primary}
+                    backgroundColor={activeTabBg}
+                  >
+                    <Text color={theme.text.accent}>{'▏'}</Text>
+                    {` ${t(labelKey)} `}
+                  </Text>
+                ) : (
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                    backgroundColor={hovered ? hoverBg : undefined}
+                  >
+                    {` ${t(labelKey)} `}
+                  </Text>
+                )
+              }
+            </MouseTarget>
+          </Box>
+        );
+      })}
+    </Box>
+  );
+};
 
 const GeneralHelp: React.FC<{ width: number }> = ({ width }) => {
   const shortcuts: Array<[string, string]> = [
@@ -267,6 +313,8 @@ const CommandsHelp: React.FC<{
   );
   const maxScroll = Math.max(0, lines.length - visibleCount);
   const [scrollOffset, setScrollOffset] = useState(0);
+  const containerRef = useRef<DOMElement | null>(null);
+  const { rows: terminalHeight } = useTerminalSize();
 
   useEffect(() => {
     setScrollOffset(0);
@@ -275,6 +323,43 @@ const CommandsHelp: React.FC<{
   useEffect(() => {
     setScrollOffset((offset) => Math.min(offset, maxScroll));
   }, [maxScroll]);
+
+  const handleMouse = useCallback(
+    (event: MouseEvent) => {
+      if (
+        (event.name !== 'scroll-up' && event.name !== 'scroll-down') ||
+        !containerRef.current
+      ) {
+        return;
+      }
+      const rect = measureElementPosition(containerRef.current);
+      const col = event.col - 1;
+      const row = layoutRowForEvent(
+        containerRef.current,
+        event.row,
+        terminalHeight,
+      );
+      if (
+        col < rect.x ||
+        col >= rect.x + rect.width ||
+        row < rect.y ||
+        row >= rect.y + rect.height
+      ) {
+        return;
+      }
+      if (event.name === 'scroll-up') {
+        setScrollOffset((offset) => Math.max(0, offset - 1));
+      } else {
+        setScrollOffset((offset) => Math.min(maxScroll, offset + 1));
+      }
+    },
+    [maxScroll, terminalHeight],
+  );
+
+  useMouseEvents(handleMouse, {
+    isActive: isInteractive && maxScroll > 0,
+    tracking: 'button',
+  });
 
   useKeypress(
     (key) => {
@@ -304,7 +389,7 @@ const CommandsHelp: React.FC<{
   const visibleLines = lines.slice(scrollOffset, scrollOffset + visibleCount);
 
   return (
-    <Box flexDirection="column">
+    <Box ref={containerRef} flexDirection="column">
       <Box marginBottom={1}>
         <Text color={theme.text.primary}>
           {customOnly

@@ -1,0 +1,380 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import { LocalWorkersContext, LocalWorkersPage } from './LocalWorkersPage';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let host: HTMLElement;
+let root: Root;
+
+beforeEach(() => {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+function opsBody(items: unknown[] = []) {
+  return {
+    workers: {
+      total: items.length,
+      alive: items.filter((i) => (i as { alive: boolean }).alive).length,
+      ready: 0,
+      stale: 0,
+      retired: 0,
+      truncated: false,
+      itemsTruncated: false,
+      items,
+    },
+  };
+}
+
+async function renderPage(
+  request: (path: string) => Promise<Response>,
+  language: WebShellLanguage = 'en',
+) {
+  await act(async () => {
+    root.render(
+      <I18nProvider language={language}>
+        <LocalWorkersContext.Provider value={request}>
+          <LocalWorkersPage close={() => {}} />
+        </LocalWorkersContext.Provider>
+      </I18nProvider>,
+    );
+  });
+}
+
+async function clickRefresh(label = 'Refresh') {
+  const button = [...host.querySelectorAll('button')].find(
+    (b) => b.textContent?.trim() === label,
+  );
+  expect(button).toBeDefined();
+  await act(async () => {
+    button!.click();
+  });
+}
+
+it('renders 200 empty as empty rather than unsupported or failure', async () => {
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? Response.json({ nodes: [] })
+      : Response.json(opsBody()),
+  );
+  expect(host.textContent).toContain('No paired devices');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.textContent).not.toContain('Device management is not enabled');
+});
+
+it('treats a 503 nodes response as a failure alert', async () => {
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? new Response('boom', { status: 503 })
+      : Response.json(opsBody()),
+  );
+  expect(host.querySelector('[role="alert"]')).not.toBeNull();
+});
+
+it('shows the latest result when an unsupported gateway fails and recovers', async () => {
+  let status = 404;
+  await renderPage(async (path) => {
+    if (!path.startsWith('/v1/personal-workers/nodes'))
+      return Response.json(opsBody());
+    return status === 200
+      ? Response.json({ nodes: [] })
+      : new Response(null, { status });
+  });
+  expect(host.textContent).toContain('Device management is not enabled');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  status = 503;
+  await clickRefresh();
+  expect(host.querySelector('[role="alert"]')?.textContent ?? '').toContain(
+    '503',
+  );
+  expect(host.textContent).not.toContain('Device management is not enabled');
+  status = 200;
+  await clickRefresh();
+  expect(host.textContent).toContain('No paired devices');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('ignores repeat activation while loading and allows retry after timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    let nodeCalls = 0;
+    let opsCalls = 0;
+    await renderPage(async (path) => {
+      if (!path.startsWith('/v1/personal-workers/nodes')) {
+        opsCalls++;
+        return Response.json(opsBody());
+      }
+      if (++nodeCalls === 1) return new Promise<Response>(() => {});
+      return Response.json({ nodes: [] });
+    });
+    const button = host.querySelector<HTMLButtonElement>(
+      'button[aria-disabled="true"]',
+    )!;
+    button.focus();
+    await act(async () => button.click());
+    expect(nodeCalls).toBe(1);
+    expect(opsCalls).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'timed out',
+    );
+    expect(document.activeElement).toBe(button);
+    await clickRefresh();
+    expect(nodeCalls).toBe(2);
+    expect(opsCalls).toBe(2);
+    expect(host.textContent).toContain('No paired devices');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('only retains devices from the current requester on failure', async () => {
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? Response.json({ nodes: [{ nodeId: 'n1', displayName: 'Old device' }] })
+      : Response.json(opsBody()),
+  );
+  expect(host.textContent).toContain('Old device');
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? new Response(null, { status: 503 })
+      : Response.json(opsBody()),
+  );
+  expect(host.textContent).not.toContain('Old device');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('503');
+});
+
+it('hides stale diagnostics after a failure and while retrying', async () => {
+  let calls = 0;
+  const retry = Promise.withResolvers<Response>();
+  await renderPage(async (path) => {
+    if (path.startsWith('/v1/personal-workers/nodes'))
+      return Response.json({ nodes: [] });
+    calls++;
+    if (calls === 1)
+      return Response.json(
+        opsBody([
+          { id: 'p', pid: 0, state: 'INTENT', alive: false, version: 1 },
+        ]),
+      );
+    if (calls === 2) return new Response(null, { status: 503 });
+    return retry.promise;
+  });
+  expect(host.querySelector('summary')?.textContent).toContain(
+    'Pending starts 1',
+  );
+  await clickRefresh();
+  expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  expect(host.textContent).not.toContain('Pending starts');
+  await clickRefresh();
+  expect(host.textContent).not.toContain('Pending starts');
+  expect(host.querySelector('details [role="status"]')?.textContent).toBe(
+    'Refreshing…',
+  );
+  await act(async () => retry.resolve(Response.json(opsBody())));
+  expect(host.textContent).toContain(
+    'No persisted durable workers recorded yet.',
+  );
+});
+
+it('refreshes devices while diagnostics are still pending', async () => {
+  let nodeCalls = 0;
+  await renderPage(async (path) => {
+    if (path.startsWith('/v1/personal-workers/nodes')) {
+      nodeCalls += 1;
+      return Response.json({
+        nodes: [
+          {
+            nodeId: 'n1',
+            displayName: 'Orange',
+            online: nodeCalls === 1,
+            platform: 'linux',
+          },
+        ],
+      });
+    }
+    return new Promise<Response>(() => {});
+  }, 'zh-CN');
+  expect(host.textContent).toContain('在线');
+  await clickRefresh('刷新');
+  expect(nodeCalls).toBe(2);
+  expect(host.textContent).toContain('离线');
+  expect(host.textContent).not.toContain('在线');
+});
+
+it('surfaces a diagnostics failure outside collapsed details without expanding it', async () => {
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? Response.json({
+          nodes: [{ nodeId: 'n1', displayName: 'Orange', online: true }],
+        })
+      : new Response('fail', { status: 503 }),
+  );
+  const alert = host.querySelector('[role="alert"]');
+  expect(alert).not.toBeNull();
+  expect(alert!.closest('details')).toBeNull();
+  expect(host.querySelector('details')).toBeNull();
+});
+
+it('shows the pending count in the collapsed diagnostics summary', async () => {
+  await renderPage(
+    async (path) =>
+      path.startsWith('/v1/personal-workers/nodes')
+        ? Response.json({ nodes: [] })
+        : Response.json(
+            opsBody([
+              { id: 'a', pid: 0, state: 'INTENT', alive: false, version: 1 },
+              { id: 'b', pid: 0, state: 'LAUNCHING', alive: false, version: 1 },
+              { id: 'c', pid: 9, state: 'RETIRED', alive: false, version: 1 },
+            ]),
+          ),
+    'zh-CN',
+  );
+  const wrapper = host.querySelector('details')!;
+  expect(wrapper.open).toBe(false);
+  const summary = wrapper.querySelector(':scope > summary')?.textContent ?? '';
+  expect(summary).toContain('待启动');
+  expect(summary).toContain('2');
+});
+
+it('requests revoked nodes and suppresses resource summary for revoked devices', async () => {
+  const paths: string[] = [];
+  await renderPage(async (path) => {
+    paths.push(path);
+    return path.startsWith('/v1/personal-workers/nodes')
+      ? Response.json({
+          nodes: [
+            {
+              nodeId: 'r',
+              displayName: 'Old',
+              status: 'REVOKED',
+              online: true,
+              platform: 'linux',
+              resources: {
+                arch: 'x64',
+                cpuCount: 16,
+                totalMemoryBytes: 8589934592,
+                sampledAt: new Date().toISOString(),
+              },
+            },
+          ],
+        })
+      : Response.json(opsBody());
+  });
+  expect(paths.some((p) => p.includes('includeRevoked=true'))).toBe(true);
+  expect(host.textContent).toContain('Revoked');
+  expect(host.textContent).not.toContain('16');
+});
+
+it('shares platform names and node-state precedence', async () => {
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? Response.json({
+          nodes: [
+            {
+              nodeId: 'f',
+              displayName: 'Free',
+              online: true,
+              platform: 'freebsd',
+            },
+            {
+              nodeId: 'd',
+              displayName: 'Drain',
+              online: true,
+              draining: true,
+              platform: 'linux',
+            },
+            {
+              nodeId: 'o',
+              displayName: 'Off',
+              online: false,
+              platform: 'linux',
+            },
+          ],
+        })
+      : Response.json(opsBody()),
+  );
+  expect(host.textContent).toContain('FreeBSD');
+  const items = [...host.querySelectorAll('li')];
+  const drain = items.find((li) => li.textContent?.includes('Drain'))!;
+  expect(drain.textContent).toContain('Draining');
+  expect(drain.querySelector('[aria-hidden="true"]')?.className).toContain(
+    'bg-amber-500',
+  );
+  const off = items.find((li) => li.textContent?.includes('Off'))!;
+  expect(off.querySelector('[aria-hidden="true"]')?.className).toContain(
+    'bg-destructive',
+  );
+});
+
+it('uses Japanese localized status labels for devices and history', async () => {
+  await renderPage(
+    async (path) =>
+      path.startsWith('/v1/personal-workers/nodes')
+        ? Response.json({
+            nodes: [
+              {
+                nodeId: 'j',
+                displayName: 'JP',
+                online: true,
+                status: 'ACTIVE',
+              },
+            ],
+          })
+        : Response.json(
+            opsBody([
+              { id: 'r', pid: 5, state: 'RETIRED', alive: false, version: 1 },
+              {
+                id: 'g',
+                pid: 6,
+                state: 'REGISTERED',
+                alive: false,
+                version: 1,
+              },
+            ]),
+          ),
+    'ja',
+  );
+  const listItem = host.querySelector('ul li')!;
+  expect(listItem.textContent).toContain('オンライン');
+  expect(listItem.textContent).not.toContain('Online');
+  const summaries = [...host.querySelectorAll('summary')].map(
+    (s) => s.textContent ?? '',
+  );
+  expect(summaries.some((s) => s.includes('終了済み'))).toBe(true);
+  expect(summaries.some((s) => s.includes('RETIRED'))).toBe(false);
+  expect(summaries.some((s) => s.includes('REGISTERED'))).toBe(false);
+});
+
+it('keeps an h2 heading for each PID group inside diagnostics', async () => {
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? Response.json({ nodes: [] })
+      : Response.json(
+          opsBody([
+            { id: 'live', pid: 42, state: 'READY', alive: true, version: 3 },
+          ]),
+        ),
+  );
+  const heading = [...host.querySelectorAll('h2')].find(
+    (h) => h.textContent === 'PID 42',
+  );
+  expect(heading).toBeDefined();
+});

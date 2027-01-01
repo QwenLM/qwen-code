@@ -81,17 +81,14 @@ describe('LiveCommandSummary stylesheet contracts', () => {
     expect(wideTime.decls['grid-area']).toBe('1 / 3');
   });
 
-  it('keeps waiting rows two-column with end-aligned time and second-row command', () => {
+  it('keeps waiting rows two-column with end-aligned time and second-row progress', () => {
     const waitTime = collectDeclarations(liveCss, '.row[data-waiting] time');
     expect(waitTime.lastIndex).toBeGreaterThanOrEqual(0);
     expect(waitTime.decls['justify-self']).toBe('end');
 
-    const waitCommand = collectDeclarations(
-      liveCss,
-      '.row[data-waiting] .command',
-    );
-    expect(waitCommand.lastIndex).toBeGreaterThanOrEqual(0);
-    expect(waitCommand.decls['grid-area']).toBe('2 / 1');
+    const track = collectDeclarations(liveCss, '.track');
+    expect(track.decls['grid-area']).toBe('2 / 1');
+    expect(track.decls['align-self']).toBe('center');
   });
 
   it('drops the secondary command below on narrow containers after wide rules while keeping time on line one', () => {

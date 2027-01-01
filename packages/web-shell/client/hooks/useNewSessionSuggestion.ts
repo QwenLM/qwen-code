@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '../adapters/types';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalDaemonPromptSettled } from '../daemon/session/DaemonSessionProvider.js';
+import type { DaemonPromptSettledEvent } from '../daemon/session/types';
 
 const MIN_PROMPT_LENGTH = 12;
 const MIN_BTW_MESSAGE_COUNT = 2;
@@ -381,7 +382,7 @@ export function useNewSessionSuggestion({
   // only this getter path, then use the normal input/debounce/cancel flow.
   useOptionalDaemonPromptSettled(
     useCallback(
-      (event) => {
+      (event: DaemonPromptSettledEvent) => {
         if (
           event.sessionId !== latestSessionIdRef.current ||
           event.replay ||

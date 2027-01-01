@@ -425,6 +425,8 @@ describe('Inline hookCatalogSnapshot on extension-prepare', () => {
           );
           await hookSession.ensureReady();
         },
+        restarted: vi.fn(),
+        move: vi.fn(async (_bundle, commit) => commit()),
       },
     );
     await manager.open();

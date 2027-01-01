@@ -218,6 +218,7 @@ class CLIControlPermissionRequest(TypedDict):
 
 class CLIControlInitializeRequest(TypedDict):
     subtype: Literal["initialize"]
+    askPermissionsByDefault: NotRequired[bool]
     hooks: NotRequired[Any]
     mcpServers: NotRequired[dict[str, dict[str, Any]]]
     effort: NotRequired[str]

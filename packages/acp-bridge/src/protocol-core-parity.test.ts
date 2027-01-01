@@ -6,24 +6,32 @@
 
 import type * as agents from '@qwen-code/acp-protocol/child/families/agents.js';
 import type * as artifacts from '@qwen-code/acp-protocol/child/families/artifacts.js';
+import type * as channel from '@qwen-code/acp-protocol/child/families/channel.js';
 import type * as contextStatus from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type * as extensions from '@qwen-code/acp-protocol/child/families/extensions.js';
 import type * as generation from '@qwen-code/acp-protocol/child/families/generation.js';
 import type * as goal from '@qwen-code/acp-protocol/child/families/goal.js';
 import type * as history from '@qwen-code/acp-protocol/child/families/history.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type * as memory from '@qwen-code/acp-protocol/child/families/memory.js';
 import type * as modeModel from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type * as sessionRecords from '@qwen-code/acp-protocol/child/families/session-records.js';
 import type * as sources from '@qwen-code/acp-protocol/child/families/sources.js';
 import type * as subSessions from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import type * as tasks from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type * as turnControl from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import type * as ui from '@qwen-code/acp-protocol/child/families/ui.js';
 import type { AgentTrace } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import type {
   SessionExternalRecordRequest,
   SessionExternalRecordResponse,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import type { SessionTeamSnapshotResult } from '@qwen-code/qwen-code-core/agents/team/team-snapshot.js';
-import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/config.js';
+import type {
+  ApprovalMode,
+  ExtensionInstallMetadata,
+  ExtensionOriginSource,
+} from '@qwen-code/qwen-code-core/config/config.js';
 import type { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type {
   SubSessionSpawnRequest,
@@ -43,6 +51,12 @@ import type {
   TurnResultErrorPayload,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import type { CronTaskDelivery } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import type {
+  GeneratedUiStateError,
+  GeneratedUiStateSnapshot,
+  GeneratedUiStateWriteResult,
+} from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import type {
   SessionArtifactEventRecordPayload,
   SessionArtifactSnapshotRecordPayload,
@@ -60,6 +74,13 @@ import type {
   VideoArtifact,
   VideoTaskSnapshot,
 } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
+import type { AutoMemoryDreamResult } from '@qwen-code/qwen-code-core/memory/dream.js';
+import type { AutoMemoryForgetResult } from '@qwen-code/qwen-code-core/memory/forget.js';
+import type {
+  MemoryImportBatchProposal,
+  MemoryImportModelInput,
+} from '@qwen-code/qwen-code-core/memory/import-model.js';
+import type { ManagedRememberResult } from '@qwen-code/qwen-code-core/memory/remember.js';
 import type { ModelFailureReason } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import type { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
@@ -164,6 +185,43 @@ it('describes what core puts on the wire as the protocol does', () => {
   expectTypeOf<ToolArtifact>().toEqualTypeOf<artifacts.ToolArtifact>();
   expectTypeOf<SessionExternalRecordRequest>().toEqualTypeOf<sessionRecords.SessionExternalRecordRequest>();
   expectTypeOf<SessionExternalRecordResponse>().toEqualTypeOf<sessionRecords.SessionExternalRecordResponse>();
+  expectTypeOf<
+    ExtensionInstallMetadata['type']
+  >().toEqualTypeOf<extensions.ServeExtensionInstallType>();
+  expectTypeOf<ExtensionOriginSource>().toEqualTypeOf<extensions.ServeExtensionOriginSource>();
+  expectTypeOf<ManagedRememberResult>().toEqualTypeOf<memory.BridgeWorkspaceMemoryRememberResult>();
+  // The daemon does not read the position of an entry that is gone.
+  expectTypeOf<
+    Omit<
+      AutoMemoryForgetResult['removedEntries'][number],
+      'entryIndex' | 'sourceHash'
+    >
+  >().toEqualTypeOf<memory.BridgeWorkspaceMemoryForgetMatch>();
+  expectTypeOf<
+    Pick<AutoMemoryForgetResult, 'touchedTopics' | 'touchedScopes'>
+  >().toEqualTypeOf<
+    Pick<
+      memory.BridgeWorkspaceMemoryForgetResult,
+      'touchedTopics' | 'touchedScopes'
+    >
+  >();
+  expectTypeOf<
+    Pick<AutoMemoryDreamResult, 'touchedTopics' | 'dedupedEntries'>
+  >().toEqualTypeOf<Omit<memory.BridgeWorkspaceMemoryDreamResult, 'summary'>>();
+  expectTypeOf<MemoryImportModelInput>().toEqualTypeOf<memory.MemoryImportPlanParams>();
+  type ImportItem = MemoryImportBatchProposal['items'][number];
+  expectTypeOf<Pick<ImportItem, keyof ImportItem>>().toEqualTypeOf<
+    memory.MemoryImportPlanResult['items'][number]
+  >();
+
+  expectTypeOf<GeneratedUiStateSnapshot>().toEqualTypeOf<ui.GeneratedUiStateSnapshot>();
+  expectTypeOf<GeneratedUiStateWriteResult>().toEqualTypeOf<ui.GeneratedUiStateWriteResult>();
+  expectTypeOf<GeneratedUiStateError['code']>().toEqualTypeOf<
+    ui.GeneratedUiStateFailure['stateError']['code']
+  >();
+  expectTypeOf<
+    CronTaskDelivery['target']
+  >().toEqualTypeOf<channel.ChannelDeliveryTarget>();
 
   // The comparison notices a field that one of the two lacks.
   expectTypeOf<

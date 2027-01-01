@@ -23,13 +23,42 @@ function getTerminalSize(): TerminalSize {
 // to `subscribers`, so the listener count on `process.stdout` stays at 1 no
 // matter how many components mount — otherwise Node emits a
 // MaxListenersExceededWarning once 11+ consumers are mounted concurrently.
+// Rapid SIGWINCH bursts during continuous window-edge drags are throttled
+// (leading + trailing) so React layout/wrapping isn't recomputed 60-120 times
+// per second while single resize events still propagate immediately.
+const RESIZE_THROTTLE_MS = 16;
 let currentSize: TerminalSize = getTerminalSize();
+let lastNotifyTime = -Infinity;
+let trailingTimer: ReturnType<typeof setTimeout> | null = null;
 const subscribers = new Set<(size: TerminalSize) => void>();
 
-function handleResize(): void {
-  currentSize = getTerminalSize();
+function notifyIfChanged(): void {
+  const next = getTerminalSize();
+  if (next.columns === currentSize.columns && next.rows === currentSize.rows) {
+    return;
+  }
+  currentSize = next;
+  lastNotifyTime = performance.now();
   for (const notify of subscribers) {
     notify(currentSize);
+  }
+}
+
+function handleResize(): void {
+  const remaining = RESIZE_THROTTLE_MS - (performance.now() - lastNotifyTime);
+  if (remaining <= 0) {
+    if (trailingTimer !== null) {
+      clearTimeout(trailingTimer);
+      trailingTimer = null;
+    }
+    notifyIfChanged();
+    return;
+  }
+  if (trailingTimer === null) {
+    trailingTimer = setTimeout(() => {
+      trailingTimer = null;
+      notifyIfChanged();
+    }, Math.ceil(remaining));
   }
 }
 
@@ -38,6 +67,7 @@ function subscribe(callback: (size: TerminalSize) => void): () => void {
     // First subscriber: refresh the snapshot (it may be stale if the terminal
     // resized while no listener was attached) and attach the shared listener.
     currentSize = getTerminalSize();
+    lastNotifyTime = -Infinity;
     process.stdout.on('resize', handleResize);
   }
   subscribers.add(callback);
@@ -46,6 +76,11 @@ function subscribe(callback: (size: TerminalSize) => void): () => void {
     subscribers.delete(callback);
     if (subscribers.size === 0) {
       process.stdout.off('resize', handleResize);
+      if (trailingTimer !== null) {
+        clearTimeout(trailingTimer);
+        trailingTimer = null;
+      }
+      lastNotifyTime = -Infinity;
     }
   };
 }

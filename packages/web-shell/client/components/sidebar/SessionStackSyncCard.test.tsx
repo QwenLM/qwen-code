@@ -205,15 +205,20 @@ describe('SessionStackSyncCard visibility', () => {
       displayName: 'Another slice',
     };
     catalog.sessions = [upstream, downstream, second];
-    const { trigger } = renderCard(upstream);
+    const { trigger, panel } = renderCard(upstream);
     expect(trigger()?.getAttribute('data-stack-state')).toBe(
       'upstream-updated-stale',
     );
-    expect(trigger()?.textContent).toContain('Base behind');
+    expect(trigger()?.textContent).toContain('Base differs');
     expect(trigger()?.textContent).toContain('+1');
     expect(trigger()?.getAttribute('aria-label')).toContain(
       'Sync with upstream',
     );
+    act(() => trigger()!.click());
+    expect(panel()?.textContent).toContain(
+      'differs from the recorded creation base',
+    );
+    expect(panel()?.textContent).not.toContain('ahead of');
   });
 
   it('shows the retarget signal once the upstream PR merged', () => {
@@ -241,7 +246,7 @@ describe('SessionStackSyncCard visibility', () => {
     catalog.sessions = [upstream, downstream];
     const { trigger } = renderCard(upstream, { compact: true });
     expect(trigger()?.textContent).toBe('');
-    expect(trigger()?.getAttribute('aria-label')).toContain('Base behind');
+    expect(trigger()?.getAttribute('aria-label')).toContain('Base differs');
   });
 });
 
@@ -267,7 +272,8 @@ describe('SessionStackSyncCard confirmation gate', () => {
     expect(onSendSyncFollowUp).toHaveBeenCalledTimes(1);
     const [targetId, prompt] = vi.mocked(onSendSyncFollowUp).mock.calls[0]!;
     expect(targetId).toBe('downstream-session');
-    expect(prompt).toContain('origin/feat/up');
+    expect(prompt).toContain('git fetch origin refs/heads/feat/up');
+    expect(prompt).toContain('FETCH_HEAD');
     expect(prompt).toContain(UPSTREAM_SHA);
     expect(prompt).toContain('git status');
     expect(panel()?.textContent).toContain('Sync request sent');
@@ -441,6 +447,48 @@ describe('SessionStackSyncCard confirmation gate', () => {
     act(() => trigger()!.click());
     expect(panel()?.textContent).toContain('Checks failing');
     expect(panel()?.textContent).toContain('Needs approval');
+    expect(button('session-stack-sync-confirm')).toBeNull();
+    expect(button('session-stack-sync-cancel')?.textContent).toBe('Close');
+  });
+
+  it('states dependency-only blockers without promising a sync', () => {
+    const upstream: StackSession = {
+      sessionId: 'upstream-session',
+      workspaceCwd: '/repo',
+      displayName: 'Upstream slice',
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: {
+            observedAt: OBSERVED_AT,
+            headSha: UPSTREAM_SHA,
+            checks: 'failing',
+          },
+        }),
+      ],
+    };
+    const downstream: StackSession = {
+      sessionId: 'downstream-session',
+      workspaceCwd: '/repo',
+      displayName: 'Downstream slice',
+      dependsOnSessionIds: ['upstream-session'],
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'main' })],
+    };
+    catalog.sessions = [upstream, downstream];
+    const { trigger, panel, button } = renderCard(upstream);
+    expect(trigger()?.getAttribute('data-stack-state')).toBe(
+      'upstream-blocked',
+    );
+    expect(trigger()?.getAttribute('aria-label')).toBe('Upstream blocked');
+    act(() => trigger()!.click());
+    expect(panel()?.getAttribute('aria-label')).toBe('Upstream blocked');
+    expect(panel()?.textContent).toContain(
+      'The upstream session is blocked. Resolve it before continuing.',
+    );
+    expect(panel()?.textContent).not.toContain('Sync with upstream');
+    expect(panel()?.textContent).not.toContain('before syncing the downstream');
     expect(button('session-stack-sync-confirm')).toBeNull();
     expect(button('session-stack-sync-cancel')?.textContent).toBe('Close');
   });

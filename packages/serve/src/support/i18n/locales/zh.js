@@ -25,6 +25,8 @@ export default {
     '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '自动模式无法判断此操作是否安全{{detail}}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自动模式无法判断此操作是否安全{{detail}}。请手动审核。',
   'Media upload failed. No video generation request was sent.':
     '媒体上传失败，未发送视频生成请求。',
   'Video submission timed out.': '视频提交超时。',
@@ -1218,6 +1220,9 @@ export default {
     '当前工作区没有启用的扩展。使用 --all 查看所有已安装的版本。',
   'Removes unreferenced versioned extensions.':
     '清理未被任何工作区引用的版本化扩展。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '检查本地扩展中的 Mod，并列出它在 Qwen Code 中能运行的部分。',
+  'The directory of the extension.': '扩展所在的目录。',
   'Show what would be pruned without modifying disk or store state.':
     '仅预览将被清理的内容，不修改磁盘或存储状态。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1586,12 +1591,12 @@ export default {
     '没有匹配的托管自动记忆条目：{{query}}',
   'Bind a GitHub pull request to this session':
     '将 GitHub 拉取请求绑定到本会话',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '本会话尚未绑定 PR。',
   'Bound PRs: {{list}}': '已绑定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '无法通过 gh 解析 PR #{{number}}。请改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3221,4 +3226,19 @@ export default {
     '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '仅为建议性上下文；强制规则请使用 /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    '已设置 PR 依赖：{{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': '已清除 PR 依赖：{{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依赖仅支持 GitHub HTTPS 拉取请求 URL。',
+  'A PR cannot depend on itself.': 'PR 不能依赖自身。',
+  'Cannot set a dependency on a review or verify PR.':
+    '不能为评审或验证 PR 设置依赖。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} 匹配到多个绑定，无法选择依赖目标。',
+  'Failed to update PR dependency: {{message}}':
+    '更新 PR 依赖失败：{{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 依赖冲突。请先用 /pr 刷新，再重试。',
+  'Failed to update PR dependency.': '更新 PR 依赖失败。',
 };

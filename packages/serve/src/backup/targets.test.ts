@@ -11,7 +11,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
 import { streamBackupFiles } from './sources.js';
-import { createBackupScheduler, protectedBackupRoots } from './targets.js';
+import {
+  createBackupScheduler,
+  openBackupTarget,
+  protectedBackupRoots,
+} from './targets.js';
 
 vi.mock(import('./sources.js'), async (original) => ({
   ...(await original()),
@@ -23,7 +27,7 @@ const target = {
   name: 'Local',
   intervalMinutes: 5,
   repositoryId: 'b'.repeat(32),
-  loadRecoveryKey: async () => key,
+  loadRecoveryKey: async () => Buffer.from(key),
 };
 const files = [
   { source: 'global', path: 'QWEN.md', data: Buffer.from('synthetic') },
@@ -57,6 +61,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   await rm(base, { recursive: true, force: true });
 });
 
@@ -240,6 +245,62 @@ it('cancels an in-flight stream through close and warns with Backup cancelled', 
   }
 });
 
+it('merges per-request transport timeout signals with scheduler cancellation', async () => {
+  const requestController = new AbortController();
+  const timeoutSpy = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockReturnValue(requestController.signal);
+  let fetchSignal: AbortSignal | null | undefined;
+  const transport = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        fetchSignal = init?.signal;
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new Error('transport aborted')),
+          { once: true },
+        );
+      }),
+  );
+  vi.stubGlobal('fetch', transport);
+  const warn = vi.fn();
+  try {
+    const scheduler = createBackupScheduler(
+      [
+        {
+          id: 'cloud',
+          name: 'Cloud',
+          intervalMinutes: 5,
+          type: 'oss',
+          bucket: 'synthetic-bucket',
+          region: 'cn-hangzhou',
+          prefix: 'daily',
+          repositoryId: target.repositoryId,
+          loadRecoveryKey: async () => Buffer.from(key),
+          loadCredentials: async () => ({
+            accessKeyId: 'id',
+            accessKeySecret: 'secret',
+            securityToken: 'token',
+          }),
+        },
+      ],
+      roots,
+      warn,
+    );
+    scheduler.start();
+    expect(scheduler.run('cloud')).toBe('accepted');
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+    expect(scheduler.list()[0].status).toBe('running');
+    requestController.abort();
+    await vi.waitFor(() => expect(scheduler.list()[0].status).toBe('failed'));
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(warn.mock.calls).toEqual([['cloud', 'Backup failed']]);
+    await scheduler.close();
+  } finally {
+    timeoutSpy.mockRestore();
+  }
+});
+
 it('protects memories under a distinct memoryRoot from repository overlap', async () => {
   const memoryRoot = path.join(base, 'memory-base');
   await mkdir(path.join(memoryRoot, 'memories'), { recursive: true });
@@ -256,4 +317,99 @@ it('protects memories under a distinct memoryRoot from repository overlap', asyn
       protectedRoots: protectedList,
     }),
   ).rejects.toThrow(/overlaps/);
+});
+
+it('merges scheduler cancellation into openBackupTarget requests that carry a per-request signal', async () => {
+  const controller = new AbortController();
+  let fetchSignal: AbortSignal | null | undefined;
+  const transport = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        fetchSignal = init?.signal;
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new Error('transport aborted')),
+          { once: true },
+        );
+      }),
+  );
+  vi.stubGlobal('fetch', transport);
+  const opening = openBackupTarget(
+    {
+      ...target,
+      type: 'oss',
+      bucket: 'synthetic-bucket',
+      region: 'cn-hangzhou',
+      prefix: 'daily',
+      loadCredentials: async () => ({
+        accessKeyId: 'id',
+        accessKeySecret: 'secret',
+        securityToken: 'token',
+      }),
+    },
+    [],
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+  expect(fetchSignal).toBeDefined();
+  expect(fetchSignal?.aborted).toBe(false);
+  controller.abort();
+  await vi.waitFor(() => expect(fetchSignal?.aborted).toBe(true), {
+    timeout: 1000,
+  });
+  await expect(opening).rejects.toThrow('transport aborted');
+});
+
+it('zeroes loaded recovery keys after opening a target on success and failure', async () => {
+  const options = {
+    directory,
+    repositoryId: target.repositoryId,
+    protectedRoots: Object.values(roots),
+  };
+  const storage = await DirectoryBackupStorage.create(options);
+  await BackupService.initialize(storage, target.repositoryId, key);
+
+  const directKey = Buffer.from(key);
+  await openBackupTarget(
+    {
+      ...target,
+      type: 'directory',
+      directory,
+      loadRecoveryKey: async () => directKey,
+    },
+    options.protectedRoots,
+  );
+  expect(directKey.every((byte) => byte === 0)).toBe(true);
+
+  const wrongKey = Buffer.alloc(32, 9);
+  await expect(
+    openBackupTarget(
+      {
+        ...target,
+        type: 'directory',
+        directory,
+        loadRecoveryKey: async () => wrongKey,
+      },
+      options.protectedRoots,
+    ),
+  ).rejects.toThrow();
+  expect(wrongKey.every((byte) => byte === 0)).toBe(true);
+
+  const scheduledKey = Buffer.from(key);
+  const scheduler = createBackupScheduler(
+    [
+      {
+        ...target,
+        type: 'directory',
+        directory,
+        loadRecoveryKey: async () => scheduledKey,
+      },
+    ],
+    roots,
+  );
+  scheduler.start();
+  scheduler.run('local');
+  await scheduler.close();
+  expect(scheduler.list()[0].status).toBe('idle');
+  expect(scheduledKey.every((byte) => byte === 0)).toBe(true);
 });

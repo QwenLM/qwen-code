@@ -16,14 +16,24 @@
   padding: 2px 2px 4px;
 }
 
-.groupRail {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 3px;
-  width: 52px;
-  min-width: 0;
-  padding: 2px 0 4px;
+:global([data-web-shell-unified-footer]) .groupSidebar,
+.railDetails {
+  gap: 10px;
+}
+
+:global([data-web-shell-unified-footer]) .groupSidebar .pill {
+  flex-basis: auto;
+}
+
+:is(:global([data-web-shell-unified-footer]) .groupSidebar, .railDetails)
+  [data-daemon-resource-level='normal'] {
+  border-color: transparent;
+}
+
+:is(:global([data-web-shell-unified-footer]) .groupSidebar, .railDetails)
+  [data-daemon-resource-level='normal']
+  .pillBarFill {
+  background: color-mix(in srgb, var(--muted-foreground) 45%, transparent);
 }
 
 .pill {
@@ -56,22 +66,15 @@
   padding: 0 6px 2px;
 }
 
-.groupRail .pill {
-  width: 100%;
-  flex-wrap: wrap;
-  justify-content: space-around;
-  gap: 1px;
-  height: auto;
-  min-height: 22px;
-  padding: 1px 0 3px;
-  border-radius: 5px;
-  font-size: calc(10px * var(--web-shell-font-scale, 1));
+.groupSidebar.railDetails {
+  flex-direction: column;
 }
 
-.groupRail .pillValue {
-  letter-spacing: -0.03em;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.railDetails .pill {
+  width: 100%;
+  flex: none;
+  height: 32px;
+  font-size: var(--web-shell-text-sm, 14px);
 }
 
 .pillBar {
@@ -113,8 +116,39 @@
   outline-offset: 1px;
 }
 
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar {
+  flex: none;
+  gap: 3px;
+  padding-inline: 4px;
+  scroll-padding-inline: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar::-webkit-scrollbar {
+  display: none;
+}
+
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar
+  .pill {
+  flex: 0 0 auto;
+  padding-inline: 2px;
+  font-size: var(--web-shell-text-2xs, 0.6875rem);
+}
+
 @media (pointer: coarse) {
-  .groupRail .pill,
+  :global([data-web-shell-home-column])
+    :global([data-web-shell-unified-footer])
+    .groupSidebar {
+    padding-block: 0;
+  }
+
   .pill {
     min-height: 32px;
   }

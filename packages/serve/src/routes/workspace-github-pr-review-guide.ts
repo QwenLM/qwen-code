@@ -310,6 +310,7 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
         runtime,
         route,
         deps.sendBridgeError,
+        { materialize: false },
       );
       if (cwd === undefined) return;
       if (!assertOpenOrRespond(runtime, res, route)) return;
@@ -468,6 +469,7 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
         runtime,
         route,
         deps.sendBridgeError,
+        { materialize: false },
       );
       if (cwd === undefined) return;
       if (!assertOpenOrRespond(runtime, res, route)) return;

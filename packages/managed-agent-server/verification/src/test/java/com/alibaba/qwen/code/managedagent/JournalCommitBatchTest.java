@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.h2.jdbcx.JdbcDataSource;
@@ -124,24 +125,13 @@ class JournalCommitBatchTest {
     }
 
     @Test
-    void hookRegistrationAndExecutionBatchMatchesSequentialCommits() {
-        ExtensionRecordJournal sequential = open("hook-seq");
-        List<CommitReceipt> one = new ArrayList<>();
-        for (CommitTransactionRequest request : hookRegistrationAndExecution(sequential)) {
-            one.add(transactions.execute(status -> sequential.commit(request)));
-        }
-        ExtensionRecordJournal batched = open("hook-batch");
-        List<CommitTransactionRequest> batch = hookRegistrationAndExecution(batched);
+    void hookRegistrationAndExecutionBatchMatchesSequentialCommits() throws Exception {
+        assertBatchMatchesSequentialCommits("hook", this::hookRegistrationAndExecution);
+    }
 
-        List<CommitReceipt> receipts = commitBatch("hook-batch", batch);
-
-        assertThat(receipts).extracting(CommitReceipt::journalRevision).containsExactly(2L, 3L, 4L, 5L, 6L, 7L);
-        assertThat(receipts).extracting(CommitReceipt::commitDigest)
-                .containsExactlyElementsOf(one.stream().map(CommitReceipt::commitDigest).toList());
-        assertThat(receipts).noneMatch(CommitReceipt::replayed);
-        assertThat(transactionRows("hook-batch")).isEqualTo(transactionRows("hook-seq"));
-        assertThat(head("hook-batch")).isEqualTo(head("hook-seq"));
-        assertThat(count("ma_session_record", "hook-batch")).isEqualTo(count("ma_session_record", "hook-seq"));
+    @Test
+    void mcpConfigurationAndOperationBatchMatchesSequentialCommits() throws Exception {
+        assertBatchMatchesSequentialCommits("mcp", this::mcpConfigurationAndOperation);
     }
 
     @Test
@@ -158,9 +148,13 @@ class JournalCommitBatchTest {
                 event -> event.put("kind", "activation.changed"), lines -> lines);
         CommitTransactionRequest inputAccepted = journal.request("commitMessage", "i1", "body".getBytes(), 1000,
                 event -> event.put("kind", "input.accepted"), lines -> lines);
+        CommitTransactionRequest wakeRequested = journal.request("commitMessage", "k1", "body".getBytes(), 1000,
+                event -> event.put("kind", "wake.requested"), lines -> lines);
 
-        for (CommitTransactionRequest refused : List.of(monitor, disguisedDomain, activation, inputAccepted)) {
+        for (CommitTransactionRequest refused : List.of(monitor, disguisedDomain, activation, inputAccepted,
+                wakeRequested)) {
             assertThatThrownBy(() -> commitBatch("refused", List.of(message, refused)))
+                    .hasMessageContaining("commit batch")
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INVALID_REQUEST));
         }
@@ -186,6 +180,66 @@ class JournalCommitBatchTest {
 
     private List<CommitReceipt> commitBatch(String session, List<CommitTransactionRequest> batch) {
         return transactions.execute(status -> sessions.commitBatch(TENANT, session, ExtensionRecordJournal.TOKEN, batch));
+    }
+
+    private void assertBatchMatchesSequentialCommits(String name, HeldCommits commits) throws Exception {
+        ExtensionRecordJournal sequential = open(name + "-seq");
+        List<CommitReceipt> one = new ArrayList<>();
+        for (CommitTransactionRequest request : commits.build(sequential)) {
+            one.add(transactions.execute(status -> sequential.commit(request)));
+        }
+
+        List<CommitReceipt> receipts = commitBatch(name + "-batch", commits.build(open(name + "-batch")));
+
+        assertThat(receipts).usingRecursiveComparison().isEqualTo(one);
+        assertThat(receipts).noneMatch(CommitReceipt::replayed);
+        assertThat(transactionRows(name + "-batch")).isEqualTo(transactionRows(name + "-seq"));
+        assertThat(head(name + "-batch")).isEqualTo(head(name + "-seq"));
+        assertThat(recordRows(name + "-batch")).isNotEmpty().isEqualTo(recordRows(name + "-seq"));
+    }
+
+    /** Builds a chain of commits, advancing the journal past each. */
+    private interface HeldCommits {
+        List<CommitTransactionRequest> build(ExtensionRecordJournal journal) throws Exception;
+    }
+
+    private List<CommitTransactionRequest> mcpConfigurationAndOperation(ExtensionRecordJournal journal) throws Exception {
+        JsonNode fixtures = ManagedMcpRecordContractTest.fixtures();
+        CommitResource data = new CommitResource("mcp-data", "mcp-data", 1, 2, ExtensionRecordJournal.sha256("{}"), "e30=");
+        List<CommitTransactionRequest> requests = new ArrayList<>();
+        for (String[] step : List.of(
+                new String[] {"mcp_configuration", "configuration-intent"},
+                new String[] {"mcp_configuration", "mcp_configuration-dispatch"},
+                new String[] {"mcp_configuration", "configuration-settled"},
+                new String[] {"mcp_operation", "operation-intent"},
+                new String[] {"mcp_operation", "mcp_operation-dispatch"},
+                new String[] {"mcp_operation", "operation-settled"})) {
+            JsonNode body = ManagedMcpRecordContractTest.merge(fixtures.get("templates").get(step[0]),
+                    mcpPatch(fixtures, step[1]));
+            for (String field : List.of("catalogRef", "argsRef", "resultRef")) {
+                if (body.path(field).isObject()) {
+                    ((ObjectNode) body).set(field, resourceRef(data));
+                }
+            }
+            CommitTransactionRequest request = journal.requestDomain(step[1], step[0], body, List.of(data), 1000);
+            requests.add(request);
+            journal.committed(request);
+        }
+        return requests;
+    }
+
+    private static JsonNode mcpPatch(JsonNode fixtures, String id) {
+        for (JsonNode fixture : fixtures.get("cases")) {
+            if (id.equals(fixture.get("id").textValue())) {
+                return fixture.get("patch");
+            }
+        }
+        for (JsonNode fixture : fixtures.get("successors")) {
+            if (id.equals(fixture.get("id").textValue())) {
+                return fixture.get("after");
+            }
+        }
+        throw new AssertionError("Missing MCP fixture: " + id);
     }
 
     private List<CommitTransactionRequest> hookRegistrationAndExecution(
@@ -317,6 +371,11 @@ class JournalCommitBatchTest {
                 + " first_sequence, last_sequence, event_count, previous_commit_digest, commit_digest, writer_generation"
                 + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? ORDER BY journal_revision",
                 TENANT, session);
+    }
+
+    private List<Map<String, Object>> recordRows(String session) {
+        return jdbc.queryForList("SELECT domain, record_id, revision, first_sequence, settled_at FROM ma_session_record"
+                + " WHERE tenant_id = ? AND session_id = ? ORDER BY domain, record_id", TENANT, session);
     }
 
     private Map<String, Object> head(String session) {

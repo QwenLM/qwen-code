@@ -12,6 +12,7 @@ import {
   headers,
   hookPin,
   mcpApp,
+  requireLifecycleClaim,
   state,
   store,
   wakeDeps,
@@ -1019,8 +1020,10 @@ describe('Hosted Harness tool approvals', () => {
       );
       let orphanId = '';
       let refuseOrphan = refused;
+      let closing = false;
       vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockImplementation(
         async function (this: HostedWorkspaceBroker) {
+          if (closing) requireLifecycleClaim(this);
           // A restarted Broker answers this on every attempt — the state it
           // answers from never changes, so rethrowing wedges the delete.
           if (reconciling && this.runtimeSessionId === orphanId)
@@ -1226,6 +1229,7 @@ describe('Hosted Harness tool approvals', () => {
         ['watch', { prepareLifecycle: () => {}, stop }],
       ]);
       released.length = 0;
+      closing = protocol === 2;
       const settled =
         protocol === 2
           ? await authorize(
@@ -1342,8 +1346,22 @@ describe('Hosted Harness tool approvals', () => {
           this.runtime = runtime;
         },
       );
+      let closing = false;
+      let liveOwner: unknown = null;
       vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockImplementation(
         async function (this: HostedWorkspaceBroker) {
+          if (closing) requireLifecycleClaim(this);
+          // The Runtime keeps an owner whose Hooks are still in use (#23127).
+          if (
+            closing &&
+            liveOwner &&
+            this !== liveOwner &&
+            this.runtimeSessionId === owner
+          )
+            throw new HostedWorkspaceBrokerRejection(
+              409,
+              'managed_runtime_owner_hold_pending',
+            );
           releasedOwners.add(this.runtimeSessionId);
         },
       );
@@ -1540,7 +1558,9 @@ describe('Hosted Harness tool approvals', () => {
           recoveryBlocked: false,
           hasPendingOperations: () => false,
           close: async () => {},
-          closeResources: async () => {},
+          closeResources: async () => {
+            if (protocol === 2) releasedOwners.add(owner);
+          },
           reconcileEffects: async () => {},
         };
         // The legacy close refuses an MCP-carrying Shell resident outright
@@ -1592,6 +1612,8 @@ describe('Hosted Harness tool approvals', () => {
       const stderr = vi
         .spyOn(process.stderr, 'write')
         .mockImplementation(() => true);
+      closing = protocol === 2;
+      liveOwner = resident.hooks?.broker ?? resident.mcp?.broker;
       const response =
         protocol === 2
           ? await headers(

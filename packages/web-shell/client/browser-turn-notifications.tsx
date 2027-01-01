@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from 'react';
 import { notificationExcerpt } from './notification-text';
+import { writeUiPreference } from './config/desktop-ui-preferences';
 import { getTranslator, loadLanguage, type WebShellLanguage } from './i18n';
 import {
   BrowserNotificationSettingsContext,
@@ -198,10 +199,7 @@ function StandaloneNotifications({
     enabledRef.current = enabled;
     let persistent = true;
     try {
-      window.localStorage.setItem(
-        BROWSER_NOTIFICATIONS_STORAGE_KEY,
-        String(enabled),
-      );
+      writeUiPreference(BROWSER_NOTIFICATIONS_STORAGE_KEY, String(enabled));
     } catch {
       persistent = false;
     }

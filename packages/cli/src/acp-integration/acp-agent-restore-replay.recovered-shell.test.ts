@@ -467,12 +467,12 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-  it('defers the reported marker until the acknowledging client confirms restore', async () => {
+  it('defers the reported marker until the acknowledging trusted client confirms restore', async () => {
     const { temp, dir, innerConfig } = await setupInterruptedShell(3);
     mockHistoryReplay
       .mockImplementationOnce(async () => {})
       .mockRejectedValueOnce(new Error('replay unavailable'));
-    const { agent, agentPromise } = await spawnAgent();
+    const { agent, agentPromise } = await spawnAgent('expected-capability');
     try {
       await agent.initialize({
         clientCapabilities: {
@@ -511,6 +511,47 @@ describe('cold load replay with recovered shells', () => {
           >[0],
         ),
       ).resolves.toEqual([]);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+  it('writes the reported marker immediately and rejects ack for an untrusted client', async () => {
+    const { temp, dir } = await setupInterruptedShell(3);
+    mockHistoryReplay
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(new Error('replay unavailable'));
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.initialize({
+        clientCapabilities: {
+          _meta: { [RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY]: true },
+        },
+      });
+      await agent.loadSession({
+        cwd: '/tmp',
+        sessionId: 'persisted-1',
+        mcpServers: [],
+        _meta: {
+          'qwen.session.loadReplayMode': 'bulk',
+          'qwen.session.loadReplayPageSize': 1,
+        },
+      });
+      const marker = join(dir, 'shell-bg_aaaa0001.reported');
+      await expect(readFile(marker, 'utf8')).resolves.toContain('1');
+      await expect(
+        (
+          agent as unknown as {
+            extMethod: (
+              method: string,
+              params: Record<string, unknown>,
+            ) => Promise<unknown>;
+          }
+        ).extMethod(SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered, {
+          sessionId: 'persisted-1',
+        }),
+      ).rejects.toThrow('trusted private ACP parent');
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

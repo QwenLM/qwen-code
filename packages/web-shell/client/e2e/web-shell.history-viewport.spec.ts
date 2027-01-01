@@ -277,7 +277,7 @@ test('fills a short replay across metadata-only history pages without scrolling 
   expect(boundaries).toEqual([66, 26, 12, 7]);
 });
 
-test('transcript keeps native arrow scrolling and text selection when the host focuses its root', async ({
+test('transcript keeps native arrow scrolling and selection until typing focuses the composer', async ({
   page,
   baseURL,
 }) => {
@@ -312,6 +312,11 @@ test('transcript keeps native arrow scrolling and text selection when the host f
   expect(
     await page.evaluate(() => window.getSelection()?.toString()),
   ).toContain('LIVE');
+
+  await page.keyboard.press('x');
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText('x');
 });
 
 test('continuous history prefetches one page at a time without displaying it', async ({

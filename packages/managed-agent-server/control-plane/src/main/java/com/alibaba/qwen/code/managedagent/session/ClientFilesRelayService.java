@@ -692,8 +692,10 @@ public class ClientFilesRelayService {
     }
 
     private void requirePayloadSize(String payload) {
-        if (payload == null
-                || payload.getBytes(StandardCharsets.UTF_8).length > settings.getClientFiles().getMaxPayloadBytes()) {
+        int limit = Math.min(settings.getClientFiles().getMaxPayloadBytes(),
+                ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
+        if (payload == null || limit < 1
+                || payload.getBytes(StandardCharsets.UTF_8).length > limit) {
             throw error(400, "client_files_payload_too_large");
         }
     }

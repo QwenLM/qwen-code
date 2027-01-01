@@ -6,6 +6,7 @@
 
 import {
   SESSION_PR_URL_MAX_LENGTH,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   isSessionPrRole,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -114,11 +115,15 @@ export function applySessionPrUnbind(
   target: SessionPrUnbindTarget,
 ): { next: SessionPrInfo[]; removed: SessionPrInfo | undefined } {
   const targetCanonical =
-    target.url !== undefined ? canonicalSessionPrUrl(target.url) : undefined;
+    target.url !== undefined
+      ? (canonicalDependencyBindingUrl(target.url) ??
+        canonicalSessionPrUrl(target.url))
+      : undefined;
   const matches = (entry: SessionPrInfo): boolean =>
     entry.number === target.number &&
     (targetCanonical === undefined ||
-      canonicalSessionPrUrl(entry.url) === targetCanonical);
+      (canonicalDependencyBindingUrl(entry.url) ??
+        canonicalSessionPrUrl(entry.url)) === targetCanonical);
   const removed = existing.find(matches);
   if (!removed) {
     return { next: [...existing], removed: undefined };

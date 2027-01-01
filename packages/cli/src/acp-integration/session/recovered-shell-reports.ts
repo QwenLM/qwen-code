@@ -8,6 +8,8 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { markInterruptedShellReported } from './interrupted-shells.js';
 
+// Scoped to the live Config instance; a reload drops an unacknowledged set
+// conservatively so recovery re-displays rather than suppresses a notice.
 const pendingReports = new WeakMap<Config, Set<string>>();
 
 export function deferInterruptedShellReported(

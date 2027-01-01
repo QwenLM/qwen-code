@@ -403,7 +403,8 @@ beforeAll(async () => {
       Object.keys(preparedMap).filter(
         (file) => !isAsset(file) && !(file in tarMap),
       ),
-      ['review-sources.sha256'],
+      // clone.mjs is bundled for the managed-agent sandbox image, not the npm CLI.
+      ['clone.mjs', 'review-sources.sha256'],
     );
     const common = Object.keys(preparedMap).filter(
       (file) =>

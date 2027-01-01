@@ -743,6 +743,50 @@ describe('installTerminalResizeReflow', () => {
     optimizer2();
     expect(stdout2.write).not.toBe(original2);
   });
+
+  it('uses getLastOutput for shrink amplification and wake repaint under incremental rendering', () => {
+    const stdout = new FakeStdout();
+    let latestFrame = frame(60, 10);
+    const { restore, repaint } = installTerminalResizeReflow(
+      stdout as unknown as NodeJS.WriteStream,
+      {
+        virtualViewport: true,
+        getLastOutput: () => latestFrame,
+      },
+    );
+    try {
+      // No erase-prefixed full frame was written (incremental updates only).
+      repaint!();
+      expect(stdout.written.at(-1)).toBe(`${ESC}2J${ESC}H` + latestFrame);
+
+      latestFrame = frame(60, 12);
+      stdout.columns = 30;
+      stdout.emit('resize');
+      stdout.write(eraseLines(12) + frame(30, 24));
+      expect(stdout.written.at(-1)).toBe(`${ESC}2J${ESC}H` + frame(30, 24));
+    } finally {
+      restore();
+    }
+
+    // Non-VP mode: shrink amplifies eraseLines using getLastOutput's reflowed height.
+    const staticStdout = new FakeStdout();
+    const staticFrame = frame(60, 10, true);
+    const staticHandle = installTerminalResizeReflow(
+      staticStdout as unknown as NodeJS.WriteStream,
+      {
+        virtualViewport: false,
+        getLastOutput: () => staticFrame,
+      },
+    );
+    try {
+      staticStdout.columns = 30;
+      staticStdout.emit('resize');
+      staticStdout.write(eraseLines(11));
+      expect(staticStdout.written.at(-1)).toBe(eraseLines(21));
+    } finally {
+      staticHandle.restore();
+    }
+  });
 });
 
 describe('buildWakeRepaint', () => {

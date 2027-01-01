@@ -2036,6 +2036,13 @@ describe('deleteDaemonSessions', () => {
   it('deletes a reaped persisted session when delete requires idle', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440173';
     writeSessionFile(workspaceDir, sessionId, 'active');
+    const drafts = path.join(
+      new Storage(workspaceDir).getProjectDir(),
+      'report-drafts',
+    );
+    fs.mkdirSync(drafts, { recursive: true });
+    const draft = path.join(drafts, `${sessionId}.json`);
+    fs.writeFileSync(draft, 'private report');
     const closeSession = vi
       .fn()
       .mockRejectedValue(new SessionNotFoundError(sessionId));
@@ -2059,6 +2066,7 @@ describe('deleteDaemonSessions', () => {
       requireIdle: true,
     });
     expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(draft)).toBe(false);
     expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
       false,
     );
@@ -2369,6 +2377,13 @@ describe('deleteDaemonSessions', () => {
   it('deletes a persisted orphan when the live session is already gone', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440087';
     writeSessionFile(workspaceDir, sessionId, 'active');
+    const drafts = path.join(
+      new Storage(workspaceDir).getProjectDir(),
+      'report-drafts',
+    );
+    fs.mkdirSync(drafts, { recursive: true });
+    const draft = path.join(drafts, `${sessionId}.json`);
+    fs.writeFileSync(draft, 'private report');
     const service = new SessionService(workspaceDir);
     const markSessionCatalogChanged = vi.fn();
     const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
@@ -2393,6 +2408,7 @@ describe('deleteDaemonSessions', () => {
     );
     expect(markSessionCatalogChanged).toHaveBeenCalledTimes(1);
     expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(draft)).toBe(false);
   });
 
   it('rejects with DaemonDrainingError after the coordinator is sealed', async () => {

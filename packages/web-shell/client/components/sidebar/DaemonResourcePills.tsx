@@ -4,8 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { WebShellLanguage } from '../../i18n.js';
-import { getDaemonResourceCopy } from '../dialogs/daemon-resource-copy.js';
+import { useRef, useState } from 'react';
+import { ActivityIcon } from 'lucide-react';
+import { useI18n, type WebShellLanguage } from '../../i18n.js';
+import {
+  formatResourceSummaryLine,
+  getDaemonResourceCopy,
+} from '../dialogs/daemon-resource-copy.js';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import sidebar from './WebShellSidebar.module.css';
 import type {
   DaemonResourceHeadroom,
   ResourceHeadroomLevel,
@@ -20,6 +27,8 @@ export interface DaemonResourcePillsProps {
   readonly variant: 'toolbar' | 'sidebar' | 'rail';
   readonly onInspect: (target: DaemonResourceInspectTarget) => void;
   readonly className?: string;
+  readonly statusLevel?: ResourceHeadroomLevel;
+  readonly statusLabel?: string;
 }
 
 function levelClass(level: ResourceHeadroomLevel): string | undefined {
@@ -40,9 +49,84 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-function shortRailLabel(label: string): string {
-  // Skip the shared Arabic definite article so the initials stay distinct.
-  return Array.from(label.trim().replace(/^ال/, ''))[0] ?? label;
+function RailResources({
+  headroom,
+  language,
+  statusLevel,
+  statusLabel,
+  onInspect,
+}: DaemonResourcePillsProps) {
+  const { isRtl } = useI18n();
+  const [open, setOpen] = useState(false);
+  const inspectPendingRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const copy = getDaemonResourceCopy(language);
+  const summary = formatResourceSummaryLine(headroom, language) ?? '';
+  const attentionLevel = statusLevel ?? headroom.highestLevel;
+  const hasAttention = attentionLevel !== 'normal';
+  const accessibleLabel =
+    attentionLevel === 'normal'
+      ? `${copy.groupLabel}: ${summary}`
+      : `${copy.groupLabel}: ${statusLabel ?? copy.pressureLabel(attentionLevel)} · ${summary}`;
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) inspectPendingRef.current = false;
+        setOpen(next);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={sidebar.pluginButton}
+          data-web-shell-resource-trigger
+          aria-label={accessibleLabel}
+        >
+          <span className={sidebar.navIcon}>
+            <ActivityIcon size={16} aria-hidden="true" />
+            {hasAttention && (
+              <span
+                aria-hidden="true"
+                data-web-shell-status-ring
+                className={sidebar.railStatusRing}
+                data-level={attentionLevel}
+              />
+            )}
+          </span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side={isRtl ? 'left' : 'right'}
+        align="end"
+        aria-label={accessibleLabel}
+        onCloseAutoFocus={(event) => {
+          if (!inspectPendingRef.current) return;
+          inspectPendingRef.current = false;
+          event.preventDefault();
+          window.setTimeout(() => {
+            const active = document.activeElement;
+            if (!active || active === document.body) {
+              triggerRef.current?.focus();
+            }
+          }, 0);
+        }}
+      >
+        <DaemonResourcePills
+          variant="sidebar"
+          className={styles.railDetails}
+          headroom={headroom}
+          language={language}
+          onInspect={(target) => {
+            inspectPendingRef.current = true;
+            setOpen(false);
+            onInspect(target);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export function DaemonResourcePills({
@@ -51,17 +135,25 @@ export function DaemonResourcePills({
   variant,
   onInspect,
   className,
+  statusLevel,
+  statusLabel,
 }: DaemonResourcePillsProps) {
   if (!headroom.hasAny) return null;
   const copy = getDaemonResourceCopy(language);
-  const isRail = variant === 'rail';
-  const showWaterline = variant === 'sidebar' || isRail;
+  if (variant === 'rail')
+    return (
+      <RailResources
+        variant={variant}
+        headroom={headroom}
+        language={language}
+        statusLevel={statusLevel}
+        statusLabel={statusLabel}
+        onInspect={onInspect}
+      />
+    );
+  const showWaterline = variant === 'sidebar';
   const groupClass = [
-    variant === 'sidebar'
-      ? styles.groupSidebar
-      : isRail
-        ? styles.groupRail
-        : styles.group,
+    showWaterline ? styles.groupSidebar : styles.group,
     className,
   ]
     .filter(Boolean)
@@ -107,9 +199,7 @@ export function DaemonResourcePills({
           aria-label={copy.loadTooltip(headroom.load)}
           onClick={() => onInspect('metrics')}
         >
-          <span className={styles.pillLabel}>
-            {isRail ? shortRailLabel(copy.loadShort) : copy.loadShort}
-          </span>
+          <span className={styles.pillLabel}>{copy.loadShort}</span>
           <span className={styles.pillValue}>{headroom.load.displayValue}</span>
           {showWaterline && (
             <span className={styles.pillBar} aria-hidden="true">
@@ -134,9 +224,7 @@ export function DaemonResourcePills({
           aria-label={copy.memoryTooltip(headroom.memory)}
           onClick={() => onInspect('overview')}
         >
-          <span className={styles.pillLabel}>
-            {isRail ? shortRailLabel(copy.memoryShort) : copy.memoryShort}
-          </span>
+          <span className={styles.pillLabel}>{copy.memoryShort}</span>
           <span className={styles.pillValue}>
             {headroom.memory.displayValue}
           </span>
@@ -162,9 +250,7 @@ export function DaemonResourcePills({
           aria-label={copy.diskTooltip(headroom.disk)}
           onClick={() => onInspect('overview')}
         >
-          <span className={styles.pillLabel}>
-            {isRail ? shortRailLabel(copy.diskShort) : copy.diskShort}
-          </span>
+          <span className={styles.pillLabel}>{copy.diskShort}</span>
           <span className={styles.pillValue}>{headroom.disk.displayValue}</span>
           {showWaterline && (
             <span className={styles.pillBar} aria-hidden="true">

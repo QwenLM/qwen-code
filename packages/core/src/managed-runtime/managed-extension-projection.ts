@@ -110,6 +110,7 @@ export const MANAGED_TASK_KINDS = [
   'monitor',
   'automation_run',
   'channel_delivery',
+  'session_delegation',
 ] as const;
 export const MANAGED_TASK_STATES = [
   'pending',
@@ -166,6 +167,8 @@ function childRunTaskKind(record: AnyChildRun): ManagedTaskKind {
       return 'child_agent';
     case 'workflow':
       return 'workflow';
+    case 'session_delegation':
+      return 'session_delegation';
     default: {
       const exhaustive: never = record;
       return exhaustive;

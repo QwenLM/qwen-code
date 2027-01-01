@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
@@ -69,6 +70,7 @@ class QwenHostedHarnessExternalApprovalTest {
                 binding, "default", profile, "a".repeat(64));
         var sessions = mock(AgentStateStore.class);
         when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(session);
+        when(sessions.findTurnSelection(any(), any(), any())).thenReturn(new TurnSelection(null, null));
         when(sessions.findTurnApprovalSelection("tenant-a", SESSION_ID, PROMPT_0))
                 .thenReturn(new WebShellApprovalSelection("default", 0));
         when(sessions.findTurnApprovalSelection("tenant-a", SESSION_ID, PROMPT_1))

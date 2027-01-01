@@ -12,11 +12,13 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
   HookEventName,
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
@@ -396,6 +398,200 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
     expect(captured).toHaveLength(2);
   });
 
+  it.each<{
+    name: string;
+    agent?: string;
+    provider?: AuthType;
+    generationConfig?: Record<string, unknown>;
+    effort?: ReasoningEffort;
+    window?: { contextWindowSize: number };
+    sent?: Record<string, unknown>;
+  }>([
+    { name: 'inherits the parent model' },
+    { name: 'names the parent model', agent: 'parent-model' },
+    { name: 'names another model', agent: 'agent-model' },
+    {
+      name: 'names the parent model with a catalog window',
+      agent: 'parent-model',
+      window: { contextWindowSize: 64_000 },
+    },
+    {
+      name: 'names another model with a catalog window',
+      agent: 'agent-model',
+      window: { contextWindowSize: 64_000 },
+    },
+    {
+      name: 'names a model with its own effort',
+      agent: 'agent-model',
+      generationConfig: { reasoning: { effort: 'low' } },
+    },
+    {
+      name: 'names a model with its own effort request field',
+      agent: 'agent-model',
+      generationConfig: { extra_body: { reasoning_effort: 'low' } },
+    },
+    {
+      name: 'names a model with thinking turned off',
+      agent: 'agent-model',
+      generationConfig: { reasoning: false },
+      sent: {},
+    },
+    {
+      name: 'names a model with a nested effort request field',
+      agent: 'agent-model',
+      generationConfig: { extra_body: { reasoning: { effort: 'low' } } },
+      sent: { reasoning: { effort: 'low' } },
+    },
+    {
+      name: 'names a model of another provider',
+      agent: 'agent-model',
+      provider: AuthType.USE_OPENAI_RESPONSES,
+      sent: { reasoning: { effort: 'high', summary: 'auto' } },
+    },
+    {
+      name: 'names a model that only supports weaker efforts',
+      agent: 'claude-opus-4-5',
+      provider: AuthType.USE_ANTHROPIC,
+      effort: 'xhigh',
+      sent: { output_config: { effort: 'high' } },
+    },
+    {
+      name: 'names a model that supports no effort',
+      agent: 'qwen3-coder-plus',
+      sent: {},
+    },
+  ])(
+    'runs a public child that $name after a parent Turn with an effort',
+    async ({
+      agent,
+      provider = AuthType.USE_OPENAI,
+      generationConfig,
+      effort = 'high',
+      window,
+      sent = { reasoning: { effort } },
+    }) => {
+      vi.stubEnv('TEST_CATALOG_API_KEY', 'synthetic-catalog-key');
+      const parentEntry = {
+        id: 'parent-model',
+        baseUrl: `${baseUrl}/v1`,
+        envKey: 'TEST_CATALOG_API_KEY',
+        generationConfig: { extra_body: { reasoning_effort: 'low' } },
+      };
+      const agentEntry = {
+        id: agent,
+        baseUrl:
+          provider === AuthType.USE_ANTHROPIC ? baseUrl : `${baseUrl}/v1`,
+        envKey: 'TEST_CATALOG_API_KEY',
+        ...(generationConfig && { generationConfig }),
+      };
+      const inherits = !agent || agent === parentEntry.id;
+      writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          telemetry: { enabled: false },
+          security: { auth: { selectedType: 'openai' } },
+          model: { name: 'parent-model' },
+          modelProviders: {
+            openai: [
+              parentEntry,
+              ...(!inherits && provider === AuthType.USE_OPENAI
+                ? [agentEntry]
+                : []),
+            ],
+            ...(provider !== AuthType.USE_OPENAI && {
+              [provider]: [agentEntry],
+            }),
+          },
+        }),
+      );
+      const run = (
+        input: Pick<
+          Parameters<typeof runHostedHarnessTextTurn>[0],
+          'modelSelection' | 'publicChildModelRoute' | 'toolTurn'
+        >,
+      ) =>
+        runHostedHarnessTextTurn({
+          sessionId: randomUUID(),
+          cwd: workspaceDir,
+          history: [],
+          prompt: 'say ok',
+          promptId: randomUUID(),
+          signal: new AbortController().signal,
+          ...input,
+        });
+      let child:
+        | { modelId: string; route: PublicChildModelRoute }
+        | Promise<{ modelId: string; route: PublicChildModelRoute }>
+        | undefined;
+      let turnConfig: Config | undefined;
+      await run({
+        modelSelection: {
+          modelId: 'parent-model',
+          revision: 1,
+          reasoningEffort: effort,
+          ...window,
+        },
+        toolTurn: {
+          declarations: async () => [{ name: 'agent' }],
+          consumeResults: async () => undefined,
+          execute: vi.fn(),
+          capturesChildModelRoute: () => true,
+          setChildModelRoute: (modelId, route) => {
+            if (!agent) child = { modelId, route };
+          },
+          setTelemetryConfig: (config) => {
+            turnConfig = config;
+          },
+          setChildModelResolver: (resolve) => {
+            if (!agent) return;
+            const selector = `${provider}:${agent}`;
+            const ownSettings = async () => {
+              const { reasoning, extra_body } = (
+                await turnConfig!.getBaseLlmClient().resolveForModel(selector)
+              ).contentGeneratorConfig;
+              return structuredClone({ reasoning, extra_body });
+            };
+            child = (async () => {
+              const before = await ownSettings();
+              const resolved = await resolve(selector);
+              // The Turn's own requests to this model use the same config.
+              expect(await ownSettings()).toEqual(before);
+              return resolved;
+            })();
+          },
+        },
+      });
+      const { modelId, route } = (await child)!;
+      expect(modelId).toBe(agent ?? 'parent-model');
+      expect(Boolean(route.origin)).toBe(!inherits);
+
+      await run({
+        modelSelection: {
+          modelId,
+          revision: 1,
+          // The server copies the Turn's effort whatever the child's model is.
+          reasoningEffort: effort,
+          // It copies the window only to a child on the same model.
+          ...(route.origin ? {} : window),
+        },
+        publicChildModelRoute: route,
+      });
+      expect(
+        captured.map(({ body }) => ({
+          model: body['model'],
+          ...Object.fromEntries(
+            ['reasoning', 'reasoning_effort', 'output_config']
+              .filter((key) => key in body)
+              .map((key) => [key, body[key]]),
+          ),
+        })),
+      ).toEqual([
+        { model: 'parent-model', reasoning: { effort } },
+        { model: modelId, ...sent },
+      ]);
+    },
+  );
+
   it.each([
     [AuthType.USE_OPENAI, 'qwen3.5-plus', 'high' as const],
     [AuthType.USE_OPENAI, 'qwen3-coder-plus', 'medium' as const],
@@ -538,6 +734,25 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
       // Cold compaction intentionally opts out of thinking per request
       // (`thinkingConfig.includeThoughts = false`) after config validation passes.
       expect(captured[0]!.body['reasoning_effort']).toBe('none');
+
+      captured.length = 0;
+      const declared = {
+        modelId: 'gpt-5.4-no-reasoning',
+        revision: 1,
+        hostCatalog: true,
+        reasoning: { profile: 'dashscope-thinking' as const },
+      };
+      const { compactionRevision } = compression.status(opId)!;
+      const declaredOpId = randomUUID();
+      await compression.admit({
+        operationId: declaredOpId,
+        expectedCompactionRevision: compactionRevision,
+        modelSelection: { ...declared, reasoningEffort: 'none' },
+      });
+      await compression.wait();
+      expect(compression.status(declaredOpId)?.status).toBe('completed');
+      expect(captured[0]!.body['enable_thinking']).toBe(false);
+      expect(captured[0]!.body).not.toHaveProperty('reasoning_effort');
     } finally {
       await session.close();
     }

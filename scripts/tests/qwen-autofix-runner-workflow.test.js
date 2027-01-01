@@ -6,6 +6,8 @@
 
 import {
   workflow,
+  issueWorkflow,
+  allAutofixWorkflows,
   ciWorkflow,
   sandboxImageResolverScript,
   reviewVerificationRunner,
@@ -18,6 +20,8 @@ import {
   commandStepNames,
   commandSteps,
   issueAutofixJob,
+  issueAssessJob,
+  issueDevelopJob,
   buildCliJob,
   reviewAddressJob,
   sanitizeSteps,
@@ -97,14 +101,16 @@ describe('qwen-autofix workflow', () => {
   });
 
   it('clears persistent autofix workdirs before agent steps run', () => {
-    expect(resetAutofixWorkspaceSteps).toHaveLength(2);
+    expect(resetAutofixWorkspaceSteps).toHaveLength(3);
     // Per-run private dir: pool registrations share one /tmp and issue-phase
     // runs never serialize against each other. Both artifact uploads read
     // ${{ env.WORKDIR }} — one source, nothing to drift.
-    expect(workflow).toContain("WORKDIR: '/tmp/autofix-${{ github.run_id }}'");
-    expect(workflow.match(/path: '\$\{\{ env\.WORKDIR \}\}\/'/g)).toHaveLength(
-      2,
+    expect(issueWorkflow).toContain(
+      "WORKDIR: '/tmp/autofix-${{ github.run_id }}'",
     );
+    expect(
+      allAutofixWorkflows.match(/path: '\$\{\{ env\.WORKDIR \}\}\/'/g),
+    ).toHaveLength(2);
     expect(workflow).toContain(
       "WORKDIR: '/tmp/autofix-review-${{ matrix.target.pr }}'",
     );
@@ -127,25 +133,24 @@ describe('qwen-autofix workflow', () => {
     // Per-run/per-target teardown after the artifact upload: nothing else
     // removes these dirs on the persistent pool (PR numbers only increase).
     const cleanupSteps =
-      workflow.match(
-        /- name: 'Clean up autofix workdir'[\s\S]*?(?=\n[ ]{6}- name: '|\n[ ]{2}# ==========|$)/g,
+      allAutofixWorkflows.match(
+        /- name: 'Clean up autofix workdir'[\s\S]*?(?=\n[ ]{6}- name: '|\n[ ]{2}# ---|\n[ ]{2}# ==========|$)/g,
       ) ?? [];
-    expect(cleanupSteps).toHaveLength(2);
+    expect(cleanupSteps).toHaveLength(4);
     for (const step of cleanupSteps) {
       expect(step).toContain("if: 'always()'");
       expect(step).toContain('rm -rf "${WORKDIR}"');
     }
-    for (const job of [issueAutofixJob, reviewAddressJob]) {
+    for (const job of [issueDevelopJob, reviewAddressJob]) {
       expect(job.indexOf("- name: 'Upload run artifacts'")).toBeLessThan(
         job.indexOf("- name: 'Clean up autofix workdir'"),
       );
     }
-    expect(workflow.indexOf("- name: 'Checkout'")).toBeLessThan(
-      workflow.indexOf("- name: 'Reset autofix workspace'"),
-    );
-    expect(workflow.indexOf("- name: 'Reset autofix workspace'")).toBeLessThan(
-      workflow.indexOf("- name: 'Find candidate issues'"),
-    );
+    for (const job of [issueAssessJob, issueDevelopJob]) {
+      expect(job.indexOf("- name: 'Checkout'")).toBeLessThan(
+        job.indexOf("- name: 'Reset autofix workspace'"),
+      );
+    }
     expect(
       workflow.lastIndexOf("- name: 'Reset autofix workspace'"),
     ).toBeLessThan(workflow.indexOf("- name: 'Prepare branch and feedback'"));
@@ -157,7 +162,8 @@ describe('qwen-autofix workflow', () => {
         new RegExp(`- name: '${name}'[\\s\\S]*?(?=\\n[ ]{6}- name: |$)`),
       )?.[0] ?? '';
     const heavyJobs = [
-      ['issue-autofix', issueAutofixJob],
+      ['qwen-autofix-issue · assess', issueAssessJob],
+      ['qwen-autofix-issue · develop', issueDevelopJob],
       ['build-cli', buildCliJob],
       ['review-address', reviewAddressJob],
     ];
@@ -193,19 +199,20 @@ describe('qwen-autofix workflow', () => {
     // so only it sweeps stale autofix/issue-* branches — detached, so
     // `git branch -D` can never refuse the checked-out branch, and via
     // BRANCH_PREFIX, so renaming the prefix renames the sweep.
-    const dropStep = stepOf(issueAutofixJob, 'Drop stale autofix branches');
+    const dropStep = stepOf(issueDevelopJob, 'Drop stale autofix branches');
     expect(dropStep).toContain('git checkout --detach');
     expect(dropStep).toContain('"refs/heads/${BRANCH_PREFIX}*"');
     expect(buildCliJob).not.toContain("- name: 'Drop stale autofix branches'");
   });
 
   it('hardens the inlined git-config sanitize step against the verified bypasses', () => {
-    // The step is inlined into all three heavy jobs (a shared action cannot
+    // The step is inlined into all four heavy jobs (a shared action cannot
     // run before checkout); the copies must stay byte-identical so the
-    // assertions below hold for every job, not just issue-autofix.
+    // assertions below hold for every job, not just one.
     expect(sanitizeSteps[0]).toBeTruthy();
     expect(sanitizeSteps[1]).toBe(sanitizeSteps[0]);
     expect(sanitizeSteps[2]).toBe(sanitizeSteps[0]);
+    expect(sanitizeSteps[3]).toBe(sanitizeSteps[0]);
     // Worktree-scoped config first: extensions.worktreeConfig activates
     // .git/config.worktree, which `git config --local` neither lists nor
     // unsets and which CAN carry core.hooksPath — pointing the hook
@@ -517,56 +524,39 @@ describe('qwen-autofix workflow', () => {
   it('re-sanitizes git config and resets the helper list at every PAT-bearing git step', () => {
     // The job-start sanitize is pre-checkout hygiene; the gates then run
     // branch test code on the host and the sandboxed agent has the
-    // workspace mounted — either can plant exec keys in the repo-LOCAL
-    // .git/config (highest precedence, read by the push) or rewrite the
-    // real ~/.gitconfig behind the gates' env redirect (a direct file
-    // write bypasses inherited env — probe-verified in the #8961 review).
-    // So both PAT-bearing git steps re-run the sweeps from a TRUSTED-BASE
-    // staged copy — never the working tree, which holds the branch under
-    // test at call time — before touching credentials.
+    // review-address still runs PAT-bearing git steps inside the job that
+    // checked out the PR branch, so Push and report re-runs the staged
+    // resanitize script before touching credentials. issue-autofix's Publish
+    // PR now runs in a dedicated hosted job with zero checkout and pushes
+    // from a fresh bare repository, keeping full git/gh env closure instead.
     const resanitizeCall = 'bash "${RUNNER_TEMP}/resanitize-git-config.sh"';
+    expect(pushAndReportStep).toContain(resanitizeCall);
+    expect(pushAndReportStep.indexOf(resanitizeCall)).toBeLessThan(
+      pushAndReportStep.indexOf('credential."https://github.com".helper'),
+    );
+    const verifyLine =
+      'echo "${RESANITIZE_SHA256}  ${RUNNER_TEMP}/resanitize-git-config.sh" | sha256sum -c - > /dev/null';
+    expect(pushAndReportStep).toContain(verifyLine);
+    expect(pushAndReportStep.indexOf(verifyLine)).toBeLessThan(
+      pushAndReportStep.indexOf(resanitizeCall),
+    );
+    expect(pushAndReportStep).not.toMatch(/sha256sum -c[^\n]*\|\| true/);
+    expect(pushAndReportStep).toContain(
+      "RESANITIZE_SHA256: '${{ steps.stage.outputs.resanitize_sha256 }}'",
+    );
+
+    expect(publishPrStep).toContain('git init --bare "${PUSH_DIR}"');
+    expect(publishPrStep).toContain(
+      'echo "${BUNDLE_SHA256}  ${WORKDIR}/autofix.bundle" | sha256sum -c - > /dev/null',
+    );
+    expect(publishPrStep).not.toMatch(/sha256sum -c[^\n]*\|\| true/);
+
     for (const step of [publishPrStep, pushAndReportStep]) {
-      expect(step).toContain(resanitizeCall);
-      expect(step.indexOf(resanitizeCall)).toBeLessThan(
-        step.indexOf('credential."https://github.com".helper'),
-      );
-      // The staged copy's provenance holds at cp time only — RUNNER_TEMP
-      // is writable by that same branch code — so the invocation must
-      // verify the digest the staging step parked in GITHUB_OUTPUT
-      // (expression context, unreachable from a disk write), and it must
-      // do so BEFORE executing the script.
-      // Pin the WHOLE verify line, not just its presence: `|| true` or a
-      // swapped digest target would turn the tamper gate into a decorative
-      // no-op while presence/order assertions stayed green (both mutants
-      // executed in the round-3 review).
-      const verifyLine =
-        'echo "${RESANITIZE_SHA256}  ${RUNNER_TEMP}/resanitize-git-config.sh" | sha256sum -c - > /dev/null';
-      expect(step).toContain(verifyLine);
-      expect(step.indexOf(verifyLine)).toBeLessThan(
-        step.indexOf(resanitizeCall),
-      );
-      expect(step).not.toMatch(/sha256sum -c[^\n]*\|\| true/);
-      expect(step).toContain(
-        "RESANITIZE_SHA256: '${{ steps.stage.outputs.resanitize_sha256 }}'",
-      );
-      // Full env-channel closure, not just GIT_CONFIG_COUNT: GITHUB_ENV can
-      // inject any git env knob, and several outrank file config — the step
-      // strips them and redirects the file scopes to a throwaway (as the
-      // gates do), so a concurrent job's ~/.gitconfig rewrite and an
-      // env-planted GIT_SSL_NO_VERIFY/GIT_EXEC_PATH/GIT_DIR all miss.
       expect(step).toContain('export GIT_CONFIG_COUNT=0');
       expect(step).toContain('export GIT_CONFIG_SYSTEM=/dev/null');
-      // Unpredictable throwaway (mktemp), not a fixed literal a same-user
-      // watcher could re-plant into after the seed.
       expect(step).toContain(
-        'export GIT_CONFIG_GLOBAL="$(mktemp "${RUNNER_TEMP}/autofix-pat-gitconfig.XXXXXX")"',
+        'GIT_CONFIG_GLOBAL="$(mktemp "${RUNNER_TEMP}/autofix-pat-gitconfig.XXXXXX")"',
       );
-      // PATH is pinned to the staged trusted value and the preload channels
-      // dropped BEFORE anything runs — else a swapped git/sha256sum/bash
-      // defeats the digest gate itself; the full env-channel closure covers
-      // the file-scope redirects (GLOBAL/SYSTEM), the exec/transport knobs,
-      // and every repo-redirect twin (DIR/WORK_TREE/COMMON_DIR/object dirs).
-      expect(step).toContain('export PATH="${TRUSTED_PATH}"');
       expect(step).toMatch(/unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH/);
       for (const v of [
         'GIT_SSL_NO_VERIFY',
@@ -590,25 +580,19 @@ describe('qwen-autofix workflow', () => {
         expect(step).toMatch(new RegExp(`unset[\\s\\S]*?\\b${v}\\b`));
       }
     }
-    // The three PAT hermetic preambles (both pushes AND Prepare) are
-    // identical (only their comment twin-names differ, stripped here): a
-    // hardening applied to one PAT git site but not the others re-opens the
-    // class on the stale side. Anchored from `export PATH` so the whole
-    // preamble — PATH pin, LD/env strip, mktemp redirect — is compared.
+    expect(pushAndReportStep).toContain('export PATH="${TRUSTED_PATH}"');
+    // The in-job PAT hermetic preambles in review-address (Push and report
+    // and Prepare) remain identical.
     const patBlockOf = (step) =>
       step
         .match(
           /export PATH="\$\{TRUSTED_PATH\}"\n\s*unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH \\[\s\S]*?git config --file "\$\{GIT_CONFIG_GLOBAL\}" safe\.directory "\$\(pwd\)"/,
         )?.[0]
         .replace(/\s+/g, ' ');
-    expect(patBlockOf(publishPrStep)).toBeTruthy();
-    expect(patBlockOf(pushAndReportStep)).toBe(patBlockOf(publishPrStep));
-    expect(patBlockOf(prepareStep)).toBe(patBlockOf(publishPrStep));
-    // Each PAT step carries the trusted-PATH env wiring. post_status's
-    // covers the step's own externals AND seeds the heartbeat loop's pin:
-    // the loop re-pins its tick PATH from this capture (af-149).
+    expect(patBlockOf(pushAndReportStep)).toBeTruthy();
+    expect(patBlockOf(prepareStep)).toBe(patBlockOf(pushAndReportStep));
+    // Each in-job review-address PAT step carries the trusted-PATH env wiring.
     for (const step of [
-      publishPrStep,
       pushAndReportStep,
       prepareStep,
       postStatusCommentStep,
@@ -617,20 +601,10 @@ describe('qwen-autofix workflow', () => {
         "TRUSTED_PATH: '${{ steps.stage.outputs.trusted_path }}'",
       );
     }
-    // The staging steps record the trusted PATH before any branch code runs.
-    expect(workflow.match(/trusted_path=\$\{PATH\}/g) ?? []).toHaveLength(2);
-    // gh's own env channels are pinned/stripped BEFORE the first gh call in
-    // each PAT step, so a $GITHUB_ENV-planted GH_HOST cannot reroute the
-    // identity check and a planted GH_TOKEN cannot outrank the inline one.
-    // The scan lane shares the persistent pool with those PAT steps
-    // (af-148), so route and review-scan carry the same reroute hardening
-    // in the same loop — one preamble shape, one edit site: a planted
-    // ~/.config/gh there would send the scan's CI_DEV_BOT_PAT or route's
-    // collaborator-permission lookups into a local socket. The command
-    // lane joins that pool for the same reason and pays the same price
-    // (af-163): its identity check is what gates the label write.
+    // review-address's staging step records the trusted PATH before PR checkout.
+    expect(workflow.match(/trusted_path=\$\{PATH\}/g) ?? []).toHaveLength(1);
     for (const [step, firstGh, configMint] of [
-      [publishPrStep, 'GH_TOKEN="${GITHUB_TOKEN}" gh api user', 'export'],
+      [publishPrStep, 'GH_TOKEN="${GITHUB_TOKEN}" gh api user', 'guarded'],
       [pushAndReportStep, 'GH_TOKEN="${GITHUB_TOKEN}" gh api user', 'export'],
       [prepareStep, 'PR_LIVE="$(gh pr view', 'export'],
       // The heartbeat's step: deep-link lookup, comment upsert, and the
@@ -901,15 +875,16 @@ describe('qwen-autofix workflow', () => {
     expect(resanitizeScript).toContain(
       'rm -f "${GIT_DIR_PATH}/commondir" "${GIT_DIR_PATH}/shallow"',
     );
-    // Both staging steps stage the script and record its digest.
+    // review-address still stages resanitize-git-config.sh for its in-job
+    // PAT push (issue-autofix's Publish PR now runs in a clean bare-repo job).
     expect(
       workflow.match(
         /cp \.github\/scripts\/resanitize-git-config\.sh "\$\{RUNNER_TEMP\}\/resanitize-git-config\.sh"/g,
       ) ?? [],
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     expect(
       workflow.match(/resanitize_sha256=\$\(sha256sum /g) ?? [],
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     // Every one-shot credential helper leads with an empty-helper reset:
     // helpers run in config order and the FIRST to answer wins, so without
     // the reset a helper planted at any earlier scope sees the request
@@ -927,7 +902,7 @@ describe('qwen-autofix workflow', () => {
       workflowWithScripts.match(
         /-c http\.sslVerify=true (?:-c [^\n]*?)?-c credential\.helper= -c credential\."https:\/\/github\.com"\.helper=/g,
       ) ?? [];
-    expect(helperSites).toHaveLength(3);
+    expect(helperSites).toHaveLength(4);
     expect(resetSites).toHaveLength(helperSites.length);
     // The fork fetch is PAT-bearing too (its step env carries the PAT) and
     // is anonymous — a public repo's fork heads are public — so it leads
@@ -1269,8 +1244,6 @@ describe('qwen-autofix workflow', () => {
     // Both lists stay exact: an unrecognised site lands in `leaking` and
     // forces a recorded decision.
     const MINT = /mktemp[^\n]*autofix-gh-config\.XXXXXX/g;
-    const jobStarts = [...workflow.matchAll(/\n {2}([a-z][a-z0-9-]*):\n/g)];
-    const stepStarts = [...workflow.matchAll(/\n {6}- name: '([^']+)'/g)];
     const ownerOf = (starts, pos) => {
       let current = '(none)';
       for (const m of starts) {
@@ -1294,25 +1267,32 @@ describe('qwen-autofix workflow', () => {
         ? cleaned
         : leaking
       ).push(key);
-    // Workflow: the mint's own step is the region.
-    for (const m of workflow.matchAll(MINT)) {
-      const pos = m.index;
-      const before = stepStarts.filter((x) => x.index <= pos);
-      expect(
-        before.length,
-        `mint at ${pos} has no enclosing step`,
-      ).toBeGreaterThan(0);
-      const after = [...stepStarts, ...jobStarts]
-        .map((x) => x.index)
-        .filter((i) => i > pos);
-      record(
-        `${ownerOf(jobStarts, pos)} · ${ownerOf(stepStarts, pos)}`,
-        workflow.slice(
-          before[before.length - 1].index,
-          after.length ? Math.min(...after) : workflow.length,
-        ),
-        variableOf(workflow, pos),
-      );
+    // Workflow files: the mint's own step is the region.
+    for (const [prefix, src] of [
+      ['', workflow],
+      ['qwen-autofix-issue · ', issueWorkflow],
+    ]) {
+      const wfJobStarts = [...src.matchAll(/\n {2}([a-z][a-z0-9-]*):\n/g)];
+      const wfStepStarts = [...src.matchAll(/\n {6}- name: '([^']+)'/g)];
+      for (const m of src.matchAll(MINT)) {
+        const pos = m.index;
+        const before = wfStepStarts.filter((x) => x.index <= pos);
+        expect(
+          before.length,
+          `mint at ${prefix}${pos} has no enclosing step`,
+        ).toBeGreaterThan(0);
+        const after = [...wfStepStarts, ...wfJobStarts]
+          .map((x) => x.index)
+          .filter((i) => i > pos);
+        record(
+          `${prefix}${ownerOf(wfJobStarts, pos)} · ${ownerOf(wfStepStarts, pos)}`,
+          src.slice(
+            before[before.length - 1].index,
+            after.length ? Math.min(...after) : src.length,
+          ),
+          variableOf(src, pos),
+        );
+      }
     }
     // Scripts: discovered, not named. Each site owns the span up to the next
     // mint (or EOF) and is keyed by variable and form.
@@ -1343,12 +1323,16 @@ describe('qwen-autofix workflow', () => {
         'takeover-ack · Acknowledge takeover state change',
         'review-scan · Scan for PRs with new feedback',
         'review-address · Post autofix status comment',
+        'qwen-autofix-issue · scan · Check bot credentials',
+        'qwen-autofix-issue · claim · Read decision',
+        'qwen-autofix-issue · claim · Claim issue',
+        'qwen-autofix-issue · publish · Publish PR',
+        'qwen-autofix-issue · publish · Withdraw claim on failure',
         'autofix-status-heartbeat.sh · gh_config_dir guarded',
       ].sort(),
     );
     expect(leaking.sort()).toEqual(
       [
-        'issue-autofix · Publish PR',
         'review-address · Prepare branch and feedback',
         'review-address · Report dry-run / failure',
         'review-address · Finalize autofix status comment',
@@ -1467,15 +1451,18 @@ describe('qwen-autofix workflow', () => {
   });
 
   it('never invokes a local action before checkout', () => {
-    // A `uses: './...'` local action resolves from $GITHUB_WORKSPACE, so
-    // it only exists after a checkout — before one it fails on a clean
-    // runner and executes a leftover copy on a reused one.
-    for (const block of workflow.split(/\n {2}# ={6,}/)) {
-      const localUse = block.indexOf("uses: './");
-      if (localUse === -1) continue;
-      const checkout = block.indexOf("uses: 'actions/checkout");
-      expect(checkout).toBeGreaterThan(-1);
-      expect(localUse).toBeGreaterThan(checkout);
+    // A step-level `uses: './...'` local action resolves from $GITHUB_WORKSPACE,
+    // so it only exists after a checkout — before one it fails on a clean runner
+    // and executes a leftover copy on a reused one. Job-level reusable workflow
+    // calls (`    uses: './.github/workflows/...'`) are not step-level actions.
+    for (const src of [workflow, issueWorkflow]) {
+      for (const block of src.split(/\n {2}(?:# ={6,}|# -{6,})/)) {
+        const localStepMatch = /\n {6}(?:- | {2})uses: '\.\//.exec(block);
+        if (!localStepMatch) continue;
+        const checkout = block.indexOf("uses: 'actions/checkout");
+        expect(checkout).toBeGreaterThan(-1);
+        expect(localStepMatch.index).toBeGreaterThan(checkout);
+      }
     }
   });
 
@@ -1766,20 +1753,20 @@ describe('qwen-autofix workflow', () => {
       expect(step).not.toContain('Fix does not touch any package');
       expect(step).not.toContain('PR does not touch any package');
     }
-    // Both jobs must stage the trusted copy before any branch switch.
+    // Both verification jobs must stage the trusted copy before any branch switch.
     expect(
-      workflow.match(
+      allAutofixWorkflows.match(
         /cp \.github\/scripts\/check-settings-schema\.sh "\$\{RUNNER_TEMP\}\/check-settings-schema\.sh"/g,
       ) ?? [],
     ).toHaveLength(2);
     expect(
-      workflow.match(
+      allAutofixWorkflows.match(
         /cp \.github\/scripts\/check-autofix-contracts\.sh "\$\{RUNNER_TEMP\}\/check-autofix-contracts\.sh"/g,
       ) ?? [],
     ).toHaveLength(2);
     // The owning-package resolver is staged the same way, in the same steps.
     expect(
-      workflow.match(
+      allAutofixWorkflows.match(
         /cp \.github\/scripts\/resolve-owning-packages\.sh "\$\{RUNNER_TEMP\}\/resolve-owning-packages\.sh"/g,
       ) ?? [],
     ).toHaveLength(2);
@@ -1788,17 +1775,16 @@ describe('qwen-autofix workflow', () => {
         /cp \.github\/scripts\/run-autofix-review-verification\.sh "\$\{RUNNER_TEMP\}\/run-autofix-review-verification\.sh"/g,
       ) ?? [],
     ).toHaveLength(1);
-    // In the issue-autofix job the staging must happen BEFORE the verify gate's
-    // `git checkout "${BRANCH}"` (first occurrence in the file is the issue
-    // job's): the agent's commits can touch .github/scripts, so a post-checkout
-    // copy would stage the agent's version of the gate instead of the trusted
-    // base's. indexOf resolves to the issue job's staging (first occurrence).
+    // In the issue develop job the staging must happen BEFORE the verify gate's
+    // `git checkout "${BRANCH}"`: the agent's commits can touch .github/scripts,
+    // so a post-checkout copy would stage the agent's version of the gate instead
+    // of the trusted base's.
     expect(
-      workflow.indexOf("- name: 'Stage trusted schema gate'"),
+      issueDevelopJob.indexOf("- name: 'Stage trusted schema gate'"),
     ).toBeGreaterThanOrEqual(0);
     expect(
-      workflow.indexOf("- name: 'Stage trusted schema gate'"),
-    ).toBeLessThan(workflow.indexOf('git checkout "${BRANCH}"'));
+      issueDevelopJob.indexOf("- name: 'Stage trusted schema gate'"),
+    ).toBeLessThan(issueDevelopJob.indexOf('git checkout "${BRANCH}"'));
     // In the review-address job the staging must happen BEFORE the branch switch
     // ("Prepare branch and feedback" exists only in that job; the job's staging
     // step is the last occurrence of the staging step name in the file).
@@ -2152,12 +2138,12 @@ describe('qwen-autofix workflow', () => {
     // restores it remotely: the hosted fallback installs cold, because the
     // shared pnpm-store-cache action is a local `uses: './...'` step, which
     // 'pins the persistent-pool hygiene steps into every heavy job' forbids.
-    expect(nodeSetupSteps).toHaveLength(3);
+    expect(nodeSetupSteps).toHaveLength(4);
     for (const step of nodeSetupSteps) {
       expect(step).not.toMatch(/^\s*cache:/m);
     }
-    expect(workflow).not.toContain('actions/cache');
-    expect(workflow).not.toContain('pnpm-store-cache');
+    expect(allAutofixWorkflows).not.toContain('actions/cache');
+    expect(allAutofixWorkflows).not.toContain('pnpm-store-cache');
   });
 
   it('routes model credentials through the host-side docker-bridge proxy for all qwen subprocesses', () => {
@@ -2634,18 +2620,20 @@ describe('qwen-autofix workflow', () => {
   });
 
   it('pushes autofix branches without rewriting remote history', () => {
-    expect(workflow).not.toMatch(/\bgit push\b[^\n]*--force(?:-with-lease)?/);
+    expect(allAutofixWorkflows).not.toMatch(
+      /\bgit push\b[^\n]*--force(?:-with-lease)?/,
+    );
     // No bare -f / +refspec force forms either. (--no-verify is NOT a force
     // flag: it severs PR-controlled pre-push hooks from the PAT-bearing
     // step, paired with hooksPath=/dev/null right above each push.)
     // Any short-option CLUSTER containing f (-f, -uf, -qf …) counts as a
     // force flag; long options (--no-verify) start with -- and are exempt.
-    expect(workflow).not.toMatch(/\bgit push\b[^\n]* -[a-zA-Z]*f\b/);
-    expect(workflow).not.toMatch(/\bgit push\b[^\n]* \+\S/);
+    expect(allAutofixWorkflows).not.toMatch(/\bgit push\b[^\n]* -[a-zA-Z]*f\b/);
+    expect(allAutofixWorkflows).not.toMatch(/\bgit push\b[^\n]* \+\S/);
     // Same anchor as the dry-run: the publish push must carry the
     // host-scoped `git -c credential…` prefix, not a bare `git push`.
     expect(publishPrStep).toMatch(
-      /git -c http\.sslVerify=true -c credential\.helper= -c credential\."https:\/\/github\.com"\.helper=[^\n]*\n\s+push --no-verify "https:\/\/github\.com\/\$\{REPO\}\.git"/,
+      /git -C "\$\{PUSH_DIR\}" -c http\.sslVerify=true -c credential\.helper= -c credential\."https:\/\/github\.com"\.helper=[^\n]*\n\s+push --no-verify "https:\/\/github\.com\/\$\{REPO\}\.git"/,
     );
     // Neither PAT push may expose the token — not persisted to .git/config
     // (a `git remote set-url`) and not in the process argv (a token-bearing
@@ -2674,10 +2662,10 @@ describe('qwen-autofix workflow', () => {
     // AND both no-secret verification checkouts (convention: every host
     // checkout of an agent-writable branch severs hooks).
     expect(
-      `${workflowWithScripts}\n${reviewVerificationRunner}`.split(
-        'git config core.hooksPath /dev/null',
-      ).length - 1,
-    ).toBe(5);
+      `${workflowWithScripts}\n${reviewVerificationRunner}`.match(
+        /git (?:-C "\$\{PUSH_DIR\}" )?config core\.hooksPath \/dev\/null/g,
+      ) ?? [],
+    ).toHaveLength(5);
     expect(reviewVerificationRunner).toMatch(
       /git config core\.hooksPath \/dev\/null\ngit checkout "\$\{BRANCH\}"/,
     );
@@ -2759,9 +2747,10 @@ describe('qwen-autofix workflow', () => {
       'outcome=${OUTCOME:-unknown}${SUFFIX}',
     );
     expect(issueAutofixReportStep).not.toContain('outcome=${{ job.status }}');
-    expect(issueAutofixReportStep).toContain(
-      "needs.route.outputs.dry_run == 'true'",
+    expect(issueAutofixJob).toContain(
+      "dry_run: '${{ needs.route.outputs.dry_run }}'",
     );
+    expect(issueAutofixReportStep).toContain("inputs.dry_run == 'true'");
     expect(issueAutofixReportStep).toContain('failure()');
     expect(issueAutofixReportStep).toContain("echo '```'");
     for (const filename of [

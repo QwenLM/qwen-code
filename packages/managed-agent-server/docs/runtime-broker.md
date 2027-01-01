@@ -217,7 +217,9 @@ processes are gone, that the container cannot be resumed, and that nothing will
 start again under this identity. Keep giving the same answer as long as the
 Broker asks. A wrong record lets two Workers write to the same files. Calls
 without a result become `ABANDONED` and never run again, and the next acquire
-starts a new container. See the
+starts a new container. The Broker refuses other requests to the terminated
+generation with `503 runtime_broker_runtime_lost` and `details.terminated: true`.
+Without that mark, the same code is a loss that nobody confirmed. See the
 [design](../../../docs/design/2026-12-27-managed-external-worker-termination.md).
 
 Transient provider failures stay retryable against the same request and lease, so

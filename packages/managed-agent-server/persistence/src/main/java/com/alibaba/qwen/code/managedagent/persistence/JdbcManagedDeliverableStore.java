@@ -736,7 +736,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         Map<String, Object> row = rows.getFirst();
         String status = (String) row.get("status");
         if (row.get("deleted_at") != null || row.get("retired_at") != null
-                || "DELETED".equals(status) || "DELETING".equals(status)) {
+                || "DELETED".equals(status) || "DELETING".equals(status) || "IMPORTING".equals(status)) {
             throw new ManagedAgentException(404, "session_not_found",
                     "The Session was not found.");
         }

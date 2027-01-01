@@ -814,6 +814,7 @@ export class Turn {
     private readonly retractToolCallsOnRetry?: boolean,
     private readonly deliveredNotificationTurn?: boolean,
     private readonly onChannelSample?: LlmChatSendOptions['onChannelSample'],
+    private readonly reportAllHttpRetries?: boolean,
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -834,6 +835,7 @@ export class Turn {
       // (turnModelRound) leave it unset. The remaining fields stay conditional.
       const sendOptions = {
         ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
+        ...(this.reportAllHttpRetries ? { reportAllHttpRetries: true } : {}),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
         ...(this.isSessionTurn && this.onChannelSample
           ? { onChannelSample: this.onChannelSample }

@@ -5,16 +5,21 @@
  */
 
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { constants, createWriteStream } from 'node:fs';
 import {
+  access,
+  chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
   open,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
@@ -32,11 +37,25 @@ export type ManagedLocalDownloadFailureCategory =
   | 'verification'
   | 'filesystem';
 
+async function makeDirectoriesOwnerWritable(root: string): Promise<void> {
+  const info = await lstat(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (!info?.isDirectory()) return;
+  await chmod(root, info.mode | 0o700);
+  for (const entry of await readdir(root)) {
+    await makeDirectoriesOwnerWritable(path.join(root, entry));
+  }
+}
+
 export interface InstallManagedLocalRuntimeOptions {
   cliVersion?: string;
   protocolVersion?: number;
   expectedServerSha256?: string;
   devMode?: boolean;
+  bundledJre?: string;
+  verifyBeforePublish?: (directory: string) => Promise<void>;
 }
 
 export class ManagedLocalDownloadError extends Error {
@@ -70,6 +89,7 @@ type MirrorFailureKind =
   | 'forbidden'
   | 'network'
   | 'integrity'
+  | 'verification'
   | 'local';
 
 class MirrorAttemptError extends Error {
@@ -283,7 +303,17 @@ export async function installManagedLocalRuntime(
     const temporaryPrefix = `.${target}-download-`;
     for (const entry of await readdir(parent)) {
       if (entry.startsWith(temporaryPrefix)) {
-        await rm(path.join(parent, entry), { recursive: true, force: true });
+        const stale = path.join(parent, entry);
+        try {
+          await makeDirectoriesOwnerWritable(stale);
+          await rm(stale, { recursive: true, force: true });
+        } catch (error) {
+          writeStderrLine(
+            `Warning: failed to remove stale Managed runtime staging ${entry}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
     }
     const tag = encodeURIComponent(`v${runtimeVersion}`);
@@ -384,7 +414,7 @@ export async function installManagedLocalRuntime(
                 protocolVersion,
                 target,
                 javaMajor: 21,
-                javaSource: 'system',
+                javaSource: options?.bundledJre ? 'bundled' : 'system',
                 serverSha256: actual,
               },
               null,
@@ -392,6 +422,110 @@ export async function installManagedLocalRuntime(
             )}\n`,
             { mode: 0o600 },
           );
+          if (options?.bundledJre) {
+            let sourceRootReal: string;
+            try {
+              sourceRootReal = await realpath(options.bundledJre);
+            } catch (error) {
+              throw new MirrorAttemptError(
+                `Bundled Java source is unreadable: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+                'verification',
+              );
+            }
+            await cp(options.bundledJre, path.join(temporary, 'jre'), {
+              recursive: true,
+              dereference: true,
+              filter: async (file) => {
+                let linkInfo;
+                try {
+                  linkInfo = await lstat(file);
+                } catch (error) {
+                  throw new MirrorAttemptError(
+                    `Bundled Java entry is unreadable: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                    'verification',
+                  );
+                }
+                if (linkInfo.isSymbolicLink()) {
+                  let resolved: string;
+                  try {
+                    resolved = await realpath(file);
+                  } catch (error) {
+                    throw new MirrorAttemptError(
+                      `Bundled Java link cannot be resolved: ${
+                        error instanceof Error ? error.message : String(error)
+                      }`,
+                      'verification',
+                    );
+                  }
+                  if (
+                    resolved !== sourceRootReal &&
+                    !resolved.startsWith(`${sourceRootReal}${path.sep}`)
+                  ) {
+                    throw new MirrorAttemptError(
+                      'Bundled Java symlink escapes the runtime directory.',
+                      'verification',
+                    );
+                  }
+                }
+                let info;
+                try {
+                  info = await stat(file);
+                } catch (error) {
+                  throw new MirrorAttemptError(
+                    `Bundled Java entry is unreadable: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                    'verification',
+                  );
+                }
+                if (linkInfo.isSymbolicLink() && info.isDirectory()) {
+                  throw new MirrorAttemptError(
+                    'Bundled Java directory symlinks are not supported.',
+                    'verification',
+                  );
+                }
+                if (!info.isDirectory() && !info.isFile()) {
+                  throw new MirrorAttemptError(
+                    'Bundled Java requires regular files and directories.',
+                    'verification',
+                  );
+                }
+                try {
+                  await access(
+                    file,
+                    info.isDirectory()
+                      ? constants.R_OK | constants.X_OK
+                      : constants.R_OK,
+                  );
+                } catch (error) {
+                  throw new MirrorAttemptError(
+                    `Bundled Java entry is unreadable: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                    'verification',
+                  );
+                }
+                return true;
+              },
+            });
+            await makeDirectoriesOwnerWritable(path.join(temporary, 'jre'));
+          }
+          if (options?.verifyBeforePublish) {
+            try {
+              await options.verifyBeforePublish(temporary);
+            } catch (error) {
+              throw new MirrorAttemptError(
+                `Managed runtime verification failed: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+                'verification',
+              );
+            }
+          }
           await rename(temporary, directory);
         } catch (error) {
           throw toLocalError(error);
@@ -408,17 +542,29 @@ export async function installManagedLocalRuntime(
           isOssMirror,
           detail: `${sourceHost}: ${error instanceof Error ? error.message : String(error)}`,
         });
-        if (kind === 'local') {
+        if (kind === 'local' || kind === 'verification') {
           break;
         }
       } finally {
         if (temporary) {
-          await rm(temporary, { recursive: true, force: true });
+          try {
+            await makeDirectoriesOwnerWritable(temporary);
+            await rm(temporary, { recursive: true, force: true });
+          } catch (error) {
+            writeStderrLine(
+              `Warning: failed to clean Managed runtime staging directory: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
         }
       }
     }
     const details = failures.map((failure) => failure.detail).join(' ');
     const hasLocal = failures.some((failure) => failure.kind === 'local');
+    const hasVerification = failures.some(
+      (failure) => failure.kind === 'verification',
+    );
     const hasIntegrity = failures.some(
       (failure) => failure.kind === 'integrity',
     );
@@ -460,6 +606,12 @@ export async function installManagedLocalRuntime(
       raise(
         'filesystem',
         `${header} due to a local filesystem error (${details}). Check free disk space and directory permissions at ${path.dirname(directory)}, then retry.`,
+      );
+    }
+    if (hasVerification) {
+      raise(
+        'verification',
+        `${header}: runtime verification failed (${details}). No partial runtime was installed.`,
       );
     }
     if (hasIntegrity) {

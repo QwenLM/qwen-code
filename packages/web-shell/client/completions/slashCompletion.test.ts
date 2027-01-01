@@ -867,6 +867,42 @@ describe('getSlashCommandCompletionResult', () => {
     ).toEqual(['管理現有 subagents', '建立新的 subagent']);
   });
 
+  it('localizes /memory subcommand descriptions in Chinese', () => {
+    const commands: CommandInfo[] = [
+      { name: 'memory', description: 'Manage memory' },
+    ];
+    expect(
+      getSlashCommandCompletionResult(
+        '/memory sho',
+        11,
+        commands,
+        [],
+        'zh-CN',
+        getTranslator('zh-CN'),
+      )?.items.map((item) => item.detail),
+    ).toEqual(['查看记忆文件']);
+    expect(
+      getSlashCommandCompletionResult(
+        '/memory add',
+        11,
+        commands,
+        [],
+        'zh-CN',
+        getTranslator('zh-CN'),
+      )?.items.map((item) => item.detail),
+    ).toEqual(['新增记忆']);
+    expect(
+      getSlashCommandCompletionResult(
+        '/memory ref',
+        11,
+        commands,
+        [],
+        'zh-TW',
+        getTranslator('zh-TW'),
+      )?.items.map((item) => item.detail),
+    ).toEqual(['重新整理記憶檔案列表']);
+  });
+
   it('returns command-provided subcommands when no built-in tree exists', () => {
     const commands: CommandInfo[] = [
       {

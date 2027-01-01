@@ -120,6 +120,133 @@ function ephemeralFixture(
 }
 
 describe('startHostedEventIngest with ephemeral text deltas', () => {
+  it('can report a later busy retry once buffer pressure subsides', async () => {
+    const { buffer } = ephemeralFixture([]);
+    const seq = await buffer.append(
+      1,
+      MESSAGE_ID,
+      'x'.repeat(EPHEMERAL_DELTA_BUFFER_MAX_BYTES),
+    );
+    const wake = vi.fn();
+    const report = () =>
+      buffer.workspaceWait({ callId: 'a', name: 'edit' }, () => 1, wake);
+    expect(report()).toBeUndefined();
+    expect(wake).not.toHaveBeenCalled();
+    buffer.ack(seq, 1);
+    report()!();
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(buffer.hasStreamedMessage('workspace-mount')).toBe(false);
+  });
+
+  it('reserves both mount wait edges against later text appends', async () => {
+    const { buffer } = ephemeralFixture([]);
+    const call = { callId: 'a', name: 'edit' };
+    const edge = Buffer.byteLength(
+      JSON.stringify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: call.callId,
+        name: call.name,
+        status: 'pending',
+      }),
+    );
+    await buffer.append(
+      1,
+      MESSAGE_ID,
+      'x'.repeat(EPHEMERAL_DELTA_BUFFER_MAX_BYTES - 2 * edge),
+    );
+    const finish = buffer.workspaceWait(
+      call,
+      () => 1,
+      () => {},
+    );
+    expect(finish).toBeDefined();
+    let appended = false;
+    const overflow = buffer.append(1, 'overflow', 'y'.repeat(edge)).then(() => {
+      appended = true;
+    });
+    await Promise.resolve();
+    expect(appended).toBe(false);
+    finish!();
+    expect(buffer.bufferedBytes).toBe(EPHEMERAL_DELTA_BUFFER_MAX_BYTES);
+    buffer.ack(3, 1);
+    await overflow;
+    expect(appended).toBe(true);
+    expect(buffer.bufferedBytes).toBe(edge);
+    buffer.close();
+  });
+
+  it('clears a persisted mount wait with a wait-only update', async () => {
+    const { buffer, requests, start } = ephemeralFixture([]);
+    const handle = start();
+    try {
+      const call = { callId: 'call:1', name: 'task_create' };
+      buffer.workspaceWaitResolved(
+        call,
+        () => 0,
+        () => handle.wake(),
+      );
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]!.events).toEqual([
+        expect.objectContaining({
+          deltaSeq: 1,
+          type: 'session_update',
+          promptId: PROMPT_ID,
+          data: {
+            sessionId: SESSION_ID,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: call.callId,
+              name: call.name,
+              status: 'pending',
+            },
+          },
+        }),
+      ]);
+    } finally {
+      await handle.park();
+    }
+  });
+
+  it('delivers mount wait edges as updates to the same call without its arguments', async () => {
+    const { buffer, requests, start } = ephemeralFixture([]);
+    const handle = start();
+    try {
+      const call = {
+        callId: 'call:1',
+        name: 'read_file',
+        args: { path: 'private' },
+      };
+      const finish = buffer.workspaceWait(
+        call,
+        () => 0,
+        () => handle.wake(),
+      );
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      finish!();
+      await vi.waitFor(() => expect(requests).toHaveLength(2));
+      for (const [index, status] of ['queued', 'pending'].entries()) {
+        expect(requests[index].events).toEqual([
+          expect.objectContaining({
+            deltaSeq: index + 1,
+            type: 'session_update',
+            promptId: PROMPT_ID,
+            data: {
+              sessionId: SESSION_ID,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: call.callId,
+                name: call.name,
+                status,
+              },
+            },
+          }),
+        ]);
+      }
+    } finally {
+      await handle.park();
+    }
+  });
+
   it('interleaves anchored ephemeral deltas with durable tool and terminal events in causal order', async () => {
     const durableEvents: Array<{
       sequence: number;

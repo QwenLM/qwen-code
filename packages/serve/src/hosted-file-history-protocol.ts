@@ -94,6 +94,8 @@ export function parseHostedFileHistoryState(
 export interface HostedFileHistoryRecord {
   schemaVersion: 1;
   state: HostedFileHistoryState;
+  /** The Runtime that made the last backups. */
+  runtimeBindingId?: string;
   pendingTurn: string | null;
   pendingMessageId?: string;
   pendingUndo: { requestId: string; promptId: string } | null;
@@ -118,6 +120,7 @@ export function parseHostedFileHistoryRecord(
     typeof record !== 'object' ||
     Array.isArray(record) ||
     record.schemaVersion !== 1 ||
+    !['string', 'undefined'].includes(typeof record.runtimeBindingId) ||
     !(record.pendingTurn === null || typeof record.pendingTurn === 'string') ||
     (record.pendingMessageId !== undefined &&
       (typeof record.pendingMessageId !== 'string' || !record.pendingTurn)) ||
@@ -192,6 +195,9 @@ export function parseHostedFileHistoryRecord(
   return {
     schemaVersion: 1,
     state,
+    ...(record.runtimeBindingId !== undefined
+      ? { runtimeBindingId: record.runtimeBindingId }
+      : {}),
     pendingTurn: record.pendingTurn,
     ...(record.pendingMessageId !== undefined
       ? { pendingMessageId: record.pendingMessageId }

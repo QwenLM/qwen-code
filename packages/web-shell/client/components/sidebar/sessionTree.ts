@@ -16,6 +16,7 @@ const STORAGE_PREFIX = 'qwen.web-shell.sidebar.session-tree-expanded:';
 export type SessionTreeChildStatus =
   | 'approval'
   | 'input'
+  | 'continuation'
   | 'error'
   | 'running'
   | 'unread'
@@ -27,9 +28,10 @@ const CHILD_STATUS_RANK: Record<
 > = {
   approval: 0,
   input: 1,
-  error: 2,
-  running: 3,
-  unread: 4,
+  continuation: 2,
+  error: 3,
+  running: 4,
+  unread: 5,
 };
 
 export interface SessionTreeOptions {

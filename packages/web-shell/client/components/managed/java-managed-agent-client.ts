@@ -38,6 +38,7 @@ import type {
 } from './git/changes/SessionChanges';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
+  ManagedAgentSessionSummary,
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
   ManagedWorkspaceFileSaveRequest,
@@ -92,6 +93,7 @@ export interface JavaAgentEnvironment {
   environmentId?: string;
   state?: string;
   errorCode?: string;
+  workerEnvironment?: ManagedAgentSessionSummary['workerEnvironment'] | null;
 }
 
 export type JavaAgentSession = Omit<
@@ -223,6 +225,7 @@ export class JavaManagedAgentHttpError extends Error {
     readonly serverMessage: string | undefined,
     readonly requestId?: string,
     readonly traceId?: string,
+    readonly removedWorkspaceId?: string,
   ) {
     super(serverMessage || `Managed Agent request failed (${status})`);
     this.name = 'JavaManagedAgentHttpError';
@@ -369,6 +372,23 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getWorkspaceOrder(
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post('/workspaces/order/query', {}, signal);
+  }
+
+  setWorkspaceOrder(
+    workspaceIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post(
+      '/workspaces/order/set',
+      { workspaceIds: [...workspaceIds] },
+      signal,
+    );
+  }
+
   bindSessionPr(
     request: {
       sessionId: string;
@@ -483,11 +503,64 @@ export class JavaManagedAgentClient {
     return { gitInspect: data['gitInspect'] };
   }
 
-  previewPrs(
+  async previewPrs(
     request: Schemas['WebShellPrPreviewRequest'],
     signal: AbortSignal,
   ): Promise<Schemas['WebShellPrPreview']> {
-    return this.post('/workspaces/github/prs/preview', request, signal);
+    const result = await this.post<Schemas['WebShellPrPreview']>(
+      '/workspaces/github/prs/preview',
+      request,
+      signal,
+    );
+    const MAX_DATE_MS = 8_640_000_000_000_000;
+    const negotiated = request.summaryCacheMode !== undefined;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      result.kind !== 'preview' ||
+      result.version !== 1 ||
+      typeof result.previewId !== 'string' ||
+      result.previewId.trim().length === 0 ||
+      typeof result.remainingMs !== 'number' ||
+      !Number.isSafeInteger(result.remainingMs) ||
+      result.remainingMs < 1 ||
+      result.remainingMs > 60_000 ||
+      typeof result.hasMore !== 'boolean' ||
+      !Array.isArray(result.rows)
+    ) {
+      throw new Error('Invalid PR preview response');
+    }
+    if (
+      typeof result.observedAt !== 'number' ||
+      !Number.isSafeInteger(result.observedAt) ||
+      result.observedAt < 0 ||
+      result.observedAt > MAX_DATE_MS
+    ) {
+      throw new Error('Invalid PR preview observedAt');
+    }
+    if (negotiated) {
+      if (typeof result.fromCache !== 'boolean') {
+        throw new Error('Invalid PR preview cache metadata');
+      }
+      if (result.fromCache) {
+        if (
+          typeof result.cachedAt !== 'number' ||
+          !Number.isSafeInteger(result.cachedAt) ||
+          result.cachedAt <= 0 ||
+          result.cachedAt > MAX_DATE_MS
+        ) {
+          throw new Error('Invalid PR preview cachedAt');
+        }
+      } else if ('cachedAt' in result && result.cachedAt !== undefined) {
+        throw new Error('Unexpected PR preview cachedAt');
+      }
+    } else if (
+      ('fromCache' in result && result.fromCache !== undefined) ||
+      ('cachedAt' in result && result.cachedAt !== undefined)
+    ) {
+      throw new Error('Unexpected PR preview cache metadata');
+    }
+    return result;
   }
 
   previewChecks(
@@ -685,6 +758,52 @@ export class JavaManagedAgentClient {
     );
   }
 
+  listRemovedWorkspaces(
+    request: Schemas['WebShellWorkspaceRemovedQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellWorkspaceRemovedQueryResult']>(
+      '/workspaces/removed/query',
+      request,
+      signal,
+    );
+  }
+
+  async restoreWorkspace(
+    request: Schemas['WebShellWorkspaceRestoreRequest'],
+    signal?: AbortSignal,
+  ) {
+    const item = await this.post<Schemas['WebShellWorkspace']>(
+      '/workspaces/restore',
+      request,
+      signal,
+    );
+    if (item.workspaceId !== request.workspaceId || item.state !== 'active')
+      throw new Error('Workspace restoration not confirmed');
+    return item;
+  }
+
+  async renameWorkspace(workspaceId: string, displayName: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/rename',
+      {
+        workspaceId,
+        displayName,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace rename not confirmed');
+  }
+
+  async removeWorkspace(workspaceId: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/remove',
+      {
+        workspaceId,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace removal not confirmed');
+  }
+
   createWorkspace(
     request: Schemas['WebShellWorkspaceCreateRequest'],
     signal?: AbortSignal,
@@ -763,8 +882,13 @@ export class JavaManagedAgentClient {
   getSessionOptions(
     agentId: string,
     signal?: AbortSignal,
+    workspaceId?: string,
   ): Promise<Schemas['WebShellSessionOptions']> {
-    return this.post('/session-options/query', { agentId }, signal);
+    return this.post(
+      '/session-options/query',
+      { agentId, workspaceId },
+      signal,
+    );
   }
 
   lifecycleCommand(
@@ -2154,6 +2278,7 @@ async function toHttpError(
   let message: string | undefined;
   let requestId = response.headers.get('x-request-id')?.trim() || undefined;
   let traceId = response.headers.get('x-trace-id')?.trim() || undefined;
+  let removedWorkspaceId: string | undefined;
   try {
     const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
@@ -2162,6 +2287,8 @@ async function toHttpError(
         const fields = error as Record<string, unknown>;
         if (typeof fields['code'] === 'string') code = fields['code'];
         if (typeof fields['message'] === 'string') message = fields['message'];
+        if (typeof fields['removedWorkspaceId'] === 'string')
+          removedWorkspaceId = fields['removedWorkspaceId'];
         if (typeof fields['request_id'] === 'string')
           requestId = fields['request_id'].trim() || undefined;
         if (typeof fields['trace_id'] === 'string')
@@ -2177,6 +2304,7 @@ async function toHttpError(
     message,
     requestId,
     traceId,
+    removedWorkspaceId,
   );
 }
 

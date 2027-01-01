@@ -29,6 +29,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   SESSION_PR_URL_MAX_LENGTH,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
@@ -36,8 +37,6 @@ import {
   MAX_SUB_SESSION_QUERY_TASK_IDS,
   MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
   MAX_SUB_SESSION_TASK_ID_CHARS,
-  isValidSubSessionBaseRef,
-  mergeSubSessionDependencies,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
   hasOwnMetaKey,
@@ -56,7 +55,10 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
-import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
+import {
+  rememberAdvertisedSessionState,
+  withEffortInitialSelection,
+} from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -64,7 +66,9 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { LiveSpeakToUserResult } from '@qwen-code/acp-protocol/child/families/live.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { SessionAccessResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type * as subSessions from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import {
   MAX_SCHEDULED_TASK_CRON_CHARS,
@@ -134,6 +138,10 @@ import { isValidExternalToolGuardDenialReason } from './permission/externalToolG
 import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
 import { PlanSubSessionApprovals } from './plan-sub-session.js';
 import {
+  parseCompletionNotice,
+  parseWorktreeStack,
+} from './sub-session-launch-params.js';
+import {
   isActiveDesktopProjectPrompt,
   prepareDesktopProjectPermission,
 } from './desktop-project-permission.js';
@@ -148,7 +156,9 @@ import type {
   CreateSubSessionHandler,
   CurrentSessionScheduledTaskCreateHandler,
   ExternalToolGuardHandler,
+  ExternalToolGuardPrepareResult,
   LiveScreenContextCaptureHandler,
+  LiveScreenContextCaptureResult,
   LiveSpeakToUserHandler,
   LiveTaskToolRequestHandler,
   ResolveSubSessionWorkspaceHandler,
@@ -160,7 +170,6 @@ import {
   LIVE_TASK_TOOL_NAMES,
   MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS,
   MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS,
-  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_NAME_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
   MAX_SUB_SESSION_PROMPT_CHARS,
@@ -358,7 +367,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeExternalToolGuardResult(
   value: unknown,
-): Record<string, unknown> {
+): ExternalToolGuardPrepareResult {
   if (!isRecord(value)) {
     throw new Error('External tool guard handler returned an invalid result.');
   }
@@ -802,6 +811,7 @@ export interface BridgeClientSessionEntry {
   sendNowAfterDrains?: () => void;
   /** Tail of the session's prompt FIFO, including prompts not yet dispatched. */
   promptQueue?: Promise<void>;
+  hasAdmittedPrompt?: boolean;
   /**
    * True while a child-driven Goal turn is running. Set by the
    * `_qwencode/start_turn` notification and cleared by the matching
@@ -1439,10 +1449,10 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (entry && params.update.sessionUpdate === 'config_option_update') {
-      rememberAdvertisedSessionState(entry, params.update);
-    }
     const update = params.update;
+    if (entry && update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, update);
+    }
     if (
       entry &&
       update.sessionUpdate === 'tool_call_update' &&
@@ -1600,7 +1610,10 @@ export class BridgeClient implements Client {
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
     frames.push({
       type: 'session_update',
-      data: publishParams,
+      data: withEffortInitialSelection(
+        publishParams,
+        source === 'live' && entry?.hasAdmittedPrompt === false,
+      ),
       ...turn,
       ...(serverTimestamp !== undefined ? { _meta: { serverTimestamp } } : {}),
     });
@@ -1939,7 +1952,8 @@ export class BridgeClient implements Client {
         );
       }
       if (entry.sourceType === 'channel') return {};
-      return this.resolveSessionAccess?.(entry.workspaceCwd, directory) ?? {};
+      return (this.resolveSessionAccess?.(entry.workspaceCwd, directory) ??
+        {}) satisfies SessionAccessResult;
     }
     if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {
       const resolve = this.onResolveSubSessionWorkspace;
@@ -2337,7 +2351,7 @@ export class BridgeClient implements Client {
 
   private async handleExternalToolGuardPrepare(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<ExternalToolGuardPrepareResult> {
     if (!this.externalToolGuard) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.externalToolGuardPrepare,
@@ -2482,7 +2496,7 @@ export class BridgeClient implements Client {
 
   private async handleChannelDelivery(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<ChannelDeliveryHostResult> {
     if (!this.onChannelDelivery) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.channelDelivery,
@@ -2879,82 +2893,14 @@ export class BridgeClient implements Client {
         'Only new local, unscheduled sub-sessions support isolation: "worktree".',
       );
     }
-    const baseSessionId = params['baseSessionId'];
-    const baseRef = params['baseRef'];
-    const rawDependencies = params['dependsOnSessionIds'];
-    if (
-      (baseSessionId !== undefined ||
-        baseRef !== undefined ||
-        rawDependencies !== undefined) &&
-      isolation !== 'worktree'
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        '`baseSessionId`, `baseRef` and `dependsOnSessionIds` require isolation: "worktree".',
-      );
-    }
-    if (baseSessionId !== undefined && baseRef !== undefined) {
-      throw RequestError.invalidParams(
-        undefined,
-        '`baseSessionId` and `baseRef` are mutually exclusive',
-      );
-    }
-    if (
-      baseSessionId !== undefined &&
-      !isValidCronTaskRoutingId(baseSessionId)
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        `\`baseSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
-      );
-    }
-    if (baseRef !== undefined && !isValidSubSessionBaseRef(baseRef)) {
-      throw RequestError.invalidParams(
-        undefined,
-        '`baseRef` must be a single Git ref or commit SHA: no leading "-", no whitespace or control characters, and no "..", "@{" or "\\"',
-      );
-    }
-    let dependsOnSessionIds: string[] | undefined;
-    if (rawDependencies !== undefined) {
-      if (
-        !Array.isArray(rawDependencies) ||
-        rawDependencies.length === 0 ||
-        rawDependencies.length > MAX_SUB_SESSION_DEPENDENCIES
-      ) {
-        throw RequestError.invalidParams(
-          undefined,
-          `\`dependsOnSessionIds\` must be a non-empty array of at most ${MAX_SUB_SESSION_DEPENDENCIES} session ids`,
-        );
-      }
-      const ids: string[] = [];
-      for (const id of rawDependencies) {
-        if (!isValidCronTaskRoutingId(id)) {
-          throw RequestError.invalidParams(
-            undefined,
-            `\`dependsOnSessionIds\` entries must be non-empty strings of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
-          );
-        }
-        ids.push(id);
-      }
-      dependsOnSessionIds = ids;
-    }
-    const dependencies = mergeSubSessionDependencies(
-      dependsOnSessionIds,
-      typeof baseSessionId === 'string' ? baseSessionId : undefined,
-    );
-    if (dependencies && dependencies.length > MAX_SUB_SESSION_DEPENDENCIES) {
-      throw RequestError.invalidParams(
-        undefined,
-        `\`dependsOnSessionIds\` plus \`baseSessionId\` exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication`,
-      );
-    }
+    const stack = parseWorktreeStack(params);
+    const notice = parseCompletionNotice(params, source);
     const result = await this.onCreateSubSession({
       prompt,
       ...(isolation === 'worktree' ? { isolation } : {}),
-      ...(typeof baseSessionId === 'string' ? { baseSessionId } : {}),
-      ...(typeof baseRef === 'string' ? { baseRef } : {}),
-      ...(dependencies ? { dependsOnSessionIds: dependencies } : {}),
+      ...stack,
       completion,
+      ...notice,
       ...(typeof model === 'string' ? { model } : {}),
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
@@ -3245,7 +3191,7 @@ export class BridgeClient implements Client {
       ...(result.windowTitle ? { windowTitle: result.windowTitle } : {}),
       accessibilityText: result.accessibilityText,
       screenshotPath: result.screenshotPath,
-    };
+    } satisfies LiveScreenContextCaptureResult;
   }
 
   private async handleLiveTaskTool(
@@ -3284,7 +3230,7 @@ export class BridgeClient implements Client {
 
   private async handleLiveSpeakToUser(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<LiveSpeakToUserResult> {
     const handler = this.getLiveSpeakToUserHandler();
     if (!handler) {
       throw RequestError.methodNotFound(
@@ -3799,12 +3745,14 @@ export class BridgeClient implements Client {
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
       if (action === 'unbind' && entry.prs) {
-        const targetCanonical = canonicalSessionPrUrl(url);
+        const targetCanonical =
+          canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
         const next = entry.prs.filter(
           (p) =>
             !(
               p.number === number &&
-              canonicalSessionPrUrl(p.url) === targetCanonical
+              (canonicalDependencyBindingUrl(p.url) ??
+                canonicalSessionPrUrl(p.url)) === targetCanonical
             ),
         );
         if (next.length !== entry.prs.length) {

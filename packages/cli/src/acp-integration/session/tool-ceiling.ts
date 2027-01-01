@@ -15,17 +15,24 @@ import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type {
   RestrictedToolCeiling,
+  RestrictedTurnFailureCode,
   RestrictedTurnResult,
+  TurnModelOverride,
 } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { InvocationContextV1 } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { runReadOnlyWorkspacePrompt } from './restricted-readonly-tools.js';
+import {
+  classifyRestrictedTurnFailure,
+  parseTurnModelOverride,
+} from './turn-model-override.js';
 
 const KEY = 'qwen.toolCeiling';
 
 export interface RestrictedTurnCapture {
   promptId: string;
   ceiling?: RestrictedToolCeiling;
+  modelOverride?: TurnModelOverride;
   turnId?: string;
   generated?: boolean;
 }
@@ -48,7 +55,13 @@ export async function runRestrictedTurn(
   const { sessionId, promptId, text } = params;
   const hasCeilingKey = Object.hasOwn(params, 'ceiling');
   const rawCeiling = hasCeilingKey ? params['ceiling'] : 'deny-all-tools';
-  const expectedKeyCount = hasCeilingKey ? 6 : 5;
+  const hasModelOverrideKey = Object.hasOwn(params, 'modelOverride');
+  const parsedModelOverride =
+    hasModelOverrideKey && params['modelOverride'] !== undefined
+      ? parseTurnModelOverride(params['modelOverride'])
+      : undefined;
+  const expectedKeyCount =
+    5 + Number(hasCeilingKey) + Number(hasModelOverrideKey);
   if (
     typeof sessionId !== 'string' ||
     config?.getSessionId() !== sessionId ||
@@ -59,12 +72,23 @@ export async function runRestrictedTurn(
     !z.uuidv4().safeParse(promptId).success ||
     typeof text !== 'string' ||
     !isRestrictedToolCeiling(rawCeiling) ||
+    (hasModelOverrideKey &&
+      params['modelOverride'] !== undefined &&
+      parsedModelOverride === undefined) ||
     Object.keys(params).length !== expectedKeyCount
   ) {
     throw RequestError.invalidParams(undefined, 'Invalid restricted turn');
   }
-  const capture: RestrictedTurnCapture = { promptId, ceiling: rawCeiling };
+  const capture: RestrictedTurnCapture = {
+    promptId,
+    ceiling: rawCeiling,
+    ...(parsedModelOverride !== undefined
+      ? { modelOverride: parsedModelOverride }
+      : {}),
+  };
   let terminal: RestrictedTurnResult['terminal'] = 'error';
+  let failureCode: RestrictedTurnFailureCode | undefined;
+  let sideEffectFree = false;
   try {
     const result = await prompt(
       {
@@ -74,8 +98,10 @@ export async function runRestrictedTurn(
       },
       capture,
     );
-    if (result.stopReason === 'cancelled') terminal = 'cancelled';
-    else if (
+    if (result.stopReason === 'cancelled') {
+      terminal = 'cancelled';
+      sideEffectFree = !capture.generated && !capture.turnId;
+    } else if (
       result.stopReason === 'end_turn' &&
       capture.generated &&
       capture.turnId &&
@@ -87,14 +113,22 @@ export async function runRestrictedTurn(
         terminal = 'completed';
       }
     }
-  } catch {
+  } catch (error) {
     // Keep a failed native turn distinguishable from a lost ACP response.
+    if (!capture.generated && !capture.turnId) {
+      sideEffectFree = true;
+      failureCode = classifyRestrictedTurnFailure(error);
+    }
   }
   return {
     sessionId,
     promptId,
     turnId: capture.turnId,
     terminal,
+    ...(terminal === 'error' && failureCode !== undefined
+      ? { failureCode }
+      : {}),
+    ...(sideEffectFree ? { sideEffectFree: true } : {}),
   } satisfies RestrictedTurnResult;
 }
 
@@ -207,7 +241,8 @@ export async function runToolFreePrompt(
   capture: { restricted?: RestrictedTurnCapture; turnId?: string },
 ): Promise<PromptResponse> {
   const { restricted } = capture;
-  if (restricted) restricted.turnId = capture.turnId;
+  // A restricted attempt owns a recorded turn only after the first response,
+  // before any tool execution, history write or visible output.
   if (restricted?.ceiling === 'read-only-workspace') {
     return await runReadOnlyWorkspacePrompt(
       config,
@@ -228,7 +263,9 @@ export async function runToolFreePrompt(
     signal,
     model,
     promptId,
+    !!restricted?.modelOverride,
   );
+  if (restricted) restricted.turnId = promptId;
   if (signal.aborted) return { stopReason: 'cancelled' };
   if (
     response.providerCompletion?.toolCallOutput ||

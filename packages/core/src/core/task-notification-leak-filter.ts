@@ -15,14 +15,21 @@ import { sameResponsesMessage } from '../utils/responses-message.js';
 // Covers all in-tree producers (create-sub-session 32 KiB, hosted-child-agent-session 48 KiB).
 const MAX_HOLD_CHARS = 48 * 1024;
 const MAX_LINE_HEAD_CHARS = 128;
+// Known notification tags with attributes (e.g. `<sent-message session="..."
+// workspace="..." task-id="...">`) routinely exceed 128 chars before `>`.
+const MAX_OPEN_TAG_HEAD_CHARS = 4 * 1024;
 
 // ponytail: only match 0-3 leading spaces so 4-space CommonMark indented code
 // blocks and blockquote (`>`) examples are preserved without a Markdown parser.
 const FULL_OPEN_RE = /^ {0,3}(?:user)?<task-notification(?:\s[^<>]*)?>/i;
 const NOTIFICATION_FIELDS =
-  'task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective';
+  'task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|signal|completed-at|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|agent_count|agents_done|agents_error|agents_skipped|agents_empty_result|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|sent-message|delivery-delay-ms|delivery-note|teammate|workspace|plan-approval-request|agent-id|event|note|worktree|worktreePath|worktreeBranch|untrusted_objective';
 const ORPHAN_START_RE = new RegExp(
   `^ {0,3}<(\\/?)(${NOTIFICATION_FIELDS})(?:\\s[^>]*)?>`,
+  'i',
+);
+const KNOWN_OPEN_TAG_PREFIX_RE = new RegExp(
+  `^ {0,3}(?:(?:user)?<task-notification|<\\/?(?:${NOTIFICATION_FIELDS}))\\s[^\\n>]*$`,
   'i',
 );
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
@@ -472,7 +479,9 @@ export class TaskNotificationLeakFilter {
           !isFinal &&
           nl === -1 &&
           /^ {0,3}(?:user)?<[^\n>]*$/i.test(combined) &&
-          combined.length < MAX_LINE_HEAD_CHARS
+          (combined.length < MAX_LINE_HEAD_CHARS ||
+            (combined.length < MAX_OPEN_TAG_HEAD_CHARS &&
+              KNOWN_OPEN_TAG_PREFIX_RE.test(combined)))
         ) {
           this.lineHead = combined;
           queue = '';

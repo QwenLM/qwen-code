@@ -78,6 +78,7 @@ class ManagedSchemaTest {
             Map.entry("ma_channel_segment", List.of("tenant_id", "channel_id", "delivery_id", "segment_id")),
             Map.entry("ma_schedule", List.of("tenant_id", "schedule_id")),
             Map.entry("ma_schedule_occurrence", List.of("tenant_id", "schedule_id", "occurrence_key")),
+            Map.entry("ma_automation_scheduler", List.of("node_id")),
             Map.entry("ma_session_worktree", List.of("tenant_id", "session_id")),
             Map.entry("ma_client_files_binding", List.of("tenant_id", "session_id")),
             Map.entry("ma_client_files_request", List.of("tenant_id", "session_id", "binding_generation", "request_id")),
@@ -107,7 +108,10 @@ class ManagedSchemaTest {
             Map.entry("ma_ops_harness_drain", List.of("instance_id")),
             Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")),
             Map.entry("ma_workspace_git_journal", List.of("operation_id")),
-            Map.entry("ma_model_catalog", List.of("tenant_id")));
+            Map.entry("ma_model_catalog", List.of("tenant_id")),
+            Map.entry("ma_clone_gate", List.of("domain_id")),
+            Map.entry("ma_clone_claim", List.of("generation")),
+            Map.entry("ma_actor_workspace_order", List.of("tenant_id", "actor_key")));
 
     @Test
     void journalPackRangesRemainUniqueUntilRetired() throws Exception {
@@ -238,7 +242,7 @@ class ManagedSchemaTest {
     void preservesSessionAndTurnModelsAcrossRestart() throws Exception {
         DataSource source = source();
         ManagedSchema.initialize(source);
-        assertEquals(16, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             statement.execute("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                     + " VALUES ('tenant','session','qwen-code',1,1)");
@@ -247,7 +251,7 @@ class ManagedSchemaTest {
                     + "'prompt','[]','digest','COMPLETED',1,1)");
         }
         ManagedSchema.initialize(source);
-        assertEquals(16, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,"
                     + "is_model_config_reasoning,is_ask_user_question_enabled,model_context_window,"
@@ -287,6 +291,11 @@ class ManagedSchemaTest {
                     + "model_context_window=32768,model_reasoning_efforts='low,high',is_host_catalog_model=1");
             statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1,reasoning_effort='high',"
                     + "model_context_window=32768,model_reasoning_efforts='low,high',is_host_catalog_model=1");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='none'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='none'"));
+            statement.execute("UPDATE ma_session SET reasoning_effort='none',"
+                    + "model_reasoning='{\"profile\":\"openai-effort\"}',model_grant_actor_key='actor'");
+            statement.execute("UPDATE ma_turn SET reasoning_effort='none',model_reasoning='{}'");
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='extreme'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='extreme'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_context_window=0"));
@@ -314,7 +323,7 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         ManagedSchema.initialize(source);
         ManagedSchema.validate(source);
-        assertEquals(16, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection()) {
             assertEquals(
                     ManagedSchemaContract.TABLES, ManagedSchemaCatalog.tables(connection).keySet());
@@ -330,7 +339,7 @@ class ManagedSchemaTest {
             receipt(connection, "workspace", "WORKSPACE_CREATE");
         }
         ManagedSchema.initialize(source);
-        assertEquals(16, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT COUNT(*) FROM ma_request_receipt")) {
                 assertTrue(row.next());

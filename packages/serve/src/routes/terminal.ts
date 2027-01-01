@@ -353,6 +353,7 @@ export function createTerminalWsHandler(
             type: 'snapshot',
             replay: !created,
             handlesPrimaryDa: snapshot.handlesPrimaryDa === true,
+            exited: snapshot.exited === true,
           });
           replaySent = sendOutput(ws, snapshot.output);
           if (replaySent) {
@@ -387,6 +388,7 @@ export function createTerminalWsHandler(
         type: 'snapshot',
         replay: !created,
         handlesPrimaryDa: snapshot.handlesPrimaryDa === true,
+        exited: snapshot.exited === true,
       });
       if (!sendOutput(ws, snapshot.output)) {
         cleanup();

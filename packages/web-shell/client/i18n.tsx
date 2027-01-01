@@ -25,6 +25,7 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { WORKSPACE_TOOL_SCOPE_MESSAGES_EN } from './components/workspace-tool-scope-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
@@ -53,6 +54,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_EN } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_EN } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
@@ -66,6 +68,7 @@ import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_EN } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_EN } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_EN } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -99,6 +102,8 @@ export {
 export type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 export type Messages = Record<string, MessageValue>;
 
@@ -367,8 +372,12 @@ const EN: Messages = {
     'Showing top matches. Refine your search to see more.',
   'managed.prompt': 'Message the managed agent',
   'managed.queue.title': 'Queued messages',
+  'managed.queue.pausedTitle': 'Message queue · Paused',
+  'managed.queue.emptyPausedNotice':
+    'No messages queued. New messages will stay paused in the queue until you resume it.',
   'managed.queue.paused': 'Paused',
   'managed.queue.resume': 'Continue sending',
+  'managed.queue.resumeEmpty': 'Resume queue',
   'managed.queue.edit': 'Edit',
   'managed.queue.withdraw': 'Withdraw',
   'managed.queue.discard': 'Discard from queue',
@@ -1401,6 +1410,8 @@ const EN: Messages = {
           'Auto mode could not classify consecutive actions. Review this action manually.',
         'approval.autoMode.classifier_unavailable': (vars) =>
           `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+        'approval.autoMode.plan_classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually.`,
       }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
@@ -1749,7 +1760,7 @@ const EN: Messages = {
 
 The main session is waiting for me to answer the questions above. I want to understand the details before answering. Read the relevant code and context first. Base every claim on what you verify, and mark anything unverified.
 
-Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html), then reply with its path and a one-sentence summary.`,
+Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html). Files under .qwen/tmp/ are not registered as session artifacts automatically, so after saving, call the record_artifact tool with a short title, kind html, and workspacePath set to the saved file; the page then appears as a turn-output card with a Preview action. Finally reply with the file path and a one-sentence summary.`,
   'askUser.multiHint': 'multiple choice',
   'askUser.recommended': 'Recommended',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} questions`,
@@ -2439,8 +2450,26 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workflowRuns.run': 'Run',
   'workflowRuns.starting': 'Starting…',
   'workflowRuns.runNamed': (v) => `Run ${v?.['name'] ?? ''}`,
-  'workflowRuns.startFailed':
-    'The saved workflow could not be started. Refresh and try again.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'workflowRuns.startFailed':
+          'No start was confirmed. Refresh the saved list, check workspace trust and look for an existing run.',
+        'workflowRuns.startInvalid':
+          'The workflow failed validation. Check its definition and inputs.',
+        'workflowRuns.startBusy':
+          'The session or service is busy. Wait for the current work to finish, then refresh.',
+        'workflowRuns.startAccess':
+          'Access denied. Check your sign-in and workspace permissions.',
+        'workflowRuns.startSession':
+          'The session is unavailable. Reconnect or open a session in this project.',
+        'workflowRuns.startTimeout':
+          'The start request timed out. The workflow may have started. Refresh and check Running and History before starting again.',
+        'workflowRuns.startUnknown':
+          'We could not confirm the start. Check your connection, then refresh and check Running and History before starting again.',
+        'workflowRuns.startUnsupported':
+          'This session does not support workflow arguments. Reconnect and try again.',
+      }),
   'scheduledTasks.reference.extension': 'Extensions',
   'scheduledTasks.reference.skill': 'Skills',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -2956,6 +2985,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'artifact.selectionActionRephrasePrefix': 'Rephrase this: ',
       } satisfies Messages)),
   'terminal.title': 'Terminal',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'terminal.tabs.new': 'New terminal',
+        'terminal.tabs.rename': 'Rename terminal',
+        'terminal.tabs.close': 'Terminate and close',
+        'terminal.tabs.confirm':
+          'Terminate and close these terminals? Running commands may stop. Hide the panel instead to keep them running.',
+        'terminal.tabs.duplicateTitle':
+          'A terminal with this title already exists.',
+      } satisfies Messages)),
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
     `Process exited with code ${v?.exitCode ?? '?'}`,
@@ -3195,6 +3235,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.workspaceOrderError':
     'Could not load or save workspace order. Reload and try again.',
   'sidebar.workspaceReadOnly': 'read-only',
+  'sidebar.workspaceDiff': 'Diff',
   'sidebar.workspaceTrustToOpen': 'Trust this workspace to open the session.',
   'sidebar.addWorkspace': 'Add workspace',
   'sidebar.newWorkspace': 'New workspace',
@@ -3298,6 +3339,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workspaceDirectories.removeFailed': 'Could not remove the directory',
   'sidebar.removeWorkspace': 'Remove workspace',
   'sidebar.workspaceActions': 'Workspace actions',
+  'sidebar.workerWorkspaceActions': 'Worker workspace actions',
   'sidebar.renameWorkspace': 'Rename…',
   'sidebar.renameWorkspaceTitle': 'Rename workspace',
   'sidebar.workspaceNamePrompt': 'Display name',
@@ -3398,6 +3440,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'update.restarting': 'Restarting…',
   'update.readyTitle': (v) => `Update to v${v?.version} and restart`,
   'update.manualTitle': (v) => `Update to v${v?.version} (manual)`,
+  ...(typeof __QWEN_HTML_EXPORT__ === 'undefined'
+    ? {
+        'update.adoptTitle': (v: { version?: string } | undefined) =>
+          `Update to v${v?.version} (approval needed)`,
+        'update.retryTitle': (v: { version?: string } | undefined) =>
+          v?.version ? `Retry update to v${v.version}` : 'Retry update',
+        'update.adoptButton': 'Allow and prepare update',
+        'update.adoptHint':
+          'After the update, Local Managed will use the runtime from Qwen’s versioned cache. Your original runtime will not be modified.',
+      }
+    : {}),
   'update.manualHint':
     'This installation cannot be updated from the Web Shell. Update guidance:',
   'update.failed':
@@ -3877,6 +3930,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'shell.result.empty': 'No output',
   'shell.result.unavailable': 'Output is unavailable for this tool call.',
   'shell.result.exited': (v) => `Exited with code ${v?.code}`,
+  'shell.wait.title': 'Timed wait',
+  'shell.wait.planned': 'Planned',
+  'shell.wait.actual': 'Actual',
   'shell.card.aborted': 'Aborted',
   'shell.card.timedOut': 'Timed out',
   'shell.card.failed': 'Failed',
@@ -3944,11 +4000,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
   'prCommand.usage':
-    'Usage: /pr [number | url | ~number | unbind <number | url>]',
+    'Usage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+    'Invalid PR reference. Usage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -4685,6 +4741,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
   'toolName.exit_plan_mode': 'Confirm plan execution',
+  'plan.result.started': (v) =>
+    `Implementation started in [sub-session ${v?.id}](${v?.href}). This session remains in plan mode.`,
+  'plan.result.unconfirmed': (v) =>
+    `Could not confirm the sub-session launch: ${v?.reason} Remaining in plan mode. Check for a running sub-session before requesting approval again.`,
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -5518,7 +5578,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
-  'workflow.graph.notRecorded': 'No execution graph was saved for this run.',
+  'workflow.graph.notRecorded': 'No agent dispatch details available.',
   'workflow.inline.loading': 'Loading live workflow execution…',
   'workflow.inline.unavailable':
     'This workflow run is no longer available in the current session.',
@@ -5705,6 +5765,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
   'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.waited': actionCount('wait', 'Waited ', 'time'),
   'toolGroup.summary.otherTools': actionCount(
     'other call',
     'Called ',
@@ -6032,6 +6093,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.section.access': 'Access control',
   'channels.editor.section.access.description':
     'Configure direct-message and group access separately.',
+  'channels.editor.draftPreview': 'Draft preview',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'conflicts with Named tasks',
   'channels.editor.section.advanced': 'Advanced settings',
   'channels.editor.section.advanced.description':
     'Rarely changed tuning for connection, routing, and session behavior.',
@@ -6503,6 +6567,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `This channel stores a group entry that is not an object: ${v?.repositories ?? ''}. The daemon refuses every save while it is there, and the form has no row for it. Fix or remove that entry in settings.json, then reload the channel.`,
   'channels.editor.validation.invalidOption':
     "Remove values that aren't in the allowed list.",
+  'channels.editor.validation.requiresUserScope':
+    'Choose "By user" for conversation isolation or turn off "Named tasks".',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Enable "Deliver To PR-Bound Sessions" or remove the action templates.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Enable "Deliver To PR-Bound Sessions" to require an active watch.',
   'channels.editor.validation.repoFilterRequired':
@@ -6577,6 +6645,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...WORKSPACE_TOOL_SCOPE_MESSAGES_EN,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_EN,
   ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
@@ -6615,12 +6684,45 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WORKSPACE_PRS_S4_MESSAGES_EN,
+  ...SKILL_EDITOR_MESSAGES_EN,
   ...PR_PANEL_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
   ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'The server has reached its session or process limit. Check again when capacity is available.',
+        'worktreeRestore.untrusted':
+          'The workspace is not trusted. Verify the original directory and review its trust settings.',
+        'worktreeRestore.runtime':
+          'The workspace is not ready. Check its status before trying again.',
+        'worktreeRestore.unavailable':
+          'The snapshot cannot be restored. Refresh the session list and check snapshot availability in the original workspace.',
+        'worktreeRestore.busy':
+          'The session is busy. Wait for the current operation to finish, then refresh the session list.',
+        'worktreeRestore.overloaded':
+          'The server is overloaded. Check the session status again later.',
+        'worktreeRestore.unsupported':
+          'Snapshot restore is not supported here. Check the session in its original workspace.',
+        'worktreeRestore.workspace':
+          'The workspace no longer matches. Check the original workspace and session directory.',
+        'worktreeRestore.session':
+          'The session could not be uniquely located in the active list. Refresh the list and check archived sessions.',
+        'worktreeRestore.superseded':
+          'This worktree session was replaced by a newer session. Refresh the session list and open the replacement session.',
+        'worktreeRestore.checkout':
+          'The worktree is missing or inaccessible. Check the original directory and its permissions.',
+        'worktreeRestore.integrity':
+          'The worktree could not be verified. Check its ownership and metadata before making changes.',
+        'worktreeRestore.unknown':
+          'Could not confirm snapshot restoration. Check the connection and refresh the session list before retrying.',
+        'worktreeRestore.openFailed':
+          'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
@@ -6628,6 +6730,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...PORTABLE_SESSION_MESSAGES_EN,
   ...GOAL_STAGES_MESSAGES_EN,
   ...TEAM_PANEL_MESSAGES_EN,
+  ...SWARM_PANEL_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,

@@ -17,7 +17,7 @@ import java.util.function.BiFunction;
 @Profile("managed-local")
 public class ManagedLocalResources {
     private static final String INVENTORY = """
-            SELECT b.binding_id, b.runtime_generation, b.workspace_id, w.display_name,
+            SELECT b.binding_id, b.runtime_generation, b.workspace_id, w.display_name, b.provisioner_kind,
                    b.binding_state, b.last_active_at, r.last_active_at AS session_activity,
                    s.session_id, s.title, b.provision_request_id,
                    CASE WHEN b.provisioner_kind = 'local-process' AND b.binding_state = 'READY'
@@ -63,6 +63,9 @@ public class ManagedLocalResources {
                     item.put("workspaceId", workspace);
                     item.put("workspaceName", name == null ? workspace : name);
                     item.put("state", "RELEASED".equals(rows.getString("binding_state")) ? "retired" : "unknown");
+                    if ("external-workspace".equals(rows.getString("provisioner_kind"))) {
+                        item.put("external", true);
+                    }
                     String handle = rows.getString("local_handle");
                     if (handle != null) {
                         Long pid = processLookup.apply(rows.getString("provision_request_id"), handle);

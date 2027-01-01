@@ -31,6 +31,10 @@ import {
   ManagedToolInvalidError,
   ManagedToolUnavailableError,
 } from './managed-runtime-tool-executor.js';
+import {
+  admitsShellEnvironmentMarker,
+  advertiseShellEnvironment,
+} from './managed-runtime-tool-routes.js';
 import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-route-definitions.js';
 export { MANAGED_RUNTIME_TOOL_V4_ROUTES };
 
@@ -85,6 +89,7 @@ export function registerManagedRuntimeToolV4Routes(
     app.post(
       route.path,
       managedRuntimeNoStore,
+      advertiseShellEnvironment,
       authorizeManagedRuntime(identity),
       nameManagedRuntimeIncarnation(identity),
       managedRuntimeJsonBody(route.requestBodyLimitBytes),
@@ -99,7 +104,12 @@ export function registerManagedRuntimeToolV4Routes(
           'executionProtocol',
           'reference',
           ...(execute
-            ? ['toolName', 'input', ...(mode === 3 ? ['capture'] : [])]
+            ? [
+                'toolName',
+                'input',
+                'shellEnvironment',
+                ...(mode === 3 ? ['capture'] : []),
+              ]
             : []),
           ...(acknowledge
             ? ['resultDigest', ...(mode === 3 ? ['receipt'] : [])]
@@ -129,6 +139,7 @@ export function registerManagedRuntimeToolV4Routes(
           if (execute) {
             if (
               !object(body['input']) ||
+              !admitsShellEnvironmentMarker(body) ||
               typeof body['toolName'] !== 'string' ||
               !body['toolName'].length ||
               (mode === 3 && !parseManagedShellCapture(body['capture']))

@@ -79,8 +79,72 @@ it('requires the primary credential and loopback host before parsing', async () 
   expect(upstream).not.toHaveBeenCalled();
 });
 
+const revision = '7318dd32-6230-456c-8336-e8a148d1e745';
+const runner = `${base}/nodes/pwn_1/runner`;
+
+it.each([true, false])(
+  'projects runner enabled=%s for the server owner',
+  async (enabled) => {
+    upstream.mockResolvedValueOnce(
+      Response.json({ enabled, internal: 'hidden' }),
+    );
+    await request(app)
+      .post(`${runner}?actorId=other`)
+      .set('Authorization', auth)
+      .set('X-Qwen-Actor-Id', 'other')
+      .send({ enabled, revision, tenantId: 'other', actorId: 'other' })
+      .expect(200, { enabled });
+    expect(upstream.mock.calls).toHaveLength(1);
+    expect(upstream.mock.calls[0]).toMatchObject([
+      `https://gateway.example${runner}`,
+      {
+        method: 'POST',
+        headers: {
+          'X-Qwen-Tenant-Id': options.tenantId,
+          'X-Qwen-Actor-Id': options.actorId,
+          'X-Qwen-Management-Token': options.managementToken,
+        },
+        body: JSON.stringify(enabled ? { enabled, revision } : { enabled }),
+      },
+    ]);
+  },
+);
+
+it('rejects invalid runner responses instead of confirming a change', async () => {
+  for (const result of [{}, { enabled: 'true' }]) {
+    upstream.mockResolvedValueOnce(Response.json(result));
+    await request(app)
+      .post(runner)
+      .set('Authorization', auth)
+      .send({ enabled: true, revision })
+      .expect(502);
+  }
+});
+
+it('rejects unauthorized or malformed runner requests before forwarding', async () => {
+  await request(app).post(runner).send({ enabled: false }).expect(403);
+  for (const body of [
+    { enabled: 'false' },
+    { enabled: true },
+    { enabled: true, revision: 1 },
+  ]) {
+    await request(app)
+      .post(runner)
+      .set('Authorization', auth)
+      .send(body)
+      .expect(400);
+  }
+  await request(app)
+    .post(`${base}/nodes/pwn_1/runner-report`)
+    .set('Authorization', auth)
+    .expect(404);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
 it('uses only server credentials and the supported discovery query', async () => {
-  const result = { nodes: [{ nodeId: 'pwn_1' }] };
+  const result = {
+    nodes: [{ nodeId: 'pwn_1', fleet: { enabled: false, revision } }],
+  };
   upstream.mockResolvedValueOnce(
     Response.json(result, {
       headers: {
@@ -228,7 +292,12 @@ it('projects workspace input and requires Java visibility before confirming crea
   expect(upstream.mock.calls[1]?.[1]).toMatchObject({
     method: 'POST',
     redirect: 'error',
-    body: Buffer.from(JSON.stringify({ workspaceId: workspace.workspaceId })),
+    body: Buffer.from(
+      JSON.stringify({
+        workspaceId: workspace.workspaceId,
+        includeRemoved: true,
+      }),
+    ),
   });
   const headers = new Headers(upstream.mock.calls[1]?.[1]?.headers);
   expect(headers.get('X-Qwen-Signature')).toMatch(/^v1=/);
@@ -578,7 +647,7 @@ it('backfills Java registration when only the Gateway record exists', async () =
       privateOwnerActorId: options.actorId,
       ownerSelfRecovery: true,
     },
-    idempotencyKey: `pw-reg-${workspace.workspaceId}:storage`,
+    idempotencyKey: 'pw-storage-020c3bd371c657963475731ba6e79d37',
   });
   const materializeCall = upstream.mock.calls[3];
   expect(materializeCall?.[0]).toBe(
@@ -588,34 +657,43 @@ it('backfills Java registration when only the Gateway record exists', async () =
     registeredAliasId: workspace.workspaceId,
     displayName: workspace.displayName,
     ownerActorId: options.actorId,
-    idempotencyKey: `pw-reg-${workspace.workspaceId}:workspace`,
+    idempotencyKey: 'pw-workspace-020c3bd371c657963475731ba6e79d37',
   });
   expect(upstream.mock.calls[4]?.[0]).toBe(
     `${options.java.url}/api/agent/web-shell/v1/workspaces/get`,
   );
 });
 
-it.each([
-  [409, 200],
-  [200, 409],
-  [409, 409],
-])(
-  'accepts replay conflicts during backfill and still requires Java confirmation',
-  async (storageStatus, materializeStatus) => {
+it.each(['alias_conflict', 'idempotency_conflict'])(
+  'stops backfill before materialization on a storage %s',
+  async (code) => {
     upstream
       .mockResolvedValueOnce(Response.json(workspace))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(
-        Response.json({ error: 'not_found' }, { status: 404 }),
+        Response.json({ error: { code } }, { status: 409 }),
       )
-      .mockResolvedValueOnce(Response.json({}, { status: storageStatus }))
-      .mockResolvedValueOnce(Response.json({}, { status: materializeStatus }))
+      .mockResolvedValueOnce(Response.json({}))
       .mockResolvedValueOnce(
         Response.json({ workspaceId: workspace.workspaceId }),
       );
-    await createWorkspace().expect(200, workspace);
-    expect(upstream).toHaveBeenCalledTimes(5);
+    await createWorkspace().expect(409);
+    expect(upstream).toHaveBeenCalledTimes(3);
   },
 );
+
+it('accepts a materialization replay conflict only after Java confirms visibility', async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId }),
+    );
+  await createWorkspace().expect(200, workspace);
+  expect(upstream).toHaveBeenCalledTimes(5);
+});
 
 it('fails closed when Java remains absent, fails, or returns an unexpected workspace', async () => {
   for (const replies of [

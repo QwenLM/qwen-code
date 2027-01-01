@@ -705,6 +705,29 @@ describe('web-shell i18n catalog', () => {
     },
   );
 
+  it.each(WEB_SHELL_LANGUAGES)(
+    'only recommends switching to Default outside Plan in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const defaultMode = {
+        en: 'Default Mode',
+        'zh-CN': '默认模式',
+        'zh-TW': '預設模式',
+        ru: 'режим по умолчанию',
+        ar: 'الوضع الافتراضي',
+        ja: 'デフォルトモード',
+      }[language];
+      const plan = t('approval.autoMode.plan_classifier_unavailable', {
+        detail: ' (timeout)',
+      });
+      expect(plan).toContain('(timeout)');
+      expect(plan).not.toContain(defaultMode);
+      expect(t('approval.autoMode.classifier_unavailable')).toContain(
+        defaultMode,
+      );
+    },
+  );
+
   it('keeps every browser notification translation in both locales', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
@@ -1610,6 +1633,34 @@ describe('web-shell zh-TW locale', () => {
     expect(tw('userMessage.automatic.title')).toBe('自動觸發');
     expect(tw('sidebar.liveVoicePending')).toBe('語音通話');
     expect(tw('memory.savedIn', { path: '/w' })).toBe('已儲存於 /w');
+    expect(getTranslator('zh-CN')('memory.menu')).toBe('记忆');
+    expect(tw('memory.menu')).toBe('記憶');
+    expect(getTranslator('zh-CN')('managed.install.skillsTitle')).toBe(
+      '托管技能',
+    );
+    expect(tw('managed.install.skillsTitle')).toBe('託管技能');
+    expect(getTranslator('zh-CN')('managed.extensions.title')).toBe('托管扩展');
+    expect(tw('managed.extensions.title')).toBe('託管擴充');
+    expect(getTranslator('zh-CN')('local.memory')).toBe('管理记忆');
+    expect(tw('local.memory')).toBe('管理記憶');
+    expect(getTranslator('zh-CN')('contextUsage.memoryFiles')).toBe('记忆文件');
+    expect(tw('contextUsage.memoryFiles')).toBe('記憶檔案');
+    expect(
+      getTranslator('zh-CN')('sidebar.removeWorkspaceMemoryTasks', {
+        count: 2,
+      }),
+    ).toBe('记忆任务：2');
+    expect(tw('sidebar.removeWorkspaceMemoryTasks', { count: 2 })).toBe(
+      '記憶任務：2',
+    );
+    expect(
+      tw('channels.editor.field.genericWebhook.bearerToken.description'),
+    ).toBe('可選，於 Authorization 標頭中傳送。接收服務不需要認證時可留空。');
+  });
+
+  it('covers every Simplified Chinese catalog key in Traditional Chinese', () => {
+    const missing = Object.keys(ZH).filter((key) => !(key in ZH_TW));
+    expect(missing).toEqual([]);
   });
 
   it('names the column axis 欄, the row axis 行 and the machine 電腦', () => {

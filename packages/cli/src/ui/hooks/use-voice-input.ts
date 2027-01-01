@@ -117,6 +117,7 @@ interface UseVoiceInputReturn {
   /** Recent input level 0..1 during recording (for a waveform). */
   audioLevel: number;
   handleKeypress: (key: Key) => boolean;
+  cancelRecording?: () => void;
 }
 
 function formatError(error: unknown): string {
@@ -689,5 +690,12 @@ export function useVoiceInput({
     ],
   );
 
-  return { status, isActive, interimText, audioLevel, handleKeypress };
+  return {
+    status,
+    isActive,
+    interimText,
+    audioLevel,
+    handleKeypress,
+    cancelRecording,
+  };
 }

@@ -639,7 +639,17 @@ describe('EventInboxPanel', () => {
   });
 
   it('hands off a restored snapshot and keeps delete out of worktree actions', async () => {
-    const open = vi.fn();
+    const open = vi.fn(
+      (
+        _sessionId: string,
+        _workspaceCwd?: string,
+        _context?: unknown,
+        _restored?: unknown,
+        options?: { onRestoreAccepted?: () => void },
+      ) => {
+        options?.onRestoreAccepted?.();
+      },
+    );
     mocks.outerConnection.capabilities.features.push(
       'session_worktree_restore_v1',
     );
@@ -678,6 +688,7 @@ describe('EventInboxPanel', () => {
         '/repo/alpha',
         undefined,
         restored,
+        { onRestoreAccepted: expect.any(Function) },
       ),
     );
     expect(restored.detach).not.toHaveBeenCalled();

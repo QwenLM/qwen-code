@@ -128,6 +128,7 @@ function parseTranscriptReplayState(
   logger?: ReplayLogger,
 ): {
   pendingToolCalls: PendingReplayToolCall[];
+  ambiguousTimingIds?: TranscriptReplayStateV1['ambiguousTimingIds'];
   cumulativeUsage: CumulativeUsage;
   goalState?: GoalSnapshotV2;
   goalCause?: GoalStateCause;
@@ -197,8 +198,10 @@ function parseTranscriptReplayState(
   if (logger && rawGoalCause !== undefined && !goalCause) {
     logger.warn('[transcript] replay state dropped a malformed Goal cause');
   }
+  const ids = replay['ambiguousTimingIds'];
   return {
     pendingToolCalls,
+    ...(Array.isArray(ids) || ids === true ? { ambiguousTimingIds: ids } : {}),
     cumulativeUsage,
     ...(goalState ? { goalState } : {}),
     ...(goalCause ? { goalCause } : {}),
@@ -599,6 +602,8 @@ export async function replayTranscriptRecordPage({
     const replayPageState = await replayer.replayPage(page.records, {
       pendingToolCalls:
         page.direction === 'backward' ? [] : state.pendingToolCalls,
+      ambiguousTimingIds:
+        page.direction === 'backward' ? undefined : state.ambiguousTimingIds,
       finalizeDangling:
         finalizeDangling && (page.direction === 'backward' || !page.hasMore),
       gaps: page.gaps,

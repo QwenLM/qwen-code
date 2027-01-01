@@ -31,6 +31,12 @@ import { Textarea } from '../ui/textarea';
 import { errorStatus } from './inbox-error-status';
 import { InboxKnowledgePanel } from './InboxKnowledgePanel';
 import { InboxObservationsPanel } from './InboxObservationsPanel';
+import {
+  InboxManagedSkillsSection,
+  InboxSkillDraftPreview,
+  InboxSkillInstallControl,
+  useInboxManagedSkills,
+} from './InboxSkillInstallControl';
 import { ReplaySummaryBlock } from './ReplaySummaryBlock';
 
 const PROPOSAL_STATUSES: ReadonlyArray<DaemonInboxProposalStatus | ''> = [
@@ -145,7 +151,7 @@ function experienceEditableSnapshot(
   };
 }
 
-function SkillDraft({
+function LegacySkillDraft({
   entry,
   label,
 }: {
@@ -178,21 +184,7 @@ description: Review Inbox events matching ${scope} in the designated workspace.
 3. Check current policy and existing work. Defer on conflict or unclear ownership; do not duplicate an active task.
 4. Verify the outcome against fresh evidence. Dispatch alone is not success.
 `;
-  return (
-    <details>
-      <summary className="cursor-pointer">{label('skillDraft')}</summary>
-      <pre className="my-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {draft}
-      </pre>
-      <a
-        className="underline"
-        download="SKILL.md"
-        href={`data:text/markdown;charset=utf-8,${encodeURIComponent(draft)}`}
-      >
-        {label('downloadSkill')}
-      </a>
-    </details>
-  );
+  return <InboxSkillDraftPreview content={draft} label={label} />;
 }
 
 export function InboxLearningPanel({
@@ -321,6 +313,23 @@ export function InboxLearningPanel({
     () => new Map(episodePage.items.map((ep) => [ep.id, ep])),
     [episodePage.items],
   );
+
+  async function refreshExperiences(signal: AbortSignal) {
+    try {
+      const result = await learning.listInboxExperience(
+        {
+          ...(workspaceFilter ? { workspaceId: workspaceFilter } : {}),
+          ...(experienceStatus ? { status: experienceStatus } : {}),
+        },
+        signal,
+      );
+      if (!signal.aborted) setExperiences(result.items);
+    } catch {
+      if (signal.aborted) return;
+      setExperiencesStale(true);
+      setNotice({ kind: 'alert', text: label('failed') });
+    }
+  }
 
   const loadAll = useCallback(
     async (
@@ -547,6 +556,38 @@ export function InboxLearningPanel({
   );
 
   const learningEnabled = view.settings.learning?.enabled === true;
+  const skillWorkspaces = useMemo(
+    () => (workspaceFilter ? [workspaceFilter] : authorizedWorkspaces),
+    [workspaceFilter, authorizedWorkspaces],
+  );
+  const experienceSignature = useMemo(
+    () =>
+      `${learningEnabled ? '1' : '0'}|${experiences
+        .map((e) => `${e.id}:${e.status}:${e.updatedAt}`)
+        .join('|')}`,
+    [learningEnabled, experiences],
+  );
+  const managedSkills = useInboxManagedSkills(
+    learning,
+    skillWorkspaces,
+    refreshToken,
+    experienceSignature,
+  );
+  const renderedActiveExperienceKeys = useMemo(
+    () =>
+      new Set(
+        experiences
+          .filter(
+            (entry) =>
+              learningEnabled &&
+              entry.status === 'active' &&
+              authorizedWorkspaces.includes(entry.workspaceId) &&
+              !experiencesStale,
+          )
+          .map((entry) => `${entry.workspaceId}:${entry.id}`),
+      ),
+    [experiences, learningEnabled, authorizedWorkspaces, experiencesStale],
+  );
 
   return (
     <div
@@ -1527,9 +1568,18 @@ export function InboxLearningPanel({
                 !experiencesStale &&
                 !busy &&
                 !editingEntry &&
-                confirmingDeleteId !== entry.id && (
-                  <SkillDraft entry={entry} label={label} />
-                )}
+                confirmingDeleteId !== entry.id &&
+                (managedSkills.unsupported ? (
+                  <LegacySkillDraft entry={entry} label={label} />
+                ) : (
+                  <InboxSkillInstallControl
+                    learning={learning}
+                    entry={entry}
+                    state={managedSkills}
+                    onDraftConflict={refreshExperiences}
+                    disabled={busy}
+                  />
+                ))}
               <div className={row}>
                 <Button
                   type="button"
@@ -1650,6 +1700,13 @@ export function InboxLearningPanel({
             </article>
           );
         })}
+
+        <InboxManagedSkillsSection
+          learning={learning}
+          state={managedSkills}
+          renderedActiveExperienceKeys={renderedActiveExperienceKeys}
+          disabled={busy}
+        />
       </section>
 
       {/* Backfill & Episodes section */}

@@ -178,6 +178,24 @@ describe('isShellCommandReadOnlyAST', () => {
       await expectInDir(cwd, `cd ${target} && git status`, false);
       await expectInDir(cwd, `git status && cd ${target}`, true);
     });
+
+    it('accepts a cd into the directory the command already runs in', async () => {
+      const cwd = createRepo();
+      const other = JSON.stringify(createRepo());
+      for (const target of ['.', cwd, `"${cwd}"`, `${cwd}/`]) {
+        await expectInDir(cwd, `cd ${target} && git status`, true);
+        await expectInDir(
+          cwd,
+          `cd ${other} && cd ${target} && git status`,
+          false,
+        );
+      }
+      for (const target of ['sub', '..', '-', '$PWD', '', `-P ${cwd}`]) {
+        await expectInDir(cwd, `cd ${target} && git status`, false);
+      }
+      gitConfig(cwd, 'core.fsmonitor', 'example-fsmonitor');
+      await expectInDir(cwd, 'cd . && git status', false);
+    });
   });
 
   // Regression coverage for PR #4386 round 4: the AST walker previously

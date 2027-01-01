@@ -1128,14 +1128,12 @@ describe('WorkspaceSection session loading', () => {
     expect(
       taskGroup?.querySelector('[data-web-shell-scheduled-task-group]'),
     ).not.toBeNull();
+    expect(taskGroup?.textContent).toBe('Review PRs· 2');
+    act(() => taskGroup!.querySelector('button')!.click());
     expect(taskGroup?.textContent).toContain('Review PRs · 08-31 09:30');
     expect(taskGroup?.textContent).toContain('Review PRs · 08-31 08:30');
-    expect(
-      container.querySelector('section[aria-label="Ungrouped"]')?.textContent,
-    ).toContain('Ordinary session');
-    expect(
-      container.querySelector('section[aria-label="Ungrouped"]')?.textContent,
-    ).not.toContain('Review PRs ·');
+    expect(taskGroup?.textContent).not.toContain('Ordinary session');
+    expect(container.textContent).toContain('Ordinary session');
   });
 
   it('forms the scheduled-task section while organization is enabled', async () => {
@@ -1176,8 +1174,9 @@ describe('WorkspaceSection session loading', () => {
       taskGroup?.querySelector('[data-web-shell-scheduled-task-group]'),
     ).not.toBeNull();
     expect(
-      container.querySelector('section[aria-label="Ungrouped"]')?.textContent,
-    ).toContain('Ordinary session');
+      container.querySelector('section[aria-label="Ungrouped"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Ordinary session');
   });
 
   it('keeps a manually grouped scheduled-task run under its manual group', async () => {
@@ -4072,12 +4071,19 @@ describe('WorkspaceSection selectionToggle', () => {
       container.querySelector<HTMLButtonElement>(
         'button[aria-label="Select all sessions in repo"]',
       )!;
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'section[aria-label="Review PRs"] button[aria-expanded="false"]',
+        )!
+        .click(),
+    );
     act(() => selectBtn().click());
     const firstSelected = onToggleAll.mock
       .calls[0]![0] as DaemonSessionSummary[];
     expect(firstSelected.map((s) => s.sessionId)).toEqual([
-      'sched-run-1',
       'ordinary-1',
+      'sched-run-1',
     ]);
     // Collector stamps workspace.cwd onto sessions that omit workspaceCwd (D4-2).
     expect(

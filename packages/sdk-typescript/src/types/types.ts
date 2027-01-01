@@ -311,7 +311,7 @@ export interface QueryOptions {
    * 6. `canUseTool` callback - Custom approval logic
    * 7. Default behavior - Auto-deny in SDK mode
    *
-   * @default 'default'
+   * @default 'default' on supported CLI versions. The `tools.approvalMode` setting takes precedence.
    * @see canUseTool For custom permission handling
    * @see allowedTools For auto-approving specific tools
    * @see excludeTools For blocking specific tools

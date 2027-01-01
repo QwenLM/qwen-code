@@ -32,6 +32,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -2284,14 +2285,35 @@ describe('platform lanes — the retired sensitivity classifier', () => {
 });
 
 describe('GitHub helper tests', () => {
-  it('includes the precheck production and real-workflow suites on both lanes', () => {
+  it('includes the precheck, comment-only diff and ephemeral runner suites on both lanes', () => {
     for (const suite of [
       '.github/scripts/pr-safety-precheck.test.mjs',
       '.github/scripts/pr-safety-precheck.workflow.test.mjs',
       '.github/scripts/ci/comment-only-diff.test.mjs',
+      'scripts/ci/ephemeral-runner/manager.test.mjs',
+      'scripts/ci/ephemeral-runner/fleet.test.mjs',
     ]) {
       expect(ci.env.HELPER_TESTS).toContain(suite);
       expect(ci.env.HELPER_TESTS_DEP_FREE).toContain(suite);
+    }
+  });
+
+  it('keeps every split ephemeral-runner suite imported by its test entry', () => {
+    const dir = 'scripts/ci/ephemeral-runner';
+    for (const [entryName, prefix] of [
+      ['manager.test.mjs', 'manager.'],
+      ['fleet.test.mjs', 'fleet.'],
+    ]) {
+      const entry = readFileSync(`${dir}/${entryName}`, 'utf8');
+      const suites = readdirSync(dir).filter(
+        (name) =>
+          name !== entryName &&
+          name.startsWith(prefix) &&
+          name.endsWith('.test.mjs'),
+      );
+      expect(suites.length).toBeGreaterThan(0);
+      for (const suite of suites)
+        expect(entry).toContain(`import './${suite}';`);
     }
   });
 

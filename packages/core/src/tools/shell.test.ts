@@ -183,7 +183,13 @@ describe('ShellTool', () => {
   };
   /** What `mockConfig.getBackgroundShellRegistry()` returns. */
   let registry: Record<
-    'register' | 'get' | 'getAll' | 'cancel' | 'complete' | 'fail',
+    | 'register'
+    | 'get'
+    | 'getAll'
+    | 'cancel'
+    | 'complete'
+    | 'fail'
+    | 'registerPendingExitSettler',
     Mock
   > & { hasNotificationCallback: boolean };
 
@@ -359,6 +365,16 @@ describe('ShellTool', () => {
       cancel: vi.fn(),
       complete: vi.fn(),
       fail: vi.fn(),
+      registerPendingExitSettler: vi.fn(
+        (_shellId: string, settle: () => void) => {
+          let settled = false;
+          return () => {
+            if (settled) return;
+            settled = true;
+            settle();
+          };
+        },
+      ),
     };
 
     mockConfig = {
@@ -378,7 +394,9 @@ describe('ShellTool', () => {
         getUserSkillsDirs: vi.fn().mockReturnValue(['/test/dir/.qwen/skills']),
         getProjectTempDir: vi.fn().mockReturnValue(outputDirectory),
         getProjectDir: vi.fn().mockReturnValue('/test/proj'),
+        getWorkflowRunsDir: vi.fn().mockReturnValue('/test/proj/workflows'),
       },
+      getPlansDir: vi.fn().mockReturnValue('/test/plans'),
       getTruncateToolOutputThreshold: vi.fn().mockReturnValue(0),
       getTruncateToolOutputLines: vi.fn().mockReturnValue(0),
       isTruncateToolOutputThresholdExplicit: vi.fn().mockReturnValue(false),
@@ -6499,6 +6517,13 @@ describe('ShellTool', () => {
   });
 
   describe('getDefaultPermission and getConfirmationDetails', () => {
+    beforeEach(() => {
+      const realpath = vi
+        .spyOn(fs.realpathSync, 'native')
+        .mockImplementation((filePath) => path.resolve(String(filePath)));
+      onTestFinished(() => realpath.mockRestore());
+    });
+
     const detailsOf = async (
       invocation: ToolInvocation<ShellToolParams, ToolResult>,
     ) =>
@@ -6597,6 +6622,13 @@ describe('ShellTool', () => {
       expect(details.warnings ?? []).toContain(
         'Runs outside the workspace in /test/dir-other',
       );
+    });
+
+    it('asks for a read-only command on a path outside the workspace', async () => {
+      const invocation = build('cat notes.txt && head /test/other/notes.txt');
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect((await detailsOf(invocation)).rootCommand).toBe('head');
+      expect(await build('cat notes.txt').getDefaultPermission()).toBe('allow');
     });
 
     it('should request confirmation for a non-read-only command and return details', async () => {

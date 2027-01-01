@@ -22,6 +22,10 @@ import {
   type ManagedSessionSkillGrantAuthorization,
 } from './managed-skill-activation.js';
 import type { ManagedExtensionPin } from './managed-extension-package.js';
+import {
+  parseManagedTurnSettings,
+  type ManagedWakeTurnSettings,
+} from './managed-turn-settings.js';
 import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
 import { randomBytes } from 'node:crypto';
@@ -138,6 +142,7 @@ import {
   digest,
   nullableDigest,
   nullableString,
+  parseDelegationAnswer,
   parseRestoreHead,
   parseWriterGrant,
   readBoundedBody,
@@ -148,6 +153,7 @@ import {
   safeCounter,
   sha256,
   string,
+  type ManagedDelegationAnswer,
   type RestoreHead,
   type WriterGrant,
 } from './http-managed-session-store-wire.js';
@@ -184,6 +190,7 @@ export function managedSessionInlineResourceBytes(kind: string): number {
     return MANAGED_SESSION_LIMITS.maxEventBytes;
   if (kind === 'managed-input') return MAX_ATTACHMENT_INPUT_BYTES;
   if (kind === 'managed-agent-skills') return 2 * 1024 * 1024;
+  if (kind === 'managed-workspace-rules') return 1024 * 1024;
   if (kind === 'hosted-model-request') return HOSTED_MODEL_REQUEST_BYTES;
   return HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes;
 }
@@ -365,6 +372,8 @@ export interface HttpManagedSessionStores {
   supportsSuspensionPlacementRelease(): boolean;
   /** Whether a sealed writer may hand a running Turn to another Harness. */
   supportsStepHandOver(): boolean;
+  /** What the Store froze for a Turn this Harness started itself. */
+  turnSettings(inputId: string): Promise<ManagedWakeTurnSettings>;
   /** Whether events:ingest accepts anchored ephemeral text deltas. */
   supportsEphemeralTextDeltas(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
@@ -436,6 +445,7 @@ export interface HttpManagedSessionStores {
     automationId: string,
     idempotencyKey: string,
   ): Promise<ManagedAutomationResult>;
+  delegationsDispatch(childRunId: string): Promise<ManagedDelegationAnswer>;
   claimUserMessages(
     promptId: string,
     initialOnly?: boolean,
@@ -502,16 +512,19 @@ export interface ManagedAutomationPage {
   readonly nextCursor: string | null;
 }
 
-async function readAutomationJson(response: Response): Promise<unknown> {
+async function readRouteJson(
+  response: Response,
+  subject = 'automation',
+): Promise<unknown> {
   try {
     return (await response.json()) as unknown;
   } catch (error) {
     if (error instanceof TypeError || error instanceof DOMException)
       throw new ManagedSessionStoreTransportError(
-        'Managed automation response failed.',
+        `Managed ${subject} response failed.`,
       );
     if (error instanceof SyntaxError)
-      throw corrupt('Managed automation response is invalid JSON.');
+      throw corrupt(`Managed ${subject} response is invalid JSON.`);
     throw error;
   }
 }
@@ -605,6 +618,7 @@ export function createHttpManagedSessionStores(
     supportsSuspensionPlacementRelease: () =>
       client.supportsSuspensionPlacementRelease(),
     supportsStepHandOver: () => client.supportsStepHandOver(),
+    turnSettings: (inputId) => client.turnSettings(inputId),
     supportsEphemeralTextDeltas: () => client.supportsEphemeralTextDeltas(),
     journalStore: new HttpManagedSessionJournalStore(client),
     resourceStore: resources,
@@ -656,6 +670,7 @@ export function createHttpManagedSessionStores(
     automationsList: (cursor, limit) => client.automationsList(cursor, limit),
     automationsRetire: (automationId, idempotencyKey) =>
       client.automationsRetire(automationId, idempotencyKey),
+    delegationsDispatch: (childRunId) => client.delegationsDispatch(childRunId),
     claimUserMessages: (promptId, initialOnly) =>
       client.claimUserMessages(promptId, initialOnly),
   };
@@ -1613,7 +1628,7 @@ class ManagedSessionStoreHttpClient {
           { 'Idempotency-Key': idempotencyKey },
         );
         return parseAutomationResult(
-          await readAutomationJson(response),
+          await readRouteJson(response),
           'POST /automations:create',
         );
       },
@@ -1644,7 +1659,7 @@ class ManagedSessionStoreHttpClient {
           timeoutMs,
         );
         return parseAutomationPage(
-          await readAutomationJson(response),
+          await readRouteJson(response),
           'POST /automations:list',
         );
       },
@@ -1676,11 +1691,31 @@ class ManagedSessionStoreHttpClient {
           { 'Idempotency-Key': idempotencyKey },
         );
         return parseAutomationResult(
-          await readAutomationJson(response),
+          await readRouteJson(response),
           'POST /automations:retire',
         );
       },
     );
+  }
+
+  /** #22906: the ledger row decides once, so a lost answer is asked again. */
+  async delegationsDispatch(
+    childRunId: string,
+  ): Promise<ManagedDelegationAnswer> {
+    await this.assertWritable();
+    const route = '/delegations:dispatch';
+    return this.withRetry(true, 'POST', route, async (timeoutMs) => {
+      const { workspaceId } = this.sessionKey;
+      const { writerGeneration } = this.grant!;
+      const body = {
+        workspaceId,
+        writerId: this.writerId,
+        writerGeneration,
+        childRunId,
+      };
+      const response = await this.request(route, 'POST', body, timeoutMs);
+      return parseDelegationAnswer(await readRouteJson(response, 'delegation'));
+    });
   }
 
   async modelConfig(
@@ -1792,6 +1827,45 @@ class ManagedSessionStoreHttpClient {
       mode: selection['mode'] as ManagedSessionApprovalSelection['mode'],
       revision: selection['revision'],
       ...(permissionRules ? { permissionRules } : {}),
+    };
+  }
+
+  async turnSettings(inputId: string): Promise<ManagedWakeTurnSettings> {
+    const answered = () =>
+      this.grant?.turnSettings ||
+      this.grant?.shellEnvironment ||
+      this.grant?.wakeModelSelection;
+    if (!answered()) return {};
+    await this.assertWritable();
+    const { turnSettings, wakeModelSelection, writerGeneration } =
+      this.requireGrant();
+    if (!answered()) return {};
+    const shared = turnSettings || wakeModelSelection;
+    const value = await this.json(
+      // A Store from before the shared query answers the environment alone.
+      shared ? '/turn-settings:query' : '/shell-environment:query',
+      'POST',
+      {
+        workspaceId: this.sessionKey.workspaceId,
+        writerId: this.writerId,
+        writerGeneration,
+        inputId,
+        ...(wakeModelSelection ? { modelSelection: true } : {}),
+      },
+    );
+    if (!shared)
+      return parseManagedTurnSettings(
+        value === null ? {} : { shellEnvironment: value },
+      );
+    const settings = asRecord(value, 'turn settings');
+    return {
+      ...parseManagedTurnSettings(settings),
+      ...(settings['modelSelection'] === undefined
+        ? {}
+        : { modelSelection: settings['modelSelection'] }),
+      ...(settings['modelUnavailable'] === true
+        ? { modelUnavailable: true }
+        : {}),
     };
   }
 
@@ -4317,6 +4391,9 @@ class ManagedSessionStoreHttpClient {
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
         stepHandOver: renewed.stepHandOver,
+        shellEnvironment: renewed.shellEnvironment,
+        turnSettings: renewed.turnSettings,
+        wakeModelSelection: renewed.wakeModelSelection,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,

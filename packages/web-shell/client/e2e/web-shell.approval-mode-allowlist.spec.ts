@@ -1,22 +1,34 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { expect, test, type Page, type TestInfo } from './utils/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   type MockDaemonController,
 } from './utils/mockDaemon';
-import { completeReplay, submitLocalCommand } from './visuals/harness';
+import {
+  completeReplay,
+  fillComposer,
+  submitLocalCommand,
+} from './visuals/harness';
 
 const modeButton = '[data-web-shell-mode-button]';
 const menuOptions = '[data-web-shell-toolbar-popover] button[title]';
 const dialogOptions = '[data-web-shell-approval-mode-option]';
+const slashOptions = '[data-web-shell-slash-menu] [role="option"]';
 
 async function openShell(
   page: Page,
   info: TestInfo,
   options: {
     host?: string[];
+    hidden?: string[];
     setting?: unknown;
     currentMode?: string;
     sideTask?: boolean;
@@ -63,6 +75,7 @@ async function openShell(
     workspaceCwd: scenario.workspaceCwd,
   });
   if (options.host !== undefined) params.set('allowed', options.host.join(','));
+  for (const name of options.hidden ?? []) params.append('hidden', name);
   if (options.currentMode === 'plan') params.set('plan', 'true');
   await page.goto(`/e2e/approval-mode-harness.html?${params}`);
   await page.getByRole('button', { name: /^E2E Harness Session/ }).click();
@@ -96,6 +109,15 @@ function modeRequests(daemon: MockDaemonController) {
   return daemon.requests.filter((request) =>
     request.path.endsWith('/approval-mode'),
   );
+}
+
+async function expectApprovalCommandInHelp(page: Page, count: 0 | 1) {
+  await submitLocalCommand(page, '/help');
+  await page.getByRole('button', { name: 'Built-in commands' }).click();
+  const rows = page.locator('article button');
+  await expect(rows.filter({ hasText: '/help' }).first()).toBeVisible();
+  await expect(rows.filter({ hasText: '/approval-mode' })).toHaveCount(count);
+  await page.keyboard.press('Escape');
 }
 
 async function expectCycle(
@@ -147,7 +169,7 @@ test('host overrides settings and preserves an excluded current mode', async ({
   await expectCycle(page, daemon, ['default', 'yolo', 'default']);
 });
 
-test('empty host override disables selection and cycling', async ({
+test('empty host override disables selection and cycling but keeps /approval-mode discoverable @smoke', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, {
@@ -157,12 +179,18 @@ test('empty host override disables selection and cycling', async ({
   await expect(page.locator(modeButton)).toBeDisabled();
   await page.locator('[data-web-shell-composer-editor] .cm-content').focus();
   await page.keyboard.press('Shift+Tab');
+  await fillComposer(page, '/approv');
+  await expect(
+    page.locator(slashOptions).filter({ hasText: '/approval-mode' }),
+  ).toBeVisible();
   await submitLocalCommand(page, '/approval-mode');
   await expect(
     page.locator('[data-web-shell-approval-mode-dialog]'),
   ).toBeVisible();
   await expect(page.locator(dialogOptions)).toHaveCount(0);
   expect(modeRequests(daemon)).toHaveLength(0);
+  await page.keyboard.press('Escape');
+  await expectApprovalCommandInHelp(page, 1);
 });
 
 test('singleton current mode does not submit a redundant request', async ({
@@ -281,11 +309,42 @@ test('emptying the allowlist under an open picker hands focus to the composer', 
   ).toBeFocused();
 });
 
-test('host allowlist applies to both split pane dropdowns', async ({
+async function expectApprovalCommandHidden(page: Page, scope: Locator) {
+  const editor = scope.locator('[data-web-shell-composer-editor] .cm-content');
+  const options = page.locator(slashOptions);
+  await editor.click();
+  await page.keyboard.type('/hel');
+  await expect(options.filter({ hasText: '/help' }).first()).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('/approv');
+  await expect(editor).toHaveText('/approv');
+  await expect(options.filter({ hasText: '/help' })).toHaveCount(0);
+  await expect(options.filter({ hasText: '/approval-mode' })).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+}
+
+test('both split panes respect host mode choices and hide only built-ins @smoke', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const scenario = createWebShellDaemonScenario();
+  const scenario = createWebShellDaemonScenario({
+    supportedCommands: {
+      availableCommands: [
+        {
+          name: 'diff',
+          description: 'Compare project snapshots',
+          _meta: { source: 'skill-dir-command', isSkill: true },
+        },
+        {
+          name: 'log',
+          description: 'Project log',
+          _meta: { source: 'custom-command' },
+        },
+      ],
+      availableSkills: ['diff'],
+    },
+  });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(info.project.use.baseURL),
   });
@@ -293,20 +352,54 @@ test('host allowlist applies to both split pane dropdowns', async ({
     sessionId: scenario.sessionId,
     workspaceCwd: scenario.workspaceCwd,
     allowed: 'default,auto',
+    hidden: ' /APPROVAL-MODE ',
+    scope: 'builtins',
     split: `${scenario.sessionId},previous-session`,
   });
+  params.append('hidden', 'diff');
+  params.append('hidden', 'log');
   await page.goto(`/e2e/approval-mode-harness.html?${params}`);
+  const panes = page.getByTestId('chat-pane');
+  await panes.first().waitFor();
   await completeReplay(page, daemon, scenario.sessionId);
   await completeReplay(page, daemon, 'previous-session');
-  const panes = page.getByTestId('chat-pane');
   await expect(panes).toHaveCount(2);
   for (const pane of await panes.all()) {
+    await expectApprovalCommandHidden(page, pane);
+    for (const [query, description] of [
+      ['/diff', 'Compare project snapshots'],
+      ['/log', 'Project log'],
+      ['/skills ', 'Compare project snapshots'],
+    ]) {
+      await page.keyboard.press('ControlOrMeta+A');
+      await page.keyboard.type(query);
+      await expect(
+        page.locator(slashOptions).filter({ hasText: description }),
+      ).toBeVisible();
+    }
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
     await pane.locator(modeButton).click();
     await expect(page.locator(menuOptions)).toHaveCount(2);
     await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
     await expect(page.locator(menuOptions).nth(1)).toContainText('(auto)');
     await page.keyboard.press('Escape');
   }
+});
+
+test('hides the approval command in the main composer, help and side tasks @smoke', async ({
+  page,
+}, info) => {
+  const daemon = await openShell(page, info, {
+    host: [],
+    hidden: ['approval-mode'],
+    sideTask: true,
+  });
+  await expectApprovalCommandHidden(page, page.locator('body'));
+  await expectApprovalCommandInHelp(page, 0);
+  await submitLocalCommand(page, '/btw side Check fixture behavior');
+  await completeReplay(page, daemon, 'previous-session');
+  await expectApprovalCommandHidden(page, page.getByTestId('chat-pane'));
 });
 
 test('host allowlist applies to an actual side-task panel', async ({

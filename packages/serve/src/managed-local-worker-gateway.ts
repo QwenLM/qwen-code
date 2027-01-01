@@ -1325,7 +1325,10 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
         }
       : {}),
     ...(externalProviderReady
-      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      ? {
+          QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
+        }
       : {}),
     ...externalShellEnv,
   };
@@ -1639,10 +1642,15 @@ export async function startManagedLocalWorkerGateway(
     config,
     options.baseEnv,
   );
+  // Keep the bundled proxy available for the launcher's shutdown drain.
+  const managed = isManagedWorkerGatewayEntry(config);
   const child = spawnImpl(config.command, [...config.args], {
     cwd: options.cwd,
     env: childEnv,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: managed && process.platform !== 'win32',
+    stdio: managed
+      ? ['ignore', 'pipe', 'pipe', 'ipc']
+      : ['ignore', 'pipe', 'pipe'],
   });
 
   let stderrTail = '';

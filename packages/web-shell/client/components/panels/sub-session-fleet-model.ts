@@ -41,6 +41,9 @@ export interface SubSessionFleetEntry {
   prs?: DaemonSessionPrInfo[];
   prSignal?: LiveMonitorPrSignal;
   canCancel: boolean;
+  lastTurnAt?: number;
+  waitingForApproval?: boolean;
+  waitingForAnswer?: boolean;
 }
 
 export interface SubSessionFleetSummary {
@@ -83,6 +86,13 @@ const BUCKET_RANK: Record<SubSessionFleetBucket, number> = {
   cancelled: 4,
 };
 
+export function subSessionSummaryKey(
+  sessionId: string,
+  workspaceCwd: string | undefined,
+): string {
+  return `${workspaceCwd ?? ''}\0${sessionId}`;
+}
+
 export function classifySubSessionBucket(
   task: Pick<
     DaemonSessionSubSessionTaskStatus,
@@ -116,9 +126,21 @@ export function buildSubSessionFleetEntries(
 ): SubSessionFleetEntry[] {
   const entries = tasks.map<SubSessionFleetEntry>((task) => {
     const bucket = classifySubSessionBucket(task);
-    const summary = !task.daemonLink
-      ? options.catalogSummaries?.get(task.sessionId)
-      : undefined;
+    const taskWorkspaceCwd = task.workspaceCwd || options.baseWorkspaceCwd;
+    const rawSummary =
+      !task.daemonLink && taskWorkspaceCwd
+        ? options.catalogSummaries?.get(
+            subSessionSummaryKey(task.sessionId, taskWorkspaceCwd),
+          )
+        : undefined;
+    const summary =
+      rawSummary?.sessionId === task.sessionId &&
+      rawSummary.workspaceCwd === taskWorkspaceCwd
+        ? rawSummary
+        : undefined;
+    const live =
+      task.status === 'running' && taskWorkspaceCwd ? summary : undefined;
+    const turn = Date.parse(live?.recencyAt ?? '');
     const gitBranch =
       summary?.worktree?.branch ||
       summary?.worktree?.slug ||
@@ -128,6 +150,12 @@ export function buildSubSessionFleetEntries(
       displayLabel: task.label.trim() || task.sessionId.slice(0, 8),
       location: resolveSubSessionLocation(task, options.baseWorkspaceCwd),
       bucket,
+      lastTurnAt:
+        Number.isFinite(turn) && turn >= task.startTime ? turn : undefined,
+      waitingForApproval:
+        bucket === 'waiting' && live?.isWaitingForPermission === true,
+      waitingForAnswer:
+        bucket === 'waiting' && live?.isWaitingForUserQuestion === true,
       gitBranch,
       prs: summary?.prs,
       prSignal: derivePrQuickSignal(summary?.prs),

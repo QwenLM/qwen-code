@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { BackgroundShellRegistry } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { runNonInteractive } from '../nonInteractiveCli.js';
 import type { JsonOutputAdapterInterface } from './io/BaseJsonOutputAdapter.js';
@@ -20,6 +21,7 @@ const config = {
   getModel: () => 'model',
   getOutputFormat: () => 'text',
   getIncludePartialMessages: () => false,
+  getBackgroundShellRegistry: () => new BackgroundShellRegistry(),
 } as unknown as Config;
 const settings = {} as LoadedSettings;
 

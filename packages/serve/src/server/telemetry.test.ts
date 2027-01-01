@@ -1013,21 +1013,22 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
   });
 
   it('does not record successful SSE connection lifetime as HTTP request latency', () => {
-    const recordRequest = vi.fn();
-    const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
-    const res = mockRes(200);
+    // Both long-lived subscription streams: a swarm stream left open for hours
+    // must not land in the latency histogram as one request sample.
+    for (const url of ['/session/abc/events', '/session/abc/swarm/events']) {
+      vi.clearAllMocks();
+      const recordRequest = vi.fn();
+      const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
+      const res = mockRes(200);
 
-    mw(
-      mockReq('GET', '/session/abc/events'),
-      res,
-      vi.fn() as unknown as NextFunction,
-    );
-    setDaemonTelemetryWorkspace(res, '/ws');
-    res.emit('close');
+      mw(mockReq('GET', url), res, vi.fn() as unknown as NextFunction);
+      setDaemonTelemetryWorkspace(res, '/ws');
+      res.emit('close');
 
-    expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
-    expect(coreMocks.recordDaemonHttpRequest).not.toHaveBeenCalled();
-    expect(recordRequest).not.toHaveBeenCalled();
+      expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
+      expect(coreMocks.recordDaemonHttpRequest).not.toHaveBeenCalled();
+      expect(recordRequest).not.toHaveBeenCalled();
+    }
   });
 
   it('records bounded request-scoped GET text/event-stream routes such as artifact-library in recordRequest and OTel (R3-3)', () => {
@@ -1445,20 +1446,20 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
 describe('legacy session telemetry route catalog', () => {
   // MCP App calls, attachment uploads, the batch live-state snapshot, Mod rows,
   // restart recovery snapshots, shell runtime, worktree, message group,
-  // streaming search, title suggestion, chapter titles, turn bookmarks, and
-  // Generated UI state and retirement routes resolve ownership in the handler,
-  // preserving two pre-resolved routes.
-  it('contains 114 unique routes with the audited 112/2 attribution split', () => {
+  // streaming search, title suggestion, chapter titles, turn bookmarks,
+  // swarm, reports, Generated UI state and retirement routes resolve ownership
+  // in the handler, preserving two pre-resolved routes.
+  it('contains 124 unique routes with the audited 122/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(114);
-    expect(new Set(keys).size).toBe(114);
+    expect(keys).toHaveLength(124);
+    expect(new Set(keys).size).toBe(124);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(112);
+    ).toHaveLength(122);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

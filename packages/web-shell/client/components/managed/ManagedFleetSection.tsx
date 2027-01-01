@@ -128,6 +128,7 @@ const KNOWN_TASK_KINDS = new Set<ManagedFleetTaskPreview['kind']>([
   'monitor',
   'automation_run',
   'channel_delivery',
+  'session_delegation',
 ]);
 
 const KNOWN_TASK_STATES = new Set([
@@ -504,6 +505,7 @@ function ManagedFleetSessionRow({
     item.tasks.backgroundShells > 0 ||
     item.tasks.monitors > 0 ||
     item.tasks.workflows > 0 ||
+    item.tasks.delegations > 0 ||
     item.tasks.automationRuns > 0 ||
     item.tasks.channelDeliveries > 0 ||
     item.tasks.other > 0 ||
@@ -692,6 +694,17 @@ function ManagedFleetSessionRow({
               <LayersIcon className="size-3" aria-hidden="true" />
               {t('sessionsOverview.fleet.tasks.workflows', {
                 count: item.tasks.workflows,
+              })}
+            </span>
+          )}
+          {item.tasks.delegations > 0 && (
+            <span
+              className={pillClass('info')}
+              data-web-shell-managed-task-pill="session_delegation"
+            >
+              <LayersIcon className="size-3" aria-hidden="true" />
+              {t('sessionsOverview.fleet.tasks.delegations', {
+                count: item.tasks.delegations,
               })}
             </span>
           )}
@@ -893,6 +906,25 @@ function ManagedFleetSessionRow({
                     }}
                   >
                     {t('sessionsOverview.fleet.tasks.openChild')}
+                  </Button>
+                )}
+                {task.target && onOpenSession && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label={`${t('sessionsOverview.fleet.tasks.openTarget')}: ${task.target.sessionId}`}
+                    data-web-shell-managed-task-open-target={
+                      task.target.sessionId
+                    }
+                    onClick={() =>
+                      onOpenSession(
+                        task.target!.sessionId,
+                        task.target!.workspaceId,
+                      )
+                    }
+                  >
+                    {t('sessionsOverview.fleet.tasks.openTarget')}
                   </Button>
                 )}
                 <span className="font-mono text-muted-foreground">

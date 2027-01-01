@@ -828,7 +828,8 @@ describe('BackgroundShellRegistry', () => {
       const settle = vi.fn(() => {
         reg.complete('a', 0, 2000);
       });
-      reg.get('a')!.settlePendingExit = settle;
+      reg.registerPendingExitSettler('a', settle);
+      expect('settlePendingExit' in reg.get('a')!).toBe(false);
       reg.requestCancel('a', 'session_dispose');
       const e = reg.get('a')!;
       expect(ac.signal.aborted).toBe(false);
@@ -847,12 +848,14 @@ describe('BackgroundShellRegistry', () => {
       const settle = vi.fn(() => {
         reg.complete('a', 0, 2000);
       });
-      reg.get('a')!.settlePendingExit = settle;
+      const runOnce = reg.registerPendingExitSettler('a', settle);
       reg.requestCancel('a');
       expect(ac.signal.aborted).toBe(false);
       expect(reg.get('a')!.notified).toBe(false);
       expect(settle).not.toHaveBeenCalled();
-      settle();
+      runOnce();
+      runOnce();
+      expect(settle).toHaveBeenCalledOnce();
       expect(reg.get('a')!.status).toBe('completed');
     });
     it('is a no-op on a terminal entry', () => {
@@ -926,6 +929,21 @@ describe('BackgroundShellRegistry', () => {
       reg.abortAll();
 
       expect(cb).not.toHaveBeenCalled();
+    });
+
+    it('settles a pending-exit entry via its settler instead of cancelling it', () => {
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.registerPendingExitSettler('a', settle);
+
+      reg.abortAll('daemon_shutdown');
+
+      expect(settle).toHaveBeenCalledOnce();
+      expect(ac.signal.aborted).toBe(false);
+      expect(reg.get('a')!.status).toBe('completed');
+      expect(reg.get('a')!.interruptedBy).toBeUndefined();
     });
   });
 

@@ -30,6 +30,10 @@ describe('cliServeHost', () => {
     );
   });
 
+  it('advertises ACP support for lazy worktrees', () => {
+    expect(cliServeHost.supportsLazyWorktree).toBe(true);
+  });
+
   it('builds extension managers with the CLI extension support', async () => {
     await expect(cliServeHost.loadExtensionManagerFactory?.()).resolves.toBe(
       getExtensionManager,

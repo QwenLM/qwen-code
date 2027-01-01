@@ -15,6 +15,7 @@ import { offlineDaemon } from '../../daemon/availability.test-fixtures.js';
 import { StandaloneContext } from '../../config/standalone';
 import { persistDaemonToken } from '../../config/daemon';
 import { makeDaemonStatusReport } from '../dialogs/daemon-status-test-fixtures';
+import { ManagedLocalOpsCard } from './ManagedLocalOpsCard';
 
 const statusReload = vi.fn(async () => undefined);
 const summaryFixture = makeDaemonStatusReport({ detail: 'summary' });
@@ -545,5 +546,69 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
         container.querySelector('[data-managed-local-ops="true"]'),
       ).not.toBeNull();
     });
+  });
+
+  it('resumes standalone fleet polling when paused and local ops status disappears', async () => {
+    vi.useFakeTimers();
+    try {
+      let statusCalls = 0;
+      let nodeReads = 0;
+      let available = true;
+      const request = vi.fn(async (path: string) => {
+        if (path === '/managed/local/ops/status') {
+          statusCalls++;
+          return available
+            ? Response.json(makeOpsStatus())
+            : new Response(null, { status: 404 });
+        }
+        if (path === '/v1/personal-workers/nodes') {
+          nodeReads++;
+          return Response.json({
+            nodes: [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedLocalOpsCard request={request} standalone />
+          </I18nProvider>,
+        );
+      });
+      expect(statusCalls).toBe(1);
+      expect(nodeReads).toBe(1);
+      const pause = container.querySelector<HTMLButtonElement>(
+        '[data-managed-local-pause-toggle="true"]',
+      )!;
+      await act(async () => {
+        pause.click();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(nodeReads).toBe(1);
+      available = false;
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-managed-local-ops-refresh="true"]',
+          )!
+          .click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-managed-local-pause-toggle="true"]'),
+      ).toBeNull();
+      expect(container.textContent).toContain('GitHub Actions');
+      const before = nodeReads;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(nodeReads).toBeGreaterThan(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

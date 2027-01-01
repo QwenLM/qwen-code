@@ -165,7 +165,7 @@ describe('App PR console workspace session scope', () => {
       21553,
       undefined,
       undefined,
-      'QwenLM/qwen-code',
+      'github.com/QwenLM/qwen-code',
     );
     const decisionCalls =
       mockWorkspace.client.workspaceJsonRequest.mock.calls.filter(
@@ -341,7 +341,7 @@ describe('App PR console workspace session scope', () => {
       300,
       undefined,
       undefined,
-      'QwenLM/qwen-code',
+      'github.com/QwenLM/qwen-code',
     );
     const decisionCalls =
       mockWorkspace.client.workspaceJsonRequest.mock.calls.filter(
@@ -434,7 +434,7 @@ describe('App PR console workspace session scope', () => {
       400,
       undefined,
       undefined,
-      'QwenLM/qwen-code',
+      'github.com/QwenLM/qwen-code',
     );
 
     act(() => {

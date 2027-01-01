@@ -58,6 +58,12 @@ Then enter:
   connect it. To approve it from a shell, run
   `qwen mcp approve <name>` in that project and start a new interactive session,
   or use `qwen mcp reject <name>` to deny it.
+- Outside the Docker and Podman whole-CLI sandboxes, unattended runs
+  (`qwen -p`, a piped prompt and stream-JSON input) start such a server
+  without approval. Only a server that you
+  rejected for the folder stays off, also when its entry changed since. Folder
+  trust is the boundary for these runs and is **off by default**; see
+  [What the repository can start](./headless.md#what-the-repository-can-start).
 - With `--bare` or `--safe-mode`, Qwen Code ignores servers from `settings.json`
   and the project's `.mcp.json`. Pass servers at startup with `--mcp-config`.
 - The [Linux tool execution sandbox](./sandbox.md#linux-tool-execution-sandbox)
@@ -566,6 +572,49 @@ Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account f
 
 - **Data & actions sent to Kling AI**: Prompts, reference media URLs or uploaded assets (`file_upload`), generation parameters, and OAuth account/credit/task queries are sent to Kling AI (`kling.ai` or `klingai.com`) to create or edit images and videos, manage reusable Elements, check credits, and poll asynchronous generation tasks (generations consume credits in the signed-in Kling account).
 - **Documentation & policies**: [Global MCP Guide](https://kling.ai/app/mcp/guide) ([China Mainland Guide](https://klingai.com/app/mcp/guide)), [Privacy Policy](https://kling.ai/docs/privacy-policy) ([China Mainland](https://klingai.com/docs/privacy-policy)), and [User Service Agreement (Terms)](https://kling.ai/docs/user-policy) ([China Mainland](https://klingai.com/docs/user-policy)).
+
+### Looptake
+
+Looptake hosts a Streamable HTTP MCP server at `https://looptake.com/mcp`. It uses standard OAuth 2.1 (PKCE + dynamic client registration), so no API key is required. To use a Looptake API key instead, set it in the server's `headers` as `"Authorization": "Bearer <your-api-key>"` (or pass `-H "Authorization: Bearer <your-api-key>"` to `qwen mcp add`).
+
+Add the server via CLI:
+
+```bash
+qwen mcp add --transport http looptake https://looptake.com/mcp
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "looptake": {
+      "httpUrl": "https://looptake.com/mcp"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, select `looptake`, choose **Authenticate**, and approve access with your Looptake account.
+
+To run the server locally over stdio instead, use a Looptake API key:
+
+```json
+{
+  "mcpServers": {
+    "looptake": {
+      "command": "npx",
+      "args": ["-y", "@looptake/mcp"],
+      "env": {
+        "LOOPTAKE_API_KEY": "$LOOPTAKE_API_KEY"
+      }
+    }
+  }
+}
+```
+
+- **Data & actions sent to Looptake**: Prompts, reference media, and generation settings are sent to Looptake (`looptake.com`) to make images, video, voice, and music, along with account, usage, and job queries. Generation jobs consume credits in the signed-in Looptake account. Tools can also schedule and publish posts to the social accounts connected in Looptake. Tools that publish or delete run only when the call passes `confirm: true`, an argument of those Looptake tools (not a Qwen Code setting).
+- **Documentation & policies**: [MCP Guide](https://looptake.com/developers/docs/mcp), [Privacy Policy](https://looptake.com/privacy), and [Terms of Service](https://looptake.com/terms).
 
 ## Troubleshooting
 

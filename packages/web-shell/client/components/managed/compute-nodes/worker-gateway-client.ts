@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  normalizeDirectoryProbe,
+  normalizeResources,
+  type PersonalWorkerResources,
+} from './personal-worker-resources';
+
 export function isPairingLoopbackHost(hostname: string): boolean {
   return (
     hostname === 'localhost' ||
@@ -32,7 +38,92 @@ export interface WorkerGatewayNodeCapacity {
   readonly reportedAt?: number | null;
 }
 
+const cleanupIssues = [
+  'identity',
+  'access',
+  'timeout',
+  'local',
+  'remote',
+] as const;
+export type CleanupIssue = (typeof cleanupIssues)[number];
+
+export interface FleetStorage {
+  mode: 'observe' | 'soft' | 'hard';
+  quota: 'unknown' | 'unsupported' | 'configured';
+  risk:
+    | 'none'
+    | 'reserve'
+    | 'budget'
+    | 'quota'
+    | 'cleanup'
+    | 'sampling'
+    | 'unknown';
+  driver?: string;
+  filesystem?: string;
+  freeBytes?: number;
+  freeInodes?: number;
+  peakBytes?: number;
+  peakInodes?: number;
+  bytes?: number;
+  inodes?: number;
+}
+
 export interface WorkerGatewayNode {
+  readonly resources?: PersonalWorkerResources;
+  readonly fleet?: {
+    enabled: boolean;
+    revision?: string;
+    remainingMs?: number;
+    report?: {
+      resources: {
+        storage?: FleetStorage;
+        cpuUsagePercent?: number;
+        availableMemoryBytes?: number;
+        usedMemoryBytes?: number;
+        diskBytes?: number;
+        busyRunners?: Array<{
+          slot: number;
+          runnerId: number;
+          validMs: number;
+          job?: {
+            id: number;
+            runId: number;
+            name: string;
+            pr?: number;
+            branch?: string;
+            elapsedMs?: number;
+            validMs: number;
+          };
+        }>;
+        budget?: {
+          remaining?: number;
+          windowMs?: number;
+          reset?: boolean;
+          cooldownMs?: number;
+          cleanupFailed?: boolean;
+          pendingCleanup?: number;
+          cleanupIssue?: CleanupIssue;
+        };
+        slotUsage?: {
+          busy: number;
+          idle: number;
+          failed: number;
+          unknown: number;
+          draining: number;
+        };
+        cpuCount: number;
+        memoryBytes: number;
+        freeDiskBytes: number;
+        slots: number;
+      };
+      runner: {
+        repo: string;
+        poolId: string;
+        labels: readonly string[];
+        state: 'stopped' | 'running' | 'draining';
+      };
+    };
+  };
   readonly nodeId: string;
   readonly displayName: string;
   readonly status: WorkerNodeStatus;
@@ -87,6 +178,7 @@ export interface EnrollmentTokenResponse {
 }
 
 export interface DirectoryProbeResult {
+  readonly diskFreeBytes?: number;
   readonly exists: boolean;
   readonly isDirectory: boolean;
   readonly allowed: boolean;
@@ -259,6 +351,11 @@ export interface WorkerGatewayClient {
   ): Promise<WorkerGatewayNode>;
   removeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   probeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  setRunnerEnabled(
+    nodeId: string,
+    body: { enabled: true; revision: string } | { enabled: false },
+    signal?: AbortSignal,
+  ): Promise<{ enabled: boolean }>;
   drainNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   enableNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   probeDirectory(
@@ -276,6 +373,18 @@ export interface WorkerGatewayClient {
     signal?: AbortSignal,
   ): Promise<PersonalWorkspaceRecord>;
   listWorkspaces(signal?: AbortSignal): Promise<ListWorkspacesResult>;
+  readWorkspaceGit(
+    workspaceId: string,
+    operation: 'status' | 'diff',
+    signal?: AbortSignal,
+  ): Promise<{ branch: string | null; changed: number; diff?: string }>;
+  manageWorkspace(
+    workspaceId: string,
+    action:
+      | { operation: 'rename'; displayName: string }
+      | { operation: 'remove' },
+    signal?: AbortSignal,
+  ): Promise<void>;
   previewPlacement(
     request?: PlacementPreviewRequest,
     signal?: AbortSignal,
@@ -395,6 +504,230 @@ function optionalNumber(value: unknown): number | null | undefined {
   return undefined;
 }
 
+function validStorage(storage: FleetStorage): boolean {
+  const {
+    mode,
+    quota,
+    risk,
+    driver,
+    filesystem,
+    freeBytes,
+    freeInodes,
+    peakBytes,
+    peakInodes,
+    bytes,
+    inodes,
+  } = storage;
+  const positive = (n?: number) =>
+    n !== undefined && Number.isSafeInteger(n) && n > 0;
+  return (
+    ['observe', 'soft', 'hard'].includes(mode) &&
+    ['unknown', 'unsupported', 'configured'].includes(quota) &&
+    (quota !== 'configured' || mode === 'hard') &&
+    [
+      'none',
+      'reserve',
+      'budget',
+      'quota',
+      'cleanup',
+      'sampling',
+      'unknown',
+    ].includes(risk) &&
+    [driver, filesystem].every(
+      (s) =>
+        s === undefined || (typeof s === 'string' && /^[\w.-]{1,32}$/.test(s)),
+    ) &&
+    [freeBytes, freeInodes, peakBytes, peakInodes].every(
+      (n) => n === undefined || (Number.isSafeInteger(n) && n >= 0),
+    ) &&
+    (mode === 'observe'
+      ? bytes === undefined && inodes === undefined
+      : positive(bytes) && (inodes === undefined || positive(inodes)))
+  );
+}
+
+export function isSafeJobText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 160 &&
+    !!value.trim() &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(value)
+  );
+}
+
+export function isSafeRunnerRepo(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(value)
+  );
+}
+
+function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
+  const fleet = value as WorkerGatewayNode['fleet'];
+  if (typeof fleet?.enabled !== 'boolean') return undefined;
+  const { runner, resources } = fleet.report ?? {};
+  if (
+    typeof fleet.revision !== 'string' ||
+    !fleet.revision ||
+    !runner ||
+    !isSafeRunnerRepo(runner.repo) ||
+    typeof runner.poolId !== 'string' ||
+    !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(runner.poolId) ||
+    !Array.isArray(runner.labels) ||
+    !runner.labels.length ||
+    runner.labels.length > 100 ||
+    !runner.labels.every(
+      (label) => typeof label === 'string' && /^[\w-]{1,63}$/.test(label),
+    ) ||
+    !['running', 'draining', 'stopped'].includes(runner.state) ||
+    !resources ||
+    !Number.isSafeInteger(resources.cpuCount) ||
+    resources.cpuCount < 1 ||
+    !Number.isSafeInteger(resources.memoryBytes) ||
+    resources.memoryBytes < 1 ||
+    !Number.isSafeInteger(resources.freeDiskBytes) ||
+    resources.freeDiskBytes < 0 ||
+    !Number.isSafeInteger(resources.slots) ||
+    resources.slots < 1 ||
+    resources.slots > 64
+  ) {
+    return fleet.enabled ? { enabled: true } : undefined;
+  }
+  const { remainingMs } = fleet;
+  if (
+    remainingMs !== undefined &&
+    (!Number.isSafeInteger(remainingMs) ||
+      remainingMs <= 0 ||
+      remainingMs > 30_000)
+  )
+    return fleet.enabled ? { enabled: true } : undefined;
+  if (
+    resources.storage !== undefined &&
+    (!resources.storage || !validStorage(resources.storage))
+  )
+    delete resources.storage;
+  const {
+    slotUsage: usage,
+    slots,
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+  } = resources;
+  if (
+    usage !== undefined &&
+    (!usage ||
+      ![usage.busy, usage.idle, usage.failed, usage.unknown].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      ) ||
+      usage.busy + usage.idle + usage.failed + usage.unknown !== slots ||
+      usage.draining !== (runner.state === 'draining' ? slots : 0) ||
+      (runner.state === 'stopped' && usage.idle !== slots))
+  )
+    delete resources.slotUsage;
+  if (
+    cpuUsagePercent !== undefined &&
+    (!Number.isFinite(cpuUsagePercent) ||
+      cpuUsagePercent < 0 ||
+      cpuUsagePercent > 100)
+  )
+    delete resources.cpuUsagePercent;
+  if (
+    diskBytes !== undefined &&
+    (!Number.isSafeInteger(diskBytes) ||
+      diskBytes < resources.freeDiskBytes ||
+      diskBytes <= 0)
+  )
+    delete resources.diskBytes;
+  if (
+    [usedMemoryBytes, availableMemoryBytes].some(
+      (n) =>
+        n !== undefined &&
+        (!Number.isSafeInteger(n) || n < 0 || n > resources.memoryBytes),
+    ) ||
+    (usedMemoryBytes !== undefined &&
+      availableMemoryBytes !== undefined &&
+      usedMemoryBytes + availableMemoryBytes !== resources.memoryBytes)
+  ) {
+    delete resources.usedMemoryBytes;
+    delete resources.availableMemoryBytes;
+  }
+  if (
+    resources.busyRunners !== undefined &&
+    (!Array.isArray(resources.busyRunners) ||
+      resources.busyRunners.length > slots)
+  ) {
+    delete resources.busyRunners;
+  }
+  const { budget } = resources;
+  if (budget) {
+    const { pendingCleanup, cleanupIssue } = cleanupStatus(fleet.report!);
+    if (!pendingCleanup) delete budget.pendingCleanup;
+    if (!cleanupIssue) delete budget.cleanupIssue;
+  }
+  return {
+    enabled: fleet.enabled,
+    revision: fleet.revision,
+    ...(remainingMs !== undefined ? { remainingMs } : {}),
+    report: {
+      runner: {
+        repo: runner.repo,
+        poolId: runner.poolId,
+        labels: [...runner.labels],
+        state: runner.state,
+      },
+      resources: {
+        cpuCount: resources.cpuCount,
+        memoryBytes: resources.memoryBytes,
+        freeDiskBytes: resources.freeDiskBytes,
+        slots,
+        ...(resources.cpuUsagePercent !== undefined
+          ? { cpuUsagePercent: resources.cpuUsagePercent }
+          : {}),
+        ...(resources.usedMemoryBytes !== undefined
+          ? { usedMemoryBytes: resources.usedMemoryBytes }
+          : {}),
+        ...(resources.availableMemoryBytes !== undefined
+          ? { availableMemoryBytes: resources.availableMemoryBytes }
+          : {}),
+        ...(resources.diskBytes !== undefined
+          ? { diskBytes: resources.diskBytes }
+          : {}),
+        ...(resources.slotUsage !== undefined
+          ? { slotUsage: resources.slotUsage }
+          : {}),
+        ...(resources.storage !== undefined
+          ? { storage: resources.storage }
+          : {}),
+        ...(resources.busyRunners !== undefined
+          ? { busyRunners: resources.busyRunners }
+          : {}),
+        ...(resources.budget !== undefined ? { budget: resources.budget } : {}),
+      },
+    },
+  };
+}
+
+export function cleanupStatus(
+  report: NonNullable<NonNullable<WorkerGatewayNode['fleet']>['report']>,
+) {
+  const { pendingCleanup, cleanupIssue } = report.resources.budget ?? {};
+  if (report.runner.state === 'stopped') return {};
+  return {
+    pendingCleanup:
+      pendingCleanup &&
+      Number.isSafeInteger(pendingCleanup) &&
+      pendingCleanup > 0 &&
+      pendingCleanup <= 64
+        ? pendingCleanup
+        : undefined,
+    cleanupIssue:
+      cleanupIssue && cleanupIssues.includes(cleanupIssue)
+        ? cleanupIssue
+        : undefined,
+  };
+}
+
 function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
   const readString = (key: string): string =>
     typeof raw[key] === 'string' ? (raw[key] as string) : '';
@@ -430,6 +763,8 @@ function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
     typeof rawOnline === 'boolean' ? rawOnline : onlineState === 'ONLINE';
   return {
     ...(raw as unknown as WorkerGatewayNode),
+    fleet: normalizeFleet(raw['fleet']),
+    resources: normalizeResources(raw['resources']),
     nodeId,
     displayName: readString('displayName') || nodeId,
     status: readString('status') || 'ACTIVE',
@@ -940,12 +1275,20 @@ export function createWorkerGatewayClient(
       if (!isRecord(parsed) || !Array.isArray(parsed['nodes'])) {
         return { supported: false, nodes: [] };
       }
+      if (
+        !parsed['nodes'].every(
+          (item) => isRecord(item) && typeof item['nodeId'] === 'string',
+        )
+      ) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid node list.',
+        );
+      }
       return {
         supported: true,
-        nodes: parsed['nodes']
-          .filter(isRecord)
-          .filter((item) => typeof item['nodeId'] === 'string')
-          .map(normalizeWorkerNode),
+        nodes: parsed['nodes'].map(normalizeWorkerNode),
       };
     },
 
@@ -996,6 +1339,25 @@ export function createWorkerGatewayClient(
       return unwrapNodePayload(parsed);
     },
 
+    async setRunnerEnabled(nodeId, body, signal) {
+      const parsed = await requestJson<unknown>(
+        encodeNodePath(nodeId, '/runner'),
+        {
+          method: 'POST',
+          body,
+          signal,
+        },
+      );
+      if (!isRecord(parsed) || typeof parsed['enabled'] !== 'boolean') {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid runner payload.',
+        );
+      }
+      return { enabled: parsed['enabled'] };
+    },
+
     async drainNode(nodeId, signal) {
       const parsed = await requestJson<unknown>(
         encodeNodePath(nodeId, '/drain'),
@@ -1021,7 +1383,7 @@ export function createWorkerGatewayClient(
     },
 
     async probeDirectory(nodeId, path, signal) {
-      return requestJson<DirectoryProbeResult>(
+      const result = await requestJson<unknown>(
         `${API_BASE_PATH}/probe-directory`,
         {
           method: 'POST',
@@ -1029,6 +1391,13 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      if (!isRecord(result))
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid directory probe.',
+        );
+      return normalizeDirectoryProbe(result);
     },
 
     async listDirectory(nodeId, path, signal) {
@@ -1073,15 +1442,7 @@ export function createWorkerGatewayClient(
           canonicalPath: item['canonicalPath'] as string,
         }));
       return {
-        exists: result['exists'] === true,
-        isDirectory: result['isDirectory'] === true,
-        allowed: result['allowed'] === true,
-        ...(typeof result['canonicalPath'] === 'string'
-          ? { canonicalPath: result['canonicalPath'] }
-          : {}),
-        ...(typeof result['reason'] === 'string'
-          ? { reason: result['reason'] }
-          : {}),
+        ...normalizeDirectoryProbe(result),
         directories,
         truncated: result['truncated'] === true,
       };
@@ -1133,6 +1494,46 @@ export function createWorkerGatewayClient(
         supported: true,
         workspaces: parsed['workspaces'] as PersonalWorkspaceRecord[],
       };
+    },
+
+    async readWorkspaceGit(workspaceId, operation, signal) {
+      const result = await requestJson<unknown>(
+        `${API_BASE_PATH}/workspaces/${encodeURIComponent(workspaceId)}/git`,
+        { method: 'POST', body: { operation }, signal },
+      );
+      const { branch, changed, diff } = isRecord(result) ? result : {};
+      if (
+        (branch !== null && (typeof branch !== 'string' || !branch)) ||
+        typeof changed !== 'number' ||
+        !Number.isSafeInteger(changed) ||
+        changed < 0 ||
+        (operation === 'diff' && typeof diff !== 'string')
+      ) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid Git result.',
+        );
+      }
+      return {
+        branch,
+        changed,
+        ...(operation === 'diff' && typeof diff === 'string' ? { diff } : {}),
+      };
+    },
+
+    async manageWorkspace(workspaceId, action, signal) {
+      const result = await requestJson<unknown>(
+        `${API_BASE_PATH}/workspaces/${encodeURIComponent(workspaceId)}/manage`,
+        { method: 'POST', body: action, signal },
+      );
+      if (!isRecord(result) || result['ok'] !== true) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway did not confirm the workspace update.',
+        );
+      }
     },
 
     async previewPlacement(request = {}, signal) {

@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
+import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
 import com.alibaba.qwen.code.runtimebroker.provisioning.ssh.SshRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Scope;
@@ -180,8 +181,7 @@ class DeploymentEvidenceProviderTest {
                 assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
                 assertEquals(1, launches.get());
                 assertEquals(pending.getResourceHandle(), ready.getResourceHandle());
-                assertEquals(pending.getProvisionSeed().getProvisionRequestId(),
-                        ready.getProvisionSeed().getProvisionRequestId());
+                assertEquals(pending.getProvisionSeed(), ready.getProvisionSeed());
             }
         } finally {
             server.stop(0);
@@ -189,9 +189,37 @@ class DeploymentEvidenceProviderTest {
     }
 
     @Test
-    void externalWorkspacePreservesFirstHandleForSameSeedRetryAfterWithdrawal() throws Exception {
+    void scratchExpiryDuringObservationDeniesReuseWithoutReplacingPlacement() throws Exception {
         var clock = mock(Clock.class);
-        when(clock.instant()).thenReturn(START);
+        var now = new AtomicReference<>(START);
+        when(clock.instant()).thenAnswer(invocation -> now.get());
+        var boundary = START.plusSeconds(1);
+        var expire = new AtomicBoolean();
+        var provisions = new AtomicInteger();
+        var client = externalClient(provisions, () -> {
+            if (expire.getAndSet(false)) {
+                now.set(boundary);
+            }
+        });
+        var transport = attestingTransport();
+        var provisioner = new ExternalRuntimeProvisioner(client, "provider-a", Duration.ofSeconds(5), transport);
+        var scratch = new RuntimeScope("tenant", "workspace", "1", "/workspace", "sha256:" + "a".repeat(64), "session");
+        try (var broker = broker(scratch, provisioner, transport, clock)) {
+            var evidence = broker.requireDeploymentEvidence(TARGET);
+            denied(broker.warm("harness"));
+            assertEquals(0, provisions.get());
+            evidence.replace(1, new Snapshot(TARGET, END, boundary));
+            var original = await(broker.warm("harness"));
+            expire.set(true);
+            denied(broker.warm("harness"));
+            evidence.replace(2, VALID);
+            var reused = await(broker.warm("harness"));
+            assertEquals(original.getLease().getLeaseId(), reused.getLease().getLeaseId());
+            assertEquals(1, provisions.get());
+        }
+    }
+
+    private static RuntimeTransport attestingTransport() {
         var transport = mock(RuntimeTransport.class);
         when(transport.attest(any(), any(), any())).thenAnswer(invocation -> {
             var lease = invocation.getArgument(0, RuntimeLease.class);
@@ -201,6 +229,37 @@ class DeploymentEvidenceProviderTest {
                     seed.getGatewayIncarnation(), lease.getLeaseId(), lease.getEpoch(),
                     request.getScope(), seed.getProvisionRequestId(), request.getStorageId()));
         });
+        return transport;
+    }
+
+    private static ExternalRuntimeClient externalClient(AtomicInteger provisions, Runnable onObserve) {
+        return new ExternalRuntimeClient() {
+            @Override
+            public CompletionStage<Map<String, Object>> provision(Map<String, Object> request) {
+                provisions.incrementAndGet();
+                return completedFuture(Map.of("protocolVersion", 1,
+                        "handle", request.get("handle"), "endpoint", "http://127.0.0.1:43190"));
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> observe(Map<String, Object> request) {
+                onObserve.run();
+                return completedFuture(Map.of("protocolVersion", 1, "state", "RUNNING",
+                        "endpoint", "http://127.0.0.1:43190"));
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> reattach(Map<String, Object> request) {
+                return failedFuture(new AssertionError("Unexpected reattach"));
+            }
+        };
+    }
+
+    @Test
+    void externalWorkspacePreservesFirstHandleForSameSeedRetryAfterWithdrawal() throws Exception {
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(START);
+        var transport = attestingTransport();
         var evidence = new AtomicReference<DeploymentEvidence>();
         var lookups = new AtomicInteger();
         var provisions = new AtomicInteger();
@@ -212,25 +271,7 @@ class DeploymentEvidenceProviderTest {
             }
             return "workspace".equals(alias) ? Optional.of(registration) : Optional.empty();
         };
-        ExternalRuntimeClient client = new ExternalRuntimeClient() {
-            @Override
-            public CompletionStage<Map<String, Object>> provision(Map<String, Object> request) {
-                provisions.incrementAndGet();
-                return completedFuture(Map.of("protocolVersion", 1,
-                        "handle", request.get("handle"), "endpoint", "http://127.0.0.1:43190"));
-            }
-
-            @Override
-            public CompletionStage<Map<String, Object>> observe(Map<String, Object> request) {
-                return completedFuture(Map.of("protocolVersion", 1, "state", "RUNNING",
-                        "endpoint", "http://127.0.0.1:43190"));
-            }
-
-            @Override
-            public CompletionStage<Map<String, Object>> reattach(Map<String, Object> request) {
-                return failedFuture(new AssertionError("Unexpected reattach"));
-            }
-        };
+        var client = externalClient(provisions, () -> { });
         var provisioner = new ExternalWorkspaceProvisioner(client, registry, "provider-a", Duration.ofSeconds(5));
         try (var broker = broker(EXTERNAL_SCOPE, provisioner, transport, clock)) {
             evidence.set(broker.requireDeploymentEvidence(TARGET));
@@ -246,8 +287,7 @@ class DeploymentEvidenceProviderTest {
             assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
             assertEquals(1, provisions.get());
             assertEquals(pending.getResourceHandle(), ready.getResourceHandle());
-            assertEquals(pending.getProvisionSeed().getProvisionRequestId(),
-                    ready.getProvisionSeed().getProvisionRequestId());
+            assertEquals(pending.getProvisionSeed(), ready.getProvisionSeed());
         }
     }
 
