@@ -1,6 +1,6 @@
 import { createContext, useEffect, useState } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
-import { isDesktopShell } from '../utils/externalOpen';
+import { desktopStateInvoke } from '../utils/externalOpen';
 import {
   buildDaemonConnectionUrl,
   confirmDaemonTarget,
@@ -55,7 +55,7 @@ export function rememberWorkspaceHost(
   // add a stale host on every restart. The browser keeps it: that entry is the
   // offline snapshot for the local group when the page daemon cannot be
   // reached, and `useOtherOrigins` only keeps the group itself in-session.
-  if (isDesktopShell() && origin === window.location.origin) return;
+  if (desktopStateInvoke() && origin === window.location.origin) return;
   const hosts = readWorkspaceHosts();
   const index = hosts.findIndex((host) => host.origin === origin);
   const host = {

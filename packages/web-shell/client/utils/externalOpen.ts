@@ -22,9 +22,15 @@ export function tauriInvoke(): TauriInvoke | undefined {
     : undefined;
 }
 
+/** Nested Web Preview frames keep their own browser storage. */
+export function desktopStateInvoke(): TauriInvoke | undefined {
+  const invoke = tauriInvoke();
+  return invoke && window.top === window ? invoke : undefined;
+}
+
 /** True when the Web Shell runs inside the packaged Tauri desktop window. */
 export function isDesktopShell(): boolean {
-  return invokeDesktop() !== undefined;
+  return tauriInvoke() !== undefined;
 }
 
 export function isExternalOpenUrl(url: string | undefined): boolean {
@@ -36,7 +42,7 @@ export function isExternalOpenUrl(url: string | undefined): boolean {
  * callers can surface a visible error instead of swallowing the click.
  */
 export async function openExternalUrl(url: string): Promise<void> {
-  const invoke = invokeDesktop();
+  const invoke = tauriInvoke();
   if (!invoke) throw new Error('The desktop URL opener is unavailable.');
   if (!isExternalOpenUrl(url)) {
     throw new Error('Only http, https, and mailto URLs can be opened.');

@@ -22,7 +22,6 @@ import './components/StandaloneAuth';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const testState = vi.hoisted(() => ({
-  bootEvents: [] as string[],
   containers: [] as Array<Element | null>,
   daemonBaseUrl: '' as string,
   rendered: [] as Array<ReactNode>,
@@ -39,7 +38,6 @@ vi.mock('react-dom/client', async (importOriginal) => ({
       return {
         render: vi.fn((element: ReactNode) => {
           testState.rendered.push(element);
-          testState.bootEvents.push('render');
         }),
       };
     },
@@ -57,7 +55,7 @@ vi.mock('./ManagedAgentWebShell', () => ({
 vi.mock('./config/daemon', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./config/daemon')>();
   return {
-    getDaemonBaseUrl: () => '',
+    getDaemonBaseUrl: () => testState.daemonBaseUrl,
     getAllowedDaemonOrigin: (value: string) => value,
     confirmDaemonTarget: vi.fn(),
     isKnownDaemonTarget: () => false,
@@ -81,7 +79,6 @@ vi.mock('./config/daemon', async (importOriginal) => {
 
 describe('web shell boot', () => {
   beforeEach(() => {
-    testState.bootEvents = [];
     testState.containers = [];
     testState.daemonBaseUrl = '';
     testState.rendered = [];
@@ -145,6 +142,25 @@ describe('web shell boot', () => {
     expect(testState.rendered[0]).toMatchObject({
       props: { bootstrapToken: 'setup-only' },
     });
+  });
+
+  it('waits for desktop catalogs and UI preferences before rendering', async () => {
+    const catalog = Promise.withResolvers<null>();
+    const preferences = Promise.withResolvers<null>();
+    const invoke = vi.fn((command: string) =>
+      command === 'read_ui_preferences' ? preferences.promise : catalog.promise,
+    );
+    (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+    testState.storedToken = 'boot-token';
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    expect(testState.rendered).toHaveLength(0);
+    preferences.resolve(null);
+    await vi.dynamicImportSettled();
+    expect(testState.rendered).toHaveLength(0);
+    catalog.resolve(null);
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
   });
 
   it('does not gate a daemon the desktop catalog already names', async () => {

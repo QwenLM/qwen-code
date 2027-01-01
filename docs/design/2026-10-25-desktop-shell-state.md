@@ -14,7 +14,7 @@ Keep the Web Shell's saved daemon connections and workspace-host catalog across 
 
 The desktop shell starts a bundled `qwen serve` on an ephemeral loopback port (`serve --port 0 --hostname 127.0.0.1 --require-auth`) and navigates the window to `http://127.0.0.1:<port>/#token=<per-launch token>`.
 
-WebView2 scopes `localStorage` and `sessionStorage` by origin, so each launch is a new storage area. `qwen-remote-connections` and `qwen-workspace-hosts`, both kept in `localStorage`, were written during a session but unreachable on the next launch. `desktop-state.json` persisted only the workspace, window geometry, and zoom.
+WebView2 scopes `localStorage` and `sessionStorage` by origin, so each launch is a new storage area. `qwen-remote-connections` and `qwen-workspace-hosts`, both kept in `localStorage`, were written during a session but unreachable on the next launch. `desktop-state.json` already stored the workspace, window geometry, zoom and selected UI preferences.
 
 A second problem appears once the catalogs start persisting. `rememberWorkspaceHost` is called for the currently connected host, including the page's own origin. In the desktop client that origin is the ephemeral runtime origin, so a naive persistence layer would append one stale host per launch and feed those stale origins into the fan-out set.
 
@@ -31,13 +31,15 @@ Persist the two catalogs in `desktop-state.json` through a small, allowlisted Ta
 - `qwen-remote-connections`: an array of normalized daemon origins.
 - `qwen-workspace-hosts`: an array of `{ origin, workspaces }`, where each workspace keeps `id`, `cwd`, and an optional `displayName`.
 
-`SHELL_STATE_KEYS` is the allowlist. `validate_shell_state` rejects any other key and any value over 256 KiB. Writes go through the existing `SettingsStore::update` and `write_atomic`, so a catalog update is serialized with window and zoom writes and cannot interleave with them.
+`SHELL_STATE_KEYS` is the allowlist. `validate_shell_state` rejects any other key and any value over 256 KiB on both file load and IPC writes. Writes go through the existing `SettingsStore::update` and `write_atomic`, so a catalog update is serialized with window and zoom writes and cannot interleave with them.
 
 ### IPC boundary
 
 Two commands are added: `shell_state_read(key, nonce)` and `shell_state_write(key, value, nonce)`.
 
-Both call `require_shell_access`, which compares the calling webview's URL origin with the runtime origin recorded for this launch. The bootstrap page and any other origin are rejected. That URL is the top-level document, so a cross-origin frame inside the Web Shell — the web preview frames arbitrary http(s) pages — satisfies it too; both commands therefore also require the launch nonce, which the boot URL carries in its fragment beside `token=`. A frame cannot read the top document's own fragment, but a sandboxed `srcdoc` frame inherits this document's base URL, fragment included, so the shell reads the nonce once and rewrites the fragment without it in the same step; session storage keeps the value, so an in-app reload that drops the fragment still works. The commands are registered in `build.rs` and granted only to the daemon-served capability `web-shell-external-url`, whose `remote.urls` is already `http://127.0.0.1:*`.
+Both commands share the dynamic `web-shell-state` capability with UI preferences. Tauri grants it only to the main window at the exact daemon origin. `WebShellStateAccess` checks both the top-level origin and the caller’s matched grant, rejecting bootstrap pages, preview frames on other ports and stale grants. Nested previews use browser storage.
+
+Catalog commands also check the launch nonce. The Web Shell removes it from the boot fragment immediately so a sandboxed `srcdoc` frame cannot read it through the inherited base URL. Session storage retains it across reloads.
 
 `shell_state_read` returns `null` for a missing key. `shell_state_write` returns no payload.
 
@@ -63,7 +65,7 @@ Both call `require_shell_access`, which compares the calling webview's URL origi
 
 - Persisted values are addresses and workspace identities, never tokens or other secrets.
 - The allowlist and the 256 KiB cap keep the surface from becoming a general-purpose file store.
-- The runtime-origin gate keeps the bootstrap page and any other origin out, and the launch nonce keeps a cross-origin frame the Web Shell may embed out of both commands; the capability is scoped to the daemon-served page.
+- Catalogs and UI preferences share the runtime origin and caller grant checks. Catalog commands also require the current launch nonce.
 - A malicious script inside the Web Shell could alter the catalogs, for example by pointing a saved connection at an attacker host, but cannot read credentials from this store because none are stored there. Credential persistence is Part 2 and needs a separate decision.
 - `desktop-state.json` remains plaintext; it now contains no secrets.
 

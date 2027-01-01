@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { tauriInvoke } from '../utils/externalOpen';
+import { desktopStateInvoke } from '../utils/externalOpen';
 
 // Only reopen tabs backed by workspace or session references. Preview URLs,
 // image sources and live processes belong to a single launch.
@@ -37,8 +37,8 @@ function markHydrated(): void {
 /** Seed synchronous preference readers before the first standalone render. */
 export async function restoreDesktopUiPreferences(): Promise<void> {
   save = undefined;
-  const invoke = tauriInvoke();
-  if (!invoke || window.top !== window) return;
+  const invoke = desktopStateInvoke();
+  if (!invoke) return;
 
   // Serialize changes so a quick second selection or reset wins even if
   // the first IPC request is still in flight. Installed before the read: a

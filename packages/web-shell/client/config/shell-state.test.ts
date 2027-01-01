@@ -25,6 +25,7 @@ describe('desktop shell state', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     delete (window as { __TAURI__?: unknown }).__TAURI__;
     window.history.replaceState(null, '', '/');
   });
@@ -347,6 +348,20 @@ describe('desktop shell state', () => {
         workspaces: [{ id: 'w1', cwd: '/srv/repo' }],
       },
     ]);
+  });
+
+  it('keeps nested previews on browser storage without invoking desktop state', async () => {
+    const invoke = vi.fn();
+    installDesktop(invoke);
+    vi.stubGlobal('top', {});
+    const { hydrateShellState, readShellState, writeShellState } = await import(
+      './shell-state'
+    );
+    await hydrateShellState();
+    writeShellState('qwen-remote-connections', '[]');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('qwen-remote-connections')).toBe('[]');
+    expect(readShellState('qwen-remote-connections')).toBe('[]');
   });
 
   it('keeps localStorage as the browser store', async () => {

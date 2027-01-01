@@ -1,4 +1,4 @@
-import { invokeDesktop } from '../utils/externalOpen';
+import { desktopStateInvoke } from '../utils/externalOpen';
 
 /**
  * The only catalogs the desktop shell persists outside the page. The Web Shell
@@ -30,10 +30,8 @@ let shellNonce: string | undefined;
 
 /**
  * The per-launch value Rust appends beside `token=` in the boot fragment. The
- * `shell_state_*` commands require it because Tauri reports the top-level
- * document's URL: a cross-origin frame inside the Web Shell clears the origin
- * check on Windows, so the nonce is the only piece left. It is removed from the
- * URL as soon as it is read: a sandboxed `srcdoc` frame inherits this
+ * catalog commands require it in addition to the shared origin check.
+ * Remove it immediately because a sandboxed `srcdoc` frame inherits this
  * document's base URL — fragment included — and could otherwise read it. Session
  * storage keeps it across an in-app reload that drops the fragment; memory keeps
  * every call in this document on the same value.
@@ -107,7 +105,7 @@ function migratedValue(key: ShellStateKey, value: string): string | null {
 }
 
 export function readShellState(key: ShellStateKey): string | null {
-  if (!invokeDesktop()) return readLocal(key);
+  if (!desktopStateInvoke()) return readLocal(key);
   return catalogs.get(key)?.value ?? null;
 }
 
@@ -120,7 +118,7 @@ async function retryOnce<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 export function writeShellState(key: ShellStateKey, value: string): void {
-  const invoke = invokeDesktop();
+  const invoke = desktopStateInvoke();
   if (!invoke) {
     try {
       window.localStorage.setItem(key, value);
@@ -150,7 +148,7 @@ export function writeShellState(key: ShellStateKey, value: string): void {
 }
 
 export function hydrateShellState(): Promise<void> {
-  const invoke = invokeDesktop();
+  const invoke = desktopStateInvoke();
   if (!invoke) return Promise.resolve();
   hydration ??= Promise.all(
     SHELL_STATE_KEYS.map(async (key) => {

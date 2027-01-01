@@ -78,8 +78,24 @@ fn read_preferences<'de, D: serde::Deserializer<'de>>(
     Ok(preferences)
 }
 
+fn read_shell_state<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    let mut catalogs = BTreeMap::new();
+    if let serde_json::Value::Object(entries) = serde_json::Value::deserialize(deserializer)? {
+        for (key, entry) in entries {
+            if let serde_json::Value::String(value) = entry {
+                if validate_shell_state(&key, &value).is_ok() {
+                    catalogs.insert(key, value);
+                }
+            }
+        }
+    }
+    Ok(catalogs)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default)]
 pub struct DesktopSettings {
     pub workspace: Option<PathBuf>,
     pub conversations_dir: Option<PathBuf>,
@@ -91,6 +107,13 @@ pub struct DesktopSettings {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     ui_preferences: UiPreferences,
+    #[serde(
+        default,
+        rename = "shellState",
+        deserialize_with = "read_shell_state",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    shell_state: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -400,10 +423,9 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
 mod tests {
     use super::{
         is_shell_state_key_allowed, parse_settings, saved_window_state,
-        settings_persistence_disabled, settings_persistence_disabled_value,
-        validate_shell_state, write_atomic, zoom_after, DesktopSettings, SettingsStore,
-        WindowState, DISABLE_SETTINGS_PERSISTENCE_ENV, DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM,
-        SHELL_STATE_MAX_VALUE_BYTES,
+        settings_persistence_disabled, settings_persistence_disabled_value, validate_shell_state,
+        write_atomic, zoom_after, DesktopSettings, SettingsStore, WindowState, DEFAULT_ZOOM,
+        DISABLE_SETTINGS_PERSISTENCE_ENV, MAX_ZOOM, MIN_ZOOM, SHELL_STATE_MAX_VALUE_BYTES,
     };
     use std::ffi::OsStr;
     use std::fs;
@@ -480,6 +502,26 @@ mod tests {
     }
 
     #[test]
+    fn invalid_catalogs_do_not_discard_preferences_or_valid_catalogs() {
+        let saved = serde_json::json!({
+            "ui_preferences": {"qwen-code-web-shell-font-scale": "large"},
+            "shellState": {
+                "qwen-remote-connections": "[]",
+                "qwen-workspace-hosts": "x".repeat(SHELL_STATE_MAX_VALUE_BYTES + 1),
+                "unrelated": "[]",
+                "invalid": 42,
+            }
+        });
+        let settings = parse_settings(&saved.to_string());
+        assert_eq!(settings.shell_state.len(), 1);
+        assert_eq!(settings.shell_state["qwen-remote-connections"], "[]");
+        assert_eq!(
+            settings.ui_preferences["qwen-code-web-shell-font-scale"].as_deref(),
+            Some("large")
+        );
+    }
+
+    #[test]
     fn shell_state_round_trips_through_settings_json() {
         let settings: DesktopSettings = serde_json::from_str(
             r#"{"shellState":{"qwen-remote-connections":"[\"https://remote.example\"]"}}"#,
@@ -495,6 +537,7 @@ mod tests {
         );
         let serialized = serde_json::to_string(&settings).expect("serialize");
         assert!(serialized.contains("\"shellState\""));
+        assert!(serialized.contains("\"conversations_dir\""));
     }
 
     #[test]
@@ -525,31 +568,56 @@ mod tests {
             !settings_persistence_disabled(),
             "{DISABLE_SETTINGS_PERSISTENCE_ENV} must be unset for this test"
         );
-        let root = std::env::temp_dir().join(format!(
-            "qwen-desktop-shell-state-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("qwen-desktop-shell-state-{}", std::process::id()));
         let path = root.join("desktop-state.json");
         {
             let store = SettingsStore::load_from_path(path.clone()).expect("store");
             store
-                .set_shell_state(
-                    "qwen-remote-connections",
-                    "[\"https://remote.example\"]",
-                )
+                .set_shell_state("qwen-remote-connections", "[\"https://remote.example\"]")
                 .expect("persist catalog");
             assert!(store.set_shell_state("unrelated", "[]").is_err());
         }
 
         let reloaded = SettingsStore::load_from_path(path).expect("reload");
         assert_eq!(
-            reloaded
-                .shell_state("qwen-remote-connections")
-                .as_deref(),
+            reloaded.shell_state("qwen-remote-connections").as_deref(),
             Some("[\"https://remote.example\"]"),
         );
         assert_eq!(reloaded.shell_state("unrelated"), None);
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn failed_shell_state_write_keeps_the_saved_catalog() {
+        assert!(
+            !settings_persistence_disabled(),
+            "{DISABLE_SETTINGS_PERSISTENCE_ENV} must be unset for this test"
+        );
+        let root = std::env::temp_dir().join(format!(
+            "qwen-desktop-shell-state-write-failure-{}",
+            std::process::id()
+        ));
+        let path = root.join("desktop-state.json");
+        let key = "qwen-remote-connections";
+        let saved = r#"["https://old.example"]"#;
+        let pending = r#"["https://old.example","https://new.example"]"#;
+        let mut store = SettingsStore::load_from_path(path.clone()).expect("store");
+        store.set_shell_state(key, saved).expect("persist catalog");
+
+        // A regular file cannot be the parent of the destination settings file.
+        store.path = path.join("unwritable.json");
+        assert!(store.set_shell_state(key, pending).is_err());
+        assert_eq!(store.shell_state(key).as_deref(), Some(saved));
+
+        store.path = path.clone();
+        store
+            .set_shell_state(key, pending)
+            .expect("retry catalog write");
+        let reloaded = SettingsStore::load_from_path(path.clone()).expect("reload");
+        assert_eq!(reloaded.shell_state(key).as_deref(), Some(pending));
+        fs::remove_file(path).expect("remove settings file");
+        fs::remove_dir(root).expect("remove settings directory");
     }
 
     #[test]

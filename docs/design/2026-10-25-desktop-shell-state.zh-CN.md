@@ -14,7 +14,7 @@
 
 桌面外壳会在临时回环端口上启动内置的 `qwen serve`（`serve --port 0 --hostname 127.0.0.1 --require-auth`），并把窗口导航到 `http://127.0.0.1:<port>/#token=<每次启动生成的令牌>`。
 
-WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启动都是一个全新的存储区。保存在 `localStorage` 中的 `qwen-remote-connections` 与 `qwen-workspace-hosts` 在会话内写入成功，但下一次启动时无法读取。`desktop-state.json` 只持久化了工作区、窗口几何和缩放。
+WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启动都是一个全新的存储区。保存在 `localStorage` 中的 `qwen-remote-connections` 与 `qwen-workspace-hosts` 在会话内写入成功，但下一次启动时无法读取。`desktop-state.json` 已保存工作区、窗口几何、缩放和部分界面偏好。
 
 当目录开始持久化后，第二个问题浮现出来：`rememberWorkspaceHost` 会为当前连接的主机调用，其中也包括页面自身的 origin。在桌面客户端中，该 origin 就是临时运行时 origin，因此朴素的持久化实现会在每次启动时追加一个过期主机，并把它们带入 fan-out 集合。
 
@@ -31,13 +31,15 @@ WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启
 - `qwen-remote-connections`：规范化 daemon origin 的数组。
 - `qwen-workspace-hosts`：`{ origin, workspaces }` 的数组，每个工作区保留 `id`、`cwd` 和可选的 `displayName`。
 
-`SHELL_STATE_KEYS` 是白名单。`validate_shell_state` 拒绝其他键以及超过 256 KiB 的值。写入复用既有的 `SettingsStore::update` 与 `write_atomic`，因此目录更新会与窗口、缩放写入串行化，不会交错。
+`SHELL_STATE_KEYS` 是白名单。`validate_shell_state` 在读取文件和写入时都拒绝其他键以及超过 256 KiB 的值。写入复用既有的 `SettingsStore::update` 与 `write_atomic`，因此目录更新会与窗口、缩放写入串行化，不会交错。
 
 ### IPC 边界
 
 新增两个命令：`shell_state_read(key, nonce)` 和 `shell_state_write(key, value, nonce)`。
 
-两者都会调用 `require_shell_access`，把调用方 webview 的 URL origin 与本次启动记录的运行时 origin 比较。bootstrap 页面和其他 origin 都会被拒绝。该 URL 是顶层文档，因此 Web Shell 内部跨源子框架（网页预览会嵌入任意 http(s) 页面）同样能通过；因此两个命令还要求本次启动的 nonce——它随 `token=` 一起放在启动 URL 的 fragment 中。子框架读不到顶层文档自身的 fragment，但沙箱化的 `srcdoc` 框架会继承本文档的 base URL（包含 fragment），因此外壳只在读一次之后、在同一步里重写掉该 fragment；值同时存进 session storage，使丢失 fragment 的应用内重载仍然可用。命令在 `build.rs` 中注册，并且只授予 daemon 提供的 `web-shell-external-url` capability；其 `remote.urls` 已经是 `http://127.0.0.1:*`。
+两个命令与界面偏好共用动态的 `web-shell-state` capability。Tauri 只向主窗口的当前 daemon origin 授权。`WebShellStateAccess` 同时检查顶层页面的 origin 和调用方匹配的授权，拒绝 bootstrap 页面、其他端口的预览框架和旧的授权。嵌套预览使用浏览器存储。
+
+目录命令还会校验本次启动的 nonce。Web Shell 从启动 URL 的 fragment 中读取 nonce 后立即将其移除，避免沙箱化的 `srcdoc` 框架通过继承的 base URL 读取它。会话存储保留该值以支持页面重载。
 
 `shell_state_read` 对缺失的键返回 `null`。`shell_state_write` 不返回负载。
 
@@ -63,7 +65,7 @@ WebView2 按 origin 隔离 `localStorage` 与 `sessionStorage`，因此每次启
 
 - 持久化的值是地址和工作区标识，绝不是令牌或其他秘密。
 - 白名单与 256 KiB 上限使该接口不会变成通用的文件存储。
-- 运行时 origin 检查把 bootstrap 页面和其他 origin 挡在外面，启动 nonce 则把 Web Shell 可能嵌入的跨源子框架挡在两个命令之外；capability 只作用于 daemon 提供的页面。
+- 目录和界面偏好共用运行时 origin 与调用方授权检查。目录命令还需要本次启动的 nonce。
 - Web Shell 内的恶意脚本可以修改目录，例如把已保存连接指向攻击者主机，但无法从该存储读取凭据，因为其中不保存凭据。凭据持久化属于第二部分，需要单独决策。
 - `desktop-state.json` 仍是明文；现在其中不含秘密。
 

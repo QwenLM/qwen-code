@@ -3206,17 +3206,6 @@ function testBootstrapBridgeConfiguration() {
     'allow-reset-conversations-dir',
     'allow-restart-runtime',
   ]);
-  const webShellCapability = JSON.parse(
-    fs.readFileSync(
-      path.join(
-        packageDir,
-        'src-tauri',
-        'capabilities',
-        'web-shell-external-url.json',
-      ),
-      'utf8',
-    ),
-  );
 
   // Declaring an app ACL manifest makes every app command opt-in, so one that
   // is registered but missing from build.rs is denied at runtime with no build
@@ -3267,7 +3256,18 @@ function testBootstrapBridgeConfiguration() {
   );
   for (const command of listed) {
     const permission = `allow-${command.replaceAll('_', '-')}`;
-    if (command === 'read_ui_preferences' || command === 'set_ui_preference') {
+    if (
+      [
+        'read_ui_preferences',
+        'set_ui_preference',
+        'shell_state_read',
+        'shell_state_write',
+      ].includes(command)
+    ) {
+      assert.match(
+        main,
+        new RegExp(`fn ${command}\\(\\s*_access: WebShellStateAccess,`),
+      );
       // The broader loopback grant includes live Web Preview frames.
       assert.ok(!webShellCapability.permissions.includes(permission));
       assert.ok(!capability.permissions.includes(permission));
