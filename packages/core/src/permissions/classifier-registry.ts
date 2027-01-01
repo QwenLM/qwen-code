@@ -10,13 +10,7 @@ import { AuthType } from '../utils/auth-type.js';
 
 export type MatchedRegistryModel = Pick<
   ResolvedModelConfig | AvailableModel,
-  | 'id'
-  | 'authType'
-  | 'baseUrl'
-  | 'registryBaseUrl'
-  | 'voiceOnly'
-  | 'imageOnly'
-  | 'visionOnly'
+  'id' | 'authType' | 'baseUrl' | 'registryBaseUrl' | 'voiceOnly' | 'imageOnly'
 > & {
   realtimeOnly?: boolean;
   videoOnly?: boolean;

@@ -513,7 +513,6 @@ function collectStageModelFindings(
     matched &&
     (matched.voiceOnly ||
       matched.imageOnly ||
-      matched.visionOnly ||
       matched.realtimeOnly ||
       matched.videoOnly)
   ) {
@@ -523,9 +522,7 @@ function collectStageModelFindings(
         ? 'voiceOnly'
         : matched.imageOnly
           ? 'imageOnly'
-          : matched.visionOnly
-            ? 'visionOnly'
-            : 'realtimeOnly';
+          : 'realtimeOnly';
     findings.push({
       code: 'incompatible_model_override',
       severity: 'error',
