@@ -746,6 +746,38 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     }
   });
 
+  it.each([
+    [primary, secondary],
+    [secondary, primary],
+  ])(
+    'allows retrying %s when a toolbar refresh hits live-state backoff in %s',
+    async (target, failing) => {
+      targetCwd = target;
+      await renderPanel();
+      failingLiveCwds = new Set([failing]);
+      const live = workspaceClient.getWorkspaceSessionLiveState;
+      live.mockClear();
+      await act(async () => refreshButton().click());
+      expect(live).toHaveBeenCalledWith(failing);
+
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(
+        restoredClient(target),
+      );
+      failForCwd = target;
+      await act(async () => restoreButton().click());
+      expect(container!.textContent).toContain('Snapshot restored');
+      expect(refreshButton().disabled).toBe(false);
+
+      const beforeRetry = targetListRequests();
+      live.mockClear();
+      await act(async () => refreshButton().click());
+      expect(targetListRequests()).toBe(beforeRetry + 1);
+      expect(live).not.toHaveBeenCalledWith(failing);
+      expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+      expect(container!.textContent).not.toContain('Snapshot restored');
+    },
+  );
+
   it('disables refresh and drops duplicate clicks while a restore retry is in flight', async () => {
     targetCwd = primary;
     connectionState.capabilities!.features = [
