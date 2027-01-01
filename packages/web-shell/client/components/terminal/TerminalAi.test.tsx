@@ -81,6 +81,7 @@ it('copies the selection and appends quoted lines without replacing the draft', 
     true,
   );
   expect(host.querySelector('section')?.classList.contains('top-2')).toBe(true);
+  expect(host.querySelector('section')?.style.bottom).toBe('');
   await act(async () => button('Copy').click());
   expect(writeClipboardText).toHaveBeenCalledWith('selected\r\nonly');
   act(() => button('Add to chat').click());
@@ -89,6 +90,21 @@ it('copies the selection and appends quoted lines without replacing the draft', 
     suppressSessionSuggestion: true,
   });
 });
+it('lifts bottom selection actions above the visual viewport inset', () => {
+  const belowTerm = {
+    ...(term as unknown as Record<string, unknown>),
+    getSelectionPosition: () => ({ end: { y: 105 } }),
+    buffer: { active: { viewportY: 100 } },
+    rows: 24,
+  } as unknown as Terminal;
+  render(<TerminalSelection composer={composer} term={belowTerm} />);
+  const section = host.querySelector('section')!;
+  expect(section.classList.contains('bottom-2')).toBe(true);
+  expect(section.style.bottom).toBe(
+    'calc(0.5rem + var(--web-shell-visual-viewport-inset-bottom, 0px))',
+  );
+});
+
 it('limits analysis and avoids splitting a surrogate pair', () => {
   vi.mocked(term.getSelection).mockReturnValueOnce(
     'a'.repeat(4095) + '🧪secret',

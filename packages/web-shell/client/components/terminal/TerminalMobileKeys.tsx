@@ -23,9 +23,10 @@ export function TerminalMobileKeys({
   function send(data: string) {
     if (disabled) return;
     setCtrl(false);
-    // xterm would otherwise clear the selection on user input.
-    term.input(data, false);
-    if (!term.hasSelection()) term.focus();
+    const hasSelection = term.hasSelection();
+    // User input would clear the selection; only suppress it while selected.
+    term.input(data, !hasSelection);
+    if (!hasSelection) term.focus();
   }
 
   function key(label: string, data: string | (() => string)) {
@@ -75,7 +76,7 @@ export function TerminalMobileKeys({
           </div>
         </>
       ) : (
-        <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 sm:grid-cols-8">
+        <div className="grid min-w-0 flex-1 grid-cols-4 gap-1">
           {ctrlToggle}
           {key('Ctrl+C', '\x03')}
           {key('Esc', '\x1b')}

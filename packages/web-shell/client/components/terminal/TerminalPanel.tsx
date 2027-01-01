@@ -485,7 +485,7 @@ export function TerminalPanel({
           {unavailableSeenRef.current && onRestart && (
             <Button
               size="xs"
-              className={touch ? 'h-11' : undefined}
+              className={touch ? 'h-11 min-w-11' : undefined}
               onClick={() => onRestart(terminalId)}
             >
               {t('terminal.surface.restart')}
@@ -496,7 +496,7 @@ export function TerminalPanel({
               <Button
                 size="xs"
                 variant="outline"
-                className={touch ? 'h-11' : undefined}
+                className={touch ? 'h-11 min-w-11' : undefined}
                 onClick={() => {
                   if (
                     availability &&
@@ -516,7 +516,7 @@ export function TerminalPanel({
       {runtime === 'failed' && (
         <Button
           size="xs"
-          className={touch ? 'h-11' : undefined}
+          className={touch ? 'h-11 min-w-11' : undefined}
           onClick={() => setRuntimeAttempt((n) => n + 1)}
         >
           {t('common.retry')}

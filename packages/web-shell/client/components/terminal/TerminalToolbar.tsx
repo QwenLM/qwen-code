@@ -62,7 +62,8 @@ export function TerminalToolbar({
   const focusSearch = useRef(false);
   const [composing, setComposing] = useState(false);
   const writable = active && status === 'connected';
-  const acceptsAuxInput = writable && !composing && !searching;
+  const acceptsAuxInput = writable && !composing;
+  const acceptsPaste = acceptsAuxInput && !(touch && searching);
 
   useLayoutEffect(() => {
     const element = term.element;
@@ -117,7 +118,7 @@ export function TerminalToolbar({
   }
 
   function paste(text: string) {
-    if (!acceptsAuxInput || !text || preview) return;
+    if (!acceptsPaste || !text || preview) return;
     if (/[\r\n]/.test(text)) {
       setPreview(text);
       return;
@@ -127,7 +128,7 @@ export function TerminalToolbar({
   }
 
   async function readClipboard() {
-    if (!acceptsAuxInput) return;
+    if (!acceptsPaste) return;
     const request = ++generation.current;
     try {
       const text = await navigator.clipboard.readText();
@@ -140,7 +141,7 @@ export function TerminalToolbar({
 
   function openSearch() {
     setSearching(true);
-    invalidatePaste();
+    if (touch) invalidatePaste();
     if (preview) {
       cancel.current?.focus();
       return;
@@ -270,7 +271,7 @@ export function TerminalToolbar({
             className={touch ? 'size-11' : undefined}
             title={t('terminal.surface.paste')}
             aria-label={t('terminal.surface.paste')}
-            disabled={!acceptsAuxInput || !!preview}
+            disabled={!acceptsPaste || !!preview}
             onClick={() => void readClipboard()}
           >
             <ClipboardPaste />
@@ -292,10 +293,7 @@ export function TerminalToolbar({
         </div>
       </div>
       {touch && (
-        <TerminalMobileKeys
-          term={term}
-          disabled={!acceptsAuxInput || !!preview}
-        />
+        <TerminalMobileKeys term={term} disabled={!acceptsPaste || !!preview} />
       )}
       {feedback && <div role="status">{t(feedback)}</div>}
       {searching && (
