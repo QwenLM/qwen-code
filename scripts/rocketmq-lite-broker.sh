@@ -58,6 +58,8 @@ RMQ_DELAY_GROUP="${RMQ_DELAY_GROUP:-}"
 # The broker runs on the JDK 17 the 5.5.1 staging verification used; prefer
 # the runner's 17 when it provides one.
 RMQ_JAVA_HOME="${RMQ_JAVA_HOME:-${JAVA_HOME_17_X64:-${JAVA_HOME:-}}}"
+# mqadmin's tools.sh reads JAVA_OPT but ignores JAVA_OPT_EXT.
+export JAVA_OPT="${JAVA_OPT:+${JAVA_OPT} }-Dfastjson2.parser.safeMode=true"
 
 DIST_NAME="rocketmq-all-${RMQ_VERSION}-bin-release"
 # The SHA-512 Apache publishes for the 5.5.1 binary release, pinned so a

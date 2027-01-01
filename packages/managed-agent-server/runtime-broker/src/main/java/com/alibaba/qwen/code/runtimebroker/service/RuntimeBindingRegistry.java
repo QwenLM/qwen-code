@@ -300,6 +300,10 @@ final class RuntimeBindingRegistry {
                         ? new LiveBinding(live.generation(), live.lease(), now) : live);
     }
 
+    void forgetConfirmation(String bindingId) {
+        liveBindings.computeIfPresent(bindingId, (id, live) -> new LiveBinding(live.generation(), live.lease(), null));
+    }
+
     boolean isConfirmedFresh(RuntimeBindingRecord record, RuntimeLease lease) {
         Duration freshness = confirmFreshness;
         if (freshness.isZero()) {

@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { GITHUB_PR_EVENT_KINDS } from './events.js';
 
 export interface TriageEvent {
   id: string;
@@ -77,6 +78,7 @@ const known = new Set([
   'background_running',
   'session_idle_resident',
 ]);
+const operatorTaskKinds = new Set<string>(GITHUB_PR_EVENT_KINDS);
 
 function requirement(kind: string, evidence?: Snapshot, pr?: string) {
   if (blockers.has(kind) || evidence?.state === 'human' || pr === 'human')
@@ -117,6 +119,7 @@ export async function triageInbox({
   signal.throwIfAborted();
   const latest = new Map<string, TriageEvent>();
   for (const event of events) {
+    if (operatorTaskKinds.has(event.kind)) continue;
     const previous = latest.get(event.id);
     if (
       !previous ||

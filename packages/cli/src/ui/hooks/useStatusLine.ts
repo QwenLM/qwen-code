@@ -8,7 +8,6 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { exec, type ChildProcess } from 'child_process';
 import wrapAnsi from 'wrap-ansi';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { resolveActiveExecutionPolicy } from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { getReasoningForDisplay } from '../../acp-integration/model-configuration.js';
@@ -149,15 +148,6 @@ const debugLog = createDebugLogger('STATUS_LINE');
 export const MAX_STATUS_LINES = 2;
 const PULL_REQUEST_LOOKUP_COMMAND = 'gh pr view --json number --jq .number';
 
-function canRunStatusCommands(config: Config): boolean {
-  return (
-    !config.getShellExecutionSandbox?.() &&
-    !resolveActiveExecutionPolicy(
-      config.getShellExecutionConfig?.()?.executionPolicy,
-    )
-  );
-}
-
 function parsePullRequestNumber(stdout: string): string | undefined {
   const prNumber = stdout.trim();
   return /^\d+$/.test(prNumber) ? prNumber : undefined;
@@ -291,9 +281,8 @@ export function useStatusLineState(
     statusLineConfigOverride.type === settingsStatusLineConfig.type
       ? statusLineConfigOverride
       : settingsStatusLineConfig);
-  const allowHostCommands = canRunStatusCommands(config);
   const statusLineCommand =
-    allowHostCommands && statusLineConfig?.type === 'command'
+    !config.getShellExecutionSandbox?.() && statusLineConfig?.type === 'command'
       ? statusLineConfig.command
       : undefined;
   const statusLinePreset =
@@ -418,7 +407,7 @@ export function useStatusLineState(
       branch: string | undefined,
     ) => {
       if (
-        !canRunStatusCommands(configRef.current) ||
+        configRef.current.getShellExecutionSandbox?.() ||
         !preset.items.includes('pull-request-number') ||
         !branch
       ) {
@@ -474,7 +463,7 @@ export function useStatusLineState(
   const doUpdate = useCallback(() => {
     const preset = statusLinePresetRef.current;
     const cmd = statusLineCommandRef.current;
-    if (!preset && (!cmd || !canRunStatusCommands(configRef.current))) {
+    if (!preset && !cmd) {
       clearPullRequestLookup();
       setOutput([]);
       return;
@@ -761,7 +750,6 @@ export function useStatusLineState(
     statusLinePresetUseThemeColors,
     statusLinePresetItemsKey,
     statusLineSettingsVersion,
-    allowHostCommands,
     settingsReloadKey,
   ]);
 

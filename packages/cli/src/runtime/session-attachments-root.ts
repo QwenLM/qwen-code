@@ -10,6 +10,21 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { sessionAttachmentsRoots } from '@qwen-code/serve/session-attachments-root.js';
 
+export function historyAttachmentRoots(config: Config) {
+  const base = config.storage.getRuntimeBaseDir();
+  const { root, fallback } = sessionAttachmentsRoots(
+    config.storage.getProjectRoot(),
+    base,
+  );
+  return {
+    primary: {
+      root,
+      anchor: fallback ? path.dirname(path.dirname(root)) : base,
+    },
+    legacy: fallback ? { root: fallback, anchor: base } : undefined,
+  };
+}
+
 export async function resolveVideoAttachment(
   config: Config,
   sessionId: string,

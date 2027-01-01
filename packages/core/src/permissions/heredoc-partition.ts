@@ -5,7 +5,9 @@
  */
 
 import path from 'node:path';
-import { getShellConfiguration } from '../utils/shell-utils.js';
+import { getShellConfiguration, trimBashSpaces } from '../utils/shell-utils.js';
+
+export { trimBashSpaces };
 
 export interface DataSinkHeredocPartition {
   /** Outer shell segments (with heredoc bodies removed) for Bash(...) matching. */
@@ -82,24 +84,6 @@ interface ParsedSegmentParts {
   cmdQuoted: boolean;
   args: string[];
   redirectTargets: string[];
-}
-
-/**
- * Trim leading and trailing ASCII space/tab characters by scanning inward from
- * both ends (O(leading + trailing), avoiding quadratic regex backtracking on
- * wide interior whitespace such as fixed-width tables) while preserving
- * non-separator Bash word characters (`\v`, `\f`, `\r`, `\u00a0`, etc.).
- */
-export function trimBashSpaces(value: string): string {
-  let start = 0;
-  let end = value.length;
-  while (start < end && (value[start] === ' ' || value[start] === '\t')) {
-    start++;
-  }
-  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) {
-    end--;
-  }
-  return start === 0 && end === value.length ? value : value.slice(start, end);
 }
 
 function isDisallowedOuterChar(ch: string): boolean {

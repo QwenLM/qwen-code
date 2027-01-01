@@ -43,10 +43,7 @@ import {
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
 import { parseHostedInput } from '../hosted-input.js';
-import {
-  readHostedTurnModelSelection,
-  type HostedModelSelection,
-} from '../hosted-model-selection.js';
+import type { HostedModelSelection } from '../hosted-model-selection.js';
 import {
   answerResumedTurnCalls,
   fillParkedRoundAgentGaps,
@@ -73,13 +70,15 @@ import {
 import { readHostedHostInstructions } from '../hosted-turn-settings.js';
 import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
-  HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
-  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
+import {
+  HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
+  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
+} from '../hosted-child-call-answers.js';
 import { extensionAgentsOf } from './configuration-routes.js';
 import { planHostedChannelReply } from './channel-replies.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
@@ -110,6 +109,7 @@ import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
 import {
   ensureMemberPlanMode,
   hostedApprovalForTurn,
+  hostedTurnModelSelection,
   hostedTurnSettings,
   waitAtStepBoundary,
 } from './turn.js';
@@ -358,10 +358,7 @@ export function registerHostedTakeoverRoutes({
       let modelSelectionError: unknown;
       let hasModelSelectionError = false;
       try {
-        modelSelection = await readHostedTurnModelSelection(
-          session.managed,
-          promptId,
-        );
+        modelSelection = await hostedTurnModelSelection(session, promptId);
       } catch (cause) {
         modelSelectionError = cause;
         hasModelSelectionError = true;
@@ -1421,6 +1418,7 @@ export function registerHostedTakeoverRoutes({
               promptId,
               cwd: session.cwd,
               runs: outstanding,
+              children: session.childAgents,
             });
           }
           // Outstanding or not: the round's never-reached calls pair off

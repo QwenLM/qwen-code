@@ -150,6 +150,35 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
     }
 
     @Test
+    void wiresWorkerEnvironmentRoutingOptionallyIntoController() {
+        var properties = new ManagedAgentProperties();
+        properties.getRuntimeBroker().setToken(TOKEN);
+        var service = mock(RuntimeBrokerService.class);
+        var relays = mock(ChildResultRelayStore.class);
+        var environments = mock(WorkerEnvironmentRouting.class);
+        for (boolean present : new boolean[] {false, true}) {
+            try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+                context.getEnvironment().getPropertySources().addFirst(
+                        new org.springframework.core.env.MapPropertySource("test", Map.of(
+                                "qwen.managed-agent.runtime-broker.enabled", "true")));
+                context.registerBean("embeddedRuntimeBroker", RuntimeBrokerService.class, () -> service,
+                        definition -> definition.setDestroyMethodName(""));
+                context.registerBean(ManagedAgentProperties.class, () -> properties);
+                context.registerBean(ChildResultRelayStore.class, () -> relays);
+                if (present) {
+                    context.registerBean(WorkerEnvironmentRouting.class, () -> environments);
+                }
+                context.registerBean(RuntimeBrokerHttpController.class);
+                context.refresh();
+                var controller = context.getBean(RuntimeBrokerHttpController.class);
+                Object protocol = ReflectionTestUtils.getField(controller, "protocol");
+                assertThat(ReflectionTestUtils.getField(protocol, "environments"))
+                        .isSameAs(present ? environments : null);
+            }
+        }
+    }
+
+    @Test
     void warmProjectsOnlyTheReturnedBindingAndOmitsMissingEvidence() throws Exception {
         var service = mock(RuntimeBrokerService.class);
         var binding = mock(RuntimeBindingRecord.class);

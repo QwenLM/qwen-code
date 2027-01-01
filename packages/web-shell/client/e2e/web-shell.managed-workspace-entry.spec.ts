@@ -102,7 +102,7 @@ test.describe('mixed workspace names on touch', () => {
       await expect(row.getByText('Managed', { exact: true })).toBeVisible();
       await expect(row.getByText('This machine')).toBeVisible();
       const actions = row.locator('[data-workspace-actions] button');
-      await expect(actions).toHaveCount(4);
+      await expect(actions).toHaveCount(3);
       await expectNameFits(row, name);
     }
   });
@@ -115,7 +115,7 @@ test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
   const row = page.locator('aside [data-managed-workspace="alpha"]');
   const badge = row.getByTestId('managed-workspace-execution-badge');
   const actions = row.locator('[data-workspace-actions]');
-  await expect(actions.locator('button')).toHaveCount(4);
+  await expect(actions.locator('button')).toHaveCount(3);
   await expect(badge).toBeVisible();
   const height = await row.evaluate((el) => el.clientHeight);
   await row.getByText('alpha', { exact: true }).hover();
@@ -228,6 +228,29 @@ async function openManagedSession(
     return route.fulfill({ json: { data: [], hasMore: false } });
   });
   await page.goto(entry);
+}
+
+for (const managedOnly of [true, false]) {
+  test(`keeps the entire Managed menu clickable in the ${managedOnly ? 'standalone' : 'unified'} sidebar @smoke`, async ({
+    page,
+  }) => {
+    await openManagedSession(page, { managedOnly });
+    const row = page.locator('aside [data-managed-session-id="two"]');
+    const title = row.locator('[data-web-shell-session-title]');
+    const menu = row.locator('button[aria-haspopup="menu"]');
+    await expect(title).toBeVisible();
+    const width = await title.evaluate((el) => el.clientWidth);
+    await title.hover();
+    await expect(page.getByRole('dialog', { name: 'Task two' })).toBeVisible();
+    expect(await title.evaluate((el) => el.clientWidth)).toBe(width);
+    const box = (await menu.boundingBox())!;
+    const bounds = (await row.boundingBox())!;
+    expect(box.x + box.width - (bounds.x + bounds.width)).toBeCloseTo(
+      managedOnly ? 0 : 8,
+    );
+    await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+    await expect(page.getByRole('menu')).toBeVisible();
+  });
 }
 
 const managedBadge = (id: string) =>

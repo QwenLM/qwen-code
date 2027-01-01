@@ -55,11 +55,15 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsAgentDefinitionApprovalSelection() { return false; }
 
+    public default boolean supportsExternalShellApprovalSelection() { return false; }
+
     public default boolean supportsModelSelection() { return false; }
 
     public default boolean supportsHostModelCatalog() { return false; }
 
     public default boolean supportsReasoningEffort() { return false; }
+
+    public default boolean supportsModelReasoning() { return false; }
 
     public default boolean supportsShellEnvironment() { return false; }
 

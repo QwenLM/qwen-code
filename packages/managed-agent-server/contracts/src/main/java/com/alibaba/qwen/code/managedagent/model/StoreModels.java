@@ -234,10 +234,16 @@ public final class StoreModels {
             String reasoningEffort,
             Long contextWindowSize,
             List<String> reasoningEfforts,
-            boolean hostCatalog) {
+            boolean hostCatalog,
+            ReasoningDeclaration reasoning) {
         public TurnModelSelection {
             reasoningEfforts = reasoningEfforts == null || reasoningEfforts.isEmpty()
                     ? null : List.copyOf(reasoningEfforts);
+        }
+
+        public TurnModelSelection(String modelId, long revision, String reasoningEffort, Long contextWindowSize,
+                List<String> reasoningEfforts, boolean hostCatalog) {
+            this(modelId, revision, reasoningEffort, contextWindowSize, reasoningEfforts, hostCatalog, null);
         }
 
         public boolean requiresHostModelCatalog() {

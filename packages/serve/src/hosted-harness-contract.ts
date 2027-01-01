@@ -148,6 +148,7 @@ export function createHostedHarnessContract(
       'permission-rules/1',
       'live-approval-selection/1',
       'agent-definition-approval-selection/1',
+      'external-shell-approval-selection/1',
       'plan-mode/1',
       'input-attachments/1',
       'session-skills/1',
@@ -172,6 +173,8 @@ export function createHostedHarnessContract(
       // Turn's events when its submission asks for it.
       'event-ingest/1',
       'web-fetch/1',
+      // A create or load may let the Session delegate to another Workspace.
+      'cross-workspace-delegation/1',
       HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
     ]),

@@ -2,7 +2,7 @@
 
 [English](2026-12-22-managed-local-web-update.md) | [简体中文](2026-12-22-managed-local-web-update.zh-CN.md)
 
-状态：已实现
+状态：已实现（Managed 运行时组合更新行为已由 [Managed Local 组件联合升级](2026-12-29-managed-local-composite-update.zh-CN.md) 取代）
 日期：2026-12-22
 
 ## 背景与动机
