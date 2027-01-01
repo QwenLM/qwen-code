@@ -232,118 +232,176 @@ describe('SessionRowMeta mobile single-line status badges', () => {
   });
 });
 
-describe('SessionRowMeta compact PR row measurement', () => {
-  it('uses the CSS title floor, switches mode, and skips unchanged writes', () => {
-    const frames: FrameRequestCallback[] = [];
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      frames.push(callback);
-      return frames.length;
-    });
-    vi.stubGlobal('cancelAnimationFrame', () => {});
-    class FakeResizeObserver {
-      static instances: FakeResizeObserver[] = [];
-      readonly targets = new Set<Element>();
-      constructor(private readonly callback: ResizeObserverCallback) {
-        FakeResizeObserver.instances.push(this);
-      }
-      observe(target: Element) {
-        this.targets.add(target);
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-      emit() {
-        this.callback(
-          Array.from(this.targets, (target) => ({
-            target,
-          })) as ResizeObserverEntry[],
-          this as unknown as ResizeObserver,
-        );
-      }
+function installFakeResizeObserver() {
+  class FakeResizeObserver {
+    static instances: FakeResizeObserver[] = [];
+    readonly targets = new Set<Element>();
+    constructor(private readonly callback: ResizeObserverCallback) {
+      FakeResizeObserver.instances.push(this);
     }
-    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    observe(target: Element) {
+      this.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
+    disconnect() {
+      this.targets.clear();
+    }
+    emit() {
+      this.callback(
+        Array.from(this.targets, (target) => ({
+          target,
+        })) as ResizeObserverEntry[],
+        this as unknown as ResizeObserver,
+      );
+    }
+  }
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  return FakeResizeObserver;
+}
 
-    let rowWidth = 230;
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
-      function (this: HTMLElement): DOMRect {
-        const classes = this.getAttribute('class') ?? '';
-        let width = 0;
-        if (this === container) width = rowWidth;
-        else if (this.hasAttribute('data-web-shell-session-title')) width = 180;
-        else if (classes.includes('sessionMetaSlot')) width = 26;
-        else if (this.hasAttribute('data-web-shell-session-background-tag')) {
-          width = 46;
-        } else if (this.hasAttribute('data-web-shell-pr-badge')) width = 100;
-        return {
-          width,
-          height: 20,
-          top: 0,
-          left: 0,
-          right: width,
-          bottom: 20,
-          x: 0,
-          y: 0,
-          toJSON: () => ({}),
-        } as DOMRect;
-      },
-    );
+function mockCompactRowRects(readRowWidth: () => number) {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement): DOMRect {
+      const classes = this.getAttribute('class') ?? '';
+      let width = 0;
+      if (this === container) width = readRowWidth();
+      else if (this.hasAttribute('data-web-shell-session-title')) width = 180;
+      else if (classes.includes('sessionMetaSlot')) width = 26;
+      else if (this.hasAttribute('data-web-shell-session-tree-count')) {
+        width = 24;
+      } else if (this.hasAttribute('data-web-shell-session-background-tag')) {
+        width = 46;
+      } else if (this.hasAttribute('data-web-shell-pr-badge')) width = 100;
+      return {
+        width,
+        height: 20,
+        top: 0,
+        left: 0,
+        right: width,
+        bottom: 20,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    },
+  );
+}
+
+function prMeasureProps(): SessionRowMetaProps {
+  return makeProps({
+    hasPrBadge: true,
+    reserveActionsWidth: true,
+    actionsWidthPx: 26,
+    backgroundTag: (
+      <span data-web-shell-session-background-tag="background-only">BG</span>
+    ),
+    prBadge: <span data-web-shell-pr-badge="">PR</span>,
+    actionsContent: <button type="button">More</button>,
+  });
+}
+
+describe('SessionRowMeta compact PR row measurement', () => {
+  it('uses the CSS title floor, marker gap, and batches unchanged writes', async () => {
+    const FakeResizeObserver = installFakeResizeObserver();
+    let rowWidth = 271;
+    mockCompactRowRects(() => rowWidth);
     container.style.display = 'flex';
     container.style.columnGap = '2px';
+    container.style.paddingLeft = '30px';
+    container.style.paddingRight = '0px';
     container.style.setProperty('--compact-pr-title-min', '64px');
-    const flushFrame = () => {
-      const callback = frames.shift();
-      expect(callback).toBeTruthy();
-      callback!(0);
-    };
 
     act(() => {
       root.render(
         <>
-          <span data-web-shell-session-title style={{ marginInlineEnd: '4px' }}>
+          <span
+            data-web-shell-session-title
+            style={{ marginLeft: '0px', marginRight: '4px' }}
+          >
             Long session title
           </span>
-          <SessionRowMeta
-            {...makeProps({
-              hasPrBadge: true,
-              reserveActionsWidth: true,
-              actionsWidthPx: 26,
-              backgroundTag: (
-                <span data-web-shell-session-background-tag="background-only">
-                  BG
-                </span>
-              ),
-              prBadge: <span data-web-shell-pr-badge="">PR</span>,
-              actionsContent: <button type="button">More</button>,
-            })}
-          />
+          <SessionRowMeta {...prMeasureProps()} />
         </>,
       );
     });
-
     const wrapper = container.querySelector<HTMLElement>(
       '[class*="compactPrMarkers"]',
     )!;
+    wrapper.style.columnGap = '2px';
+    await Promise.resolve();
+
     expect(wrapper.dataset.compactPrMode).toBe('wrapped');
-    expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toMatch(
-      /^\d+(\.\d+)?px$/,
+    expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toBe(
+      '147px',
+    );
+    expect(wrapper.style.getPropertyValue('--compact-pr-inline-margin')).toBe(
+      '-4px',
     );
     const setProperty = vi.spyOn(wrapper.style, 'setProperty');
     const observer = FakeResizeObserver.instances.at(-1)!;
 
     observer.emit();
-    flushFrame();
+    await Promise.resolve();
     expect(setProperty).not.toHaveBeenCalled();
 
-    rowWidth = 300;
+    rowWidth = 311;
     observer.emit();
-    flushFrame();
+    await Promise.resolve();
     expect(wrapper.dataset.compactPrMode).toBe('inline');
+    expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toBe(
+      '187px',
+    );
     expect(setProperty).toHaveBeenCalledWith(
       '--compact-pr-marker-limit',
-      expect.stringMatching(/^\d+(\.\d+)?px$/),
+      '187px',
+    );
+  });
+
+  it('reserves a tree toggle sibling and drops the inline gutter borrow', async () => {
+    const FakeResizeObserver = installFakeResizeObserver();
+    let rowWidth = 285;
+    mockCompactRowRects(() => rowWidth);
+    container.style.display = 'flex';
+    container.style.columnGap = '2px';
+    container.style.paddingLeft = '30px';
+    container.style.paddingRight = '0px';
+
+    act(() => {
+      root.render(
+        <>
+          <span
+            data-web-shell-session-title
+            style={{ marginLeft: '0px', marginRight: '4px' }}
+          >
+            Long session title
+          </span>
+          <button type="button" data-web-shell-session-tree-count />
+          <SessionRowMeta {...prMeasureProps()} />
+        </>,
+      );
+    });
+    const wrapper = container.querySelector<HTMLElement>(
+      '[class*="compactPrMarkers"]',
+    )!;
+    wrapper.style.columnGap = '2px';
+    await Promise.resolve();
+
+    expect(wrapper.dataset.compactPrMode).toBe('wrapped');
+    expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toBe(
+      '147px',
+    );
+    expect(wrapper.style.getPropertyValue('--compact-pr-inline-margin')).toBe(
+      '0px',
+    );
+
+    rowWidth = 290;
+    FakeResizeObserver.instances.at(-1)!.emit();
+    await Promise.resolve();
+    expect(wrapper.dataset.compactPrMode).toBe('inline');
+    expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toBe(
+      '152px',
     );
   });
 });
