@@ -72,6 +72,7 @@ export async function previewPrune(
   ) {
     throw new Error('Unexpected retention policy');
   }
+  const startedAt = Date.now();
   const { snapshots } = await service.listStats();
   const now = Date.now();
   const lastCutoff =
@@ -88,6 +89,7 @@ export async function previewPrune(
   if (keepMonthly !== undefined)
     trackers.push(createBucketTracker(keepMonthly, utcMonthKey));
   const latest = new Map<string, number>();
+  let publishedDuringListing = false;
   const kept = [];
   const candidates = [];
   // listStats orders oldest first. Walk backwards to protect all latest ties
@@ -100,6 +102,7 @@ export async function previewPrune(
       throw new PreviewPolicyError(
         `Unexpected backup creation time (${snapshotId})`,
       );
+    if (time > startedAt) publishedDuringListing = true;
     const managed = sources.includes('managed' satisfies BackupSource);
     if (
       sources.some((source) => !knownSources.has(source)) ||
@@ -132,6 +135,9 @@ export async function previewPrune(
     candidates,
     dataBlocksVerified: false as const,
     warning:
-      'Data blocks were not checked. Logical bytes do not estimate reclaimable space or OSS billing. Candidates are not guaranteed safe to delete.',
+      'Data blocks were not checked. Logical bytes do not estimate reclaimable space or OSS billing. Candidates are not guaranteed safe to delete.' +
+      (publishedDuringListing
+        ? ' Some snapshots have timestamps after the preview started (published during listing or writer clock skew); verify their timestamps before relying on retention order.'
+        : ''),
   };
 }

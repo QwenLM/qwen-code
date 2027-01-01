@@ -306,6 +306,24 @@ it('samples the preview clock after listing so snapshots published during listin
     expect(report.kept).toEqual([
       { snapshotId: row.snapshotId, logicalBytes: 1 },
     ]);
+    expect(report.warning).toContain('after the preview started');
+
+    clock = 1000;
+    const earlier = {
+      ...row,
+      snapshotId: 'c'.repeat(32),
+      createdAt: '1970-01-01T00:00:00.500Z',
+    };
+    const normalReport = await previewPrune(
+      {
+        listStats: async () => {
+          clock = 2000;
+          return spaceStats([earlier]);
+        },
+      },
+      { keepLast: 1 },
+    );
+    expect(normalReport.warning).not.toContain('after the preview started');
   } finally {
     spy.mockRestore();
   }
