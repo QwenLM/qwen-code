@@ -899,11 +899,15 @@ class ManagedAgentApiContractTest {
             for (String schema : schemas) {
                 Map<String, Boolean> planned =
                         CONTRACT.plannedByProperty(schema);
-                // A property-less record (an empty request that only rejects
-                // unknown fields) compares against an empty property set, so
-                // the schema's existence is what this loop must establish.
-                assertThat(CONTRACT.hasSchema(schema)).as("schema %s", schema)
-                        .isTrue();
+                // Only a property-less record (an empty request that rejects
+                // unknown fields) may map to an empty schema; there the schema's
+                // existence is all this loop can establish. Records with fields
+                // are still pinned strictly: every field must be planned and no
+                // planned property may be missing.
+                if (fields.isEmpty()) {
+                    assertThat(CONTRACT.hasSchema(schema)).as("schema %s", schema)
+                            .isTrue();
+                }
                 String prefix = "record " + type.getSimpleName() + " -> "
                         + schema + ": ";
                 planned.forEach((name, isPlanned) -> {

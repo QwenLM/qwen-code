@@ -4817,8 +4817,7 @@
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+          "403": { "$ref": "#/components/responses/Forbidden" }
         }
       }
     },
@@ -4859,9 +4858,8 @@
           "403": { "$ref": "#/components/responses/Forbidden" },
           "409": {
             "$ref": "#/components/responses/Conflict",
-            "description": "workspace_order_conflict when a concurrent save by the same actor won the race; this request persists nothing and can be retried."
-          },
-          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+            "description": "workspace_order_conflict when a concurrent removal by the same actor made this write non-durable; it persists nothing and can be retried. Otherwise the last completed save wins and returns 200."
+          }
         }
       }
     },

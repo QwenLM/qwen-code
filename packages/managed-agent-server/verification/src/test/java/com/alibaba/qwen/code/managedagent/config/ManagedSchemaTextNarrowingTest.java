@@ -422,7 +422,7 @@ class ManagedSchemaTextNarrowingTest {
     }
 
     @Test
-    void olderDistributionsRefuseNewerCatalogsOnFlywayAndBrokerPaths(@TempDir Path tempDir) throws Exception {
+    void olderDistributionsRefuseNewerCatalogsOnTheValidationPath(@TempDir Path tempDir) throws Exception {
         DataSource source = h2Source();
         migrateTo(source, "30");
         assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(30);
