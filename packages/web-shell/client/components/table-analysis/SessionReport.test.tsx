@@ -17,6 +17,7 @@ import {
   type ReportTarget,
 } from './session-report';
 import { chartSample } from './chart-data';
+import { resultSelection } from '../table-selection/result';
 import { useSessionReport } from './useSessionReport';
 
 const h = createTableChartHarness();
@@ -168,17 +169,7 @@ it('restores, coalesces text and serializes structural changes behind the pendin
   });
   const closeButton = () =>
     h.portal.querySelector('[data-slot="dialog-close"]');
-  expect(closeButton()).toBeNull();
-  await act(async () => {
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-  });
-  expect(close).not.toHaveBeenCalled();
+  expect(closeButton()).not.toBeNull();
   await click('Move down 1');
   await tick(500);
   expect(put).toHaveBeenCalledOnce();
@@ -229,12 +220,46 @@ it('retains edits and never retries a conflict or previews the wrong revision', 
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   get.mockRejectedValueOnce(new Error('Offline'));
   await click('Reload server version');
+  expect(h.portal.querySelector('[role=alert]')?.textContent).toContain(
+    'Reload failed. Your edits are still here.',
+  );
   input('retained');
   await tick(600);
   expect(put).toHaveBeenCalledOnce();
   expect(title().value).toBe('retained');
   await click('Reload server version');
   expect(title().value).toBe('Recovered');
+});
+it('defers closing until an in-flight save settles', async () => {
+  await mount();
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<{
+    revision: number;
+    document: ReportDocumentV1;
+  }>();
+  put.mockReturnValueOnce(pending.promise);
+  input('changed');
+  await tick(500);
+  expect(put).toHaveBeenCalledOnce();
+  await act(async () => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(close).not.toHaveBeenCalled();
+  expect(h.portal.querySelector('[data-slot="dialog-close"]')).not.toBeNull();
+  await act(async () =>
+    pending.resolve({
+      revision: 4,
+      document: { ...doc, title: 'changed', revision: 4 },
+    }),
+  );
+  await tick(0);
+  expect(close).toHaveBeenCalledOnce();
 });
 it('loads only once in strict mode and pauses rather than discarding pending edits', async () => {
   const additions: ReportDocumentV1['blocks'] = [];
@@ -261,6 +286,26 @@ it('loads only once in strict mode and pauses rather than discarding pending edi
   await tick(0);
   expect(put).toHaveBeenCalledOnce();
   expect(get).toHaveBeenCalledOnce();
+});
+it('keeps a loaded draft readable while paused and announces the pause instead of loading', async () => {
+  const render = (paused: boolean) =>
+    h.render(
+      <SessionReport
+        target={target}
+        additions={[]}
+        paused={paused}
+        close={close}
+      />,
+    );
+  await render(false);
+  expect(get).toHaveBeenCalledOnce();
+  await render(true);
+  expect(h.portal.textContent).not.toContain('Loading…');
+  expect(h.portal.textContent).toContain(
+    'Editing is paused until this session is ready.',
+  );
+  expect(title().matches(':disabled')).toBe(false);
+  expect(title().readOnly).toBe(true);
 });
 it('holds off loading while paused and resumes pending edits exactly once', async () => {
   const additions: ReportDocumentV1['blocks'] = [];
@@ -648,6 +693,34 @@ it('records the actual reduction of a wide chart without changing table scope', 
     scope: {
       selection: expect.stringContaining('PNG 12000 × 600 → 4096 × 205'),
     },
+  });
+});
+
+it('records complete column totals from data-result snapshots', async () => {
+  const columns = Array.from({ length: 25 }, (_, i) => ({
+    name: `c${i}`,
+    type: 'int',
+  }));
+  const result = {
+    columns,
+    rows: [0, 1].map((row) => columns.map((_, col) => row * 100 + col)),
+    truncated: false,
+    totalRows: 40,
+  };
+  const sample = chartSample(resultSelection(result, 'data-result/v1'));
+  expect(sample.scope.totalColumns).toBe(25);
+  expect(sample.columns).toHaveLength(20);
+  const blocks = await snapshotBlocks(
+    sample,
+    'data-result/v1',
+    'Result',
+    '',
+    '',
+    'selection',
+  );
+  expect(blocks[0]).toMatchObject({
+    type: 'table',
+    scope: { availableRows: 40, availableColumns: 25 },
   });
 });
 

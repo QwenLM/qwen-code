@@ -21,6 +21,7 @@ import {
 import { chartMessages } from './messages';
 import { reportMessages } from './report-messages';
 import {
+  fitsReportText as fits,
   reportLabels,
   type Block,
   type ReportDocumentV1,
@@ -75,9 +76,6 @@ function newDocument(
 function focusRecovery(element: HTMLElement | null) {
   element?.focus();
 }
-
-const fits = (s: string) =>
-  s.length <= 4000 || (s.length <= 8000 && Array.from(s).length <= 4000);
 
 const blank = /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
 
@@ -141,6 +139,8 @@ export default function SessionReport({
   const [error, setError] = useState<
     'failed' | 'conflict' | 'limit' | ReturnType<typeof firstOversizedCell>
   >();
+  const [reloadFailed, setReloadFailed] = useState(false);
+  const [closePending, setClosePending] = useState(false);
   const [html, setHtml] = useState('');
   const [automatic, setAutomatic] = useState(false);
   const [due, setDue] = useState(0);
@@ -173,6 +173,7 @@ export default function SessionReport({
       const incoming = discardDraft ? [] : additions;
       setBusy('get');
       setHtml('');
+      setReloadFailed(false);
       if (!discardDraft) setSaved(undefined);
       try {
         const next = await api.get<ReportDocumentV1>(sessionId, { signal });
@@ -204,6 +205,7 @@ export default function SessionReport({
           setBusy(undefined);
         } else if (discardDraft) {
           setError('conflict');
+          setReloadFailed(true);
           setBusy(undefined);
         } else failure(err);
       }
@@ -309,18 +311,24 @@ export default function SessionReport({
     : additions.length > 0;
   const confirmDiscard = () => !pendingChanges || window.confirm(m.discard);
   const writing = busy === 'put' || busy === 'delete';
+  useEffect(() => {
+    if (!closePending || writing) return;
+    setClosePending(false);
+    if (!pendingChanges || window.confirm(m.discard)) close();
+  }, [closePending, writing, pendingChanges, close, m.discard]);
   const field =
     'min-w-0 w-full rounded-md border bg-background px-2 py-1.5 text-base sm:text-sm';
   return (
     <Dialog
       open={!hidden}
       onOpenChange={(open) => {
-        if (!open && !writing && confirmDiscard()) close();
+        if (open) return;
+        if (writing) setClosePending(true);
+        else if (confirmDiscard()) close();
       }}
     >
       <DialogContent
         data-web-shell-session-report=""
-        showCloseButton={!writing}
         aria-busy={!!busy}
         onOpenAutoFocus={focus.onOpenAutoFocus}
         onCloseAutoFocus={(event) => {
@@ -382,12 +390,19 @@ export default function SessionReport({
             role="alert"
             className="flex flex-wrap items-center gap-2 text-destructive"
           >
-            {typeof error === 'string'
-              ? m[error]
-              : (error.row === undefined ? m.headerLimit : m.cellLimit)
-                  .replace('{block}', String(error.block))
-                  .replace('{row}', String(error.row))
-                  .replace('{column}', String(error.column))}
+            {typeof error === 'string' ? (
+              <>
+                {m[error]}
+                {error === 'conflict' && reloadFailed
+                  ? ` ${m.reloadFailed}`
+                  : ''}
+              </>
+            ) : (
+              (error.row === undefined ? m.headerLimit : m.cellLimit)
+                .replace('{block}', String(error.block))
+                .replace('{row}', String(error.row))
+                .replace('{column}', String(error.column))
+            )}
             {(!saved || error === 'conflict') && (
               <Button
                 disabled={paused || !!busy}
@@ -401,9 +416,8 @@ export default function SessionReport({
             )}
           </div>
         )}
-        {(paused || busy === 'get') && (
-          <span role="status">{t('managed.loading')}</span>
-        )}
+        {busy === 'get' && <span role="status">{t('managed.loading')}</span>}
+        {paused && <span role="status">{m.paused}</span>}
         {draft && saved && (
           <>
             <div className="flex flex-wrap items-center gap-2">
@@ -452,7 +466,7 @@ export default function SessionReport({
               />
             )}
             <fieldset
-              disabled={paused || (!!busy && busy !== 'put')}
+              disabled={!!busy && busy !== 'put'}
               className="grid min-w-0 grid-cols-1 gap-3"
             >
               <label>
@@ -460,6 +474,7 @@ export default function SessionReport({
                 <input
                   className={field}
                   value={draft.title}
+                  readOnly={paused}
                   onChange={(e) => change({ ...draft, title: e.target.value })}
                 />
               </label>
@@ -468,6 +483,7 @@ export default function SessionReport({
                 <textarea
                   className={field}
                   value={draft.description}
+                  readOnly={paused}
                   onChange={(e) =>
                     change({ ...draft, description: e.target.value })
                   }
@@ -508,6 +524,7 @@ export default function SessionReport({
                         aria-label={`${m.title} ${i + 1}`}
                         className={`${field} flex-1 basis-28`}
                         value={block.title}
+                        readOnly={paused}
                         onChange={(e) =>
                           update({ ...block, title: e.target.value })
                         }
@@ -526,7 +543,7 @@ export default function SessionReport({
                             variant="ghost"
                             aria-label={`${label} ${i + 1}`}
                             title={label}
-                            disabled={!draft.blocks[i + delta]}
+                            disabled={paused || !draft.blocks[i + delta]}
                             onClick={() => move(delta)}
                           >
                             <Icon />
@@ -547,6 +564,7 @@ export default function SessionReport({
                           aria-label={`${text} ${i + 1}`}
                           className={field}
                           value={block.text}
+                          readOnly={paused}
                           onChange={(e) =>
                             update({ ...block, text: e.target.value })
                           }
@@ -609,7 +627,7 @@ export default function SessionReport({
               <div className="flex flex-wrap justify-between gap-2">
                 <Button
                   variant="outline"
-                  disabled={draft.blocks.length >= 30}
+                  disabled={paused || draft.blocks.length >= 30}
                   onClick={() =>
                     change(
                       {
@@ -634,7 +652,7 @@ export default function SessionReport({
                   <Button
                     variant="ghost"
                     className="text-destructive"
-                    disabled={dirty || !!busy || error === 'conflict'}
+                    disabled={paused || dirty || !!busy || error === 'conflict'}
                     onClick={() => void action('delete')}
                   >
                     {m.remove}

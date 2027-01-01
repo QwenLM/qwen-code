@@ -50,6 +50,18 @@ export interface ReportTarget {
   sessionId: string;
   isCurrent: () => boolean;
 }
+export const fitsReportText = (s: string) =>
+  s.length <= 4000 || (s.length <= 8000 && Array.from(s).length <= 4000);
+export function truncateReportText(s: string) {
+  if (fitsReportText(s)) return s;
+  let out = '';
+  let count = 0;
+  for (const char of s) {
+    if (++count > 4000) break;
+    out += char;
+  }
+  return out;
+}
 export const reportLabels = {
   en: ['Session report', 'Add to session report', 'Text'],
   'zh-CN': ['会话报表', '添加到会话报表', '文本'],

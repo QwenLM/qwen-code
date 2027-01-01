@@ -28501,7 +28501,8 @@ export function App({
       panelWorkspaceCwd &&
       panelWorkspaceCwd === activeWorkspaceCwd &&
       activeWorkspaceTrusted &&
-      workspace.client?.sessionReport
+      workspace.client?.sessionReport &&
+      chatHeaderItems.includes('sessionReport')
       ? {
           api: workspace.client.sessionReport,
           sessionId: reportSessionId,
@@ -28514,9 +28515,7 @@ export function App({
     !sessionReadyForWrites,
     !chatActive || projectHooksApprovalActive,
   );
-  const openHeaderReport = chatHeaderItems.includes('sessionReport')
-    ? sessionReport.openFromHeader
-    : undefined;
+  const openHeaderReport = sessionReport.openFromHeader;
   const tableActionsEnabled =
     sessionReadyForWrites &&
     !activePanel &&

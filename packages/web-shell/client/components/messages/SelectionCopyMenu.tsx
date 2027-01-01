@@ -8,7 +8,10 @@ import {
 import { CopyIcon, FileCodeIcon, QuoteIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { useTableTarget } from '../table-selection/TableSelectionAction';
-import { reportLabels } from '../table-analysis/session-report';
+import {
+  reportLabels,
+  truncateReportText,
+} from '../table-analysis/session-report';
 import { randomUUID } from '../../utils/random-uuid';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { useI18n } from '../../i18n';
@@ -406,7 +409,7 @@ export function SelectionCopyMenu({
                       id: randomUUID(),
                       type: 'text',
                       title: reportLabels[language][2],
-                      text: selected.text,
+                      text: truncateReportText(selected.text),
                     },
                   ]);
                   clearNativeSelection();

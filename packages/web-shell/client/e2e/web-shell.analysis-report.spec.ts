@@ -163,6 +163,7 @@ test('@smoke reserves composing Escape for the IME and returns focus on close', 
   await local.getByText('Analysis report').click();
   const note = local.getByLabel('Conclusion');
   await note.fill('Unsaved panel note');
+  await expect(page.locator('[data-table-add]')).toHaveCount(1);
   const composer = page
     .locator('[data-web-shell-composer-editor] .cm-content')
     .first();
