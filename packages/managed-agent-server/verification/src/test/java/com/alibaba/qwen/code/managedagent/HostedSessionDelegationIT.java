@@ -385,6 +385,10 @@ class HostedSessionDelegationIT {
                 + " ON h.tenant_id = t.tenant_id AND h.session_id = t.session_id"
                 + " WHERE t.tenant_id = ? AND h.workspace_id = 'workspace-1'", Integer.class, tenant))
                 .isEqualTo(turns.size());
+        assertThat(notifications).as("one notification for each sent result").hasSize(targets.size());
+        // A higher revision means a new step, which needs its own stops.
+        assertThat(jdbc.queryForObject("SELECT MAX(revision) FROM ma_session_record WHERE tenant_id = ?"
+                + " AND domain = 'child_run'", Integer.class, tenant)).isEqualTo(6);
         assertThat(modelFailure.get()).isNull();
         assertThat(relay.failure()).isNull();
     }
