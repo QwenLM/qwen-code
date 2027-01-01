@@ -53,13 +53,18 @@ describe('readUserInboxAgentSettings', () => {
     const parseSpy = vi.spyOn(inboxAgentSettingsSchema, 'parse');
     const first = readUserInboxAgentSettings();
     const second = readUserInboxAgentSettings();
+    const third = readUserInboxAgentSettings();
 
     expect(parseSpy).toHaveBeenCalledTimes(1);
     expect(second).toEqual(first);
     expect(second).not.toBe(first);
+    expect(third).toEqual(second);
+    expect(third).not.toBe(second);
 
     first.workspaceIds.push('mutated');
+    second.workspaceIds.push('also-mutated');
     expect(readUserInboxAgentSettings().workspaceIds).toEqual(['ws-a']);
+    expect(third.workspaceIds).toEqual(['ws-a']);
     expect(parseSpy).toHaveBeenCalledTimes(1);
   });
 
