@@ -116,10 +116,11 @@ describe('timed wait parsing and duration formatting', () => {
   });
 
   it('rejects long trailing whitespace without quadratic backtracking', () => {
-    const command = `sleep 1${' '.repeat(50_000)}X`;
+    const whitespace = ' '.repeat(50_000);
     const startedAt = performance.now();
 
-    expect(parseTimedWaitCommand(command)).toBeUndefined();
+    expect(parseTimedWaitCommand(`sleep 1${whitespace}X`)).toBeUndefined();
+    expect(parseTimedWaitCommand(`sleep 1 #${whitespace}\nX`)).toBeUndefined();
     expect(performance.now() - startedAt).toBeLessThan(500);
   });
 
