@@ -213,6 +213,12 @@ export interface WebShellDaemonScenario {
     snapshot: GoalSnapshotV2;
   }>;
   midTurnMessages: Array<{ messageId: string; text: string }>;
+  pendingPrompts: Array<{
+    promptId: string;
+    text: string;
+    state: 'queued' | 'running' | 'submitted';
+  }>;
+  queueSubmittedPrompts: boolean;
   /** Stateful response and replay used by historical branch E2E flows. */
   branch?: {
     sessionId: string;
@@ -577,6 +583,8 @@ export function createWebShellDaemonScenario(
       : undefined,
     allocatedSessions: [],
     midTurnMessages: structuredClone(overrides.midTurnMessages ?? []),
+    pendingPrompts: structuredClone(overrides.pendingPrompts ?? []),
+    queueSubmittedPrompts: overrides.queueSubmittedPrompts ?? false,
     branch: overrides.branch,
   };
 }
@@ -3232,10 +3240,17 @@ export async function handleDaemonRoute(
         await badRequest(route, 'Invalid prompt request.');
         return;
       }
+      const promptId = promptIdFor(body);
+      if (scenario.queueSubmittedPrompts) {
+        const text = body.prompt
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('');
+        scenario.pendingPrompts.push({ promptId, text, state: 'queued' });
+      }
       await json(
         route,
         {
-          promptId: promptIdFor(body),
+          promptId,
           lastEventId: maxEventId(scenario.events),
         },
         202,
@@ -3244,10 +3259,20 @@ export async function handleDaemonRoute(
     }
     if (action === 'pending-prompts') {
       if (method === 'DELETE') {
-        await json(route, { removed: true });
+        if (scenario.pendingPrompts.length === 0) {
+          await json(route, { removed: true });
+          return;
+        }
+        const before = scenario.pendingPrompts.length;
+        scenario.pendingPrompts = scenario.pendingPrompts.filter(
+          (prompt) => prompt.promptId !== extra,
+        );
+        await json(route, {
+          removed: scenario.pendingPrompts.length !== before,
+        });
         return;
       }
-      await json(route, { pendingPrompts: [] });
+      await json(route, { pendingPrompts: scenario.pendingPrompts });
       return;
     }
     if (action === 'permission') {
