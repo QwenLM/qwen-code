@@ -272,7 +272,8 @@ describe('UserShellMessage', () => {
     );
     const spinner = container.querySelector('[role="status"]');
     expect(spinner?.getAttribute('aria-label')).toBe('Running');
-    expect(spinner?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    expect(spinner?.hasAttribute('data-running-ring')).toBe(true);
+    expect(spinner?.getAttribute('data-slot')).toBe('spinner');
     expect(spinner?.classList.contains('motion-reduce:animate-none')).toBe(
       true,
     );

@@ -27,6 +27,34 @@ function hoverRules(relativePath: string, fragment: string): Rule[] {
   return found;
 }
 
+it('keeps the workflow ring at 9px and freezes it in documents', () => {
+  const root = postcss.parse(
+    readFileSync(
+      new URL('./WorkflowExecutionView.module.css', import.meta.url),
+      'utf8',
+    ),
+  );
+  function declarations(selector: string) {
+    const values: Record<string, string> = {};
+    root.walkRules(selector, (rule) => {
+      if (rule.parent !== root) return;
+      rule.walkDecls((decl) => {
+        values[decl.prop] = decl.value;
+      });
+    });
+    return values;
+  }
+  expect(declarations('.nodeState .runningRing')).toMatchObject({
+    width: '9px',
+    height: '9px',
+  });
+  expect(
+    declarations(
+      ":global([data-transcript-render-mode='document']) .runningRing",
+    ).animation,
+  ).toBe('none');
+});
+
 describe('Workflow toolbar disabled hover contracts', () => {
   it('suppresses hover highlight on aria-disabled toolbar buttons in both stylesheets', () => {
     const executionRules = hoverRules(

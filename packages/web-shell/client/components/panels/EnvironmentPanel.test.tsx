@@ -428,9 +428,9 @@ describe('EnvironmentPanel', () => {
     ).not.toBeNull();
     expect(
       monitorItem?.querySelector(
-        '[data-status="running"] svg[aria-hidden="true"] circle[stroke-opacity]',
+        '[data-status="running"] [data-running-ring][aria-hidden="true"]',
       ),
-    ).not.toBeNull();
+    ).toBeTruthy();
     const settledToggle = view.querySelector<HTMLButtonElement>(
       '[data-testid="environment-tasks-settled-toggle"]',
     );
