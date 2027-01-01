@@ -5,7 +5,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import {
+  appendLocalUserTranscriptMessage,
+  createDaemonTranscriptState,
+  normalizeDaemonEvent,
+  reduceDaemonSessionEvents,
+  reduceDaemonTranscriptEvents,
+  type DaemonEvent,
+  type DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
 import {
   assistantBlockRendersAsSystemNotice,
   transcriptBlocksToDaemonMessages,
@@ -76,6 +84,58 @@ describe('transcriptBlocksToDaemonMessages — timeline dividers', () => {
     ]);
     expect(messages).toEqual([]);
   });
+
+  it.each([true, undefined])(
+    'syncs selections after a local first prompt echo (initialSelection: %s)',
+    (initialSelection) => {
+      const events: DaemonEvent[] = [
+        {
+          v: 1,
+          type: 'model_switched',
+          data: {
+            sessionId: 's',
+            previousModelId: 'a',
+            modelId: 'b',
+            initialSelection,
+          },
+        },
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionId: 's',
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: [{ id: 'reasoning_effort', currentValue: 'high' }],
+              _meta: {
+                qwenInitialSelection: initialSelection,
+                qwenReasoningEffortChange: { previous: 'medium', next: 'high' },
+              },
+            },
+          },
+        },
+      ];
+      const view = reduceDaemonSessionEvents(events);
+      expect(view.currentModelId).toBe('b');
+      expect(view.lastSessionUpdate).toEqual(events[1]!.data);
+      const echo = appendLocalUserTranscriptMessage(
+        createDaemonTranscriptState(),
+        'first question',
+      );
+      const state = reduceDaemonTranscriptEvents(
+        echo,
+        events.flatMap((event) => normalizeDaemonEvent(event)),
+      );
+      const messages = transcriptBlocksToDaemonMessages(state.blocks);
+      expect(
+        messages.map((m) => (m.role === 'system' ? m.source : m.role)),
+      ).toEqual(
+        initialSelection
+          ? ['user']
+          : ['user', 'model_change', 'reasoning_effort_change'],
+      );
+    },
+  );
 
   it('projects live model switch and Thinking Effort dividers in order after conversation starts', () => {
     const messages = transcriptBlocksToDaemonMessages([

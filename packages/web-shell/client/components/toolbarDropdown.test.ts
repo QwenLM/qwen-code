@@ -93,6 +93,19 @@ describe('toolbarDropdown', () => {
     ).toBe(252);
   });
 
+  it('keeps the budget stable when the right model expands beyond the leading group', () => {
+    const base = { toolbarWidth: 500, leadingWidth: 60, gap: 8 };
+    for (const currentExpansionWidth of [0, 160]) {
+      expect(
+        getToolbarExpansionBudget({
+          ...base,
+          rightWidth: 100 + currentExpansionWidth,
+          currentExpansionWidth,
+        }),
+      ).toBe(332);
+    }
+  });
+
   it('does not oscillate when aggregate rounding changes the budget by one pixel', () => {
     const items = [{ id: 'workspace', expansionWidth: 60 }];
     let visibility = { workspace: false };

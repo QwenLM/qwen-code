@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 public final class ExternalStorageRegistrationController {
@@ -134,6 +135,40 @@ public final class ExternalStorageRegistrationController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(workspaces.materialize(
                 request.getHeader(TenantContextFilter.HEADER), input.registeredAliasId(), input.displayName(),
                 input.ownerActorId(), input.idempotencyKey(), input.instructionFiles(), input.ruleFiles()));
+    }
+
+    @PostMapping(value = "/internal/managed-workspaces/v1/workspace:manage-external", consumes = "application/json")
+    public ResponseEntity<Map<String, String>> manage(HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        response.setHeader("Cache-Control", "no-store");
+        requireOperator(request);
+        byte[] bytes = request.getInputStream().readNBytes(16385);
+        if (bytes.length > 16384) {
+            throw new RuntimeBrokerException(413, "payload_too_large", "Workspace payload exceeds the limit.", false);
+        }
+        try {
+            var input = json.readTree(bytes);
+            String operation = input.path("operation").textValue();
+            String workspace = input.path("workspaceId").textValue();
+            String actor = input.path("ownerActorId").textValue();
+            String id = input.path("requestId").textValue();
+            String name = input.path("displayName").textValue();
+            boolean rename = "rename".equals(operation);
+            if (workspace == null || !workspace.matches("[A-Za-z0-9._-]{1,128}")
+                    || actor == null || actor.isBlank() || id == null || !id.matches("[\\x21-\\x7e]{1,128}")
+                    || input.size() != (rename ? 5 : 4) || !rename && !"remove".equals(operation)
+                    || rename && (name == null || name.isBlank() || name.length() > 128
+                            || name.codePoints().anyMatch(Character::isISOControl))) {
+                throw new IllegalArgumentException();
+            }
+            RequestIdFilter.useClientId(request, response, id);
+            workspaces.manage(request.getHeader(TenantContextFilter.HEADER), workspace, actor, operation, name, id);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(Map.of("workspaceId", workspace, "operation", operation));
+        } catch (IOException | IllegalArgumentException error) {
+            throw new RuntimeBrokerException(400, "invalid_external_workspace_management",
+                    "Invalid external Workspace management request.", false);
+        }
     }
 
     private void requireOperator(HttpServletRequest request) {

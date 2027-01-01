@@ -1020,17 +1020,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
+// Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
+// in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
+// no transcript component code or third-party input is added and the
+// forbidden-input guard passes. CI's Build unit-test tree lane (Linux, Node
+// 22.23.4, job 163834054897 on run 52918790578) measures 2,198,084 injected JS
+// bytes on the merged tree (component CSS 2,079,859, local Node 26 build
+// 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
+// with the same 713 / 1,713 margins.
 // Unifying timed-wait presentation across completed summaries, TurnExecution,
 // ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
 // shared sleep parsing/duration helpers, the `waited` summary stat, and four
 // EN/ZH-CN i18n keys into the transcript graph so exported documents render
-// completed timed waits consistently without empty shell output chrome. On
-// Linux (Node 26.12.1) against origin/main aa77019a02cff (2,197,706 JS /
-// 2,079,219 CSS), this change measures 2,202,599 injected JS bytes (+4,893)
-// and 2,080,972 component CSS bytes (+1,753), with third-party top inputs
-// unchanged and the forbidden-input guard passing. Re-track with the same
-// 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_599;
+// completed timed waits consistently without empty shell output chrome.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_918;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
