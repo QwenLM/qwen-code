@@ -20,11 +20,12 @@ async function openBackgroundSession(
   info: TestInfo,
   theme: 'light' | 'dark',
   lang = 'en',
+  options: { hasActivePrompt?: boolean; detailed?: boolean } = {},
 ) {
   const scenario = createSessionListDensityScenario();
   const session = scenario.sessions[0]!;
   session.hasRunningBackgroundTasks = true;
-  session.activeWorkState = 'active';
+  session.hasActivePrompt = options.hasActivePrompt ?? false;
   session.prs = [
     {
       number: 23377,
@@ -38,6 +39,11 @@ async function openBackgroundSession(
       },
     },
   ];
+  if (options.detailed) {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('web-shell:session-layout', 'detailed');
+    });
+  }
   const daemon = await installScenario(page, scenario, resolveBaseURL(info));
   await gotoSession(page, scenario, daemon, theme, { lang });
   const sidebar = page
@@ -89,9 +95,14 @@ for (const [width, lang, dir, theme] of [
     ]) {
       expect(name.split(cue), cue).toHaveLength(2);
     }
-    await expect(
-      row.locator('[data-web-shell-session-background-tag]'),
-    ).toBeVisible();
+    const backgroundTag = row.locator(
+      '[data-web-shell-session-background-tag]',
+    );
+    await expect(backgroundTag).toBeVisible();
+    await expect(backgroundTag).toHaveAttribute(
+      'data-web-shell-session-background-tag',
+      'background-only',
+    );
     for (const signal of ['ci', 'changes_requested']) {
       const icon = badge.locator(`[data-pr-signal="${signal}"]`);
       await expect(icon).toBeVisible();
@@ -122,27 +133,99 @@ for (const [width, lang, dir, theme] of [
     const more = row.getByRole('button', {
       name: zh ? '更多操作' : 'More actions',
     });
-    await expect(more).toBeFocused();
+    const expectMoreRevealed = async () => {
+      await expect(more).toBeFocused();
+      await expect(more).toBeInViewport({ ratio: 1 });
+      await expect
+        .poll(
+          () =>
+            more.evaluate((el) => {
+              if (!el.checkVisibility({ opacityProperty: true })) return false;
+              for (
+                let node: Element | null = el;
+                node;
+                node = node.parentElement
+              ) {
+                if (Number.parseFloat(getComputedStyle(node).opacity) === 0) {
+                  return false;
+                }
+              }
+              const rect = el.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                rect.left + rect.width / 2,
+                rect.top + rect.height / 2,
+              );
+              return hit !== null && el.contains(hit);
+            }),
+          { message: 'Focused session menu must be visibly revealed' },
+        )
+        .toBe(true);
+    };
+    await expectMoreRevealed();
     await expectStableTitle();
-    await expect(more).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Enter');
     await expect(
       page.getByRole('menuitem', { name: zh ? '重命名' : 'Rename' }),
     ).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toBeHidden();
-    await expect(more).toBeFocused();
+    await expectMoreRevealed();
     await expectStableTitle();
   });
 }
+
+test('detailed row keeps its title beside the concurrent background tag', async ({
+  page,
+}, info) => {
+  const { sidebar, row } = await openBackgroundSession(
+    page,
+    info,
+    'dark',
+    'en',
+    { hasActivePrompt: true, detailed: true },
+  );
+  await sidebar.evaluate((el) => {
+    el.style.setProperty('--web-shell-sidebar-width', '360px');
+  });
+  await expect(sidebar).toHaveCSS('width', '360px');
+  const tag = row.locator('[data-web-shell-session-background-tag]');
+  await expect(tag).toHaveAttribute(
+    'data-web-shell-session-background-tag',
+    'concurrent',
+  );
+  await expect(tag).toHaveText('+BG');
+  await expect(tag).toHaveAccessibleName('Background tasks also running');
+  const name = (await row.ariaSnapshot()).split('\n')[0]!;
+  for (const cue of [
+    LONG_SESSION_TITLE,
+    'Background tasks also running',
+    '#23377',
+  ]) {
+    expect(name.split(cue), cue).toHaveLength(2);
+  }
+  for (const dir of ['ltr', 'rtl']) {
+    await sidebar.evaluate((el, direction) => {
+      el.setAttribute('dir', direction);
+    }, dir);
+    await expect(tag).toBeVisible();
+    const title = row.locator('[data-desktop-title]');
+    await expect(title).toBeVisible();
+    await expect(title).toBeInViewport({ ratio: 1 });
+    expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+    expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  }
+});
 
 test.describe('touch drawer', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 900 } });
   test('tapping the PR shows both blockers and background activity without hover', async ({
     page,
   }, info) => {
-    const { badge } = await openBackgroundSession(page, info, 'light');
+    const { row, badge } = await openBackgroundSession(page, info, 'light');
     await page.getByRole('button', { name: 'Toggle menu' }).tap();
+    await expect(
+      row.locator('[data-web-shell-session-status-icon="background"]'),
+    ).toBeVisible();
     await badge.tap();
     const sheet = page.getByRole('dialog', { name: LONG_SESSION_TITLE });
     for (const text of [
@@ -151,6 +234,36 @@ test.describe('touch drawer', () => {
       'Changes requested',
       'Background tasks running',
     ]) {
+      await expect(sheet.getByText(text, { exact: true })).toBeVisible();
+    }
+  });
+
+  test('tapping the PR shows concurrent background activity without hover', async ({
+    page,
+  }, info) => {
+    const { row, badge } = await openBackgroundSession(
+      page,
+      info,
+      'light',
+      'en',
+      { hasActivePrompt: true },
+    );
+    await page.getByRole('button', { name: 'Toggle menu' }).tap();
+    const tag = row.locator('[data-web-shell-session-background-tag]');
+    await expect(tag).toHaveAttribute(
+      'data-web-shell-session-background-tag',
+      'concurrent',
+    );
+    await expect(tag).toHaveAccessibleName('Background tasks also running');
+    await expect(tag).toBeVisible();
+    const name = (await row.ariaSnapshot()).split('\n')[0]!;
+    expect(name.split('Background tasks also running')).toHaveLength(2);
+    await badge.tap();
+    const sheet = page.getByRole('dialog', { name: LONG_SESSION_TITLE });
+    await expect(
+      sheet.locator('[data-web-shell-session-details-concurrent-bg]'),
+    ).toHaveText('Main chat running · Background tasks running');
+    for (const text of ['Checks failing (1)', 'CI', 'Changes requested']) {
       await expect(sheet.getByText(text, { exact: true })).toBeVisible();
     }
   });
