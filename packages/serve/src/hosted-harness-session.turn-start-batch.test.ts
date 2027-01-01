@@ -104,9 +104,11 @@ describe('Hosted Harness Turn-start commit batching', () => {
     expect(await inputWriteOptions(server, clientId, [launch])).toBeUndefined();
   });
 
-  it('does not hold the input record in a Session with Hooks', async () => {
+  it('holds the input record in a Session with Hooks', async () => {
     const { server, clientId } = await hookApp('hosted-workspace-shell/1');
-    expect(await inputWriteOptions(server, clientId, text)).toBeUndefined();
+    expect(await inputWriteOptions(server, clientId, text)).toEqual({
+      batchWithNext: true,
+    });
   });
 
   // A crash loses held commits: the input is accepted, its record is not stored.

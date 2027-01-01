@@ -156,6 +156,7 @@ export class InteractiveSession {
     if (options?.inheritEnv === false && process.env['TMPDIR'] !== undefined) {
       baseEnv['TMPDIR'] = process.env['TMPDIR'];
     }
+    baseEnv['QWEN_USAGE_STATISTICS_ENABLED'] = 'false';
     // The renderer matrix pins QWEN_TUI_RENDERER last so a test's own env
     // cannot silently switch the renderer mid-matrix.
     const env = {

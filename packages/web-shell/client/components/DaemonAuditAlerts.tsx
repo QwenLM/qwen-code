@@ -6,7 +6,11 @@
 
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import { isLoopbackHostname, isPageOriginDaemon } from '../config/daemon';
+import {
+  isAuditUnavailableStatus,
+  isLoopbackHostname,
+  isPageOriginDaemon,
+} from '../config/daemon';
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import { useI18n } from '../i18n';
 
@@ -42,6 +46,7 @@ export function InboxAuditAlerts() {
       .then(async (response) => {
         if (signal.aborted) return;
         if (!response.ok) {
+          if (isAuditUnavailableStatus(response.status)) return;
           setFailed(true);
           return;
         }

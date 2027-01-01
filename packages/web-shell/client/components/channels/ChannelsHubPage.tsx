@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState, type Ref } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
+import { ChannelSessionNavigation } from './ChannelSessionNavigation';
 import { ArrowLeftIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -21,6 +30,7 @@ export interface ChannelsHubPageProps {
   initialFocusRef?: Ref<HTMLHeadingElement>;
   activeTab: ChannelsHubTab;
   onTabChange: (tab: ChannelsHubTab) => void;
+  initialChannel?: string;
   initialWorkspaceCwd?: string;
   navigationRequest?: number;
 }
@@ -32,15 +42,41 @@ export function ChannelsHubPage({
   activeTab,
   onTabChange,
   initialWorkspaceCwd,
+  initialChannel,
   navigationRequest,
 }: ChannelsHubPageProps) {
   const { t } = useI18n();
+  const navigation = useContext(ChannelSessionNavigation);
   const [selectedWorkspaceCwd, setSelectedWorkspaceCwd] = useState<
     string | undefined
   >(() => initialWorkspaceCwd);
-  const [logChannelFilter, setLogChannelFilter] = useState<
-    string | undefined
-  >();
+  const [logChannelFilter, setLogChannelFilter] = useState<string | undefined>(
+    initialChannel,
+  );
+
+  const selectWorkspace = useCallback((cwd: string) => {
+    setSelectedWorkspaceCwd(cwd);
+    setLogChannelFilter(undefined);
+  }, []);
+  const blocked = Boolean(
+    selectedWorkspaceCwd &&
+      navigation &&
+      selectedWorkspaceCwd !== navigation.legacyPrimary &&
+      !navigation.workspaces.includes(selectedWorkspaceCwd),
+  );
+  const header = useRef<HTMLElement>(null);
+  const wasBlocked = useRef(blocked);
+  useLayoutEffect(() => {
+    if (
+      wasBlocked.current !== blocked &&
+      document.activeElement === document.body
+    ) {
+      header.current
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.focus();
+    }
+    wasBlocked.current = blocked;
+  }, [blocked]);
 
   useEffect(() => {
     if (navigationRequest === undefined) return;
@@ -79,7 +115,7 @@ export function ChannelsHubPage({
       className={styles.page}
       data-testid="channels-hub-page"
     >
-      <header className={styles.pageHeader}>
+      <header ref={header} className={styles.pageHeader}>
         <div className={styles.headerTitleGroup}>
           {onClose ? (
             <Button
@@ -107,30 +143,53 @@ export function ChannelsHubPage({
         </TabsList>
       </header>
 
-      <TabsContent value="settings" className={styles.tabContent}>
-        {activeTab === 'settings' ? (
-          <ChannelsManagerPage
-            embedded
-            channelSetupTypes={channelSetupTypes}
-            initialWorkspaceCwd={initialWorkspaceCwd}
-            navigationRequest={navigationRequest}
-            workspaceCwd={selectedWorkspaceCwd}
-            onWorkspaceCwdChange={setSelectedWorkspaceCwd}
-            onInspectLogs={handleInspectLogs}
-          />
-        ) : null}
-      </TabsContent>
+      {blocked && navigation ? (
+        <div className="flex flex-col items-start gap-2 overflow-auto p-4">
+          <p role="alert">{t('capacityChoice.blocked.runtime_unavailable')}</p>
+          {navigation.workspaces.map((cwd) => (
+            <Button
+              key={cwd}
+              variant="outline"
+              className="max-w-full"
+              onClick={() => {
+                selectWorkspace(cwd);
+              }}
+            >
+              <span className="truncate" dir="auto">
+                {cwd}
+              </span>
+            </Button>
+          ))}
+        </div>
+      ) : (
+        <>
+          <TabsContent value="settings" className={styles.tabContent}>
+            {activeTab === 'settings' ? (
+              <ChannelsManagerPage
+                embedded
+                channelSetupTypes={channelSetupTypes}
+                initialWorkspaceCwd={initialWorkspaceCwd}
+                navigationRequest={navigationRequest}
+                workspaceCwd={selectedWorkspaceCwd}
+                onWorkspaceCwdChange={selectWorkspace}
+                onInspectLogs={handleInspectLogs}
+              />
+            ) : null}
+          </TabsContent>
 
-      <TabsContent value="logs" className={styles.tabContent}>
-        {activeTab === 'logs' ? (
-          <ChannelEventsPage
-            embedded
-            workspaceCwd={selectedWorkspaceCwd}
-            onWorkspaceCwdChange={setSelectedWorkspaceCwd}
-            initialChannel={logChannelFilter}
-          />
-        ) : null}
-      </TabsContent>
+          <TabsContent value="logs" className={styles.tabContent}>
+            {activeTab === 'logs' ? (
+              <ChannelEventsPage
+                embedded
+                workspaceCwd={selectedWorkspaceCwd}
+                onWorkspaceCwdChange={selectWorkspace}
+                initialChannel={logChannelFilter}
+                onChannelChange={setLogChannelFilter}
+              />
+            ) : null}
+          </TabsContent>
+        </>
+      )}
     </Tabs>
   );
 }

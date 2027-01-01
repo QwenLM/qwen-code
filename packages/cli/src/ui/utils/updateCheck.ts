@@ -26,7 +26,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { isBunRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { t } from '../../i18n/index.js';
 import { getGlobalNpmRegistryConfig } from '../../utils/npm-registry-config.js';
-import { getNpmNodePath } from '../../utils/npm-runtime.js';
+import { getNpmCliPackage, getNpmNodePath } from '../../utils/npm-runtime.js';
 
 const debugLogger = createDebugLogger('UPDATE_CHECK');
 
@@ -490,6 +490,15 @@ export async function checkForUpdatesDetailed(
 
     const { name, version } = packageJson;
     currentVersion = version;
+    const cliEntry = process.argv[1];
+    if (cliEntry && getNpmCliPackage(cliEntry)?.isDualEngine) {
+      return {
+        status: 'skipped',
+        currentVersion: version,
+        reason:
+          'dual-engine prerelease installs are not tracked on @latest; update manually using your prerelease dist-tag (for example: npm install -g @qwen-code/qwen-code@next).',
+      };
+    }
     const isNightly = version.includes('nightly');
     // npm view and Bun standalone's dist-tags endpoint avoid the abbreviated
     // metadata Accept header that caused update-notifier's HTTP 406 (#7515).

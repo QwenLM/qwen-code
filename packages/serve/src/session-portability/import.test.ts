@@ -30,6 +30,7 @@ import {
 import { readWorkspaceActivity } from '../workspace-activity.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { reportDraftPath } from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import {
   stableSessionArtifactId,
   WORKSPACE_CONTENT_SHA256_METADATA_KEY,
@@ -259,6 +260,33 @@ describe('workspace session import', () => {
       error: { code: 'session_id_conflict', message: conflict.body.error },
     });
     expect((await status(original).expect(200)).body).toEqual(created.body);
+  });
+
+  it('rejects an import when the destination already has report draft state', async () => {
+    const { service, upload, raw, status } = await setup();
+    const draft = reportDraftPath(
+      path.dirname(service.getChatsDirForArchiveState('active')),
+      id,
+    );
+    await mkdir(path.dirname(draft), { recursive: true });
+    await writeFile(draft, '{"revision":2,"document":null}');
+    const key = randomUUID();
+    const conflict = await upload(
+      Buffer.from(raw),
+      false,
+      key,
+      false,
+      id + '.jsonl',
+    ).expect(409);
+    expect(conflict.body.code).toBe('session_artifact_snapshot');
+    expect(await readFile(draft, 'utf8')).toBe(
+      '{"revision":2,"document":null}',
+    );
+    expect((await status(key).expect(200)).body).toMatchObject({
+      status: 'failed',
+      error: { code: 'session_artifact_snapshot' },
+    });
+    expect(await service.getSessionLocation(id)).toBeUndefined();
   });
 
   it('recovers an import interrupted before the session ID was available', async () => {

@@ -30,6 +30,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
@@ -57,6 +58,7 @@ class ManagedAgentReadEntries {
     private final AgentSessionPolicies sessionPolicies;
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentExecutionOperations executionOperations;
+    private final JdbcTurnSettingsStore turnSettings;
 
     ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
             AgentSessionContentSearch sessionContentSearch,
@@ -64,7 +66,7 @@ class ManagedAgentReadEntries {
             AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows,
             AgentTurnPhaseTimings turnPhaseTimings,
             AgentSessionPolicies sessionPolicies, AgentLifecycleOperations lifecycleOperations,
-            AgentExecutionOperations executionOperations) {
+            AgentExecutionOperations executionOperations, JdbcTurnSettingsStore turnSettings) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.sessionContentSearch = sessionContentSearch;
@@ -77,10 +79,15 @@ class ManagedAgentReadEntries {
         this.sessionPolicies = sessionPolicies;
         this.lifecycleOperations = lifecycleOperations;
         this.executionOperations = executionOperations;
+        this.turnSettings = turnSettings;
     }
 
     AgentTurnPhaseTimings turnPhaseTimings() {
         return turnPhaseTimings;
+    }
+
+    JdbcTurnSettingsStore turnSettings() {
+        return turnSettings;
     }
 
     AgentStoreRows storeRows() {
@@ -123,6 +130,10 @@ class ManagedAgentReadEntries {
 
     public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
         return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
+    }
+
+    public String projectRelative(String tenantId, String cwdRelative) {
+        return sessionQueries.projectRelative(tenantId, cwdRelative);
     }
 
     public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
@@ -200,8 +211,8 @@ class ManagedAgentReadEntries {
     }
 
     public List<WebShellModelOption> modelOptions(
-            String tenantId, String actorId, boolean hostModelCatalogSupported) {
-        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported);
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported, modelReasoningSupported);
     }
 
     public Map<String, WebShellModelSelection> findModelSelections(String tenantId,
@@ -212,6 +223,10 @@ class ManagedAgentReadEntries {
     public WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
         return sessionQueries.findTurnModelSelection(tenantId, sessionId, promptId);
+    }
+
+    public TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
+        return sessionQueries.findTurnSelection(tenantId, sessionId, promptId);
     }
 
     public TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,

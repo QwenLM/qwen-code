@@ -40,6 +40,7 @@ import {
   isControlResponse,
   isControlCancel,
 } from './types.js';
+import { limitStdoutFlush } from '../utils/flush-stdout.js';
 import { createMinimalSettings } from '../config/settings.js';
 import { readHumanInputFromSdkMessage } from './sdk-human-input.js';
 import type { LoadedSettings } from '../config/settings.js';
@@ -238,7 +239,10 @@ class Session {
       if (failedMcpServers.length > 0) {
         process.stderr.write(
           `Warning: MCP server(s) failed to start: ${failedMcpServers.join(', ')}. ` +
-            `Continuing with built-in tools and any servers that did connect.\n`,
+            `Continuing with built-in tools and any servers that did connect.` +
+            (this.config.isTrustedFolder?.() === false
+              ? ` MCP servers start only in a trusted folder.\n`
+              : `\n`),
         );
       }
       // Finalize the startup profile here so `config_initialize_*` and the
@@ -915,6 +919,7 @@ class Session {
   private setupSignalHandlers(): void {
     this.shutdownHandler = () => {
       debugLogger.info('[Session] Shutdown signal received');
+      limitStdoutFlush();
       this.isShuttingDown = true;
       this.abortSession();
     };

@@ -5,7 +5,10 @@
  */
 
 import { expect, it, onTestFinished } from 'vitest';
-import { CHILD_NOTIFICATIONS } from '../src/child/methods.js';
+import {
+  CHILD_NOTIFICATIONS,
+  SERVE_CONTROL_EXT_METHODS,
+} from '../src/child/methods.js';
 import { startDaemon } from './daemon.js';
 import { createSandbox } from './sandbox.js';
 
@@ -159,3 +162,59 @@ it.each(['reset', 'stop'] as const)(
     );
   },
 );
+
+const orderedChild = String.raw`
+  const { createInterface } = require('node:readline');
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id, method } = JSON.parse(line);
+    const answer = { jsonrpc: '2.0', id, result: { protocolVersion: 1 } };
+    const event = { jsonrpc: '2.0', method: process.argv[1], params: {} };
+    const messages = method === 'initialize' ? [answer] : [event, answer, event];
+    process.stdout.write(
+      messages.map((message) => JSON.stringify(message) + '\n').join(''),
+    );
+  });
+`;
+
+it('keeps wire order and received messages until reset', async () => {
+  const method = CHILD_NOTIFICATIONS.sessionGenerationEvent;
+  const sandbox = await createSandbox();
+  onTestFinished(() => sandbox.cleanup());
+  const daemon = await startDaemon(
+    {
+      name: 'ordered-child',
+      launch: ({ env }) => ({
+        command: process.execPath,
+        args: ['-e', orderedChild, method],
+        env,
+      }),
+      toolCalls: {},
+      unsupported: {},
+      waitMs: 1_000,
+    },
+    sandbox,
+    { modelBaseUrl: '', videoBaseUrl: '', videoCaFile: '' },
+    new AbortController().signal,
+  );
+  onTestFinished(() => daemon.stop());
+  await daemon.handshake;
+
+  const answer = await daemon.request(
+    SERVE_CONTROL_EXT_METHODS.sessionGenerationStart,
+    {},
+  );
+  const before = await daemon.nextMessage('notification', method);
+  const after = await daemon.nextMessage('notification', method);
+  expect(before.sequence).toBeLessThan(daemon.sequenceOf(answer));
+  expect(after.sequence).toBeGreaterThan(daemon.sequenceOf(answer));
+
+  const nextNotification = () => daemon.nextNotification(method, undefined, 0);
+  expect(daemon.hasReceived('notification', method)).toBe(true);
+  await expect(nextNotification()).rejects.toMatchObject({
+    received: [before, after],
+  });
+
+  await daemon.reset();
+  expect(daemon.hasReceived('notification', method)).toBe(false);
+  await expect(nextNotification()).rejects.toMatchObject({ received: [] });
+});

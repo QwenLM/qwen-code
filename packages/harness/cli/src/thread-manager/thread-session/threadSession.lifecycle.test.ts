@@ -65,6 +65,20 @@ const lifecycle = ThreadSession.prototype as unknown as {
   retire(): Promise<void>;
 };
 
+it('skips only an active retry delay and only once', () => {
+  const session = new ThreadSession(params());
+  const state = core.createSessionState({ sessionId: session.sessionId });
+  vi.spyOn(session, 'requireConfig').mockReturnValue({
+    getSessionState: () => state,
+  } as core.Config);
+  expect(session.skipRetryDelay()).toEqual({ skipped: false });
+  const skip = vi.fn(() => true);
+  state.registerRetrySkip(skip);
+  expect(session.skipRetryDelay()).toEqual({ skipped: true });
+  expect(session.skipRetryDelay()).toEqual({ skipped: false });
+  expect(skip).toHaveBeenCalledOnce();
+});
+
 it('configures an injected service before resolving a directly created session', async () => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'thread-settings-'));
   const storage = vi.spyOn(Storage, 'getGlobalConfigDir').mockReturnValue(root);

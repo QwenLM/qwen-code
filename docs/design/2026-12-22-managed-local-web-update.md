@@ -2,7 +2,7 @@
 
 [English](2026-12-22-managed-local-web-update.md) | [简体中文](2026-12-22-managed-local-web-update.zh-CN.md)
 
-Status: Implemented
+Status: Implemented (composite Managed runtime update behavior superseded by [Managed Local composite update](2026-12-29-managed-local-composite-update.md))
 Date: 2026-12-22
 
 ## Problem and motivation

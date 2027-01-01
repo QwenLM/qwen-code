@@ -38,6 +38,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
     private static final ReceiptNamespace NAMESPACE = ReceiptNamespace.EXTERNAL_STORAGE;
     private static final int LOOKUP_BATCH = 500;
     private static final int CAPABILITY_UPDATE_MAX_ATTEMPTS = 4;
+    static final int MAX_REGISTRATION_JSON_BYTES = 65_535;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     // Receipts can include optional alias keys written by newer builds.
@@ -79,6 +80,9 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         }
         WorkspaceStorageKindGuard.requireFreshTransaction();
         String encoded = encode(registration);
+        if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_REGISTRATION_JSON_BYTES) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         String digest = ManagedSchemaKeys.key(encoded);
         String workspace = registration.alias().tenantWorkspaceId();
         String physical = registration.identity().ownerKey();
@@ -102,13 +106,33 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 }
                 return decode(prior.resultJson(), Receipt.class);
             }
+            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+            var alias = registration.alias();
+            var identity = registration.identity();
+            if (idempotencyKey.matches("pw-storage-[0-9a-f]{32}")
+                    && alias.privateOwnerActorId() != null && alias.isolationClass() != null
+                    && alias.foregroundShellSupported() == null) {
+                var existing = find(tenant, workspace);
+                if (existing.isPresent()) {
+                    // A legacy request may have committed storage under a lost key.
+                    // Shell capability is synchronized independently after registration.
+                    var current = existing.get();
+                    var expected = new RegisteredExternalStorage(identity.providerId(), identity.physicalKey(),
+                            identity.registrationRevision(), workspace, alias.aliasPath(), alias.mountRoot(), null,
+                            alias.isolationClass(), alias.privateOwnerActorId(), Boolean.TRUE.equals(alias.ownerSelfRecovery()),
+                            current.foregroundShellSupported());
+                    if (!current.equals(expected)) {
+                        throw conflict("alias_conflict");
+                    }
+                    return recordRegistration(tenant, idempotencyKey, registration, digest, now);
+                }
+            }
             if (!jdbc.queryForList("SELECT 1 FROM ma_workspace WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?) LIMIT 1",
                     tenant, workspace, workspace).isEmpty()
                     || !jdbc.queryForList("SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ? LIMIT 1",
                     tenant, workspace).isEmpty()) {
                 throw conflict("alias_conflict");
             }
-            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
             try {
                 jdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id,"
                         + " storage_kind, mount_root, mount_revision) VALUES (?, ?, ?, 'EXTERNAL', ?, ?)",
@@ -124,13 +148,18 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 // registrations hit unique constraints; roll back and translate to 409.
                 throw conflict("alias_conflict");
             }
-            String receiptKey = ManagedSchemaKeys.receiptKey(NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey);
-            Receipt receipt = new Receipt(receiptKey, "EXTERNAL", registration, now);
-            ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
-                    digest, "REGISTER_EXTERNAL_STORAGE", null, null, null, "COMPLETED", null, null,
-                    encode(receipt), now);
-            return receipt;
+            return recordRegistration(tenant, idempotencyKey, registration, digest, now);
         });
+    }
+
+    private Receipt recordRegistration(String tenant, String idempotencyKey, ExternalStorageRegistration registration,
+            String digest, long now) {
+        String receiptKey = ManagedSchemaKeys.receiptKey(NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey);
+        Receipt receipt = new Receipt(receiptKey, "EXTERNAL", registration, now);
+        ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
+                digest, "REGISTER_EXTERNAL_STORAGE", null, null, null, "COMPLETED", null, null,
+                encode(receipt), now);
+        return receipt;
     }
 
     public CapabilityUpdateReceipt updateExternalStorageCapabilities(
@@ -180,13 +209,17 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                     throw WorkspaceExecutionStore.unavailable();
                 }
                 ((ObjectNode) updated.get("alias")).put("foregroundShellSupported", foregroundShellSupported);
+                String updatedJson = encode(updated);
+                if (updatedJson.getBytes(StandardCharsets.UTF_8).length > MAX_REGISTRATION_JSON_BYTES) {
+                    throw WorkspaceExecutionStore.unavailable();
+                }
                 long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
                 int updatedRows = jdbc.update(
                         "UPDATE ma_storage SET registration_json = ?, gmt_modified = ?"
                                 + " WHERE tenant_id = ? AND storage_id = ?"
                                 + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED'"
                                 + " AND registration_json = ?",
-                        encode(updated), now, tenant, storageId, encoded);
+                        updatedJson, now, tenant, storageId, encoded);
                 if (updatedRows == 1) {
                     return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, true);
                 }

@@ -14,6 +14,7 @@ import {
   type DaemonLinkRouteDeps,
 } from '../routes/daemon-link.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   bundleLimits,
   directoryIdentity,
@@ -23,6 +24,7 @@ import {
   type PortableContext,
 } from './bundle.js';
 import {
+  assertDestinationReportStateAbsent,
   importSession,
   operationsDir,
   operationPath,
@@ -241,6 +243,10 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         current(res),
         directory,
         req.body,
+      );
+      assertDestinationReportStateAbsent(
+        createWorkspaceRuntimeSessionService(runtime),
+        sessionId,
       );
       const staging = operationsDir(runtime);
       await mkdir(staging, { recursive: true, mode: 0o700 });

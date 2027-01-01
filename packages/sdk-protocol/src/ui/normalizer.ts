@@ -118,15 +118,29 @@ export function normalizeDaemonEvent(
     case 'permission_already_resolved':
       return normalizePermissionResolved(event, base);
     case 'model_switched':
-      if (isRecord(event.data) && event.data['subscriptionSignedOut'] === true)
+      if (
+        isRecord(event.data) &&
+        (event.data['initialSelection'] === true ||
+          event.data['subscriptionSignedOut'] === true ||
+          event.data['reconciled'] === true)
+      )
         return [];
-      return [
-        {
-          ...base,
-          type: 'model.changed',
-          modelId: getString(event.data, 'modelId') ?? 'unknown',
-        },
-      ];
+      {
+        const modelId = getString(event.data, 'modelId') ?? 'unknown';
+        const previousModelId = getString(event.data, 'previousModelId');
+        const modelLabel = getString(event.data, 'modelLabel');
+        const previousModelLabel = getString(event.data, 'previousModelLabel');
+        return [
+          {
+            ...base,
+            type: 'model.changed',
+            modelId,
+            ...(previousModelId ? { previousModelId } : {}),
+            ...(modelLabel ? { modelLabel } : {}),
+            ...(previousModelLabel ? { previousModelLabel } : {}),
+          },
+        ];
+      }
     case 'model_switch_failed':
       return [
         {
@@ -506,6 +520,34 @@ export function normalizeDaemonEvent(
         Number.isInteger(revision) &&
         revision >= 0
         ? [{ ...base, type: 'session.source.changed', sessionId, revision }]
+        : [];
+    }
+
+    case 'swarm_updated': {
+      const sessionId = getString(event.data, 'sessionId');
+      const swarmId = getString(event.data, 'swarmId');
+      const head = isRecord(event.data) ? event.data['head'] : undefined;
+      const revision = isRecord(event.data)
+        ? event.data['revision']
+        : undefined;
+      return sessionId &&
+        swarmId &&
+        typeof head === 'number' &&
+        Number.isSafeInteger(head) &&
+        head >= 0 &&
+        typeof revision === 'number' &&
+        Number.isSafeInteger(revision) &&
+        revision >= 0
+        ? [
+            {
+              ...base,
+              type: 'session.swarm.updated',
+              sessionId,
+              swarmId,
+              head,
+              revision,
+            },
+          ]
         : [];
     }
 
@@ -1281,7 +1323,30 @@ function normalizeSessionUpdate(
     }
     case 'plan':
       return [normalizePlanUpdate(update, base)];
-    case 'config_option_update':
+    case 'config_option_update': {
+      const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
+      if (meta?.['qwenInitialSelection'] === true) return [];
+      const change = isRecord(meta?.['qwenReasoningEffortChange'])
+        ? meta['qwenReasoningEffortChange']
+        : undefined;
+      const next = getString(change, 'next');
+      const previous = getString(change, 'previous');
+      if (!next || previous === next) return [];
+      return [
+        {
+          ...base,
+          type: 'status',
+          source: 'reasoning_effort_change',
+          data: {
+            ...(previous ? { previous } : {}),
+            next,
+          },
+          text: previous
+            ? `Thinking Effort: ${previous} → ${next}`
+            : `Thinking Effort: ${next}`,
+        },
+      ];
+    }
     case 'current_mode_update':
     case 'session_info_update':
     case 'usage_update':

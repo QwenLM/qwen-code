@@ -38,10 +38,10 @@ const FORK_COMMAND_REQUIRED_KEYS = [
 
 const PR_COMMAND_REQUIRED_KEYS = [
   'Bind a GitHub pull request to this session',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.',
   'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}',
   'PR #{{number}} is already bound to this session: {{url}}',
@@ -53,6 +53,15 @@ const PR_COMMAND_REQUIRED_KEYS = [
   'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
+  'PR dependency set: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+  'A PR cannot depend on itself.',
+  'Cannot set a dependency on a review or verify PR.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+  'Failed to update PR dependency: {{message}}',
+  'Failed to update PR dependency.',
+  'PR dependency conflict. Refresh with /pr before retrying.',
 ] as const;
 
 const NON_ENGLISH_LANGUAGES = SUPPORTED_LANGUAGES.filter(

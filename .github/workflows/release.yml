@@ -54,7 +54,7 @@ jobs:
   prepare:
     name: 'Prepare Release Metadata'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    timeout-minutes: 30
+    timeout-minutes: 45
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' }}
     permissions:
@@ -623,6 +623,7 @@ jobs:
       OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
       OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
       OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
+      QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
     steps:
       - *restore_release_workspace

@@ -18,6 +18,7 @@ import {
   formatRetryShortLabel,
   formatRetryStatusLabel,
 } from './retry-status-label';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './WebShellSidebar.module.css';
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -217,30 +218,6 @@ function statusKindClass(kind: SidebarSessionStatusKind): string | undefined {
     case 'unread':
       return undefined;
   }
-}
-
-export function RunningRingIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-    >
-      <circle
-        cx="12"
-        cy="12"
-        r="9"
-        stroke="currentColor"
-        strokeOpacity="0.22"
-      />
-      <path
-        d="M4.206 16.5a9 9 0 0 1 12.294-12.294"
-        stroke="currentColor"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
 }
 
 function renderStatusGlyph(kind: SidebarSessionStatusKind) {

@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN: Record<string, string> = {
+type MessageEntry =
+  | string
+  | ((vars?: Record<string, string | number>) => string);
+
+export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN: Record<
+  string,
+  MessageEntry
+> = {
   'workspaceArtifactLibrary.title': 'Artifacts',
   'workspaceArtifactLibrary.description':
     'Artifacts produced across this workspace’s sessions, newest first.',
@@ -17,6 +24,12 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN: Record<string, string> = {
     'Scan ended before completion; showing partial results.',
   'workspaceArtifactLibrary.empty':
     'No artifacts have been produced in this workspace yet.',
+  'workspaceArtifactLibrary.emptyInWorkspace': (v) =>
+    `No artifacts have been produced in ${v?.workspace ?? ''} yet.`,
+  'workspaceArtifactLibrary.managedFallbackNotice': (v) =>
+    `Managed artifacts are unavailable for ${v?.managedWorkspace ?? ''}; showing local daemon artifacts for ${v?.daemonWorkspace ?? ''}.`,
+  'workspaceArtifactLibrary.managedUnboundNotice': (v) =>
+    `The active Managed conversation has no bound workspace; showing local daemon artifacts for ${v?.daemonWorkspace ?? ''}.`,
   'workspaceArtifactLibrary.filterEmpty':
     'No artifacts match the current filter.',
   'workspaceArtifactLibrary.persistenceUnavailable':
@@ -36,7 +49,10 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN: Record<string, string> = {
   'workspaceArtifactLibrary.refresh': 'Refresh',
   'workspaceArtifactLibrary.retry': 'Retry',
 };
-export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA: Record<string, string> = {
+export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA: Record<
+  string,
+  MessageEntry
+> = {
   'workspaceArtifactLibrary.title': 'アーティファクト',
   'workspaceArtifactLibrary.description':
     'このワークスペースの各セッションで生成されたアーティファクトを新しい順に表示します。',
@@ -50,6 +66,12 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA: Record<string, string> = {
     'スキャンが完了前に終了しました。部分的な結果を表示しています。',
   'workspaceArtifactLibrary.empty':
     'このワークスペースではまだ成果物が生成されていません。',
+  'workspaceArtifactLibrary.emptyInWorkspace': (v) =>
+    `${v?.workspace ?? ''} ではまだ成果物が生成されていません。`,
+  'workspaceArtifactLibrary.managedFallbackNotice': (v) =>
+    `${v?.managedWorkspace ?? ''} では Managed 成果物ライブラリを利用できないため、ローカルデーモン（${v?.daemonWorkspace ?? ''}）の成果物を表示しています。`,
+  'workspaceArtifactLibrary.managedUnboundNotice': (v) =>
+    `現在の Managed 会話にはバインドされたワークスペースがないため、ローカルデーモン（${v?.daemonWorkspace ?? ''}）の成果物を表示しています。`,
   'workspaceArtifactLibrary.filterEmpty':
     '現在のフィルターに一致する成果物はありません。',
   'workspaceArtifactLibrary.persistenceUnavailable':
@@ -71,7 +93,10 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA: Record<string, string> = {
   'workspaceArtifactLibrary.retry': '再試行',
 };
 
-export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH: Record<string, string> = {
+export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH: Record<
+  string,
+  MessageEntry
+> = {
   'workspaceArtifactLibrary.title': '产物',
   'workspaceArtifactLibrary.description':
     '此工作区各会话产出的产物，按最新优先排列。',
@@ -82,6 +107,12 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH: Record<string, string> = {
   'workspaceArtifactLibrary.partialBanner':
     '扫描在完成前结束；当前显示部分结果。',
   'workspaceArtifactLibrary.empty': '此工作区还没有产出产物。',
+  'workspaceArtifactLibrary.emptyInWorkspace': (v) =>
+    `${v?.workspace ?? ''} 还没有产出产物。`,
+  'workspaceArtifactLibrary.managedFallbackNotice': (v) =>
+    `Managed 工作区 ${v?.managedWorkspace ?? ''} 暂不支持产物库，当前显示本地 daemon 工作区 ${v?.daemonWorkspace ?? ''} 的产物。`,
+  'workspaceArtifactLibrary.managedUnboundNotice': (v) =>
+    `当前 Managed 会话未绑定工作区，当前显示本地 daemon 工作区 ${v?.daemonWorkspace ?? ''} 的产物。`,
   'workspaceArtifactLibrary.filterEmpty': '没有匹配当前过滤条件的产物。',
   'workspaceArtifactLibrary.persistenceUnavailable':
     '此 daemon 未开启产物持久化。',
@@ -99,7 +130,10 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH: Record<string, string> = {
   'workspaceArtifactLibrary.retry': '重试',
 };
 
-export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU: Record<string, string> = {
+export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU: Record<
+  string,
+  MessageEntry
+> = {
   'workspaceArtifactLibrary.title': 'Артефакты',
   'workspaceArtifactLibrary.description':
     'Артефакты, созданные в сессиях этого Workspace, новые сверху.',
@@ -112,6 +146,12 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU: Record<string, string> = {
   'workspaceArtifactLibrary.partialBanner':
     'Сканирование прервано до завершения; показаны частичные результаты.',
   'workspaceArtifactLibrary.empty': 'В этом Workspace ещё нет артефактов.',
+  'workspaceArtifactLibrary.emptyInWorkspace': (v) =>
+    `В ${v?.workspace ?? ''} ещё нет артефактов.`,
+  'workspaceArtifactLibrary.managedFallbackNotice': (v) =>
+    `Библиотека артефактов Managed недоступна для ${v?.managedWorkspace ?? ''}; показаны артефакты локального демона для ${v?.daemonWorkspace ?? ''}.`,
+  'workspaceArtifactLibrary.managedUnboundNotice': (v) =>
+    `Активный диалог Managed не привязан к Workspace; показаны артефакты локального демона для ${v?.daemonWorkspace ?? ''}.`,
   'workspaceArtifactLibrary.filterEmpty':
     'Нет артефактов, соответствующих фильтру.',
   'workspaceArtifactLibrary.persistenceUnavailable':

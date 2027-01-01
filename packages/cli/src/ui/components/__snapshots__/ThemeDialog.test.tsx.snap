@@ -8,7 +8,7 @@ exports[`ThemeDialog Snapshots > should render correctly in scope selector mode 
 │ › 1. User Settings                                                                               │
 │   2. Workspace Settings                                                                          │
 │                                                                                                  │
-│ (Use Enter to apply scope, Tab to go back)                                                       │
+│ (Use Enter to apply scope, Tab to go back)  ·  Esc close                                         │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
@@ -17,10 +17,10 @@ exports[`ThemeDialog Snapshots > should render correctly in theme selection mode
 "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                  │
 │ > Select Theme                               Preview                                             │
-│ ▲                                            ┌─────────────────────────────────────────────────┐ │
-│ ›  1. Auto Auto                              │                                                 │ │
-│    2. Qwen Light Light                       │ 1 # function                                    │ │
-│    3. Qwen Dark Dark                         │ 2 def fibonacci(n):                             │ │
+│ ▲                                            ╭─────────────────────────────────────────────────╮ │
+│ ›  1. Auto (detect terminal theme)           │                                                 │ │
+│    2. Qwen Light                             │ 1 # function                                    │ │
+│    3. Qwen Dark                              │ 2 def fibonacci(n):                             │ │
 │    4. ANSI Dark                              │ 3     a, b = 0, 1                               │ │
 │    5. Atom One Dark                          │ 4     for _ in range(n):                        │ │
 │    6. Ayu Dark                               │ 5         a, b = b, a + b                       │ │
@@ -28,11 +28,15 @@ exports[`ThemeDialog Snapshots > should render correctly in theme selection mode
 │    8. Dracula Dark                           │                                                 │ │
 │    9. GitHub Dark                            │ 1 - print("Hello, " + name)                     │ │
 │   10. Shades Of Purple Dark                  │ 1 + print(f"Hello, {name}!")                    │ │
-│   11. ANSI Light Light                       │                                                 │ │
-│   12. Ayu Light Light                        └─────────────────────────────────────────────────┘ │
+│   11. ANSI Light                             │                                                 │ │
+│   12. Ayu Light                              ╰─────────────────────────────────────────────────╯ │
+│   13. Default Light                                                                              │
+│   14. GitHub Light                                                                               │
+│   15. Google Code Light                                                                          │
+│   16. Xcode Light                                                                                │
 │ ▼                                                                                                │
 │                                                                                                  │
-│ (Use Enter to select, Tab to configure scope)                                                    │
+│ (Use Enter to select, Tab to configure scope)  ·  Esc close                                      │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;

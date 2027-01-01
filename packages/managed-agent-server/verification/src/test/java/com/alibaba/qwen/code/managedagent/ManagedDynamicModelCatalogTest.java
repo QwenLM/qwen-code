@@ -104,6 +104,7 @@ class ManagedDynamicModelCatalogTest {
         when(harness.supportsModelSelection()).thenReturn(true);
         when(harness.supportsReasoningEffort()).thenReturn(true);
         when(harness.supportsHostModelCatalog()).thenReturn(true);
+        when(harness.supportsModelReasoning()).thenReturn(true);
         when(harness.supportsContextCompression()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
         service = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
@@ -378,7 +379,7 @@ class ManagedDynamicModelCatalogTest {
         // Multi-tenant isolation & multi-Session isolation (R1-24).
         String tenantB = UUID.randomUUID().toString();
         catalogStore.putCatalog(tenant, null, List.of(
-                new CatalogEntry("tenant-a-128k", "A 128K", 128_000L, null, null),
+                new CatalogEntry("tenant-a-128k", "A 128K", 128_000L, List.of("low", "high"), null),
                 new CatalogEntry("tenant-a-32k", "A 32K", 32_768L, null, null)));
         assertThat(catalogStore.getCatalog(tenantB).source()).isEqualTo("static");
         assertThat(service.queryWebShellSessionOptions(tenantB, "alice", "qwen-code").models())
@@ -391,7 +392,8 @@ class ManagedDynamicModelCatalogTest {
         var s2 = transaction().execute(status -> service.createWorkspaceSession(
                 tenant, "alice", "iso-s2", "qwen-code", null, null, null,
                 List.of(new InputBlock("input_text", "s2-turn")),
-                new WorkspaceSelection("ws", "."), null, null, null, "tenant-a-128k"));
+                new WorkspaceSelection("ws", "."), null, null, null, "tenant-a-128k", null,
+                null, null, null, null, null, "high"));
         var s2Turn = store.findTurn(tenant, s2.sessionId(), s2.turnId()).orElseThrow();
         transaction().execute(status -> service.changeWebShellSessionModel(
                 tenant, "alice", s1.sessionId(), "iso-s1-switch", "tenant-a-32k", 1L, null));
@@ -423,26 +425,34 @@ class ManagedDynamicModelCatalogTest {
         assertThat(childModel.modelId()).isEqualTo("tenant-a-128k");
         assertThat(childModel.contextWindowSize()).isEqualTo(128_000L);
         assertThat(childModel.hostCatalog()).isTrue();
+        assertThat(childModel.reasoningEffort()).isEqualTo("high");
+        assertThat(store.findSessionModelSnapshot(tenant, childAdmitted.sessionId()).reasoningEffort())
+                .isEqualTo("high");
 
         // Origin-routed or mismatched-model depth-1 children do not inherit host-catalog columns (R2-11).
+        // The effort follows the origin model, not the child's own model.
         String hexC = "c".repeat(64);
         String hexD = "d".repeat(64);
-        var originChildSnapshot = json.readTree(
-                "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
-                        + "\"approvalRevision\":0,\"modelId\":\"tenant-a-128k\",\"modelRevision\":1,\"skillsRef\":null,"
-                        + "\"modelRoute\":{\"authType\":\"openai\","
-                        + "\"endpointDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
-                        + "\"providerPin\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
-                        + "\"origin\":{\"modelId\":\"origin-model\",\"authType\":\"openai\","
-                        + "\"endpointDigest\":\"" + hexC + "\",\"providerPin\":\"" + hexD + "\"}}}");
-        var originChild = transaction().execute(status -> store.insertPublicChildSessionCommand(
-                tenant, s2.sessionId(), "child-origin", "child-origin-digest", "child",
-                List.of(Map.of("type", "text", "text", "origin")), "origin-payload",
-                new SessionLineage(s2.sessionId(), s2.sessionId(), "run-child-2", 1), originChildSnapshot));
-        var originModel = store.findTurnModelSnapshot(tenant, originChild.sessionId(),
-                store.findTurn(tenant, originChild.sessionId(), originChild.turnId()).orElseThrow().promptId());
-        assertThat(originModel.contextWindowSize()).isNull();
-        assertThat(originModel.hostCatalog()).isFalse();
+        for (String originModelId : List.of("tenant-a-128k", "other-origin")) {
+            var originChildSnapshot = json.readTree(
+                    "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
+                            + "\"approvalRevision\":0,\"modelId\":\"tenant-a-32k\",\"modelRevision\":1,"
+                            + "\"skillsRef\":null,\"modelRoute\":{\"authType\":\"openai\","
+                            + "\"endpointDigest\":\"" + "a".repeat(64) + "\",\"providerPin\":\"" + "b".repeat(64) + "\","
+                            + "\"origin\":{\"modelId\":\"" + originModelId + "\",\"authType\":\"openai\","
+                            + "\"endpointDigest\":\"" + hexC + "\",\"providerPin\":\"" + hexD + "\"}}}");
+            var originChild = transaction().execute(status -> store.insertPublicChildSessionCommand(
+                    tenant, s2.sessionId(), "child-" + originModelId, "digest-" + originModelId, "child",
+                    List.of(Map.of("type", "text", "text", "origin")), "origin-payload",
+                    new SessionLineage(s2.sessionId(), s2.sessionId(), "run-" + originModelId, 1),
+                    originChildSnapshot));
+            var originModel = store.findTurnModelSnapshot(tenant, originChild.sessionId(),
+                    store.findTurn(tenant, originChild.sessionId(), originChild.turnId()).orElseThrow().promptId());
+            assertThat(originModel.contextWindowSize()).isNull();
+            assertThat(originModel.hostCatalog()).isFalse();
+            assertThat(originModel.reasoningEffort())
+                    .isEqualTo("tenant-a-128k".equals(originModelId) ? "high" : null);
+        }
 
         var mismatchChildSnapshot = json.readTree(
                 "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
@@ -456,6 +466,49 @@ class ManagedDynamicModelCatalogTest {
                 store.findTurn(tenant, mismatchChild.sessionId(), mismatchChild.turnId()).orElseThrow().promptId());
         assertThat(mismatchModel.contextWindowSize()).isNull();
         assertThat(mismatchModel.hostCatalog()).isFalse();
+        assertThat(mismatchModel.reasoningEffort()).isNull();
+    }
+
+    @Test
+    void publishesReasoningDeclarationsAndRefusesEveryOtherForm() throws Exception {
+        String path = "/internal/managed-model-catalog/v1/catalog";
+        JsonNode declared = json.readTree("""
+                {"models":[
+                 {"modelId":"tiered","label":"Tiered","reasoning":{"profile":"openai-effort",
+                  "efforts":["low","high"],"defaultEffort":"high"}},
+                 {"modelId":"always","label":"Always","reasoning":{"profile":"qwen-chat-template","canDisable":false}}]}""");
+        JsonNode published = catalogJson("PUT", path, declared, 200);
+        assertThat(published.at("/models/0/reasoning")).isEqualTo(declared.at("/models/0/reasoning"));
+        assertThat(published.at("/models/0/reasoningEfforts")).isEqualTo(declared.at("/models/0/reasoning/efforts"));
+        assertThat(published.at("/models/1")).isEqualTo(declared.at("/models/1"));
+        assertThat(catalogJson("PUT", path, declared, 200).path("revision").asLong()).isEqualTo(1L);
+        // A host can send back what it read.
+        JsonNode read = catalogJson("GET", path, null, 200);
+        assertThat(read.path("models")).isEqualTo(published.path("models"));
+        assertThat(catalogJson("PUT", path, Map.of("expectedRevision", 1, "models", read.path("models")), 200)
+                .path("models")).isEqualTo(published.path("models"));
+
+        String tiers = "\"efforts\":[\"low\"],\"defaultEffort\":\"low\"";
+        for (String entry : List.of(
+                "\"reasoning\":true",
+                "\"reasoning\":{" + tiers + "}",
+                "\"reasoning\":{\"profile\":\"gemini-thinking\"}",
+                "\"reasoning\":{\"profile\":\"openai-effort\"}",
+                "\"reasoning\":{\"profile\":\"openai-effort\",\"efforts\":[\"low\"],\"defaultEffort\":\"high\"}",
+                "\"reasoning\":{\"profile\":\"openai-effort\",\"efforts\":[\"none\"],\"defaultEffort\":\"none\"}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\"," + tiers + "}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"canDisable\":true}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"toggleOnly\":true}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"thinking\":true}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"disableField\":\"enable_thinking\"}",
+                "\"reasoningEfforts\":[\"none\",\"low\"]",
+                "\"reasoningEfforts\":[\"low\"],\"reasoning\":{\"profile\":\"dashscope-thinking\"}",
+                "\"reasoningEfforts\":[\"high\"],\"reasoning\":{\"profile\":\"openai-effort\"," + tiers + "}")) {
+            JsonNode body = json.readTree("{\"expectedRevision\":2,\"models\":[{\"modelId\":\"bad\"," + entry + "}]}");
+            assertThat(catalogJson("PUT", path, body, 400).at("/error/code").asText())
+                    .as(entry).isEqualTo("invalid_model_catalog");
+        }
+        assertThat(catalogJson("GET", path, null, 200).path("revision").asLong()).isEqualTo(2L);
     }
 
     private JsonNode catalogJson(String method, String path, Object body, int expectedStatus) throws Exception {

@@ -19,9 +19,9 @@
  *                    A background event-stream subscription holds the concurrency
  *                    slot until the turn finishes (or `stop()` aborts it), so the
  *                    per-caller cap stays meaningful for fire-and-forget runs.
- *                    Live Voice launchers additionally deliver a completion
- *                    notification to the parent session, triggering an automatic
- *                    follow-up turn. Other callers retain fire-and-forget behavior.
+ *                    Launches that report back (`notifyOnCompletion`, another
+ *                    workspace or daemon, a follow-up, Live Voice) also deliver
+ *                    the result to the parent session in an automatic turn.
  *  - `'first-turn'`— subscribe to the sub-session's event stream, accumulate its
  *                    `agent_message_chunk` text until `turn_complete`/`turn_error`
  *                    (correlated on `promptId`), and return it. `sendPrompt`'s
@@ -48,6 +48,7 @@ import {
 } from './prompt-terminal-ledger.js';
 import {
   buildSentCompletionPair,
+  confirmedFirstTurnStatus,
   linkedCompletionNotification,
   readLinkedCompletionResult,
   sentCompletionResultBudget,
@@ -99,7 +100,13 @@ import {
   readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
 } from './session-model-policy.js';
-import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type {
+  OutgoingSubSessionTaskState,
+  QuerySubSessionsParams,
+  SubSessionQueryResult,
+  SubSessionQueryTask,
+  SubSessionTaskOutcome,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
@@ -144,6 +151,7 @@ import {
   streamLinkedLaunch,
   type DaemonLinkError,
 } from './daemon-link-client.js';
+import { observeFirstTurnRecord } from './first-turn-record-observation.js';
 import {
   readDaemonLinks as readDaemonLinkFile,
   type DaemonLink,
@@ -309,9 +317,9 @@ export interface SubSessionLauncher {
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
   queryOutgoing(
-    info: { callerSessionId: string } & SubSessionQuery,
+    info: Omit<QuerySubSessionsParams, 'requestId'>,
     signal: AbortSignal,
-  ): Promise<Record<string, unknown>>;
+  ): Promise<SubSessionQueryResult>;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. Aborts
    * synchronously; the returned promise settles once in-flight drains and
    * result persistence have finished. Graceful shutdown awaits it. */
@@ -2176,7 +2184,12 @@ export function createSubSessionLauncher(
       );
     }
     const reportsBack =
-      !plan && (notifySentCompletion || remote || reusing || byPerson);
+      !plan &&
+      (notifySentCompletion ||
+        info.notifyOnCompletion ||
+        remote ||
+        reusing ||
+        byPerson);
     const report =
       info.completion === 'sent' && reportsBack
         ? (remote?.report ?? localReport)
@@ -2193,7 +2206,9 @@ export function createSubSessionLauncher(
         : undefined;
     const localToolFollowUp = reusing && !byPerson && !remote;
     const reportsLocalCompletion =
-      (reusing || byPerson) && !remote && info.completion === 'sent';
+      (reusing || byPerson || info.notifyOnCompletion) &&
+      !remote &&
+      info.completion === 'sent';
     const localCallerApproval =
       localToolFollowUp || reportsLocalCompletion
         ? await readApprovalMode(bridge, info.callerSessionId, {
@@ -3328,11 +3343,8 @@ export function createSubSessionLauncher(
           ]);
           trackBackgroundWork(
             (async () => {
-              let status: Exclude<OutgoingSubSessionStatus, 'running'> =
-                'failed';
-              let result: string | undefined;
-              try {
-                const completion = await Promise.race([
+              await observeFirstTurnRecord({
+                observe: () =>
                   awaitFirstTurn(
                     bridge,
                     sessionId,
@@ -3346,24 +3358,22 @@ export function createSubSessionLauncher(
                       pendingPermissionIds,
                     },
                   ),
-                  turnError,
-                ]);
-                status = sentCompletionStatus(completion.stopReason);
-                result = completion.result;
-              } catch {
-                if (followSignal.aborted) status = 'cancelled';
-              } finally {
-                // A failed dispatch settles the record while its stream is open.
-                followAc.abort();
-                listed.settled(
-                  status,
-                  result,
-                  undefined,
-                  captureDeliveryMetadata,
-                );
-                releaseListed();
-                if (slotFollowsTurn) releaseOnce();
-              }
+                firstTurn,
+                turnError,
+                followSignal,
+                settle: (status, result, lostContact) => {
+                  // A failed dispatch settles the record while its stream is open.
+                  followAc.abort();
+                  listed.settled(
+                    status,
+                    result,
+                    lostContact,
+                    captureDeliveryMetadata,
+                  );
+                  releaseListed();
+                  if (slotFollowsTurn) releaseOnce();
+                },
+              });
             })(),
           );
         }
@@ -3864,7 +3874,7 @@ export function createSubSessionLauncher(
     task: OutgoingSubSessionTask,
     parentSessionId: string,
     memoryResult: string | undefined,
-  ): Promise<Record<string, unknown>> => {
+  ): Promise<SubSessionTaskOutcome> => {
     const pendingFinalization = finalizations.get(task);
     let delivery = deliverySummaries.get(task);
     if (pendingFinalization) {
@@ -3945,10 +3955,14 @@ export function createSubSessionLauncher(
         isVisibleOutgoing(task, trusted),
       );
       const ids = taskIds ?? [...new Set(visible.map((task) => task.id))];
-      const tasks: Array<Record<string, unknown>> = [];
+      const tasks: SubSessionQueryTask[] = [];
       const pending = new Map<
         number,
-        { task: OutgoingSubSessionTask; memoryResult: string | undefined }
+        {
+          task: OutgoingSubSessionTask;
+          state: { taskId: string } & OutgoingSubSessionTaskState;
+          memoryResult: string | undefined;
+        }
       >();
       let running = 0;
       let settleable = 0;
@@ -3966,9 +3980,10 @@ export function createSubSessionLauncher(
         const { id, byPerson: _byPerson, ...metadata } = task;
         settleable += 1;
         if (task.status === 'running') running += 1;
-        tasks.push({ taskId: id, ...metadata });
+        const state = { taskId: id, ...metadata };
+        tasks.push(state);
         if (taskIds && task.status !== 'running') {
-          pending.set(index, { task, memoryResult: results.get(task) });
+          pending.set(index, { task, state, memoryResult: results.get(task) });
         }
       });
       // An unavailable id is terminal but never settles, so `any` counts only
@@ -3980,10 +3995,7 @@ export function createSubSessionLauncher(
     };
     const resolveSnapshot = async (
       base: ReturnType<typeof snapshotBase>,
-    ): Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }> => {
+    ): Promise<SubSessionQueryResult> => {
       const { tasks, timedOut, pending } = base;
       if (pending.size === 0) return { tasks, timedOut };
       const resolved = [...tasks];
@@ -3994,7 +4006,7 @@ export function createSubSessionLauncher(
             key,
             entry.memoryResult,
           );
-          resolved[index] = { ...tasks[index], ...fields };
+          resolved[index] = { ...entry.state, ...fields };
         }),
       );
       return { tasks: resolved, timedOut };
@@ -4017,10 +4029,7 @@ export function createSubSessionLauncher(
         heldVisible.filter((other) => other.id === task.id).length === 1,
     );
     for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
-    return new Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }>((resolve, reject) => {
+    return new Promise<SubSessionQueryResult>((resolve, reject) => {
       const listeners = waiters.get(key) ?? new Set<() => void>();
       const cleanup = () => {
         clearTimeout(timer);
@@ -4569,6 +4578,7 @@ export function createSubSessionLauncher(
       let linkedResult: string | undefined;
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let settledLostContact = false;
       let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
       const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: LaunchResult | Error) => {
@@ -4712,8 +4722,11 @@ export function createSubSessionLauncher(
             case 'first_turn':
               if (sessionId === undefined || sent || firstTurnSeen) return;
               firstTurnSeen = true;
-              // Protocol v1 sends only the status after a first-turn timeout.
-              if (event.stopReason !== 'timeout') {
+              // A later v1 settled event confirms status only. It cannot
+              // turn a partial first-turn reply into a complete result.
+              settledStatus =
+                confirmedFirstTurnStatus(event.stopReason) ?? settledStatus;
+              if (sentCompletionStatus(event.stopReason) === 'completed') {
                 linkedResult = truncateUtf16(event.result, MAX_RESULT_CHARS);
               }
               answer({
@@ -4731,6 +4744,7 @@ export function createSubSessionLauncher(
               return;
             case 'settled':
               settledStatus = event.status;
+              settledLostContact = event.lostContact === true;
               return;
             default:
               return;
@@ -4745,7 +4759,11 @@ export function createSubSessionLauncher(
             const ended = `Daemon "${link.name}" ended the launch without a result.`;
             answer(new Error(ended));
             if (sent) deliver(undefined, ended);
-            record?.settled(settledStatus ?? 'failed', linkedResult);
+            record?.settled(
+              settledStatus ?? 'failed',
+              linkedResult,
+              settledLostContact,
+            );
           },
           (error: unknown) => {
             const message =
@@ -4758,8 +4776,9 @@ export function createSubSessionLauncher(
                   : '';
             answer(new Error(`${message}${note}`));
             if (sessionId === undefined) return;
-            if (deliveredStatus !== undefined) {
-              record?.settled(deliveredStatus, linkedResult);
+            const priorStatus = deliveredStatus ?? settledStatus;
+            if (priorStatus !== undefined) {
+              record?.settled(priorStatus, linkedResult);
               return;
             }
             if (sent) deliver(undefined, `${message}${note}`);

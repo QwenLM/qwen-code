@@ -11,7 +11,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { copyManagedLocalRuntime } from './managed-local-package.js';
+import {
+  copyManagedLocalRuntime,
+  isValidRuntimeVersion,
+  makeDirectoriesOwnerWritableSync,
+} from './managed-local-package.js';
 
 const { values } = parseArgs({
   options: {
@@ -43,6 +47,30 @@ if (values.help) {
   const { version } = JSON.parse(
     fs.readFileSync(path.join(root, 'package.json'), 'utf8'),
   );
+  const runtimeManifestPath = path.join(
+    root,
+    'packages',
+    'serve',
+    'src',
+    'managed-runtime-manifest.json',
+  );
+  let runtimeVersion = version;
+  if (fs.existsSync(runtimeManifestPath)) {
+    const runtimeManifest = JSON.parse(
+      fs.readFileSync(runtimeManifestPath, 'utf8'),
+    );
+    if (
+      runtimeManifest.runtimeVersion !== null &&
+      runtimeManifest.runtimeVersion !== undefined
+    ) {
+      if (!isValidRuntimeVersion(runtimeManifest.runtimeVersion)) {
+        throw new Error(
+          `Invalid runtimeVersion in ${runtimeManifestPath}: ${String(runtimeManifest.runtimeVersion)}`,
+        );
+      }
+      runtimeVersion = runtimeManifest.runtimeVersion;
+    }
+  }
   const target = values.target;
   const outDir = path.resolve(
     values['out-dir'] ??
@@ -60,7 +88,12 @@ if (values.help) {
   );
   try {
     copyManagedLocalRuntime({
-      destination: path.join(temporary, 'managed-runtime', version, target),
+      destination: path.join(
+        temporary,
+        'managed-runtime',
+        runtimeVersion,
+        target,
+      ),
       serverJar: path.resolve(values['server-jar']),
       jreHome: values['jre-home']
         ? path.resolve(values['jre-home'])
@@ -82,6 +115,7 @@ if (values.help) {
     fs.writeFileSync(`${archive}.sha256`, `${digest.digest('hex')}  ${name}\n`);
     console.log(`Created ${archive}\nCreated ${archive}.sha256`);
   } finally {
+    makeDirectoriesOwnerWritableSync(temporary);
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 }

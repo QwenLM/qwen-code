@@ -274,6 +274,26 @@ describe('managed-local pure gateway', () => {
     });
   }
 
+  it('returns JSON for release parser errors without forwarding the body', async () => {
+    gateway = await startGateway();
+    for (const [body, status] of [
+      ['{"ids":', 400],
+      [JSON.stringify({ ids: ['a'.repeat(128 * 1024)] }), 413],
+    ] as const) {
+      const response = await authedFetch('/managed/local/resources/release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-type')).toContain(
+        'application/json',
+      );
+      expect(await response.json()).toEqual({ error: 'invalid_resources' });
+    }
+    expect(javaCalls).toEqual([]);
+  });
+
   it('serves static WebShell, enforces bearer auth, exposes process-global routes, blocks legacy daemon routes, and manages discovery lifecycle', async () => {
     gateway = await startGateway({ managedOnlyWorkspaces: [rootDir] });
 
@@ -432,6 +452,13 @@ describe('managed-local pure gateway', () => {
     await gateway.close();
     gateway = undefined;
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+  });
+
+  it('persists the team restart marker in discovery', async () => {
+    gateway = await startGateway({ team: true });
+    expect(
+      readDaemonDiscoveries(discoveryDir).entries[0]?.record.managedLocal,
+    ).toMatchObject({ team: true, managedOnly: true, dataDirectory: dataDir });
   });
 
   it('honors QWEN_DAEMON_LOG_FILE=off in managed-only mode', async () => {

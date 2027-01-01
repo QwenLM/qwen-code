@@ -122,8 +122,10 @@ import { ModeIcon } from './ModeIcon';
 import {
   ApprovalModeContent,
   ApprovalModeMeasurements,
+  buildApprovalMenuFooterAction,
   getApprovalModeItems,
   getModeLabel,
+  type ComposerApprovalMenuAction,
 } from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
@@ -141,6 +143,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { ModelChannel } from './ModelChannel';
+import { RunningRingIcon } from './ui/running-ring';
 import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
 import { channelKeyIf } from '../utils/model-channel';
 import { useModelShortcuts } from './model-shortcuts';
@@ -250,6 +253,8 @@ export type ComposerToolbarAction =
   // Like Plan, addMenu is only shown when explicitly listed by the host.
   | 'addMenu';
 
+const DEFAULT_FILE_UPLOAD_BYTES = 50 * 1024 * 1024;
+
 // Dropped folders surface in `dataTransfer.files` as 0-byte Files; only the
 // items API can tell them apart, and folder uploads are out of scope.
 function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
@@ -282,6 +287,8 @@ const ACTIVE_TOOLBAR_ACTIONS = [
 const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
+
+export type { ComposerApprovalMenuAction };
 
 interface ChatEditorProps {
   onSubmit: (
@@ -329,6 +336,7 @@ interface ChatEditorProps {
   onClearQueuedMessages?: () => boolean;
   currentMode?: string;
   availableModes?: readonly string[];
+  approvalMenuAction?: ComposerApprovalMenuAction;
   planMode?: boolean;
   modeControlsDisabled?: boolean;
   planControlsDisabled?: boolean;
@@ -476,6 +484,7 @@ interface ChatEditorProps {
     createReference(path: string): WebShellComposerTag;
   };
   persistFileReferences?: boolean;
+  managedFileMenu?: boolean;
   attachmentsEnabled?: boolean;
   textAttachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
@@ -693,7 +702,11 @@ function SendIcon() {
 }
 
 function StopIcon() {
-  return <span className={styles.stopIcon} aria-hidden="true" />;
+  return (
+    <span className={styles.stopIcon} aria-hidden="true">
+      <RunningRingIcon className={styles.stopIconRing} />
+    </span>
+  );
 }
 
 function LoadingIcon() {
@@ -1398,6 +1411,7 @@ export const ChatEditor = memo(
       onPopQueuedMessages,
       currentMode = 'default',
       availableModes = EXECUTION_APPROVAL_MODES,
+      approvalMenuAction,
       planMode = false,
       modeControlsDisabled = false,
       planControlsDisabled = modeControlsDisabled,
@@ -1487,6 +1501,7 @@ export const ChatEditor = memo(
       fileReferenceActions,
       fileUploadTarget,
       persistFileReferences,
+      managedFileMenu = false,
       attachmentsEnabled = workspaceFeaturesEnabled,
       textAttachmentsEnabled = attachmentsEnabled,
       onChatWidthModeChange,
@@ -1531,7 +1546,7 @@ export const ChatEditor = memo(
       atProviders: contextAtProviders,
       fileUploadEnabled,
       fileUploadDirectory,
-      fileDropAction,
+      fileDropAction = managedFileMenu ? undefined : 'attach',
       composerVariant = 'default',
       composerGlowEnabled = false,
       modelPicker,
@@ -1603,7 +1618,7 @@ export const ChatEditor = memo(
     const maxUploadBytes =
       fileUploadTarget?.maxBytes ??
       uploadWorkspace?.capabilities?.limits?.maxWorkspaceFileUploadBytes ??
-      50 * 1024 * 1024;
+      DEFAULT_FILE_UPLOAD_BYTES;
     const uploadTargetKey = `${sessionId ?? '<no-session>'}:${
       uploadTarget?.targetKey ?? '<none>'
     }`;
@@ -1734,6 +1749,9 @@ export const ChatEditor = memo(
       oneShotShellMode,
       attachmentsEnabled,
       textAttachmentsEnabled,
+      maxFileAttachmentBytes: managedFileMenu
+        ? undefined
+        : DEFAULT_FILE_UPLOAD_BYTES,
       workspaceFeaturesEnabled,
       fileReferenceActions,
       persistFileReferences,
@@ -2170,10 +2188,12 @@ export const ChatEditor = memo(
     const planDescriptionId = useId();
     const workflowChipDescriptionId = useId();
     const workflowSwitchDescriptionId = useId();
-    const modeItems = useMemo(
-      () => getApprovalModeItems(availableModes, t),
-      [availableModes, t],
-    );
+    const modeItems = useMemo(() => {
+      const items = getApprovalModeItems(availableModes, t);
+      return modeControlsDisabled
+        ? items.map((item) => ({ ...item, disabled: true }))
+        : items;
+    }, [availableModes, modeControlsDisabled, t]);
     const modeItemIds = modeItems.map((item) => item.id).join(',');
     const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
     // Focus held by the mode control is recorded rather than read back: the
@@ -2182,7 +2202,11 @@ export const ChatEditor = memo(
     // as does a popover row whose row unmounts. Any focus inside the control
     // sets this; a blur that lands on another element ends the ownership, one
     // that lands nowhere (the body) does not.
-    const modeControlGone = modeControlsDisabled || availableModes.length === 0;
+    const approvalMenuActionEnabled =
+      Boolean(approvalMenuAction) && !approvalMenuAction?.disabled;
+    const modeControlGone =
+      (modeControlsDisabled || availableModes.length === 0) &&
+      !approvalMenuActionEnabled;
     const modeControlHadFocusRef = useRef(false);
     // The control's last focused element — the trigger or a popover row. A
     // changed row set is not itself a loss: a widening, or a narrowing that
@@ -2201,10 +2225,7 @@ export const ChatEditor = memo(
       // closes it.
       if (modeControlGone) setModeDropdownOpen(false);
       const hadFocus = modeControlHadFocusRef.current;
-      const toolbar =
-        mobileControlsRowRef.current ??
-        toolbarLeadingRef.current ??
-        toolbarRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarRef.current;
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
       if (active !== null && active !== doc?.body && active.isConnected) {
@@ -2352,6 +2373,7 @@ export const ChatEditor = memo(
       mode: false,
       plan: false,
       workflow: false,
+      modelEffort: false,
       model: false,
     });
     const toolbarLabelVisibilityRef = useRef(toolbarLabelVisibility);
@@ -2494,7 +2516,7 @@ export const ChatEditor = memo(
     // control beside where the chip was.
     const planChipHadFocusRef = useRef(false);
     const handOffChipFocus = useCallback(() => {
-      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarRef.current;
       // Focus that is anywhere but lost is somewhere the user put it.
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
@@ -2862,12 +2884,15 @@ export const ChatEditor = memo(
         : currentModelLabel,
       lastConfirmedModelLabel,
     });
-    const modelChipLabel = reasoning
-      ? `${modelLabel} · ${getReasoningStatusLabel(reasoning, t)}`
-      : modelLabel;
-    const normalizedModelChipLabel = modelChipLabel.endsWith(' · ')
-      ? modelLabel
-      : modelChipLabel;
+    const effort = reasoning ? getReasoningStatusLabel(reasoning, t) : '';
+    const effortSuffix = effort ? ` · ${effort}` : '';
+    const normalizedModelChipLabel = modelLabel + effortSuffix;
+    const hasModelEffort = !isMobile && showModelAction && effortSuffix !== '';
+    const modelName = isMobile ? (
+      normalizedModelChipLabel
+    ) : (
+      <span className={styles.modelName}>{modelLabel}</span>
+    );
     const selectedWorkspace = workspaces?.find((entry) =>
       selectedWorkspaceCwd ? entry.cwd === selectedWorkspaceCwd : entry.primary,
     );
@@ -3204,6 +3229,7 @@ export const ChatEditor = memo(
             0,
             measureWidth(`${id}:expanded`) - measureWidth(`${id}:collapsed`),
           );
+        const effortWidth = measureWidth('model:effort');
         const items = [
           ...(!isMobile && workspaceChipInToolbar
             ? [
@@ -3250,11 +3276,20 @@ export const ChatEditor = memo(
           ...(showWorkflowChip || showWorkflowSwitch
             ? [{ id: 'workflow', expansionWidth: expansionWidth('workflow') }]
             : []),
+          ...(hasModelEffort
+            ? [
+                {
+                  id: 'modelEffort',
+                  expansionWidth: effortWidth,
+                  ready: modelLabelReady,
+                },
+              ]
+            : []),
           ...(showModelAction
             ? [
                 {
                   id: 'model',
-                  expansionWidth: expansionWidth('model'),
+                  expansionWidth: expansionWidth('model') - effortWidth,
                   ready: modelLabelReady,
                 },
               ]
@@ -3318,6 +3353,7 @@ export const ChatEditor = memo(
           mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
+          modelEffort: itemVisibility.modelEffort ?? false,
           model: itemVisibility.model ?? false,
         };
         const unchanged = Object.keys(next).every(
@@ -3384,6 +3420,7 @@ export const ChatEditor = memo(
       showPrimaryButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
+      hasModelEffort,
       modelLabelReady,
       isSimple,
       isMobile,
@@ -3505,6 +3542,7 @@ export const ChatEditor = memo(
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
           workspaceClient={uploadWorkspace?.client}
+          directFilePicker={!managedFileMenu}
           addFileAvailable={attachmentsEnabled}
           imagesOnly={attachmentsEnabled && !textAttachmentsEnabled}
           uploadAvailable={uploadEnabled}
@@ -3513,6 +3551,18 @@ export const ChatEditor = memo(
           onFilePickerCancel={focusComposer}
           onInsertReference={handleAddMenuInsertReference}
           onPrependSkill={handleAddMenuPrependSkill}
+          swarm={
+            !isSimple &&
+            !core.shellMode &&
+            !isPreparing &&
+            !core.hasAttachments &&
+            !core.pendingImageBatchCount &&
+            commands.some(
+              (command) =>
+                command.name === 'swarm' &&
+                command.source === 'builtin-command',
+            )
+          }
           getWorkspaceActions={getAddMenuWorkspaceActions}
           skills={skills ?? []}
           onSkillsOpenChange={
@@ -3566,7 +3616,7 @@ export const ChatEditor = memo(
       );
 
     const showModeLabel = !showMobileControlsRow && toolbarLabelVisibility.mode;
-    const sessionControls = (
+    const modeControls = (
       <>
         {showModeAction && (
           <div
@@ -3603,6 +3653,7 @@ export const ChatEditor = memo(
               }}
               onSelect={handleModeSelect}
               onSelectCloseAutoFocus={core.focus}
+              footerAction={buildApprovalMenuFooterAction(approvalMenuAction)}
               tooltip={modeLabel}
               trigger={
                 <button
@@ -3830,81 +3881,90 @@ export const ChatEditor = memo(
             </Tooltip>
           </TooltipProvider>
         )}
-        {showModelAction && (
-          <div
-            className={`${styles.dropdownWrapper} ${
-              mobileControls.showModelLabel ? '' : styles.dropdownWrapperCompact
-            }`}
-          >
-            <ToolbarPopover
-              compact={compactOverlays}
-              hover={hover.model}
-              open={modelDropdownOpen}
-              items={modelItems}
-              modelRefresh={modelRefresh}
-              modelHealthById={modelHealthById}
-              onConnectModel={onConnectModel}
-              activeId={currentModel}
-              onOpenChange={(open) => {
-                setModelDropdownOpen(open);
-                if (open) {
-                  setModeDropdownOpen(false);
+      </>
+    );
+
+    const modelControl = showModelAction && (
+      <div
+        className={`${styles.dropdownWrapper} ${
+          mobileControls.showModelLabel ? '' : styles.dropdownWrapperCompact
+        }`}
+      >
+        <ToolbarPopover
+          compact={compactOverlays}
+          align={isMobile ? 'start' : 'end'}
+          hover={hover.model}
+          open={modelDropdownOpen}
+          items={modelItems}
+          modelRefresh={modelRefresh}
+          modelHealthById={modelHealthById}
+          onConnectModel={onConnectModel}
+          activeId={currentModel}
+          onOpenChange={(open) => {
+            setModelDropdownOpen(open);
+            if (open) {
+              setModeDropdownOpen(false);
+              void modelRefresh?.refresh?.();
+            }
+          }}
+          onSelect={handleModelSelect}
+          itemTooltipMount={mountUnavailableModelTooltip}
+          modelPicker={modelPicker}
+          pickerContext={pickerContext}
+          tooltip={(() => {
+            const baseTooltip = buildModelTriggerTooltip(
+              modelLabel,
+              modelHealthById?.get(currentModel),
+              language,
+            );
+            return modelPolicyHint
+              ? `${baseTooltip}\n${modelPolicyHint}`
+              : baseTooltip;
+          })()}
+          recentChoices={recent.length > 0 ? recent : null}
+          reasoningControls={reasoningControls}
+          currentReasoning={reasoning}
+          effortBusy={choices.busy || modelControlsDisabled}
+          onSelectEffort={
+            onSelectReasoningEffort
+              ? (modelId, value) => choices.selectModel(modelId, value)
+              : undefined
+          }
+          trigger={
+            <ModelTriggerButton
+              className={`${styles.toolBtn} ${styles.modelToolBtn} ${
+                mobileControls.showModelLabel ? '' : styles.toolBtnCompact
+              }`}
+              {...hover.model.trigger}
+              {...touchDownGuard}
+              disabled={modelControlsDisabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (hover.model.pinOnClick(e)) {
                   void modelRefresh?.refresh?.();
                 }
+                core.closeSlashMenu();
+                core.closeAtMenu();
               }}
-              onSelect={handleModelSelect}
-              itemTooltipMount={mountUnavailableModelTooltip}
-              modelPicker={modelPicker}
-              pickerContext={pickerContext}
-              tooltip={(() => {
-                const baseTooltip = buildModelTriggerTooltip(
-                  modelLabel,
-                  modelHealthById?.get(currentModel),
-                  language,
-                );
-                return modelPolicyHint
-                  ? `${baseTooltip}\n${modelPolicyHint}`
-                  : baseTooltip;
-              })()}
-              recentChoices={recent.length > 0 ? recent : null}
-              reasoningControls={reasoningControls}
-              currentReasoning={reasoning}
-              effortBusy={choices.busy || modelControlsDisabled}
-              onSelectEffort={
-                onSelectReasoningEffort
-                  ? (modelId, value) => choices.selectModel(modelId, value)
-                  : undefined
+              ariaLabel={`${t('model.select')}: ${normalizedModelChipLabel}`}
+              chipLabel={normalizedModelChipLabel}
+              displayText={
+                <>
+                  {modelName}
+                  {hasModelEffort && toolbarLabelVisibility.modelEffort && (
+                    <span className={styles.modelEffort}>{effortSuffix}</span>
+                  )}
+                </>
               }
-              trigger={
-                <ModelTriggerButton
-                  className={`${styles.toolBtn} ${styles.modelToolBtn} ${
-                    mobileControls.showModelLabel ? '' : styles.toolBtnCompact
-                  }`}
-                  {...hover.model.trigger}
-                  {...touchDownGuard}
-                  disabled={modelControlsDisabled}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (hover.model.pinOnClick(e)) {
-                      void modelRefresh?.refresh?.();
-                    }
-                    core.closeSlashMenu();
-                    core.closeAtMenu();
-                  }}
-                  ariaLabel={`${t('model.select')}: ${normalizedModelChipLabel}`}
-                  chipLabel={normalizedModelChipLabel}
-                  displayText={normalizedModelChipLabel}
-                  showModelLabel={mobileControls.showModelLabel}
-                  icon={<ModelIcon />}
-                  health={modelHealthById?.get(currentModel)}
-                  language={language}
-                  policyHint={modelPolicyHint}
-                />
-              }
+              showModelLabel={mobileControls.showModelLabel}
+              icon={<ModelIcon />}
+              health={modelHealthById?.get(currentModel)}
+              language={language}
+              policyHint={modelPolicyHint}
             />
-          </div>
-        )}
-      </>
+          }
+        />
+      </div>
     );
 
     const toolbarLeading = (
@@ -3927,7 +3987,8 @@ export const ChatEditor = memo(
         <div className={styles.toolbarLeft}>
           {renderAddMenu()}
           {!isMobile && workspaceControls(true)}
-          {!showMobileControlsRow && sessionControls}
+          {!showMobileControlsRow && modeControls}
+          {isMobile && !showMobileControlsRow && modelControl}
           {ToolbarEnd && (
             <div ref={toolbarEndRef} className={styles.toolbarEnd}>
               <ToolbarEnd
@@ -4051,6 +4112,7 @@ export const ChatEditor = memo(
             </span>
           </button>
         )}
+        {!isMobile && modelControl}
       </>
     );
 
@@ -4108,7 +4170,8 @@ export const ChatEditor = memo(
         className={styles.mobileControlsRow}
         data-web-shell-mobile-controls-row
       >
-        {sessionControls}
+        {modeControls}
+        {modelControl}
       </div>
     );
     const dictation = useCollapsedDictation(
@@ -4376,6 +4439,9 @@ export const ChatEditor = memo(
                 ? t('stream.cancelArmed')
                 : ''}
             </span>
+            {!isMobile && !isSimple && showModelAction && (
+              <span aria-hidden="true" className={styles.sendSlot} />
+            )}
           </div>
         </div>
       </>
@@ -4391,6 +4457,7 @@ export const ChatEditor = memo(
         data-composer
         data-web-shell-composer
         data-web-shell-composer-variant={isSimple ? 'simple' : 'default'}
+        data-web-shell-cancel-armed={cancelArmed ? '' : undefined}
         data-web-shell-simple-voice-active={
           isSimple && voiceActive ? '' : undefined
         }
@@ -5342,12 +5409,6 @@ export const ChatEditor = memo(
                 <span className={styles.toolBtnModelIcon}>
                   <ModelIcon />
                 </span>
-                <span className={styles.toolBtnText}>
-                  {normalizedModelChipLabel}
-                </span>
-                <span className={styles.toolBtnArrow}>
-                  <ChevronDownIcon />
-                </span>
               </span>
               <span
                 data-toolbar-measure="model:expanded"
@@ -5357,7 +5418,15 @@ export const ChatEditor = memo(
                   <ModelIcon />
                 </span>
                 <span className={styles.toolBtnText}>
-                  {normalizedModelChipLabel}
+                  {modelName}
+                  {hasModelEffort && (
+                    <span
+                      data-toolbar-measure="model:effort"
+                      className={styles.modelEffort}
+                    >
+                      {effortSuffix}
+                    </span>
+                  )}
                 </span>
                 <span className={styles.toolBtnArrow}>
                   <ChevronDownIcon />

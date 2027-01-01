@@ -4,20 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { hashMcpServerConfig } from '@qwen-code/qwen-code-core/mcp/configHash.js';
+import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   loadMcpApprovals,
   getPendingGatedMcpServers,
   getPromptableMcpServers,
+  getRejectedGatedMcpServers,
   resetMcpApprovalsForTesting,
   MCP_APPROVALS_FILENAME,
 } from './mcpApprovals.js';
 import { loadProjectMcpServers } from './mcpJson.js';
+
+vi.mock('node:os', { spy: true });
+vi.mock('@qwen-code/qwen-code-core/utils/atomicFileWrite.js', { spy: true });
 
 describe('mcpApprovals (hash-bound approval store)', () => {
   let dir: string;
@@ -72,6 +77,57 @@ describe('mcpApprovals (hash-bound approval store)', () => {
     );
   });
 
+  it('preserves a decision saved by another approval store', async () => {
+    const first = loadMcpApprovals();
+    resetMcpApprovalsForTesting();
+    await loadMcpApprovals().setState(projectRoot, 'slack', server, 'rejected');
+
+    await first.setState('/work/other-repo', 'slack', server, 'approved');
+
+    expect(
+      getRejectedGatedMcpServers({ slack: server }, [projectRoot]),
+    ).toEqual(['slack']);
+  });
+
+  it('preserves both decisions when approval stores write concurrently', async () => {
+    const first = loadMcpApprovals();
+    resetMcpApprovalsForTesting();
+    const second = loadMcpApprovals();
+
+    await Promise.all([
+      first.setState(projectRoot, 'slack', server, 'rejected'),
+      second.setState(projectRoot, 'chat', server, 'approved'),
+    ]);
+
+    resetMcpApprovalsForTesting();
+    const approvals = loadMcpApprovals();
+    expect(approvals.getState(projectRoot, 'slack', server)).toBe('rejected');
+    expect(approvals.getState(projectRoot, 'chat', server)).toBe('approved');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves decisions when concurrent writes use different paths to the same store',
+    async () => {
+      fs.writeFileSync(path.join(dir, MCP_APPROVALS_FILENAME), '{}');
+      const direct = loadMcpApprovals();
+      const alias = path.join(dir, 'alias.json');
+      fs.symlinkSync(MCP_APPROVALS_FILENAME, alias);
+      process.env['QWEN_CODE_MCP_APPROVALS_PATH'] = alias;
+      resetMcpApprovalsForTesting();
+      const linked = loadMcpApprovals();
+
+      await Promise.all([
+        direct.setState(projectRoot, 'slack', server, 'rejected'),
+        linked.setState(projectRoot, 'chat', server, 'approved'),
+      ]);
+
+      resetMcpApprovalsForTesting();
+      const approvals = loadMcpApprovals();
+      expect(approvals.getState(projectRoot, 'slack', server)).toBe('rejected');
+      expect(approvals.getState(projectRoot, 'chat', server)).toBe('approved');
+    },
+  );
+
   it('writes the file with the documented shape', async () => {
     await loadMcpApprovals().setState(projectRoot, 'slack', server, 'approved');
     const onDisk = JSON.parse(
@@ -106,17 +162,26 @@ describe('mcpApprovals (hash-bound approval store)', () => {
     );
   });
 
-  it('recovers when a per-project approvals record is corrupted', async () => {
-    const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify({ [path.resolve(projectRoot)]: 'garbage' }),
-    );
+  it('keeps the project withheld when a corrupt approval record cannot be updated', async () => {
     const approvals = loadMcpApprovals();
-    await expect(
-      approvals.setState(projectRoot, 'slack', server, 'approved'),
-    ).resolves.toBeUndefined();
-    expect(approvals.getState(projectRoot, 'slack', server)).toBe('approved');
+    const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
+    const content = JSON.stringify({ [expectedStoredKey(projectRoot)]: null });
+    fs.writeFileSync(filePath, content);
+
+    const saved = await approvals.setState(
+      projectRoot,
+      'slack',
+      server,
+      'rejected',
+    );
+
+    expect(
+      getRejectedGatedMcpServers({ slack: server, chat: server }, [
+        projectRoot,
+      ]),
+    ).toEqual(['slack', 'chat']);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe(content);
+    expect(saved).toBe(false);
   });
 
   it('recovers when the approvals file is not a JSON object', () => {
@@ -134,15 +199,32 @@ describe('mcpApprovals (hash-bound approval store)', () => {
     expect(approvals.getState(projectRoot, 'slack', server)).toBe('pending');
   });
 
-  it('recovers when the approvals file contains malformed JSON', () => {
+  it('refuses to save when the approvals file contains malformed JSON', async () => {
     const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
-    fs.writeFileSync(filePath, '{bad json');
+    const content = '{bad json';
+    fs.writeFileSync(filePath, content);
 
     const approvals = loadMcpApprovals();
 
     expect(approvals.errors).toHaveLength(1);
     expect(approvals.errors[0]?.path).toBe(filePath);
     expect(approvals.getState(projectRoot, 'slack', server)).toBe('pending');
+    await expect(
+      approvals.setState(projectRoot, 'slack', server, 'rejected'),
+    ).resolves.toBe(false);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe(content);
+  });
+
+  it('reports a failed write to a readable approvals file', async () => {
+    const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
+    fs.writeFileSync(filePath, '{}');
+    const approvals = loadMcpApprovals();
+    vi.mocked(atomicWriteFile).mockRejectedValueOnce(new Error('Write failed'));
+
+    await expect(
+      approvals.setState(projectRoot, 'slack', server, 'rejected'),
+    ).resolves.toBe(false);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe('{}');
   });
 
   describe('hash binding (the issue #4615 requirement)', () => {
@@ -414,6 +496,30 @@ describe('mcpApprovals (hash-bound approval store)', () => {
       },
     );
 
+    it('preserves an unreadable decision with no counterpart when folding legacy keys', () => {
+      const platform = vi.spyOn(os, 'platform').mockReturnValue('win32');
+      const approved = {
+        hash: hashMcpServerConfig(server),
+        status: 'approved',
+      };
+      try {
+        fs.writeFileSync(
+          path.join(dir, MCP_APPROVALS_FILENAME),
+          JSON.stringify({
+            'C:\\project': { slack: approved },
+            'c:\\project': { chat: null },
+          }),
+        );
+
+        expect(loadMcpApprovals().file.config['c:\\project']).toEqual({
+          slack: approved,
+          chat: null,
+        });
+      } finally {
+        platform.mockRestore();
+      }
+    });
+
     itOnWin32('folds legacy UNC keys at load time', async () => {
       const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
       fs.writeFileSync(
@@ -566,6 +672,86 @@ describe('mcpApprovals (hash-bound approval store)', () => {
         projectRoot,
       );
       expect(pending).toEqual(['ws']);
+    });
+  });
+
+  describe('getRejectedGatedMcpServers (skip set of an unattended session)', () => {
+    const edited: MCPServerConfig = { ...server, args: ['v2.js'] };
+
+    it('keeps only rejected gated servers off, also after an edit', async () => {
+      const approvals = loadMcpApprovals();
+      await approvals.setState(projectRoot, 'no', server, 'rejected');
+      await approvals.setState(projectRoot, 'yes', server, 'approved');
+      await approvals.setState(projectRoot, 'usr', server, 'rejected');
+      resetMcpApprovalsForTesting();
+
+      const servers = { new: server, usr: { command: 'node' } };
+      expect(
+        getRejectedGatedMcpServers({ ...servers, no: server, yes: server }, [
+          projectRoot,
+        ]),
+      ).toEqual(['no']);
+      expect(
+        getRejectedGatedMcpServers({ ...servers, no: edited, yes: edited }, [
+          projectRoot,
+        ]),
+      ).toEqual(['no']);
+    });
+
+    it('starts a rejected server again once it was approved', async () => {
+      const approvals = loadMcpApprovals();
+      await approvals.setState(projectRoot, 'ws', server, 'rejected');
+      await approvals.setState(projectRoot, 'ws', edited, 'approved');
+      expect(getRejectedGatedMcpServers({ ws: server }, [projectRoot])).toEqual(
+        [],
+      );
+    });
+
+    it('honors a rejection in any of the given folders, and in no other', async () => {
+      await loadMcpApprovals().setState(projectRoot, 'ws', server, 'rejected');
+      expect(
+        getRejectedGatedMcpServers({ ws: server }, ['/work/tree', projectRoot]),
+      ).toEqual(['ws']);
+      expect(
+        getRejectedGatedMcpServers({ ws: server }, ['/work/tree']),
+      ).toEqual([]);
+    });
+
+    it('keeps every gated server off when the decisions cannot be read', () => {
+      fs.writeFileSync(path.join(dir, MCP_APPROVALS_FILENAME), '[1, 2');
+      expect(
+        getRejectedGatedMcpServers({ ws: server, usr: { command: 'node' } }, [
+          projectRoot,
+        ]),
+      ).toEqual(['ws']);
+    });
+
+    it.each([
+      ['a malformed project entry', null],
+      ['a malformed server entry', { ws: null }],
+      ['an unknown status', { ws: { hash: 'stored-hash', status: 'unknown' } }],
+    ])('keeps a gated server off with %s', (_label, project) => {
+      fs.writeFileSync(
+        path.join(dir, MCP_APPROVALS_FILENAME),
+        JSON.stringify({ [expectedStoredKey(projectRoot)]: project }),
+      );
+
+      expect(getRejectedGatedMcpServers({ ws: server }, [projectRoot])).toEqual(
+        ['ws'],
+      );
+    });
+
+    it('keeps gated servers off when the decisions path cannot be resolved', () => {
+      const parent = path.join(dir, 'not-a-directory');
+      fs.writeFileSync(parent, '');
+      process.env['QWEN_CODE_MCP_APPROVALS_PATH'] = path.join(
+        parent,
+        MCP_APPROVALS_FILENAME,
+      );
+
+      expect(getRejectedGatedMcpServers({ ws: server }, [projectRoot])).toEqual(
+        ['ws'],
+      );
     });
   });
 
