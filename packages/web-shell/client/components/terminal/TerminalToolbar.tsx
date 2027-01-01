@@ -102,14 +102,15 @@ export function TerminalToolbar({
       typeof document !== 'undefined' &&
       document.activeElement instanceof Element &&
       document.activeElement.closest('[data-terminal-ai]') !== null;
+    const write = writeClipboardText(text);
+    if (options.refocus !== false && !keepOverlayFocus) term.focus();
     try {
-      await writeClipboardText(text);
+      await write;
       if (options.feedback !== false) notifyFeedback('terminal.surface.copied');
     } catch {
       if (options.feedback !== false)
         notifyFeedback('terminal.surface.clipboard');
     }
-    if (options.refocus !== false && !keepOverlayFocus) term.focus();
   }
 
   function paste(text: string) {
@@ -392,7 +393,15 @@ function TerminalSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [term, query, regex, caseSensitive]);
   return (
-    <div className="flex flex-wrap items-center gap-1">
+    <div
+      className="flex flex-wrap items-center gap-1"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+    >
       <Input
         ref={input}
         className="h-7 flex-1 basis-24"

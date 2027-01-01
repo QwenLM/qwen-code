@@ -163,7 +163,6 @@ export function TerminalPanel({
     | 'exited'
   >('connecting');
   const [exitCode, setExitCode] = useState('?');
-  const [attempt, setAttempt] = useState(0);
   const [term, setTerm] = useState<Terminal | null>(null);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
@@ -179,6 +178,7 @@ export function TerminalPanel({
     typeof document !== 'undefined' &&
     (overlayRef.current?.contains(document.activeElement) ?? false);
   const wsRef = useRef<WebSocket | null>(null);
+  const retryRef = useRef<(() => void) | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
   const liveRef = useRef(onLive);
@@ -215,6 +215,7 @@ export function TerminalPanel({
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let reconnectDelay = RECONNECT_INITIAL_MS;
+    let connectionAttempt = 0;
     let releaseRequested = false;
     let releaseFallbackStarted = false;
 
@@ -306,7 +307,7 @@ export function TerminalPanel({
     const resumeController = new AbortController();
     let waitingForDaemon = false;
     function connect() {
-      if (disposed || releaseRequested) return;
+      if (disposed || releaseRequested || wsRef.current) return;
       if (availability && availability.getSnapshot() !== 'available') {
         if (waitingForDaemon) return;
         waitingForDaemon = true;
@@ -325,8 +326,10 @@ export function TerminalPanel({
         buildWsUrl(baseUrl, terminalId, cwd, false),
         protocols.length > 0 ? protocols : undefined,
       );
+      const attempt = ++connectionAttempt;
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
+      setStatus('connecting');
 
       ws.onopen = () => {
         if (releaseRequested) {
@@ -371,7 +374,8 @@ export function TerminalPanel({
         surface.abortRestore();
         surface.writeReconnectNotice();
         if (availability) await availability.check();
-        if (disposed || releaseRequested) return;
+        if (disposed || releaseRequested || attempt !== connectionAttempt)
+          return;
         if (availability && availability.getSnapshot() !== 'available') {
           reconnectDelay = RECONNECT_INITIAL_MS;
           connect();
@@ -385,14 +389,23 @@ export function TerminalPanel({
       };
     }
 
-    const handleOnline = () => {
-      if (disposed || releaseRequested) return;
+    const reconnectNow = () => {
       if (reconnectTimer !== undefined) {
         clearTimeout(reconnectTimer);
         reconnectTimer = undefined;
-        reconnectDelay = RECONNECT_INITIAL_MS;
-        connect();
       }
+      reconnectDelay = RECONNECT_INITIAL_MS;
+      connect();
+    };
+    retryRef.current = () => {
+      if (availability && availability.getSnapshot() !== 'available') {
+        void availability.check(true);
+        return;
+      }
+      reconnectNow();
+    };
+    const handleOnline = () => {
+      if (reconnectTimer !== undefined) reconnectNow();
     };
     const hasWindowOnline =
       typeof window !== 'undefined' &&
@@ -447,9 +460,10 @@ export function TerminalPanel({
       }
       surfaceRef.current = null;
       wsRef.current = null;
+      retryRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, runtime, availability, terminalId, cwd, baseUrl, attempt]);
+  }, [enabled, runtime, availability, terminalId, cwd, baseUrl]);
 
   useEffect(() => {
     const surface = surfaceRef.current;
@@ -509,25 +523,15 @@ export function TerminalPanel({
               ? t('terminal.notice.exited', { exitCode })
               : t(`terminal.surface.${status}`)}
           </span>
-          {!unavailableSeenRef.current &&
-            (status === 'failed' || status === 'reconnecting') && (
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => {
-                  if (
-                    availability &&
-                    availability.getSnapshot() !== 'available'
-                  ) {
-                    void availability.check(true);
-                    if (status === 'reconnecting') return;
-                  }
-                  setAttempt((n) => n + 1);
-                }}
-              >
-                {t('common.retry')}
-              </Button>
-            )}
+          {!unavailableSeenRef.current && status === 'reconnecting' && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => retryRef.current?.()}
+            >
+              {t('common.retry')}
+            </Button>
+          )}
         </TerminalToolbar>
       )}
       {runtime === 'failed' && (

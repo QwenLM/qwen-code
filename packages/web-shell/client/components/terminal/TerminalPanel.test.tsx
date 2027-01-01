@@ -963,7 +963,7 @@ describe('TerminalPanel', () => {
     expect(url.pathname).toBe('/qwen/terminal');
   });
 
-  it('retries once with the original ID and ignores the old socket', async () => {
+  it('retries with the original ID and keeps the previous screen until replay finishes', async () => {
     const ws = await render();
     const status = () =>
       container
@@ -975,6 +975,17 @@ describe('TerminalPanel', () => {
     ws.send.mockClear();
     act(() => terminal.onData.mock.calls[0]![0]('early'));
     expect(ws.send).not.toHaveBeenCalled();
+    const snapshot =
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}';
+    act(() => {
+      ws.message(snapshot);
+      ws.message(new TextEncoder().encode('previous output').buffer);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    const previous = terminalInstances[1]!;
+    const host = container.querySelector('[data-terminal-container]')!;
+    const previousScreen = host.firstElementChild;
+    expect(status()).toBe('connected');
     act(() => ws.closeWith(1006));
     expect(status()).toBe('reconnecting');
     act(() => container.querySelector('button')!.click());
@@ -984,10 +995,39 @@ describe('TerminalPanel', () => {
       next.open();
       ws.message('\x00{"type":"exit","exitCode":5}');
       ws.closeWith(1006);
+      next.message(snapshot);
+      next.message(new TextEncoder().encode('replayed output').buffer);
     });
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(status()).toBe('restoring');
     expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(host.firstElementChild).toBe(previousScreen);
+    expect(previous.dispose).not.toHaveBeenCalled();
+    act(() => terminalInstances[2]!.write.mock.calls[0]![1]!());
+    expect(previous.dispose).toHaveBeenCalledOnce();
+    expect(host.firstElementChild).not.toBe(previousScreen);
+    expect(status()).toBe('connected');
+  });
+
+  it('ignores a daemon check from a connection replaced by manual retry', async () => {
+    availabilityMock.enabled = true;
+    const ws = await render();
+    const oldCheck = Promise.withResolvers<void>();
+    availabilityMock.controller.check.mockReturnValueOnce(oldCheck.promise);
+    act(() => ws.closeWith(1006));
+    act(() => container.querySelector('button')!.click());
+    const retried = FakeWebSocket.instances[1]!;
+    expect(retried.url).toBe(ws.url);
+
+    await act(async () => retried.closeWith(1006));
+    await act(async () => oldCheck.resolve());
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => FakeWebSocket.instances[2]!.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(FakeWebSocket.instances).toHaveLength(4);
   });
 
   it('keeps a replayed exit visible and offers explicit restart', async () => {
