@@ -40,6 +40,49 @@ test.beforeEach(async ({ page }) => {
 test.describe('narrow Managed workspace details', () => {
   test.use({ viewport: { width: 390, height: 720 }, hasTouch: true });
 
+  test('@smoke keeps Git and the last discovery row reachable on short screens', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.route('**/workspaces/git/read', (route) =>
+      route.fulfill({
+        json: {
+          operation: 'status',
+          data: {
+            v: 2,
+            branch: 'main',
+            detached: false,
+            hasHead: true,
+            staged: 0,
+            unstaged: 0,
+            untracked: 0,
+            conflicted: 0,
+          },
+        },
+      }),
+    );
+    await page.route('**/workspaces/discovery/query', (route) =>
+      route.fulfill({
+        json: { discoveredSkills: 3, contextFiles: 2, rules: 1 },
+      }),
+    );
+    await page.goto('/e2e/fixtures/sidebar-parity-managed.html?git');
+    await page.addStyleTag({ content: '#host-nav-slot { padding-top: 50vh }' });
+    await page.locator('[data-managed-workspace="one"] button').first().focus();
+
+    const card = page.getByRole('dialog', { name: 'Project' });
+    const git = card.locator('[data-web-shell-workspace-git]');
+    const rules = card.locator('[data-web-shell-workspace-discovery="rules"]');
+    await expect(rules).toHaveText('Rule files1');
+    await expect(git).toBeInViewport({ ratio: 1 });
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await card.hover();
+    await page.mouse.wheel(0, 300);
+    await expect(rules).toBeInViewport({ ratio: 1 });
+    await page.mouse.wheel(0, -300);
+    await expect(git).toBeInViewport({ ratio: 1 });
+  });
+
   test('@smoke dismissing the menu does not open details, but header focus does', async ({
     page,
   }) => {

@@ -488,7 +488,10 @@ export function WorkspaceDetailsTooltip({
             closeAfterDelay();
           }
         }}
-        className={sidebarStyles.sessionDetailsTooltip}
+        className={cx(
+          sidebarStyles.sessionDetailsTooltip,
+          'max-h-(--radix-popover-content-available-height) overflow-y-auto overscroll-contain [&>*]:shrink-0',
+        )}
       >
         <div className={sidebarStyles.sessionDetailsHeader}>
           <span className={sidebarStyles.sessionDetailsTitle} title={label}>
