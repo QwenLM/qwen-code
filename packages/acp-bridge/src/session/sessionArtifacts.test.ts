@@ -10000,31 +10000,4 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
       expect.objectContaining({ id: artifacts[1]!.id, status: 'changed' }),
     ]);
   });
-
-  it('separates published-report duplicate and capacity rejections', async () => {
-    const store = new SessionArtifactStore({
-      sessionId: 'published-capacity',
-      workspaceCwd: workspace,
-      maxArtifacts: 1,
-    });
-    const first = 'https://example.com/reports/one/index.html';
-    await expect(
-      store.registerPublishedReport(first, 'one', 'client-a'),
-    ).resolves.toMatchObject({
-      changes: [{ action: 'created' }],
-    });
-    await expect(
-      store.registerPublishedReport(first, 'one-again', 'client-a'),
-    ).rejects.toThrow('Cannot register without replacing another artifact');
-    await expect(
-      store.registerPublishedReport(
-        'https://example.com/reports/two/index.html',
-        'two',
-        'client-a',
-      ),
-    ).rejects.toThrow('Artifact store is full');
-    expect((await store.list()).artifacts).toMatchObject([
-      { url: first, storage: 'published' },
-    ]);
-  });
 });

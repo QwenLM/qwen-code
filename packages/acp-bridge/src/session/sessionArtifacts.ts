@@ -64,6 +64,7 @@ import {
   type WorkspaceStatusExpected,
 } from './workspace-artifact-status.js';
 import { CountTrackedMap } from './live-summary-tracking.js';
+import { createOnlyError, normalizeReportTitle } from './reportTitle.js';
 import {
   assertArtifactAllowed,
   canPersistSnapshots,
@@ -676,16 +677,16 @@ export class SessionArtifactStore {
   registerPublishedReport(url: string, title: string, clientId?: string) {
     if (!['file:', 'https:'].includes(new URL(url).protocol))
       throw new SessionArtifactValidationError('Invalid publication URL');
+    const normalized = normalizeReportTitle(title, hasUnsafeDisplayPayload);
     return this.upsertMany(
       [
         {
           source: 'client',
           kind: 'html',
           storage: 'published',
-          title,
+          title: normalized,
           url,
           mimeType: 'text/html',
-          // Durable artifact events are copied into forked transcripts.
           retention: 'ephemeral',
           clientId: clientId || REPORT_PUBLICATION_OWNER_ID,
         },
@@ -809,15 +810,13 @@ export class SessionArtifactStore {
               snapshotLinkedWorkspacePaths,
             ) ??
             this.findPublishedWorkspaceTarget(artifact);
-          if (options.createOnly && existing)
-            throw new SessionArtifactValidationError(
-              'Cannot register without replacing another artifact',
-            );
-          if (options.createOnly && this.artifacts.size >= this.maxArtifacts)
-            throw new SessionArtifactValidationError(
-              'Artifact store is full',
-              'artifactId',
-            );
+          const err = createOnlyError(
+            options.createOnly,
+            existing,
+            this.artifacts.size >= this.maxArtifacts,
+          );
+          if (err)
+            throw new SessionArtifactValidationError(err.message, err.field);
           if (!existing) {
             for (const prior of this.findSameTurnSupersededSnapshots(
               artifact,

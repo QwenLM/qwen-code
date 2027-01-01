@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { lazy, useState } from 'react';
+import { lazy, useRef, useState } from 'react';
 import { PageBoundary } from '../PageBoundary';
 import type { Block, PublishedReport, ReportTarget } from './session-report';
 
@@ -21,8 +21,20 @@ export function useSessionReport(
   const [publications, setPublications] = useState<
     Record<string, PublishedReport[]>
   >({});
+  const apiIds = useRef(new WeakMap<object, number>());
+  const nextApiId = useRef(1);
+  const apiKey = (api: object) => {
+    let id = apiIds.current.get(api);
+    if (id === undefined) {
+      id = nextApiId.current++;
+      apiIds.current.set(api, id);
+    }
+    return id;
+  };
   const owner = request?.owner;
-  const ownerKey = owner ? `${owner.sessionId}\0${owner.cwd}` : undefined;
+  const ownerKey = owner
+    ? `${apiKey(owner.api)}\0${owner.sessionId}\0${owner.cwd}`
+    : undefined;
   const current =
     owner &&
     owner.api === target?.api &&

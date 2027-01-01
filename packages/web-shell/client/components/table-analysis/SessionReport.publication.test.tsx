@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTableChartHarness } from '../../test/tableChartHarness';
 import { ReportPublication } from './ReportPublication';
@@ -540,6 +540,54 @@ it('keeps a published link after closing and reopening the dialog', async () => 
     ).not.toBeNull(),
   );
   expect(h.portal.textContent).toContain(published.url);
+});
+
+it('isolates published links when the API client changes', async () => {
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce(published);
+  const apiB = {
+    ...target.api,
+    get: vi.fn().mockRejectedValue({ status: 403 }),
+  };
+  let switchClient!: () => void;
+  function Host() {
+    const [useB, setUseB] = useState(false);
+    switchClient = () => setUseB(true);
+    const report = useSessionReport(
+      { ...target, api: useB ? apiB : target.api, cwd: '/test' },
+      false,
+    );
+    return (
+      <>
+        <button onClick={report.openFromHeader}>Open report</button>
+        {report.editor}
+      </>
+    );
+  }
+  await h.render(<Host />);
+  await act(async () => {
+    h.host.querySelector('button')!.click();
+    await import('./SessionReport');
+  });
+  await vi.waitFor(() =>
+    expect(h.portal.querySelector('input')).not.toBeNull(),
+  );
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain(published.url);
+  const closeButton = h.portal.querySelector<HTMLButtonElement>(
+    '[data-slot="dialog-close"]',
+  )!;
+  await act(async () => closeButton.click());
+  await act(async () => switchClient());
+  await act(async () => h.host.querySelector('button')!.click());
+  await vi.waitFor(() =>
+    expect(
+      h.portal.querySelector('[data-web-shell-session-report]'),
+    ).not.toBeNull(),
+  );
+  expect(h.portal.textContent).not.toContain(published.url);
+  expect(h.portal.querySelector('button[aria-label^="Copy link"]')).toBeNull();
 });
 
 it('keeps the destination visible and offers review again after an unknown outcome', async () => {
