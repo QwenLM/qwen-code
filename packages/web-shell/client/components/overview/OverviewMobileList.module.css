@@ -152,14 +152,6 @@
   background: var(--agent-purple-600);
 }
 
-.attention {
-  color: var(--warning-color);
-}
-
-.errorText {
-  color: var(--destructive);
-}
-
 .titleWrap {
   display: flex;
   flex: 1 1 auto;

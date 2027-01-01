@@ -20,11 +20,9 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import {
-  AlertCircleIcon,
   ArchiveIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CircleHelpIcon,
   Clock3Icon,
   CornerDownRightIcon,
   CpuIcon,
@@ -36,7 +34,6 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   PowerOffIcon,
-  ShieldQuestionIcon,
   SquareIcon,
   Trash2Icon,
   XIcon,
@@ -59,7 +56,6 @@ import {
   DrawerTitle,
 } from '../ui/drawer';
 import { Input } from '../ui/input';
-import { RunningRingIcon } from '../ui/running-ring';
 import {
   getSessionIdentity,
   isCancellableCard,
@@ -74,7 +70,9 @@ import {
 import type { ModelRow } from './overview-model-switch';
 import {
   formatPrSummaryLabel,
+  getOverviewStatus,
   OverviewGroupBadges,
+  OverviewRowStatusCue,
 } from './OverviewProgressBadges';
 import { OverviewStackBadge } from './OverviewStackBadge';
 import { useStableMobileRowOrder } from './use-stable-mobile-row-order';
@@ -111,12 +109,13 @@ function colorDotClass(
   }
 }
 
-function statusPillToneClass(status: SessionCardStatus): string {
+function statusPillToneClass(status: SessionCardStatus | 'retrying'): string {
   switch (status) {
     case 'error':
       return styles.progressPillError;
     case 'needsApproval':
     case 'askUserQuestion':
+    case 'retrying':
       return styles.progressPillWarning;
     case 'running':
       return styles.progressPillInfo;
@@ -651,6 +650,8 @@ export function OverviewMobileList({
               const isSelected = row.getIsSelected();
               const isActive = activeIdentity === identity;
               const isEditing = editingIdentity === identity;
+              const rowStatus =
+                card.status === 'idle' ? null : getOverviewStatus(card, t);
               const isStandalone = Boolean(openSessionContext(card));
               const workspaceText = resolveWorkspaceText(card);
               const hasOpenablePrs =
@@ -669,7 +670,7 @@ export function OverviewMobileList({
                 isStackBlockingCard(card) &&
                 !(isGroupParent && groupKind === 'stack');
               const showThirdRow =
-                card.status !== 'idle' ||
+                rowStatus !== null ||
                 card.pendingPromptCount > 0 ||
                 card.hasRunningBackgroundTasks ||
                 Boolean(card.prSummary) ||
@@ -826,40 +827,9 @@ export function OverviewMobileList({
                         </>
                       ) : (
                         <>
-                          {card.status !== 'idle' && (
+                          {rowStatus && (
                             <span className={styles.leadingSlot}>
-                              <span
-                                className={cx(
-                                  'inline-flex shrink-0',
-                                  card.status === 'error'
-                                    ? styles.errorText
-                                    : styles.attention,
-                                )}
-                                data-web-shell-session-status-cue={card.status}
-                                aria-hidden="true"
-                                title={t(
-                                  `sessionsOverview.status.${card.status}`,
-                                )}
-                              >
-                                {card.status === 'running' ? (
-                                  <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
-                                ) : card.status === 'needsApproval' ? (
-                                  <ShieldQuestionIcon
-                                    className="size-3.5"
-                                    aria-hidden="true"
-                                  />
-                                ) : card.status === 'error' ? (
-                                  <AlertCircleIcon
-                                    className="size-3.5"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <CircleHelpIcon
-                                    className="size-3.5"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </span>
+                              <OverviewRowStatusCue card={card} t={t} />
                             </span>
                           )}
 
@@ -1037,17 +1007,19 @@ export function OverviewMobileList({
                         className={styles.signalRow}
                         data-web-shell-overview-mobile-signals
                       >
-                        {card.status !== 'idle' && (
+                        {rowStatus && (
                           <span
                             className={cx(
                               styles.progressPill,
-                              statusPillToneClass(card.status),
+                              statusPillToneClass(rowStatus.status),
                             )}
-                            data-web-shell-session-status={card.status}
-                            data-web-shell-overview-mobile-status={card.status}
-                            title={t(`sessionsOverview.status.${card.status}`)}
+                            data-web-shell-session-status={rowStatus.status}
+                            data-web-shell-overview-mobile-status={
+                              rowStatus.status
+                            }
+                            title={rowStatus.title}
                           >
-                            {t(`sessionsOverview.status.${card.status}`)}
+                            {rowStatus.label}
                           </span>
                         )}
                         {card.pendingPromptCount > 0 && (
