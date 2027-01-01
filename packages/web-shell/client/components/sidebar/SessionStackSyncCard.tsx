@@ -285,7 +285,11 @@ function StackSyncCard({
           item.lifecycle.state === 'upstream-merged-retarget'
             ? pendingRetarget(sessions, item.target)
             : undefined;
-        if (item.lifecycle.state === 'upstream-merged-retarget' && !retarget)
+        if (
+          item.lifecycle.state === 'upstream-merged-retarget' &&
+          item.lifecycle.targetPr &&
+          !retarget
+        )
           return [];
         const key = JSON.stringify([
           item.target.sessionId,
