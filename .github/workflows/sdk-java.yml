@@ -2045,9 +2045,10 @@ jobs:
         # reports and the fg7-cases evidence the hosts upload above, so it
         # runs after the fixture. The hosted-harness-gates profile carries a
         # 2400 s failsafe fork budget for both admission witness classes
-        # (@Timeout(1800) each) and HostedExternalBackgroundWorkGate, which
-        # took 410 s on one macOS host; the same killed-after-timeout pattern
-        # as the hosted-harness-mysql verify applies.
+        # (@Timeout(1800) each), HostedExternalBackgroundWorkGate, which
+        # took 410 s on one macOS host, and HostedSharedExternalWorkerGate,
+        # which took 140 s on one Linux host; the same killed-after-timeout
+        # pattern as the hosted-harness-mysql verify applies.
         # Like the fault gates it rebuilds the module and needs only what the
         # bundle step installs and builds, the installed SDK and the MySQL
         # service, so a red Hosted verify must not skip it: without this it
