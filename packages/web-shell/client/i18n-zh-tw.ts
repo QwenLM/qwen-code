@@ -309,6 +309,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.queue.claimed': '正在準備投遞',
   'managed.queue.blocked': '投遞需要恢復',
   'managed.queue.imagesIdleOnly': '請等待當前 Turn 結束後再傳送圖片。',
+  'managed.queue.attachmentsIdleOnly': '請等待當前 Turn 結束後再傳送附件。',
   'managed.acp.attachments.imageUnsupported': '目前工作階段不支援圖片附件。',
   'managed.acp.attachments.fileUnsupported': '目前工作階段不支援檔案附件。',
   'managed.acp.attachments.fileNotUtf8': (v) =>

@@ -18,7 +18,7 @@ export class StalledToolError extends Error {}
 
 const reasons = {
   shellRead:
-    'The same read-only shell command keeps returning identical output. Use the earlier result or explain what information is missing.',
+    'The same read-only shell commands keep returning identical output. Use the earlier results or explain what information is missing.',
   shell:
     'The same shell commands keep failing with the same exit codes. Check for partial effects and address the cause or explain the blocker before retrying.',
   transcript:
@@ -83,6 +83,16 @@ type SearchEntry = {
   matched: boolean;
   evidence: string;
 };
+type ShellRead = {
+  commandKey: string;
+  key: string;
+  at: number;
+};
+
+function shellReadCommandKey(key: string): string {
+  const separator = key.indexOf(':');
+  return separator >= 0 ? key.slice(0, separator) : key;
+}
 
 function sleepStatus(
   sleep: SleepLaunch,
@@ -184,7 +194,8 @@ export class StalledToolGuard {
   private transcript?: string;
   private readonly shellFailures: ShellFailure[] = [];
   private shellFailureCycle?: number;
-  private lastShellRead?: { key: string; at: number };
+  private lastShellRead?: ShellRead;
+  private previousShellRead?: ShellRead;
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -202,7 +213,12 @@ export class StalledToolGuard {
 
   resumeAfterCompaction(): void {
     // Discount the summary latency, but still allow a paced poll after it.
-    if (this.lastShellRead) this.lastShellRead.at = Date.now();
+    if (!this.lastShellRead) return;
+    const now = Date.now();
+    if (this.previousShellRead) {
+      this.previousShellRead.at += now - this.lastShellRead.at;
+    }
+    this.lastShellRead.at = now;
   }
 
   private resetProgress(): void {
@@ -216,6 +232,7 @@ export class StalledToolGuard {
     this.shellFailures.length = 0;
     this.shellFailureCycle = undefined;
     this.lastShellRead = undefined;
+    this.previousShellRead = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -316,12 +333,7 @@ export class StalledToolGuard {
         return;
       }
       if (shell?.shellReadKey && shell.truncated === false) {
-        const last = this.lastShellRead;
-        const repeated =
-          last?.key === shell.shellReadKey && now - last.at < POLL_INTERVAL_MS;
-        if (!repeated) this.reset();
-        this.lastShellRead = { key: shell.shellReadKey, at: now };
-        return repeated ? this.escalate('shellRead', pending) : undefined;
+        return this.observeShellRead(shell.shellReadKey, now, pending);
       }
       if (this.shellFailures.length || this.lastShellRead) this.reset();
       const started = this.waitStarted;
@@ -462,6 +474,23 @@ export class StalledToolGuard {
     this.rounds = 0;
     this.pattern = undefined;
     return;
+  }
+
+  private observeShellRead(key: string, now: number, pending: Content) {
+    const commandKey = shellReadCommandKey(key);
+    const last = this.lastShellRead;
+    const previous = this.previousShellRead;
+    const paced = last !== undefined && now - last.at >= POLL_INTERVAL_MS;
+    const sameCommand = !paced && last?.commandKey === commandKey;
+    // A single repeated command has no second slot. Switching from an
+    // alternating pair to a one-command repeat starts a fresh streak.
+    const repeated = sameCommand
+      ? last.key === key
+      : !paced && previous?.key === key && now - previous.at < POLL_INTERVAL_MS;
+    if (!repeated || (sameCommand && previous)) this.reset();
+    this.previousShellRead = paced || sameCommand ? undefined : last;
+    this.lastShellRead = { commandKey, key, at: now };
+    return repeated ? this.escalate('shellRead', pending) : undefined;
   }
 
   private observeShellFailure(failure: ShellFailure, pending: Content) {

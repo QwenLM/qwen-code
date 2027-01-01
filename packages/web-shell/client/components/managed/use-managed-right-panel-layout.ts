@@ -196,18 +196,21 @@ export function managedPanelFiles(
 ) {
   const workspace = summary?.workspace;
   const worktree = summary?.worktree;
+  const readOnly = workspace?.filePreviewSupported === true;
   if (
     typeof provider.workspaceFiles?.query !== 'function' ||
     typeof provider.workspaceFiles.read !== 'function' ||
     !sessionId?.trim() ||
     sessionId === 'new' ||
     summary?.sessionId !== sessionId ||
-    summary.capabilities.workspaceTurns !== true ||
     (summary.lifecycleStatus !== undefined &&
       summary.lifecycleStatus !== 'active') ||
     !workspace?.workspaceId?.trim() ||
     !workspace.cwdRelative ||
-    workspace.filesSupported === false ||
+    (!readOnly &&
+      (workspace.filesSupported === false ||
+        summary.capabilities.workspaceTurns !== true)) ||
+    (readOnly && worktree) ||
     (workspace.state !== undefined && workspace.state !== 'ready') ||
     (worktree &&
       (worktree.state !== 'ready' ||
@@ -220,6 +223,7 @@ export function managedPanelFiles(
   return {
     api: provider.workspaceFiles,
     sessionId,
+    readOnly,
     key: JSON.stringify([
       provider.storageKey,
       sessionId,
@@ -228,6 +232,7 @@ export function managedPanelFiles(
       workspace.contextRevision,
       worktree?.id,
       worktree?.revision,
+      ...(readOnly ? ['preview'] : []),
     ]),
   };
 }

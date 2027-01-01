@@ -108,7 +108,10 @@ import {
   type BridgePersistedBranchedSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
-import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
+import {
+  readServeWorkflowActionInput,
+  workflowBudgetError,
+} from '@qwen-code/acp-bridge/status';
 import {
   resolveSessionModRow,
   sessionStatus,
@@ -6663,11 +6666,20 @@ export function registerSessionRoutes(
           action !== 'rerun' &&
           action !== 'delete-history' &&
           action !== 'run-saved' &&
+          action !== 'run-saved-with-budget' &&
           action !== 'run-script'
         ) {
           res.status(400).json({
             error:
-              '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", or "run-script"',
+              '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
+          });
+          return;
+        }
+        const budgetError = workflowBudgetError(action, body['budget']);
+        if (budgetError) {
+          res.status(400).json({
+            error: budgetError,
+            code: 'workflow_invalid_params',
           });
           return;
         }

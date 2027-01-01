@@ -134,6 +134,130 @@ it('breaks a read streak on new evidence, partial results or paced polling', asy
   }
 });
 
+it.each([
+  [true, ['ready', 'ready']],
+  [false, ['ready', 'first line']],
+] as const)(
+  'bounds alternating read-only shell commands with changing process IDs (narration: %s)',
+  async (narrate, outputs) => {
+    const guard = new StalledToolGuard();
+    const run = shellSequence(narrate, guard);
+    const commands = ['cat fixture.txt', 'head -n 1 fixture.txt'];
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const actions = [];
+    try {
+      for (let round = 1; round <= 20; round++) {
+        const index = (round - 1) % 2;
+        const action = await run(commands[index], {
+          ...success,
+          output: outputs[index],
+        });
+        if (action) actions.push([round, action]);
+        if (action === 'compact') {
+          now += 60_000;
+          guard.resumeAfterCompaction();
+          // Preserve pre-compaction spacing (4s) + 5s after compaction = 9s (< 10s).
+          now += 5_000;
+          continue;
+        }
+        if (action === 'stop') break;
+        now += 4_000;
+      }
+      expect(actions).toEqual([
+        [8, 'warn'],
+        [10, 'compact'],
+        [12, 'stop'],
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it('breaks alternating read streaks on new output, changed commands, writes, unknowns or paced polling', async () => {
+  const guard = new StalledToolGuard();
+  const run = shellSequence(true, guard);
+  const pair = ['cat fixture.txt', 'head -n 1 fixture.txt'];
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const primePair = async () => {
+    for (let i = 0; i < 7; i++) {
+      expect(await run(pair[i % 2], success)).toBeUndefined();
+    }
+  };
+  try {
+    // New output on one command, a third command, a write, an unknown command,
+    // and switching back to one command each break the alternating streak.
+    for (const breaker of [
+      () => run(pair[1], { ...success, output: 'updated' }),
+      () => run('wc -l fixture.txt', success),
+      () => run(pair[1], success, { command: 'cat fixture.txt >> log' }),
+      () => run(pair[1], success, { command: 'node next.js' }),
+      () => run(pair[0], success),
+    ]) {
+      guard.reset();
+      await primePair();
+      expect(await breaker()).toBeUndefined();
+    }
+
+    // Switching from an unrelated read or an alternating pair to repeating one
+    // command still warns on the 7th consecutive call of that command.
+    guard.reset();
+    expect(await run('ls', success)).toBeUndefined();
+    for (let i = 0; i < 6; i++) {
+      expect(await run(pair[0], success)).toBeUndefined();
+    }
+    expect(await run(pair[0], success)).toBe('warn');
+
+    guard.reset();
+    await primePair();
+    for (let i = 0; i < 5; i++) {
+      expect(await run(pair[0], success)).toBeUndefined();
+    }
+    expect(await run(pair[0], success)).toBe('warn');
+
+    // One command whose output alternates between two values is changing
+    // evidence, not two alternating commands.
+    guard.reset();
+    for (let i = 0; i < 12; i++) {
+      expect(
+        await run(pair[0], {
+          ...success,
+          output: i % 2 === 0 ? 'ready' : 'updated',
+        }),
+      ).toBeUndefined();
+    }
+
+    // Deliberately paced alternating checks (>= 10s between repeats of the
+    // same command) continue normally.
+    guard.reset();
+    for (let i = 0; i < 12; i++) {
+      now = i * 6_000;
+      expect(await run(pair[i % 2], success)).toBeUndefined();
+    }
+
+    // Pre-compaction spacing (4s) plus 6s after compaction reaches 10s for the
+    // earlier command and resets an alternating streak instead of stopping.
+    guard.reset();
+    now = 0;
+    for (let i = 0; i < 9; i++) {
+      await run(pair[i % 2], success);
+      now += 4_000;
+    }
+    expect(await run(pair[1], success)).toBe('compact');
+    now += 60_000;
+    guard.resumeAfterCompaction();
+    now += 6_000;
+    for (let i = 0; i < 6; i++) {
+      expect(await run(pair[i % 2], success)).toBeUndefined();
+    }
+    expect(await run(pair[0], success)).toBe('warn');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('uses the executed command and excludes writes, unknowns and background jobs', async () => {
   const run = shellSequence();
   for (const executed of [

@@ -904,15 +904,14 @@ describe('SessionOverviewPanel', () => {
         states[index]?.querySelector('svg')?.outerHTML,
       );
     }
-    const runningCue = rows()[2]!.querySelector(
-      '[data-web-shell-session-status-cue="running"]',
-    )?.firstElementChild;
+    const runningCue = rows()[2]!
+      .querySelector('[data-web-shell-session-status-cue="running"]')
+      ?.querySelector('svg');
     const statusSpinner = states[2]?.querySelector(
-      '[data-web-shell-session-loading]',
+      '[data-web-shell-session-loading] svg',
     );
-    expect(runningCue).toBeInstanceOf(HTMLSpanElement);
-    expect(statusSpinner).toBeInstanceOf(HTMLSpanElement);
-    expect(runningCue?.className).toBe(statusSpinner?.className);
+    expect(runningCue?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    expect(runningCue?.outerHTML).toBe(statusSpinner?.outerHTML);
     // An idle row renders no attention cue at all.
     expect(
       rows()[3]!.querySelector('[data-web-shell-session-status-cue]'),

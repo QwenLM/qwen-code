@@ -1837,7 +1837,7 @@ export interface paths {
         put?: never;
         /**
          * Read-only Workspace file query
-         * @description Browse directories or search file names within the persisted Workspace working directory. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
+         * @description Browse directories or search file names within the persisted Workspace working directory. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace and the deployment Workspace-files opt-in. Verified LOCAL or SSH_LOCAL storage supports browsing and search. For private EXTERNAL storage only the registered owner with an active bound sessionId and a capable Worker may list directories (empty query, no editing or upload limits). Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon; no Session or Runtime is created and no model is called.
          */
         post: operations["webShellWorkspaceFilesQuery"];
         delete?: never;
@@ -1857,7 +1857,7 @@ export interface paths {
         put?: never;
         /**
          * Read-only Workspace file read
-         * @description Read a complete, NUL-free UTF-8 snapshot using the scope revision returned by query. Default attachment reads require 1 byte to 24 KiB. With editor=true and a compatible peer, empty files and files up to 256 KiB are supported, preserving any BOM. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
+         * @description Read a complete, NUL-free UTF-8 snapshot using the scope revision returned by query. Default reads require 1 byte to 24 KiB. With editor=true and a compatible LOCAL or SSH_LOCAL peer, empty files and files up to 256 KiB are supported, preserving any BOM. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace and the deployment Workspace-files opt-in. For private EXTERNAL storage only the registered owner with an active bound sessionId and a capable Worker may preview text; editor=true is refused. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon; no Session or Runtime is created and no model is called.
          */
         post: operations["webShellWorkspaceFilesRead"];
         delete?: never;
@@ -6036,6 +6036,8 @@ export interface components {
             state: "ready" | "changing" | "recovery_blocked";
             /** @description Whether this bound Workspace storage supports Server-side Workspace file browsing and editing; external storage reports false. */
             filesSupported?: boolean;
+            /** @description When true, this bound Session may request read-only directory listings and text previews. Worker availability and capability are checked at request time. Does not grant editing or uploads. */
+            filePreviewSupported?: boolean;
         };
         /** @description workspaceId is returned only after completed registration. recovery_blocked means the registration may have reached its node: it keeps the original ownership until Java reads the node and completes it, or fails it and releases the directory. A node that cannot be read, no longer admits the actor or holds another registration's marker leaves it for administrator review, and a new browser draft does not release it. failed releases the directory if the registration reserved it. replayed=true identifies an existing operation returned by a repeated key or a query. */
         WebShellWorkspaceCreateOperation: {

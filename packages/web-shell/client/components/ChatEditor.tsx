@@ -1988,10 +1988,13 @@ export const ChatEditor = memo(
         clearImageDragState();
         event.preventDefault();
         event.stopPropagation();
-        if (!attachmentsEnabled || fileDropAction === 'upload') {
+        if (
+          fileDropAction === 'upload' ||
+          (!managedFileMenu && !attachmentsEnabled)
+        ) {
           uploadFiles(files, fileUploadDirectory ?? '.', insertUploadReference);
           focusComposer();
-        } else if (fileDropAction === 'attach') {
+        } else if (attachmentsEnabled && fileDropAction === 'attach') {
           ingestFiles(files);
           focusComposer();
         } else {
@@ -2003,6 +2006,7 @@ export const ChatEditor = memo(
         clearImageDragState,
         disabled,
         attachmentsEnabled,
+        managedFileMenu,
         fileDropAction,
         focusComposer,
         fileUploadDirectory,
@@ -5627,6 +5631,7 @@ export const ChatEditor = memo(
               </Button>
               <Button
                 data-drop-action="reference"
+                disabled={!attachmentsEnabled}
                 onClick={referenceDroppedFiles}
               >
                 {t('composer.dropChoice.reference')}

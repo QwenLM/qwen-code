@@ -282,6 +282,8 @@ export const RU_PART1: Record<
   'managed.queue.blocked': 'Доставка требует восстановления',
   'managed.queue.imagesIdleOnly':
     'Дождитесь окончания текущего Turn, прежде чем отправлять изображения.',
+  'managed.queue.attachmentsIdleOnly':
+    'Дождитесь окончания текущего Turn, прежде чем отправлять вложения.',
   'managed.acp.attachments.imageUnsupported':
     'Вложения изображений не поддерживаются в этой сессии.',
   'managed.acp.attachments.fileUnsupported':
