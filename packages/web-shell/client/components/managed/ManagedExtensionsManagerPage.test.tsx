@@ -423,8 +423,9 @@ it.each([
   },
 );
 
-it('forwards the panel focus ref to the managed heading', async () => {
+it('mounts the focusable heading before the catalog resolves', async () => {
   const target = provider();
+  target.extensions.list.mockReturnValueOnce(new Promise(() => {}));
   const ref = createRef<HTMLHeadingElement>();
   await act(async () =>
     root.render(
@@ -441,7 +442,8 @@ it('forwards the panel focus ref to the managed heading', async () => {
       </I18nProvider>,
     ),
   );
-  await vi.waitFor(() => expect(ref.current).not.toBeNull());
+  // The panel focuses once at mount, so the heading has to exist by then.
+  expect(ref.current).not.toBeNull();
   expect(ref.current!.tagName).toBe('H2');
   expect(ref.current!.tabIndex).toBe(-1);
   await act(async () => ref.current!.focus());
