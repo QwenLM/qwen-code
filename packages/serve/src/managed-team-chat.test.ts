@@ -382,7 +382,7 @@ it('aborts the model on client disconnect without committing a late reply', asyn
   expect(fetch).toHaveBeenCalledOnce();
 });
 
-it('does not claim cancellation or interrupt an in-flight commit but close drains it', async () => {
+it('waits for an in-flight commit before returning 409 conflict on cancel, and close drains it', async () => {
   const { post, fetch, revoke, close } = setup();
   const pending = deferred<Response>();
   fetch
@@ -390,7 +390,13 @@ it('does not claim cancellation or interrupt an in-flight commit but close drain
     .mockReturnValueOnce(pending.promise);
   const running = post('chat', input).then((r) => r.status);
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-  await post('cancel', scope).expect(409);
+  let cancelSettled = false;
+  const cancelling = post('cancel', scope).then((response) => {
+    cancelSettled = true;
+    return response;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(cancelSettled).toBe(false);
   revoke(member.actorId);
   let drained = false;
   const closing = close().then(() => {
@@ -402,6 +408,9 @@ it('does not claim cancellation or interrupt an in-flight commit but close drain
   expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(false);
   pending.resolve(Response.json({ saved: true }));
   expect(await running).toBe(200);
+  const cancelled = await cancelling;
+  expect(cancelled.status).toBe(409);
+  expect(cancelled.body).toEqual({ error: 'conflict' });
   await closing;
   expect(drained).toBe(true);
 });
@@ -476,4 +485,34 @@ it('fails closed on invalid history, backend conflicts, model errors and invalid
     .mockResolvedValueOnce(Response.json(history))
     .mockResolvedValueOnce(Response.json({ saved: false }));
   await post('chat', input).expect(502, { error: 'chat_failed' });
+});
+
+it('propagates only session_not_chattable from 409 backend errors', async () => {
+  const { post, fetch } = setup();
+  fetch.mockResolvedValueOnce(Response.json(history)).mockResolvedValueOnce(
+    Response.json(
+      {
+        error: {
+          code: 'session_not_chattable',
+          message: 'private',
+          detail: 'secret',
+        },
+      },
+      { status: 409 },
+    ),
+  );
+  await post('chat', input).expect(409, {
+    error: 'session_not_chattable',
+  });
+  fetch
+    .mockResolvedValueOnce(Response.json(history))
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'message_projection_pending', message: 'private' } },
+        { status: 409 },
+      ),
+    );
+  await post('chat', input).expect(409, {
+    error: 'workspace_request_failed',
+  });
 });
