@@ -150,7 +150,8 @@ describe('LOCAL workspace discovery', () => {
       '.qwen/skills/pending.installing-99-1700000001/SKILL.md',
       manifest('pending'),
     );
-    expect(await discover()).toEqual({ ...empty, discoveredSkills: 1 });
+    await write('.qwen/skills/db.backup-2024/SKILL.md', manifest('db'));
+    expect(await discover()).toEqual({ ...empty, discoveredSkills: 2 });
   });
 
   it('omits only the incomplete metric rather than returning a partial count', async () => {

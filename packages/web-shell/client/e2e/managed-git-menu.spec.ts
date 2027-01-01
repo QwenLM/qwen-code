@@ -49,7 +49,7 @@ test.describe('narrow Managed workspace details', () => {
     const reads: string[] = [];
     page.on('request', (request) => {
       if (
-        /\/(workspaces\/git\/read|workspace-extensions\/query|status\/summary)$/.test(
+        /\/(workspaces\/git\/read|workspaces\/discovery\/query|workspace-extensions\/query|status\/summary)$/.test(
           request.url(),
         )
       )

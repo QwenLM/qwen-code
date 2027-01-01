@@ -74,7 +74,7 @@ describe('Managed workspace discovery', () => {
 
   function rows() {
     return Array.from(
-      document.querySelectorAll('[data-web-shell-workspace-overview]'),
+      document.querySelectorAll('[data-web-shell-workspace-discovery]'),
       (row) => row.getAttribute('aria-label'),
     );
   }
@@ -97,10 +97,10 @@ describe('Managed workspace discovery', () => {
     expect(rows()).toEqual([
       'Discovered skills: 0',
       'Context files: 0',
-      'Rules: 0',
+      'Rule files: 0',
     ]);
     expect(
-      document.querySelector('button[data-web-shell-workspace-overview]'),
+      document.querySelector('button[data-web-shell-workspace-discovery]'),
     ).toBeNull();
   });
 
@@ -110,7 +110,7 @@ describe('Managed workspace discovery', () => {
       { discoveredSkills: '1', contextFiles: 1, rules: 0.5 },
       ['Context files: 1'],
     ],
-    [{ discoveredSkills: null, contextFiles: 2 ** 53, rules: 3 }, ['Rules: 3']],
+    [{ discoveredSkills: null, contextFiles: 2 ** 53, rules: 3 }, ['Rule files: 3']],
     [{}, []],
   ] as const)('keeps only valid fields from %j', async (value, expected) => {
     request.mockResolvedValue(Response.json(value));
@@ -141,7 +141,7 @@ describe('Managed workspace discovery', () => {
     await render({ cwdRelative: 'other' });
     expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
     await act(async () => first.resolve(Response.json({ rules: 9 })));
-    expect(rows()).toEqual(['Rules: 4']);
+    expect(rows()).toEqual(['Rule files: 4']);
     await act(async () => container.querySelector('button')!.click());
     expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
   });

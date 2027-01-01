@@ -144,9 +144,10 @@ async function countRules(base: Directory, check: () => void) {
   return count;
 }
 
-async function countContext({ dir }: Directory) {
+async function countContext({ dir }: Directory, check: () => void) {
   let count = 0;
   for (const name of ['QWEN.md', 'AGENTS.md']) {
+    check();
     if ((await optionalStat(path.join(dir, name)))?.isFile()) count++;
   }
   return count;

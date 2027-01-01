@@ -55,7 +55,7 @@ export function ManagedWorkspaceDiscovery({
         key={field}
         className={styles.sessionDetailsRow}
         aria-label={`${label}: ${value}`}
-        data-web-shell-workspace-overview={field}
+        data-web-shell-workspace-discovery={field}
       >
         <Icon size={14} aria-hidden="true" />
         <span>{label}</span>
