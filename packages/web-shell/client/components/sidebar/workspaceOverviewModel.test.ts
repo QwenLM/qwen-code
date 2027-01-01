@@ -504,6 +504,8 @@ describe('summarizeSkills / summarizeExtensions / summarizeChannels', () => {
         trusted: true,
         desiredGeneration: 0,
         appliedGeneration: 0,
+        desiredManifestRevision: null,
+        appliedManifestRevision: null,
         extensions: [
           { extensionId: 'a', effectiveActivation: 'enabled' },
           { extensionId: 'b', effectiveActivation: 'disabled' },
@@ -793,5 +795,31 @@ describe('formatOverviewValue', () => {
         'hooks',
       ),
     ).toBeUndefined();
+  });
+
+  it('shows a managed extension count without a label prefix', () => {
+    const t = (key: string, vars?: Record<string, string | number>) =>
+      vars ? `${key}:${JSON.stringify(vars)}` : `T(${key})`;
+    expect(
+      overviewDetail(
+        t as never,
+        { extensions: { total: 3 }, fetchedAt: 1 },
+        'extensions',
+      ),
+    ).toBe('3');
+    expect(
+      overviewDetail(
+        t as never,
+        { extensions: { total: 3, active: 2 }, fetchedAt: 1 },
+        'extensions',
+      ),
+    ).toBe('sidebar.overview.extensionsDetail:{"total":3,"active":2}');
+    expect(
+      overviewDetail(
+        t as never,
+        { channels: { configured: 2 }, fetchedAt: 1 },
+        'channels',
+      ),
+    ).toBe('2');
   });
 });

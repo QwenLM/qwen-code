@@ -941,12 +941,13 @@ public class ManagedAgentService implements UserMessagePolicy {
      * the approval mode, and its transaction records the delegation's answer.
      */
     public CommandAdmission createDelegatedSession(String tenantId, String actorId, DelegationOrigin origin,
-            String workspaceId, String title, String prompt, String approvalMode) {
+            WorkspaceSelection selection, String title, String prompt, String approvalMode) {
         return createWorkspaceSession(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
-                new WorkspaceSelection(workspaceId, "."), approvalMode, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, origin);
+                Objects.requireNonNull(selection), approvalMode, null, null, null, null,
+                origin.localProject() == null ? null : new SessionWorktreeService.Request(null),
+                null, null, null, null, null, null, null, null, null, null, origin);
     }
 
     /**
@@ -1169,7 +1170,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
         }
         SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
-                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree);
+                : delegation == null ? sessionWorktrees.preflight(tenantId, actorId, selection, worktree)
+                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree, delegation.localProject());
         ExtensionPackages.Selection extensionSelection = null;
         if (extensionPins != null) {
             if (extensionPackages == null) {
@@ -1576,9 +1578,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
         try {
-            admission = admit.apply(() -> store.insertTurnCommand(tenantId, SUBMIT,
+            admission = store.insertTurnCommand(tenantId, SUBMIT,
                     idempotencyKey, requestDigest, sessionId, input,
-                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills)));
+                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills), admit);
         } catch (DuplicateKeyException error) {
             admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
@@ -2376,7 +2378,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<String> boundIds = sessions.stream().filter(session -> session.workspace() != null)
                 .map(SessionRecord::sessionId).toList();
         Set<String> lifecycleOwners = store.findApprovalOwners(tenantId, actorId, boundIds);
-        Set<String> unsupportedStorages = workspaces.unsupportedFileStorageIds(tenantId,
+        var nonLocalFilePreviews = workspaces.nonLocalFilePreviews(tenantId, actorId,
                 sessions.stream().map(SessionRecord::workspace)
                         .filter(Objects::nonNull)
                         .map(ContextBinding::getStorageId)
@@ -2517,7 +2519,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         childLineages.containsKey(session.sessionId()),
                         externalPackageAdmissions.contains(session.sessionId()),
                         planModeSupported.contains(session.sessionId()),
-                        externalPackageAllowed, unsupportedStorages)
+                        externalPackageAllowed, nonLocalFilePreviews)
                         .withPrs(sessionPrs.get(session.sessionId())))
                 .toList();
     }
@@ -2549,7 +2551,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             WebShellApprovalSelection approvalSelection, boolean approvalSupported, SessionWorktreeStore.Descriptor worktree,
             boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
             boolean planModeSupported, Map<ContextBinding, Boolean> externalPackageAllowed,
-            Set<String> unsupportedStorages) {
+            Map<String, Boolean> nonLocalFilePreviews) {
         boolean visible = session.deletedAt() == null;
         boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
@@ -2616,7 +2618,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 latestTurn == null ? null : webShellTurn(latestTurn),
                 environment,
                 session.lastSequence(),
-                webShellWorkspace(session, worktree, unsupportedStorages),
+                webShellWorkspace(session, worktree, nonLocalFilePreviews, maySubmit),
                 // Every Session serves its task list and detail; the tasks come from the
                 // Stage H records its Session store holds (H0c). The
                 // tombstone gate matches publicSession: every route these
@@ -2738,14 +2740,16 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private WebShellWorkspace webShellWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
-            Set<String> unsupportedStorages) {
-        return session.workspace() == null ? null
-                : new WebShellWorkspace(session.workspace().getWorkspaceId(),
-                        session.workspace().getCwdRelative(),
-                        session.workspace().getContextRevision(),
-                        workspaceState(worktree),
-                        !WorkspaceToolProfiles.isExternal(session.toolProfile())
-                                && !unsupportedStorages.contains(session.workspace().getStorageId()));
+            Map<String, Boolean> nonLocalFilePreviews, boolean maySubmit) {
+        if (session.workspace() == null) {
+            return null;
+        }
+        String storage = session.workspace().getStorageId();
+        boolean preview = maySubmit && worktree == null && Boolean.TRUE.equals(nonLocalFilePreviews.get(storage));
+        return new WebShellWorkspace(session.workspace().getWorkspaceId(), session.workspace().getCwdRelative(),
+                session.workspace().getContextRevision(), workspaceState(worktree),
+                !WorkspaceToolProfiles.isExternal(session.toolProfile()) && !nonLocalFilePreviews.containsKey(storage),
+                preview ? Boolean.TRUE : null);
     }
 
     private static PublicWorkspace publicWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { AUTOMATION_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-automation-operations.js';
 import { CHANNEL_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-channel-operations.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
@@ -21,7 +22,10 @@ import { randomUUID } from 'node:crypto';
 import { writeStderrLineSafe } from '../support/utils/stdioHelpers.js';
 import { readAcceptedHostedInput } from '../hosted-input.js';
 import { LOOP_INPUT_SOURCE } from '../hosted-loop-session.js';
-import { wakeHasPriorAttempt } from '../hosted-monitor-wake.js';
+import {
+  MonitorWakeTransientReadError,
+  wakeHasPriorAttempt,
+} from '../hosted-monitor-wake.js';
 import {
   answerCommittedTurnCalls,
   type HostedRuntimeStop,
@@ -167,6 +171,22 @@ export function isWakeInputSource(source: string): boolean {
     source === SESSION_MESSAGE_INPUT_SOURCE ||
     source === LOOP_INPUT_SOURCE ||
     source === PR_EVENT_INPUT_SOURCE
+  );
+}
+
+/** A failed wake input read that the Store answered about the resource itself:
+ * no retry changes it. */
+export function isLostWakeInput(
+  cause: unknown,
+): cause is MonitorWakeTransientReadError {
+  return (
+    cause instanceof MonitorWakeTransientReadError &&
+    cause.cause instanceof ManagedSessionStoreHttpError &&
+    [
+      'managed_session_resource_not_found',
+      'managed_session_resource_missing',
+      'managed_session_resource_corrupt',
+    ].includes(cause.cause.remoteCode)
   );
 }
 
@@ -574,17 +594,28 @@ export async function settleCrashedWakeTurnAftermath(params: {
       messages: session.messages,
       commands: session.commands,
     });
-    const notificationId = isHostedWakeContinuationId(turnId)
-      ? (await readHostedWakeContinuation(session.managed, turnId))
-          .notificationTurnId
-      : turnId;
+    let notificationId = turnId;
+    let lostInput: MonitorWakeTransientReadError | undefined;
+    if (isHostedWakeContinuationId(turnId)) {
+      try {
+        notificationId = (
+          await readHostedWakeContinuation(session.managed, turnId)
+        ).notificationTurnId;
+      } catch (cause) {
+        // Nothing could continue it either, so it settles without a successor.
+        if (!isLostWakeInput(cause)) throw cause;
+        lostInput = cause;
+      }
+    }
     const sourceCancelled =
+      !lostInput &&
       session.publicChildAgentsVersion === 1 &&
       ((await session.childAgents?.cancelledNotification(turnId)) ||
         (await session.childAgents?.cancelledNotification(notificationId)));
-    const continuationId = sourceCancelled
-      ? undefined
-      : await enqueueHostedWakeContinuation(session.managed, turnId);
+    const continuationId =
+      sourceCancelled || lostInput
+        ? undefined
+        : await enqueueHostedWakeContinuation(session.managed, turnId);
     // Consume the crashed input: until its turnId settles, every reload
     // re-classifies it as recovery and re-blocks the Session over the
     // same crash (the journal-filter rule in the history builders then
@@ -606,7 +637,11 @@ export async function settleCrashedWakeTurnAftermath(params: {
           systemPayload: {
             promptId: turnId,
             state: sourceCancelled ? 'cancelled' : 'error',
-            stopReason: sourceCancelled ? 'cancelled' : 'error',
+            stopReason: sourceCancelled
+              ? 'cancelled'
+              : lostInput
+                ? 'input_unreadable'
+                : 'error',
             endedAt: Date.now(),
           },
         });
@@ -622,7 +657,7 @@ export async function settleCrashedWakeTurnAftermath(params: {
     // the journal and the carry has no more work.
     session.recoveryUnobserved?.delete(turnId);
     writeStderrLineSafe(
-      `qwen serve: Hosted wake turn ${turnId} crash aftermath settled${continuationId === undefined ? '.' : `; continuation ${continuationId} is durable.`}`,
+      `qwen serve: Hosted wake turn ${turnId} crash aftermath settled${lostInput ? ` without a continuation because the Store cannot serve its input: ${String(lostInput.cause)}` : continuationId === undefined ? '.' : `; continuation ${continuationId} is durable.`}`,
     );
     return 'settled';
   } catch (cause) {

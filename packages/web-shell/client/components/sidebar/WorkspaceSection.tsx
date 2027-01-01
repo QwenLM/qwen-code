@@ -87,6 +87,7 @@ import {
 import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
+import { BranchPickerPopover } from '../BranchPickerPopover';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
@@ -1580,6 +1581,7 @@ export function WorkspaceSection({
               // fallback has no real cwd to scope the picker's routes with.
               onOpenGitDiff && workspace.trusted && gitPollCwd && !workspace.ssh
                 ? {
+                    BranchPickerPopover,
                     workspaceCwd: workspace.cwd,
                     onOpenDiff: () => onOpenGitDiff(workspace.cwd),
                     onOpenCommit: onOpenCommit

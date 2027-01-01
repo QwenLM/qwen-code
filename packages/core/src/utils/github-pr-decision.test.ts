@@ -132,6 +132,7 @@ function baseRepository(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
+    defaultBranchRef: { name: 'main' },
     viewerPermission: 'ADMIN',
     mergeCommitAllowed: true,
     squashMergeAllowed: true,
@@ -212,6 +213,7 @@ describe('github-pr-decision', () => {
         headSha: HEAD_SHA,
         headRefName: 'feat/pr-decision',
         baseRefName: 'main',
+        defaultBranch: 'main',
         isCrossRepository: false,
         additions: 120,
         deletions: 8,

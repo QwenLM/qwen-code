@@ -13,6 +13,7 @@ import {
   exactDeclaredDependency,
   hasConflictingStackSnapshots,
   isDelivery,
+  isStackTrunkBranch,
   prBindingIdentity,
   prRepoKey,
 } from './session-stack';
@@ -67,19 +68,12 @@ export interface StackDownstream {
 }
 
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
-const TRUNK_BRANCH_NAMES = new Set([
-  'main',
-  'master',
-  'HEAD',
-  'origin/main',
-  'origin/master',
-]);
 // eslint-disable-next-line no-control-regex -- stripping C0/C1 control chars
 const CONTROL_OR_BACKTICK = /[\u0000-\u001f\u007f-\u009f`]/g;
 const MAX_PROMPT_TOKEN = 80;
 
 function isTrunkBranch(value: string | undefined): boolean {
-  return value !== undefined && TRUNK_BRANCH_NAMES.has(value);
+  return isStackTrunkBranch(value);
 }
 
 /**
@@ -166,7 +160,7 @@ function branchBaseMatches(
   );
 }
 
-function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
+export function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
   const first = matches[0];
   if (first?.state !== 'merged') return hasConflictingStackSnapshots(matches);
   // A merged PR's checks and declarations can drift between refreshes without
@@ -907,6 +901,10 @@ export function buildStackSyncFollowUpPrompt(
     }.`,
   ];
   let step: string;
+  let checksStep =
+    '4. Run the targeted checks for the files this branch changes.';
+  let finalStep =
+    '5. Report the result. Do not force-push without explicit human approval and do not skip conflict checks: if the rebase conflicts, stop and list the conflicting files.';
   const fetchStep =
     state === 'upstream-updated-stale' && upstreamRef
       ? `Run git fetch origin refs/heads/${upstreamRef}. If it fails, stop and report.`
@@ -918,15 +916,18 @@ export function buildStackSyncFollowUpPrompt(
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
     );
+    step = mergedBase
+      ? `Rebase this branch onto origin/${mergedBase}.`
+      : `Read the base branch of upstream ${upstreamPrLabel} and rebase this branch onto it.`;
+    checksStep =
+      '4. Run the targeted checks for the files this branch changes. If the rebase conflicts or the checks fail, stop and report the conflicting files or failures before continuing.';
     // The state also fires for a downstream with no PR at all (its checkout is
     // still on the upstream branch). Naming a retarget there would instruct an
     // action on a PR the session never opened.
     const retarget = lifecycle.targetPr
-      ? `, then retarget this PR's base to ${mergedBase || 'it'}`
+      ? ` and retarget this PR's base to ${mergedBase || 'the new base branch'}`
       : '';
-    step = mergedBase
-      ? `Rebase this branch onto origin/${mergedBase}${retarget}.`
-      : `Read the base branch of upstream ${upstreamPrLabel} and rebase this branch onto it${retarget}.`;
+    finalStep = `5. Report the result and stop. Wait for explicit human confirmation before pushing or changing any GitHub PR base; once the user confirms, push the rebased branch${retarget}. Do not force-push without explicit human approval and do not skip conflict checks.`;
   } else {
     lines.push(
       `Observed upstream head: ${headSha}. The creation base does not establish current ancestry.`,
@@ -944,8 +945,8 @@ export function buildStackSyncFollowUpPrompt(
     '1. Run git status. If the worktree is dirty, stop and report; do not stash or discard changes.',
     `2. ${fetchStep}`,
     `3. ${step}`,
-    '4. Run the targeted checks for the files this branch changes.',
-    '5. Report the result. Do not force-push without explicit human approval and do not skip conflict checks: if the rebase conflicts, stop and list the conflicting files.',
+    checksStep,
+    finalStep,
   );
   return lines.join('\n');
 }

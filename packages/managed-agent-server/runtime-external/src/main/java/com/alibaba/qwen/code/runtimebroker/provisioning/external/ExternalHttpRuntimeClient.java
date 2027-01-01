@@ -23,6 +23,7 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, A
     static final String OBSERVE_PATH = "observe";
     static final String REATTACH_PATH = "reattach";
     static final String WORKSPACE_GIT_PATH = "workspace-git";
+    static final String WORKSPACE_FILES_PATH = "workspace-files";
     private static final int REQUEST_LIMIT = 64 * 1024;
     private static final int RESPONSE_LIMIT = 64 * 1024;
     private static final int WORKSPACE_GIT_RESPONSE_LIMIT = 2 * 1024 * 1024;
@@ -99,6 +100,11 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, A
     }
 
     @Override
+    public CompletionStage<Map<String, Object>> workspaceFiles(Map<String, Object> request) {
+        return post(WORKSPACE_FILES_PATH, request, RESPONSE_LIMIT, false);
+    }
+
+    @Override
     public CompletionStage<Map<String, Object>> workspaceGit(Map<String, Object> request) {
         return post(WORKSPACE_GIT_PATH, request, WORKSPACE_GIT_RESPONSE_LIMIT, true);
     }
@@ -133,6 +139,11 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, A
             if (status != 200) {
                 if (workspaceGit) {
                     throw workspaceGitFailure(status, response.body());
+                }
+                if (WORKSPACE_FILES_PATH.equals(path) && (status == 404 || status == 405 || status == 501
+                        || status == 409 && "workspace_files_unsupported".equals(extractErrorCode(response.body().bytes())))) {
+                    throw new RuntimeBrokerException(409, "workspace_files_unsupported",
+                            "External file preview is not supported.", false);
                 }
                 // Only 408/429/5xx are retryable; every other non-200 (3xx, 4xx) is a permanent answer.
                 throw failure(status, status == 408 || status == 429 || status >= 500);
