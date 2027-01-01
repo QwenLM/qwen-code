@@ -270,6 +270,34 @@ describe('ChatContextHeader', () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
+  it('uses environmentLabel for the toggle button tooltip and accessible name', () => {
+    const view = mount({ environmentLabel: 'Session tasks' });
+    const button = view.querySelector<HTMLButtonElement>(
+      '[data-web-shell-environment-toggle]',
+    )!;
+    expect(button.getAttribute('aria-label')).toBe('Session tasks');
+    expect(button.getAttribute('title')).toBe('Session tasks');
+  });
+
+  it('uses environmentLabel for the compact menu item', async () => {
+    const view = mount({
+      compactActions: true,
+      environmentLabel: 'Session tasks',
+    });
+    const trigger = view.querySelector<HTMLButtonElement>(
+      '[aria-label="More actions"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const menuItem = document.querySelector<HTMLElement>(
+      '[role="menuitem"][data-web-shell-environment-toggle]',
+    );
+    expect(menuItem?.textContent).toBe('Session tasks');
+  });
+
   it('opens context usage independently of token usage', () => {
     const onOpenContextUsage = vi.fn();
     const onOpenTokenUsage = vi.fn();
