@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { toolCallIdContext } from '../utils/promptIdContext.js';
 import { describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type {
@@ -100,12 +101,15 @@ describe('CreateSubSessionTool (0.x child) — managed workspace targets', () =>
       await confirmation.onConfirm(ToolConfirmationOutcome.ProceedOnce);
     }
 
-    const result = await invocation.execute(new AbortController().signal);
+    const result = await toolCallIdContext.run('call-1', () =>
+      invocation.execute(new AbortController().signal),
+    );
     expect(spawner).toHaveBeenCalledWith(
       expect.objectContaining({
         workspace: 'managed:ws_alpha',
         workspaceGeneration: GEN,
         completion: 'first-turn',
+        idempotencyKey: 'call-1',
       }),
     );
     const display = String(result.returnDisplay);

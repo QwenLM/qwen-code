@@ -45,8 +45,9 @@ function makeClient(
     path: string,
     body: Record<string, unknown>,
     headers: Headers,
+    signal?: AbortSignal | null,
   ) => Response | Promise<Response>,
-  extra?: { reconnectDelaysMs?: number[]; createAttemptToken?: () => string },
+  extra?: { reconnectDelaysMs?: number[] },
 ) {
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -61,6 +62,7 @@ function makeClient(
         url.pathname.replace('/api/agent/web-shell/v1', ''),
         body,
         new Headers(init?.headers),
+        init?.signal,
       );
     },
   );
@@ -73,7 +75,6 @@ function makeClient(
     productScope: 'managed-local-default',
     mutationRetryDelayMs: 0,
     reconnectDelaysMs: extra?.reconnectDelaysMs ?? [1],
-    createAttemptToken: extra?.createAttemptToken ?? (() => 'attempt-1'),
     fetch: fetchMock,
   });
 }
@@ -84,6 +85,7 @@ function makeHarness(
     callerMode?: string;
     canNotify?: boolean;
     firstTurnTimeoutMs?: number;
+    idleMs?: number;
   },
 ) {
   const started: unknown[] = [];
@@ -105,8 +107,10 @@ function makeHarness(
     started: (task) => void started.push(task),
     waiting: (w) => void waiting.push(w),
     tracking: (t) => void tracking.push(t),
-    settled: (status, result, lostContact) =>
-      void settled.push({ status, result, lostContact }),
+    settled: (status, result, lostContact, _, notification) => {
+      settled.push({ status, result, lostContact });
+      if (notification) pending.push(notification);
+    },
     pendingNotification: (n) => void pending.push(n),
     notificationDelivered: (n) => void delivered.push(n),
   };
@@ -115,7 +119,8 @@ function makeHarness(
   const delegate = createManagedSubSessionDelegate({
     managedLocal,
     callerWorkspaceId: 'ws-caller',
-    notifySentCompletion: false,
+    sentModeDrainTimeoutMs: opts?.idleMs ?? 5000,
+    hasOutgoing: () => started.length > 0,
     firstTurnTimeoutMs: opts?.firstTurnTimeoutMs ?? 5_000,
     stopSignal: ac.signal,
     checkCaller: () => ({
@@ -125,7 +130,7 @@ function makeHarness(
     }),
     assertMayDelegate: async () => undefined,
     readApprovalMode: async () => ({
-      mode: opts?.callerMode ?? 'auto-edit',
+      mode: opts && 'callerMode' in opts ? opts.callerMode : 'auto-edit',
       canAcceptBackgroundNotifications: opts?.canNotify ?? true,
       assertCurrent: () => undefined,
     }),
@@ -159,6 +164,285 @@ function makeHarness(
     activeSlots: () => slots,
   };
 }
+
+const resyncFrame =
+  'event:agent.session.resync_required\ndata:{"type":"agent.session.resync_required","sessionId":"ms_1","replayFloorSequence":5,"snapshotThroughSequence":6,"action":"reload_snapshot"}\n\n';
+const event = (
+  sequence: number,
+  type: string,
+  data: Record<string, unknown> = {},
+) =>
+  'data:' + JSON.stringify({ sequence, turnId: 'mt_1', type, data }) + '\n\n';
+
+function launchFixture(
+  handler: Parameters<typeof makeClient>[0],
+  opts?: Parameters<typeof makeHarness>[1],
+) {
+  const client = makeClient((path, body, headers, signal) => {
+    if (path === '/workspaces/get') return jsonRes({ workspaceId: 'ws' });
+    if (path === '/session-options/query')
+      return jsonRes({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+      });
+    return handler(path, body, headers, signal);
+  });
+  const h = makeHarness(client, opts);
+  const run = (overrides: Partial<CreateSubSessionInfo> = {}) =>
+    h.delegate.run(
+      {
+        callerSessionId: 'parent',
+        workspace: 'managed:ws',
+        workspaceGeneration: client.gen('ws'),
+        completion: 'sent',
+        prompt: 'look',
+        ...overrides,
+      },
+      false,
+      h.report,
+    );
+  return { ...h, run };
+}
+
+const admission = { sessionId: 'ms_1', turnId: 'mt_1' };
+
+describe('Managed turn tracking', () => {
+  it('reuses the key after ambiguous failures but separates intentional calls', async () => {
+    const keys: string[] = [];
+    const h = launchFixture((_path, body) => {
+      keys.push(String(body['idempotencyKey']));
+      return jsonRes({}, 503);
+    });
+    for (const key of ['call-1', 'call-1', 'call-2']) {
+      await expect(h.run({ idempotencyKey: key })).rejects.toThrow();
+    }
+    expect(keys).toHaveLength(6);
+    expect(new Set(keys.slice(0, 4)).size).toBe(1);
+    expect(keys[4]).not.toBe(keys[0]);
+    expect(h.activeSlots()).toBe(0);
+  });
+
+  it('does not register or notify twice for a replayed admission', async () => {
+    let creates = 0;
+    const h = launchFixture((path) => {
+      if (path === '/sessions/create')
+        return jsonRes({ ...admission, replayed: ++creates > 1 });
+      if (path === '/events/stream')
+        return sseRes([event(1, 'turn.completed')]);
+      return jsonRes({ coveredSequence: 1 });
+    });
+    const args = { idempotencyKey: 'call-1' };
+    const first = await h.run(args);
+    await Promise.all(h.background);
+    expect(await h.run(args)).toEqual(first);
+    await Promise.all(h.background);
+    expect(h.started).toHaveLength(1);
+    expect(h.pending).toHaveLength(1);
+    expect(h.activeSlots()).toBe(0);
+  });
+
+  it.each([true, false])(
+    'bounds repeated Java resync requests, failing snapshot = %s',
+    async (failing) => {
+      let streams = 0;
+      const h = launchFixture((path) => {
+        if (path === '/sessions/create') return jsonRes(admission);
+        if (path === '/events/stream') {
+          streams++;
+          return sseRes([resyncFrame]);
+        }
+        if (path === '/transcript/query' && failing) return jsonRes({}, 503);
+        return jsonRes({ coveredSequence: 0 });
+      });
+      await h.run();
+      await Promise.all(h.background);
+      expect(streams).toBe(failing ? 2 : 9);
+      expect(h.settled).toMatchObject([
+        { status: 'interrupted', lostContact: true },
+      ]);
+      expect(h.pending).toEqual([]);
+      expect(h.delivered).toEqual([]);
+      expect(h.activeSlots()).toBe(0);
+    },
+  );
+
+  it('preserves the terminal failure code even after a full output buffer', async () => {
+    const h = launchFixture((path) =>
+      path === '/sessions/create'
+        ? jsonRes(admission)
+        : sseRes([
+            event(1, 'item.output_text.delta', { text: 'x'.repeat(32000) }),
+            event(2, 'turn.failed', {
+              code: 'workspace_unavailable',
+              message: 'worker disconnected',
+            }),
+          ]),
+    );
+    const result = await h.run({ completion: 'first-turn' });
+    expect(result).toMatchObject({
+      stopReason: 'error',
+      result: expect.stringContaining(
+        'workspace_unavailable: worker disconnected',
+      ),
+    });
+    expect(h.settled[0]?.status).toBe('failed');
+    expect(h.settled[0]?.result?.length).toBeLessThanOrEqual(32000);
+  });
+
+  it('ends heartbeat-only tracking after two idle windows without cancelling the turn', async () => {
+    const h = launchFixture(
+      (path, _body, _headers, signal) => {
+        if (path === '/sessions/create') return jsonRes(admission);
+        return sseRes(
+          [':keepalive\n\n'],
+          new Promise<void>((resolve) =>
+            signal?.addEventListener('abort', () => resolve()),
+          ),
+        );
+      },
+      { idleMs: 15 },
+    );
+    await h.run();
+    await Promise.all(h.background);
+    expect(h.tracking).toContain('no-progress');
+    expect(h.settled).toMatchObject([
+      { status: 'interrupted', lostContact: true },
+    ]);
+    expect(h.activeSlots()).toBe(0);
+    expect(h.delivered).toEqual([]);
+  });
+
+  it('suspends the budget while an action awaits input and rearms it afterwards', async () => {
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const h = launchFixture(
+      (path, _body, _headers, signal) => {
+        if (path === '/sessions/create') return jsonRes(admission);
+        return new Response(
+          new ReadableStream({
+            async start(c) {
+              const push = (seq: number, state: string) =>
+                c.enqueue(
+                  new TextEncoder().encode(
+                    event(seq, 'action.updated', { actionId: 'a', state }),
+                  ),
+                );
+              push(1, 'requested');
+              await gate;
+              push(2, 'resolved');
+              signal?.addEventListener('abort', () => c.close());
+            },
+          }),
+        );
+      },
+      { idleMs: 15 },
+    );
+    await h.run();
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    expect(h.waiting).toEqual([true]);
+    expect(h.tracking).not.toContain('no-progress');
+    resume();
+    await Promise.all(h.background);
+    expect(h.waiting).toEqual([true, false]);
+    expect(h.activeSlots()).toBe(0);
+  });
+
+  it('does not skip deltas when the session is ahead of the projection or replace complete output with a prefix', async () => {
+    const cursors: unknown[] = [];
+    const h = launchFixture((path, body) => {
+      if (path === '/sessions/create') return jsonRes(admission);
+      if (path === '/events/stream') {
+        cursors.push(body['afterSequence']);
+        if (cursors.length <= 3) return sseRes([]);
+        return sseRes([
+          event(2, 'item.output_text.delta', { text: 'duplicate' }),
+          event(3, 'item.output_text.delta', { text: 'world' }),
+          event(4, 'turn.completed'),
+        ]);
+      }
+      if (path === '/sessions/get')
+        return jsonRes({
+          lastSequence: 4,
+          activeTurn: { turnId: 'mt_1', status: 'completed' },
+        });
+      return jsonRes({
+        coveredSequence: 2,
+        lastSequence: 4,
+        items: [
+          {
+            turnId: 'mt_1',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Hello ' }],
+          },
+        ],
+      });
+    });
+    const result = await h.run({ completion: 'first-turn' });
+    expect(cursors).toEqual([0, 2, 2, 2]);
+    expect(result).toMatchObject({
+      stopReason: 'end_turn',
+      result: 'Hello world',
+    });
+    expect(h.settled[0]?.result).toBe('Hello world');
+  });
+
+  it.each([false, true])(
+    'uses the 32k UTF-16 budget, snapshot = %s',
+    async (snapshot) => {
+      const text = 'x'.repeat(31998) + '🙂end';
+      const h = launchFixture((path) => {
+        if (path === '/sessions/create') return jsonRes(admission);
+        if (path === '/events/stream')
+          return sseRes([
+            event(1, 'item.output_text.delta', {
+              text: snapshot ? 'partial' : text,
+            }),
+            event(2, 'turn.completed'),
+          ]);
+        return jsonRes(
+          snapshot
+            ? {
+                coveredSequence: 2,
+                items: [
+                  {
+                    turnId: 'mt_1',
+                    role: 'assistant',
+                    content: [{ type: 'output_text', text }],
+                  },
+                ],
+              }
+            : {},
+        );
+      });
+      expect(await h.run({ completion: 'first-turn' })).toMatchObject({
+        result: 'x'.repeat(31998) + '…',
+      });
+    },
+  );
+
+  it.each([
+    [{ callerMode: 'plan' }, {}, /Plan mode/],
+    [{ callerMode: undefined }, {}, /Missing caller/],
+    [{ callerMode: 'default' }, { requiresYolo: true }, /One-time approval/],
+    [
+      { callerMode: 'default' },
+      { requiresAutoMode: true },
+      /One-time approval/,
+    ],
+    [{ canNotify: false }, {}, /background notifications/],
+  ] as const)(
+    'checks caller approval and notification capability (%o, %o)',
+    async (opts, args, reason) => {
+      const post = vi.fn(() => jsonRes({}));
+      const h = launchFixture(post, opts);
+      await expect(h.run(args)).rejects.toThrow(reason);
+      expect(post).not.toHaveBeenCalled();
+      expect(h.activeSlots()).toBe(0);
+    },
+  );
+});
 
 describe('managed-local-sub-session approval lattice & web options', () => {
   it('enforces monotonic non-escalating approval intersection and follow-up guard', () => {
@@ -251,6 +535,7 @@ describe('managed-local-sub-session lifecycle & guards', () => {
       }
       if (path === '/transcript/query') {
         return jsonRes({
+          coveredSequence: 5,
           items: [
             {
               turnId: 'mt_1',
@@ -381,6 +666,9 @@ describe('managed-local-sub-session lifecycle & guards', () => {
     );
 
     existingApproval = 'default';
+    await expect(
+      h.delegate.resolve('caller-1', 'managed:ws_alpha', undefined, 'ms_1'),
+    ).resolves.toMatchObject({ managedApprovalMode: 'default' });
     const res = await h.delegate.run(baseInfo, false, h.report);
     await Promise.all(h.background);
     expect(submitted?.['sessionId']).toBe('ms_1');
@@ -389,6 +677,10 @@ describe('managed-local-sub-session lifecycle & guards', () => {
       managedTurnId: 'mt_2',
       result: 'Follow-up ok',
     });
+    await h.delegate.run({ ...baseInfo, completion: 'sent' }, false, h.report);
+    await Promise.all(h.background);
+    expect(h.pending).toHaveLength(1);
+    expect(h.delivered[0]?.modelText).toContain('Follow-up ok');
   });
 
   it('handles sent + notifyOnCompletion (masking prompt-derived label in persisted copy), SSE resync_required, cancelTask, and first-turn timeout', async () => {
@@ -396,6 +688,7 @@ describe('managed-local-sub-session lifecycle & guards', () => {
     const streamGate = new Promise<void>((r) => {
       releaseStream = r;
     });
+    const cancelBodies: unknown[] = [];
     let cancelKey = '';
     let streamCount = 0;
 
@@ -417,6 +710,7 @@ describe('managed-local-sub-session lifecycle & guards', () => {
         return jsonRes({ sessionId: 'ms_100', turnId: 'mt_100' });
       }
       if (path === '/turns/cancel') {
+        cancelBodies.push(_body);
         cancelKey = headers.get('idempotency-key') ?? '';
         return jsonRes({});
       }
@@ -456,7 +750,7 @@ describe('managed-local-sub-session lifecycle & guards', () => {
           );
         }
         return sseRes([
-          'event: resync_required\ndata: {"code":"resync_required"}\n\n',
+          'event:agent.session.resync_required\ndata:{"type":"agent.session.resync_required","sessionId":"ms_100","action":"reload_snapshot"}\n\n',
         ]);
       }
       return jsonRes({});
@@ -484,7 +778,16 @@ describe('managed-local-sub-session lifecycle & guards', () => {
       result: 'Partial',
     });
     expect(client.hasActiveTask('ms_100:mt_100')).toBe(true);
+    expect(cancelBodies).toEqual([]);
     expect(await client.cancelTask('ms_100:mt_100')).toBe(true);
+    expect(cancelBodies).toEqual([
+      {
+        requestId: expect.any(String),
+        sessionId: 'ms_100',
+        turnId: 'mt_100',
+        idempotencyKey: cancelKey,
+      },
+    ]);
     expect(cancelKey).toMatch(/^dw1:x:[0-9a-f]{32}$/);
     releaseStream();
     await Promise.all(h1.background);

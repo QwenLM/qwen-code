@@ -136,6 +136,7 @@ import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
 import { PlanSubSessionApprovals } from './plan-sub-session.js';
 import {
   assertValidManagedWorkspaceSelector,
+  parseManagedSubSessionKey,
   parseCompletionNotice,
   parseWorktreeStack,
 } from './sub-session-launch-params.js';
@@ -1979,7 +1980,13 @@ export class BridgeClient implements Client {
       if (daemon !== undefined && !isDaemonLinkName(daemon)) {
         throw RequestError.invalidParams(undefined, 'Invalid daemon link name');
       }
-      assertValidManagedWorkspaceSelector(workspace, daemon);
+      const sessionId = params['sessionId'];
+      assertValidManagedWorkspaceSelector(workspace, daemon, sessionId);
+      if (sessionId !== undefined) {
+        return {
+          ...(await resolve(callerSessionId, workspace, daemon, sessionId)),
+        };
+      }
       return { ...(await resolve(callerSessionId, workspace, daemon)) };
     }
     if (
@@ -2913,6 +2920,7 @@ export class BridgeClient implements Client {
       ...stack,
       completion,
       ...notice,
+      ...parseManagedSubSessionKey(params),
       ...(typeof model === 'string' ? { model } : {}),
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),

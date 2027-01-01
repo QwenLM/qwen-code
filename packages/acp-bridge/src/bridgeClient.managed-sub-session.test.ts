@@ -146,6 +146,20 @@ describe('BridgeClient — managed sub-session delegation', () => {
       managedApprovalMode: 'default',
     });
 
+    await client.extMethod(
+      SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace,
+      {
+        callerSessionId: 'caller-1',
+        workspace: 'managed:ws_alpha',
+        sessionId: 'ms_1',
+      },
+    );
+    expect(resolve).toHaveBeenLastCalledWith(
+      'caller-1',
+      'managed:ws_alpha',
+      undefined,
+      'ms_1',
+    );
     const result = await client.extMethod(
       SERVE_CONTROL_EXT_METHODS.createSubSession,
       {
@@ -154,7 +168,11 @@ describe('BridgeClient — managed sub-session delegation', () => {
         completion: 'first-turn',
         workspace: 'managed:ws_alpha',
         workspaceGeneration: GEN,
+        idempotencyKey: 'call-1',
       },
+    );
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: 'call-1' }),
     );
     expect(result).toEqual({
       sessionId: 'ms_1',

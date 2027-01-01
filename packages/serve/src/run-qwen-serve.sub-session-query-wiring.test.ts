@@ -157,10 +157,19 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
         mode: 'http-bridge',
         workspace: [primary, secondary],
         token: 'query-wiring-token',
+        requireAuth: true,
         serveWebShell: false,
       },
       {
         preheatBridge: false,
+        managedLocalWeb: {
+          javaUrl: 'http://127.0.0.1:18080',
+          signingKey: 'test',
+          tenantId: 'tenant',
+          actorId: 'actor',
+          agentId: 'qwen-code',
+          productScope: 'local',
+        },
         daemonLogBaseDir: path.join(root, 'debug'),
       },
     );
@@ -227,6 +236,10 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
       );
       for (const cwd of [primary, secondary, tertiary]) {
         const options = launcherOptions.get(canonicalizeWorkspace(cwd));
+        expect(options?.managedLocal?.available).toBe(true);
+        expect(options?.managedLocal).toBe(
+          launcherOptions.get(canonicalizeWorkspace(primary))?.managedLocal,
+        );
         expect(typeof options?.restoreColdWorktreeSession).toBe('function');
         expect(typeof options?.isRecoveryReady).toBe('function');
         expect(options?.isRecoveryReady?.()).toBe(true);

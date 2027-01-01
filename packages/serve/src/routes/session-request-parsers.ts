@@ -12,6 +12,10 @@
  */
 import type { Request, Response } from 'express';
 import {
+  isManagedSubSessionKey,
+  parseManagedSubSessionWorkspace,
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
+import {
   APPROVAL_MODES,
   type ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
@@ -39,7 +43,7 @@ import { parseClientIdHeader } from '../server/request-helpers.js';
 export function parseSubSessionWorkspace(
   body: Record<string, unknown>,
   res: Response,
-): { daemon?: string; workspace?: string } | null {
+): { daemon?: string; workspace?: string; idempotencyKey?: string } | null {
   const daemon = body['daemon'];
   if (
     daemon !== undefined &&
@@ -52,6 +56,21 @@ export function parseSubSessionWorkspace(
     return null;
   }
   const workspace = body['workspace'];
+  const idempotencyKey = body['idempotencyKey'];
+  if (
+    idempotencyKey !== undefined &&
+    (!isManagedSubSessionKey(idempotencyKey) ||
+      typeof workspace !== 'string' ||
+      !parseManagedSubSessionWorkspace(workspace.trim()) ||
+      daemon !== undefined)
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_idempotency_key',
+      error:
+        'Expected a Managed target and 1-256 visible ASCII characters for idempotencyKey',
+    });
+    return null;
+  }
   if (daemon === undefined && workspace === undefined) return {};
   if (
     typeof workspace !== 'string' ||
@@ -66,6 +85,7 @@ export function parseSubSessionWorkspace(
     });
     return null;
   }
+  if (idempotencyKey !== undefined) return { workspace, idempotencyKey };
   return daemon === undefined ? { workspace } : { daemon, workspace };
 }
 

@@ -106,6 +106,8 @@ export type CreateSubSessionParams = {
   workspace?: string;
   /** The one that the `workspace` resolved to. Required with it. */
   workspaceGeneration?: string;
+  /** Stable across retries of one Managed delegation. */
+  idempotencyKey?: string;
   /** A linked daemon to run it on; `workspace` names a workspace there. */
   daemon?: string;
   /** Revalidate YOLO because the calling tool skipped one-time approval. */
@@ -147,6 +149,8 @@ export interface CreateSubSessionResult {
 }
 
 export type ResolveSubSessionWorkspaceParams = {
+  /** Existing Managed session whose approval mode will apply. */
+  sessionId?: string;
   callerSessionId: string;
   workspace: string;
   daemon?: string;

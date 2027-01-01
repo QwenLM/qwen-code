@@ -55,6 +55,7 @@ import {
   sentCompletionStatus,
   sentMessageRecord,
   subSessionName,
+  MAX_RESULT_CHARS,
   truncateUtf16,
 } from './sub-session-completion-notification.js';
 import {
@@ -279,9 +280,6 @@ const SENT_COMPLETION_DELIVERY_MAX_RETRY_MS = 30_000;
  * winning would skip the transcript cleanup below entirely. */
 const ROLLBACK_CLOSE_WATCHDOG_SLACK_MS = 5_000;
 
-/** Cap on returned first-turn text so a runaway sub-session can't flood the
- * caller's context. Excess is dropped with a truncation marker. */
-const MAX_RESULT_CHARS = 32_000;
 const MAX_QUERY_RESULTS = 128;
 const MAX_QUERY_RESULT_CHARS = 8_000;
 
@@ -331,6 +329,7 @@ export interface SubSessionLauncher {
 
 /** A person's send: the open session is the caller. */
 export interface PersonSubSessionRequest {
+  idempotencyKey?: string;
   callerSessionId: string;
   prompt: string;
   daemon?: string;
@@ -3668,9 +3667,15 @@ export function createSubSessionLauncher(
     callerSessionId,
     workspace,
     daemon,
+    sessionId,
   ) => {
     if (isManagedWorkspaceSelector(workspace)) {
-      return managedDelegate.resolve(callerSessionId, workspace, daemon);
+      return managedDelegate.resolve(
+        callerSessionId,
+        workspace,
+        daemon,
+        sessionId,
+      );
     }
     if (daemon !== undefined) {
       const { bridge, caller } = checkCaller(callerSessionId);
@@ -4275,7 +4280,9 @@ export function createSubSessionLauncher(
   const managedDelegate = createManagedSubSessionDelegate({
     managedLocal,
     callerWorkspaceId: workspaceId,
-    notifySentCompletion,
+    sentModeDrainTimeoutMs,
+    hasOutgoing: (callerId, taskId) =>
+      listOutgoing(callerId).some((t) => t.id === taskId),
     firstTurnTimeoutMs,
     stopSignal: stopAc.signal,
     checkCaller,
@@ -4814,6 +4821,9 @@ export function createSubSessionLauncher(
         prompt,
         completion: 'sent',
         callerSessionId,
+        ...(request.idempotencyKey
+          ? { idempotencyKey: request.idempotencyKey }
+          : {}),
         ...(daemon !== undefined ? { daemon } : {}),
         ...(workspace !== undefined ? { workspace, workspaceGeneration } : {}),
         ...(sessionId !== undefined ? { sessionId } : {}),

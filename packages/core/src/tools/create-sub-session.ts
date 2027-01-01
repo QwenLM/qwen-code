@@ -44,7 +44,11 @@ import { buildPermissionCheckContext } from '../core/permission-helpers.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config, SubSessionWorkspaceBinding } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
-import { parseManagedSubSessionWorkspace } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
+import { toolCallIdContext } from '../utils/promptIdContext.js';
+import {
+  INVALID_MANAGED_WORKSPACE,
+  parseManagedSubSessionWorkspace,
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import {
   isValidSubSessionBaseRef,
   MAX_SUB_SESSION_DEPENDENCIES,
@@ -340,12 +344,18 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
     }
     const resolveWorkspace = this.config.getSubSessionWorkspaceResolver();
     if (!resolveWorkspace) throw new Error(DAEMON_ONLY_MESSAGE);
+    const resolve = () =>
+      this.params.sessionId &&
+      parseManagedSubSessionWorkspace(this.params.workspace!.trim())
+        ? resolveWorkspace(
+            this.params.workspace!,
+            this.params.daemon,
+            this.params.sessionId,
+          )
+        : resolveWorkspace(this.params.workspace!, this.params.daemon);
     const destination = abortSignal
-      ? await raceCancellation(
-          () => resolveWorkspace(this.params.workspace!, this.params.daemon),
-          abortSignal,
-        )
-      : await resolveWorkspace(this.params.workspace!, this.params.daemon);
+      ? await raceCancellation(resolve, abortSignal)
+      : await resolve();
     if (destination === CANCELLED) throw abortSignal!.reason;
     abortSignal?.throwIfAborted();
     this.assertWorkspaceAllowed(destination);
@@ -529,6 +539,10 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
                   ? {
                       workspace: this.params.workspace,
                       workspaceGeneration: destination?.workspaceGeneration,
+                      ...(destination?.managedWorkspaceId &&
+                      toolCallIdContext.getStore()
+                        ? { idempotencyKey: toolCallIdContext.getStore() }
+                        : {}),
                       ...(this.params.daemon
                         ? { daemon: this.params.daemon }
                         : {}),
@@ -953,7 +967,7 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         params.workspace.trim(),
       );
       if (managedWorkspaceId === null) {
-        return 'Parameter "workspace" has an invalid managed workspace target. Expected "managed:<workspaceId>" with 1-128 characters from [A-Za-z0-9._:-].';
+        return INVALID_MANAGED_WORKSPACE;
       }
       if (managedWorkspaceId !== undefined && params.daemon !== undefined) {
         return 'Parameter "daemon" cannot be combined with a "managed:" workspace target.';

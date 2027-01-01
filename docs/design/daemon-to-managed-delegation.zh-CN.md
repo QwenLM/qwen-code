@@ -56,7 +56,7 @@ DW1 实际复用当前 `main` 上**三套成熟基础设施**：
 ### 目标
 
 - 允许 `qwen serve --managed` 中的普通 Daemon Session 通过 `create_sub_session` 向同实例 Managed Workspace（包括 `orangepi5plus` / `orangepi6plus` 等 Personal Worker External Workspace）委派任务，同时支持创建新 Managed Session 以及向已有 Managed Session 追加续聊（`sessionId`）。
-- 完整闭合生命周期：`first-turn` 与 `sent`（含 `notifyOnCompletion`）、`list_sub_sessions`、`wait_sub_sessions`（支持本地 Daemon + Managed 混合等待）、幂等重试、待审批 Action 状态感知以及干净的取消/停止语义。
+- 完整闭合生命周期：`first-turn` 与 `sent`（自动通知）、`list_sub_sessions`、`wait_sub_sessions`（支持本地 Daemon + Managed 混合等待）、幂等重试、待审批 Action 状态感知以及干净的取消/停止语义。
 - 贯彻严格信任边界、授权校验、审批不提权与 fail-closed 语义，**绝不静默回退到本地 Daemon Workspace**。
 - 保持两个 `qwen --acp` child（`packages/core` + `packages/cli` 与 `packages/qwen`）行为完全同步。
 
@@ -138,7 +138,7 @@ packages/serve/src/managed-local-sub-session.ts（loopback HMAC 签名）
   └─ 权威输出：POST /api/agent/web-shell/v1/transcript/query（按 turnId 提取 assistant 输出）
   │
   ├─► SubSessionTaskRegistry + sub-session-results.ts（支撑 list_sub_sessions / wait_sub_sessions）
-  └─► deliverSentCompletion（completion === 'sent' && notifyOnCompletion !== false 时回注）
+  └─► deliverSentCompletion（所有确认终态的 sent 任务）
 ```
 
 ## 4. 精确协议与安全契约
@@ -201,29 +201,31 @@ Managed 目标的 `SubSessionWorkspaceBinding.sameWorkspace` 恒为 `false`，�
 | `auto-edit`        | 必须一次性人工确认（`hideAlwaysAllow: true`）                                        | 同上。                                                                                                                                        |
 | `auto`             | 经 L5 自动分类器评审；若命中用户的 `permissions.ask` 规则则仍强制人工确认            | 触发人工确认时同上。                                                                                                                          |
 | `yolo`             | 自动放行；若命中用户的 `permissions.ask` / `permissions.deny` 规则则按规则拦截或确认 | 触发确认时同上。                                                                                                                              |
-| `plan`             | 始终强制一次性人工确认（`requiresUserInteraction() === true`）                       | 明确提示该请求将派发至 Managed Workspace，且目标端审批上限不会超过 `default`。                                                                |
+| `plan`             | 两代子进程和启动器都拒绝模型指定工作区。                                             | 用户仍可通过守护进程直接发送，目标审批上限为 `default`。                                                                                      |
 
 #### 目标侧审批交集与彻底隔离
 
 目标 Managed Session **严格运行在目标 Managed Workspace 自身环境中**：使用目标自己的 Runtime（Personal Worker 或 Hosted Runtime）、自己的工具集（`external-shell/1`、`external-files/1`、`hosted-workspace-shell/1` 等）、自己的工作目录、自己的项目指令（`QWEN.md`、Managed Skills、Managed Extensions）与自己的审批引擎 / Action 队列（`ManagedActionController`）。Mac 本地的目录、本地 MCP、本地 `.qwen/settings.json` 与本地工具权限规则**绝不复制或套用到目标端**。
 
-为了同时保证**不提权**并**尊重目标 Workspace 自身审批策略**，桥接层在创建前调用 `POST /api/agent/web-shell/v1/session-options/query`（`{ agentId, workspaceId }`）取得目标默认模式 `targetDefault`（`approvalMode`）与允许集合 `targetAllowed`（`availableApprovalModes`），然后按 `DelegatedApprovalMode.java` 的单调格计算：
+为了同时保证**不提权**并**尊重目标 Workspace 自身审批策略**，桥接层在创建前调用 `POST /api/agent/web-shell/v1/session-options/query`（`{ agentId, workspaceId }`）取得目标默认模式 `targetDefault`（`approvalMode`）与允许集合 `targetAllowed`（`availableApprovalModes`），按 `resolveManagedDelegatedApprovalMode` 定义的顺序执行。
 
-`default (0) < auto-edit (1) < auto (2) < yolo (3)`（调用方 `plan` 映射为 `default (0)`）。
+`default (0) < auto-edit (1) < auto (2) < yolo (3)`
+
+仅用户直接发送时将 `plan` 映射到 `default`。Managed 会话之间的委派采用独立的 Java 策略。`DelegatedApprovalMode.of` 拒绝 `(auto, auto-edit)` 和 `(default, auto)` 两种组合。DW1 在目标允许的模式中存在符合上限的选项时接受这两种组合。
 
 - **新建 Managed Session 的生效审批模式**：
   1. 计算上限 `capRank = min(rank(callerEffectiveMode), rank(targetDefault))`。
   2. 在 `targetAllowed` 中取满足 `rank <= capRank` 的最高可用模式。
   3. 若 `targetAllowed` 中没有任何模式满足 `rank <= capRank`（例如固定了高于调用方权限的 AgentDefinition），则 **fail closed** 拒绝创建。
-  4. 对 External Workspace 绝不传入 `planMode: true`（源码 `ExternalWorkspaceSessionPolicies.java:94` 实证：外部 profile 传入 `requestedPlanMode: true` 会被拒绝为 `409 workspace_unavailable`）。将调用方 `plan` 映射为 `default` 可保证目标端一切写文件或 Shell 命令均受目标审批拦截。
+  4. 对 External Workspace 绝不传入 `planMode: true`（源码 `ExternalWorkspaceSessionPolicies.java:94` 实证：外部 profile 传入 `requestedPlanMode: true` 会被拒绝为 `409 workspace_unavailable`）。
 - **典型组合示例**：
   - 调用方 `default` + 目标默认 `yolo`（允许 `default, auto-edit, yolo`）→ `default`（严禁提权）。
   - 调用方 `yolo` + 目标默认 `default`（允许 `default, auto-edit, yolo`）→ `default`（严格遵守目标 Workspace 自身配置的审批策略）。
   - 调用方 `yolo` + 目标默认 `auto-edit`（允许 `default, auto-edit`）→ `auto-edit`。
   - 调用方 `auto` + 目标默认 `auto-edit`（允许 `default, auto-edit`）→ `auto-edit`。
-  - 调用方 `plan` + 目标默认 `auto-edit`（允许 `default, auto-edit`）→ `default`。
+  - 用户在 `plan` 模式下直接发送，目标默认 `auto-edit`，允许 `default, auto-edit`，最终选择 `default`。
 - **续聊已有 Managed Session（提供 `sessionId`）**：
-  - 调用 `POST /api/agent/web-shell/v1/session-approval/query` 读取目标已有会话的 `approvalMode`（`existingMode`）。
+  - 解析目标时和实际提交前都校验会话所属工作区，并通过 `POST /api/agent/web-shell/v1/session-approval/query` 读取当前 `approvalMode`（`existingMode`）。
   - 若 `rank(existingMode) > rank(callerEffectiveMode)`，**fail closed 拒绝**（与 `#23436` Slice 2 一致：低权限调用方绝不能向高权限已有会话注入 Prompt 绕过审批）。
   - 通过后调用 `POST /api/agent/web-shell/v1/turns/submit`，不篡改目标会话既有审批配置。
 - **目标端等待审批（Pending Action）**：当目标 Managed Session 因需要审批或提问产生待处理 Action（由 SSE 事件与 `actions/query` 感知）时，Daemon 桥接层将任务置为 `waitingForInput: true` 并暂停空闲/无进展超时计时器（与 `create-sub-session.ts` 处理本地 `permission_request` 的逻辑对齐），用户可在 Web Shell 中直接进入该 Managed Session 完成审批。
@@ -234,11 +236,13 @@ Managed 目标的 `SubSessionWorkspaceBinding.sameWorkspace` 恒为 `false`，�
 
 所有会改变 Java 控制面状态的写请求均携带确定性 `Idempotency-Key`（严格满足 `SAFE_IDEMPOTENCY_KEY_RE`，长度 `<= 128` 的可见 ASCII 字符）：
 
-- **创建会话**：`dw1:c:<sha256_hex_32(daemonWorkspaceHash + '\0' + callerSessionId + '\0' + callKey)>`
-- **提交续聊 Turn**：`dw1:t:<sha256_hex_32(daemonWorkspaceHash + '\0' + callerSessionId + '\0' + callKey)>`
+- **创建会话**：`dw1:c:<sha256_hex_32(daemonWorkspaceHash + '\0' + callerSessionId + '\0' + source + '\0' + callKey)>`
+- **提交续聊 Turn**：`dw1:t:<sha256_hex_32(daemonWorkspaceHash + '\0' + callerSessionId + '\0' + source + '\0' + callKey)>`
 - **取消 Turn**：`dw1:x:<sha256_hex_32(managedSessionId + '\0' + managedTurnId)>`
 
-其中 `callKey` 在工具调用场景为 ACP `toolUseId`，在 `POST /session/:id/sub-sessions` 场景为请求级标识（或调用方传入的幂等键）。若 loopback 发生超时或瞬断重试，Java `AgentSessionAdmissions` 按 `(tenantId, actorId, idempotencyKey)` 与 `requestDigest` 原子重放原 `sessionId` 与 `turnId`（`replayed: true`），绝不重复创建会话或第二轮 Turn；若同键不同内容，Java 返回 `409 idempotency_conflict`，桥接层直接 fail closed。
+来源 `source` 为 `tool` 或 `person`。工具委派时，两代 ACP 子进程都将工具调用 ID 作为 `idempotencyKey`。用户直接发送时，`POST /session/:id/sub-sessions` 接受 1–256 个可见 ASCII 字符的可选 `idempotencyKey`。同一操作重试时复用该键。未提供标识时，守护进程生成的 UUID 仅在本次请求和传输重试中复用。相同提示词的独立调用仍然分开执行。
+
+Java 对同一键和载荷重放原有会话与回合。载荷冲突返回 `409 idempotency_conflict`。调用方任务列表中已有的任务重放时，启动器避免重复登记或通知。
 
 #### 2. 创建、SSE 跟踪、结果提取与完成模式
 
@@ -248,20 +252,20 @@ Managed 目标的 `SubSessionWorkspaceBinding.sameWorkspace` 恒为 `false`，�
    - 收到 `202`（`WebShellAdmission`，含 `sessionId`、`turnId`）后，立即写入 `SubSessionTaskRegistry`（持久化 `managedWorkspaceId` 与 `managedTurnId`）并触发 `outgoingChanged`。
 2. **SSE 跟踪与终态对账**：
    - 打开 `POST /api/agent/web-shell/v1/events/stream`（`{ sessionId, afterSequence: 0 }`），按 `event.turnId === managedTurnId` 过滤 `WebShellEvent`：
-     - 输出与工具进展事件（`item.output_text.delta` 等）重置空闲超时预算（`SENT_MODE_DRAIN_TIMEOUT_MS = 30 min`）。
-     - 待处理 Action 事件（并在连接/重连时用 `POST /api/agent/web-shell/v1/actions/query` 对齐）切换 `waitingForInput: true/false` 并暂停/恢复空闲计时器。
-     - 收到终态事件 `turn.completed` / `turn.failed` / `turn.cancelled` 时关闭流并触发权威结果提取。
-   - **断线重连与兜底对账**：若 SSE 在终态前断开，携带最后已见 `sequence` 有界退避重连；收到 `WebShellResyncRequired` 或重连预算耗尽时，调用 `POST /api/agent/web-shell/v1/sessions/get` 与 `POST /api/agent/web-shell/v1/transcript/query` 对账终态，确保不因漏事件而永久悬挂。
+     - 新事件重置空闲预算（`SENT_MODE_DRAIN_TIMEOUT_MS`，30 分钟）。心跳和重复事件不重置预算。第一个窗口无进展时标记 `no-progress`，第二个窗口仍无进展时中止跟踪并释放名额，远端回合继续执行。
+     - 待处理 Action 暂停空闲计时并置 `waitingForInput`。重连时通过 `actions/query` 核对。
+     - 确认 `turn.completed`、`turn.failed` 或 `turn.cancelled` 后结束跟踪。
+   - 断线或收到 `agent.session.resync_required` 时通过 `sessions/get` 和 `transcript/query` 对账。会话最新序号可能领先，游标仅按已消费事件或投影覆盖范围推进。重连失败次数有上限，无进展时最多连续尝试八次重同步。
 3. **权威结果文本提取**：
-   - 通过 `POST /api/agent/web-shell/v1/transcript/query` 提取 `managedTurnId` 下最后一条 `assistant` item 的 `output_text` 内容段（与 Java `JdbcChildResultRelayStore.terminalResultText` 语义一致）；仅当 transcript 查询瞬时失败时回退到流式累积的 `item.output_text.delta` 文本。
+   - 通过 `POST /api/agent/web-shell/v1/transcript/query` 提取 `managedTurnId` 下最后一条 `assistant` item 的 `output_text` 内容段（与 Java `JdbcChildResultRelayStore.terminalResultText` 语义一致）。若投影落后于终态，重试读取一次。仍落后或读取失败时保留流式输出。
    - 沿用现有 Daemon 截断上限：`first-turn` 返回上限 `MAX_RESULT_CHARS = 32_000`，`wait_sub_sessions` 结果缓存上限 `MAX_QUERY_RESULT_CHARS = 8_000`（存入 `sub-session-results.ts`）。
    - 状态映射：
      - `turn.completed` → 任务 `status: 'completed'`、`stopReason: 'end_turn'`
      - `turn.cancelled` → 任务 `status: 'cancelled'`、`stopReason: 'cancelled'`
      - `turn.failed` → 任务 `status: 'failed'`、`stopReason: 'error'`（在摘要中保留 `workspace_unavailable` 等 Java 失败码）
-4. **`first-turn` 与 `sent` + `notifyOnCompletion`**：
-   - `first-turn`（默认）：阻塞等待目标首轮 Turn 结束，受 `FIRST_TURN_TIMEOUT_MS`（5 分钟）上限约束；超时返回 `{ sessionId, workspaceCwd, managedWorkspaceId, managedWorkspaceDisplayName, managedTurnId, result: partialText, stopReason: 'timeout' }`，同时不杀掉远端运行中的 Managed Turn，后台继续跟踪直至终态落盘。
-   - `sent`：Java 返回 `202` 准入后立即返回 `stopReason: 'sent'`；后台 SSE 跟踪到终态后持久化结果、更新 `SubSessionTaskRegistry`，并在 `notifyOnCompletion !== false` 时复用既有 `deliverSentCompletion`（含持久化待投递重试队列）向调用方普通 Daemon Session 投递完成通知并唤醒父会话。
+4. **完成与通知**
+   - `first-turn` 最多等待五分钟。超时后返回部分结果、`stopReason: 'timeout'`、会话、任务和 Managed 标识，继续在后台跟踪。
+   - `sent` 准入后立即返回会话、任务和 Managed 标识。新建和续聊在确认终态后都会自动调用 `deliverSentCompletion`。实时投递前，将待投递通知与任务结果一并持久化。失联时记录 `interrupted`，跳过完成通知。
 
 #### 3. `list_sub_sessions` 与 `wait_sub_sessions` 集成
 
@@ -286,13 +290,13 @@ Managed 目标的 `SubSessionWorkspaceBinding.sameWorkspace` 恒为 `false`，�
 
 ### 4.5 降级语义与双 Child 对称性
 
-| 场景                                                                                             | 精确降级行为                                                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 未启用 `--managed`（`deps.managedLocalWeb === undefined`）                                       | 原有本地 `create_sub_session`、`list_sub_sessions`、`wait_sub_sessions` 与 `daemon-link` 行为 100% 不变、零额外开销。若传入 `workspace: "managed:..."`，立即 fail closed 提示未开启 `--managed`，绝不回退本地解析。 |
-| Java 控制面不可达 / 超时 / 5xx                                                                   | 仅本次 Managed 调用 fail closed，返回 `managed_service_unavailable` 或 `managed_service_timeout`；不影响本地工作区，不回退本地。                                                                                    |
-| Managed 后端版本过旧（缺少 `workspaces/get` 或 `session-options/query`，返回 `404`/`405`/`501`） | 明确报版本不兼容并 fail closed；绝不跳过审批选项校验或猜测审批模式。                                                                                                                                                |
-| Personal Worker 离线（`pw_*`）                                                                   | 预检在建会话前 fail closed；运行中断连映射为 `status: 'failed'` 并保留 Java 的 `workspace_unavailable` 错误码。                                                                                                     |
-| 双 `qwen --acp` child 对称（`packages/core`+`packages/cli` ↔ `packages/qwen`）                  | 两端共享 `@qwen-code/acp-protocol/child/families/sub-sessions.js`，切片 1 同 PR 同步更新确认弹窗、参数互斥校验与非 `qwen-session://` 展示，杜绝行为漂移。                                                           |
+| 场景                                                                            | 精确降级行为                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 未启用 `--managed`（`deps.managedLocalWeb === undefined`）                      | 原有本地 `create_sub_session`、`list_sub_sessions`、`wait_sub_sessions` 与 `daemon-link` 行为 100% 不变、零额外开销。若传入 `workspace: "managed:..."`，立即 fail closed 提示未开启 `--managed`，绝不回退本地解析。 |
+| Java 控制面不可用                                                               | 连接失败返回 `503 control_plane_unreachable`，超时返回 `504 request_timeout`。保留 HTTP 错误状态和 Java 提供的错误码。                                                                                              |
+| 必需的 Java 接口返回错误                                                        | 404 可能表示目标未知或不可访问，405 或 501 可能表示不支持此功能。均拒绝请求，禁止回退到本地工作区。                                                                                                                 |
+| Personal Worker 不可用                                                          | 预检发现 `worker_workspace_unavailable` 或 `worker_node_offline` 时返回 409，`worker_gateway_unavailable` 返回 503。确认回合失败时保留 Java 错误码。                                                                |
+| 双 `qwen --acp` child 对称（`packages/core`+`packages/cli` ↔ `packages/qwen`） | 两端共享 `@qwen-code/acp-protocol/child/families/sub-sessions.js`，切片 1 同 PR 同步更新确认弹窗、参数互斥校验与非 `qwen-session://` 展示，杜绝行为漂移。                                                           |
 
 ## 5. 切片拆解与治理门禁约束
 
@@ -305,7 +309,7 @@ Managed 目标的 `SubSessionWorkspaceBinding.sameWorkspace` 恒为 `false`，�
    - `packages/serve/src/create-sub-session.ts` 当前 **4,967 行**（距离 5,000 行硬红线仅剩 33 行）。
    - `packages/serve/src/run-qwen-serve.ts` 当前 **12,463 行**（已超 5,000 行硬红线，`HARD_MAX_NET_GROWTH = 30`）。
    - `packages/serve/src/routes/session.ts` 当前 **11,255 行**（已超 5,000 行硬红线，`HARD_MAX_NET_GROWTH = 30`）。
-   - 因此所有 Managed 委派核心实现**必须**独立落入新建同级模块（`managed-local-sub-session.ts`），确保上述每个既有大文件的净增严格 `<= 25` 行。
+   - Managed 委派和 HTTP/SSE 客户端分别置于独立的同级模块，上述三个启动和路由文件的净增各自不超过 25 行。
 3. **测试文件规模红线**：新建单测按主题拆分为独立 sibling 文件并保持每个文件 `< 1,000` 行（`create-sub-session.managed.test.ts`、`managed-local-sub-session.test.ts`、`managed-local-sub-session-client.test.ts`）。
 
 ### 5.2 三个可独立评审的 PR 切片
@@ -318,23 +322,23 @@ Managed 目标的 `SubSessionWorkspaceBinding.sameWorkspace` 恒为 `false`，�
 
 ## 6. 切片 1 详细实现规格
 
-### 6.1 精确文件清单
+### 6.1 实现文件
 
-| 文件                                                                                                                                                                                                                                                         | 变更类型                  | 规模与棘轮约束说明                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/acp-protocol/src/child/sub-session-limits.ts`                                                                                                                                                                                                      | 修改（~16 行）            | 导出跨包唯一 `managed:<workspaceId>` 解析器 `MANAGED_SUB_SESSION_WORKSPACE_PREFIX` 与 `parseManagedSubSessionWorkspace`。                                                                                                                                                                                         |
-| `packages/acp-protocol/src/child/families/sub-sessions.ts` 与 `packages/core/src/config/sub-session-spawner.ts`                                                                                                                                              | 修改（~18 / ~12 行）      | 在 `SubSessionWorkspaceBinding`、`CreateSubSessionResult` 与 `OutgoingSubSessionTaskState` 增加可选 `managedWorkspaceId`、`managedWorkspaceDisplayName`、`managedApprovalMode`、`managedTurnId`，并保持 `protocol-core-parity` 严格一致。                                                                         |
-| `packages/sdk-typescript/src/daemon/types.ts`                                                                                                                                                                                                                | 修改（+3 行）             | 在 `DaemonSubSessionSendResult` 增加可选 `managedWorkspaceId`、`managedWorkspaceDisplayName`、`managedTurnId`。                                                                                                                                                                                                   |
-| `packages/acp-bridge/src/sub-session-launch-params.ts` 与 `packages/acp-bridge/src/bridgeClient.ts`                                                                                                                                                          | 修改（+18 / +14 行）      | 校验 `managed:<workspaceId>` 并拒绝 `managed:` 与 `daemon` 混用；在 `resolveSubSessionWorkspace` 与 `createSubSession` 透传托管字段。                                                                                                                                                                             |
-| `packages/core/src/tools/create-sub-session.ts`                                                                                                                                                                                                              | 修改（~32 净行）          | 0.x child：按 `managedWorkspaceId` 与 `managedApprovalMode` 渲染确认弹窗，拒绝非法 `managed:` 及与 `daemon` 混用，托管结果不输出本地 `qwen-session://` 链接。                                                                                                                                                     |
-| `packages/qwen/src/acp/daemon-sub-sessions.ts`                                                                                                                                                                                                               | 修改（~42 净行）          | 新 child 与 0.x child 保持参数校验、权限检查文案、RPC 响应解析与结果展示完全对称。                                                                                                                                                                                                                                |
-| `packages/serve/src/managed-local-sub-session.ts`                                                                                                                                                                                                            | **新建（`<= 650` 行）**   | 统一的 loopback HMAC HTTP + SSE 客户端与委派协调模块（`createManagedLocalSubSessionClient`、`createManagedLocalSubSessionCoordinatorFromWebOptions`、`createManagedSubSessionDelegate`）：确定性 `dw1:{c,t,x}:*` 幂等键、`pw_*` 在线/排空预检、密钥脱敏、审批交集、续聊防提权、SSE 重同步与等待态、`cancelTask`。 |
-| `packages/serve/src/sub-session-task-registry.ts` 与 `sub-session-completion-notification.ts`                                                                                                                                                                | 修改                      | 通过 `pickManagedTaskFields` 持久化读写可选 `managedWorkspaceId`、`managedWorkspaceDisplayName`、`managedTurnId`；在 `buildSentCompletionPair` / `buildSentCompletionNotification` 上扩展可选 `ManagedCompletionMeta`，避免重复实现通知拼装。                                                                     |
-| `packages/serve/src/create-sub-session.ts`                                                                                                                                                                                                                   | 修改（**净增 `+8` 行**）  | 在 `CreateSubSessionLauncherOptions` 增加可选 `managedLocal?: ManagedLocalSubSessionBridge`；导出 `OutgoingReport`；在 `resolveDestination`、`launchAs`、`launchForPerson` 入口拦截 `managed:` 前缀（未配置时 fail closed）。                                                                                     |
-| `packages/serve/src/run-qwen-serve.ts`                                                                                                                                                                                                                       | 修改（**净增 `+9` 行**）  | 动态导入并在单人 `deps.managedLocalWeb` 存在时构造共享 `managedLocalSubSessions`（`--managed-only`/`--team` 禁用），传入全部 3 处 `createSubSessionLauncher`。                                                                                                                                                    |
-| `packages/serve/src/routes/session.ts`                                                                                                                                                                                                                       | 修改（**净增 `+20` 行**） | `GET /session/:id/tasks?includeSubSessions=true` 增设 opt-in 参数 `includeManagedSubSessions=true` 过滤 Managed 任务行；`POST /session/:id/sub-sessions` 的 `202` 响应透传 `managedWorkspaceId`、`managedWorkspaceDisplayName`、`managedTurnId`。                                                                 |
-| `packages/serve/src/managed-local-sub-session-client.test.ts`、`managed-local-sub-session.test.ts`、`create-sub-session.managed.test.ts`                                                                                                                     | **新建**                  | 覆盖签名、重试幂等、`pw_*` 预检、密钥脱敏、SSE 重同步、审批格、续聊防提权、超时、取消、混合等待、未开 `--managed` 降级与未受信任调用方拦截。                                                                                                                                                                      |
-| `packages/acp-bridge/src/bridgeClient.managed-sub-session.test.ts`、`packages/core/src/tools/create-sub-session.managed.test.ts`、`packages/qwen/src/acp/daemon-sub-sessions.managed.test.ts`、`packages/serve/src/server.session-metadata-topology.test.ts` | **新建 / 修改**           | 覆盖桥接转发与校验、0.x child 与 `packages/qwen` child 对称性及 `routes/session.ts` 的 `includeManagedSubSessions` / `202` 响应测试。                                                                                                                                                                             |
+| 文件                                                                                                                                                                                                                                                         | 变更类型        | 规模与棘轮约束说明                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/acp-protocol/src/child/sub-session-limits.ts`                                                                                                                                                                                                      | 修改            | 导出跨包唯一 `managed:<workspaceId>` 解析器 `MANAGED_SUB_SESSION_WORKSPACE_PREFIX` 与 `parseManagedSubSessionWorkspace`。                                                                                                                                                                                         |
+| `packages/acp-protocol/src/child/families/sub-sessions.ts` 与 `packages/core/src/config/sub-session-spawner.ts`                                                                                                                                              | 修改            | 在 `SubSessionWorkspaceBinding`、`CreateSubSessionResult` 与 `OutgoingSubSessionTaskState` 增加可选 `managedWorkspaceId`、`managedWorkspaceDisplayName`、`managedApprovalMode`、`managedTurnId`，并保持 `protocol-core-parity` 严格一致。                                                                         |
+| `packages/sdk-typescript/src/daemon/`                                                                                                                                                                                                                        | 修改            | 支持 Managed 任务元数据、`includeManagedSubSessions` 和可选的发送幂等键。                                                                                                                                                                                                                                         |
+| `packages/acp-bridge/src/sub-session-launch-params.ts` 与 `packages/acp-bridge/src/{bridgeClient,bridgeOptions}.ts`                                                                                                                                          | 修改            | 校验 `managed:<workspaceId>` 并拒绝 `managed:` 与 `daemon` 混用；在 `resolveSubSessionWorkspace` 与 `createSubSession` 透传托管字段。                                                                                                                                                                             |
+| `packages/core/src/tools/create-sub-session.ts` 与 `packages/cli/src/acp-integration/session/{Session,sub-session-request}.ts`                                                                                                                               | 修改            | 0.x child：按 `managedWorkspaceId` 与 `managedApprovalMode` 渲染确认弹窗，拒绝非法 `managed:` 及与 `daemon` 混用，托管结果不输出本地 `qwen-session://` 链接。                                                                                                                                                     |
+| `packages/qwen/src/acp/daemon-sub-sessions.ts`                                                                                                                                                                                                               | 修改            | 新 child 与 0.x child 保持参数校验、权限检查文案、RPC 响应解析与结果展示完全对称。                                                                                                                                                                                                                                |
+| `packages/serve/src/managed-local-sub-session.ts` 与 `managed-local-sub-session-client.ts`                                                                                                                                                                   | **新建**        | 统一的 loopback HMAC HTTP + SSE 客户端与委派协调模块（`createManagedLocalSubSessionClient`、`createManagedLocalSubSessionCoordinatorFromWebOptions`、`createManagedSubSessionDelegate`）：确定性 `dw1:{c,t,x}:*` 幂等键、`pw_*` 在线/排空预检、密钥脱敏、审批交集、续聊防提权、SSE 重同步与等待态、`cancelTask`。 |
+| `packages/serve/src/sub-session-task-registry.ts` 与 `sub-session-completion-notification.ts`                                                                                                                                                                | 修改            | 通过 `pickManagedTaskFields` 持久化读写可选 `managedWorkspaceId`、`managedWorkspaceDisplayName`、`managedTurnId`；在 `buildSentCompletionPair` / `buildSentCompletionNotification` 上扩展可选 `ManagedCompletionMeta`，避免重复实现通知拼装。                                                                     |
+| `packages/serve/src/create-sub-session.ts`                                                                                                                                                                                                                   | 修改            | 在 `CreateSubSessionLauncherOptions` 增加可选 `managedLocal?: ManagedLocalSubSessionBridge`；导出 `OutgoingReport`；在 `resolveDestination`、`launchAs`、`launchForPerson` 入口拦截 `managed:` 前缀（未配置时 fail closed）。                                                                                     |
+| `packages/serve/src/run-qwen-serve.ts`                                                                                                                                                                                                                       | 修改            | 动态导入并在单人 `deps.managedLocalWeb` 存在时构造共享 `managedLocalSubSessions`（`--managed-only`/`--team` 禁用），传入全部 3 处 `createSubSessionLauncher`。                                                                                                                                                    |
+| `packages/serve/src/routes/{session,session-request-parsers}.ts`                                                                                                                                                                                             | 修改            | `GET /session/:id/tasks?includeSubSessions=true` 增设 opt-in 参数 `includeManagedSubSessions=true` 过滤 Managed 任务行；`POST /session/:id/sub-sessions` 的 `202` 响应透传 `managedWorkspaceId`、`managedWorkspaceDisplayName`、`managedTurnId`。                                                                 |
+| `packages/serve/src/managed-local-sub-session-client.test.ts`、`managed-local-sub-session.test.ts`、`create-sub-session.managed.test.ts`                                                                                                                     | **新建**        | 覆盖签名、重试幂等、`pw_*` 预检、密钥脱敏、SSE 重同步、审批格、续聊防提权、超时、取消、混合等待、未开 `--managed` 降级与未受信任调用方拦截。                                                                                                                                                                      |
+| `packages/acp-bridge/src/bridgeClient.managed-sub-session.test.ts`、`packages/core/src/tools/create-sub-session.managed.test.ts`、`packages/qwen/src/acp/daemon-sub-sessions.managed.test.ts`、`packages/serve/src/server.session-metadata-topology.test.ts` | **新建 / 修改** | 覆盖桥接转发与校验、0.x child 与 `packages/qwen` child 对称性及 `routes/session.ts` 的 `includeManagedSubSessions` / `202` 响应测试。                                                                                                                                                                             |
 
 ### 6.2 核心接口签名（切片 1）
 
@@ -381,6 +385,7 @@ export function createManagedSubSessionDelegate<B = unknown, C = unknown>(
     callerId: string,
     ws: string,
     daemon?: string,
+    sessionId?: string,
   ): Promise<SubSessionWorkspaceBinding>;
   run(
     info: CreateSubSessionInfo,
@@ -411,7 +416,7 @@ export function createManagedSubSessionDelegate<B = unknown, C = unknown>(
 **正向用例**
 
 1. **`first-turn` 新建会话**：在受信任的本地 Daemon Session 中调用 `create_sub_session(workspace: "managed:<workspaceId>", prompt: "...")`。验证目标 Managed Workspace 创建了真实 Managed Session、严格使用目标自身的目录/Runtime/工具执行，并返回最终助手回复及 `managedWorkspaceId`、`managedTurnId`（不输出本地 `qwen-session://` 链接）。
-2. **`sent` + `notifyOnCompletion` + `list_sub_sessions` / `wait_sub_sessions`**：并行以 `sent` 模式发起 1 个本地 Daemon 子会话和 1 个 Managed 子会话；验证两者均出现在 `list_sub_sessions`，`wait_sub_sessions(mode: "all")` 能同时拿到两者结果，且 Managed Turn 完成后父 Daemon Session 收到完成通知。
+2. **`sent` 自动通知与 `list_sub_sessions` / `wait_sub_sessions`**：并行以 `sent` 模式发起 1 个本地 Daemon 子会话和 1 个 Managed 子会话；验证两者均出现在 `list_sub_sessions`，`wait_sub_sessions(mode: "all")` 能同时拿到两者结果，且 Managed Turn 完成后父 Daemon Session 收到完成通知。
 3. **已有会话续聊（`sessionId`）**：携带上一步返回的 `sessionId` 与同一 `workspace: "managed:<workspaceId>"` 再次调用 `create_sub_session`，验证 Java 在原 Managed Session 上提交 Turn 2，不创建第二个会话。
 4. **重试幂等**：模拟 loopback 响应丢包后以相同调用键重放，验证 Java 返回 `replayed: true`，全链路仅创建一个 Managed Session / Turn。
 5. **目标待审批等待态**：在 `default` 模式下触发目标端需要人工审批的 Action，验证 Daemon 侧任务状态切换为 `waitingForInput: true` 且不误触发空闲超时，在目标 Managed Session 批准 Action 后任务正常完成并回传结果。

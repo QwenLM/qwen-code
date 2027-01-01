@@ -15,6 +15,9 @@ import {
   escapeXmlWithinBudget,
 } from '@qwen-code/qwen-code-core/utils/xml.js';
 
+/** Cap on returned first-turn text, shared by local and Managed sessions. */
+export const MAX_RESULT_CHARS = 32_000;
+
 /** Agent-side validation applies to the fully serialized model text. */
 const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
 const SENT_COMPLETION_RESULT_SUFFIX = '</result></task-notification>';

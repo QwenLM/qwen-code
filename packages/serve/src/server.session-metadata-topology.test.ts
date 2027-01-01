@@ -44,6 +44,7 @@ import {
 import type { WorkspaceGenerationGuard } from './workspace-registry.js';
 import type { AddressInfo } from 'node:net';
 import type { SubSessionLauncher } from './create-sub-session.js';
+import { ManagedLocalSubSessionClientError } from './managed-local-sub-session.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 
 describe('createServeApp', () => {
@@ -1868,6 +1869,25 @@ describe('createServeApp session side-task and fork topology', () => {
       });
     });
 
+    it.each([
+      ['worker_node_offline', 409],
+      ['worker_gateway_unavailable', 503],
+      ['request_timeout', 504],
+    ] as const)('reports %s to Managed senders', async (code, status) => {
+      const res = await post(
+        appWithLauncher(async () => {
+          throw new ManagedLocalSubSessionClientError(
+            code,
+            'unavailable',
+            status,
+          );
+        }),
+        { prompt: 'run', workspace: 'managed:pw_1' },
+      );
+      expect(res.status).toBe(status);
+      expect(res.body).toEqual({ code, error: 'unavailable' });
+    });
+
     it('202 forwards managed workspace fields for managed:<workspaceId> targets', async () => {
       const launchForPerson = vi.fn(async () => ({
         sessionId: 'ms_1',
@@ -1879,7 +1899,11 @@ describe('createServeApp session side-task and fork topology', () => {
       const res = await post(appWithLauncher(launchForPerson), {
         prompt: 'run managed',
         workspace: 'managed:ws_alpha',
+        idempotencyKey: 'send-1',
       });
+      expect(launchForPerson).toHaveBeenCalledWith(
+        expect.objectContaining({ idempotencyKey: 'send-1' }),
+      );
       expect(res.status).toBe(202);
       expect(res.body).toEqual({
         sessionId: 'ms_1',
@@ -1892,6 +1916,10 @@ describe('createServeApp session side-task and fork topology', () => {
 
     it.each([
       [{}, 'invalid_sub_session_prompt'],
+      [
+        { prompt: 'p', workspace: 'managed:ws', idempotencyKey: '' },
+        'invalid_sub_session_idempotency_key',
+      ],
       [{ prompt: 'p', daemon: null }, 'invalid_sub_session_daemon'],
       [{ prompt: 'p', daemon: 'bad link' }, 'invalid_sub_session_daemon'],
       [{ prompt: 'p', daemon: 'devbox' }, 'invalid_sub_session_workspace'],

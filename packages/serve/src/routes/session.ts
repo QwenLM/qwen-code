@@ -92,6 +92,10 @@ import {
 } from '../create-sub-session.js';
 import { DaemonLinkError } from '../daemon-link-client.js';
 import {
+  ManagedLocalSubSessionClientError,
+  pickManagedTaskFields,
+} from '../managed-local-sub-session.js';
+import {
   normalizeSessionArtifactListFilter,
   type SessionArtifactInput,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
@@ -5184,6 +5188,12 @@ export function registerSessionRoutes(
               : {}),
           });
         } catch (error) {
+          if (error instanceof ManagedLocalSubSessionClientError) {
+            res
+              .status(error.status ?? 502)
+              .json({ code: error.code, error: error.message });
+            return;
+          }
           if (
             !(error instanceof DaemonLinkError) &&
             !(error instanceof SubSessionLaunchRefusal) &&
@@ -5206,20 +5216,7 @@ export function registerSessionRoutes(
                 workspaceGeneration: result.workspaceGeneration,
               }
             : {}),
-          ...(result.managedWorkspaceId !== undefined
-            ? {
-                managedWorkspaceId: result.managedWorkspaceId,
-                ...(result.managedWorkspaceDisplayName !== undefined
-                  ? {
-                      managedWorkspaceDisplayName:
-                        result.managedWorkspaceDisplayName,
-                    }
-                  : {}),
-                ...(result.managedTurnId !== undefined
-                  ? { managedTurnId: result.managedTurnId }
-                  : {}),
-              }
-            : {}),
+          ...pickManagedTaskFields(result),
           ...(result.workspaceCwd !== undefined
             ? { workspaceCwd: result.workspaceCwd }
             : {}),

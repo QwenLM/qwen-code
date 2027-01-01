@@ -173,6 +173,7 @@ export interface DaemonSessionTasksOptions {
   includeSubSessions?: boolean;
   /** Also list launches on linked daemons; see `daemonLink`. */
   includeRemoteSubSessions?: boolean;
+  includeManagedSubSessions?: boolean;
   /** Include bounded recent event buffers for monitor tasks. */
   includeMonitorEvents?: boolean;
 }
@@ -181,6 +182,8 @@ export function sessionTasksSuffix(opts: DaemonSessionTasksOptions): string {
   const query = new URLSearchParams();
   if (opts.includeSubSessions) {
     query.set('includeSubSessions', 'true');
+    if (opts.includeManagedSubSessions)
+      query.set('includeManagedSubSessions', 'true');
     if (opts.includeRemoteSubSessions) {
       query.set('includeRemoteSubSessions', 'true');
     }

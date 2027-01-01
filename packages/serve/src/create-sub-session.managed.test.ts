@@ -146,6 +146,71 @@ describe('createSubSessionLauncher — Managed workspace delegation (DW1 Slice 1
     ).rejects.toThrow(/--team/i);
   });
 
+  it('sends a person’s Managed prompt only to Java and reports a replay once', async () => {
+    const fake = makeFakeBridge({ approvalModes: { 'parent-1': 'default' } });
+    const keys: string[] = [];
+    const managedLocal = createManagedLocalSubSessionClient({
+      javaUrl: 'http://127.0.0.1:18080',
+      signingKey: SECRET_SIGNING,
+      tenantId: 'tenant',
+      actorId: 'actor',
+      agentId: 'qwen',
+      productScope: 'local',
+      fetch: async (url, init) => {
+        const path = String(url);
+        if (path.endsWith('/workspaces/get'))
+          return Response.json({ workspaceId: 'ws_alpha' });
+        if (path.endsWith('/session-options/query'))
+          return Response.json({
+            approvalMode: 'default',
+            availableApprovalModes: ['default'],
+          });
+        if (path.endsWith('/sessions/create')) {
+          keys.push(new Headers(init?.headers).get('idempotency-key')!);
+          return Response.json({
+            sessionId: 'ms_person',
+            turnId: 'mt_person',
+            replayed: keys.length === 2,
+          });
+        }
+        if (path.endsWith('/events/stream'))
+          return new Response(
+            'data:{"sequence":1,"turnId":"mt_person","type":"turn.completed"}\n\n',
+          );
+        return Response.json({ coveredSequence: 1 });
+      },
+    });
+    const resolveWorkspace = vi.fn(() => {
+      throw new Error('unexpected local lookup');
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      isTrusted: () => true,
+      resolveWorkspace,
+      managedLocal,
+    });
+    try {
+      const req = {
+        callerSessionId: 'parent-1',
+        workspace: 'managed:ws_alpha',
+        prompt: 'look',
+        idempotencyKey: 'send-1',
+      };
+      const first = await launcher.launchForPerson(req);
+      expect(first.managedTurnId).toBe('mt_person');
+      await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+      expect(await launcher.launchForPerson(req)).toEqual(first);
+      expect(launcher.listOutgoing('parent-1')).toHaveLength(1);
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBe(keys[1]);
+      expect(resolveWorkspace).not.toHaveBeenCalled();
+    } finally {
+      await launcher.stop();
+    }
+    expect(fake.notifications).toHaveLength(1);
+  });
+
   it('runs real loopback HTTP + HMAC + SSE mixed local/managed wait_sub_sessions and persists zero secrets on disk', async () => {
     let releaseManaged!: () => void;
     const managedGate = new Promise<void>((r) => {
@@ -265,7 +330,6 @@ describe('createSubSessionLauncher — Managed workspace delegation (DW1 Slice 1
         callerSessionId: 'parent-1',
         prompt: 'managed work',
         completion: 'sent',
-        notifyOnCompletion: true,
         workspace: 'managed:ws_alpha',
         workspaceGeneration: binding.workspaceGeneration,
       });
@@ -320,7 +384,8 @@ describe('createSubSessionLauncher — Managed workspace delegation (DW1 Slice 1
         ),
       ).toBe(true);
 
-      // Verify zero secrets persisted anywhere under runtimeBaseDir.
+      await launcher.stop();
+      // Include state flushed on shutdown.
       const stack = [root];
       while (stack.length > 0) {
         const dir = stack.pop()!;
@@ -334,7 +399,6 @@ describe('createSubSessionLauncher — Managed workspace delegation (DW1 Slice 1
           }
         }
       }
-      await launcher.stop();
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

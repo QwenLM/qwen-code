@@ -108,14 +108,35 @@ describe('DaemonSubSessionsPlugin (packages/qwen child) — managed workspace ta
       return {};
     });
 
-    const { byName } = makePlugin({ extMethod, approvalMode: 'default' });
+    const { plugin, byName } = makePlugin({
+      extMethod,
+      approvalMode: 'default',
+    });
     const tool = byName.get(CREATE_SUB_SESSION_TOOL_NAME)!;
 
-    const firstTurn = await tool.build({
+    const input = {
       prompt: 'build project',
       workspace: 'managed:ws_alpha',
-      completion: 'first-turn',
-    }).executeWithContext!(makeCtx());
+      completion: 'first-turn' as const,
+    };
+    const ctx = { ...makeCtx(), callId: 'call-1' };
+    const invocation = tool.build(input);
+    await invocation.validateBeforePermission!(ctx);
+    const checker = plugin.getToolCheckers().get(CREATE_SUB_SESSION_TOOL_NAME)!;
+    const verdict = await checker.check(input, {} as never);
+    expect(verdict).toMatchObject({
+      reason: {
+        message: expect.stringMatching(
+          /ws_alpha.*Alpha Workspace.*approval mode default/,
+        ),
+      },
+    });
+    const firstTurn = await invocation.executeWithContext!(ctx);
+    expect(extMethod).toHaveBeenCalledTimes(2);
+    expect(extMethod).toHaveBeenLastCalledWith(
+      SERVE_CONTROL_EXT_METHODS.createSubSession,
+      expect.objectContaining({ idempotencyKey: 'call-1' }),
+    );
     expect(firstTurn.error).toBeUndefined();
     expect(String(firstTurn.llmContent)).toContain('managed output ok');
     expect(String(firstTurn.llmContent)).toContain('Alpha Workspace');

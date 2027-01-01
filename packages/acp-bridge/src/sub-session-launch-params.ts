@@ -5,7 +5,11 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
-import { parseManagedSubSessionWorkspace } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
+import {
+  INVALID_MANAGED_WORKSPACE,
+  isManagedSubSessionKey,
+  parseManagedSubSessionWorkspace,
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -119,16 +123,37 @@ export function parseCompletionNotice(
   return { notifyOnCompletion };
 }
 
+export function parseManagedSubSessionKey(params: Record<string, unknown>) {
+  const key = params['idempotencyKey'];
+  if (key === undefined) return {};
+  const ws = params['workspace'];
+  if (
+    typeof ws !== 'string' ||
+    !parseManagedSubSessionWorkspace(ws.trim()) ||
+    !isManagedSubSessionKey(key)
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid Managed delegation idempotencyKey',
+    );
+  }
+  return { idempotencyKey: key };
+}
+
 export function assertValidManagedWorkspaceSelector(
   workspace: string,
   daemon: unknown,
-): void {
+  sessionId?: unknown,
+): asserts sessionId is string | undefined {
   const id = parseManagedSubSessionWorkspace(workspace.trim());
   if (id === null)
-    throw RequestError.invalidParams(
-      undefined,
-      'Invalid managed workspace target. Expected "managed:<workspaceId>" with 1-128 characters from [A-Za-z0-9._:-].',
-    );
+    throw RequestError.invalidParams(undefined, INVALID_MANAGED_WORKSPACE);
+  if (
+    sessionId !== undefined &&
+    (!id || !isValidCronTaskRoutingId(sessionId))
+  ) {
+    throw RequestError.invalidParams(undefined, 'Invalid Managed session');
+  }
   if (id !== undefined && daemon !== undefined)
     throw RequestError.invalidParams(
       undefined,

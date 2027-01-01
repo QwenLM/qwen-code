@@ -13,7 +13,7 @@ import {
   extractAssistantTextForTurn,
   findTerminalTurnOutcomeInTranscript,
   ManagedLocalSubSessionClientError,
-} from './managed-local-sub-session.js';
+} from './managed-local-sub-session-client.js';
 
 function expectedHmac(
   method: string,
@@ -202,6 +202,40 @@ describe('managed-local-sub-session client & helpers', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('retries a dropped admission response body with the same key', async () => {
+    const keys: string[] = [];
+    const client = createManagedLocalSubSessionClient(
+      baseOpts(async (_url, init) => {
+        keys.push(new Headers(init?.headers).get('idempotency-key')!);
+        if (keys.length === 1)
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('connection closed'));
+              },
+            }),
+            { status: 202 },
+          );
+        return Response.json({
+          sessionId: 'ms_1',
+          turnId: 'mt_1',
+          replayed: true,
+        });
+      }),
+    );
+    const key = buildManagedIdempotencyKey(
+      'c',
+      'ws',
+      'parent',
+      'tool',
+      'call-1',
+    );
+    await expect(
+      client.post('/sessions/create', { idempotencyKey: key }, undefined, key),
+    ).resolves.toMatchObject({ replayed: true });
+    expect(keys).toEqual([key, key]);
+  });
+
   it('redacts signingKey, managementToken, and operatorToken from HTTP and network errors', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(
@@ -339,7 +373,7 @@ describe('managed-local-sub-session client & helpers', () => {
         ': keepalive\n\n',
         'data: {"sequence":1,"turnId":"mt_1","type":"item.output_text.delta",',
         '"data":{"text":"Hel"}}\r\n\r\n',
-        'event: resync_required\ndata: {"code":"resync_required"}\n\n',
+        'event:agent.session.resync_required\ndata:{"type":"agent.session.resync_required","sessionId":"ms_1","action":"reload_snapshot"}\n\n',
         'data: {"sequenceId":2,"turnId":"mt_1","type":"turn.completed","data":{}}\n\n',
       ]),
     );
@@ -362,12 +396,17 @@ describe('managed-local-sub-session client & helpers', () => {
         {
           turnId: 'mt_1',
           role: 'assistant',
-          content: [{ type: 'output_text', text: 'Hello ' }],
+          lastSequence: 2,
+          content: [{ type: 'output_text', text: 'earlier draft' }],
         },
         {
           turnId: 'mt_1',
           role: 'assistant',
-          content: [{ type: 'output_text', text: 'world' }],
+          lastSequence: 5,
+          content: [
+            { type: 'output_text', text: 'world', lastSequence: 5 },
+            { type: 'output_text', text: 'Hello', lastSequence: 4 },
+          ],
         },
         {
           turnId: 'mt_2',
@@ -385,7 +424,7 @@ describe('managed-local-sub-session client & helpers', () => {
         },
       ],
     };
-    expect(extractAssistantTextForTurn(tx, 'mt_1')).toBe('Hello world');
+    expect(extractAssistantTextForTurn(tx, 'mt_1')).toBe('Hello\nworld');
     expect(findTerminalTurnOutcomeInTranscript(tx, 'mt_1')).toEqual({
       status: 'failed',
       error: 'boom',
