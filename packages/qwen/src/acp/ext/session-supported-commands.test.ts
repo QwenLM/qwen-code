@@ -44,6 +44,8 @@ describe('handleSessionSupportedCommands', () => {
         runSavedArgs: false,
         runSavedBudget: false,
         runScript: false,
+        saveCopy: false,
+        captureRun: false,
         nameOnly: false,
         retryHistorical: false,
       },

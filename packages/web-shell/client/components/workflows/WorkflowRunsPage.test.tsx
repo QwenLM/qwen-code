@@ -786,6 +786,38 @@ describe('WorkflowRunsPage', () => {
     );
   });
 
+  it('closes a remounted draft when an older save completes', async () => {
+    const { container, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    const save = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+    await act(async () => button('Save a copy')!.click());
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    await act(async () => {
+      save.resolve({ changed: true });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-workflow-detail] textarea'),
+      ).toBeNull(),
+    );
+    expect(button('Edit a copy')).toBeDefined();
+  });
+
   it('retires a discarded persisted draft across remount', async () => {
     const { container } = await editSavedWorkflow();
     await fill(

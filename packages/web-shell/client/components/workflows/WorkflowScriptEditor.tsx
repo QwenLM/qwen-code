@@ -259,6 +259,14 @@ export function WorkflowScriptEditor({
   const [state, setState] = useState<
     'idle' | 'pending' | 'stale' | 'failed' | 'saved' | 'taken' | 'unavailable'
   >('idle');
+  const previousDraft = useRef(draft);
+  useEffect(() => {
+    if (original && previousDraft.current && !draft) {
+      setEditing(undefined);
+      setState('idle');
+    }
+    previousDraft.current = draft;
+  }, [draft, original]);
   const hintId = useId();
   const pending = state === 'pending';
   const onBusyChangeRef = useRef(onBusyChange);
