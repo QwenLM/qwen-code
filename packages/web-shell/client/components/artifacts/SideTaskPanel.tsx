@@ -542,6 +542,13 @@ function SideTaskSession({
   useEffect(() => {
     if (draft) draft.childUnavailable = childUnavailable;
   }, [draft, childUnavailable]);
+  useEffect(() => {
+    if (draft?.restore && hasUserInteraction) {
+      draft.restore = undefined;
+      draft.restoreOwner = undefined;
+      draft.restoreInstance = undefined;
+    }
+  }, [draft, hasUserInteraction]);
   if (!connection.sessionId) {
     if (childUnavailable && recoverable) {
       return (
@@ -631,7 +638,13 @@ function SideTaskSession({
       onImageIngestionNotice={onImageIngestionNotice}
       embedded
       sideTaskDraft={
-        restoredEmptySession || editing || draft?.restore ? draft : undefined
+        restore
+          ? connection.status === 'connected' && restoredEmptySession
+            ? draft
+            : undefined
+          : restoredEmptySession || editing
+            ? draft
+            : undefined
       }
       onFirstPromptAdmitted={
         canNameFromFirstPrompt ? nameFromFirstPrompt : undefined

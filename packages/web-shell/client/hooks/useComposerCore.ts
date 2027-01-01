@@ -7578,7 +7578,8 @@ export function useComposerCore(
       onDraftReplacedRef.current?.();
       const savePromptHistory =
         !shellModeRef.current || quoteStateRef.current.length > 0;
-      saveDraftToHistory(savePromptHistory ? 'prompt' : 'shell');
+      if (!options?.suppressHistory)
+        saveDraftToHistory(savePromptHistory ? 'prompt' : 'shell');
       clear();
       const shellMode = shellModeEnabledRef.current;
       if (shellMode) setShellMode(true);

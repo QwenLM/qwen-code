@@ -431,6 +431,7 @@ it('restores a recovered shell-mode handoff through the shell input path', () =>
   mount(draft);
   expect(editorHandle.editShellCommand).toHaveBeenCalledWith('echo hi', {
     focus: false,
+    suppressHistory: true,
   });
   expect(editorHandle.setText).not.toHaveBeenCalled();
   expect(draft.recovered).toBeUndefined();
@@ -675,7 +676,7 @@ it('restores an explicitly edited multiline command as shell input without dispa
   run();
   expect(editor.editShellCommand).toHaveBeenCalledExactlyOnceWith(
     'echo one\necho two',
-    { focus: false },
+    { focus: false, suppressHistory: true },
   );
   expect(editor.setText).not.toHaveBeenCalled();
   expect(options.submit).not.toHaveBeenCalled();
@@ -697,7 +698,7 @@ it('restores shell mode after failed setup and clears it once on accepted shell 
   });
   expect(failed.editor.editShellCommand).toHaveBeenCalledWith(
     'echo one\necho two',
-    { focus: false },
+    { focus: false, suppressHistory: true },
   );
   expect(failed.options.submit).not.toHaveBeenCalled();
   expect(failed.editor.clearText).not.toHaveBeenCalled();

@@ -220,6 +220,7 @@ it('restores an unmounted preparation handoff without resending', async () => {
   });
   expect(editor.editShellCommand).toHaveBeenCalledWith('echo first', {
     focus: false,
+    suppressHistory: true,
   });
   expect(options.draft.preparing).toBe(true);
   view!.unmount();
@@ -229,17 +230,27 @@ it('restores an unmounted preparation handoff without resending', async () => {
   });
   expect(options.draft.pending).toBeUndefined();
   expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBeUndefined();
+  let second: ReturnType<typeof run>;
   await act(async () => {
-    run();
+    second = run();
   });
   expect(editor.editShellCommand).toHaveBeenNthCalledWith(2, 'echo first', {
     focus: false,
+    suppressHistory: true,
   });
   expect(editor.restoreInputAnnotations).toHaveBeenCalledWith([]);
-  expect(options.draft.restore).toBeUndefined();
+  expect(options.draft.restore).toMatchObject({ text: 'echo first' });
   expect(options.draft.pending).toBeUndefined();
   expect(options.draft.preparing).toBe(false);
   expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBeUndefined();
+  second!.unmount();
+  await act(async () => {
+    run();
+  });
+  expect(editor.editShellCommand).toHaveBeenNthCalledWith(3, 'echo first', {
+    focus: false,
+    suppressHistory: true,
+  });
   expect(options.submit).not.toHaveBeenCalled();
   expect(options.actions.setModel).toHaveBeenCalledOnce();
   await act(async () => {

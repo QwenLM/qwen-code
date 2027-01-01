@@ -288,6 +288,62 @@ it('offers recovery for an unmounted preparation restore when the child is unava
   connection.status = previousStatus;
 });
 
+it('keeps an interrupted restore while connecting and recovers after load failure', async () => {
+  const previousSessionId = connection.sessionId;
+  const previousStatus = connection.status;
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connecting';
+  const restore = {
+    sessionId: 'side-session-1',
+    text: 'Waiting restore payload',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  const draft = { restore };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+  expect(draft.restore).toBe(restore);
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(container.textContent).toContain('Waiting restore payload');
+  expect(draft.restore).toBe(restore);
+  connection.sessionId = previousSessionId;
+  connection.status = previousStatus;
+});
+
+it('clears an unused restore once the child has user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+  const draft = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Old restore',
+      choices: {},
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(draft.restore).toBeUndefined();
+});
+
 it.each([false, true])(
   'hands off the draft only to a settled empty child (has user message: %s)',
   async (hasUserMessage) => {

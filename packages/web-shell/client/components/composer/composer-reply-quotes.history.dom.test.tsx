@@ -293,6 +293,32 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       localStorage.removeItem(promptKey);
     }
   });
+  it('skips prompt history when restoring a shell command suppresses history', async () => {
+    const promptKey = getPromptHistoryStorageKey();
+    const quote = replyQuote('q-suppress', 'Suppressed restore excerpt');
+    localStorage.removeItem(promptKey);
+    const h = await mountReplyQuoteHarness({
+      touch: true,
+      sessionId: 'sess-suppress-restore-history',
+    });
+    try {
+      act(() => h.getLatest().handle.addReplyQuote?.(quote));
+      act(() => h.getLatest().setShellMode(true));
+      act(() =>
+        h.getLatest().handle.editShellCommand('echo restored', {
+          focus: false,
+          suppressHistory: true,
+        }),
+      );
+      expect(localStorage.getItem(promptKey)).toBeNull();
+      expect(h.getLatest().handle.getText()).toBe('echo restored');
+      expect(h.getLatest().handle.isShellMode()).toBe(true);
+      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
+    } finally {
+      localStorage.removeItem(promptKey);
+    }
+  });
+
   it('restores inline draft tag decorations and preserves them on prepend', async () => {
     const h = await mountReplyQuoteHarness({
       touch: false,

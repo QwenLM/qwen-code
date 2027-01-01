@@ -150,7 +150,10 @@ export function SideTaskDraft({
         : recovered.text
       : undefined;
     if (shellCommand !== undefined) {
-      instance.editShellCommand(shellCommand, { focus: false });
+      instance.editShellCommand(shellCommand, {
+        focus: false,
+        suppressHistory: true,
+      });
     } else {
       instance.setText(recovered.text, { focus: false });
     }
