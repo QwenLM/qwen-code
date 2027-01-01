@@ -4801,6 +4801,18 @@ describe('extension tests', () => {
       );
     });
 
+    it('lets an immutable reader add and remove a source in a writable registry', async () => {
+      writeMarket(tempWorkspaceDir, 'fixture');
+      vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+      const manager = createExtensionManager();
+      const source = await manager.addSource('./nested/same-market', {
+        cwd: tempWorkspaceDir,
+      });
+      expect(createExtensionManager().getSources()).toEqual([source]);
+      expect(manager.removeSource(source.name)).toBe(true);
+      expect(createExtensionManager().getSources()).toEqual([]);
+    });
+
     it('persists a captured local source absolutely and reopens it from a different root', async () => {
       const rootB = path.join(tempWorkspaceDir, 'b');
       const rootC = path.join(tempWorkspaceDir, 'c');

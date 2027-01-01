@@ -57,6 +57,8 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   'QWEN_CONVERSATIONS_DIR',
   // Project reloads must not replace or relabel an operator container requirement.
   'QWEN_AGENT_EXECUTION_BACKEND',
+  // Lock-free extension reads require a host-provided, fixed snapshot.
+  'QWEN_CODE_IMMUTABLE_EXTENSION_STORE',
   'QWEN_CODE_MCP_APPROVALS_PATH',
   'QWEN_CODE_HOOK_APPROVALS_PATH',
   'QWEN_CODE_TRUSTED_FOLDERS_PATH',
@@ -305,6 +307,15 @@ const PRIVATE_PROVENANCE_ENV_KEYS: ReadonlySet<string> = new Set([
 
 export function isPrivateProvenanceEnvKey(key: string): boolean {
   return PRIVATE_PROVENANCE_ENV_KEYS.has(key.toLowerCase());
+}
+
+// Both startup paths must reject these even in home-scoped dotenv files.
+// Only the host can guarantee the absence of concurrent store writers.
+export function isLaunchOnlyEnvKey(key: string): boolean {
+  return (
+    isPrivateProvenanceEnvKey(key) ||
+    key.toUpperCase() === 'QWEN_CODE_IMMUTABLE_EXTENSION_STORE'
+  );
 }
 
 export const HOME_ENV_BOOTSTRAP_KEYS = [

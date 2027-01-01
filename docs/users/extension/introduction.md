@@ -479,3 +479,17 @@ Qwen Code extensions allow variable substitution in `qwen-extension.json`. This 
 | `${extensionPath}`         | The fully-qualified path of the extension in the user's filesystem e.g., '/Users/username/.qwen/extensions/example-extension'. This will not unwrap symlinks. |
 | `${workspacePath}`         | The fully-qualified path of the current workspace.                                                                                                            |
 | `${/} or ${pathSeparator}` | The path separator (differs per OS).                                                                                                                          |
+
+## Running with an immutable extension store
+
+A host that publishes a fixed set of extensions can set `QWEN_CODE_IMMUTABLE_EXTENSION_STORE=1` before starting Qwen Code. The default remains the writable store. Set this in the launch environment. Settings and dotenv files cannot enable it. For Agent Plugins, set `QWEN_RUNTIME_DIR` to a private writable directory outside the published tree. Plugin data lives under `plugin-data/agent-plugins` there in immutable mode.
+
+1. Use a writable build environment to install extensions, select versions and finish all pending transactions. Close all writers.
+2. Publish the complete extension tree, including versioned artifacts, activation data and store state, as one read-only snapshot. Keep workspace paths consistent with the published bindings.
+3. Start readers with the variable set. To upgrade, prepare a new snapshot separately and restart readers on that generation.
+
+An empty deployment needs no store files. A populated deployment must already have consistent state. Readers reject unfinished transactions and state that needs reconciliation. Installation and changes to store-backed activation require the writable publisher. In a trusted workspace with a writable `.qwen/extensions.json`, readers can enable or disable existing declarations. Clearing a declaration also clears store overrides, so it requires a writable store. A batch combining declarations and store changes is rejected before any declaration is edited.
+
+Readers resolve declared versions without adopting slots or clearing workspace bindings. Preferences and the source registry remain subject to their own filesystem permissions. Changes to those files still require writable locations.
+
+The host must enforce immutability for the lifetime of each reader. Readers do not take writer locks or create turn leases. Never enable this option on a tree shared with a live writer. This setting does not restrict other filesystem operations or sandbox extension code.

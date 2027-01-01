@@ -189,6 +189,13 @@ const STORE_TRANSACTION_DIRS = ['staging', 'rollback', 'transactions'];
 const STORE_FILES = new Set(['state.json', 'state.previous.json', 'lock']);
 // Temporary files left by atomicWriteJSON before publishing its target.
 const JOURNAL_WRITE_LEFTOVER = /^[0-9a-f-]{36}\.json\.[0-9a-f]{12}\.tmp$/;
+function blocksSnapshotRead(entry: Dirent): boolean {
+  return (
+    !entry.isFile() ||
+    (entry.name !== '.DS_Store' && !JOURNAL_WRITE_LEFTOVER.test(entry.name))
+  );
+}
+
 const STATE_WRITE_LEFTOVER = /^state(?:\.previous)?\.json\.[0-9a-f]{12}\.tmp$/;
 
 // Hidden entries do not denote installed artifacts; they include read leases
@@ -857,6 +864,10 @@ export class ExtensionStore {
   private readonly statePath: string;
   private readonly previousStatePath: string;
   private readonly lockPath: string;
+  // Deployment contract: the entire extension tree is an immutable snapshot
+  // for the lifetime of this process. This flag does not enforce OS permissions.
+  readonly immutable =
+    process.env['QWEN_CODE_IMMUTABLE_EXTENSION_STORE'] === '1';
 
   constructor(options: ExtensionStoreOptions = {}) {
     this.extensionsDir =
@@ -965,12 +976,16 @@ export class ExtensionStore {
     );
   }
 
+  get pluginDataBaseDir(): string {
+    return this.immutable ? Storage.getRuntimeBaseDir() : this.storeDir;
+  }
+
   agentPluginDataRoot(extensionId: string): string {
     if (!/^[a-f0-9]{64}$/.test(extensionId)) {
       throw new Error(`Invalid extension id "${extensionId}".`);
     }
     return path.join(
-      this.storeDir,
+      this.pluginDataBaseDir,
       'plugin-data',
       'agent-plugins',
       extensionId,
@@ -1173,10 +1188,33 @@ export class ExtensionStore {
     return parts.join('\n');
   }
 
+  private async withSnapshotRead<T>(read: () => Promise<T>): Promise<T> {
+    if (!this.immutable) return this.withLock(read);
+    try {
+      const journals = await fsp.readdir(
+        path.join(this.storeDir, 'transactions'),
+        { withFileTypes: true },
+      );
+      if (journals.some(blocksSnapshotRead)) {
+        throw new Error('Immutable extension store requires a clean snapshot');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    // A filtered catalog can contain no identities despite installed files.
+    if (
+      !fs.existsSync(this.statePath) &&
+      (await this.inspectEmptiness()).status !== 'empty'
+    ) {
+      throw new Error('Immutable extension store requires initialized state');
+    }
+    return read();
+  }
+
   async ensureInitialized(
     extensions: readonly ExtensionIdentity[],
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.withLock(
+    return await this.withSnapshotRead(
       async () => await this.ensureInitializedUnlocked(extensions),
     );
   }
@@ -1187,7 +1225,7 @@ export class ExtensionStore {
       extensions: readonly ExtensionIdentity[];
     }>,
   ): Promise<{ value: T; snapshot: ExtensionStoreSnapshot }> {
-    return await this.withLock(async () => {
+    return await this.withSnapshotRead(async () => {
       const { value, extensions } = await readArtifacts();
       const snapshot = await this.ensureInitializedUnlocked(extensions);
       return { value, snapshot };
@@ -1227,6 +1265,11 @@ export class ExtensionStore {
       const renamedPolicyNames = new Set<string>();
       const importUnmappedLegacy =
         existing.legacyProjectionHash === projectionHash(legacy);
+      // A writable reader can repair or import legacy data below. An
+      // immutable reader must reject drift before either path runs.
+      if (this.immutable && !importUnmappedLegacy) {
+        throw new Error('Immutable extension store requires reconciliation');
+      }
       let legacyProjectionIsNewer = false;
       // An ID-formula change (e.g. #7568) can leave a primary policy under an
       // old ID. A loaded primary can claim it by name when no loaded artifact
@@ -1417,10 +1460,19 @@ export class ExtensionStore {
         this.updateLegacyProjectionRemainder(existing, remainderSource) ||
         changed;
       if (changed) {
+        if (this.immutable) {
+          throw new Error('Immutable extension store requires reconciliation');
+        }
         existing.generation += 1;
         await this.writeSnapshotUnlocked(existing);
       }
       return existing;
+    }
+    if (this.immutable) {
+      if (extensions.length || Object.keys(legacy).length) {
+        throw new Error('Immutable extension store requires initialized state');
+      }
+      return this.emptySnapshot();
     }
     const policies: Record<string, ExtensionPolicy> = {};
     for (const identity of extensions) {
@@ -1454,8 +1506,15 @@ export class ExtensionStore {
     expectedGeneration: number,
     workspacePath?: string,
   ): Promise<() => Promise<void>> {
-    return this.withLock(async () => {
+    return this.withSnapshotRead(async () => {
       const snapshot = await this.readSnapshotUnlocked();
+      if (this.immutable) {
+        if ((snapshot?.generation ?? 0) !== expectedGeneration) {
+          throw new Error('Extension store generation unavailable');
+        }
+        // There is no writer to notify when the turn is released.
+        return async () => {};
+      }
       const entries = await fsp.readdir(
         path.join(this.storeDir, 'transactions'),
         {
@@ -1466,12 +1525,7 @@ export class ExtensionStore {
       // artifact. A remaining journal (including a quarantined one) can.
       if (
         (snapshot?.generation ?? 0) !== expectedGeneration ||
-        entries.some(
-          (entry) =>
-            !entry.isFile() ||
-            (entry.name !== '.DS_Store' &&
-              !JOURNAL_WRITE_LEFTOVER.test(entry.name)),
-        )
+        entries.some(blocksSnapshotRead)
       ) {
         throw new Error('Extension store generation unavailable');
       }
@@ -1972,7 +2026,7 @@ export class ExtensionStore {
   }
 
   async readSnapshot(): Promise<ExtensionStoreSnapshot> {
-    return await this.withLock(async () => {
+    return await this.withSnapshotRead(async () => {
       const snapshot = await this.readSnapshotUnlocked();
       if (!snapshot) return this.emptySnapshot();
       return snapshot;
@@ -3034,7 +3088,14 @@ export class ExtensionStore {
     }
   }
 
+  assertWritable(): void {
+    if (this.immutable) {
+      throw new Error('Immutable extension store cannot be modified');
+    }
+  }
+
   private async prepareDirectories(): Promise<void> {
+    this.assertWritable();
     await fsp.mkdir(this.extensionsDir, { recursive: true, mode: 0o700 });
     await fsp.mkdir(this.storeDir, { recursive: true, mode: 0o700 });
     const privateDirectories = [

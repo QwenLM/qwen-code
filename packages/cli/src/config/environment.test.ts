@@ -44,6 +44,7 @@ const REMOVED_LOOP_KEYS = [
 ] as const;
 
 const TRACKED_ENV = [
+  'QWEN_CODE_IMMUTABLE_EXTENSION_STORE',
   ...REMOVED_LOOP_KEYS,
   AGENT_EXECUTION_BACKEND_ENV,
   'QWEN_VERIFY_ASSETS_REPO',
@@ -205,6 +206,34 @@ afterEach(() => {
   }
   tmpDirs = [];
 });
+
+it.each(['.env', '.qwen/.env', 'settings.env', 'home'])(
+  'only inherits immutable extension mode from the host, ignoring %s',
+  (source) => {
+    resetEnvironmentTrackingForTesting();
+    const workspace = makeWorkspace();
+    const key = 'QWEN_CODE_IMMUTABLE_EXTENSION_STORE';
+    const settings = testSettings({});
+    if (source === 'settings.env') settings.env = { [key]: '1' };
+    else {
+      const file =
+        source === 'home'
+          ? path.join(os.homedir(), '.qwen', '.env')
+          : path.join(workspace, source);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, key + '=1\n');
+    }
+    loadEnvironment(settings, workspace);
+    expect(process.env[key]).toBeUndefined();
+    reloadEnvironment(settings, workspace, true);
+    expect(process.env[key]).toBeUndefined();
+    for (const value of [undefined, '0', '1']) {
+      const base = { [key]: value };
+      const child = buildRuntimeEnvironment(settings, workspace, base, true);
+      expect(child.effectiveEnv[key]).toBe(value);
+    }
+  },
+);
 
 describe('operator container requirement across environment reload', () => {
   it.each(['load', 'reload', 'snapshot'])(

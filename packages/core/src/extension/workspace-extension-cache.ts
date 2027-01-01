@@ -861,7 +861,7 @@ function watchPortableHookExecutables(
 
 function portablePluginDataMatches(
   extension: Extension,
-  storeDir: string,
+  pluginDataBaseDir: string,
 ): boolean {
   if (extension.format !== 'agent-plugins-v1') return true;
   const expectedDataRoots = new Set<string>();
@@ -877,7 +877,7 @@ function portablePluginDataMatches(
   }
   if (expectedDataRoots.size === 0) return true;
   const currentDataRoot = path.join(
-    storeDir,
+    pluginDataBaseDir,
     'plugin-data',
     'agent-plugins',
     extension.id,
@@ -1381,6 +1381,7 @@ export interface ExtensionManagerSnapshotExportState {
   readonly configDir: string;
   readonly configFilePath: string;
   readonly storeDir: string;
+  readonly pluginDataBaseDir?: string;
   readonly isWorkspaceTrusted: boolean;
   readonly locale: string | undefined;
   readonly enabledExtensionNamesOverride: readonly string[];
@@ -1449,7 +1450,10 @@ export function exportExtensionManagerCacheSnapshot(
         extension.path,
         extension.config.mcpServers,
       ) ||
-        !portablePluginDataMatches(extension, state.storeDir))
+        !portablePluginDataMatches(
+          extension,
+          state.pluginDataBaseDir ?? state.storeDir,
+        ))
     ) {
       return null;
     }
@@ -1525,6 +1529,7 @@ export interface ExtensionManagerSnapshotHydrateTarget {
   readonly workspaceDir: string;
   readonly configDir: string;
   readonly storeDir: string;
+  readonly pluginDataBaseDir?: string;
   readonly versionsDir?: string;
   readonly isWorkspaceTrusted: boolean;
   readonly locale: string | undefined;
@@ -1576,7 +1581,10 @@ export function hydrateExtensionManagerFromCacheSnapshot(
         extension.path,
         extension.config.mcpServers,
       ) ||
-        !portablePluginDataMatches(extension, target.storeDir) ||
+        !portablePluginDataMatches(
+          extension,
+          target.pluginDataBaseDir ?? target.storeDir,
+        ) ||
         !watchPortableHookExecutables(extension.path, new Map()))
     ) {
       return false;

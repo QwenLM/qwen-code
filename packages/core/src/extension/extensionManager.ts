@@ -691,6 +691,13 @@ export class ExtensionManager {
   }
 
   private beginMutation(operation: string): () => void {
+    this.extensionStore.assertWritable();
+    return this.trackMutation(operation);
+  }
+
+  // Preferences, source registration and declaration-only toggles have
+  // independent files. Track invalidation even without a store write.
+  private trackMutation(operation: string): () => void {
     bumpExtensionMutationEpoch();
     const id = ++this.nextMutationId;
     this.emitMutation({ id, phase: 'start', operation });
@@ -864,7 +871,7 @@ export class ExtensionManager {
     ) {
       throw new Error(`Extension with name ${name} does not exist.`);
     }
-    const endMutation = this.beginMutation(
+    const endMutation = this.trackMutation(
       enabled ? 'enableExtension' : 'disableExtension',
     );
     try {
@@ -1382,7 +1389,7 @@ export class ExtensionManager {
       workspacePath,
       this.storeSnapshot,
     );
-    const endMutation = this.beginMutation('setExtensionWorkspaceActivation');
+    const endMutation = this.trackMutation('setExtensionWorkspaceActivation');
     try {
       const snapshot =
         (await this.toggleWorkspaceManifestExtension(
@@ -1411,7 +1418,7 @@ export class ExtensionManager {
     onCommitted?: ExtensionCommitCallback,
     clearOptions?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreMutationResult> {
-    const endMutation = this.beginMutation('setExtensionWorkspaceActivations');
+    const endMutation = this.trackMutation('setExtensionWorkspaceActivations');
     try {
       let { snapshot, updated, storeIdentities } =
         await workspaceManifest.applyWorkspaceManifestBatchActivation({
@@ -1796,7 +1803,7 @@ export class ExtensionManager {
   }
 
   setExtensionScope(name: string, scope: ExtensionScope): void {
-    const endMutation = this.beginMutation('setExtensionScope');
+    const endMutation = this.trackMutation('setExtensionScope');
     try {
       this.preferencesStore.setScope(name, scope);
     } finally {
@@ -1814,7 +1821,7 @@ export class ExtensionManager {
     serverName: string,
     disabled: boolean,
   ): void {
-    const endMutation = this.beginMutation('setMcpServerDisabled');
+    const endMutation = this.trackMutation('setMcpServerDisabled');
     try {
       this.preferencesStore.setMcpServerDisabled(
         extensionName,
@@ -1904,7 +1911,7 @@ export class ExtensionManager {
       );
     }
 
-    const endMutation = this.beginMutation('addSource');
+    const endMutation = this.trackMutation('addSource');
     try {
       const now = new Date().toISOString();
       const entry: ExtensionSource = {
@@ -1923,7 +1930,7 @@ export class ExtensionManager {
   }
 
   removeSource(name: string): boolean {
-    const endMutation = this.beginMutation('removeSource');
+    const endMutation = this.trackMutation('removeSource');
     try {
       const removed = this.sourceRegistryStore.remove(name);
       if (removed) {
@@ -2091,7 +2098,11 @@ export class ExtensionManager {
       nextCache.set(extensionCacheKey(extension), extension);
     });
     this.extensionCache = nextCache;
-    const adopted = await this.markDeclaredSlotsOwned(snapshot);
+    // A reader never prunes or rewrites the published workspace bindings.
+    // Resolve declarations against the fixed generation without adopting them.
+    const adopted = this.extensionStore.immutable
+      ? snapshot
+      : await this.markDeclaredSlotsOwned(snapshot);
     this.applyStoreActivation(adopted);
     if (!this.cacheInitialized) {
       this.runtimeGeneration =
@@ -2286,6 +2297,7 @@ export class ExtensionManager {
       configDir: this.configDir,
       configFilePath: this.configFilePath,
       storeDir: this.extensionStore.storeDir,
+      pluginDataBaseDir: this.extensionStore.pluginDataBaseDir,
       isWorkspaceTrusted: this.isWorkspaceTrusted,
       locale: this.locale,
       enabledExtensionNamesOverride: this.enabledExtensionNamesOverride,
@@ -2305,6 +2317,7 @@ export class ExtensionManager {
         workspaceDir: this.workspaceDir,
         configDir: this.configDir,
         storeDir: this.extensionStore.storeDir,
+        pluginDataBaseDir: this.extensionStore.pluginDataBaseDir,
         versionsDir: this.extensionStore.versionsDir,
         isWorkspaceTrusted: this.isWorkspaceTrusted,
         locale: this.locale,
@@ -3261,6 +3274,7 @@ export class ExtensionManager {
     localSourcePathOverride?: string,
     gitCredential?: RuntimeGitCredential,
   ): Promise<Extension | PreparedExtensionMutation> {
+    this.extensionStore.assertWritable();
     if (localSourcePathOverride && installMetadata.type !== 'local') {
       throw new Error('A local source path requires a local install.');
     }

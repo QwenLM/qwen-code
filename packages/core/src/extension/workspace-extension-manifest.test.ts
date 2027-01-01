@@ -903,6 +903,59 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(catalog.extensions).toEqual([]);
   });
 
+  it('lets an immutable reader toggle declarations but rejects mixed batches before writing', async () => {
+    const { sourcesDir, wsMain, store, makeManager } = await setupHarness();
+    const writer = await makeManager(wsMain);
+    const foo = await install(
+      writer,
+      wsMain,
+      await createLocalSource(sourcesDir, 'foo', '2.0.0'),
+    );
+    await install(
+      writer,
+      wsMain,
+      await createLocalSource(sourcesDir, 'bar', '1.0.0'),
+      'user',
+    );
+    const before = await store.readSnapshot();
+    vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+    const reader = new ExtensionManager({
+      workspaceDir: wsMain,
+      isWorkspaceTrusted: true,
+      extensionStore: new ExtensionStore({
+        extensionsDir: store.extensionsDir,
+        storeDir: store.storeDir,
+        versionsDir: store.versionsDir,
+      }),
+    });
+    await reader.refreshCache();
+    await reader.setExtensionWorkspaceActivation(foo.id, wsMain, 'disabled');
+    expect(declaration(wsMain)?.enabled).toBe(false);
+    await reader.setExtensionWorkspaceActivations(['foo'], wsMain, 'enabled');
+    expect(declaration(wsMain)?.enabled).toBe(true);
+    await reader.disableExtension('foo', SettingScope.Workspace, wsMain);
+    expect(declaration(wsMain)?.enabled).toBe(false);
+    await expect(
+      reader.setExtensionWorkspaceActivations(
+        ['foo', 'bar'],
+        wsMain,
+        'enabled',
+      ),
+    ).rejects.toThrow(/immutable extension store/i);
+    expect(declaration(wsMain)?.enabled).toBe(false);
+    await expect(
+      reader.setExtensionWorkspaceActivations(['foo'], wsMain, 'inherit'),
+    ).rejects.toThrow(/immutable extension store/i);
+    await expect(
+      reader.disableExtension('bar', SettingScope.Workspace, wsMain),
+    ).rejects.toThrow(/immutable extension store/i);
+    await expect(
+      reader.clearExtensionWorkspaceActivation(foo.id, wsMain),
+    ).rejects.toThrow(/immutable extension store/i);
+    expect(declaration(wsMain)?.enabled).toBe(false);
+    expect(await store.readSnapshot()).toEqual(before);
+  });
+
   it.each(['name', 'slot'])('manages declarations by %s', async (method) => {
     const { sourcesDir, wsMain, wsWorktree, makeManager } =
       await setupHarness();

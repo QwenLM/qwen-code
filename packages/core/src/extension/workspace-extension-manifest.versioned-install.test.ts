@@ -219,6 +219,49 @@ describe('ExtensionManager workspace manifest versioned install and lease scopin
     return { sourcesDir, versionsDir, wsMain, wsWorktree, store, makeManager };
   }
 
+  it('loads a declared local version as an immutable reader without adopting it', async () => {
+    const { wsMain, store, makeManager } = await setupHarness();
+    const source = await createLocalSource(wsMain, 'linky', '1.2.3');
+    const installed = await install(
+      await makeManager(wsMain),
+      wsMain,
+      source,
+      'local-only',
+      'link',
+    );
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        linky: {
+          source: { type: 'link', source: './linky-1.2.3' },
+          versionKey: 'link:./linky-1.2.3',
+        },
+      },
+    });
+    const before = await store.readSnapshot();
+    expect(before.extensions[installed.id]?.declarationOwned).toBeFalsy();
+    vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+    try {
+      const reader = new ExtensionManager({
+        workspaceDir: wsMain,
+        isWorkspaceTrusted: true,
+        extensionStore: new ExtensionStore({
+          extensionsDir: store.extensionsDir,
+          versionsDir: store.versionsDir,
+          storeDir: store.storeDir,
+        }),
+      });
+      await reader.refreshCache();
+      expect(
+        reader.getLoadedExtensions().find((e) => e.id === installed.id)
+          ?.isActive,
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(await store.readSnapshot()).toEqual(before);
+  });
+
   it('scopes the sync declaration-ownership write to the target workspace while another workspace holds a turn lease', async () => {
     const { wsMain, wsWorktree, makeManager } = await setupHarness();
     await createLocalSource(wsWorktree, 'linky', '1.2.3');
