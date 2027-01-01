@@ -7,7 +7,6 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import { isPlaceholderVersion } from '../client-version-mismatch';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import {
   formatWorkerGatewayError,
@@ -23,6 +22,11 @@ import {
 import { nodeStatusDotClass } from './compute-nodes/PersonalWorkerWorkspaceBadge';
 import { WorkerResourceSummary } from './compute-nodes/PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
+import {
+  WorkerOutdatedBadge,
+  WorkerVersionNotice,
+  WorkerVersionText,
+} from './compute-nodes/worker-version-badges';
 import {
   createWorkerGatewayClient,
   type ListNodesResult,
@@ -426,13 +430,12 @@ function Workers({
             <ul className="divide-y divide-border rounded-lg border border-border px-4">
               {nodes.map((node) => {
                 const state = resolvePersonalWorkerNodeState(node);
-                const { versionLabel, outdated, tooltip, outdatedNotice } =
-                  describeWorkerNodeVersion(
-                    node,
-                    expectedClientVersion,
-                    workspaceCopy,
-                    state === 'REVOKED',
-                  );
+                const nodeVersion = describeWorkerNodeVersion(
+                  node,
+                  expectedClientVersion,
+                  workspaceCopy,
+                  state === 'REVOKED',
+                );
                 return (
                   <li key={node.nodeId} className="space-y-1 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -452,37 +455,26 @@ function Workers({
                       {node.platform && (
                         <bdi>{formatWorkerPlatform(node.platform)}</bdi>
                       )}
-                      {versionLabel && (
-                        <span
-                          data-testid={`local-worker-node-version-${node.nodeId}`}
-                          title={tooltip}
-                          className="max-w-full font-mono tabular-nums [overflow-wrap:anywhere]"
-                        >
-                          <bdi dir="ltr">{versionLabel}</bdi>
-                        </span>
-                      )}
-                      {outdated && (
-                        <Badge
-                          variant="outline"
-                          data-testid={`local-worker-node-outdated-${node.nodeId}`}
-                          title={tooltip}
-                          className="max-w-full border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
-                        >
-                          {workspaceCopy.versionOutdatedBadge}
-                        </Badge>
-                      )}
+                      <WorkerVersionText
+                        nodeId={node.nodeId}
+                        testIdPrefix="local-worker-node"
+                        version={nodeVersion}
+                      />
+                      <WorkerOutdatedBadge
+                        nodeId={node.nodeId}
+                        testIdPrefix="local-worker-node"
+                        version={nodeVersion}
+                        label={workspaceCopy.versionOutdatedBadge}
+                      />
                       {state !== 'REVOKED' && (
                         <WorkerResourceSummary node={node} showRoot />
                       )}
                     </div>
-                    {outdatedNotice && (
-                      <p
-                        data-testid={`local-worker-node-outdated-hint-${node.nodeId}`}
-                        className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
-                      >
-                        {outdatedNotice}
-                      </p>
-                    )}
+                    <WorkerVersionNotice
+                      nodeId={node.nodeId}
+                      testIdPrefix="local-worker-node"
+                      version={nodeVersion}
+                    />
                   </li>
                 );
               })}

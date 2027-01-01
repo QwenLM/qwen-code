@@ -363,11 +363,7 @@ export function describeWorkerNodeVersion(
     !isRevoked &&
     Boolean(expectedLabel) &&
     isWorkerVersionOutdated(node.clientVersion, expectedClientVersion);
-  const protocolVersion =
-    typeof node.protocolVersion === 'number' &&
-    Number.isFinite(node.protocolVersion)
-      ? node.protocolVersion
-      : 1;
+  const protocolVersion = node.protocolVersion;
   const outdatedNotice =
     outdated && expectedLabel
       ? copy.versionOutdatedTooltip(

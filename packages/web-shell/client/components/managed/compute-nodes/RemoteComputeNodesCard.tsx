@@ -62,6 +62,11 @@ import {
   notifyPersonalWorkerCatalogRefresh,
 } from './personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
+import {
+  WorkerOutdatedBadge,
+  WorkerVersionNotice,
+  WorkerVersionText,
+} from './worker-version-badges';
 
 export interface RemoteComputeNodesCardProps {
   readonly client?: WorkerGatewayClient;
@@ -961,12 +966,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             {alert && <CardAlert>{alert}</CardAlert>}
             {summary}
             {hosts.map((node) => {
-              const { versionLabel, outdated, tooltip, outdatedNotice } =
-                describeWorkerNodeVersion(
-                  node,
-                  expectedClientVersion,
-                  workspaceCopy,
-                );
+              const nodeVersion = describeWorkerNodeVersion(
+                node,
+                expectedClientVersion,
+                workspaceCopy,
+              );
               return (
                 <div key={node.nodeId} className="space-y-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -976,34 +980,24 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                     >
                       {node.displayName} · {node.nodeId}
                     </p>
-                    {versionLabel && (
-                      <span
-                        data-testid={`compute-node-version-${node.nodeId}`}
-                        title={tooltip}
-                        className="max-w-full text-xs font-mono tabular-nums text-muted-foreground [overflow-wrap:anywhere]"
-                      >
-                        <bdi dir="ltr">{versionLabel}</bdi>
-                      </span>
-                    )}
-                    {outdated && (
-                      <Badge
-                        variant="outline"
-                        data-testid={`compute-node-outdated-${node.nodeId}`}
-                        title={tooltip}
-                        className="max-w-full border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
-                      >
-                        {workspaceCopy.versionOutdatedBadge}
-                      </Badge>
-                    )}
+                    <WorkerVersionText
+                      nodeId={node.nodeId}
+                      testIdPrefix="compute-node"
+                      version={nodeVersion}
+                      className="max-w-full text-xs font-mono tabular-nums text-muted-foreground [overflow-wrap:anywhere]"
+                    />
+                    <WorkerOutdatedBadge
+                      nodeId={node.nodeId}
+                      testIdPrefix="compute-node"
+                      version={nodeVersion}
+                      label={workspaceCopy.versionOutdatedBadge}
+                    />
                   </div>
-                  {outdatedNotice && (
-                    <p
-                      data-testid={`compute-node-outdated-hint-${node.nodeId}`}
-                      className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
-                    >
-                      {outdatedNotice}
-                    </p>
-                  )}
+                  <WorkerVersionNotice
+                    nodeId={node.nodeId}
+                    testIdPrefix="compute-node"
+                    version={nodeVersion}
+                  />
                   {renderFleet(node)}
                 </div>
               );
@@ -1098,13 +1092,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   node.capabilities,
                   externalShellEnabled,
                 );
-                const { versionLabel, outdated, tooltip, outdatedNotice } =
-                  describeWorkerNodeVersion(
-                    node,
-                    expectedClientVersion,
-                    workspaceCopy,
-                    isRevoked,
-                  );
+                const nodeVersion = describeWorkerNodeVersion(
+                  node,
+                  expectedClientVersion,
+                  workspaceCopy,
+                  isRevoked,
+                );
 
                 return (
                   <div
@@ -1131,43 +1124,32 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           copy,
                           'data-node-execution-mode',
                         )}
-                        {(node.platform || versionLabel) && (
+                        {(node.platform || nodeVersion.versionLabel) && (
                           <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 text-xs text-muted-foreground">
                             {node.platform && <span>{node.platform}</span>}
-                            {node.platform && versionLabel && (
+                            {node.platform && nodeVersion.versionLabel && (
                               <span aria-hidden="true">·</span>
                             )}
-                            {versionLabel && (
-                              <span
-                                data-testid={`compute-node-version-${node.nodeId}`}
-                                title={tooltip}
-                                className="max-w-full font-mono tabular-nums [overflow-wrap:anywhere]"
-                              >
-                                <bdi dir="ltr">{versionLabel}</bdi>
-                              </span>
-                            )}
+                            <WorkerVersionText
+                              nodeId={node.nodeId}
+                              testIdPrefix="compute-node"
+                              version={nodeVersion}
+                            />
                           </span>
                         )}
-                        {outdated && (
-                          <Badge
-                            variant="outline"
-                            data-testid={`compute-node-outdated-${node.nodeId}`}
-                            title={tooltip}
-                            className="max-w-full border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
-                          >
-                            {workspaceCopy.versionOutdatedBadge}
-                          </Badge>
-                        )}
+                        <WorkerOutdatedBadge
+                          nodeId={node.nodeId}
+                          testIdPrefix="compute-node"
+                          version={nodeVersion}
+                          label={workspaceCopy.versionOutdatedBadge}
+                        />
                       </div>
 
-                      {outdatedNotice && (
-                        <p
-                          data-testid={`compute-node-outdated-hint-${node.nodeId}`}
-                          className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
-                        >
-                          {outdatedNotice}
-                        </p>
-                      )}
+                      <WorkerVersionNotice
+                        nodeId={node.nodeId}
+                        testIdPrefix="compute-node"
+                        version={nodeVersion}
+                      />
 
                       {capacityParts.length > 0 ? (
                         <div
