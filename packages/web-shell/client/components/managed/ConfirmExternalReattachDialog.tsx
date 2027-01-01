@@ -183,8 +183,8 @@ export function ConfirmExternalReattachDialog({
       if (!current) return current;
       if (
         current.code === 'idempotency_conflict' ||
-        current.code === 'invalid_request' ||
-        current.status === 400
+        current.messageKey ===
+          'managed.recovery.externalReattach.error.invalidRequest'
       ) {
         return undefined;
       }

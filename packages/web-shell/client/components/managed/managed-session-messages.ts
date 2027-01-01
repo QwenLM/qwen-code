@@ -159,11 +159,31 @@ const BOUNDARY_SETTLE_TYPES = new Set([
   'tool_requested',
   'tool_started',
   'tool_completed',
-  'tool_result_updated',
   'completed',
   'failed',
   'cancelled',
 ]);
+
+export function latestManagedTurnFailure(
+  events: readonly ManagedAgentSessionEvent[],
+  turnId: string | undefined,
+) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (!BOUNDARY_SETTLE_TYPES.has(event.type)) continue;
+    if (
+      event.type !== 'failed' ||
+      (turnId !== undefined && event.turnId !== turnId)
+    )
+      return undefined;
+    const data = record(event.data);
+    return {
+      code: nonEmptyString(data['code']),
+      errorKind: nonEmptyString(data['errorKind']),
+    };
+  }
+  return undefined;
+}
 
 interface ManagedMessageProjectionState {
   messages: Message[];
@@ -301,7 +321,6 @@ function appendManagedEvents(
       continue;
     if (
       BOUNDARY_SETTLE_TYPES.has(event.type) &&
-      event.type !== 'tool_result_updated' &&
       event.turnId !== currentTurnId
     ) {
       settle();

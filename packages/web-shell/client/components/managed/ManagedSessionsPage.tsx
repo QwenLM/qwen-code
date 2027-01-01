@@ -59,7 +59,11 @@ import {
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import { createManagedMessageProjector } from './managed-session-messages';
+import {
+  createManagedMessageProjector,
+  latestManagedTurnFailure,
+} from './managed-session-messages';
+import { isRetryableTurnErrorKind } from '../../adapters/transcriptToMessages';
 import {
   getManagedClientId,
   managedRequestId,
@@ -1269,12 +1273,24 @@ function ManagedSessionsContent({
   const allowSnapshots = restoreSnapshotsFor(pendingHere);
   const canRestorePending =
     composerVisible && !restoreBusy && !pendingRestoreFailed && !busy;
+  const turnFailure =
+    currentSummary?.phase === 'failed'
+      ? latestManagedTurnFailure(detail.events, currentSummary.activeTurnId)
+      : undefined;
+  const failureCodes = [
+    currentSummary?.failure?.code,
+    turnFailure?.code,
+    turnFailure?.errorKind,
+  ];
+  const turnOutcomeUnknown = failureCodes.some(executionUnknown);
+  const recoveryOutcomeUnknown =
+    recovery.value?.state !== 'ready' &&
+    executionUnknown(recovery.value?.reasonCode);
   const replayBlocked =
     pendingHere?.outcomeUnknown ||
-    executionUnknown(currentSummary?.failure?.code) ||
+    turnOutcomeUnknown ||
     recovery.value?.state === 'awaiting_evidence' ||
-    (recovery.value?.state !== 'ready' &&
-      executionUnknown(recovery.value?.reasonCode));
+    recoveryOutcomeUnknown;
   const canRetryPending =
     !replayBlocked &&
     !pendingAsset(pendingHere) &&
@@ -1434,9 +1450,14 @@ function ManagedSessionsContent({
             : 0
     ];
   }
-  const failureMessage = currentSummary?.failure
-    ? explainFailure(currentSummary.failure.code)
-    : undefined;
+  const executionWarning = recoveryText(
+    'managed.recovery.explanation.awaiting_evidence',
+  );
+  const failureMessage = turnOutcomeUnknown
+    ? executionWarning
+    : currentSummary?.failure
+      ? explainFailure(currentSummary.failure.code)
+      : undefined;
   const currentLifecycleState =
     (sessionId ? lifecycle.states[sessionId] : undefined) ??
     fallbackLifecycleStateFromSummary(summary);
@@ -1447,7 +1468,7 @@ function ManagedSessionsContent({
   const reasonKey =
     recovery.value?.state !== 'ready' &&
     recovery.value?.reasonCode !== 'turn_active' &&
-    !recovery.error
+    (!recovery.error || recoveryOutcomeUnknown)
       ? sessionFailureKey(recovery.value?.reasonCode)
       : undefined;
   const recoveryReason = reasonKey && recoveryText(reasonKey);
@@ -1503,13 +1524,21 @@ function ManagedSessionsContent({
   const httpError =
     submitError instanceof JavaManagedAgentHttpError ? submitError : undefined;
   const submitMessage = submitError
-    ? `${t('chat.failedToSend')}\n${explainFailure(httpError?.code)}`
+    ? [
+        t('chat.failedToSend'),
+        explainFailure(httpError?.code),
+        pendingHere?.outcomeUnknown &&
+          !executionUnknown(httpError?.code) &&
+          executionWarning,
+      ]
+        .filter(Boolean)
+        .join('\n')
     : undefined;
   const requestFailure =
     requestError ??
     (pendingHere && !busy
       ? replayBlocked
-        ? recoveryText('managed.recovery.explanation.awaiting_evidence')
+        ? executionWarning
         : t('managed.uncertain')
       : undefined);
   const baseMessages = useMemo<Message[]>(() => {
@@ -1714,6 +1743,7 @@ function ManagedSessionsContent({
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
     !replayBlocked &&
+    failureCodes.every((kind) => isRetryableTurnErrorKind(kind)) &&
     !pendingHere &&
     !pendingElsewhere &&
     !requestFailure &&

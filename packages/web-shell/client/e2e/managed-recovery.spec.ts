@@ -50,6 +50,7 @@ async function installRecovery(
     reattach?: boolean;
     submitCode?: string;
     reasonCode?: string;
+    failedTurn?: { code: string; summaryCode?: string };
     sessionCount?: number;
     rejectSessionEnded?: boolean;
     onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
@@ -111,7 +112,8 @@ async function installRecovery(
     summary.recovery = {
       state: options.state,
       reasonCode:
-        options.state === 'ready' ? 'ready' : 'recovery_evidence_unavailable',
+        options.reasonCode ??
+        (options.state === 'ready' ? 'ready' : 'recovery_evidence_unavailable'),
       turnId: 't2',
       nextTurnAllowed: options.state === 'ready',
       actions: { recheck: false, cancel: false, continueInNewSession: false },
@@ -179,7 +181,11 @@ async function installRecovery(
       event.type,
     ),
   }));
-  if (options.state) events.splice(3);
+  if (options.failedTurn) {
+    summary.activeTurn!.status = 'failed';
+    summary.activeTurn!.errorCode = options.failedTurn.summaryCode;
+    events[5]!.data = { code: options.failedTurn.code, message: 'Stopped' };
+  } else if (options.state) events.splice(3);
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('**/api/agent/web-shell/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -365,6 +371,16 @@ async function installRecovery(
 test('recovery read failure clears without replay on a narrow screen @smoke', async ({
   page,
 }) => {
+  await checkReadFailure(page);
+});
+
+test('a failed read preserves an unknown outcome from the recovery reason @smoke', async ({
+  page,
+}) => {
+  await checkReadFailure(page, 'operator_required');
+});
+
+async function checkReadFailure(page: Page, state?: 'operator_required') {
   await page.setViewportSize({ width: 360, height: 740 });
   let unavailable = true;
   let reading = false;
@@ -373,6 +389,8 @@ test('recovery read failure clears without replay on a narrow screen @smoke', as
     resume = resolve;
   });
   const scenario = await installRecovery(page, false, {
+    state,
+    reasonCode: state && 'runtime_broker_execution_unknown',
     async onSummaryGet() {
       if (reading) await paused;
       return false;
@@ -402,7 +420,7 @@ test('recovery read failure clears without replay on a narrow screen @smoke', as
   expect(await notice.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );
-  await capture(page, 'p11-read-failed');
+  await capture(page, state ? 'p11-read-unknown' : 'p11-read-failed');
   const healed = page.waitForResponse(
     (response) =>
       response.url().endsWith('/session-recovery/query') && response.ok(),
@@ -414,7 +432,41 @@ test('recovery read failure clears without replay on a narrow screen @smoke', as
   await expect(stream).toContainText('Do not submit it again');
   expect(scenario.writes).toEqual([]);
   expect(scenario.errors).toEqual([]);
-});
+}
+
+for (const failedTurn of [
+  { code: 'loop_detected', summaryCode: 'loop_detected' },
+  { code: 'ssh_runtime_outcome_unknown' },
+  {
+    code: 'runtime_broker_execution_unknown',
+    summaryCode: 'hosted_turn_failed',
+  },
+]) {
+  test(`Ctrl+Y cannot replay a turn stopped by ${failedTurn.code} @smoke`, async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      state: 'ready',
+      failedTurn,
+    });
+    const stream = page.locator('[data-web-shell-message-list]');
+    await expect(stream).toContainText('Apply the checked change');
+    await expect(stream).toContainText(
+      failedTurn.code === 'loop_detected'
+        ? 'Stopped'
+        : 'Do not submit it again',
+    );
+    await expect(stream.getByRole('button', { name: /Ctrl\+Y/ })).toHaveCount(
+      0,
+    );
+    await page.keyboard.press('Control+y');
+    await expect(
+      page.locator('[data-web-shell-composer-editor] .cm-content'),
+    ).toBeEditable();
+    expect(scenario.writes).toEqual([]);
+    expect(scenario.errors).toEqual([]);
+  });
+}
 
 test('recovery evidence controls sending even after Java failure @smoke', async ({
   page,
@@ -1052,20 +1104,29 @@ for (const theme of ['light', 'dark'] as const) {
 test('unknown execution does not offer a replay even after reload @smoke', async ({
   page,
 }) => {
+  await checkBlockedReplay(page, 'ssh_runtime_outcome_unknown');
+});
+
+test('failed storage update after unconfirmed admission blocks replay across reload @smoke', async ({
+  page,
+}) => {
+  await checkBlockedReplay(page, 'test_stop');
+});
+
+async function checkBlockedReplay(page: Page, submitCode: string) {
   const scenario = await installRecovery(page, false, {
     state: 'ready',
-    submitCode: 'ssh_runtime_outcome_unknown',
+    submitCode,
   });
-  await page.evaluate(() => {
+  const storageWrites = await page.evaluateHandle(() => {
     const save = Storage.prototype.setItem;
-    let written = false;
+    const writes = { count: 0 };
     Storage.prototype.setItem = function (key, value) {
-      if (key.startsWith('qwen-managed-pending:')) {
-        if (written) throw new DOMException('Full', 'QuotaExceededError');
-        written = true;
-      }
+      if (key.startsWith('qwen-managed-pending:') && ++writes.count > 1)
+        throw new DOMException('Full', 'QuotaExceededError');
       save.call(this, key, value);
     };
+    return writes;
   });
   await page
     .locator('[data-web-shell-composer-editor] .cm-content')
@@ -1080,6 +1141,11 @@ test('unknown execution does not offer a replay even after reload @smoke', async
         .click();
     }
     await expect(stream).toContainText('Do not submit it again');
+    if (!reload) {
+      expect((await storageWrites.jsonValue()).count).toBe(
+        submitCode === 'test_stop' ? 2 : 1,
+      );
+    }
     await expect(stream.getByRole('button', { name: /Ctrl\+Y/ })).toHaveCount(
       0,
     );
@@ -1088,7 +1154,7 @@ test('unknown execution does not offer a replay even after reload @smoke', async
   }
   expect(scenario.writes).toHaveLength(1);
   expect(scenario.errors).toEqual([]);
-});
+}
 
 test('request failure stays in the message stream on a narrow English screen', async ({
   page,
@@ -1310,14 +1376,28 @@ test('binding change explains reconnect without replaying confirmation @smoke', 
 test('keeps a refused confirmation entry hidden after the dialog closes when refresh fails @smoke', async ({
   page,
 }) => {
+  await checkRefusedConfirmation(page, 403, 'forbidden');
+});
+
+test('an unknown confirmation invalidates the reattach entry even if refresh fails @smoke', async ({
+  page,
+}) => {
+  await checkRefusedConfirmation(page, 503, 'ssh_runtime_outcome_unknown');
+});
+
+async function checkRefusedConfirmation(
+  page: Page,
+  status: number,
+  code: string,
+) {
   let rejected = false;
   const scenario = await installRecovery(page, false, {
     reattach: true,
     onConfirm: async (route) => {
       rejected = true;
       await route.fulfill({
-        status: 403,
-        json: { error: { code: 'forbidden', message: 'Forbidden' } },
+        status,
+        json: { error: { code, message: 'Rejected' } },
       });
       return true;
     },
@@ -1356,4 +1436,4 @@ test('keeps a refused confirmation entry hidden after the dialog closes when ref
     ),
   ).toHaveLength(1);
   expect(scenario.errors).toEqual([]);
-});
+}

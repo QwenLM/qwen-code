@@ -393,7 +393,15 @@ describe('external reattach reason validation and error classification', () => {
       'ssh_runtime_outcome_unknown',
       'managed.recovery.explanation.awaiting_evidence',
       false,
+      true,
       false,
+    ],
+    [
+      400,
+      'runtime_broker_execution_unknown',
+      'managed.recovery.explanation.awaiting_evidence',
+      false,
+      true,
       false,
     ],
     [

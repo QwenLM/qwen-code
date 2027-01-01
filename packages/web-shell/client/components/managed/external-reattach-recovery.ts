@@ -64,6 +64,15 @@ export function classifyExternalReattachError(
       requestId: error.requestId,
       serverMessage: error.serverMessage,
     };
+    if (executionUnknown(error.code)) {
+      return {
+        ...base,
+        messageKey: 'managed.recovery.explanation.awaiting_evidence',
+        retryable: false,
+        shouldRefreshRecovery: true,
+        clearIdempotencyKey: false,
+      };
+    }
     switch (error.code) {
       case 'external_owner_recovery_active_execution':
         return {
@@ -172,10 +181,7 @@ export function classifyExternalReattachError(
         clearIdempotencyKey: false,
       };
     }
-    if (
-      !executionUnknown(error.code) &&
-      (error.status === 429 || error.status >= 500)
-    ) {
+    if (error.status === 429 || error.status >= 500) {
       return {
         ...base,
         messageKey:
