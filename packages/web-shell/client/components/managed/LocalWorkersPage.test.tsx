@@ -46,6 +46,81 @@ function click(host: HTMLElement, label: string) {
   return act(async () => button!.click());
 }
 
+it('shows devices independently from local records and refreshes both', async () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  let failed = false;
+  const request = async (path: string) => {
+    if (path.startsWith('/v1/personal-workers/nodes')) {
+      return failed
+        ? new Response(null, { status: 503 })
+        : Response.json({
+            nodes: [
+              {
+                nodeId: 'n1',
+                displayName: 'Orange',
+                online: true,
+                platform: 'linux',
+                resources: {
+                  arch: 'arm64',
+                  cpuCount: 8,
+                  cpuPercent: 23,
+                  totalMemoryBytes: 8589934592,
+                  sampledAt: new Date().toISOString(),
+                },
+              },
+              { nodeId: 'n2', displayName: 'Laptop', online: false },
+            ],
+          });
+    }
+    return Response.json(
+      workers([
+        {
+          id: '123456789012',
+          pid: 22,
+          state: 'RETIRED',
+          alive: false,
+          version: 3,
+          startedAt: '2026-12-30T00:00:00Z',
+        },
+      ]),
+    );
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <LocalWorkersContext.Provider value={request}>
+            <LocalWorkersPage close={vi.fn()} />
+          </LocalWorkersContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(host.textContent).toContain('Orange在线');
+    expect(host.textContent).toContain('Laptop离线');
+    expect(host.textContent).toContain('我的 Worker');
+    expect(host.textContent).toContain('Linux');
+    expect(host.textContent).toContain('CPU 23%');
+    expect(host.querySelector('details')?.open).toBe(false);
+    expect(host.textContent).toContain('历史记录 · 1');
+    const row = host.querySelector('details details details')!;
+    expect(row.querySelector('summary')?.textContent).toContain(
+      '已结束 · 启动时间',
+    );
+    expect(row.querySelector('summary')?.textContent).not.toContain(
+      '123456789012',
+    );
+    expect(row.textContent).toContain('ID: 123456789012');
+    failed = true;
+    await click(host, '刷新');
+    expect(host.textContent).toContain('Orange');
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(host.textContent).toContain('已结束');
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('groups live records by PID and reports each truncation flag separately', async () => {
   const host = document.createElement('div');
   document.body.append(host);
@@ -80,8 +155,9 @@ it('groups live records by PID and reports each truncation flag separately', asy
     expect(articles[0].textContent).toContain('live-b');
     expect(articles[0].textContent).not.toContain('live-c');
     expect(articles[1].textContent).toContain('live-c');
-    expect(host.querySelector('details')?.textContent).toContain('old');
-    expect(host.querySelector('details')?.textContent).not.toContain('live-a');
+    const inactive = host.querySelector('article:last-of-type + details');
+    expect(inactive?.textContent).toContain('old');
+    expect(inactive?.textContent).not.toContain('live-a');
     const counts = [...host.querySelectorAll('dd')].map((d) => d.textContent);
     expect(counts[0]).toBe('2');
     expect(counts[1]).toBe('4');
@@ -312,8 +388,15 @@ it('does not show a placeholder PID for records that never started', async () =>
         </I18nProvider>,
       ),
     );
-    expect(host.querySelector('details')?.textContent).toContain('LAUNCHING');
-    expect(host.querySelector('details')?.textContent).not.toContain('PID');
+    expect(host.textContent).toContain('Pending starts · 1');
+    expect(host.textContent).not.toContain('History');
+    const groups = [...host.querySelectorAll('details details')];
+    const pending = groups.find((d) =>
+      d.querySelector('summary')?.textContent?.includes('Pending starts'),
+    );
+    expect(pending?.textContent).toContain('Starting');
+    expect(pending?.textContent).not.toContain('LAUNCHING');
+    expect(pending?.textContent).not.toContain('PID');
   } finally {
     act(() => root.unmount());
     host.remove();

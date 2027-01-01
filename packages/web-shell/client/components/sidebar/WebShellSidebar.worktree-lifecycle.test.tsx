@@ -29,6 +29,14 @@ const mocks = createSidebarMocks({
   connection: { capabilities: undefined },
 });
 const { connection, workspace, active } = mocks;
+let mockLivePresence: {
+  state: 'starting' | 'connected';
+  coordinator?: { sessionId?: string; workspaceCwd?: string };
+} | null = null;
+
+vi.mock('../../live/live-presence', () => ({
+  useLivePresence: () => mockLivePresence,
+}));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
@@ -133,6 +141,7 @@ beforeEach(() => {
   root = createRoot(container);
   connection.capabilities = undefined;
   workspace.capabilities = undefined;
+  mockLivePresence = null;
   active.sessions = [];
   active.data = active.sessions;
 });
@@ -166,23 +175,87 @@ describe('sidebar worktree sleep', () => {
     active.data = active.sessions;
   });
 
-  it('navigates to overview without activating the session row', async () => {
+  it('navigates to overview without activating the session row and lets global shortcuts bubble', async () => {
+    const windowKeys: string[] = [];
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      windowKeys.push(event.ctrlKey ? `Ctrl+${event.key}` : event.key);
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    try {
+      renderSidebar();
+      await flushSidebar();
+      const row = sessionRow('Sleeping');
+      expect(row.textContent).toContain('Worktree asleep');
+      const shortcut = sidebarAction('Restore via overview');
+      expect(shortcut.getAttribute('aria-label')).toContain('Sleeping');
+      expect(shortcut.className).toContain('pointer-coarse:min-h-11');
+      act(() => {
+        shortcut.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+        shortcut.dispatchEvent(
+          new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+        );
+        shortcut.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        shortcut.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'b',
+            ctrlKey: true,
+            bubbles: true,
+          }),
+        );
+        click(shortcut);
+      });
+      expect(windowKeys).toEqual(['Escape', 'Ctrl+b']);
+      expect(openSessions).toHaveBeenCalledTimes(1);
+      expect(loadSession).not.toHaveBeenCalled();
+      await act(async () => click(row));
+      expect(loadSession).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', onWindowKeyDown);
+    }
+  });
+
+  it('hides sleeping status while live-starting and omits the shortcut on untrusted rows', async () => {
+    mockLivePresence = {
+      state: 'starting',
+      coordinator: { sessionId: 'sleep', workspaceCwd: '/tmp/project' },
+    };
+    renderSidebar();
+    await flushSidebar();
+    expect(container.textContent).not.toContain('Worktree asleep');
+    expect(container.textContent).not.toContain('Restore via overview');
+
+    mockLivePresence = null;
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_worktree_restore_v1'],
+      workspaceCwd: '/tmp/untrusted',
+      workspaces: [
+        {
+          id: 'w-untrusted',
+          cwd: '/tmp/untrusted',
+          primary: true,
+          trusted: false,
+        },
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    active.sessions = [
+      makeSidebarSession('sleep', {
+        displayName: 'Sleeping',
+        workspaceCwd: '/tmp/untrusted',
+        worktree: removed,
+      }),
+    ];
+    active.data = active.sessions;
     renderSidebar();
     await flushSidebar();
     const row = sessionRow('Sleeping');
     expect(row.textContent).toContain('Worktree asleep');
-    const shortcut = sidebarAction('Restore via overview');
-    expect(shortcut.getAttribute('aria-label')).toContain('Sleeping');
-    act(() => {
-      shortcut.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      );
-      click(shortcut);
-    });
-    expect(openSessions).toHaveBeenCalledTimes(1);
-    expect(loadSession).not.toHaveBeenCalled();
-    await act(async () => click(row));
-    expect(loadSession).toHaveBeenCalledTimes(1);
+    expect(row.textContent).not.toContain('Restore via overview');
   });
 
   it.each([false, undefined])(
