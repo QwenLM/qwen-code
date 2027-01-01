@@ -130,7 +130,7 @@ describe('timeline divider metadata on a spawned session', () => {
         update: {
           sessionUpdate: 'config_option_update',
           configOptions: [modelOption('model-b')],
-          _meta: { source: 'child' },
+          _meta: { source: 'child', qwenInitialSelection: true },
         },
       });
       await vi.waitFor(() => {
@@ -401,6 +401,67 @@ describe('timeline divider metadata on a spawned session', () => {
 });
 
 describe('timeline divider metadata on a restored session', () => {
+  it('strips child initial flags from bulk replay and refreshed history pages', async () => {
+    const sessionId = 'replayed';
+    const update = {
+      sessionUpdate: 'config_option_update',
+      configOptions: [effortOption('high')],
+      _meta: {
+        source: 'child',
+        qwenReasoningEffortChange: { previous: 'medium', next: 'high' },
+      },
+    };
+    const childUpdate = {
+      ...update,
+      _meta: { ...update._meta, qwenInitialSelection: true },
+    };
+    const handle = makeChannel({
+      loadSessionImpl: () => ({
+        _meta: {
+          'qwen.session.loadReplay': { v: 1, updates: [childUpdate] },
+        },
+      }),
+      extMethodImpl: (method) => {
+        if (method !== SERVE_STATUS_EXT_METHODS.sessionTranscript) return {};
+        return {
+          v: 1,
+          sessionId,
+          events: [
+            { v: 1, type: 'session_update', data: childUpdate },
+            {
+              v: 1,
+              type: 'session_update',
+              data: { sessionId, update: childUpdate },
+            },
+          ],
+          hasMore: false,
+        };
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const request = {
+      sessionId,
+      workspaceCwd: WS_A,
+      historyReplay: 'response' as const,
+    };
+    try {
+      const loaded = await bridge.loadSession(request);
+      const refreshed = await bridge.loadSession({
+        ...request,
+        historyPageSize: 10,
+      });
+      expect(loaded.compactedReplay?.[0]?.data).toStrictEqual({
+        sessionId,
+        update,
+      });
+      expect(
+        refreshed.compactedReplay?.map((event) => event.data),
+      ).toStrictEqual([update, { sessionId, update }]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('does not mark selections or keep a child-supplied initial flag', async () => {
     const handle = makeChannel({
       loadSessionImpl: () => ({

@@ -55,7 +55,10 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
-import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
+import {
+  rememberAdvertisedSessionState,
+  withEffortInitialSelection,
+} from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -1446,32 +1449,10 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (params.update.sessionUpdate === 'config_option_update') {
-      if (entry) rememberAdvertisedSessionState(entry, params.update);
-      const meta = params.update._meta;
-      if (isRecord(meta)) {
-        const initialSelection =
-          entry?.hasAdmittedPrompt === false &&
-          Boolean(meta['qwenReasoningEffortChange']);
-        if (
-          initialSelection
-            ? meta['qwenInitialSelection'] !== true
-            : 'qwenInitialSelection' in meta
-        ) {
-          const nextMeta = { ...meta };
-          if (initialSelection) {
-            nextMeta['qwenInitialSelection'] = true;
-          } else {
-            delete nextMeta['qwenInitialSelection'];
-          }
-          params = {
-            ...params,
-            update: { ...params.update, _meta: nextMeta },
-          };
-        }
-      }
-    }
     const update = params.update;
+    if (entry && update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, update);
+    }
     if (
       entry &&
       update.sessionUpdate === 'tool_call_update' &&
@@ -1629,7 +1610,10 @@ export class BridgeClient implements Client {
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
     frames.push({
       type: 'session_update',
-      data: publishParams,
+      data: withEffortInitialSelection(
+        publishParams,
+        source === 'live' && entry?.hasAdmittedPrompt === false,
+      ),
       ...turn,
       ...(serverTimestamp !== undefined ? { _meta: { serverTimestamp } } : {}),
     });
