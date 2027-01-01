@@ -9581,7 +9581,7 @@ export function App({
           ? filePreviewId(filesTabId, path)
           : `file:${previewWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
-        title: displayPath(path, previewWorkspaceCwd),
+        title: filesTabId ? path : displayPath(path, previewWorkspaceCwd),
         workspacePath: path,
         ...(location ? { location } : {}),
         ...(previewWorkspaceCwd ? { workspaceCwd: previewWorkspaceCwd } : {}),

@@ -133,15 +133,20 @@ function target(
   }
   const root = fileRoot ?? cwd;
   if (!openFile || !/^(?:[a-z]:[\\/]|\/)/i.test(root)) return;
+  const windowsSeparators = !/^\/(?!\/)/.test(root);
   const match =
     /^((?:[a-z]:[\\/])?[\p{L}\p{N}_.@+$\\/[\]-]+?)(?::([1-9]\d{0,8})(?::([1-9]\d{0,8}))?)?$/iu.exec(
       text,
     );
   if (!match) return;
   const [, raw, line, column] = match;
+  const file = windowsSeparators ? raw.replaceAll('\\', '/') : raw;
   if (
-    /^(?:\\|\/\/)|[\\/]$/.test(raw) ||
-    (!line && !/[\\/]|\.[\p{L}\p{N}]+$/u.test(raw)) ||
+    file.startsWith('//') ||
+    raw.startsWith('\\\\') ||
+    file.endsWith('/') ||
+    (windowsSeparators && raw.startsWith('\\')) ||
+    (!line && !/\/|\.[\p{L}\p{N}]+$/u.test(file)) ||
     isBareHostTarget(raw) ||
     (/[[\]]/.test(raw) && !/\.[\p{L}\p{N}]+$/u.test(raw))
   )
@@ -152,7 +157,7 @@ function target(
     ? { line: Number(line), column: column ? Number(column) : undefined }
     : undefined;
   return {
-    label: `${root.replace(/[\\/]$/, '')}/${path}${text.slice(raw.length)}`,
+    label: `${root.replace(windowsSeparators ? /[\\/]$/ : /\/$/, '')}/${path}${text.slice(raw.length)}`,
     web: false,
     open: () => openFile(path, location),
   };

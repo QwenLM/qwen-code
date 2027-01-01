@@ -86,6 +86,7 @@ it('shows the workspace interpretation and opens the current selection only', ()
 it.each([
   ['/work/src/a.ts:9', '/work', 'src/a.ts', { line: 9 }],
   ['C:\\work\\a.ts', 'C:\\work', 'a.ts', undefined],
+  ['src\\a.ts', 'C:\\work', 'src/a.ts', undefined],
   ['c:\\repo\\src\\a.ts', 'C:\\Repo', 'src/a.ts', undefined],
   ['README.md', '/work', 'README.md', undefined],
   ['src/Makefile', '/work', 'src/Makefile', undefined],
@@ -244,6 +245,7 @@ it.each([
   window.location.href,
   'http://127.0.0.1:4171',
   '//example.org/a.ts',
+  '\\\\server\\share.ts:12',
   'http://bad:99999',
   'src/\u202efile.ts',
   'localhost:5173',
@@ -267,6 +269,19 @@ it.each([
 
 it('keeps POSIX containment case-sensitive', () => {
   expect(render('/work/Repo/a.ts', { cwd: '/work/repo' })).toBeNull();
+});
+
+it.each([
+  ['src/foo\\bar.ts:12', '/work', 'src/foo\\bar.ts'],
+  ['/work\\/src/foo\\bar.ts:12', '/work\\', 'src/foo\\bar.ts'],
+  ['\\a.ts:12', '/work', '\\a.ts'],
+])('preserves POSIX backslashes in %s', (text, cwd, path) => {
+  const button = render(text, { cwd })!;
+  expect(button.textContent).toContain(`${cwd}/${path}:12`);
+  button.click();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith(path, {
+    line: 12,
+  });
 });
 
 it('keeps public HTTPS query and fragment for a remote workspace', () => {

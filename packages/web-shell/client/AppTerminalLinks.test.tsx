@@ -56,7 +56,7 @@ describe('App terminal link wiring', () => {
     expect(links?.openWeb).toEqual(expect.any(Function));
 
     await act(async () => {
-      links!.openFile!('src/a.ts', { line: 12, column: 3 });
+      links!.openFile!('src/foo\\bar.ts', { line: 12, column: 3 });
     });
 
     const tab = testState.latestArtifactPanelProps!.tabs.find(
@@ -64,7 +64,8 @@ describe('App terminal link wiring', () => {
     );
     expect(tab).toMatchObject({
       kind: 'file',
-      workspacePath: 'src/a.ts',
+      title: 'src/foo\\bar.ts',
+      workspacePath: 'src/foo\\bar.ts',
       workspaceCwd: '/tmp/project',
       workspaceId: 'primary',
       location: { line: 12, column: 3 },

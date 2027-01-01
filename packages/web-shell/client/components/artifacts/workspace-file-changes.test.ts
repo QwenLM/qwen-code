@@ -52,6 +52,8 @@ describe('workspace file changes', () => {
     ['C:/../../outside.ts', 'C:/project', undefined],
     ['C:/project/../source.ts', 'C:/', 'source.ts'],
     ['/src/a.ts', '/', 'src/a.ts'],
+    ['/project/src/foo\\bar.ts', '/project', 'src/foo\\bar.ts'],
+    ['/project\\repo/a.ts', '/project/repo', undefined],
     ['src/a.ts', '', undefined],
     ['~/secrets/a.ts', '/project', undefined],
     ['release:2026-11-03.md', '/project', 'release:2026-11-03.md'],

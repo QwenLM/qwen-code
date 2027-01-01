@@ -1,5 +1,5 @@
 import type { TurnOutputFileChange } from './TurnOutputs';
-import { normalizePath } from './artifactUtils';
+import { normalizePath, normalizePosixPath } from './artifactUtils';
 
 export function fileChangeOwnerSessionId(
   sessionId: string,
@@ -26,10 +26,15 @@ export function workspaceRelativeChangePath(
   filePath: string,
   workspaceCwd: string,
 ): string | undefined {
+  const normalizeSeparators = /^\/(?!\/)/.test(workspaceCwd)
+    ? normalizePosixPath
+    : normalizePath;
   const normalize = (value: string) => {
     const drive = /^[a-zA-Z]:[\\/]/.test(value) ? value.slice(0, 2) : '';
     const rest = drive ? value.slice(2) : value;
-    return drive + (normalizePath(rest) || (drive || rest === '/' ? '/' : ''));
+    return (
+      drive + (normalizeSeparators(rest) || (drive || rest === '/' ? '/' : ''))
+    );
   };
   const root = normalize(workspaceCwd);
   const file = normalize(filePath);
