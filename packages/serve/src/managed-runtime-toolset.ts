@@ -9,6 +9,7 @@ import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { RecordArtifactTool } from '@qwen-code/qwen-code-core/tools/record-artifact.js';
+import { RipGrepTool } from '@qwen-code/qwen-code-core/tools/ripGrep.js';
 import { ShellTool } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { TodoWriteTool } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
@@ -19,6 +20,7 @@ import type { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspace
 import { ManagedAutomationGateTool } from './managed-automation-gate-tool.js';
 import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
 import {
+  MANAGED_RIPGREP_BASE_OPTIONS,
   MANAGED_WORKER_MODEL,
   ManagedWorkerToolConfig,
   createManagedAdmitsDirectory,
@@ -66,6 +68,10 @@ export function createManagedToolSet(
         new GlobTool(config, {
           containmentRoot: directory,
           executionTimeoutMs: 5_000,
+        }),
+        new RipGrepTool(config, {
+          containmentRoot: directory,
+          ...MANAGED_RIPGREP_BASE_OPTIONS,
         }),
         new ShellTool(config),
         new TodoWriteTool(config),

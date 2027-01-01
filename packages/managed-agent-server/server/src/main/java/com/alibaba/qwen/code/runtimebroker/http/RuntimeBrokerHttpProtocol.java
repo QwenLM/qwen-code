@@ -311,6 +311,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                         result.put("workspaceContext", Map.of("cwdRelative", context.cwdRelative(),
                                 "contextRevision", context.contextRevision(), "projectRelative", context.projectRelative()));
                     }
+                    result.put("grepSupported", value.grepSupported());
                     return result;
                 });
                 return;
@@ -1106,7 +1107,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         status.put("progressGap", gap);
         status.put("progress", List.of());
         if (record.isSettled()) {
-            status.put("result", record.getResult());
+            status.put("result", record.resultForWire());
         }
         return status;
     }

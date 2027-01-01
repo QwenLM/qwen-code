@@ -72,6 +72,7 @@ import {
 import {
   PrAttentionDetailList,
   PrBadgeInDetailsAnchor,
+  describeCompactPrStatus,
   describeSessionWatch,
   PrAttentionSignalRow,
   describePrAttention,
@@ -1206,49 +1207,100 @@ export function SessionDetailsContent({
               count: stack.size,
             })}
             {': '}
-            {stack.entries.map((entry, index) => (
-              <Fragment key={entry.sessionId}>
-                {index > 0 && (
-                  <ArrowLeftIcon
-                    className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
-                    aria-hidden="true"
-                  />
-                )}
-                {entry.onOpen ? (
-                  <button
-                    type="button"
-                    tabIndex={actionTabIndex}
-                    className="underline decoration-dotted underline-offset-2 hover:text-foreground"
-                    data-web-shell-session-details-stack-member=""
-                    aria-label={t('sidebar.sessionStackMember', {
-                      name: entry.label,
-                    })}
-                    title={entry.label}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onActionTriggered?.();
-                      entry.onOpen?.();
-                    }}
-                  >
-                    {entry.label}
-                  </button>
-                ) : (
-                  <span
-                    className={
-                      entry.current ? 'font-medium text-foreground' : undefined
-                    }
-                    data-web-shell-session-details-stack-current={
-                      entry.current ? '' : undefined
-                    }
-                  >
-                    {entry.label}
-                    {entry.current
-                      ? ` (${t('sidebar.sessionStackCurrent')})`
-                      : ''}
-                  </span>
-                )}
-              </Fragment>
-            ))}
+            {stack.entries.map((entry, index) => {
+              const prStatus = entry.pr
+                ? describeCompactPrStatus(entry.sessionId, entry.pr, t)
+                : undefined;
+              const memberSummary = prStatus?.summary
+                ? `${entry.label} · ${prStatus.summary}`
+                : entry.label;
+              const blockingDot = prStatus?.blockingSignal ? (
+                <span
+                  className={`${styles.sessionDetailsStackSignalDot} ${
+                    prStatus.blockingSignal.tone === 'danger'
+                      ? styles.sessionDetailsStackSignalDanger
+                      : styles.sessionDetailsStackSignalWarning
+                  }`}
+                  data-web-shell-session-details-stack-signal={
+                    prStatus.blockingSignal.kind
+                  }
+                  data-pr-tone={prStatus.blockingSignal.tone}
+                  aria-hidden="true"
+                />
+              ) : null;
+              return (
+                <Fragment key={entry.sessionId}>
+                  {index > 0 && (
+                    <ArrowLeftIcon
+                      className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {entry.onOpen ? (
+                    <button
+                      type="button"
+                      tabIndex={actionTabIndex}
+                      className={`${
+                        entry.pr ? `${styles.sessionDetailsStackMember} ` : ''
+                      }underline decoration-dotted underline-offset-2 hover:text-foreground`}
+                      data-web-shell-session-details-stack-member=""
+                      aria-label={t('sidebar.sessionStackMember', {
+                        name: memberSummary,
+                      })}
+                      title={memberSummary}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onActionTriggered?.();
+                        entry.onOpen?.();
+                      }}
+                    >
+                      {entry.pr && (
+                        <SessionPrStateIcon
+                          state={entry.pr.state}
+                          isDraft={prStatus?.isDraft}
+                        />
+                      )}
+                      {entry.label}
+                      {blockingDot}
+                    </button>
+                  ) : (
+                    <span
+                      className={
+                        [
+                          entry.pr
+                            ? styles.sessionDetailsStackMember
+                            : undefined,
+                          entry.current
+                            ? 'font-medium text-foreground'
+                            : undefined,
+                        ]
+                          .filter(Boolean)
+                          .join(' ') || undefined
+                      }
+                      data-web-shell-session-details-stack-current={
+                        entry.current ? '' : undefined
+                      }
+                      title={memberSummary}
+                    >
+                      {entry.pr && (
+                        <SessionPrStateIcon
+                          state={entry.pr.state}
+                          isDraft={prStatus?.isDraft}
+                        />
+                      )}
+                      {entry.label}
+                      {entry.current
+                        ? ` (${t('sidebar.sessionStackCurrent')})`
+                        : ''}
+                      {blockingDot}
+                      {prStatus?.summary ? (
+                        <span className="sr-only">{` · ${prStatus.summary}`}</span>
+                      ) : null}
+                    </span>
+                  )}
+                </Fragment>
+              );
+            })}
           </span>
         </div>
       )}

@@ -48,6 +48,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_AR } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_AR } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_AR } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_AR } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_AR } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_AR } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_AR } from './components/watch-fix-check-messages.js';
@@ -136,6 +137,7 @@ export const AR: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_AR,
   ...WORKSPACE_PRS_S3_MESSAGES_AR,
   ...WORKSPACE_PRS_S4_MESSAGES_AR,
+  ...SKILL_EDITOR_MESSAGES_AR,
   ...PR_PANEL_MESSAGES_AR,
   ...WATCH_FLEET_MESSAGES_AR,
   ...WATCH_FIX_CHECK_MESSAGES_AR,
@@ -163,6 +165,8 @@ export const AR: Messages = {
           'مساحة العمل غير مطابقة. تحقق من مساحة العمل الأصلية ومجلد الجلسة.',
         'worktreeRestore.session':
           'تعذر تحديد جلسة فريدة في القائمة النشطة. حدّث القائمة وتحقق من الجلسات المؤرشفة.',
+        'worktreeRestore.superseded':
+          'تم استبدال جلسة شجرة العمل هذه بجلسة أحدث. حدّث قائمة الجلسات وافتح الجلسة البديلة.',
         'worktreeRestore.checkout':
           'شجرة العمل مفقودة أو يتعذر الوصول إليها. تحقق من المجلد الأصلي وأذونات الوصول.',
         'worktreeRestore.integrity':

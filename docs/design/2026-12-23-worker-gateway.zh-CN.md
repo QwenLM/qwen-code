@@ -39,7 +39,9 @@ Step 1 定案了伴生 `external-workspace` SPI（`ExternalRuntimeClient`、`pri
 
 - **Device Flow 与注册令牌**：支持 `POST /v1/worker/v1/pairing/start`（8 位无偏 `userCode` 与高熵 `deviceCode`）、归属者通过 `POST /v1/personal-workers/pairings/{approve,deny}`（同时兼容别名 `POST /v1/personal-workers/device-codes/{approve,deny}`）审批/拒绝、设备通过 `POST /v1/worker/v1/pairing/poll` 认领凭据，以及通过 `POST /v1/personal-workers/enrollment-tokens` + `POST /v1/worker/v1/enroll` 直接签发一次性注册令牌。所有敏感凭据（`deviceCode`、`userCode`、`enrollmentToken`、`deviceToken`、`leaseToken`）仅以 SHA-256 哈希落盘，并采用常量时间比较校验。
 - **配额与一次性消费原子事务**：`SqliteGatewayStore.runInTransaction` 使用 `BEGIN IMMEDIATE` 事务包裹 `startPairing` 待审批配额检查以及 `pollPairing` / `enrollWithToken`（`enforceQuotas` + `consumeApprovedPairing` + `insertNode`）。若 Actor 或租户配额超限，消费操作完整回滚，既不误烧令牌也不残留半完成节点。
-- **单连接挤占与吊销围栏**：`WorkerStreamRegistry` 保证每个 `(tenantId, nodeId)` 最多仅有一条活跃 WSS 连接，旧连接以 `4409`（`CONNECTION_REPLACED_CLOSE_CODE`）关闭；令牌轮换或设备吊销时立即以 `4401`（`TOKEN_REVOKED_CLOSE_CODE`）驱逐现存连接并中止在途请求与终端通道。
+- **心跳过期**。网关使用 `WorkerService.recordHeartbeat` 写入数据库的时间戳判断节点在线状态、WSS 请求派发、终端准入和轮询接管。恰好达到 `offlineGraceMs`（默认 `45_000` 毫秒）时心跳仍然有效。超过这个时限，即使尚未扫描，流也无法领取新请求或打开新终端。已有终端可继续使用。只要流尚未被替换，即使已经过期，也可通过新心跳恢复。
+- **连接归属**。`WorkerStreamRegistry` 为每个 `(tenantId, nodeId)` 保留一条 WSS 流。每条流都有独立的令牌，即使重连复用 `connectionId`，请求和终端通道仍归属于具体的套接字。新流或同 ID 的 HTTPS 轮询会立即替换旧流。不同 ID 的轮询会驱逐已过期的流。如果心跳仍然有效，轮询会暂停该流的请求派发和新终端准入，保留套接字和已有终端，直到网关接受该流的下一次心跳。替换时网关以 `4409` 关闭旧流，并终止其在途请求和终端通道。令牌轮换和吊销会以 `4401` 驱逐旧流。
+- **在途 Git 读取**。离线扫描会将节点标记为离线，并保留最近一次确认的连接 ID。心跳过期后，只要工作区绑定、节点归属和启用状态、令牌代次及连接 ID 校验都通过，已领取的 Git 请求仍可完成。连接 ID 已变更时，扫描后仍返回 `409 workspace_changed`。
 
 ### 3. 外部存储注册与确定性恢复（`HttpJavaWorkspaceClient`）
 

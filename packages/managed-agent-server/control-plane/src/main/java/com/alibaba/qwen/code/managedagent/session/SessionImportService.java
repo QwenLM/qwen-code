@@ -664,11 +664,13 @@ public class SessionImportService {
                 : harness.supportsApprovalSelection();
         String effectiveApprovalMode = resolveApprovalMode(
                 toolProfile, digest != null, compiledApprovalMode, requestedApprovalMode, approvalSelectionSupported);
+        // A pinned Shell definition must start from an asking policy (#13271), as at creation.
         if (externalWorkspace
                 && (!WorkspaceToolProfiles.admitsExternalApprovalMode(toolProfile, effectiveApprovalMode)
                         || (WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
                                 toolProfile, effectiveApprovalMode)
-                                && (digest != null || !harness.supportsExternalShellApprovalSelection())))) {
+                                && (digest != null
+                                        || !harness.supportsExternalShellApprovalSelection())))) {
             throw new ManagedAgentException(409, "workspace_execution_unavailable",
                     "Approval mode '" + effectiveApprovalMode + "' is not available for this external workspace.");
         }

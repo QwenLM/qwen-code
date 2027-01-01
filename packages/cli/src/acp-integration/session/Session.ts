@@ -1901,9 +1901,12 @@ export async function registerCreateSubSessionTool(
     else registry.registerTool(new Tool(config));
   }
   if (!changed) return false;
-  const llmClient = config.getLlmClient();
-  if (!options?.deferSetTools) await llmClient.setTools();
-  await llmClient.refreshStartupContextReminder?.();
+  if (!options?.deferSetTools) {
+    const llmClient = config.getLlmClient();
+    await llmClient.setTools();
+    await llmClient.refreshStartupContextReminder?.();
+    await llmClient.refreshSystemInstruction?.();
+  }
   return true;
 }
 

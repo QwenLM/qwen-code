@@ -78,7 +78,7 @@ function parseTokenCounts(text: string): {
   }
 
   const openAiMatch = text.match(
-    /maximum context length is\s*(\d[\d,]*)\s*tokens?[\s\S]*?(?:resulted in|requested|used)\s*(\d[\d,]*)\s*tokens?/i,
+    /maximum context length is\s*(\d[\d,]*)\s*tokens?[\s\S]*?(?:resulted in|requested|used)\s*(?:about\s+)?(\d[\d,]*)\s*tokens?/i,
   );
   if (openAiMatch) {
     return {

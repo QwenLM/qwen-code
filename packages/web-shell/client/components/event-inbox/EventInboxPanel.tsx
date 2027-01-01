@@ -170,7 +170,11 @@ export interface EventInboxPanelProps {
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
-  ) => void;
+    options?: {
+      historyMode?: 'replace';
+      onRestoreAccepted?: () => void;
+    },
+  ) => Promise<void> | void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;
@@ -1608,7 +1612,8 @@ export function EventInboxPanel({
                       onClick={() => {
                         if (watches?.openPrLinks)
                           watches.openPrLinks(entry.watch.url);
-                        else void watches?.openWatch(entry);
+                        else
+                          void watches?.openWatch(entry).catch(() => undefined);
                       }}
                     >
                       {t('eventInbox.home.watches')} · {entry.needsHumanCount} ·{' '}

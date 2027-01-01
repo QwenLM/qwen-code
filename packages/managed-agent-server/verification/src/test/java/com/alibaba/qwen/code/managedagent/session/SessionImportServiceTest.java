@@ -443,6 +443,7 @@ public class SessionImportServiceTest {
                     assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
                 });
         properties.getHarness().setApprovalMode("yolo");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
         assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-ext-yolo", new InitiateRequest(
                 "qwen-code", "1", null, new WorkspaceSelection("ws-ext-blocked", "."),
                 null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
@@ -506,6 +507,54 @@ public class SessionImportServiceTest {
         objects.putIfAbsent(stagingKeyOf(ok.view().importId()), payload);
         StartView started = service.start(TENANT, ACTOR, ok.view().importId(), new StartRequest(null, null));
         assertThat(started.view().phase()).isEqualTo("queued");
+    }
+
+    @Test
+    void externalShellImportAdmitsBuiltInYoloAndRefusesPinnedDefinitions() {
+        var extBinding = new ContextBinding(TENANT, "ws-ext-shell", 1L, "ext-1", ".", "cfg", 1L);
+        when(workspaces.findReadable(TENANT, ACTOR, "ws-ext-shell")).thenReturn(
+                new WorkspaceSummary("ws-ext-shell", "Ext", "ACTIVE", true));
+        when(workspaces.resolveForCreation(TENANT, ACTOR, new WorkspaceSelection("ws-ext-shell", ".")))
+                .thenReturn(new ResolvedBinding(extBinding, "cfg", "pol"));
+        when(workspaces.isExternal(extBinding)).thenReturn(true);
+        when(workspaces.externalShellAllowed(extBinding)).thenReturn(true);
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        properties.getHarness().setApprovalMode("yolo");
+
+        InitiateView builtIn = service.initiate(TENANT, ACTOR, "ext-shell-built-in-yolo", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection("ws-ext-shell", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null));
+        assertThat(builtIn.view().phase()).isEqualTo("awaiting_upload");
+
+        String shellDefinition = "{\"instructions\":\"You are a shell agent.\","
+                + "\"permission_policy\":{\"approval_mode\":\"yolo\"},"
+                + "\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.EXTERNAL_SHELL + "\"}]}";
+        when(definitions.latest(TENANT, "shell-agent")).thenReturn(Optional.of(
+                new DefinitionRevision("shell-agent", 2L, "e".repeat(64), shellDefinition, 100L)));
+        properties.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.EXTERNAL_SHELL));
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "ext-shell-pinned-yolo", new InitiateRequest(
+                "shell-agent", null, null, new WorkspaceSelection("ws-ext-shell", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
+                });
+
+        // The refusal is bound to the compiled mode: a pinned Shell definition
+        // that starts from an asking policy stays importable (#13271).
+        String askingShellDefinition = "{\"instructions\":\"You are a shell agent.\","
+                + "\"permission_policy\":{\"approval_mode\":\"default\"},"
+                + "\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.EXTERNAL_SHELL + "\"}]}";
+        when(definitions.latest(TENANT, "shell-agent-asking")).thenReturn(Optional.of(
+                new DefinitionRevision("shell-agent-asking", 4L, "f".repeat(64), askingShellDefinition, 100L)));
+        InitiateView pinnedAsking = service.initiate(TENANT, ACTOR, "ext-shell-pinned-default", new InitiateRequest(
+                "shell-agent-asking", null, null, new WorkspaceSelection("ws-ext-shell", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null));
+        assertThat(pinnedAsking.view().phase()).isEqualTo("awaiting_upload");
     }
 
     @Test

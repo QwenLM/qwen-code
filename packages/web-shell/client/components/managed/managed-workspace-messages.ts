@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const WORKSPACE_REGISTRATION_MESSAGES_EN: Record<string, string> = {
+import type { Messages } from '../../i18n.js';
+
+export const WORKSPACE_REGISTRATION_MESSAGES_EN: Messages = {
+  'managed.creationModeChanged': (v) =>
+    `Your previous selection (${v?.mode}) does not apply here. Confirm a mode or switch back.`,
+  'managed.creationUseMode': (v) => `Use ${v?.mode}`,
+  'managed.creationTextOnly':
+    'This workspace accepts text only. Remove the attachments or switch workspaces. Your draft is intact.',
   'managed.remoteWorkspaceAdd': 'Add Workspace',
   'managed.remoteWorkspaceDescription':
     'Choose a machine and an existing directory to add to your Workspace list.',
@@ -54,7 +61,12 @@ export const WORKSPACE_REGISTRATION_MESSAGES_EN: Record<string, string> = {
   'managed.githubPrs.credential.saving': 'Saving…',
   'managed.githubPrs.credential.save': 'Save',
 };
-export const WORKSPACE_REGISTRATION_MESSAGES_JA: Record<string, string> = {
+export const WORKSPACE_REGISTRATION_MESSAGES_JA: Messages = {
+  'managed.creationModeChanged': (v) =>
+    `以前の選択（${v?.mode}）はここでは適用されません。モードを確認するか、元の対象に戻してください。`,
+  'managed.creationUseMode': (v) => `${v?.mode}を使用`,
+  'managed.creationTextOnly':
+    'このワークスペースではテキストのみ送信できます。添付を削除するか、ワークスペースを切り替えてください。下書きは保持されています。',
   'managed.remoteWorkspaceAdd': 'ワークスペースを追加',
   'managed.remoteWorkspaceDescription':
     'マシンと既存のディレクトリを選択して、ワークスペース一覧に追加します。',
@@ -111,7 +123,12 @@ export const WORKSPACE_REGISTRATION_MESSAGES_JA: Record<string, string> = {
   'managed.githubPrs.credential.save': '保存',
 };
 
-export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Record<string, string> = {
+export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Messages = {
+  'managed.creationModeChanged': (v) =>
+    `之前选择的模式（${v?.mode}）不适用于此目标。请确认模式，或切回原目标。`,
+  'managed.creationUseMode': (v) => `使用${v?.mode}`,
+  'managed.creationTextOnly':
+    '此工作区仅接受文本。请移除附件或切换工作区，草稿已保留。',
   'managed.remoteWorkspaceAdd': '添加工作空间',
   'managed.remoteWorkspaceDescription':
     '选择机器和已有目录，将其加入工作空间列表。',
@@ -158,7 +175,12 @@ export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Record<string, string> = {
   'managed.githubPrs.credential.save': '保存',
 };
 
-export const WORKSPACE_REGISTRATION_MESSAGES_RU: Record<string, string> = {
+export const WORKSPACE_REGISTRATION_MESSAGES_RU: Messages = {
+  'managed.creationModeChanged': (v) =>
+    `Прежний режим (${v?.mode}) здесь не применяется. Подтвердите режим или вернитесь назад.`,
+  'managed.creationUseMode': (v) => `Использовать «${v?.mode}»`,
+  'managed.creationTextOnly':
+    'В этой рабочей области можно отправлять только текст. Удалите вложения или смените рабочую область. Черновик сохранён.',
   'managed.remoteWorkspaceAdd': 'Добавить Workspace',
   'managed.remoteWorkspaceDescription':
     'Выберите машину и существующий каталог, чтобы добавить его в список Workspace.',
@@ -214,7 +236,12 @@ export const WORKSPACE_REGISTRATION_MESSAGES_RU: Record<string, string> = {
   'managed.githubPrs.credential.save': 'Сохранить',
 };
 
-export const WORKSPACE_REGISTRATION_MESSAGES_AR: Record<string, string> = {
+export const WORKSPACE_REGISTRATION_MESSAGES_AR: Messages = {
+  'managed.creationModeChanged': (v) =>
+    `لا ينطبق اختيارك السابق (${v?.mode}) هنا. أكّد الوضع أو ارجع إلى الوجهة السابقة.`,
+  'managed.creationUseMode': (v) => `استخدام ${v?.mode}`,
+  'managed.creationTextOnly':
+    'تقبل مساحة العمل هذه النص فقط. أزل المرفقات أو بدّل مساحة العمل. لم تتغير مسودتك.',
   'managed.remoteWorkspaceAdd': 'إضافة مساحة عمل',
   'managed.remoteWorkspaceDescription':
     'اختر جهازاً ومجلداً موجوداً لإضافته إلى قائمة مساحات العمل لديك.',

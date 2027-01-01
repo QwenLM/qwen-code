@@ -24,7 +24,7 @@ public final class VerifiedDispatchPayload {
      */
     public static VerifiedDispatchPayload of(String digest, String toolName) {
         return new VerifiedDispatchPayload(digest,
-                Set.of("read_file", "glob").contains(toolName));
+                toolName != null && Set.of("read_file", "glob", "grep_search").contains(toolName));
     }
 
     public String digest() {

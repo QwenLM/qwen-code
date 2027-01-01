@@ -1901,7 +1901,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. No Runtime is started. */
+        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. Removed Workspaces return 404 unless includeRemoved is true for an actor with read access. No Runtime is started. */
         post: operations["webShellGetWorkspace"];
         delete?: never;
         options?: never;
@@ -2140,6 +2140,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/order/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Returns the authenticated actor's saved Managed Workspace presentation order, filtered in order to Workspaces the actor can currently read. Returns an empty list when no order has been saved. Unreadable, revoked and removed Workspace IDs are silently omitted from the answer; reading only filters, so it never rewrites the saved order and a Workspace restored before the next save keeps its rank. */
+        post: operations["webShellQueryWorkspaceOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/order/set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Replaces the authenticated actor's saved Managed Workspace presentation order with up to 1000 Workspace IDs of at most 128 characters each. Deduplicates IDs preserving first occurrence and silently omits Workspaces the actor cannot read or that are removed, without disclosing existence. Submitting an empty array clears the saved order. */
+        post: operations["webShellSetWorkspaceOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/query": {
         parameters: {
             query?: never;
@@ -2337,7 +2371,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Initiate a cloud-native native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan. */
+        /** @description Initiate JSONL Session import. */
         post: operations["createWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -2354,7 +2388,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Refresh presigned PUT URLs for awaiting single_put or multipart uploads. */
+        /** @description Refresh presigned upload URLs. */
         post: operations["refreshWebShellSessionImportUploadUrls"];
         delete?: never;
         options?: never;
@@ -2371,7 +2405,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import. */
+        /** @description Verify upload and start import. */
         post: operations["startWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -2388,7 +2422,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import. */
+        /** @description Get Session import status. */
         post: operations["getWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -2405,7 +2439,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts. */
+        /** @description Cancel Session import. */
         post: operations["cancelWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -5459,7 +5493,7 @@ export interface components {
             models?: components["schemas"]["WebShellModelOption"][];
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
-            /** @description Optional deployment capability for cloud-native JSONL Session import. Missing means false. */
+            /** @description Cloud-native JSONL Session import enabled. */
             sessionImportSupported?: boolean;
         };
         WebShellSessionOptionsRequest: {
@@ -6173,6 +6207,11 @@ export interface components {
         };
         WebShellWorkspaceGetRequest: {
             workspaceId: string;
+            /**
+             * @description Return a removed Workspace registration readable by this actor instead of 404.
+             * @default false
+             */
+            includeRemoved?: boolean;
         };
         WebShellWorkspaceGitHubCredentialSetRequest: {
             workspaceId: string;
@@ -6586,6 +6625,13 @@ export interface components {
         WebShellWorkspaceOperationRequest: {
             operationId: string;
         };
+        WebShellWorkspaceOrder: {
+            workspaceIds: string[];
+        };
+        WebShellWorkspaceOrderQueryRequest: Record<string, never>;
+        WebShellWorkspaceOrderSetRequest: {
+            workspaceIds: string[];
+        };
         WebShellWorkspacePage: {
             data: components["schemas"]["WebShellWorkspace"][];
             hasMore: boolean;
@@ -6625,6 +6671,8 @@ export interface components {
                 githubPrPreviewCache?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
+                /** @description Supports per-actor Managed Workspace sidebar presentation order query and update endpoints. Missing or false means unsupported. */
+                workspaceOrder?: boolean;
             };
             /** @description Same authorized explicit default as default_workspace, including when outside this page; null if absent or not creatable. A non-null default is active and has canCreateSession=true. */
             defaultWorkspace: (components["schemas"]["WebShellWorkspace"] & {
@@ -6659,27 +6707,42 @@ export interface components {
          * @example services/api
          */
         WorkspaceRelativePath: string;
+        ImportId128: string;
+        ImportRev64: string;
+        ImportSha256: string;
+        /** Format: int64 */
+        ImportInt64: number;
+        /** Format: int64 */
+        ImportBytes: number;
+        /** @enum {string} */
+        ImportApproval: "default" | "auto-edit" | "yolo";
+        /** @constant */
+        ImportFmt: "qwen-chat-record-jsonl/1";
+        /** @constant */
+        ImportHot: "auto_compaction_cutoff";
+        /** @enum {string} */
+        ImportMode: "single_put" | "multipart";
+        /** @enum {string} */
+        ImportState: "pending" | "running" | "succeeded" | "failed" | "cancelled" | "expired";
+        /** @enum {string} */
+        ImportPhase: "awaiting_upload" | "queued" | "indexing" | "ingesting_public" | "ingesting_journal" | "finalizing" | "completed" | "failed" | "cancelled" | "expired";
         WebShellSessionImportCreateRequest: {
             requestId?: string;
-            idempotencyKey: string;
-            agentId: string;
-            agentRevision?: string;
+            idempotencyKey: components["schemas"]["ImportId128"];
+            agentId: components["schemas"]["ImportId128"];
+            agentRevision?: components["schemas"]["ImportRev64"];
             title?: string;
             workspace?: components["schemas"]["WebShellWorkspaceSelection"];
             modelId?: string;
-            /** @enum {string} */
-            approvalMode?: "default" | "auto-edit" | "yolo";
-            /** @enum {string} */
-            sourceFormat: "qwen-chat-record-jsonl/1";
-            /** Format: int64 */
-            expectedBytes: number;
-            expectedSha256?: string;
-            /** @enum {string} */
-            hotContextMode?: "auto_compaction_cutoff";
+            approvalMode?: components["schemas"]["ImportApproval"];
+            sourceFormat: components["schemas"]["ImportFmt"];
+            expectedBytes: components["schemas"]["ImportBytes"];
+            expectedSha256?: components["schemas"]["ImportSha256"];
+            hotContextMode?: components["schemas"]["ImportHot"];
         };
         WebShellSessionImportUploadUrlsRequest: {
             requestId?: string;
-            importId: string;
+            importId: components["schemas"]["ImportId128"];
             partNumbers: number[];
         };
         WebShellSessionImportStartPart: {
@@ -6688,61 +6751,50 @@ export interface components {
         };
         WebShellSessionImportStartRequest: {
             requestId?: string;
-            importId: string;
+            importId: components["schemas"]["ImportId128"];
             parts?: components["schemas"]["WebShellSessionImportStartPart"][];
-            sha256?: string;
+            sha256?: components["schemas"]["ImportSha256"];
         };
         WebShellSessionImportRequest: {
             requestId?: string;
-            importId: string;
+            importId: components["schemas"]["ImportId128"];
         };
         WebShellSessionImportUploadUrl: {
             partNumber: number;
             /** Format: uri */
             url: string;
-            /** @enum {string} */
+            /** @constant */
             method: "PUT";
             headers: {
                 [key: string]: string;
             };
-            /** Format: int64 */
-            expiresAt: number;
+            expiresAt: components["schemas"]["ImportInt64"];
         };
         WebShellSessionImportUploadPlan: {
-            /** @enum {string} */
-            mode: "single_put" | "multipart";
+            mode: components["schemas"]["ImportMode"];
             partSizeBytes: number;
             partCount: number;
             urls: components["schemas"]["WebShellSessionImportUploadUrl"][];
         };
         WebShellSessionImportProgress: {
-            /** Format: int64 */
-            processedBytes: number;
-            /** Format: int64 */
-            totalBytes: number;
+            processedBytes: components["schemas"]["ImportInt64"];
+            totalBytes: components["schemas"]["ImportInt64"];
             importedTurns?: number;
             totalTurns?: number;
         };
         WebShellSessionImport: {
             importId: string;
-            /** @enum {string} */
-            state: "pending" | "running" | "succeeded" | "failed" | "cancelled" | "expired";
-            /** @enum {string} */
-            phase: "awaiting_upload" | "queued" | "indexing" | "ingesting_public" | "ingesting_journal" | "finalizing" | "completed" | "failed" | "cancelled" | "expired";
+            state: components["schemas"]["ImportState"];
+            phase: components["schemas"]["ImportPhase"];
             /** Format: uuid */
             sessionId?: string;
-            /** Format: int64 */
-            expiresAt?: number;
+            expiresAt?: components["schemas"]["ImportInt64"];
             upload?: components["schemas"]["WebShellSessionImportUploadPlan"];
             progress?: components["schemas"]["WebShellSessionImportProgress"];
-            report?: {
-                [key: string]: unknown;
-            };
+            report?: Record<string, never>;
             failureCode?: string;
             failureMessage?: string;
-            diagnostics?: {
-                [key: string]: unknown;
-            }[];
+            diagnostics?: Record<string, never>[];
         };
     };
     responses: {
@@ -7218,7 +7270,7 @@ export interface components {
                 "application/json": components["schemas"]["ManagedDiagnosticTurnTimingsPage"];
             };
         };
-        /** @description Resource or upload window has expired. */
+        /** @description Expired. */
         Gone: {
             headers: {
                 [name: string]: unknown;
@@ -7227,7 +7279,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
-        /** @description Per-tenant concurrency or rate limit exceeded. */
+        /** @description Limit exceeded. */
         TooManyRequests: {
             headers: {
                 [name: string]: unknown;
@@ -7236,8 +7288,8 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
-        /** @description Cloud-native JSONL Session import state. */
-        WebShellSessionImportResponse: {
+        /** @description Session import state. */
+        WsImportRes: {
             headers: {
                 [name: string]: unknown;
             };
@@ -7245,8 +7297,8 @@ export interface components {
                 "application/json": components["schemas"]["WebShellSessionImport"];
             };
         };
-        /** @description Presigned upload URL plan for a Session import. */
-        WebShellSessionImportUploadPlanResponse: {
+        /** @description Upload URL plan. */
+        WsImportPlanRes: {
             headers: {
                 [name: string]: unknown;
             };
@@ -10722,6 +10774,66 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    webShellQueryWorkspaceOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceOrderQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Normalized actor-scoped Managed Workspace presentation order. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceOrder"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellSetWorkspaceOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceOrderSetRequest"];
+            };
+        };
+        responses: {
+            /** @description Persisted normalized actor-scoped Managed Workspace presentation order. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceOrder"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description workspace_order_conflict when a concurrent removal of this actor's saved order raced the write so the retry could not persist it; nothing is persisted and the request can be retried. Concurrent saves do not conflict: the last completed save wins and returns 200. */
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
     webShellQueryWorkspaces: {
         parameters: {
             query?: never;
@@ -11061,7 +11173,7 @@ export interface operations {
             };
         };
         responses: {
-            200: components["responses"]["WebShellSessionImportResponse"];
+            200: components["responses"]["WsImportRes"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
@@ -11085,7 +11197,7 @@ export interface operations {
             };
         };
         responses: {
-            200: components["responses"]["WebShellSessionImportUploadPlanResponse"];
+            200: components["responses"]["WsImportPlanRes"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
@@ -11108,7 +11220,7 @@ export interface operations {
             };
         };
         responses: {
-            202: components["responses"]["WebShellSessionImportResponse"];
+            202: components["responses"]["WsImportRes"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
@@ -11131,13 +11243,12 @@ export interface operations {
             };
         };
         responses: {
-            200: components["responses"]["WebShellSessionImportResponse"];
+            200: components["responses"]["WsImportRes"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            503: components["responses"]["Unavailable"];
         };
     };
     cancelWebShellSessionImport: {
@@ -11153,13 +11264,12 @@ export interface operations {
             };
         };
         responses: {
-            200: components["responses"]["WebShellSessionImportResponse"];
+            200: components["responses"]["WsImportRes"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            503: components["responses"]["Unavailable"];
         };
     };
 }

@@ -15,6 +15,16 @@ import {
 } from './managed-status-wire-adapter';
 
 describe('managed-status-wire-adapter', () => {
+  it('distinguishes empty channel lists from unavailable or dropped rows', () => {
+    expect(adaptManagedStatusSummary({}).channelsIncomplete).toBe(true);
+    expect(
+      adaptManagedStatusSummary({ channels: [null] }).channelsIncomplete,
+    ).toBe(true);
+    expect(adaptManagedStatusSummary({ channels: [] }).channelsIncomplete).toBe(
+      false,
+    );
+  });
+
   it('adapts Java ManagedStatusController summary wire JSON without physical leakage', () => {
     const adapted = adaptManagedStatusSummary({
       tenantId: 'acme-data',

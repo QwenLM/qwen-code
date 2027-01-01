@@ -7,6 +7,8 @@
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { Button } from '../ui/button';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
+import { describeCompactPrStatus } from '../SessionPrBadge';
+import { SessionPrStateIcon } from '../SessionPrStateIcon';
 import {
   getSessionIdentity,
   indexSessionCardsBySessionId,
@@ -152,26 +154,58 @@ export function OverviewStackGroup({
                 ) : (
                   <bdi className="font-medium">{name}</bdi>
                 )}
-                {deliveries[row]!.map(({ pr, label }) =>
-                  onOpenPr ? (
+                {deliveries[row]!.map(({ pr, label }) => {
+                  const prStatus = describeCompactPrStatus(
+                    card.sessionId,
+                    pr,
+                    t,
+                  );
+                  const ariaName = prStatus.summary
+                    ? `${label} · ${prStatus.summary}`
+                    : label;
+                  const statusBadge = prStatus.statusLabel ? (
+                    <span
+                      className={`text-xs font-normal ${prStatus.statusToneClass ?? ''}`}
+                      data-web-shell-overview-stack-pr-status=""
+                      data-pr-tone={prStatus.statusTone}
+                    >
+                      {prStatus.statusLabel}
+                    </span>
+                  ) : null;
+                  return onOpenPr ? (
                     <Button
                       type="button"
                       variant="outline"
-                      className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal tabular-nums wrap-anywhere"
+                      className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal tabular-nums wrap-anywhere [&_svg]:size-3.5"
                       key={pr.url}
                       aria-label={t('sessionsOverview.openStackPr', {
-                        name: label,
+                        name: ariaName,
                       })}
+                      title={ariaName}
                       onClick={() => onOpenPr(card, pr)}
                     >
+                      <SessionPrStateIcon
+                        state={pr.state}
+                        isDraft={prStatus.isDraft}
+                      />
                       <bdi dir="ltr">{label}</bdi>
+                      {statusBadge}
                     </Button>
                   ) : (
-                    <bdi key={pr.url} dir="ltr">
-                      {label}
-                    </bdi>
-                  ),
-                )}
+                    <span
+                      key={pr.url}
+                      className="inline-flex items-center gap-1.5 tabular-nums [&_svg]:size-3.5 [&_svg]:shrink-0"
+                      title={ariaName}
+                    >
+                      <SessionPrStateIcon
+                        state={pr.state}
+                        isDraft={prStatus.isDraft}
+                      />
+                      <bdi dir="ltr">{label}</bdi>
+                      {statusBadge}
+                    </span>
+                  );
+                })}
               </div>
               {summary && stateLabels && reasonLabel ? (
                 <>

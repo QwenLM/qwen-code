@@ -184,6 +184,18 @@
   cursor: pointer;
 }
 
+.stackMemberPrIcon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.stackMemberPrIcon svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
 .desktopGroupBadges {
   display: inline-flex;
 }

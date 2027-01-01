@@ -2154,7 +2154,8 @@ public class SurfaceAdmissionAcceptanceTest {
             }
             case SESSION_IMPORT_GET, SESSION_IMPORT_CANCEL ->
                     publicSurface ? "{}" : "{\"importId\":\"imp_0000000000000000\"}";
-            case MEMORY_STORE_CREATE, MEMORY_STORE_LIST -> "{}";
+            case MEMORY_STORE_CREATE, MEMORY_STORE_LIST, WORKSPACE_ORDER_GET -> "{}";
+            case WORKSPACE_ORDER_SET -> "{\"workspaceIds\":[]}";
             case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
                     "{\"text\":\"probe\"}";
             case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";

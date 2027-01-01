@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { TeamAccount, TeamLogin, type TeamUser } from './TeamLogin';
 import { TeamMembers } from './TeamMembers';
+import { TeamWorkspaces } from './TeamWorkspaces';
 import { getTeamCopy } from './team-copy';
 import styles from './TeamGate.module.css';
 import AppStyles from '../../App.module.css';
@@ -151,9 +152,8 @@ function TeamSession({ bootstrapToken, children, language }: TeamGateProps) {
         hidden={showWorkspace}
         style={showWorkspace ? { display: 'none' } : undefined}
       >
-        <TeamAccount user={user} token={token} onLogout={logout}>
-          {!admin && <p>{copy.gate.memberNotice}</p>}
-        </TeamAccount>
+        <TeamAccount user={user} token={token} onLogout={logout} />
+        <TeamWorkspaces admin={admin} token={token} onUnauthorized={logout} />
         {admin && <TeamMembers token={token} onUnauthorized={logout} />}
       </div>
     </div>

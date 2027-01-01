@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.196.0",
+    "version": "1.198.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -1306,11 +1306,7 @@
       }
     },
     "/v1/agents/sessions/{sessionId}/environment": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/SessionId"
-        }
-      ],
+      "parameters": [{ "$ref": "#/components/parameters/SessionId" }],
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "getSessionEnvironment",
@@ -1327,18 +1323,10 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
         }
       },
       "put": {
@@ -1346,11 +1334,7 @@
         "operationId": "replaceSessionEnvironment",
         "x-qwen-implementation-status": "implemented",
         "description": "Replace the whole environment that the host supplies to the Shell children of this Session. A variable left out is cleared. Turns that were already admitted keep the values of their admission. A stale expected_revision returns 409 shell_environment_revision_conflict. A name outside qwen.managed-agent.shell-environment-keys returns 400 shell_environment_key_not_allowed. Child Sessions, Sessions without a Shell tool profile and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
-        ],
+        "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
         "requestBody": {
           "required": true,
           "content": {
@@ -1372,33 +1356,17 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
         }
       }
     },
     "/v1/agents/sessions/{sessionId}/disabled-skills": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/SessionId"
-        }
-      ],
+      "parameters": [{ "$ref": "#/components/parameters/SessionId" }],
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "getSessionDisabledSkills",
@@ -1415,18 +1383,10 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
         }
       },
       "put": {
@@ -1434,11 +1394,7 @@
         "operationId": "replaceSessionDisabledSkills",
         "x-qwen-implementation-status": "implemented",
         "description": "Replace the whole list of disabled Skills of this Session. An empty list clears it. Turns that were already admitted keep the list of their admission. A stale expected_revision returns 409 disabled_skills_revision_conflict. Child Sessions, a deployment without qwen.managed-agent.skill-disabling-enabled and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
-        ],
+        "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
         "requestBody": {
           "required": true,
           "content": {
@@ -1460,30 +1416,16 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
     "/v1/agents/sessions/{sessionId}/instructions": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/SessionId"
-        }
-      ],
+      "parameters": [{ "$ref": "#/components/parameters/SessionId" }],
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "getSessionInstructions",
@@ -1500,18 +1442,10 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
         }
       },
       "put": {
@@ -1519,11 +1453,7 @@
         "operationId": "replaceSessionInstructions",
         "x-qwen-implementation-status": "implemented",
         "description": "Replace the whole text of the additional instructions of this Session. An empty text clears them. Turns that were already admitted keep the text of their admission. A stale expected_revision returns 409 additional_instructions_revision_conflict. A text above 65,536 UTF-8 bytes returns 413 instructions_too_large; it is never truncated. Child Sessions, a deployment without qwen.managed-agent.host-instructions-enabled and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
-        ],
+        "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
         "requestBody": {
           "required": true,
           "content": {
@@ -1545,24 +1475,12 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
         }
       }
     },
@@ -4273,7 +4191,7 @@
         "tags": ["WebShell"],
         "operationId": "webShellGetWorkspace",
         "x-qwen-implementation-status": "partial",
-        "description": "Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. No Runtime is started.",
+        "description": "Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. Removed Workspaces return 404 unless includeRemoved is true for an actor with read access. No Runtime is started.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4366,24 +4284,12 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -4415,24 +4321,12 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -4779,6 +4673,88 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/order/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellQueryWorkspaceOrder",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Returns the authenticated actor's saved Managed Workspace presentation order, filtered in order to Workspaces the actor can currently read. Returns an empty list when no order has been saved. Unreadable, revoked and removed Workspace IDs are silently omitted from the answer; reading only filters, so it never rewrites the saved order and a Workspace restored before the next save keeps its rank.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceOrderQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Normalized actor-scoped Managed Workspace presentation order.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceOrder"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/order/set": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellSetWorkspaceOrder",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replaces the authenticated actor's saved Managed Workspace presentation order with up to 1000 Workspace IDs of at most 128 characters each. Deduplicates IDs preserving first occurrence and silently omits Workspaces the actor cannot read or that are removed, without disclosing existence. Submitting an empty array clears the saved order.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceOrderSetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted normalized actor-scoped Managed Workspace presentation order.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceOrder"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "workspace_order_conflict when a concurrent removal of this actor's saved order raced the write so the retry could not persist it; nothing is persisted and the request can be retried. Concurrent saves do not conflict: the last completed save wins and returns 200."
+          },
           "413": { "$ref": "#/components/responses/PayloadTooLarge" }
         }
       }
@@ -9003,7 +8979,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "createSessionImport",
-        "description": "Initiate a cloud-native native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan.",
+        "description": "Initiate JSONL Session import.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
         "requestBody": {
@@ -9017,7 +8993,7 @@
           }
         },
         "responses": {
-          "200": { "$ref": "#/components/responses/SessionImportResponse" },
+          "200": { "$ref": "#/components/responses/ImportRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
@@ -9033,7 +9009,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "refreshSessionImportUploadUrls",
-        "description": "Refresh presigned PUT URLs for awaiting single_put or multipart uploads.",
+        "description": "Refresh presigned upload URLs.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "requestBody": {
@@ -9047,9 +9023,7 @@
           }
         },
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/SessionImportUploadPlanResponse"
-          },
+          "200": { "$ref": "#/components/responses/ImportPlanRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
@@ -9064,7 +9038,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "startSessionImport",
-        "description": "Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import.",
+        "description": "Verify upload and start import.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "requestBody": {
@@ -9078,7 +9052,7 @@
           }
         },
         "responses": {
-          "202": { "$ref": "#/components/responses/SessionImportResponse" },
+          "202": { "$ref": "#/components/responses/ImportRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
@@ -9093,17 +9067,15 @@
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "getSessionImport",
-        "description": "Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import.",
+        "description": "Get Session import status.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "responses": {
-          "200": { "$ref": "#/components/responses/SessionImportResponse" },
-          "400": { "$ref": "#/components/responses/BadRequest" },
+          "200": { "$ref": "#/components/responses/ImportRes" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "503": { "$ref": "#/components/responses/Unavailable" }
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -9111,17 +9083,15 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "cancelSessionImport",
-        "description": "Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts.",
+        "description": "Cancel Session import.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "responses": {
-          "200": { "$ref": "#/components/responses/SessionImportResponse" },
-          "400": { "$ref": "#/components/responses/BadRequest" },
+          "200": { "$ref": "#/components/responses/ImportRes" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "503": { "$ref": "#/components/responses/Unavailable" }
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -9129,7 +9099,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "createWebShellSessionImport",
-        "description": "Initiate a cloud-native native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan.",
+        "description": "Initiate JSONL Session import.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9142,9 +9112,7 @@
           }
         },
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/WebShellSessionImportResponse"
-          },
+          "200": { "$ref": "#/components/responses/WsImportRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
@@ -9160,7 +9128,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "refreshWebShellSessionImportUploadUrls",
-        "description": "Refresh presigned PUT URLs for awaiting single_put or multipart uploads.",
+        "description": "Refresh presigned upload URLs.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9173,9 +9141,7 @@
           }
         },
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/WebShellSessionImportUploadPlanResponse"
-          },
+          "200": { "$ref": "#/components/responses/WsImportPlanRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
@@ -9190,7 +9156,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "startWebShellSessionImport",
-        "description": "Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import.",
+        "description": "Verify upload and start import.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9203,9 +9169,7 @@
           }
         },
         "responses": {
-          "202": {
-            "$ref": "#/components/responses/WebShellSessionImportResponse"
-          },
+          "202": { "$ref": "#/components/responses/WsImportRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
@@ -9220,7 +9184,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "getWebShellSessionImport",
-        "description": "Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import.",
+        "description": "Get Session import status.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9233,15 +9197,12 @@
           }
         },
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/WebShellSessionImportResponse"
-          },
+          "200": { "$ref": "#/components/responses/WsImportRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "503": { "$ref": "#/components/responses/Unavailable" }
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     },
@@ -9249,7 +9210,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "cancelWebShellSessionImport",
-        "description": "Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts.",
+        "description": "Cancel Session import.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9262,15 +9223,12 @@
           }
         },
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/WebShellSessionImportResponse"
-          },
+          "200": { "$ref": "#/components/responses/WsImportRes" },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "503": { "$ref": "#/components/responses/Unavailable" }
+          "409": { "$ref": "#/components/responses/Conflict" }
         }
       }
     }
@@ -9960,7 +9918,7 @@
         }
       },
       "Gone": {
-        "description": "Resource or upload window has expired.",
+        "description": "Expired.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
@@ -9968,41 +9926,39 @@
         }
       },
       "TooManyRequests": {
-        "description": "Per-tenant concurrency or rate limit exceeded.",
+        "description": "Limit exceeded.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
           }
         }
       },
-      "SessionImportResponse": {
-        "description": "Cloud-native JSONL Session import state.",
+      "ImportRes": {
+        "description": "Session import state.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/SessionImport" }
           }
         }
       },
-      "SessionImportUploadPlanResponse": {
-        "description": "Presigned upload URL plan for a Session import.",
+      "ImportPlanRes": {
+        "description": "Upload URL plan.",
         "content": {
           "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/SessionImportUploadPlan"
-            }
+            "schema": { "$ref": "#/components/schemas/SessionImportUploadPlan" }
           }
         }
       },
-      "WebShellSessionImportResponse": {
-        "description": "Cloud-native JSONL Session import state.",
+      "WsImportRes": {
+        "description": "Session import state.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/WebShellSessionImport" }
           }
         }
       },
-      "WebShellSessionImportUploadPlanResponse": {
-        "description": "Presigned upload URL plan for a Session import.",
+      "WsImportPlanRes": {
+        "description": "Upload URL plan.",
         "content": {
           "application/json": {
             "schema": {
@@ -10466,10 +10422,7 @@
           "maxLength": 128,
           "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
         },
-        "additionalProperties": {
-          "type": "string",
-          "maxLength": 1024
-        }
+        "additionalProperties": { "type": "string", "maxLength": 1024 }
       },
       "ShellEnvironmentOverride": {
         "type": "object",
@@ -10490,20 +10443,10 @@
         "additionalProperties": false,
         "required": ["object", "session_id", "revision", "environment"],
         "properties": {
-          "object": {
-            "const": "agent.session.environment"
-          },
-          "session_id": {
-            "type": "string"
-          },
-          "revision": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "environment": {
-            "$ref": "#/components/schemas/ShellEnvironment"
-          }
+          "object": { "const": "agent.session.environment" },
+          "session_id": { "type": "string" },
+          "revision": { "type": "integer", "format": "int64", "minimum": 0 },
+          "environment": { "$ref": "#/components/schemas/ShellEnvironment" }
         }
       },
       "UpdateShellEnvironmentRequest": {
@@ -10516,9 +10459,7 @@
             "format": "int64",
             "minimum": 0
           },
-          "environment": {
-            "$ref": "#/components/schemas/ShellEnvironment"
-          }
+          "environment": { "$ref": "#/components/schemas/ShellEnvironment" }
         }
       },
       "DisabledSkills": {
@@ -10539,20 +10480,10 @@
         "additionalProperties": false,
         "required": ["object", "session_id", "revision", "disabled_skills"],
         "properties": {
-          "object": {
-            "const": "agent.session.disabled_skills"
-          },
-          "session_id": {
-            "type": "string"
-          },
-          "revision": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "disabled_skills": {
-            "$ref": "#/components/schemas/DisabledSkills"
-          }
+          "object": { "const": "agent.session.disabled_skills" },
+          "session_id": { "type": "string" },
+          "revision": { "type": "integer", "format": "int64", "minimum": 0 },
+          "disabled_skills": { "$ref": "#/components/schemas/DisabledSkills" }
         }
       },
       "UpdateDisabledSkillsRequest": {
@@ -10565,9 +10496,7 @@
             "format": "int64",
             "minimum": 0
           },
-          "disabled_skills": {
-            "$ref": "#/components/schemas/DisabledSkills"
-          }
+          "disabled_skills": { "$ref": "#/components/schemas/DisabledSkills" }
         }
       },
       "HostInstructions": {
@@ -10586,17 +10515,9 @@
           "additional_instructions"
         ],
         "properties": {
-          "object": {
-            "const": "agent.session.instructions"
-          },
-          "session_id": {
-            "type": "string"
-          },
-          "revision": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
+          "object": { "const": "agent.session.instructions" },
+          "session_id": { "type": "string" },
+          "revision": { "type": "integer", "format": "int64", "minimum": 0 },
           "additional_instructions": {
             "$ref": "#/components/schemas/HostInstructions"
           }
@@ -20793,9 +20714,7 @@
             },
             "description": "Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection."
           },
-          "reasoning": {
-            "$ref": "#/components/schemas/WebShellModelReasoning"
-          }
+          "reasoning": { "$ref": "#/components/schemas/WebShellModelReasoning" }
         }
       },
       "WebShellModelReasoning": {
@@ -21090,25 +21009,14 @@
             "type": "integer",
             "enum": [1]
           },
-          "workspaceId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
           "cwdRelative": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024
           },
-          "clientId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "previewId": {
-            "type": "string",
-            "minLength": 1
-          },
+          "clientId": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "previewId": { "type": "string", "minLength": 1 },
           "number": { "type": "integer", "minimum": 1 },
           "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
         }
@@ -21137,21 +21045,13 @@
             "type": "integer",
             "enum": [1]
           },
-          "workspaceId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
           "cwdRelative": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024
           },
-          "clientId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
+          "clientId": { "type": "string", "minLength": 1, "maxLength": 256 },
           "summaryCacheMode": {
             "type": "string",
             "enum": ["prefer", "refresh"],
@@ -21962,7 +21862,7 @@
           },
           "sessionImportSupported": {
             "type": "boolean",
-            "description": "Optional deployment capability for cloud-native JSONL Session import. Missing means false."
+            "description": "Cloud-native JSONL Session import enabled."
           }
         }
       },
@@ -23998,7 +23898,12 @@
         "additionalProperties": false,
         "required": ["workspaceId"],
         "properties": {
-          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "includeRemoved": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return a removed Workspace registration readable by this actor instead of 404."
+          }
         },
         "x-qwen-implementation-status": "partial"
       },
@@ -24383,19 +24288,13 @@
                           "type": "string",
                           "pattern": "^[a-f0-9]{64}$"
                         },
-                        "staged": {
-                          "type": "boolean"
-                        },
-                        "unstaged": {
-                          "type": "boolean"
-                        }
+                        "staged": { "type": "boolean" },
+                        "unstaged": { "type": "boolean" }
                       }
                     },
                     "maxItems": 256
                   },
-                  "stagedPatch": {
-                    "type": "string"
-                  },
+                  "stagedPatch": { "type": "string" },
                   "identity": {
                     "$ref": "#/components/schemas/WebShellWorkspaceGitIdentity"
                   }
@@ -24455,12 +24354,8 @@
                           "type": "string",
                           "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
                         },
-                        "current": {
-                          "type": "boolean"
-                        },
-                        "occupied": {
-                          "type": "boolean"
-                        },
+                        "current": { "type": "boolean" },
+                        "occupied": { "type": "boolean" },
                         "upstream": {
                           "type": "string",
                           "pattern": "^(?![\\u0009-\\u000D\\u0020\\p{Z}\\uFEFF]+(?![\\s\\S]))[^\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
@@ -25188,11 +25083,7 @@
                       "blocked"
                     ]
                   },
-                  "percent": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 100
-                  }
+                  "percent": { "type": "integer", "minimum": 0, "maximum": 100 }
                 }
               }
             }
@@ -25416,6 +25307,38 @@
         },
         "x-qwen-implementation-status": "implemented"
       },
+      "WebShellWorkspaceOrder": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceIds"],
+        "properties": {
+          "workspaceIds": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspaceOrderQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspaceOrderSetRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceIds"],
+        "properties": {
+          "workspaceIds": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
       "WebShellWorkspacePage": {
         "type": "object",
         "additionalProperties": false,
@@ -25481,6 +25404,10 @@
               "workspaceArtifactLibrary": {
                 "type": "boolean",
                 "description": "Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply."
+              },
+              "workspaceOrder": {
+                "type": "boolean",
+                "description": "Supports per-actor Managed Workspace sidebar presentation order query and update endpoints. Missing or false means unsupported."
               }
             },
             "x-qwen-implementation-status": "partial"
@@ -25614,42 +25541,64 @@
         },
         "x-qwen-implementation-status": "partial"
       },
+      "ImportId128": { "type": "string", "minLength": 1, "maxLength": 128 },
+      "ImportRev64": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "ImportSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+      "ImportInt64": { "type": "integer", "format": "int64", "minimum": 0 },
+      "ImportBytes": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 1,
+        "maximum": 1073741824
+      },
+      "ImportApproval": {
+        "type": "string",
+        "enum": ["default", "auto-edit", "yolo"]
+      },
+      "ImportFmt": { "type": "string", "const": "qwen-chat-record-jsonl/1" },
+      "ImportHot": { "type": "string", "const": "auto_compaction_cutoff" },
+      "ImportMode": { "type": "string", "enum": ["single_put", "multipart"] },
+      "ImportState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "expired"
+        ]
+      },
+      "ImportPhase": {
+        "type": "string",
+        "enum": [
+          "awaiting_upload",
+          "queued",
+          "indexing",
+          "ingesting_public",
+          "ingesting_journal",
+          "finalizing",
+          "completed",
+          "failed",
+          "cancelled",
+          "expired"
+        ]
+      },
       "SessionImportCreateRequest": {
         "type": "object",
         "additionalProperties": false,
         "required": ["agent_id", "source_format", "expected_bytes"],
         "properties": {
-          "agent_id": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "agent_revision": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
+          "agent_id": { "$ref": "#/components/schemas/ImportId128" },
+          "agent_revision": { "$ref": "#/components/schemas/ImportRev64" },
           "title": { "type": "string", "maxLength": 256 },
           "workspace": { "$ref": "#/components/schemas/WorkspaceSelection" },
           "model_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-          "approval_mode": {
-            "type": "string",
-            "enum": ["default", "auto-edit", "yolo"]
-          },
-          "source_format": {
-            "type": "string",
-            "enum": ["qwen-chat-record-jsonl/1"]
-          },
-          "expected_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 1073741824
-          },
-          "expected_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-fA-F]{64}$"
-          },
-          "hot_context_mode": {
-            "type": "string",
-            "enum": ["auto_compaction_cutoff"]
-          }
+          "approval_mode": { "$ref": "#/components/schemas/ImportApproval" },
+          "source_format": { "$ref": "#/components/schemas/ImportFmt" },
+          "expected_bytes": { "$ref": "#/components/schemas/ImportBytes" },
+          "expected_sha256": { "$ref": "#/components/schemas/ImportSha256" },
+          "hot_context_mode": { "$ref": "#/components/schemas/ImportHot" }
         }
       },
       "SessionImportUploadUrlsRequest": {
@@ -25683,7 +25632,7 @@
             "maxItems": 10000,
             "items": { "$ref": "#/components/schemas/SessionImportStartPart" }
           },
-          "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+          "sha256": { "$ref": "#/components/schemas/ImportSha256" }
         }
       },
       "SessionImportUploadUrl": {
@@ -25693,19 +25642,12 @@
         "properties": {
           "part_number": { "type": "integer", "minimum": 1 },
           "url": { "type": "string", "format": "uri" },
-          "method": {
-            "type": "string",
-            "enum": ["PUT"]
-          },
+          "method": { "type": "string", "const": "PUT" },
           "headers": {
             "type": "object",
             "additionalProperties": { "type": "string" }
           },
-          "expires_at": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          }
+          "expires_at": { "$ref": "#/components/schemas/ImportInt64" }
         }
       },
       "SessionImportUploadPlan": {
@@ -25713,10 +25655,7 @@
         "additionalProperties": false,
         "required": ["mode", "part_size_bytes", "part_count", "urls"],
         "properties": {
-          "mode": {
-            "type": "string",
-            "enum": ["single_put", "multipart"]
-          },
+          "mode": { "$ref": "#/components/schemas/ImportMode" },
           "part_size_bytes": { "type": "integer", "minimum": 1 },
           "part_count": { "type": "integer", "minimum": 1 },
           "urls": {
@@ -25730,12 +25669,8 @@
         "additionalProperties": false,
         "required": ["processed_bytes", "total_bytes"],
         "properties": {
-          "processed_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "total_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+          "processed_bytes": { "$ref": "#/components/schemas/ImportInt64" },
+          "total_bytes": { "$ref": "#/components/schemas/ImportInt64" },
           "imported_turns": { "type": "integer", "minimum": 0 },
           "total_turns": { "type": "integer", "minimum": 0 }
         }
@@ -25746,43 +25681,16 @@
         "required": ["import_id", "state", "phase"],
         "properties": {
           "import_id": { "type": "string", "minLength": 1 },
-          "state": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "running",
-              "succeeded",
-              "failed",
-              "cancelled",
-              "expired"
-            ]
-          },
-          "phase": {
-            "type": "string",
-            "enum": [
-              "awaiting_upload",
-              "queued",
-              "indexing",
-              "ingesting_public",
-              "ingesting_journal",
-              "finalizing",
-              "completed",
-              "failed",
-              "cancelled",
-              "expired"
-            ]
-          },
+          "state": { "$ref": "#/components/schemas/ImportState" },
+          "phase": { "$ref": "#/components/schemas/ImportPhase" },
           "session_id": { "type": "string", "format": "uuid" },
-          "expires_at": { "type": "integer", "format": "int64", "minimum": 0 },
+          "expires_at": { "$ref": "#/components/schemas/ImportInt64" },
           "upload": { "$ref": "#/components/schemas/SessionImportUploadPlan" },
           "progress": { "$ref": "#/components/schemas/SessionImportProgress" },
-          "report": { "type": "object", "additionalProperties": true },
+          "report": { "type": "object" },
           "failure_code": { "type": "string" },
           "failure_message": { "type": "string" },
-          "diagnostics": {
-            "type": "array",
-            "items": { "type": "object", "additionalProperties": true }
-          }
+          "diagnostics": { "type": "array", "items": { "type": "object" } }
         }
       },
       "WebShellSessionImportCreateRequest": {
@@ -25796,44 +25704,19 @@
         ],
         "properties": {
           "requestId": { "type": "string", "maxLength": 128 },
-          "idempotencyKey": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "agentId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "agentRevision": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
+          "idempotencyKey": { "$ref": "#/components/schemas/ImportId128" },
+          "agentId": { "$ref": "#/components/schemas/ImportId128" },
+          "agentRevision": { "$ref": "#/components/schemas/ImportRev64" },
           "title": { "type": "string", "maxLength": 256 },
           "workspace": {
             "$ref": "#/components/schemas/WebShellWorkspaceSelection"
           },
           "modelId": { "type": "string", "minLength": 1, "maxLength": 256 },
-          "approvalMode": {
-            "type": "string",
-            "enum": ["default", "auto-edit", "yolo"]
-          },
-          "sourceFormat": {
-            "type": "string",
-            "enum": ["qwen-chat-record-jsonl/1"]
-          },
-          "expectedBytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 1073741824
-          },
-          "expectedSha256": {
-            "type": "string",
-            "pattern": "^[0-9a-fA-F]{64}$"
-          },
-          "hotContextMode": {
-            "type": "string",
-            "enum": ["auto_compaction_cutoff"]
-          }
+          "approvalMode": { "$ref": "#/components/schemas/ImportApproval" },
+          "sourceFormat": { "$ref": "#/components/schemas/ImportFmt" },
+          "expectedBytes": { "$ref": "#/components/schemas/ImportBytes" },
+          "expectedSha256": { "$ref": "#/components/schemas/ImportSha256" },
+          "hotContextMode": { "$ref": "#/components/schemas/ImportHot" }
         }
       },
       "WebShellSessionImportUploadUrlsRequest": {
@@ -25842,7 +25725,7 @@
         "required": ["importId", "partNumbers"],
         "properties": {
           "requestId": { "type": "string", "maxLength": 128 },
-          "importId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "importId": { "$ref": "#/components/schemas/ImportId128" },
           "partNumbers": {
             "type": "array",
             "minItems": 1,
@@ -25866,7 +25749,7 @@
         "required": ["importId"],
         "properties": {
           "requestId": { "type": "string", "maxLength": 128 },
-          "importId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "importId": { "$ref": "#/components/schemas/ImportId128" },
           "parts": {
             "type": "array",
             "maxItems": 10000,
@@ -25874,7 +25757,7 @@
               "$ref": "#/components/schemas/WebShellSessionImportStartPart"
             }
           },
-          "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+          "sha256": { "$ref": "#/components/schemas/ImportSha256" }
         }
       },
       "WebShellSessionImportRequest": {
@@ -25883,7 +25766,7 @@
         "required": ["importId"],
         "properties": {
           "requestId": { "type": "string", "maxLength": 128 },
-          "importId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          "importId": { "$ref": "#/components/schemas/ImportId128" }
         }
       },
       "WebShellSessionImportUploadUrl": {
@@ -25893,19 +25776,12 @@
         "properties": {
           "partNumber": { "type": "integer", "minimum": 1 },
           "url": { "type": "string", "format": "uri" },
-          "method": {
-            "type": "string",
-            "enum": ["PUT"]
-          },
+          "method": { "type": "string", "const": "PUT" },
           "headers": {
             "type": "object",
             "additionalProperties": { "type": "string" }
           },
-          "expiresAt": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          }
+          "expiresAt": { "$ref": "#/components/schemas/ImportInt64" }
         }
       },
       "WebShellSessionImportUploadPlan": {
@@ -25913,10 +25789,7 @@
         "additionalProperties": false,
         "required": ["mode", "partSizeBytes", "partCount", "urls"],
         "properties": {
-          "mode": {
-            "type": "string",
-            "enum": ["single_put", "multipart"]
-          },
+          "mode": { "$ref": "#/components/schemas/ImportMode" },
           "partSizeBytes": { "type": "integer", "minimum": 1 },
           "partCount": { "type": "integer", "minimum": 1 },
           "urls": {
@@ -25932,12 +25805,8 @@
         "additionalProperties": false,
         "required": ["processedBytes", "totalBytes"],
         "properties": {
-          "processedBytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "totalBytes": { "type": "integer", "format": "int64", "minimum": 0 },
+          "processedBytes": { "$ref": "#/components/schemas/ImportInt64" },
+          "totalBytes": { "$ref": "#/components/schemas/ImportInt64" },
           "importedTurns": { "type": "integer", "minimum": 0 },
           "totalTurns": { "type": "integer", "minimum": 0 }
         }
@@ -25948,47 +25817,20 @@
         "required": ["importId", "state", "phase"],
         "properties": {
           "importId": { "type": "string", "minLength": 1 },
-          "state": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "running",
-              "succeeded",
-              "failed",
-              "cancelled",
-              "expired"
-            ]
-          },
-          "phase": {
-            "type": "string",
-            "enum": [
-              "awaiting_upload",
-              "queued",
-              "indexing",
-              "ingesting_public",
-              "ingesting_journal",
-              "finalizing",
-              "completed",
-              "failed",
-              "cancelled",
-              "expired"
-            ]
-          },
+          "state": { "$ref": "#/components/schemas/ImportState" },
+          "phase": { "$ref": "#/components/schemas/ImportPhase" },
           "sessionId": { "type": "string", "format": "uuid" },
-          "expiresAt": { "type": "integer", "format": "int64", "minimum": 0 },
+          "expiresAt": { "$ref": "#/components/schemas/ImportInt64" },
           "upload": {
             "$ref": "#/components/schemas/WebShellSessionImportUploadPlan"
           },
           "progress": {
             "$ref": "#/components/schemas/WebShellSessionImportProgress"
           },
-          "report": { "type": "object", "additionalProperties": true },
+          "report": { "type": "object" },
           "failureCode": { "type": "string" },
           "failureMessage": { "type": "string" },
-          "diagnostics": {
-            "type": "array",
-            "items": { "type": "object", "additionalProperties": true }
-          }
+          "diagnostics": { "type": "array", "items": { "type": "object" } }
         }
       }
     }
