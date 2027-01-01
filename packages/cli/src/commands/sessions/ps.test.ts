@@ -34,10 +34,13 @@ vi.mock('../../agent-view/supervisor-store.js', () => ({
 
 const stdout: string[] = [];
 const stderr: string[] = [];
+const mockWriteStdoutLine = vi.hoisted(() =>
+  vi.fn((line: string) => stdout.push(line)),
+);
 
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe,
-  writeStdoutLine: (line: string) => stdout.push(line),
+  writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: (line: string) => stderr.push(line),
 }));
 
@@ -81,6 +84,7 @@ async function run(argv: Record<string, unknown>): Promise<void> {
 
 beforeEach(() => {
   stdout.length = 0;
+  mockWriteStdoutLine.mockClear();
   stderr.length = 0;
   listLiveSessions.mockReset();
   listAgentViewSessionStates.mockReset();
@@ -122,6 +126,9 @@ describe('qwen sessions ps', () => {
     try {
       process.argv = ['node', 'qwen', 'sessions', 'ps', '--json'];
       await parseArguments();
+      expect(mockWriteStdoutLine).toHaveBeenCalledBefore(
+        vi.mocked(exitAfterStdout),
+      );
       expect(exitAfterStdout).toHaveBeenCalledWith(0);
       expect(process.exit).not.toHaveBeenCalled();
     } finally {
