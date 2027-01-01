@@ -3911,6 +3911,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'shell.result.empty': 'No output',
   'shell.result.unavailable': 'Output is unavailable for this tool call.',
   'shell.result.exited': (v) => `Exited with code ${v?.code}`,
+  'shell.wait.title': 'Timed wait',
+  'shell.wait.planned': 'Planned',
+  'shell.wait.actual': 'Actual',
   'shell.card.aborted': 'Aborted',
   'shell.card.timedOut': 'Timed out',
   'shell.card.failed': 'Failed',
@@ -5743,6 +5746,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
   'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.waited': actionCount('wait', 'Waited ', 'time'),
   'toolGroup.summary.otherTools': actionCount(
     'other call',
     'Called ',

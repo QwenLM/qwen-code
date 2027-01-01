@@ -658,4 +658,161 @@ describe('shell result presentation', () => {
       'Failed to copy',
     );
   });
+
+  it('renders a lightweight timed-wait card with progress while running', () => {
+    vi.useFakeTimers();
+    try {
+      const start = 1_700_000_000_000;
+      vi.setSystemTime(start + 8_000);
+      render(
+        tool('', {
+          status: 'in_progress',
+          startTime: start,
+          args: {
+            command:
+              'sleep 20 # intentional-sleep: wait out GitHub rate limit reset',
+            description: 'Wait 20s for GitHub PR creation rate limit',
+          },
+          rawOutput: undefined,
+        }),
+      );
+      expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+      expect(container.textContent).toContain('Timed wait');
+      expect(container.textContent).toContain(
+        'Wait 20s for GitHub PR creation rate limit',
+      );
+      expect(container.textContent).toContain('8s / 20s');
+      expect(container.textContent).toContain('12s left in wait');
+      expect(container.textContent).not.toContain('Waiting for output');
+      expect(container.textContent).not.toContain('Use default');
+      const commandDetails = container.querySelector('details');
+      expect(commandDetails?.hasAttribute('open')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('omits live progress when startTime is missing on a running timed wait', () => {
+    render(
+      tool('', {
+        status: 'in_progress',
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: undefined,
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.querySelector('[data-timed-wait-progress]')).toBeNull();
+    expect(container.textContent).toContain('Planned');
+    expect(container.textContent).toContain('20s');
+    expect(container.textContent).not.toContain('Waiting for output');
+  });
+
+  it('renders planned and actual duration without empty output for a completed timed wait', () => {
+    render(
+      tool('', {
+        status: 'completed',
+        durationMs: 20_000,
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: {
+          type: 'shell_result',
+          version: 1,
+          text: '',
+          outcome: 'completed',
+          directory: '/repo',
+          output: '',
+          exitCode: 0,
+          signal: null,
+          pid: 1234,
+          error: null,
+          truncated: false,
+          notices: [],
+          outputFiles: [],
+        },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.textContent).toContain('Completed');
+    expect(container.textContent).toContain('Planned');
+    expect(container.textContent).toContain('Actual');
+    expect(container.textContent).toContain('20s');
+    expect(container.textContent).not.toContain('No output');
+    expect(container.textContent).not.toContain('Use default');
+    const details = [...container.querySelectorAll('details')];
+    expect(details).toHaveLength(2);
+    expect(details.every((el) => !el.hasAttribute('open'))).toBe(true);
+  });
+
+  it('shows cancelled status with measured duration when a timed wait stops early', () => {
+    render(
+      tool('', {
+        status: 'failed',
+        wasCancelled: true,
+        durationMs: 7_000,
+        args: {
+          command: 'sleep 65 # intentional-sleep: wait for GitHub 60s cooldown',
+          description: 'Wait 65s for cooldown',
+        },
+        rawOutput: {
+          type: 'shell_result',
+          version: 1,
+          text: '',
+          outcome: 'cancelled',
+          directory: '/repo',
+          output: '',
+          exitCode: null,
+          signal: null,
+          pid: null,
+          error: null,
+          truncated: false,
+          notices: [],
+          outputFiles: [],
+        },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.textContent).toContain('Cancelled');
+    expect(container.textContent).toContain('1m 5s');
+    expect(container.textContent).toContain('7s');
+    expect(container.textContent).not.toContain('No output');
+    expect(container.querySelector('[class*="shellFailure"]')).toBeNull();
+  });
+
+  it('falls back to the standard shell card when a timed wait produces output or times out', () => {
+    render(
+      tool('', {
+        status: 'completed',
+        args: { command: 'sleep 5', description: 'Wait briefly' },
+        rawOutput: { output: 'Command timed out after 1000ms.' },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
+    expect(container.textContent).toContain('Command timed out after 1000ms.');
+    expect(container.textContent).toContain('Output');
+  });
+
+  it('opens raw command details in document export mode for a completed timed wait', () => {
+    render(
+      tool('', {
+        status: 'completed',
+        durationMs: 20_000,
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: '',
+      }),
+      true,
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.textContent).toContain('Planned');
+    expect(container.textContent).toContain('20s');
+    expect(container.textContent).not.toContain('No output');
+    expect(container.querySelector('details')?.hasAttribute('open')).toBe(true);
+  });
 });

@@ -3714,6 +3714,9 @@ export const ZH: Messages = {
   'shell.result.empty': '无输出',
   'shell.result.unavailable': '无法获取此工具调用的输出。',
   'shell.result.exited': (v) => `退出码 ${v?.code}`,
+  'shell.wait.title': '定时等待',
+  'shell.wait.planned': '计划时长',
+  'shell.wait.actual': '实际耗时',
   'shell.card.aborted': '已中止',
   'shell.card.timedOut': '已超时',
   'shell.card.failed': '失败',
@@ -5408,6 +5411,8 @@ export const ZH: Messages = {
     v?.compact
       ? `询问 ${v.count ?? 0} 个问题`
       : `已询问 ${v?.count ?? 0} 个问题`,
+  'toolGroup.summary.waited': (v) =>
+    `${v?.compact ? '' : '已'}等待 ${v?.count ?? 0} 次`,
   'toolGroup.summary.otherTools': (v) =>
     v?.compact
       ? `其他工具 ${v.count ?? 0} 次`

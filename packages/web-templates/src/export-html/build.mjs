@@ -1020,7 +1020,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_334;
+// Unifying timed-wait presentation across completed summaries, TurnExecution,
+// ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
+// shared sleep parsing/duration helpers, the `waited` summary stat, and four
+// EN/ZH-CN i18n keys into the transcript graph so exported documents render
+// completed timed waits consistently without empty shell output chrome. On
+// Linux (Node 26.12.1) against origin/main aa77019a02cff (2,197,706 JS /
+// 2,079,219 CSS), this change measures 2,202,599 injected JS bytes (+4,893)
+// and 2,080,972 component CSS bytes (+1,753), with third-party top inputs
+// unchanged and the forbidden-input guard passing. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_599;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
