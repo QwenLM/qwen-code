@@ -149,6 +149,8 @@ describe('report publication preflight', () => {
   it.each([
     'Basic Overview',
     'Basic overview',
+    'Basic configuration < 3',
+    '**Output token**: 1.2M',
     'Bypass: true',
     'Compass: north',
     'Spin: clockwise',
@@ -295,6 +297,14 @@ describe('report publication preflight', () => {
 
   it.each([
     { description: 'password=fixture' },
+    { description: 'password<b>:</b> fixture' },
+    { description: '**password**: fixture' },
+    { blocks: [{ ...text, text: 'secret_key: hunter two' }] },
+    { description: 'token_value: fixture' },
+    { description: 'password_hash: fixture' },
+    { description: 'private_key_id: fixture' },
+    { description: 'auth_key: fixture' },
+    { description: 'password1: fixture' },
     { description: 'SESSION_KEY=fixture' },
     { description: 'BASIC_AUTH=dXNlcjpwYXNz' },
     { description: 'dsn: host=db' },
@@ -432,6 +442,8 @@ describe('report publication preflight', () => {
 
   it.each([
     ['user_password', 'Value'],
+    ['auth_key', 'Value'],
+    ['password1', 'Value'],
     ['B', 'B · API Key'],
     ['openaiApiKey', 'Key'],
     ['access_key', 'Access Key'],
@@ -461,6 +473,25 @@ describe('report publication preflight', () => {
         ],
       }),
     ).toThrow(/^report-credential$/);
+  });
+
+  it('keeps long literal backslash runs intact when preparing a table', () => {
+    const rows = Array.from({ length: 32 }, () => ['\\'.repeat(4000), 0]);
+    const doc = {
+      ...report,
+      blocks: [
+        {
+          ...table,
+          scope: { ...table.scope, actualRows: rows.length },
+          rows,
+        },
+      ],
+    };
+    const html = renderReportHtml(doc);
+    const started = performance.now();
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(preview.html).toBe(html);
   });
 
   it('rejects text that still needs decoding after eight passes', () => {

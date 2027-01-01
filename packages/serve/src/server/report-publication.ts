@@ -52,7 +52,7 @@ const confirmationSchema = z.strictObject({
 });
 
 const credentialName =
-  /(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|(?:access|refresh|auth|session|id)[ _-]?token|(?:client|app)[ _-]?secret|secret[ _-]?access[ _-]?key|access[ _-]?key(?:[ _-]?(?:secret|id))?|private[ _-]?key|authorization|session[ _-]?(?:id|key)|basic[ _-]?auth|connection[ _-]?string|cookie|credentials?|(?<![a-z0-9])(?:dsn|pass(?:code)?|pw|auth|(?:otp|pin)(?:[ _-]?(?:code|number))?)(?![a-z0-9])|密码|密钥|令牌|口令|私钥|凭证)/i;
+  /(?:password\d*|passwd|pwd|passphrase|secret|token|(?:api|auth)[ _-]?key|(?:access|refresh|auth|session|id)[ _-]?token|(?:client|app)[ _-]?secret|secret[ _-]?access[ _-]?key|access[ _-]?key(?:[ _-]?(?:secret|id))?|private[ _-]?key|authorization|session[ _-]?(?:id|key)|basic[ _-]?auth|connection[ _-]?string|cookie|credentials?|(?<![a-z0-9])(?:dsn|pass(?:code|\d+)?|pw|auth|(?:otp|pin)(?:[ _-]?(?:code|number))?)(?![a-z0-9])|密码|密钥|令牌|口令|私钥|凭证)/i;
 const credentialField = new RegExp(
   `^(?:[a-z0-9]+[_.-])*${credentialName.source}$`,
   'i',
@@ -68,10 +68,9 @@ const metricValue = new RegExp(
   String.raw`^${amount.source}(?=$|[\s,;。；]|[.](?:\s|$))`,
 );
 const numericCell = new RegExp(`^${amount.source}$`);
-const assignment = new RegExp(
-  String.raw`(${tokenMetric.source}|${credentialName.source})(["']?\s*[:=]\s*["']?)(?=[^\s"',}])`,
-  'gi',
-);
+// Keep the identifier intact, including compound keys and multi-word labels.
+const assignment =
+  /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+(?:[ \t]+[\p{L}\p{N}_.-]+){0,3})[*~]{0,3}(["']?\s*[:=]\s*["']?)(?=[^\s"',}])/gu;
 const encodedCharacter =
   /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|(?:\\x|%)[\da-fA-F]{2}|\\[0-3][0-7]{2}/g;
 // Match the entire instruction. A verb alone can introduce a literal password.
@@ -115,9 +114,8 @@ function matchingText(value: string): string {
       })
       .normalize('NFKC')
       .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-      .replace(/<([a-z][\w:-]*)\s*><\/\1\s*>/gi, '')
-      .replace(/<\/[a-z][\w:-]*\s*>/gi, '')
-      .replace(/\\+(['":=])/g, '$1');
+      .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi, '')
+      .replace(/(?<!\\)\\+(['":=])/g, '$1');
     if (decoded === value) return value;
     value = decoded;
   }
@@ -137,18 +135,52 @@ function isPolicyLine(line: string, name: string) {
   );
 }
 
+function isReportCredential(name: string): boolean {
+  return credentialField.test(name) || isCredentialName(name);
+}
+
+function reportAssignments(value: string) {
+  const fields = [];
+  for (const match of value.matchAll(assignment)) {
+    const [prefix, label, separator] = match;
+    // Prefer the longest known label, e.g. "cost per token" over "token".
+    // Check compound identifiers without treating surrounding prose as a key.
+    for (const word of label.matchAll(/\S+/g)) {
+      const name = label.slice(word.index);
+      const metric = tokenColumn.test(name) && !/^token$/i.test(name);
+      const credential =
+        name === word[0]
+          ? isReportCredential(name)
+          : credentialField.test(name);
+      if (metric || credential) {
+        fields.push({
+          start: match.index + word.index,
+          end: match.index + prefix.length,
+          name,
+          separator,
+          metric,
+        });
+        break;
+      }
+    }
+  }
+  return fields;
+}
+
 function inspectText(input: string): boolean {
   const value = matchingText(input);
   if (scanForSecrets(value).length || credentialValue.test(value)) {
     throw new Error('report-credential');
   }
-  const assignments = [...value.matchAll(assignment)];
-  for (const [index, match] of assignments.entries()) {
-    const [prefix, name, separator] = match;
+  const assignments = reportAssignments(value);
+  for (const [
+    index,
+    { end, name, separator, metric },
+  ] of assignments.entries()) {
     const next = assignments[index + 1];
-    const rest = value.slice(match.index + prefix.length, next?.index);
+    const rest = value.slice(end, next?.start);
     if (separator.trim() === ':') {
-      if (tokenMetric.test(name) && metricValue.test(rest)) continue;
+      if (metric && metricValue.test(rest)) continue;
       if (
         (!next || /\n[ \t]*$/.test(rest)) &&
         rest
@@ -222,9 +254,7 @@ function inspectBlock(block: ReportBlock) {
               .trim()
               .replace(/^[A-Z]+ · /, ''),
           )
-          .filter(
-            (name) => credentialField.test(name) || isCredentialName(name),
-          );
+          .filter(isReportCredential);
         const metric = credentials.every((name) => tokenColumn.test(name));
         const headers = [key, label].map(inspectText);
         let flagged = credentials.length > 0 || headers.includes(true);
