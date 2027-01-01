@@ -104,7 +104,7 @@ final class ManagedStoreAssembly {
         this.sessionModels = new SessionModelChanges(sessionPolicies, eventJournal, storeRows, jdbc, clock, workspaces, modelCatalog, workspaceFilesEnabled);
         this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, modelCatalog, workspaceFilesEnabled, workspaceShellEnabled);
         this.lifecycleOperations = new AgentLifecycleOperations(eventJournal, sessionCommands, sessionPolicies, sessionQueries, storeRows, jdbc, lifecycle, objectMapper, clock, workspaces, workspaceFilesEnabled, lifecycleHandoffMillis);
-        this.localDelivery = new JdbcLocalDelivery(jdbc, sessionWorktrees, worktreeFiles, properties);
+        this.localDelivery = new JdbcLocalDelivery(jdbc, sessionWorktrees, worktreeFiles, properties, objects);
         this.sessionAdmissions = new AgentSessionAdmissions(eventJournal, sessionCommands, sessionPolicies, storeRows, configRecords, jdbc, clock, approvalMode, workspaces, agentRevision, modelCatalog, definitions, creationSkills, sessionWorktrees, extensionPackages, workspaceFilesEnabled, workspaceShellEnabled, workspaceChildAgentsEnabled, managedExtensionExecutionEnabled, workspaceMounts, createdRoots, modelConfigs,
                 properties.getRuntimeBroker().privateRootfs() != null);
         TransactionTemplate defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
