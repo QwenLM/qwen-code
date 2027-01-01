@@ -103,21 +103,30 @@ function unobserveCompactPrResize(
   }
 }
 
-const compactPrDirectionListeners = new Set<() => void>();
+const compactPrDirectionListeners = new Map<() => void, Element>();
 let sharedCompactPrDirectionObserver: MutationObserver | null = null;
 
 /* A dir flip changes resolved physical margins: compact PR badges keep a
    physical left margin alongside a logical start margin, so RTL can differ. */
-function subscribeCompactPrDirection(listener: () => void) {
-  compactPrDirectionListeners.add(listener);
+function subscribeCompactPrDirection(listener: () => void, row: Element) {
+  compactPrDirectionListeners.set(listener, row);
   if (
     !sharedCompactPrDirectionObserver &&
     typeof MutationObserver !== 'undefined' &&
     typeof document !== 'undefined' &&
     document.documentElement
   ) {
-    sharedCompactPrDirectionObserver = new MutationObserver(() => {
-      for (const notify of Array.from(compactPrDirectionListeners)) notify();
+    sharedCompactPrDirectionObserver = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const [notify, element] of compactPrDirectionListeners) {
+          if (
+            record.target === document.documentElement ||
+            record.target.contains(element)
+          ) {
+            notify();
+          }
+        }
+      }
     });
     sharedCompactPrDirectionObserver.observe(document.documentElement, {
       attributes: true,
@@ -284,7 +293,7 @@ function useCompactPrRowLayout(active: boolean) {
           });
     mutationObserver?.observe(row, { childList: true });
     mutationObserver?.observe(wrapper, { childList: true });
-    const unsubscribeDirection = subscribeCompactPrDirection(schedule);
+    const unsubscribeDirection = subscribeCompactPrDirection(schedule, row);
     syncTargets();
     schedule();
 

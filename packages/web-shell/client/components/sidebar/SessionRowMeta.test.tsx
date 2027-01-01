@@ -402,8 +402,9 @@ function installFakeResizeObserver() {
 }
 
 function mockCompactRowRects(readRowWidth: () => number) {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
-    function (this: HTMLElement): DOMRect {
+  return vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement): DOMRect {
       const classes = this.getAttribute('class') ?? '';
       let width = 0;
       if (this === container || this.style.flexBasis === '100%') {
@@ -426,8 +427,7 @@ function mockCompactRowRects(readRowWidth: () => number) {
         y: 0,
         toJSON: () => ({}),
       } as DOMRect;
-    },
-  );
+    });
 }
 
 function prMeasureProps(): SessionRowMetaProps {
@@ -573,5 +573,53 @@ describe('SessionRowMeta compact PR row measurement', () => {
     expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toBe(
       '152px',
     );
+  });
+
+  it('re-measures only for dir writes on its ancestors', async () => {
+    installFakeResizeObserver();
+    const rectSpy = mockCompactRowRects(() => 300);
+    container.style.display = 'flex';
+    container.style.columnGap = '2px';
+    container.style.paddingLeft = '30px';
+    container.style.paddingRight = '0px';
+    act(() => {
+      root.render(
+        <>
+          <span
+            data-web-shell-session-title
+            style={{ marginLeft: '0px', marginRight: '4px' }}
+          >
+            Long session title
+          </span>
+          <SessionRowMeta {...prMeasureProps()} />
+        </>,
+      );
+    });
+    const wrapper = container.querySelector<HTMLElement>(
+      '[class*="compactPrMarkers"]',
+    )!;
+    wrapper.style.columnGap = '2px';
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    await flushMicrotasks();
+    const setProperty = vi.spyOn(wrapper.style, 'setProperty');
+    rectSpy.mockClear();
+
+    const unrelated = document.createElement('div');
+    document.body.appendChild(unrelated);
+    try {
+      unrelated.setAttribute('dir', 'rtl');
+      await flushMicrotasks();
+      expect(rectSpy).not.toHaveBeenCalled();
+      expect(setProperty).not.toHaveBeenCalled();
+    } finally {
+      unrelated.remove();
+    }
+
+    container.setAttribute('dir', 'rtl');
+    await flushMicrotasks();
+    expect(rectSpy).toHaveBeenCalled();
   });
 });
