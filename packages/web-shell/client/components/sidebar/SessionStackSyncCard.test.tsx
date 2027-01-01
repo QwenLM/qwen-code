@@ -5,9 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, type Root, useState } from 'react';
-import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { StackPrInfo, StackSession } from './session-stack-lifecycle';
 
@@ -40,7 +40,9 @@ const {
   useStackSyncFollowUp,
 } = await import('./SessionStackSyncCard');
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+});
 
 if (!Element.prototype.hasPointerCapture) {
   Element.prototype.hasPointerCapture = () => false;
@@ -182,6 +184,7 @@ afterEach(() => {
   });
   document.body.replaceChildren();
   catalog.sessions = [];
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 

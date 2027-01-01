@@ -16,6 +16,7 @@ import {
 } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import {
   buildStackRetargetInstruction,
   buildStackSyncFollowUpPrompt,
@@ -192,6 +193,11 @@ function retargetRow(
   };
 }
 
+interface RetargetFocus {
+  id: string;
+  dialog: HTMLElement | null;
+}
+
 export function OverviewRetarget({
   members,
   visibleCards,
@@ -202,31 +208,18 @@ export function OverviewRetarget({
   anchorId: string;
 }) {
   const scope = useContext(RetargetContext);
-  if (!scope?.send || !scope.callerId || !scope.workspaceCwd) return null;
-  return (
-    <OverviewRetargetRows
-      members={members}
-      visibleCards={visibleCards}
-      anchorId={anchorId}
-      scope={scope}
-    />
-  );
-}
-
-function OverviewRetargetRows({
-  members,
-  visibleCards,
-  anchorId,
-  scope,
-}: {
-  members: readonly DaemonSessionSummary[];
-  visibleCards: readonly (SessionCard | undefined)[];
-  anchorId: string;
-  scope: RetargetContextValue;
-}) {
-  const { workspaceCwd, callerId, sessions, receipts, inFlight, submit } =
-    scope;
+  const restoreFocus = useRef<RetargetFocus | null>(null);
+  // A replacement action gets first chance to restore focus. If the target
+  // disappeared altogether, keep keyboard navigation inside the popover.
+  useLayoutEffect(() => {
+    const dialog = restoreFocus.current?.dialog;
+    if (dialog && isFocusUnclaimed(dialog.getRootNode())) dialog.focus();
+    restoreFocus.current = null;
+  });
+  const { workspaceCwd, callerId, sessions } = scope ?? {};
+  const enabled = Boolean(scope?.send);
   const rows = useMemo(() => {
+    if (!enabled || !callerId || !workspaceCwd || !sessions) return [];
     const visible = visibleCards.some(
       (card) =>
         card?.sessionId === anchorId &&
@@ -239,28 +232,37 @@ function OverviewRetargetRows({
       (target) =>
         retargetRow(target, { workspaceCwd, callerId, sessions }) ?? [],
     );
-  }, [members, visibleCards, anchorId, workspaceCwd, callerId, sessions]);
+  }, [
+    enabled,
+    members,
+    visibleCards,
+    anchorId,
+    workspaceCwd,
+    callerId,
+    sessions,
+  ]);
+  if (!scope) return null;
   return rows.map((row) => (
     <RetargetAction
       key={row.key}
-      pending={row.pending}
-      name={row.name}
-      receipt={receipts.get(row.key)}
-      busy={inFlight.has(targetLockKey(workspaceCwd, row.id))}
-      onConfirm={() => void submit(row)}
+      row={row}
+      restoreFocus={restoreFocus}
+      receipt={scope.receipts.get(row.key)}
+      busy={scope.inFlight.has(targetLockKey(workspaceCwd, row.id))}
+      onConfirm={() => void scope.submit(row)}
     />
   ));
 }
 
 function RetargetAction({
-  pending,
-  name,
+  row: { id, pending, name },
+  restoreFocus,
   receipt,
   busy,
   onConfirm,
 }: {
-  pending: PendingStackRetarget;
-  name: string;
+  row: RetargetRow;
+  restoreFocus: { current: RetargetFocus | null };
   receipt?: Receipt;
   busy: boolean;
   onConfirm: () => void;
@@ -269,6 +271,7 @@ function RetargetAction({
   const [confirming, setConfirming] = useState(false);
   const focusAfterRender = useRef<'cancel' | 'trigger' | null>(null);
   const mountedRef = useRef(false);
+  const actionRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -277,28 +280,45 @@ function RetargetAction({
   const sending = busy || receipt === 'sending';
 
   useLayoutEffect(() => {
+    const action = actionRef.current;
+    return () => {
+      if (action?.contains(getShadowAwareActiveElement(action))) {
+        restoreFocus.current = {
+          id,
+          dialog: action.closest('[data-web-shell-overview-stack-details]'),
+        };
+      }
+    };
+  }, [id, restoreFocus]);
+
+  useLayoutEffect(() => {
     const target = focusAfterRender.current;
     focusAfterRender.current = null;
     if (target === 'cancel') cancelRef.current?.focus();
     else if (target === 'trigger') triggerRef.current?.focus();
     else {
-      const active = document.activeElement;
+      const active =
+        getShadowAwareActiveElement(actionRef.current) ??
+        document.activeElement;
       const lostFocus = !active || active === document.body;
-      if (
-        lostFocus ||
-        (!mountedRef.current &&
-          !active.closest('[data-web-shell-overview-stack-details]'))
-      ) {
+      const shouldFocus = lostFocus
+        ? !restoreFocus.current || restoreFocus.current.id === id
+        : !mountedRef.current &&
+          !active.closest('[data-web-shell-overview-stack-details]');
+      if (shouldFocus) {
         if (sending || receipt === 'sent') statusRef.current?.focus();
         else if (receipt === 'failed') alertRef.current?.focus();
         else if (lostFocus) triggerRef.current?.focus();
       }
     }
     mountedRef.current = true;
-  }, [confirming, receipt, sending]);
+  }, [confirming, id, receipt, restoreFocus, sending]);
 
   return (
-    <div className="flex min-w-0 flex-col items-start gap-2 border-t border-border p-2 text-xs wrap-anywhere">
+    <div
+      ref={actionRef}
+      className="flex min-w-0 flex-col items-start gap-2 border-t border-border p-2 text-xs wrap-anywhere"
+    >
       {receipt === 'failed' && !busy && (
         <p
           role="alert"

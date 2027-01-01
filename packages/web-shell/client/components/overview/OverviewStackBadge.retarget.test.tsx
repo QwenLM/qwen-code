@@ -35,6 +35,8 @@ describe('overview stack retarget', () => {
   let root: Root;
   const host = document.createElement('div');
   const portal = document.createElement('div');
+  const shadowHost = document.createElement('div');
+  const shadow = shadowHost.attachShadow({ mode: 'open' });
   const send = vi.fn<(id: string, prompt: string) => Promise<void>>();
   const openCard = vi.fn();
   beforeEach(() => {
@@ -47,6 +49,7 @@ describe('overview stack retarget', () => {
     act(() => root.unmount());
     host.remove();
     portal.remove();
+    shadowHost.remove();
     vi.unstubAllGlobals();
   });
 
@@ -97,8 +100,16 @@ describe('overview stack retarget', () => {
     });
   const closeWithEscape = async (badgeIndex: number) => {
     await act(async () => {
-      (document.activeElement ?? document.body).dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      (
+        shadow.activeElement ??
+        document.activeElement ??
+        document.body
+      ).dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          composed: true,
+        }),
       );
     });
     await vi.waitFor(() =>
@@ -263,17 +274,20 @@ describe('overview stack retarget', () => {
         baseRefName: 'main',
       },
     ],
-  ])('ignores %s when checking upstream ambiguity', async (_label, pr) => {
-    const sessions = stack();
-    sessions.push({
-      sessionId: 'new-parent',
-      workspaceCwd: '/repo',
-      prs: [pr],
-    });
-    render({ sessions });
-    await click(0);
-    expect(action('trigger')).not.toBeNull();
-  });
+  ] as const)(
+    'ignores %s when checking upstream ambiguity',
+    async (_label, pr) => {
+      const sessions = stack();
+      sessions.push({
+        sessionId: 'new-parent',
+        workspaceCwd: '/repo',
+        prs: [pr],
+      });
+      render({ sessions });
+      await click(0);
+      expect(action('trigger')).not.toBeNull();
+    },
+  );
 
   it.each([{ archivedAt: '2027-01-01T00:00:00.000Z' }, { isArchived: true }])(
     'withholds dispatch for an archived target (%o)',
@@ -386,9 +400,59 @@ describe('overview stack retarget', () => {
     expect(action('trigger')).not.toBeNull();
   });
 
-  async function openSecondTarget() {
+  function siblingTargets() {
     const sessions = stack();
     sessions[2]!.prs![0]!.baseRefName = 'feat/0';
+    return sessions;
+  }
+
+  it.each([
+    ['branch', false],
+    ['branch', true],
+    ['removal', false],
+    ['removal', true],
+    ['access', false],
+    ['access', true],
+  ] as const)(
+    'keeps focus on the second target or its popover after a change to %s (shadow: %s)',
+    async (change, useShadow) => {
+      const focusRoot = useShadow ? shadow : document;
+      if (useShadow) {
+        document.body.append(shadowHost);
+        shadow.append(portal);
+      }
+      const sessions = siblingTargets();
+      render({ sessions });
+      await click(0);
+      const triggers = () =>
+        portal.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="overview-retarget-trigger"]',
+        );
+      expect(triggers()[1]?.textContent).toContain('#43');
+      await act(async () => triggers()[1]!.click());
+      expect(focusRoot.activeElement).toBe(action('cancel'));
+
+      const next = structuredClone(sessions);
+      if (change === 'branch') next[0]!.prs![0]!.baseRefName = 'stable';
+      if (change === 'removal') next.pop();
+      render({ sessions: next, writable: change !== 'access' });
+      expect(action('confirm')).toBeNull();
+      if (change === 'branch') {
+        expect(triggers()[1]?.textContent).toContain('#43');
+        expect(triggers()[1]?.textContent).toContain('stable');
+        expect(focusRoot.activeElement).toBe(triggers()[1]);
+      } else {
+        expect(focusRoot.activeElement).toBe(
+          portal.querySelector('[data-web-shell-overview-stack-details]'),
+        );
+      }
+      await closeWithEscape(0);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  async function openSecondTarget() {
+    const sessions = siblingTargets();
     const first = Promise.withResolvers<void>();
     send.mockReturnValueOnce(first.promise);
     render({ sessions });
