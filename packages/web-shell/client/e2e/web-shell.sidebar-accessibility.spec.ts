@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from './utils/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from './utils/test';
 import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
@@ -53,6 +59,167 @@ async function openBackgroundSession(
     .locator('[role="button"]')
     .filter({ hasText: LONG_SESSION_TITLE });
   return { sidebar, row, badge: row.locator('[data-web-shell-pr-badge]') };
+}
+
+type RowBaseline = {
+  rowX: number;
+  titleX: number;
+  tagX?: number;
+  tagY?: number;
+};
+
+async function captureRowBaseline(
+  row: Locator,
+  backgroundTag?: Locator,
+): Promise<RowBaseline> {
+  const rowBox = await row.boundingBox();
+  const titleBox = await row.locator('[data-desktop-title]').boundingBox();
+  if (!rowBox || !titleBox) throw new Error('Row or title is not laid out.');
+  const tagBox = backgroundTag ? await backgroundTag.boundingBox() : null;
+  return {
+    rowX: rowBox.x,
+    titleX: titleBox.x,
+    tagX: tagBox?.x,
+    tagY: tagBox?.y,
+  };
+}
+
+async function expectExposed(locator: Locator) {
+  await expect(locator).toBeVisible();
+  await expect(locator).toBeInViewport({ ratio: 1 });
+  const exposed = await locator.evaluate((el) => {
+    const { left, right, y, height } = el.getBoundingClientRect();
+    let opacityChainVisible = el.checkVisibility({ opacityProperty: true });
+    for (
+      let node: Element | null = el;
+      node && opacityChainVisible;
+      node = node.parentElement
+    ) {
+      opacityChainVisible =
+        Number.parseFloat(getComputedStyle(node).opacity) > 0;
+    }
+    return (
+      opacityChainVisible &&
+      [left + 2, (left + right) / 2, right - 2].every((x) =>
+        el.contains(document.elementFromPoint(x, y + height / 2)),
+      )
+    );
+  });
+  expect(exposed).toBe(true);
+}
+
+async function expectStableTitle(row: Locator, baseline: RowBaseline) {
+  const title = row.locator('[data-desktop-title]');
+  await expectExposed(title);
+  const titleBox = (await title.boundingBox())!;
+  expect(titleBox.width).toBeGreaterThanOrEqual(48);
+  expect(titleBox.x).toBeCloseTo(baseline.titleX, 0);
+  expect((await row.boundingBox())!.x).toBeCloseTo(baseline.rowX, 0);
+}
+
+async function expectVisibleFocusRing(locator: Locator) {
+  await expect(locator).toBeFocused();
+  await expect
+    .poll(
+      () =>
+        locator.evaluate((el) => {
+          if (!el.matches(':focus-visible')) return false;
+          const style = getComputedStyle(el);
+          const color = style.outlineColor;
+          const slashAlpha = color.match(/\/\s*([\d.]+)(%?)\s*\)$/);
+          const commaAlpha = color.match(/^rgba?\([^)]*,\s*([\d.]+)\)$/);
+          const alpha = commaAlpha
+            ? Number.parseFloat(commaAlpha[1]!)
+            : slashAlpha
+              ? Number.parseFloat(slashAlpha[1]!) /
+                (slashAlpha[2] === '%' ? 100 : 1)
+              : 1;
+          return (
+            style.outlineStyle !== 'none' &&
+            Number.parseFloat(style.outlineWidth) > 0 &&
+            color !== 'transparent' &&
+            alpha > 0
+          );
+        }),
+      { message: 'Focused control must paint a visible focus indicator' },
+    )
+    .toBe(true);
+}
+
+async function expectMoreRevealed(row: Locator, more: Locator) {
+  await expectVisibleFocusRing(more);
+  await expect(more).toBeInViewport({ ratio: 1 });
+  await expect(row.locator('div[class*="sessionActions"]')).toHaveCSS(
+    'opacity',
+    '1',
+  );
+  await expect
+    .poll(
+      () =>
+        more.evaluate((el) => {
+          if (!el.checkVisibility({ opacityProperty: true })) return false;
+          for (let node: Element | null = el; node; node = node.parentElement) {
+            if (Number.parseFloat(getComputedStyle(node).opacity) === 0) {
+              return false;
+            }
+          }
+          const rect = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          return hit !== null && el.contains(hit);
+        }),
+      { message: 'Focused session menu must be visibly revealed' },
+    )
+    .toBe(true);
+}
+
+async function expectKeyboardReveal(
+  page: Page,
+  row: Locator,
+  zh: boolean,
+  baseline: RowBaseline,
+  options: {
+    backgroundTag?: Locator;
+    first?: 'pr' | 'menu';
+  } = {},
+) {
+  const badge = row.locator('[data-web-shell-pr-badge]');
+  const more = row.getByRole('button', {
+    name: zh ? '更多操作' : 'More actions',
+  });
+  const expectRevealed = async () => {
+    await expectMoreRevealed(row, more);
+    await expectStableTitle(row, baseline);
+    if (options.backgroundTag) {
+      await expectExposed(options.backgroundTag);
+      const tagBox = (await options.backgroundTag.boundingBox())!;
+      expect(tagBox.x).toBeCloseTo(baseline.tagX!, 0);
+      expect(tagBox.y).toBeCloseTo(baseline.tagY!, 0);
+    }
+  };
+  await row.press('Tab');
+  if (options.first === 'menu') {
+    await expectRevealed();
+  } else {
+    await expectVisibleFocusRing(badge);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Tab');
+    await expectRevealed();
+  }
+  await page.keyboard.press('Enter');
+  await expect(
+    page.getByRole('menuitem', { name: zh ? '重命名' : 'Rename' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toBeHidden();
+  await expectRevealed();
+  if (options.first === 'menu') {
+    await page.keyboard.press('Tab');
+    await expectVisibleFocusRing(badge);
+    await page.keyboard.press('Escape');
+  }
 }
 
 for (const [width, lang, dir, theme] of [
@@ -108,69 +275,8 @@ for (const [width, lang, dir, theme] of [
       await expect(icon).toBeVisible();
       await expect(icon).toBeInViewport({ ratio: 1 });
     }
-    const initialX = (await row.boundingBox())!.x;
-    const title = row.locator('[data-desktop-title]');
-    const expectStableTitle = async () => {
-      await expect(title).toBeVisible();
-      await expect(title).toBeInViewport({ ratio: 1 });
-      const exposed = await title.evaluate((el) => {
-        const { left, right, y, height } = el.getBoundingClientRect();
-        return (
-          el.checkVisibility({ opacityProperty: true }) &&
-          [left + 2, (left + right) / 2, right - 2].every((x) =>
-            el.contains(document.elementFromPoint(x, y + height / 2)),
-          )
-        );
-      });
-      expect(exposed).toBe(true);
-      expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
-      expect((await row.boundingBox())!.x).toBeCloseTo(initialX, 0);
-    };
-    await row.press('Tab');
-    await expect(badge).toBeFocused();
-    await page.keyboard.press('Escape');
-    await page.keyboard.press('Tab');
-    const more = row.getByRole('button', {
-      name: zh ? '更多操作' : 'More actions',
-    });
-    const expectMoreRevealed = async () => {
-      await expect(more).toBeFocused();
-      await expect(more).toBeInViewport({ ratio: 1 });
-      await expect
-        .poll(
-          () =>
-            more.evaluate((el) => {
-              if (!el.checkVisibility({ opacityProperty: true })) return false;
-              for (
-                let node: Element | null = el;
-                node;
-                node = node.parentElement
-              ) {
-                if (Number.parseFloat(getComputedStyle(node).opacity) === 0) {
-                  return false;
-                }
-              }
-              const rect = el.getBoundingClientRect();
-              const hit = document.elementFromPoint(
-                rect.left + rect.width / 2,
-                rect.top + rect.height / 2,
-              );
-              return hit !== null && el.contains(hit);
-            }),
-          { message: 'Focused session menu must be visibly revealed' },
-        )
-        .toBe(true);
-    };
-    await expectMoreRevealed();
-    await expectStableTitle();
-    await page.keyboard.press('Enter');
-    await expect(
-      page.getByRole('menuitem', { name: zh ? '重命名' : 'Rename' }),
-    ).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('menu')).toBeHidden();
-    await expectMoreRevealed();
-    await expectStableTitle();
+    const baseline = await captureRowBaseline(row, backgroundTag);
+    await expectKeyboardReveal(page, row, zh, baseline, { backgroundTag });
   });
 }
 
@@ -204,15 +310,23 @@ test('detailed row keeps its title beside the concurrent background tag', async 
     expect(name.split(cue), cue).toHaveLength(2);
   }
   for (const dir of ['ltr', 'rtl']) {
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
     await sidebar.evaluate((el, direction) => {
       el.setAttribute('dir', direction);
     }, dir);
     await expect(tag).toBeVisible();
-    const title = row.locator('[data-desktop-title]');
-    await expect(title).toBeVisible();
-    await expect(title).toBeInViewport({ ratio: 1 });
-    expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+    const baseline = await captureRowBaseline(row, tag);
+    await expectStableTitle(row, baseline);
+    await expectExposed(tag);
     expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await expectKeyboardReveal(page, row, false, baseline, {
+      backgroundTag: tag,
+      first: 'menu',
+    });
   }
 });
 
