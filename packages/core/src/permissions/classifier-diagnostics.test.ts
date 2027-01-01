@@ -592,6 +592,48 @@ describe('diagnoseAutoModeConfig', () => {
     expect(notice?.message).not.toMatch(/#[0-9a-f]{8}/);
   });
 
+  it('names every stage when both stages share one distinct endpoint', () => {
+    const mainUrl = 'https://gw.corp/compatible-mode/v1';
+    const sharedUrl = 'https://gw.corp/beta/v1';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: mainUrl,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: mainUrl,
+          },
+          {
+            id: 'qwen-pro',
+            label: 'Qwen Pro',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: sharedUrl,
+          },
+        ],
+        autoMode: {
+          classifier: {
+            stage1Model: 'openai:qwen-pro',
+            stage2Model: 'openai:qwen-pro',
+          },
+        },
+      }),
+    );
+
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.dataFlow.endpoints).toHaveLength(2);
+    const notice = report.findings.find(
+      (f) => f.code === 'cross_provider_data_flow',
+    );
+    expect(notice?.message).toContain(
+      'openai @ https://gw.corp (stage1, stage2)',
+    );
+    expect(notice?.message).not.toContain('(stage1), ');
+  });
+
   it('preserves origins for non-allowlisted preset paths and still detects distinct endpoints', () => {
     const dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
     const qwenCloud = 'https://maas.qianwenaiapi.com/compatible-mode/v1';

@@ -291,7 +291,10 @@ export function diagnoseAutoModeConfig(
   );
 
   if (dataFlow.usesDistinctClassifierEndpoint) {
-    const distinctEndpointLabels = new Map<string, string>();
+    const distinctEndpointEntries = new Map<
+      string,
+      { summary: ClassifierModelRouteSummary; stages: string[] }
+    >();
     for (const [stage, route] of [
       ['stage1', stage1Route],
       ['stage2', stage2Route],
@@ -310,14 +313,20 @@ export function diagnoseAutoModeConfig(
       const key =
         route.endpointIdentity ??
         `unknown:${stage}:${route.summary.authType ?? ''}`;
-      if (!distinctEndpointLabels.has(key)) {
-        distinctEndpointLabels.set(
-          key,
-          formatEndpointIdentityLabel(route.summary, stage),
-        );
+      const existing = distinctEndpointEntries.get(key);
+      if (existing) {
+        existing.stages.push(stage);
+      } else {
+        distinctEndpointEntries.set(key, {
+          summary: route.summary,
+          stages: [stage],
+        });
       }
     }
-    const distinctEndpoints = Array.from(distinctEndpointLabels.values());
+    const distinctEndpoints = Array.from(distinctEndpointEntries.values()).map(
+      ({ summary, stages }) =>
+        formatEndpointIdentityLabel(summary, stages.join(', ')),
+    );
     findings.push({
       code: 'cross_provider_data_flow',
       severity: 'info',
