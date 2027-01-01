@@ -12,7 +12,7 @@ import {
   turnCompleteEvent,
 } from './utils/mockDaemon';
 
-test('opens a session publication only after explicit selection', async ({
+test('@smoke opens a session publication only after explicit selection', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });

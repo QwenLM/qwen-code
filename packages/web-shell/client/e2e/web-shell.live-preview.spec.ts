@@ -220,7 +220,7 @@ function appFrame(page: Page) {
     .frameLocator('iframe[title="Application preview"]');
 }
 
-test('reuses a blank preview unless explicitly creating another', async ({
+test('@smoke reuses a blank preview unless explicitly creating another', async ({
   page,
 }) => {
   const add = page.getByRole('button', { name: 'Add panel', exact: true });
@@ -256,7 +256,9 @@ test('reuses a blank preview unless explicitly creating another', async ({
   await expect(previews).toHaveCount(2);
 });
 
-test('keeps a live preview and its viewport across turns', async ({ page }) => {
+test('@smoke keeps a live preview and its viewport across turns', async ({
+  page,
+}) => {
   const transcript = page.locator('[data-web-shell-message-list]');
   const first = transcript.locator('[title="Historical webpage"] > button');
   const second = transcript.locator('[title="Updated webpage"] > button');

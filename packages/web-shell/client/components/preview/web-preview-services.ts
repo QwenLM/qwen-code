@@ -17,7 +17,7 @@ export interface PreviewSources {
 }
 
 const startupLine =
-  /^\s*(?:➜\s*|-\s*)?(?:Local:|Listening on|Server running at)\s+(https?:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}\/?)[ \t]*$/i;
+  /^\s*(?:[-➜*]\s*)?(?:Local:?|Loopback:|Listening on|Server running at)\s+(https?:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}\/?)[ \t]*$/i;
 
 export function webPreviewServices(
   { tasks, artifacts }: PreviewSources,

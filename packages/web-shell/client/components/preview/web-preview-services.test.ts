@@ -74,6 +74,21 @@ describe('web preview services', () => {
       ['published', 'https://site.test/app/'],
     ]);
   });
+  it('recognizes Rails, webpack and Astro startup lines', () => {
+    expect(
+      collect([
+        monitor(
+          '* Listening on http://127.0.0.1:3000',
+          'Loopback: http://localhost:8080/',
+          'Local http://localhost:4321/',
+        ),
+      ]),
+    ).toEqual([
+      ['monitor', 'http://127.0.0.1:3000/'],
+      ['monitor', 'http://localhost:8080/'],
+      ['monitor', 'http://localhost:4321/'],
+    ]);
+  });
   it('ignores commands, arbitrary logs, unsafe addresses and protected origins', () => {
     expect(
       collect(
@@ -86,6 +101,8 @@ describe('web preview services', () => {
             'Local: http://localhost:3000/?token=x',
             'Local: http://localhost:3000@evil.test',
             'Local: http://host.test:4000',
+            '* Listening on http://host.test:3000',
+            '* Listening on http://localhost',
             'Local: http://localhost:3000/private',
           ),
         ],
@@ -155,5 +172,17 @@ describe('web preview services', () => {
       ['monitor', 'http://localhost:3001/'],
       ['monitor', 'http://localhost:3002/'],
     ]);
+  });
+  it('treats missing or empty recentEvents as no monitor candidates', () => {
+    const silent = monitor();
+    expect(
+      collect(
+        [
+          { ...silent, recentEvents: undefined },
+          { ...silent, recentEvents: [] },
+        ],
+        [publication],
+      ),
+    ).toEqual([['published', 'https://site.test/app/']]);
   });
 });
