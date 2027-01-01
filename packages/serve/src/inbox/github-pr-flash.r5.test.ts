@@ -177,3 +177,55 @@ it.skipIf(process.platform === 'win32')(
     expect(f.onBudgetDenied).toHaveBeenCalledWith('usage_unknown');
   },
 );
+
+it.skipIf(process.platform === 'win32')(
+  'meters a large non-stream reply delivered across mixed chunk sizes',
+  async ({ onTestFinished }) => {
+    const f = await fixture(3, 100);
+    onTestFinished(f.close);
+    const body =
+      JSON.stringify({
+        choices: [
+          { message: { role: 'assistant', content: 'x'.repeat(1_200_000) } },
+        ],
+        usage: {
+          prompt_tokens: 7,
+          completion_tokens: 8,
+          total_tokens: 15,
+        },
+      }) + ' '.repeat(1200);
+    const bytes = new TextEncoder().encode(body);
+    const chunks: Uint8Array[] = [];
+    const tinyStart = bytes.length - 1200;
+    for (let offset = 0; offset < tinyStart; offset += 1000) {
+      chunks.push(bytes.slice(offset, Math.min(offset + 1000, tinyStart)));
+    }
+    for (let offset = tinyStart; offset < bytes.length; offset++) {
+      chunks.push(bytes.slice(offset, offset + 1));
+    }
+    f.upstream.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(chunk);
+            controller.close();
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    expect(await f.send()).toEqual({ status: 200, body });
+    expect(f.records[0].request).toEqual({
+      inputTokens: 7,
+      outputTokens: 8,
+      cachedTokens: null,
+      totalTokens: 15,
+    });
+    expect(f.snapshots[0]).toMatchObject({
+      requests: 1,
+      unknownRequests: 0,
+      totalTokens: 15,
+    });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);

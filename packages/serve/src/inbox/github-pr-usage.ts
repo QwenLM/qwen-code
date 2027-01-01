@@ -52,28 +52,36 @@ function parseUsage(text: string): ParsedUsage | undefined {
   }
 }
 
+interface JsonScanState {
+  depth: number;
+  inString: boolean;
+  escaped: boolean;
+}
+
+function advanceJsonState(state: JsonScanState, ch: string) {
+  if (state.inString) {
+    if (state.escaped) state.escaped = false;
+    else if (ch === '\\') state.escaped = true;
+    else if (ch === '"') state.inString = false;
+  } else if (ch === '"') {
+    state.inString = true;
+  } else if (ch === '{') {
+    state.depth++;
+  } else if (ch === '}') {
+    state.depth--;
+  }
+}
+
 function parseUsageObjectAt(
   text: string,
   start: number,
 ): ParsedUsage | undefined {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
+  const state: JsonScanState = { depth: 0, inString: false, escaped: false };
   for (let end = start; end < text.length; end++) {
     const ch = text.charAt(end);
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-    } else if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      depth--;
-      if (depth === 0) {
-        return parseUsage(`{"usage":${text.slice(start, end + 1)}}`);
-      }
+    advanceJsonState(state, ch);
+    if (!state.inString && ch === '}' && state.depth === 0) {
+      return parseUsage(`{"usage":${text.slice(start, end + 1)}}`);
     }
   }
   return undefined;
@@ -84,6 +92,8 @@ function findTopLevelUsageObjects(
   initialDepth: number,
   initialInString: boolean,
 ): number[] {
+  // Backward quote parity must match the forward scanner: a quote is escaped
+  // iff it is preceded by an odd-length run of backslashes.
   const starts: number[] = [];
   let depth = initialDepth;
   let inString = initialInString;
@@ -155,6 +165,8 @@ function mergeUsage(
 
 // Bound inspection per JSON response or OpenAI SSE data line, not per stream.
 const MAX_CHARS = 1024 * 1024;
+const TAIL_BLOCK_CHARS = 64 * 1024;
+const TAIL_BLOCK_PARTS = 1024;
 
 export function createPrBudget(options: {
   maxRequests: number;
@@ -209,36 +221,83 @@ export function createPrBudget(options: {
     let overflow = false;
     let truncated = false;
     let flushed = false;
-    let jsonDepth = 0;
-    let jsonInString = false;
-    let jsonEscaped = false;
+    const jsonState: JsonScanState = {
+      depth: 0,
+      inString: false,
+      escaped: false,
+    };
+    let tailBlocks: string[] = [];
+    let tailBlockChars = 0;
+    let tailParts: string[] = [];
+    let tailPartsChars = 0;
+    let tailChars = 0;
     function trackJson(text: string) {
       for (let i = 0; i < text.length; i++) {
-        const ch = text.charAt(i);
-        if (jsonInString) {
-          if (jsonEscaped) jsonEscaped = false;
-          else if (ch === '\\') jsonEscaped = true;
-          else if (ch === '"') jsonInString = false;
-        } else if (ch === '"') {
-          jsonInString = true;
-        } else if (ch === '{') {
-          jsonDepth++;
-        } else if (ch === '}') {
-          jsonDepth--;
+        advanceJsonState(jsonState, text.charAt(i));
+      }
+    }
+    function trimTail() {
+      while (tailBlocks.length > 0) {
+        const oldest = tailBlocks[0]!;
+        if (tailBlockChars - oldest.length < MAX_CHARS) break;
+        tailBlockChars -= oldest.length;
+        tailBlocks.shift();
+      }
+      if (tailBlockChars > MAX_CHARS) {
+        const excess = tailBlockChars - MAX_CHARS;
+        const oldest = tailBlocks[0];
+        if (oldest !== undefined) {
+          tailBlocks[0] = oldest.slice(excess);
+          tailBlockChars -= excess;
         }
       }
+    }
+    function flushTailParts() {
+      if (!tailParts.length) return;
+      tailBlocks.push(tailParts.join(''));
+      tailBlockChars += tailPartsChars;
+      tailParts = [];
+      tailPartsChars = 0;
+      trimTail();
+    }
+    function appendTail(part: string) {
+      if (!part) return;
+      if (tailChars + part.length > MAX_CHARS) truncated = true;
+      tailChars = Math.min(MAX_CHARS, tailChars + part.length);
+      if (part.length >= TAIL_BLOCK_CHARS) {
+        flushTailParts();
+        tailBlocks.push(part);
+        tailBlockChars += part.length;
+        trimTail();
+        return;
+      }
+      tailParts.push(part);
+      tailPartsChars += part.length;
+      if (
+        tailPartsChars >= TAIL_BLOCK_CHARS ||
+        tailParts.length >= TAIL_BLOCK_PARTS
+      ) {
+        flushTailParts();
+      }
+    }
+    function takeTail() {
+      flushTailParts();
+      const tail = tailBlocks.join('');
+      tailBlocks = [];
+      tailBlockChars = 0;
+      tailChars = 0;
+      return tail;
     }
     function consume(part: string, end: boolean) {
       if (!stream) {
         trackJson(part);
-        if (pending.length + part.length > MAX_CHARS) truncated = true;
-        pending = (pending + part).slice(-MAX_CHARS);
+        appendTail(part);
         if (!end) return;
-        last = parseUsage(pending);
+        const tail = takeTail();
+        last = parseUsage(tail);
         if (!last && truncated) {
-          last = extractTailUsage(pending, jsonDepth, jsonInString);
+          last = extractTailUsage(tail, jsonState.depth, jsonState.inString);
         }
-        pending = '';
         return;
       }
       if (pending.length + part.length > MAX_CHARS) overflow = true;
@@ -357,9 +416,14 @@ export function createPrBudget(options: {
         overflow = false;
         truncated = false;
         flushed = false;
-        jsonDepth = 0;
-        jsonInString = false;
-        jsonEscaped = false;
+        jsonState.depth = 0;
+        jsonState.inString = false;
+        jsonState.escaped = false;
+        tailBlocks = [];
+        tailBlockChars = 0;
+        tailParts = [];
+        tailPartsChars = 0;
+        tailChars = 0;
         last = undefined;
         meter = createMeter();
       },

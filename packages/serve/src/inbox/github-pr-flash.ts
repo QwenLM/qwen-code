@@ -20,6 +20,7 @@ const REQUEST_BODY_TIMEOUT_MS = 10_000;
 const SOCKET_PROBE_TIMEOUT_MS = 1000;
 const MAX_SOCKET_PATH_BYTES = process.platform === 'darwin' ? 103 : 107;
 const MAX_CONNECTIONS = 256;
+const MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
 const ALLOWED_REQUEST_KEYS = new Set([
   'model',
   'messages',
@@ -224,7 +225,7 @@ export async function listenPrFlash(
         try {
           for await (const chunk of req) {
             size += chunk.length;
-            if (size > 8388608) {
+            if (size > MAX_REQUEST_BODY_BYTES) {
               res.writeHead(413).end();
               return;
             }
@@ -268,6 +269,9 @@ export async function listenPrFlash(
         let received = 0;
         let emptyBody = false;
         let upstreamBody = false;
+        let failed = false;
+        let settleFailed = false;
+        let settleError: unknown;
         try {
           if (stream) {
             const existing = forwarded['stream_options'];
@@ -328,11 +332,22 @@ export async function listenPrFlash(
           });
           await pipeline(source, counter, charge.meter, res, { end: false });
           emptyBody = received === 0;
+        } catch (error) {
+          failed = true;
+          throw error;
         } finally {
           clearTimeout(timer);
-          if (emptyBody || (upstreamBody && received === 0)) charge.refuse();
-          else charge.finish();
+          try {
+            if (upstreamBody && received === 0) charge.refuse();
+            else charge.finish();
+          } catch (error) {
+            if (!failed) {
+              settleFailed = true;
+              settleError = error;
+            }
+          }
         }
+        if (settleFailed) throw settleError;
         if (emptyBody) {
           if (!res.headersSent && !res.destroyed) {
             res.removeHeader('content-type');
