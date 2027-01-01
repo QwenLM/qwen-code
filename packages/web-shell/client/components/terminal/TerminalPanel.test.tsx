@@ -1371,13 +1371,16 @@ describe('TerminalPanel', () => {
     expect(container.querySelector('input')).toBeNull();
   });
 
-  it('routes terminal copy shortcuts from the focused selection row', async () => {
+  it('routes terminal copy shortcuts from a focused selection action', async () => {
     const bridge = stageBridge('');
     bridge.command = undefined;
     await render(true, bridge);
-    const row = container.querySelector('[data-terminal-ai] section')!;
-    expect(row).not.toBeNull();
-    expect(document.activeElement).toBe(row);
+    const copy = container.querySelector<HTMLButtonElement>(
+      '[data-terminal-ai] section button',
+    )!;
+    expect(copy.textContent).toBe('Copy');
+    copy.focus();
+    expect(document.activeElement).toBe(copy);
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     terminal.getSelection.mockClear();
@@ -1389,12 +1392,12 @@ describe('TerminalPanel', () => {
       bubbles: true,
       cancelable: true,
     });
-    act(() => row.dispatchEvent(event));
+    act(() => copy.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     expect(terminal.getSelection).toHaveBeenCalled();
     await act(async () => {});
     expect(writeText).toHaveBeenCalledWith('selected\r\nonly');
-    expect(document.activeElement).toBe(row);
+    expect(document.activeElement).toBe(copy);
     expect(terminal.focus).not.toHaveBeenCalled();
     const findEvent = new KeyboardEvent('keydown', {
       key: 'f',
@@ -1403,7 +1406,7 @@ describe('TerminalPanel', () => {
       bubbles: true,
       cancelable: true,
     });
-    act(() => row.dispatchEvent(findEvent));
+    act(() => copy.dispatchEvent(findEvent));
     expect(findEvent.defaultPrevented).toBe(true);
     expect(container.querySelector('input')).not.toBeNull();
   });

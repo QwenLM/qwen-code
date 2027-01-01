@@ -40,8 +40,6 @@ const composer = {
   editor: { current: editor },
 };
 const termFocus = vi.fn();
-const termSelect = vi.fn();
-const termInput = vi.fn();
 const term = {
   getSelection: vi.fn(() => 'selected\r\nonly'),
   getSelectionPosition: vi.fn(() => ({ end: { y: 120 } })),
@@ -49,8 +47,6 @@ const term = {
   rows: 24,
   onSelectionChange: () => ({ dispose: vi.fn() }),
   clearSelection: vi.fn(),
-  select: termSelect,
-  input: termInput,
   focus: termFocus,
 } as unknown as Terminal;
 let root: Root;
@@ -96,7 +92,7 @@ it('copies the selection and appends quoted lines without replacing the draft', 
     position: 'end',
     suppressSessionSuggestion: true,
   });
-  expect(termSelect).toHaveBeenCalledWith(0, 0, 0);
+  expect(term.clearSelection).toHaveBeenCalledOnce();
 });
 it('limits analysis and avoids splitting a surrogate pair', () => {
   vi.mocked(term.getSelection).mockReturnValueOnce(
@@ -152,17 +148,16 @@ it('shows the full excerpt in an LTR scrollable preview', () => {
   expect(pre?.textContent?.length).toBeGreaterThan(300);
   expect(pre?.classList.contains('whitespace-pre-wrap')).toBe(true);
 });
-it('focuses the selection actions and dismisses them with Escape', () => {
+it('dismisses the selection actions with Escape and restores terminal focus', () => {
   render(<TerminalSelection composer={composer} term={term} />);
-  const section = host.querySelector('section');
-  expect(document.activeElement).toBe(section);
+  const copy = button('Copy');
+  copy.focus();
   act(() => {
-    section!.dispatchEvent(
+    copy.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
     );
   });
   expect(term.clearSelection).toHaveBeenCalled();
-  expect(termSelect).toHaveBeenCalledWith(0, 0, 0);
   expect(termFocus).toHaveBeenCalled();
   expect(host.querySelector('section')).toBeNull();
 });
@@ -181,21 +176,55 @@ it('ignores composing Escape on the selection actions', () => {
   expect(term.clearSelection).not.toHaveBeenCalled();
   expect(host.querySelector('section')).not.toBeNull();
 });
-it('forwards typing from the focused selection row to the terminal', () => {
-  render(<TerminalSelection composer={composer} term={term} />);
-  const section = host.querySelector('section')!;
-  expect(document.activeElement).toBe(section);
-  act(() => {
-    section.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'x',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-  });
-  expect(termFocus).toHaveBeenCalled();
-  expect(termInput).toHaveBeenCalledWith('x', true);
+it('keeps terminal keystrokes with xterm and uses Tab to reach a visible selection action', () => {
+  const element = document.createElement('div');
+  const textarea = document.createElement('textarea');
+  const terminalKey = vi.fn<(event: KeyboardEvent) => void>();
+  textarea.addEventListener('keydown', terminalKey, true);
+  element.append(textarea);
+  host.before(element);
+  try {
+    const terminal = { ...term, element, textarea } as Terminal;
+    textarea.focus();
+    render(<TerminalSelection composer={composer} term={terminal} />);
+    expect(document.activeElement).toBe(textarea);
+
+    const keydown = (key: string, modifiers: KeyboardEventInit = {}) =>
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...modifiers,
+        }),
+      );
+    keydown('ArrowUp');
+    keydown('Backspace');
+    keydown('Enter');
+    keydown('c', { ctrlKey: true });
+    keydown('Tab', { shiftKey: true });
+    keydown('Tab', { isComposing: true });
+    expect(terminalKey.mock.calls.map(([event]) => event.key)).toEqual([
+      'ArrowUp',
+      'Backspace',
+      'Enter',
+      'c',
+      'Tab',
+      'Tab',
+    ]);
+    expect(keydown('Tab')).toBe(false);
+    expect(terminalKey).toHaveBeenCalledTimes(6);
+    expect(document.activeElement).toBe(button('Copy'));
+
+    vi.mocked(term.getSelection).mockReturnValueOnce('');
+    render(<TerminalSelection composer={composer} term={{ ...terminal }} />);
+    textarea.focus();
+    expect(keydown('Tab')).toBe(true);
+    expect(terminalKey).toHaveBeenCalledTimes(7);
+    expect(document.activeElement).toBe(textarea);
+  } finally {
+    element.remove();
+  }
 });
 it('places the selection actions at the bottom when the selection ends in the upper half', () => {
   vi.mocked(term.getSelectionPosition).mockReturnValueOnce({
@@ -206,12 +235,15 @@ it('places the selection actions at the bottom when the selection ends in the up
   expect(section.classList.contains('bottom-2')).toBe(true);
   expect(section.classList.contains('top-2')).toBe(false);
 });
-it('tracks selection changes from the terminal', () => {
+it('tracks selection changes and resets xterm coordinates after a native clear', () => {
   let notify: (() => void) | undefined;
   let selected = '';
+  let hasSelection = false;
   const liveFocus = vi.fn();
+  const resetSelection = vi.fn(() => notify?.());
   const liveTerm = {
     getSelection: vi.fn(() => selected),
+    hasSelection: () => hasSelection,
     getSelectionPosition: () => ({ end: { y: 1 } }),
     buffer: { active: { viewportY: 0 } },
     rows: 24,
@@ -220,17 +252,31 @@ it('tracks selection changes from the terminal', () => {
       return { dispose: vi.fn() };
     }),
     clearSelection: vi.fn(),
+    select: resetSelection,
     focus: liveFocus,
   } as unknown as Terminal;
   render(<TerminalSelection composer={composer} term={liveTerm} />);
   expect(host.querySelector('section')).toBeNull();
+  hasSelection = true;
+  selected = 'ls -la';
+  act(() => notify?.());
+  expect(host.querySelector('section')?.textContent).toContain('ls -la');
+  button('Copy').focus();
+  hasSelection = false;
+  selected = '';
+  act(() => notify?.());
+  expect(host.querySelector('section')).toBeNull();
+  expect(liveFocus).toHaveBeenCalled();
+  expect(resetSelection).toHaveBeenCalledExactlyOnceWith(0, 0, 0);
+
+  hasSelection = true;
   selected = 'ls -la';
   act(() => notify?.());
   expect(host.querySelector('section')?.textContent).toContain('ls -la');
   selected = '';
   act(() => notify?.());
   expect(host.querySelector('section')).toBeNull();
-  expect(liveFocus).toHaveBeenCalled();
+  expect(resetSelection).toHaveBeenCalledTimes(1);
 });
 it('restores editor focus when a docked reveal ignores its callback', () => {
   const reveal = vi.fn();
