@@ -590,7 +590,8 @@ export class PersonalWorkerAgent {
       return this.#handleWorkspaceGit(req);
     }
     if (kind === 'WORKSPACE_WORKTREE' || pathname === '/workspace-worktree') {
-      return this.#handleWorkspaceWorktree(req);
+      const r = await handleWorkspaceWorktree(req, this.#config.allowedRoots);
+      return this.#jsonReply(r.status, r.body, r.errorCode);
     }
     if (kind === 'PROVISION' || pathname === '/provision') {
       return this.#handleProvision(req);
@@ -885,13 +886,6 @@ export class PersonalWorkerAgent {
       req,
       this.#config.allowedRoots,
     );
-    return this.#jsonReply(reply.status, reply.body, reply.errorCode);
-  }
-
-  async #handleWorkspaceWorktree(
-    req: RelayedWorkerRequest,
-  ): Promise<RelayedWorkerReply> {
-    const reply = await handleWorkspaceWorktree(req, this.#config.allowedRoots);
     return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 

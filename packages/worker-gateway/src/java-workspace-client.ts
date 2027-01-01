@@ -43,15 +43,6 @@ export interface UpdateExternalStorageCapabilitiesInput {
   readonly requestId: string;
 }
 
-export interface ManageExternalWorkspaceInput {
-  readonly tenantId: string;
-  readonly workspaceId: string;
-  readonly ownerActorId: string;
-  readonly operation: 'remove' | 'rename';
-  readonly displayName?: string;
-  readonly requestId: string;
-}
-
 export interface JavaWorkspaceRegistrationClient {
   registerExternalStorage(
     input: RegisterExternalStorageInput,
@@ -62,9 +53,13 @@ export interface JavaWorkspaceRegistrationClient {
   updateExternalStorageCapabilities?(
     input: UpdateExternalStorageCapabilitiesInput,
   ): Promise<Record<string, unknown>>;
-  manageExternalWorkspace?(
-    input: ManageExternalWorkspaceInput,
-  ): Promise<Record<string, unknown>>;
+  manageExternalWorkspace?(input: {
+    tenantId: string;
+    workspaceId: string;
+    ownerActorId: string;
+    operation: 'remove';
+    requestId: string;
+  }): Promise<Record<string, unknown>>;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -172,31 +167,15 @@ export class HttpJavaWorkspaceClient
     );
   }
 
-  async manageExternalWorkspace(
-    input: ManageExternalWorkspaceInput,
-  ): Promise<Record<string, unknown>> {
-    const body =
-      input.operation === 'rename'
-        ? {
-            workspaceId: input.workspaceId,
-            ownerActorId: input.ownerActorId,
-            operation: 'rename',
-            displayName: input.displayName ?? '',
-            requestId: input.requestId,
-          }
-        : {
-            workspaceId: input.workspaceId,
-            ownerActorId: input.ownerActorId,
-            operation: 'remove',
-            requestId: input.requestId,
-          };
-    return this.#postJson(
+  manageExternalWorkspace: NonNullable<
+    JavaWorkspaceRegistrationClient['manageExternalWorkspace']
+  > = ({ tenantId, ...rest }) =>
+    this.#postJson(
       '/internal/managed-workspaces/v1/workspace:manage-external',
-      input.tenantId,
-      body,
+      tenantId,
+      rest,
       'java_workspace_management_failed',
     );
-  }
 
   async #postJson(
     routePath: string,

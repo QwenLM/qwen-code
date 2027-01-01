@@ -973,14 +973,9 @@ export async function createWorkerGateway(
         return;
       }
       if (action[2] === 'worktree') {
-        const result = await workerService.workspaceWorktree(
-          tenantId,
-          actorId,
-          workspaceId,
-          body,
-          singleHeader(req.headers, 'x-qwen-workspace-revision'),
-        );
-        writeJson(res, 200, result);
+        const rev = singleHeader(req.headers, 'x-qwen-workspace-revision');
+        const req0 = { tenantId, actorId, workspaceId, body, rev };
+        writeJson(res, 200, await workerService.workspaceWorktree(req0));
         return;
       }
       throw new GatewayError(

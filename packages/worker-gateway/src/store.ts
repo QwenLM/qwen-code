@@ -457,22 +457,17 @@ export class SqliteGatewayStore implements GatewayStore {
     this.#db.exec('PRAGMA busy_timeout = 5000;');
     this.#db.exec(SCHEMA_SQL);
     this.runInTransaction(() => {
-      if (
-        !this.#db
-          .prepare('PRAGMA table_info(runtime_leases)')
+      const hasCol = (table: string, col: string) =>
+        this.#db
+          .prepare(`PRAGMA table_info(${table})`)
           .all()
-          .some((row) => row['name'] === 'files_drain')
-      ) {
+          .some((row) => row['name'] === col);
+      if (!hasCol('runtime_leases', 'files_drain')) {
         this.#db.exec(
           'ALTER TABLE runtime_leases ADD COLUMN files_drain INTEGER NOT NULL DEFAULT 0',
         );
       }
-      if (
-        !this.#db
-          .prepare('PRAGMA table_info(personal_workspaces)')
-          .all()
-          .some((row) => row['name'] === 'source_workspace_id')
-      ) {
+      if (!hasCol('personal_workspaces', 'source_workspace_id')) {
         this.#db.exec(
           'ALTER TABLE personal_workspaces ADD COLUMN source_workspace_id TEXT',
         );
@@ -1070,10 +1065,7 @@ export class SqliteGatewayStore implements GatewayStore {
         ON CONFLICT(tenant_id, workspace_id) DO UPDATE SET
           display_name = excluded.display_name,
           marker_id = excluded.marker_id,
-          source_workspace_id = COALESCE(
-            personal_workspaces.source_workspace_id,
-            excluded.source_workspace_id
-          ),
+          source_workspace_id = COALESCE(personal_workspaces.source_workspace_id, excluded.source_workspace_id),
           updated_at = excluded.updated_at`,
       )
       .run(
@@ -1252,14 +1244,9 @@ export class SqliteGatewayStore implements GatewayStore {
   }
 
   hasRunningLeaseForWorkspace(tenantId: string, workspaceId: string): boolean {
-    const row = this.#db
-      .prepare(
-        `SELECT 1 AS ok FROM runtime_leases
-         WHERE tenant_id = ? AND workspace_id = ? AND state = 'RUNNING'
-         LIMIT 1`,
-      )
-      .get(tenantId, workspaceId);
-    return row !== undefined;
+    const sql =
+      "SELECT 1 FROM runtime_leases WHERE tenant_id=? AND workspace_id=? AND state='RUNNING' LIMIT 1";
+    return this.#db.prepare(sql).get(tenantId, workspaceId) !== undefined;
   }
 
   confirmedDrain(leaseId: string): string | null {

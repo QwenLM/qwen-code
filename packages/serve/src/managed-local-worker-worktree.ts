@@ -4,547 +4,162 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-const SAFE_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
-const HEX_COMMIT_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-const WORKSPACE_ID_PATTERN = /^pw_[a-f0-9]{16}$/;
-const MAX_BLOCKERS = 32;
-const MAX_BRANCHES = 256;
-const MAX_SUGGESTED_PARENTS = 64;
+import type { Response as ExpressResponse } from 'express';
+import { z } from 'zod';
 
-export type ManagedWorktreePayload =
-  | { readonly operation: 'inspect' }
-  | { readonly operation: 'preflightRemove' }
-  | {
-      readonly operation: 'create';
-      readonly branchName: string;
-      readonly baseRef?: string;
-      readonly existingBranch?: boolean;
-      readonly displayName?: string;
-      readonly isolationClass?: 'session' | 'workspace';
-      readonly parentPath?: string;
-      readonly idempotencyKey?: string;
-    }
-  | {
-      readonly operation: 'remove';
-      readonly force?: boolean;
-      readonly deleteBranch?: boolean;
-      readonly forceDeleteBranch?: boolean;
-    };
+type Obj = Record<string, unknown>;
+type StrMap = Record<string, string>;
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+const HEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+const asO = (v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : null;
+const okS = (v: unknown, n: number): v is string =>
+  typeof v === 'string' && v.length > 0 && v.length <= n && !/\p{Cc}/u.test(v);
+const str = (n: number) => z.string().refine((s) => okS(s, n));
+const t = (n: number, nd = false) =>
+  str(n).refine((s) => s.trim().length > 0 && (!nd || !s.startsWith('-')));
+const host = str(4096).regex(/^(?:\/|[A-Za-z]:[\\/])/);
+const code = z.string().regex(CODE);
+const cnt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const b = z.boolean();
+const oB = b.optional();
+const blk = z.object({ code, overridable: b, message: str(512) });
+const opt = <T>(s: z.ZodType<T>) => s.optional().catch(undefined);
+const sArr = (n: number, l: number) =>
+  z.unknown().transform((v) => {
+    const ok = (x: unknown): x is string => okS(x, l);
+    return Array.isArray(v) ? v.filter(ok).slice(0, n) : [];
+  });
+const t128 = t(128).transform((s) => s.trim());
+const iso = z.enum(['session', 'workspace']).optional();
 
-export interface ProjectedWorktreeBlocker {
-  readonly code: string;
-  readonly overridable: boolean;
-  readonly message: string;
+const c1 = { operation: z.literal('create'), branchName: t(256, true) };
+const c2 = { baseRef: t(256, true).optional(), existingBranch: oB };
+const c3 = { displayName: t128.optional(), parentPath: t(1024).optional() };
+const c4 = { isolationClass: iso, idempotencyKey: t(128).optional() };
+const rm1 = { operation: z.literal('remove'), force: oB, deleteBranch: oB };
+const Payload = z.discriminatedUnion('operation', [
+  z.object({ operation: z.enum(['inspect', 'preflightRemove']) }),
+  z.object({ ...c1, ...c2, ...c3, ...c4 }),
+  z.object({ ...rm1, forceDeleteBranch: oB }),
+]);
+const p1 = { isLinkedWorktree: b, canonicalRoot: host, canRemove: b };
+const p2 = { branch: t(256).nullable(), forceOverridable: b };
+const blks = z.array(blk).max(32);
+const p3 = { blockers: blks, alreadyRemoved: opt(z.literal(true)) };
+const p4 = { dirtyCount: cnt, untrackedCount: cnt, unpushedCount: cnt };
+const PreflightRes = z.object({ ...p1, ...p2, ...p3, ...p4 });
+const i1 = { isGitRepo: b, isLinkedWorktree: b, canCreate: b };
+const i2 = { mainRepoRoot: host.nullable(), currentBranch: t(256).nullable() };
+const i3 = { defaultTargetParent: host.nullable(), parentDir: opt(host) };
+const i4 = { branches: sArr(256, 256), suggestedParents: sArr(64, 1024) };
+const i5 = { createBlocker: opt(code), hint: opt(str(1200)) };
+const InspectRes = z.object({ ...i1, ...i2, ...i3, ...i4, ...i5 });
+
+export const parseWt = (i?: Obj) => Payload.safeParse(i).data ?? null;
+
+function safeError(raw: unknown, tok?: string) {
+  const drop = (_: string, v: unknown) =>
+    tok && typeof v === 'string' && v.includes(tok) ? undefined : v;
+  const sc = raw && typeof raw === 'object' && tok;
+  const s = sc ? JSON.parse(JSON.stringify(raw, drop)) : raw;
+  const rec = asO(s) ?? {};
+  const re = rec['error'];
+  const e = asO(re) ?? (typeof re === 'string' ? { code: re } : rec);
+  const c = code.catch('worker_gateway_request_failed').parse(e['code']);
+  const fb = 'Worker Gateway request failed';
+  const m = okS(e['message'], 512) ? e['message'] : fb;
+  const d = asO(e['details']);
+  if (!d) return { code: c, message: m };
+  const det: Obj = {};
+  const bs = Array.isArray(d['blockers'])
+    ? d['blockers'].map((x) => blk.safeParse(x).data).filter(Boolean)
+    : [];
+  if (bs.length) det['blockers'] = bs.slice(0, 32);
+  const sp = d['suggestedParents'];
+  if (Array.isArray(sp))
+    det['suggestedParents'] = sp.filter((x) => okS(x, 1024)).slice(0, 64);
+  if (host.safeParse(d['parentDir']).success) det['parentDir'] = d['parentDir'];
+  if (okS(d['hint'], 1200)) det['hint'] = d['hint'];
+  for (const k of ['dirtyCount', 'untrackedCount', 'unpushedCount'])
+    if (cnt.safeParse(d[k]).success) det[k] = d[k];
+  if (d['compensation'] === 'cleaned' || d['compensation'] === 'failed')
+    det['compensation'] = d['compensation'];
+  const hasD = Object.keys(det).length > 0;
+  return hasD ? { code: c, message: m, details: det } : { code: c, message: m };
 }
 
-export interface ProjectedWorktreePreflight {
-  readonly isLinkedWorktree: boolean;
-  readonly canonicalRoot: string;
-  readonly branch: string | null;
-  readonly canRemove: boolean;
-  readonly forceOverridable: boolean;
-  readonly blockers: readonly ProjectedWorktreeBlocker[];
-  readonly dirtyCount: number;
-  readonly untrackedCount: number;
-  readonly unpushedCount: number;
-  readonly alreadyRemoved?: boolean;
-}
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isValidBoundedText(
-  value: unknown,
-  maxLen: number,
-  forbidLeadingDash = false,
-): value is string {
-  return (
-    typeof value === 'string' &&
-    value.trim().length > 0 &&
-    value.length <= maxLen &&
-    !hasControlChars(value) &&
-    (!forbidLeadingDash || !value.startsWith('-'))
-  );
-}
-
-function isHostPath(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 4096 &&
-    !hasControlChars(value) &&
-    /^(?:\/|[A-Za-z]:[\\/])/.test(value)
-  );
-}
-
-export function parseManagedWorktreePayload(
-  input?: Record<string, unknown>,
-): ManagedWorktreePayload | null {
-  if (!input || Array.isArray(input)) {
+type WtIo = {
+  url: string;
+  headers: StrMap;
+  workspaceId: string;
+  rev: number;
+  token?: string;
+  read: (r: Response, err?: boolean) => Promise<unknown>;
+  javaRemove: () => Promise<void>;
+  confirmCreate: (rawWs: unknown) => Promise<unknown>;
+};
+export async function handleWt(
+  res: ExpressResponse,
+  payload: { operation: string; force?: boolean },
+  body: string,
+  io: WtIo,
+): Promise<void> {
+  const call = async (b: string, extra?: StrMap) => {
+    const init = { method: 'POST', redirect: 'error' as const, body: b };
+    const headers = { ...io.headers, ...extra };
+    const signal = AbortSignal.timeout(60_000);
+    const r = await fetch(io.url, { ...init, headers, signal });
+    if (r.ok) return (await io.read(r)) as Obj;
+    const raw = await io.read(r, true).catch(() => undefined);
+    const st = r.status >= 400 ? r.status : 502;
+    res.status(st).json({ error: safeError(raw, io.token) });
     return null;
-  }
-  const operation = input['operation'];
-  if (operation === 'inspect' || operation === 'preflightRemove') {
-    return { operation };
-  }
-  if (operation === 'create') {
-    const branchName = input['branchName'];
-    if (!isValidBoundedText(branchName, 256, true)) {
-      return null;
-    }
-    const baseRef = input['baseRef'];
-    if (baseRef !== undefined && !isValidBoundedText(baseRef, 256, true)) {
-      return null;
-    }
-    const existingBranch = input['existingBranch'];
-    if (existingBranch !== undefined && typeof existingBranch !== 'boolean') {
-      return null;
-    }
-    const displayName = input['displayName'];
-    if (displayName !== undefined && !isValidBoundedText(displayName, 128)) {
-      return null;
-    }
-    const isolationClass = input['isolationClass'];
-    if (
-      isolationClass !== undefined &&
-      isolationClass !== 'session' &&
-      isolationClass !== 'workspace'
-    ) {
-      return null;
-    }
-    const parentPath = input['parentPath'];
-    if (parentPath !== undefined && !isValidBoundedText(parentPath, 1024)) {
-      return null;
-    }
-    const idempotencyKey = input['idempotencyKey'];
-    if (
-      idempotencyKey !== undefined &&
-      !isValidBoundedText(idempotencyKey, 128)
-    ) {
-      return null;
-    }
-    return {
-      operation: 'create',
-      branchName,
-      ...(baseRef !== undefined ? { baseRef } : {}),
-      ...(existingBranch !== undefined ? { existingBranch } : {}),
-      ...(displayName !== undefined ? { displayName: displayName.trim() } : {}),
-      ...(isolationClass !== undefined ? { isolationClass } : {}),
-      ...(parentPath !== undefined ? { parentPath } : {}),
-      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    };
-  }
-  if (operation === 'remove') {
-    const force = input['force'];
-    const deleteBranch = input['deleteBranch'];
-    const forceDeleteBranch = input['forceDeleteBranch'];
-    if (
-      (force !== undefined && typeof force !== 'boolean') ||
-      (deleteBranch !== undefined && typeof deleteBranch !== 'boolean') ||
-      (forceDeleteBranch !== undefined &&
-        typeof forceDeleteBranch !== 'boolean')
-    ) {
-      return null;
-    }
-    return {
-      operation: 'remove',
-      ...(force !== undefined ? { force } : {}),
-      ...(deleteBranch !== undefined ? { deleteBranch } : {}),
-      ...(forceDeleteBranch !== undefined ? { forceDeleteBranch } : {}),
-    };
-  }
-  return null;
-}
-
-function projectStrictBlockers(raw: unknown): ProjectedWorktreeBlocker[] {
-  if (!Array.isArray(raw) || raw.length > MAX_BLOCKERS) {
-    throw new Error('Invalid worktree preflight blockers');
-  }
-  const out: ProjectedWorktreeBlocker[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new Error('Invalid worktree preflight blocker');
-    }
-    const obj = item as Record<string, unknown>;
-    if (
-      typeof obj['code'] !== 'string' ||
-      !SAFE_CODE_PATTERN.test(obj['code']) ||
-      typeof obj['overridable'] !== 'boolean' ||
-      typeof obj['message'] !== 'string' ||
-      obj['message'].length === 0 ||
-      obj['message'].length > 512 ||
-      hasControlChars(obj['message'])
-    ) {
-      throw new Error('Invalid worktree preflight blocker');
-    }
-    out.push({
-      code: obj['code'],
-      overridable: obj['overridable'],
-      message: obj['message'],
-    });
-  }
-  return out;
-}
-
-function projectBlockers(raw: unknown): ProjectedWorktreeBlocker[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const out: ProjectedWorktreeBlocker[] = [];
-  for (const item of raw) {
-    if (out.length >= MAX_BLOCKERS) break;
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const obj = item as Record<string, unknown>;
-    if (
-      typeof obj['code'] === 'string' &&
-      SAFE_CODE_PATTERN.test(obj['code']) &&
-      typeof obj['overridable'] === 'boolean' &&
-      typeof obj['message'] === 'string' &&
-      obj['message'].length <= 512 &&
-      !hasControlChars(obj['message'])
-    ) {
-      out.push({
-        code: obj['code'],
-        overridable: obj['overridable'],
-        message: obj['message'],
-      });
-    }
-  }
-  return out;
-}
-
-function projectStringArray(
-  raw: unknown,
-  maxItems: number,
-  maxLen: number,
-): string[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const out: string[] = [];
-  for (const item of raw) {
-    if (out.length >= maxItems) break;
-    if (
-      typeof item === 'string' &&
-      item.length > 0 &&
-      item.length <= maxLen &&
-      !hasControlChars(item)
-    ) {
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-function requireCount(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
-    throw new Error('Invalid worktree count');
-  }
-  return raw;
-}
-
-export function projectWorktreeInspectResult(
-  result: Record<string, unknown>,
-): Record<string, unknown> {
-  const {
-    isGitRepo,
-    isLinkedWorktree,
-    mainRepoRoot,
-    currentBranch,
-    defaultTargetParent,
-    canCreate,
-  } = result;
-  if (
-    typeof isGitRepo !== 'boolean' ||
-    typeof isLinkedWorktree !== 'boolean' ||
-    typeof canCreate !== 'boolean' ||
-    (mainRepoRoot !== null && !isHostPath(mainRepoRoot)) ||
-    (currentBranch !== null && !isValidBoundedText(currentBranch, 256)) ||
-    (defaultTargetParent !== null && !isHostPath(defaultTargetParent))
-  ) {
-    throw new Error('Invalid worktree inspect response');
-  }
-  const createBlocker =
-    typeof result['createBlocker'] === 'string' &&
-    SAFE_CODE_PATTERN.test(result['createBlocker'])
-      ? result['createBlocker']
-      : undefined;
-  const parentDir = isHostPath(result['parentDir'])
-    ? result['parentDir']
-    : undefined;
-  const hint =
-    typeof result['hint'] === 'string' &&
-    result['hint'].length > 0 &&
-    result['hint'].length <= 1200 &&
-    !hasControlChars(result['hint'])
-      ? result['hint']
-      : undefined;
-  return {
-    isGitRepo,
-    isLinkedWorktree,
-    mainRepoRoot,
-    currentBranch,
-    branches: projectStringArray(result['branches'], MAX_BRANCHES, 256),
-    defaultTargetParent,
-    canCreate,
-    ...(createBlocker ? { createBlocker } : {}),
-    ...(parentDir ? { parentDir } : {}),
-    ...(hint ? { hint } : {}),
-    suggestedParents: projectStringArray(
-      result['suggestedParents'],
-      MAX_SUGGESTED_PARENTS,
-      1024,
-    ),
   };
-}
-
-export function projectWorktreePreflightResult(
-  result: Record<string, unknown>,
-): ProjectedWorktreePreflight {
-  const {
-    isLinkedWorktree,
-    canonicalRoot,
-    branch,
-    canRemove,
-    forceOverridable,
-  } = result;
-  if (
-    typeof isLinkedWorktree !== 'boolean' ||
-    !isHostPath(canonicalRoot) ||
-    (branch !== null && !isValidBoundedText(branch, 256)) ||
-    typeof canRemove !== 'boolean' ||
-    typeof forceOverridable !== 'boolean'
-  ) {
-    throw new Error('Invalid worktree preflight response');
-  }
-  return {
-    isLinkedWorktree,
-    canonicalRoot,
-    branch,
-    canRemove,
-    forceOverridable,
-    blockers: projectStrictBlockers(result['blockers']),
-    dirtyCount: requireCount(result['dirtyCount']),
-    untrackedCount: requireCount(result['untrackedCount']),
-    unpushedCount: requireCount(result['unpushedCount']),
-    ...(result['alreadyRemoved'] === true ? { alreadyRemoved: true } : {}),
-  };
-}
-
-export function projectWorktreeRemoveResult(
-  result: Record<string, unknown>,
-): Record<string, unknown> {
-  if (
-    result['ok'] !== true ||
-    result['worktreeRemoved'] !== true ||
-    typeof result['branchDeleted'] !== 'boolean'
-  ) {
-    throw new Error('Invalid worktree remove response');
-  }
-  const branchDeleteReason =
-    typeof result['branchDeleteReason'] === 'string' &&
-    SAFE_CODE_PATTERN.test(result['branchDeleteReason'])
-      ? result['branchDeleteReason']
-      : undefined;
-  return {
-    ok: true,
-    worktreeRemoved: true,
-    branchDeleted: result['branchDeleted'],
-    ...(result['alreadyRemoved'] === true ? { alreadyRemoved: true } : {}),
-    ...(branchDeleteReason ? { branchDeleteReason } : {}),
-  };
-}
-
-export function validateWorktreeCreateEnvelope(
-  result: Record<string, unknown>,
-  expectedSourceWorkspaceId: string,
-): {
-  rawWorkspace: unknown;
-  branch: string;
-  baseCommit: string;
-  sourceWorkspaceId: string;
-} {
-  const branch = result['branch'];
-  const baseCommit = result['baseCommit'];
-  const sourceWorkspaceId = result['sourceWorkspaceId'];
-  if (
-    !isValidBoundedText(branch, 256) ||
-    typeof baseCommit !== 'string' ||
-    !HEX_COMMIT_PATTERN.test(baseCommit) ||
-    typeof sourceWorkspaceId !== 'string' ||
-    !WORKSPACE_ID_PATTERN.test(sourceWorkspaceId) ||
-    sourceWorkspaceId !== expectedSourceWorkspaceId
-  ) {
-    throw new Error('Invalid worktree create response');
-  }
-  return {
-    rawWorkspace: result['workspace'],
-    branch,
-    baseCommit,
-    sourceWorkspaceId,
-  };
-}
-
-export function projectSafeWorktreeError(
-  rawBody: unknown,
-  managementToken?: string,
-): {
-  code: string;
-  message: string;
-  details?: Record<string, unknown>;
-} {
-  const safeTokenCheck = (value: string): boolean =>
-    !managementToken || !value.includes(managementToken);
-  const fallback = {
-    code: 'worker_gateway_request_failed',
-    message: 'Worker Gateway request failed',
-  };
-  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-    return fallback;
-  }
-  const record = rawBody as Record<string, unknown>;
-  const errObj =
-    record['error'] &&
-    typeof record['error'] === 'object' &&
-    !Array.isArray(record['error'])
-      ? (record['error'] as Record<string, unknown>)
-      : record;
-  const rawCode =
-    typeof errObj['code'] === 'string'
-      ? errObj['code']
-      : typeof record['error'] === 'string'
-        ? record['error']
-        : null;
-  const code =
-    rawCode && SAFE_CODE_PATTERN.test(rawCode) && safeTokenCheck(rawCode)
-      ? rawCode
-      : fallback.code;
-  const rawMessage = errObj['message'];
-  const message =
-    typeof rawMessage === 'string' &&
-    rawMessage.length > 0 &&
-    rawMessage.length <= 512 &&
-    !hasControlChars(rawMessage) &&
-    safeTokenCheck(rawMessage)
-      ? rawMessage
-      : fallback.message;
-
-  const rawDetails =
-    errObj['details'] &&
-    typeof errObj['details'] === 'object' &&
-    !Array.isArray(errObj['details'])
-      ? (errObj['details'] as Record<string, unknown>)
-      : null;
-  if (!rawDetails) {
-    return { code, message };
-  }
-  const details: Record<string, unknown> = {};
-  const blockers = projectBlockers(rawDetails['blockers']).filter((b) =>
-    safeTokenCheck(b.message),
-  );
-  if (blockers.length > 0) {
-    details['blockers'] = blockers;
-  }
-  if (Array.isArray(rawDetails['suggestedParents'])) {
-    details['suggestedParents'] = projectStringArray(
-      rawDetails['suggestedParents'],
-      MAX_SUGGESTED_PARENTS,
-      1024,
-    ).filter(safeTokenCheck);
-  }
-  if (
-    isHostPath(rawDetails['parentDir']) &&
-    safeTokenCheck(rawDetails['parentDir'])
-  ) {
-    details['parentDir'] = rawDetails['parentDir'];
-  }
-  if (
-    typeof rawDetails['hint'] === 'string' &&
-    rawDetails['hint'].length > 0 &&
-    rawDetails['hint'].length <= 1200 &&
-    !hasControlChars(rawDetails['hint']) &&
-    safeTokenCheck(rawDetails['hint'])
-  ) {
-    details['hint'] = rawDetails['hint'];
-  }
-  for (const key of [
-    'dirtyCount',
-    'untrackedCount',
-    'unpushedCount',
-  ] as const) {
-    const val = rawDetails[key];
-    if (typeof val === 'number' && Number.isSafeInteger(val) && val >= 0) {
-      details[key] = val;
-    }
-  }
-  if (
-    rawDetails['compensation'] === 'cleaned' ||
-    rawDetails['compensation'] === 'failed'
-  ) {
-    details['compensation'] = rawDetails['compensation'];
-  }
-  return Object.keys(details).length > 0
-    ? { code, message, details }
-    : { code, message };
-}
-
-export function findRemoveBlockingError(
-  preflight: ProjectedWorktreePreflight,
-  force: boolean,
-): {
-  code: string;
-  message: string;
-  details: Record<string, unknown>;
-} | null {
-  const nonOverridable = preflight.blockers.find((b) => !b.overridable);
-  if (
-    !preflight.isLinkedWorktree ||
-    nonOverridable ||
-    (!preflight.canRemove && !preflight.forceOverridable)
-  ) {
-    const blocker = nonOverridable ?? {
-      code: preflight.isLinkedWorktree
+  if (payload.operation === 'remove') {
+    const preRaw = await call(JSON.stringify({ operation: 'preflightRemove' }));
+    if (!preRaw) return;
+    const pre = PreflightRes.parse(preRaw);
+    const hard =
+      !pre.isLinkedWorktree || (!pre.canRemove && !pre.forceOverridable);
+    const ov = !payload.force ? pre.blockers[0] : undefined;
+    const hit = pre.blockers.find((b) => !b.overridable) ?? (hard ? null : ov);
+    if (hit !== undefined || (!pre.canRemove && !payload.force)) {
+      const { blockers, dirtyCount, untrackedCount, unpushedCount } = pre;
+      const fb = pre.isLinkedWorktree
         ? 'worktree_remove_blocked'
-        : 'worktree_not_linked',
-      overridable: false,
-      message: preflight.isLinkedWorktree
-        ? 'Worktree removal is blocked by a non-overridable guard.'
-        : 'Workspace is not a removable linked Git worktree.',
-    };
-    return {
-      code: blocker.code,
-      message: blocker.message,
-      details: {
-        blockers: preflight.blockers,
-        dirtyCount: preflight.dirtyCount,
-        untrackedCount: preflight.untrackedCount,
-        unpushedCount: preflight.unpushedCount,
-      },
-    };
+        : 'worktree_not_linked';
+      const details = { blockers, dirtyCount, untrackedCount, unpushedCount };
+      const message = hit?.message ?? 'Worktree removal blocked.';
+      const error = { code: hit?.code ?? fb, message, details };
+      res.status(409).json({ error });
+      return;
+    }
+    await io.javaRemove();
+    const rm = await call(body, { 'X-Qwen-Workspace-Revision': `${io.rev}` });
+    if (!rm) return;
+    const bd = rm['branchDeleted'];
+    const okRm = rm['ok'] === true && rm['worktreeRemoved'] === true;
+    if (!okRm || typeof bd !== 'boolean') throw new Error('Invalid remove');
+    const out: Obj = { ok: true, worktreeRemoved: true, branchDeleted: bd };
+    if (rm['alreadyRemoved'] === true) out['alreadyRemoved'] = true;
+    const rsn = code.safeParse(rm['branchDeleteReason']).data;
+    if (rsn) out['branchDeleteReason'] = rsn;
+    res.json(out);
+    return;
   }
-  if ((!preflight.canRemove || preflight.blockers.length > 0) && !force) {
-    const first = preflight.blockers[0] ?? {
-      code: 'worktree_remove_blocked',
-      overridable: true,
-      message: 'Worktree removal requires explicit force confirmation.',
-    };
-    return {
-      code: first.code,
-      message: first.message,
-      details: {
-        blockers: preflight.blockers,
-        dirtyCount: preflight.dirtyCount,
-        untrackedCount: preflight.untrackedCount,
-        unpushedCount: preflight.unpushedCount,
-      },
-    };
+  const j = await call(body);
+  if (!j) return;
+  const op = payload.operation;
+  if (op === 'preflightRemove' || op === 'inspect') {
+    res.json((op === 'inspect' ? InspectRes : PreflightRes).parse(j));
+    return;
   }
-  return null;
+  const { branch, baseCommit, sourceWorkspaceId } = j;
+  const okB =
+    t(256).safeParse(branch).success && typeof baseCommit === 'string';
+  if (!okB || !HEX.test(baseCommit) || sourceWorkspaceId !== io.workspaceId)
+    throw new Error('Invalid create');
+  const workspace = await io.confirmCreate(j['workspace']);
+  res.json({ workspace, branch, baseCommit, sourceWorkspaceId });
 }

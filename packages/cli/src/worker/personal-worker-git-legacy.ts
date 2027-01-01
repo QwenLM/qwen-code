@@ -523,10 +523,9 @@ async function inspect(
     } = {
       branch: branch.branch,
       changed: paths.size + untrackedListing.count,
-      ...(operation === 'status'
-        ? { isWorktree: layout.kind === 'linked-worktree' }
-        : {}),
     };
+    if (operation === 'status')
+      payload.isWorktree = layout.kind === 'linked-worktree';
     if (operation === 'diff') {
       const realRoot = await realpath(root);
       const prefix = Buffer.from(`${realRoot}/`);

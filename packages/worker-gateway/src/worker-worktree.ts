@@ -14,990 +14,299 @@ import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js
 import { hasControlChars, isValidCanonicalHostPath } from './path-mapping.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
 import type { GatewayStore } from './store.js';
-import type {
-  PersonalWorkspaceRecord,
-  WorkerNodeRecord,
-  WorkspaceIsolationClass,
-} from './types.js';
+import type { PersonalWorkspaceRecord, WorkerNodeRecord } from './types.js';
+import type { WorkerService } from './worker-service.js';
 
-const WORKTREE_CAPABILITY = 'workspace/worktree/1';
-const MIN_WORKTREE_TIMEOUT_MS = 45_000;
-const MAX_BRANCH_LIST = 256;
-const MAX_BLOCKERS = 32;
-const MAX_SUGGESTED_PARENTS = 64;
-const SAFE_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+type Obj = Record<string, unknown>;
+type Blk = { code: string; overridable: boolean; message: string };
+type Ctx = {
+  service: WorkerService;
+  store: GatewayStore;
+  relay: RelayCoordinator;
+  java?: JavaWorkspaceRegistrationClient;
+  timeout: number;
+  online: (t: string, a: string, n: string) => WorkerNodeRecord;
+};
+export type WorktreeReq = {
+  tenantId: string;
+  actorId: string;
+  workspaceId: string;
+  body: Obj;
+  rev?: string | null;
+};
 
-export interface WorktreeBlockerInfo {
-  readonly code: string;
-  readonly overridable: boolean;
-  readonly message: string;
+const CAP = 'workspace/worktree/1';
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+const HEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+const CNTS = ['dirtyCount', 'untrackedCount', 'unpushedCount'];
+const ZERO = { dirtyCount: 0, untrackedCount: 0, unpushedCount: 0 };
+const L_BLK = {
+  code: 'worktree_active_lease',
+  overridable: false,
+  message: 'Active lease.',
+};
+const locksMap = new WeakMap<WorkerService, Set<string>>();
+
+function fail(s: number, c: string, m?: string, d?: Obj): never {
+  throw new GatewayError(s, c, m ?? c.replaceAll('_', ' '), d);
 }
-
-export interface WorktreeInspectResult {
-  readonly isGitRepo: boolean;
-  readonly isLinkedWorktree: boolean;
-  readonly mainRepoRoot: string | null;
-  readonly currentBranch: string | null;
-  readonly branches: readonly string[];
-  readonly defaultTargetParent: string | null;
-  readonly canCreate: boolean;
-  readonly createBlocker?: string;
-  readonly parentDir?: string;
-  readonly hint?: string;
-  readonly suggestedParents: readonly string[];
+function bad(): never {
+  fail(502, 'personal_worker_invalid_response');
 }
+const asO = (v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : null;
+const isB = (v: unknown): v is boolean => typeof v === 'boolean';
+const isS = (v: unknown, n: number): v is string =>
+  typeof v === 'string' && v.length > 0 && v.length <= n && !hasControlChars(v);
+const isT = (v: unknown, n: number, nd = false) =>
+  isS(v, n) && v.trim().length > 0 && (!nd || !v.startsWith('-'));
+const isCnt = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isHost = (v: unknown): v is string =>
+  typeof v === 'string' && isValidCanonicalHostPath(v);
+const optC = (v: unknown) => (isS(v, 64) && CODE.test(v) ? v : undefined);
+const list = (v: unknown, n: number, l: number) =>
+  Array.isArray(v) ? v.filter((x): x is string => isS(x, l)).slice(0, n) : [];
+const pick = (b: Obj, ks: string) =>
+  Object.fromEntries(ks.split(' ').map((k) => [k, b[k]]));
+const bools = (b: Obj, ks: string) => ks.split(' ').every((k) => isB(b[k]));
+const snap = (w: PersonalWorkspaceRecord) =>
+  `${w.actorId}\0${w.nodeId}\0${w.canonicalRoot}\0${w.markerId}\0${w.registrationRevision}`;
 
-export interface WorktreeCreateResult {
-  readonly workspace: PersonalWorkspaceRecord;
-  readonly branch: string;
-  readonly baseCommit: string;
-  readonly sourceWorkspaceId: string;
-}
-
-export interface WorktreePreflightRemoveResult {
-  readonly isLinkedWorktree: boolean;
-  readonly canonicalRoot: string;
-  readonly branch: string | null;
-  readonly canRemove: boolean;
-  readonly forceOverridable: boolean;
-  readonly blockers: readonly WorktreeBlockerInfo[];
-  readonly dirtyCount: number;
-  readonly untrackedCount: number;
-  readonly unpushedCount: number;
-  readonly alreadyRemoved?: boolean;
-}
-
-export interface WorktreeRemoveResult {
-  readonly ok: true;
-  readonly worktreeRemoved: true;
-  readonly branchDeleted: boolean;
-  readonly alreadyRemoved?: boolean;
-  readonly branchDeleteReason?: string;
-}
-
-export type WorkspaceWorktreeResult =
-  | WorktreeInspectResult
-  | WorktreeCreateResult
-  | WorktreePreflightRemoveResult
-  | WorktreeRemoveResult;
-
-export interface WorkspaceWorktreeContext {
-  readonly store: GatewayStore;
-  readonly relay: RelayCoordinator;
-  readonly javaClient?: JavaWorkspaceRegistrationClient;
-  readonly controlTimeoutMs: number;
-  readonly inFlightRemovals: Set<string>;
-  readonly requireOwnedWorkspace: (
-    tenantId: string,
-    actorId: string,
-    workspaceId: string,
-  ) => PersonalWorkspaceRecord;
-  readonly requireOnlineNode: (
-    tenantId: string,
-    actorId: string,
-    nodeId: string,
-  ) => WorkerNodeRecord;
-  readonly registerWorkspace: (params: {
-    tenantId: string;
-    actorId: string;
-    nodeId: string;
-    path: string;
-    displayName?: string;
-    isolationClass?: WorkspaceIsolationClass;
-    idempotencyKey?: string;
-    sourceWorkspaceId?: string;
-  }) => Promise<PersonalWorkspaceRecord>;
-}
-
-type ParsedWorktreeInput =
-  | { readonly operation: 'inspect' }
-  | {
-      readonly operation: 'create';
-      readonly branchName: string;
-      readonly baseRef?: string;
-      readonly existingBranch?: boolean;
-      readonly displayName?: string;
-      readonly isolationClass?: WorkspaceIsolationClass;
-      readonly parentPath?: string;
-      readonly idempotencyKey?: string;
-    }
-  | { readonly operation: 'preflightRemove' }
-  | {
-      readonly operation: 'remove';
-      readonly force: boolean;
-      readonly deleteBranch: boolean;
-      readonly forceDeleteBranch: boolean;
-    };
-
-const CREATE_KEYS = new Set([
-  'operation',
-  'branchName',
-  'baseRef',
-  'existingBranch',
-  'displayName',
-  'isolationClass',
-  'parentPath',
-  'idempotencyKey',
-]);
-
-const REMOVE_KEYS = new Set([
-  'operation',
-  'force',
-  'deleteBranch',
-  'forceDeleteBranch',
-]);
-
-function invalidOp(message = 'Invalid worktree operation.'): never {
-  throw new GatewayError(400, 'invalid_operation', message);
-}
-
-function invalidResponse(message: string): never {
-  throw new GatewayError(502, 'personal_worker_invalid_response', message);
-}
-
-function parseOptionalBoundedString(
-  raw: unknown,
-  maxLength: number,
-  forbidLeadingDash = false,
-): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (
-    typeof raw !== 'string' ||
-    raw.trim().length === 0 ||
-    raw.length > maxLength ||
-    hasControlChars(raw) ||
-    (forbidLeadingDash && raw.startsWith('-'))
-  ) {
-    invalidOp('Invalid worktree parameter value.');
-  }
-  return raw;
-}
-
-function parseWorktreeInput(
-  body: Record<string, unknown>,
-): ParsedWorktreeInput {
-  const operation = body['operation'];
-  const keys = Object.keys(body);
-  if (operation === 'inspect' || operation === 'preflightRemove') {
-    if (keys.length !== 1) {
-      invalidOp();
-    }
-    return { operation };
-  }
-  if (operation === 'create') {
-    if (keys.some((k) => !CREATE_KEYS.has(k))) {
-      invalidOp();
-    }
-    const branchName = parseOptionalBoundedString(
-      body['branchName'],
-      256,
-      true,
-    );
-    if (!branchName) {
-      invalidOp('branchName is required for worktree creation.');
-    }
-    const baseRef = parseOptionalBoundedString(body['baseRef'], 256, true);
-    if (
-      body['existingBranch'] !== undefined &&
-      typeof body['existingBranch'] !== 'boolean'
-    ) {
-      invalidOp('existingBranch must be a boolean.');
-    }
-    const displayName = parseOptionalBoundedString(body['displayName'], 128);
-    let isolationClass: WorkspaceIsolationClass | undefined;
-    if (body['isolationClass'] !== undefined) {
-      if (
-        body['isolationClass'] !== 'session' &&
-        body['isolationClass'] !== 'workspace'
-      ) {
-        invalidOp('isolationClass must be "session" or "workspace".');
-      }
-      isolationClass = body['isolationClass'];
-    }
-    const parentPath = parseOptionalBoundedString(body['parentPath'], 1024);
-    const idempotencyKey = parseOptionalBoundedString(
-      body['idempotencyKey'],
-      128,
-    );
-    return {
-      operation: 'create',
-      branchName,
-      baseRef,
-      existingBranch: body['existingBranch'] as boolean | undefined,
-      displayName: displayName?.trim(),
-      isolationClass,
-      parentPath,
-      idempotencyKey,
-    };
-  }
-  if (operation === 'remove') {
-    if (keys.some((k) => !REMOVE_KEYS.has(k))) {
-      invalidOp();
-    }
-    for (const key of ['force', 'deleteBranch', 'forceDeleteBranch'] as const) {
-      if (body[key] !== undefined && typeof body[key] !== 'boolean') {
-        invalidOp(`${key} must be a boolean.`);
-      }
-    }
-    return {
-      operation: 'remove',
-      force: body['force'] === true,
-      deleteBranch: body['deleteBranch'] === true,
-      forceDeleteBranch: body['forceDeleteBranch'] === true,
-    };
-  }
-  invalidOp();
-}
-
-function parseJsonObjectLenient(
-  raw: string | undefined,
-): Record<string, unknown> {
-  if (!raw || raw.trim().length === 0) {
-    return {};
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Ignore malformed JSON on error responses.
-  }
-  return {};
-}
-
-function parseStrictJsonObject(
-  raw: string | undefined,
-): Record<string, unknown> {
-  if (!raw || raw.trim().length === 0) {
-    invalidResponse('Personal worker returned an empty worktree payload.');
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    invalidResponse('Personal worker returned invalid worktree JSON.');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    invalidResponse('Personal worker returned a non-object worktree payload.');
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function parseStrictBlockers(raw: unknown): WorktreeBlockerInfo[] {
-  if (!Array.isArray(raw) || raw.length > MAX_BLOCKERS) {
-    invalidResponse('Invalid worktree preflight blockers.');
-  }
-  const out: WorktreeBlockerInfo[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      invalidResponse('Invalid worktree preflight blocker entry.');
-    }
-    const obj = item as Record<string, unknown>;
-    const code = obj['code'];
-    const overridable = obj['overridable'];
-    const message = obj['message'];
-    if (
-      typeof code !== 'string' ||
-      !SAFE_CODE_PATTERN.test(code) ||
-      typeof overridable !== 'boolean' ||
-      typeof message !== 'string' ||
-      message.length === 0 ||
-      message.length > 512 ||
-      hasControlChars(message)
-    ) {
-      invalidResponse('Invalid worktree preflight blocker entry.');
-    }
-    out.push({ code, overridable, message });
-  }
-  return out;
-}
-
-function parseSafeStringList(
-  raw: unknown,
-  maxItems: number,
-  maxLen: number,
-): string[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const out: string[] = [];
-  for (const item of raw) {
-    if (out.length >= maxItems) break;
-    if (
-      typeof item === 'string' &&
-      item.length > 0 &&
-      item.length <= maxLen &&
-      !hasControlChars(item)
-    ) {
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-function parseNonNegInt(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
-    invalidResponse('Personal worker returned an invalid numeric count.');
-  }
-  return raw;
-}
-
-function extractSafeErrorBlockers(raw: unknown): WorktreeBlockerInfo[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const out: WorktreeBlockerInfo[] = [];
-  for (const item of raw) {
-    if (out.length >= MAX_BLOCKERS) break;
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const obj = item as Record<string, unknown>;
-    const code = obj['code'];
-    const overridable = obj['overridable'];
-    const message = obj['message'];
-    if (
-      typeof code === 'string' &&
-      SAFE_CODE_PATTERN.test(code) &&
-      typeof overridable === 'boolean' &&
-      typeof message === 'string' &&
-      message.length > 0 &&
-      message.length <= 512 &&
-      !hasControlChars(message)
-    ) {
-      out.push({ code, overridable, message });
-    }
-  }
-  return out;
-}
-
-function extractWorkerErrorDetails(
-  body: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-  const details: Record<string, unknown> = {};
-  const blockers = extractSafeErrorBlockers(body['blockers']);
-  if (blockers.length > 0) {
-    details['blockers'] = blockers;
-  }
-  const suggestedParents = parseSafeStringList(
-    body['suggestedParents'],
-    MAX_SUGGESTED_PARENTS,
-    1024,
-  );
-  if (Array.isArray(body['suggestedParents'])) {
-    details['suggestedParents'] = suggestedParents;
-  }
-  if (
-    typeof body['parentDir'] === 'string' &&
-    body['parentDir'].length > 0 &&
-    body['parentDir'].length <= 1024 &&
-    !hasControlChars(body['parentDir'])
-  ) {
-    details['parentDir'] = body['parentDir'];
-  }
-  if (
-    typeof body['hint'] === 'string' &&
-    body['hint'].length > 0 &&
-    body['hint'].length <= 1200 &&
-    !hasControlChars(body['hint'])
-  ) {
-    details['hint'] = body['hint'];
-  }
-  for (const key of [
-    'dirtyCount',
-    'untrackedCount',
-    'unpushedCount',
-  ] as const) {
-    const val = body[key];
-    if (typeof val === 'number' && Number.isSafeInteger(val) && val >= 0) {
-      details[key] = val;
-    }
-  }
-  return Object.keys(details).length > 0 ? details : undefined;
-}
-
-function requireWorktreeCapableWorkspace(
-  ctx: WorkspaceWorktreeContext,
-  tenantId: string,
-  actorId: string,
-  workspaceId: string,
-): { ws: PersonalWorkspaceRecord; node: WorkerNodeRecord } {
-  const ws = ctx.requireOwnedWorkspace(tenantId, actorId, workspaceId);
-  const node = ctx.requireOnlineNode(tenantId, actorId, ws.nodeId);
-  if (!node.capabilities.includes(WORKTREE_CAPABILITY) || !ws.markerId) {
-    throw new GatewayError(
-      501,
-      'worktree_unsupported',
-      'Personal worker does not support worktree operations.',
-    );
-  }
-  return { ws, node };
-}
-
-function assertBindingUnchanged(
-  ctx: WorkspaceWorktreeContext,
-  tenantId: string,
-  actorId: string,
-  original: PersonalWorkspaceRecord,
-  originalNode: WorkerNodeRecord,
-): PersonalWorkspaceRecord {
-  const current = ctx.requireOwnedWorkspace(
-    tenantId,
-    actorId,
-    original.workspaceId,
-  );
-  const active = ctx.requireOnlineNode(tenantId, actorId, current.nodeId);
-  if (
-    !active.capabilities.includes(WORKTREE_CAPABILITY) ||
-    active.tokenGeneration !== originalNode.tokenGeneration ||
-    current.nodeId !== original.nodeId ||
-    current.canonicalRoot !== original.canonicalRoot ||
-    current.markerId !== original.markerId ||
-    current.registrationRevision !== original.registrationRevision
-  ) {
-    throw new GatewayError(
-      409,
-      'workspace_changed',
-      'Workspace binding changed during worktree operation.',
-    );
-  }
-  return current;
-}
-
-async function relayWorktree(
-  ctx: WorkspaceWorktreeContext,
-  tenantId: string,
-  nodeId: string,
-  payload: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const reply = await ctx.relay.send(tenantId, nodeId, {
-    kind: 'WORKSPACE_WORKTREE',
-    method: 'POST',
-    path: '/workspace-worktree',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-    timeoutMs: Math.max(ctx.controlTimeoutMs, MIN_WORKTREE_TIMEOUT_MS),
-  });
-  if (!isValidWorkerSuccessStatus(reply.status)) {
-    const parsed = parseJsonObjectLenient(reply.body);
-    const bodyCode =
-      typeof parsed['code'] === 'string' &&
-      SAFE_CODE_PATTERN.test(parsed['code'])
-        ? parsed['code']
-        : undefined;
-    const replyCode =
-      typeof reply.errorCode === 'string' &&
-      SAFE_CODE_PATTERN.test(reply.errorCode)
-        ? reply.errorCode
-        : undefined;
-    const code = bodyCode ?? replyCode ?? 'worktree_operation_failed';
-    const message =
-      typeof parsed['error'] === 'string' &&
-      parsed['error'].length > 0 &&
-      parsed['error'].length <= 512 &&
-      !hasControlChars(parsed['error'])
-        ? parsed['error']
-        : 'Personal worker worktree operation failed.';
-    throw new GatewayError(
-      clampWorkerErrorStatus(reply.status, 502),
-      code,
-      message,
-      extractWorkerErrorDetails(parsed),
-    );
-  }
-  return parseStrictJsonObject(reply.body);
-}
-
-function parseInspectResult(
-  body: Record<string, unknown>,
-): WorktreeInspectResult {
-  const isGitRepo = body['isGitRepo'];
-  const isLinkedWorktree = body['isLinkedWorktree'];
-  const canCreate = body['canCreate'];
-  const mainRepoRoot = body['mainRepoRoot'];
-  const currentBranch = body['currentBranch'];
-  const defaultTargetParent = body['defaultTargetParent'];
-  if (
-    typeof isGitRepo !== 'boolean' ||
-    typeof isLinkedWorktree !== 'boolean' ||
-    typeof canCreate !== 'boolean'
-  ) {
-    invalidResponse('Invalid worktree inspect flags.');
-  }
-  if (
-    mainRepoRoot !== null &&
-    (typeof mainRepoRoot !== 'string' ||
-      !isValidCanonicalHostPath(mainRepoRoot))
-  ) {
-    invalidResponse('Invalid worktree mainRepoRoot.');
-  }
-  if (
-    currentBranch !== null &&
-    (typeof currentBranch !== 'string' ||
-      currentBranch.length === 0 ||
-      currentBranch.length > 256 ||
-      hasControlChars(currentBranch))
-  ) {
-    invalidResponse('Invalid worktree currentBranch.');
-  }
-  if (
-    defaultTargetParent !== null &&
-    (typeof defaultTargetParent !== 'string' ||
-      !isValidCanonicalHostPath(defaultTargetParent))
-  ) {
-    invalidResponse('Invalid worktree defaultTargetParent.');
-  }
-  const createBlocker =
-    typeof body['createBlocker'] === 'string' &&
-    SAFE_CODE_PATTERN.test(body['createBlocker'])
-      ? body['createBlocker']
-      : undefined;
-  const parentDir =
-    typeof body['parentDir'] === 'string' &&
-    body['parentDir'].length > 0 &&
-    body['parentDir'].length <= 1024 &&
-    !hasControlChars(body['parentDir'])
-      ? body['parentDir']
-      : undefined;
-  const hint =
-    typeof body['hint'] === 'string' &&
-    body['hint'].length > 0 &&
-    body['hint'].length <= 1200 &&
-    !hasControlChars(body['hint'])
-      ? body['hint']
-      : undefined;
-  return {
-    isGitRepo,
-    isLinkedWorktree,
-    mainRepoRoot,
-    currentBranch,
-    branches: parseSafeStringList(body['branches'], MAX_BRANCH_LIST, 256),
-    defaultTargetParent,
-    canCreate,
-    ...(createBlocker ? { createBlocker } : {}),
-    ...(parentDir ? { parentDir } : {}),
-    ...(hint ? { hint } : {}),
-    suggestedParents: parseSafeStringList(
-      body['suggestedParents'],
-      MAX_SUGGESTED_PARENTS,
-      1024,
-    ),
-  };
-}
-
-function parsePreflightResult(
-  body: Record<string, unknown>,
-): WorktreePreflightRemoveResult {
-  const isLinkedWorktree = body['isLinkedWorktree'];
-  const canonicalRoot = body['canonicalRoot'];
-  const branch = body['branch'];
-  const canRemove = body['canRemove'];
-  const forceOverridable = body['forceOverridable'];
-  if (
-    typeof isLinkedWorktree !== 'boolean' ||
-    typeof canonicalRoot !== 'string' ||
-    !isValidCanonicalHostPath(canonicalRoot) ||
-    typeof canRemove !== 'boolean' ||
-    typeof forceOverridable !== 'boolean'
-  ) {
-    invalidResponse('Invalid worktree preflight response.');
-  }
-  if (
-    branch !== null &&
-    (typeof branch !== 'string' ||
-      branch.length === 0 ||
-      branch.length > 256 ||
-      hasControlChars(branch))
-  ) {
-    invalidResponse('Invalid worktree preflight branch.');
-  }
-  const blockers = parseStrictBlockers(body['blockers']);
-  return {
-    isLinkedWorktree,
-    canonicalRoot,
-    branch,
-    canRemove,
-    forceOverridable,
-    blockers,
-    dirtyCount: parseNonNegInt(body['dirtyCount']),
-    untrackedCount: parseNonNegInt(body['untrackedCount']),
-    unpushedCount: parseNonNegInt(body['unpushedCount']),
-    ...(body['alreadyRemoved'] === true ? { alreadyRemoved: true } : {}),
-  };
-}
-
-async function runCompensatingCleanup(
-  ctx: WorkspaceWorktreeContext,
-  tenantId: string,
-  nodeId: string,
-  params: {
-    canonicalPath: string;
-    markerId: string;
-    deleteBranch: boolean;
-    mainRepoRoot: string;
+const OP_SPEC: Record<string, Record<string, (v: unknown) => boolean>> = {
+  inspect: {},
+  preflightRemove: {},
+  remove: { force: isB, deleteBranch: isB, forceDeleteBranch: isB },
+  create: {
+    branchName: (v) => isT(v, 256, true),
+    baseRef: (v) => isT(v, 256, true),
+    displayName: (v) => isT(v, 128),
+    parentPath: (v) => isT(v, 1024),
+    idempotencyKey: (v) => isT(v, 128),
+    existingBranch: isB,
+    isolationClass: (v) => v === 'session' || v === 'workspace',
   },
-): Promise<{ status: 'cleaned' | 'failed'; errorCode?: string }> {
+};
+
+function parseJson(raw: string | undefined, strict: boolean): Obj {
   try {
-    const reply = await ctx.relay.send(tenantId, nodeId, {
-      kind: 'WORKSPACE_WORKTREE',
-      method: 'POST',
-      path: '/workspace-worktree',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        operation: 'remove',
-        path: params.canonicalPath,
-        markerId: params.markerId,
-        force: true,
-        deleteBranch: params.deleteBranch,
-        forceDeleteBranch: params.deleteBranch,
-        sourceMainRepoRoot: params.mainRepoRoot,
-      }),
-      timeoutMs: Math.max(ctx.controlTimeoutMs, MIN_WORKTREE_TIMEOUT_MS),
-    });
-    if (isValidWorkerSuccessStatus(reply.status)) {
-      return { status: 'cleaned' };
-    }
-    return {
-      status: 'failed',
-      errorCode: reply.errorCode ?? 'compensation_remove_failed',
-    };
-  } catch (error) {
-    return {
-      status: 'failed',
-      errorCode: isGatewayError(error)
-        ? error.code
-        : 'compensation_remove_failed',
-    };
+    const o = raw?.trim() ? asO(JSON.parse(raw)) : null;
+    if (o) return o;
+  } catch {
+    return strict ? bad() : {};
   }
+  return strict ? bad() : {};
+}
+function parseBlockers(raw: unknown, strict: boolean): Blk[] {
+  if (!Array.isArray(raw) || (strict && raw.length > 32))
+    return strict ? bad() : [];
+  const out: Blk[] = [];
+  for (const x of raw) {
+    const o = asO(x);
+    const c = optC(o?.['code']);
+    const m = o && isS(o['message'], 512) ? o['message'] : '';
+    if (c && isB(o?.['overridable']) && m)
+      out.push({ code: c, overridable: o['overridable'], message: m });
+    else if (strict) bad();
+    if (!strict && out.length >= 32) break;
+  }
+  return out;
+}
+function parsePre(b: Obj) {
+  const bks = 'isLinkedWorktree canRemove forceOverridable';
+  const okBr = b['branch'] === null || isS(b['branch'], 256);
+  if (!bools(b, bks) || !isHost(b['canonicalRoot']) || !okBr) bad();
+  if (!CNTS.every((k) => isCnt(b[k]))) bad();
+  const blockers = parseBlockers(b['blockers'], true);
+  const ks = `${bks} canonicalRoot branch ${CNTS.join(' ')}`;
+  const out: Obj = { ...pick(b, ks), blockers };
+  if (b['alreadyRemoved'] === true) out['alreadyRemoved'] = true;
+  const lk = b['isLinkedWorktree'] as boolean;
+  const rm = b['canRemove'] as boolean;
+  const ov = b['forceOverridable'] as boolean;
+  return { out, blockers, lk, rm, ov };
+}
+function errDetails(b: Obj): Obj | undefined {
+  const d: Obj = {};
+  const bs = parseBlockers(b['blockers'], false);
+  if (bs.length) d['blockers'] = bs;
+  if (Array.isArray(b['suggestedParents']))
+    d['suggestedParents'] = list(b['suggestedParents'], 64, 1024);
+  if (isS(b['parentDir'], 1024)) d['parentDir'] = b['parentDir'];
+  if (isS(b['hint'], 1200)) d['hint'] = b['hint'];
+  for (const k of CNTS) if (isCnt(b[k])) d[k] = b[k];
+  return Object.keys(d).length ? d : undefined;
 }
 
 export async function executeWorkspaceWorktree(
-  ctx: WorkspaceWorktreeContext,
-  tenantId: string,
-  actorId: string,
-  workspaceId: string,
-  rawBody: Record<string, unknown>,
-  expectedRevision: string | null,
-): Promise<WorkspaceWorktreeResult> {
-  const input = parseWorktreeInput(rawBody);
+  ctx: Ctx,
+  r0: WorktreeReq,
+): Promise<Obj> {
+  const { tenantId, actorId, workspaceId: wid, body: raw, rev = null } = r0;
+  const op = typeof raw['operation'] === 'string' ? raw['operation'] : '';
+  const spec = OP_SPEC[op];
+  const badK = Object.keys(raw).some(
+    (k) => k !== 'operation' && !spec?.[k]?.(raw[k]),
+  );
+  if (!spec || (op === 'create' && !('branchName' in raw)) || badK)
+    fail(400, 'invalid_operation');
 
-  if (input.operation === 'inspect') {
-    const { ws, node } = requireWorktreeCapableWorkspace(
-      ctx,
-      tenantId,
-      actorId,
-      workspaceId,
-    );
-    const body = await relayWorktree(ctx, tenantId, node.nodeId, {
-      operation: 'inspect',
-      path: ws.canonicalRoot,
-      markerId: ws.markerId,
-    });
-    assertBindingUnchanged(ctx, tenantId, actorId, ws, node);
-    return parseInspectResult(body);
-  }
-
-  if (input.operation === 'create') {
-    const { ws, node } = requireWorktreeCapableWorkspace(
-      ctx,
-      tenantId,
-      actorId,
-      workspaceId,
-    );
-    const body = await relayWorktree(ctx, tenantId, node.nodeId, {
-      operation: 'create',
-      path: ws.canonicalRoot,
-      markerId: ws.markerId,
-      branchName: input.branchName,
-      ...(input.baseRef ? { baseRef: input.baseRef } : {}),
-      ...(input.existingBranch ? { existingBranch: true } : {}),
-      ...(input.parentPath ? { parentPath: input.parentPath } : {}),
-    });
-
-    const canonicalPath = body['canonicalPath'];
-    const markerId = body['markerId'];
-    const branch = body['branch'];
-    const baseCommit = body['baseCommit'];
-    const mainRepoRoot = body['mainRepoRoot'];
-    if (
-      typeof canonicalPath !== 'string' ||
-      !isValidCanonicalHostPath(canonicalPath) ||
-      typeof markerId !== 'string' ||
-      markerId.length === 0 ||
-      markerId.length > 128 ||
-      typeof branch !== 'string' ||
-      branch.length === 0 ||
-      branch.length > 256 ||
-      hasControlChars(branch) ||
-      typeof baseCommit !== 'string' ||
-      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(baseCommit) ||
-      typeof mainRepoRoot !== 'string' ||
-      !isValidCanonicalHostPath(mainRepoRoot)
-    ) {
-      invalidResponse('Personal worker returned invalid worktree create data.');
-    }
-
-    // Refuse before registration or compensating cleanup if the returned path
-    // aliases the source workspace or any already-bound workspace on this node.
-    if (
-      canonicalPath === ws.canonicalRoot ||
-      ctx.store.findWorkspaceByCanonicalRoot(
-        tenantId,
-        actorId,
-        ws.nodeId,
-        canonicalPath,
-      ) !== null
-    ) {
-      invalidResponse(
-        'Personal worker returned an already-registered path as a new worktree.',
-      );
-    }
-
-    try {
-      assertBindingUnchanged(ctx, tenantId, actorId, ws, node);
-      const workspace = await ctx.registerWorkspace({
-        tenantId,
-        actorId,
-        nodeId: ws.nodeId,
-        path: canonicalPath,
-        displayName: input.displayName || `${ws.displayName} (${branch})`,
-        isolationClass: input.isolationClass ?? 'session',
-        idempotencyKey: input.idempotencyKey,
-        sourceWorkspaceId: ws.workspaceId,
-      });
-      if (workspace.workspaceId === ws.workspaceId) {
-        invalidResponse(
-          'Worktree registration did not allocate a new workspace.',
-        );
-      }
-      return {
-        workspace,
-        branch,
-        baseCommit,
-        sourceWorkspaceId: ws.workspaceId,
-      };
-    } catch (error) {
-      const comp = await runCompensatingCleanup(ctx, tenantId, node.nodeId, {
-        canonicalPath,
-        markerId,
-        deleteBranch: input.existingBranch !== true,
-        mainRepoRoot,
-      });
-      if (isGatewayError(error)) {
-        throw new GatewayError(error.status, error.code, error.message, {
-          ...(error.details ?? {}),
-          compensation: comp.status,
-          ...(comp.errorCode ? { compensationErrorCode: comp.errorCode } : {}),
-        });
-      }
-      throw new GatewayError(
-        502,
-        'worktree_registration_failed',
-        'Failed to register newly created worktree workspace.',
-        {
-          compensation: comp.status,
-          ...(comp.errorCode ? { compensationErrorCode: comp.errorCode } : {}),
-        },
-      );
-    }
-  }
-
-  if (input.operation === 'preflightRemove') {
-    const { ws, node } = requireWorktreeCapableWorkspace(
-      ctx,
-      tenantId,
-      actorId,
-      workspaceId,
-    );
-    if (ctx.store.hasRunningLeaseForWorkspace(tenantId, ws.workspaceId)) {
-      return {
-        isLinkedWorktree: Boolean(ws.sourceWorkspaceId),
-        canonicalRoot: ws.canonicalRoot,
-        branch: null,
-        canRemove: false,
-        forceOverridable: false,
-        blockers: [
-          {
-            code: 'worktree_active_lease',
-            overridable: false,
-            message:
-              'Workspace currently has an active runtime lease and cannot be removed.',
-          },
-        ],
-        dirtyCount: 0,
-        untrackedCount: 0,
-        unpushedCount: 0,
-      };
-    }
-    const body = await relayWorktree(ctx, tenantId, node.nodeId, {
-      operation: 'preflightRemove',
-      path: ws.canonicalRoot,
-      markerId: ws.markerId,
-    });
-    assertBindingUnchanged(ctx, tenantId, actorId, ws, node);
-    return parsePreflightResult(body);
-  }
-
-  // Four-step fenced removal.
-  const lockKey = `${tenantId}\0${workspaceId}`;
-  if (ctx.inFlightRemovals.has(lockKey)) {
-    throw new GatewayError(
-      409,
-      'worktree_operation_in_progress',
-      'A worktree removal is already in progress for this workspace.',
-    );
-  }
-  ctx.inFlightRemovals.add(lockKey);
-  try {
-    const { ws, node } = requireWorktreeCapableWorkspace(
-      ctx,
-      tenantId,
-      actorId,
-      workspaceId,
-    );
-    if (
-      expectedRevision !== null &&
-      expectedRevision !== String(ws.registrationRevision)
-    ) {
-      throw new GatewayError(
-        409,
-        'workspace_changed',
-        'Workspace registration revision has changed.',
-      );
-    }
-
-    // Step 1: Verify no running lease + run read-only Worker preflight.
-    if (ctx.store.hasRunningLeaseForWorkspace(tenantId, ws.workspaceId)) {
-      throw new GatewayError(
-        409,
-        'worktree_active_lease',
-        'Workspace currently has an active runtime lease and cannot be removed.',
-      );
-    }
-    const preflightBody = await relayWorktree(ctx, tenantId, node.nodeId, {
-      operation: 'preflightRemove',
-      path: ws.canonicalRoot,
-      markerId: ws.markerId,
-    });
-    const preflight = parsePreflightResult(preflightBody);
-    assertBindingUnchanged(ctx, tenantId, actorId, ws, node);
-
-    const nonOverridable = preflight.blockers.find((b) => !b.overridable);
-    if (
-      !preflight.isLinkedWorktree ||
-      nonOverridable ||
-      (!preflight.canRemove && !preflight.forceOverridable)
-    ) {
-      const blocker = nonOverridable ?? {
-        code: preflight.isLinkedWorktree
-          ? 'worktree_remove_blocked'
-          : 'worktree_not_linked',
-        overridable: false,
-        message: preflight.isLinkedWorktree
-          ? 'Worktree removal is blocked by a non-overridable guard.'
-          : 'Workspace is not a removable linked Git worktree.',
-      };
-      throw new GatewayError(409, blocker.code, blocker.message, {
-        blockers: preflight.blockers,
-        dirtyCount: preflight.dirtyCount,
-        untrackedCount: preflight.untrackedCount,
-        unpushedCount: preflight.unpushedCount,
-      });
-    }
-    if (
-      (!preflight.canRemove || preflight.blockers.length > 0) &&
-      !input.force
-    ) {
-      const first = preflight.blockers[0] ?? {
-        code: 'worktree_remove_blocked',
-        overridable: true,
-        message: 'Worktree removal requires explicit force confirmation.',
-      };
-      throw new GatewayError(409, first.code, first.message, {
-        blockers: preflight.blockers,
-        dirtyCount: preflight.dirtyCount,
-        untrackedCount: preflight.untrackedCount,
-        unpushedCount: preflight.unpushedCount,
-      });
-    }
-
-    // Step 2: Atomic Java fence (checks active sessions, bindings, tools, schedules).
-    if (ctx.javaClient?.manageExternalWorkspace) {
-      await ctx.javaClient.manageExternalWorkspace({
-        tenantId,
-        workspaceId: ws.workspaceId,
-        ownerActorId: actorId,
-        operation: 'remove',
-        requestId: newRequestId(),
-      });
-    }
-
-    // Step 3: Re-verify lease & binding, then physically remove worktree on Worker.
-    if (ctx.store.hasRunningLeaseForWorkspace(tenantId, ws.workspaceId)) {
-      throw new GatewayError(
-        409,
-        'worktree_active_lease',
-        'Workspace acquired an active runtime lease before removal.',
-      );
-    }
-    assertBindingUnchanged(ctx, tenantId, actorId, ws, node);
-
-    const sourceWs = ws.sourceWorkspaceId
-      ? ctx.store.findWorkspaceById(tenantId, ws.sourceWorkspaceId)
-      : null;
-    const sourceMainRepoRoot =
-      sourceWs && sourceWs.nodeId === ws.nodeId
-        ? sourceWs.canonicalRoot
-        : undefined;
-
-    const removeBody = await relayWorktree(ctx, tenantId, node.nodeId, {
-      operation: 'remove',
-      path: ws.canonicalRoot,
-      markerId: ws.markerId,
-      force: input.force,
-      deleteBranch: input.deleteBranch,
-      forceDeleteBranch: input.forceDeleteBranch,
-      ...(sourceMainRepoRoot ? { sourceMainRepoRoot } : {}),
-    });
-    if (
-      removeBody['ok'] !== true ||
-      removeBody['worktreeRemoved'] !== true ||
-      typeof removeBody['branchDeleted'] !== 'boolean'
-    ) {
-      invalidResponse('Personal worker returned invalid worktree remove data.');
-    }
-
-    // Step 4: Only delete Gateway workspace record after Worker confirms removal.
-    ctx.store.runInTransaction(() => {
-      const current = ctx.store.findWorkspaceById(tenantId, ws.workspaceId);
-      if (
-        current &&
-        current.actorId === ws.actorId &&
-        current.registrationRevision === ws.registrationRevision &&
-        current.canonicalRoot === ws.canonicalRoot &&
-        current.markerId === ws.markerId
-      ) {
-        ctx.store.removeWorkspace(current);
-      }
-    });
-
-    const branchDeleteReason =
-      typeof removeBody['branchDeleteReason'] === 'string' &&
-      SAFE_CODE_PATTERN.test(removeBody['branchDeleteReason'])
-        ? removeBody['branchDeleteReason']
-        : undefined;
-
-    return {
-      ok: true,
-      worktreeRemoved: true,
-      branchDeleted: removeBody['branchDeleted'],
-      ...(removeBody['alreadyRemoved'] === true
-        ? { alreadyRemoved: true }
-        : {}),
-      ...(branchDeleteReason ? { branchDeleteReason } : {}),
+  const own = (id: string) =>
+    ctx.service.requireOwnedWorkspace(tenantId, actorId, id);
+  const hasLease = () => ctx.store.hasRunningLeaseForWorkspace(tenantId, wid);
+  const load = () => {
+    const ws = own(wid);
+    const node = ctx.online(tenantId, actorId, ws.nodeId);
+    if (!node.capabilities.includes(CAP) || !ws.markerId)
+      fail(501, 'worktree_unsupported');
+    const key = snap(ws);
+    const { canonicalRoot: path, markerId: mid, nodeId } = ws;
+    const h1 = { kind: 'WORKSPACE_WORKTREE' as const, method: 'POST' };
+    const headers = { 'content-type': 'application/json' };
+    const timeoutMs = Math.max(ctx.timeout, 45_000);
+    const h2 = { path: '/workspace-worktree', headers, timeoutMs };
+    const send = (b: Obj) => {
+      const req = { ...h1, ...h2, body: JSON.stringify(b) };
+      return ctx.relay.send(tenantId, nodeId, req);
     };
+    const same = () => {
+      const c = own(wid);
+      const n = ctx.online(tenantId, actorId, c.nodeId);
+      const eq = n.tokenGeneration === node.tokenGeneration && snap(c) === key;
+      if (!n.capabilities.includes(CAP) || !eq) fail(409, 'workspace_changed');
+    };
+    const call = async (op2: string, extra?: Obj) => {
+      const r = await send({ operation: op2, path, markerId: mid, ...extra });
+      if (isValidWorkerSuccessStatus(r.status)) return parseJson(r.body, true);
+      const p = parseJson(r.body, false);
+      const c =
+        optC(p['code']) ?? optC(r.errorCode) ?? 'worktree_operation_failed';
+      const m = isS(p['error'], 512) ? p['error'] : undefined;
+      fail(clampWorkerErrorStatus(r.status, 502), c, m, errDetails(p));
+    };
+    return { ws, key, path, nodeId, send, same, call };
+  };
+
+  if (op === 'inspect') {
+    const { same, call } = load();
+    const b = await call('inspect');
+    same();
+    const { mainRepoRoot: mr, defaultTargetParent: dp, currentBranch: cb } = b;
+    const okB = bools(b, 'isGitRepo isLinkedWorktree canCreate');
+    if (!okB || (mr !== null && !isHost(mr)) || (dp !== null && !isHost(dp)))
+      bad();
+    if (cb !== null && !isS(cb, 256)) bad();
+    const ks =
+      'isGitRepo isLinkedWorktree mainRepoRoot currentBranch defaultTargetParent canCreate';
+    const out = pick(b, ks);
+    out['branches'] = list(b['branches'], 256, 256);
+    out['suggestedParents'] = list(b['suggestedParents'], 64, 1024);
+    if (optC(b['createBlocker'])) out['createBlocker'] = b['createBlocker'];
+    if (isS(b['parentDir'], 1024)) out['parentDir'] = b['parentDir'];
+    if (isS(b['hint'], 1200)) out['hint'] = b['hint'];
+    return out;
+  }
+
+  if (op === 'preflightRemove') {
+    const { ws, path, same, call } = load();
+    if (hasLease()) {
+      const isLinkedWorktree = Boolean(ws.sourceWorkspaceId);
+      const h = { isLinkedWorktree, canonicalRoot: path, branch: null };
+      const f = { canRemove: false, forceOverridable: false };
+      return { ...h, ...f, blockers: [L_BLK], ...ZERO };
+    }
+    const pre = parsePre(await call('preflightRemove'));
+    same();
+    return pre.out;
+  }
+  if (op === 'create') {
+    const { ws, path: wsPath, nodeId, send, same, call } = load();
+    const req: Obj = { branchName: raw['branchName'] };
+    for (const k of ['baseRef', 'existingBranch', 'parentPath'])
+      if (raw[k]) req[k] = raw[k];
+    const b = await call('create', req);
+    const { canonicalPath: p, markerId: m, branch: br } = b;
+    const { baseCommit: sha, mainRepoRoot: mn } = b;
+    if (!isHost(p) || !isS(m, 128) || !isS(br, 256) || !isHost(mn)) bad();
+    if (typeof sha !== 'string' || !HEX.test(sha) || p === wsPath) bad();
+    if (ctx.store.findWorkspaceByCanonicalRoot(tenantId, actorId, nodeId, p))
+      bad();
+    try {
+      same();
+      const dn = (raw['displayName'] as string | undefined)?.trim();
+      const displayName = dn || `${ws.displayName} (${br})`;
+      type Iso = 'session' | 'workspace';
+      const isolationClass = (raw['isolationClass'] ?? 'session') as Iso;
+      const idempotencyKey = raw['idempotencyKey'] as string | undefined;
+      const a = { tenantId, actorId, nodeId, path: p, displayName };
+      const c = { isolationClass, idempotencyKey, sourceWorkspaceId: wid };
+      const workspace = await ctx.service.registerWorkspace({ ...a, ...c });
+      if (workspace.workspaceId === wid) bad();
+      return { workspace, branch: br, baseCommit: sha, sourceWorkspaceId: wid };
+    } catch (e) {
+      const del = raw['existingBranch'] !== true;
+      const c1 = { operation: 'remove', path: p, markerId: m, force: true };
+      const c2 = { deleteBranch: del, forceDeleteBranch: del };
+      const msg = { ...c1, ...c2, sourceMainRepoRoot: mn };
+      const r = await send(msg).catch((ce) => ({
+        status: 0,
+        errorCode: isGatewayError(ce) ? ce.code : undefined,
+      }));
+      const ec = r.errorCode ?? 'compensation_remove_failed';
+      const comp: Obj = isValidWorkerSuccessStatus(r.status)
+        ? { compensation: 'cleaned' }
+        : { compensation: 'failed', compensationErrorCode: ec };
+      if (isGatewayError(e))
+        fail(e.status, e.code, e.message, { ...e.details, ...comp });
+      fail(502, 'worktree_registration_failed', undefined, comp);
+    }
+  }
+  const locks = locksMap.get(ctx.service) ?? new Set<string>();
+  locksMap.set(ctx.service, locks);
+  const lockKey = `${tenantId}\0${wid}`;
+  if (locks.has(lockKey)) fail(409, 'worktree_operation_in_progress');
+  locks.add(lockKey);
+  try {
+    const { ws, key, nodeId, same, call } = load();
+    if (rev !== null && rev !== String(ws.registrationRevision))
+      fail(409, 'workspace_changed');
+    if (hasLease()) fail(409, 'worktree_active_lease');
+    const pre = parsePre(await call('preflightRemove'));
+    same();
+    const force = raw['force'] === true;
+    const hard = !pre.lk || (!pre.rm && !pre.ov);
+    const fb0 = !force ? pre.blockers[0] : undefined;
+    const hit = pre.blockers.find((x) => !x.overridable) ?? (hard ? null : fb0);
+    if (hit !== undefined || (!pre.rm && !force)) {
+      const fb = pre.lk ? 'worktree_remove_blocked' : 'worktree_not_linked';
+      const det = pick(pre.out, `blockers ${CNTS.join(' ')}`);
+      fail(409, hit?.code ?? fb, hit?.message, det);
+    }
+    const j1 = { tenantId, workspaceId: wid, ownerActorId: actorId };
+    const j2 = { operation: 'remove' as const, requestId: newRequestId() };
+    await ctx.java?.manageExternalWorkspace?.({ ...j1, ...j2 });
+    if (hasLease()) fail(409, 'worktree_active_lease');
+    same();
+    const sId = ws.sourceWorkspaceId;
+    const src = sId ? ctx.store.findWorkspaceById(tenantId, sId) : null;
+    const srcOpt =
+      src?.nodeId === nodeId ? { sourceMainRepoRoot: src.canonicalRoot } : {};
+    const db = raw['deleteBranch'] === true;
+    const fdb = raw['forceDeleteBranch'] === true;
+    const rmb = { force, deleteBranch: db, forceDeleteBranch: fdb, ...srcOpt };
+    const rm = await call('remove', rmb);
+    const bd = rm['branchDeleted'];
+    if (rm['ok'] !== true || rm['worktreeRemoved'] !== true || !isB(bd)) bad();
+    ctx.store.runInTransaction(() => {
+      const c = ctx.store.findWorkspaceById(tenantId, wid);
+      if (c && snap(c) === key) ctx.store.removeWorkspace(c);
+    });
+    const out: Obj = { ok: true, worktreeRemoved: true, branchDeleted: bd };
+    if (rm['alreadyRemoved'] === true) out['alreadyRemoved'] = true;
+    if (optC(rm['branchDeleteReason']))
+      out['branchDeleteReason'] = rm['branchDeleteReason'];
+    return out;
   } finally {
-    ctx.inFlightRemovals.delete(lockKey);
+    locks.delete(lockKey);
   }
 }

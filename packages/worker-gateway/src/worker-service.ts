@@ -46,7 +46,7 @@ import type {
 import { directorySpace, sanitizeResources } from './worker-resources.js';
 import {
   executeWorkspaceWorktree,
-  type WorkspaceWorktreeResult,
+  type WorktreeReq,
 } from './worker-worktree.js';
 
 const MAX_DISPLAY_NAME_LENGTH = 128;
@@ -164,7 +164,6 @@ export class WorkerService {
   readonly #syncedNodeShellCapability = new Map<string, boolean>();
   readonly #activeNodeCapabilitySync = new Map<string, Promise<boolean>>();
   readonly #bindingsChanged = new Set<string>();
-  readonly #inFlightWorktreeRemovals = new Set<string>();
 
   constructor(options: WorkerServiceOptions) {
     this.#store = options.store;
@@ -1257,37 +1256,17 @@ export class WorkerService {
     }
     return operation === 'diff'
       ? { branch, changed, diff }
-      : {
-          branch,
-          changed,
-          ...(typeof isWorktree === 'boolean' ? { isWorktree } : {}),
-        };
+      : typeof isWorktree === 'boolean'
+        ? { branch, changed, isWorktree }
+        : { branch, changed };
   }
 
-  async workspaceWorktree(
-    tenantId: string,
-    actorId: string,
-    workspaceId: string,
-    body: Record<string, unknown>,
-    expectedRevision: string | null = null,
-  ): Promise<WorkspaceWorktreeResult> {
-    return executeWorkspaceWorktree(
-      {
-        store: this.#store,
-        relay: this.#relay,
-        javaClient: this.#javaClient,
-        controlTimeoutMs: this.#controlTimeoutMs,
-        inFlightRemovals: this.#inFlightWorktreeRemovals,
-        requireOwnedWorkspace: (t, a, w) => this.requireOwnedWorkspace(t, a, w),
-        requireOnlineNode: (t, a, n) => this.#requireOnlineNode(t, a, n),
-        registerWorkspace: (params) => this.registerWorkspace(params),
-      },
-      tenantId,
-      actorId,
-      workspaceId,
-      body,
-      expectedRevision,
-    );
+  workspaceWorktree(req: WorktreeReq) {
+    const online = (t: string, a: string, n: string) =>
+      this.#requireOnlineNode(t, a, n);
+    const c1 = { service: this, store: this.#store, relay: this.#relay };
+    const c2 = { java: this.#javaClient, timeout: this.#controlTimeoutMs };
+    return executeWorkspaceWorktree({ ...c1, ...c2, online }, req);
   }
 
   manageWorkspace(

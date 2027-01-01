@@ -24,7 +24,6 @@ export { isStrictBase64, requireStrictOrigin } from './http-utils.js';
 export {
   HttpJavaWorkspaceClient,
   type JavaWorkspaceRegistrationClient,
-  type ManageExternalWorkspaceInput,
   type MaterializeExternalWorkspaceInput,
   type RegisterExternalStorageInput,
 } from './java-workspace-client.js';
@@ -101,11 +100,3 @@ export {
   type PairingPollResult,
   type PairingStartResult,
 } from './worker-service.js';
-export type {
-  WorkspaceWorktreeResult,
-  WorktreeBlockerInfo,
-  WorktreeCreateResult,
-  WorktreeInspectResult,
-  WorktreePreflightRemoveResult,
-  WorktreeRemoveResult,
-} from './worker-worktree.js';
