@@ -260,9 +260,21 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
                                 "turn.completed", Map.of("head", "f".repeat(40)), true, "COMPLETED", null, null))));
                 assertThat(store.findTurn(tenant, foreground.targetSessionId(), foreground.targetTurnId())
                         .orElseThrow().status()).isEqualTo("COMPLETED");
-                assertThat(operationResult(parent, "foreground")).doesNotContain("\"delivery\"");
-                status.setRollbackOnly();
+                assertThat(operationResult(parent, "foreground")).contains("\"delivery\"");
             });
+            elapse(600_000);
+            try (var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1)) {
+                var relay = new SessionDelegationRelay(delegations, dispatches, records, sessions, registry, harness,
+                        properties, json, pool);
+                try {
+                    delegations.findRunning("reader", 1000).stream().filter(item -> tenant.equals(item.tenantId())
+                            && parent.equals(item.sessionId()) && "foreground".equals(item.childRunId()))
+                            .forEach(relay::relay);
+                } finally {
+                    relay.stopRenewals();
+                }
+            }
+            assertThat(current(trees, parent, workspace, answer.targetSessionId())).isNull();
             idle(answer.targetSessionId());
             injectedBy(parent, "reader");
             grant(workspace, "reader", "READER");
@@ -383,12 +395,14 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         String branch = git(checkout, "symbolic-ref", "--short", "HEAD");
         assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
                 .isEqualTo(head);
-        git(checkout, "update-ref", "refs/heads/" + branch, blob);
+        Path ref = Path.of(row.plan().commonDirectory()).resolve("refs/heads").resolve(branch);
+        String originalRef = Files.readString(ref);
+        Files.writeString(ref, blob + "\n");
         try {
             assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
                     .isNull();
         } finally {
-            git(checkout, "update-ref", "refs/heads/" + branch, head);
+            Files.writeString(ref, originalRef);
         }
         assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
                 .isEqualTo(head);
