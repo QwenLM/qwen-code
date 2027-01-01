@@ -15,46 +15,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  finalize:
-    name: 'Finalize Stable Release'
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+  # ---------------------------------------------------------------------------
+  # Phase 1: Zero-checkout release metadata & GitHub notes preflight (no PATs)
+  # ---------------------------------------------------------------------------
+  prepare:
+    name: 'Prepare Stable Release Finalization'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 10
     if: |-
-      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false) }}
-    environment:
-      name: 'production-release'
+      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))) }}
+    # GitHub's POST /releases/generate-notes endpoint requires contents: write
+    # on GITHUB_TOKEN even though it only renders notes. This job checks out
+    # zero repository code, executes no Node/npm scripts, and holds zero bot PATs.
     permissions:
-      contents: 'read'
-      pull-requests: 'write'
+      contents: 'write'
     env:
       RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
-
+    outputs:
+      release_branch: '${{ steps.meta.outputs.release_branch }}'
+      release_sha: '${{ steps.resolve.outputs.release_sha }}'
+      previous_tag: '${{ steps.resolve.outputs.previous_tag }}'
+      has_generated_notes: '${{ steps.resolve.outputs.has_generated_notes }}'
+      input_sha256: '${{ steps.resolve.outputs.input_sha256 }}'
     steps:
-      - name: 'Prepare isolated release runner'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        working-directory: '${{ runner.temp }}'
-        env:
-          GH_TOKEN: '${{ github.token }}'
-          WORKFLOW_SHA: '${{ github.workflow_sha }}'
-        shell: 'bash'
-        run: |-
-          set -euo pipefail
-          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
-          trap 'rm -rf -- "$bootstrap"' EXIT
-          export GH_CONFIG_DIR="$bootstrap/gh"
-          mkdir -p "$GH_CONFIG_DIR"
-          for script in prepare-release-runner.sh check-disk-floor.sh; do
-            for attempt in 1 2 3; do
-              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
-                break
-              fi
-              [ "$attempt" -lt 3 ] || exit 1
-              sleep 2
-            done
-          done
-          bash "$bootstrap/prepare-release-runner.sh"
-          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
-          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-
       - name: 'Validate stable release tag'
         id: 'meta'
         env:
@@ -71,27 +54,128 @@ jobs:
             exit 1
           fi
 
-      - name: 'Checkout release branch'
+      - name: 'Resolve release candidate and GitHub notes'
+        id: 'resolve'
         if: |-
           ${{ steps.meta.outputs.is_stable == 'true' }}
+        env:
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          TAG: '${{ env.RELEASE_TAG }}'
+          RELEASE_BRANCH: '${{ steps.meta.outputs.release_branch }}'
+        run: |-
+          set -euo pipefail
+          export GH_HOST=github.com
+          unset GH_ENTERPRISE_TOKEN GITHUB_TOKEN
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/finalize-gh-config.XXXXXX")"; then
+            echo '::error::Failed to create temporary gh config directory.'
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "${GH_CONFIG_DIR}" || true' EXIT
+
+          release_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${RELEASE_BRANCH}" --jq '.object.sha')"
+          if [[ ! "${release_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid commit SHA for ${RELEASE_BRANCH}: ${release_sha}"
+            exit 1
+          fi
+
+          previous_tag=""
+          found_current="false"
+          while IFS= read -r stable_tag; do
+            if [[ "${found_current}" == "true" ]]; then
+              previous_tag="${stable_tag}"
+              break
+            fi
+            if [[ "${stable_tag}" == "${TAG}" ]]; then
+              found_current="true"
+            fi
+          done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/tags?per_page=100" --jq '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vr)
+
+          if [[ -z "${previous_tag}" ]]; then
+            echo "::error::Could not resolve the stable release before ${TAG}."
+            exit 1
+          fi
+
+          input_dir="${RUNNER_TEMP}/finalize-input"
+          rm -rf "${input_dir}"
+          mkdir -p "${input_dir}"
+          has_generated_notes="false"
+          input_sha256=""
+          if gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f "tag_name=${TAG}" \
+            -f "previous_tag_name=${previous_tag}" \
+            -f "target_commitish=${RELEASE_BRANCH}" \
+            --jq '.body' > "${input_dir}/generated-notes.md" && [[ -s "${input_dir}/generated-notes.md" ]]; then
+            has_generated_notes="true"
+            (
+              cd "${input_dir}"
+              LC_ALL=C sha256sum generated-notes.md > SHA256SUMS
+            )
+            input_sha256="$(sha256sum "${input_dir}/SHA256SUMS" | awk '{print $1}')"
+          else
+            rm -f "${input_dir}/generated-notes.md"
+            echo "::warning::Could not pre-fetch GitHub-generated release notes for ${TAG}; AI notes will be skipped."
+          fi
+
+          echo "release_sha=${release_sha}" >> "${GITHUB_OUTPUT}"
+          echo "previous_tag=${previous_tag}" >> "${GITHUB_OUTPUT}"
+          echo "has_generated_notes=${has_generated_notes}" >> "${GITHUB_OUTPUT}"
+          echo "input_sha256=${input_sha256}" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Upload generated notes input'
+        if: |-
+          ${{ steps.resolve.outputs.has_generated_notes == 'true' }}
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'finalize-release-input'
+          path: '${{ runner.temp }}/finalize-input'
+          retention-days: 1
+          if-no-files-found: 'error'
+          overwrite: true
+
+  # ---------------------------------------------------------------------------
+  # Phase 2: Read-only AI notes & changelog drafting (zero bot PATs)
+  # ---------------------------------------------------------------------------
+  draft:
+    name: 'Draft Release Notes and Changelog'
+    needs: ['prepare']
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 50
+    permissions:
+      contents: 'read'
+      # generate-release-notes.js reads PR bodies and labels over gh api
+      # graphql, which GITHUB_TOKEN serves only with pull-requests read; that
+      # step is continue-on-error, so omitting it silently drops the AI notes.
+      pull-requests: 'read'
+    env:
+      RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
+    outputs:
+      artifact_sha256: '${{ steps.artifact_digest.outputs.sha256 }}'
+      has_release_notes: '${{ steps.artifact_digest.outputs.has_release_notes }}'
+      changelog_changed: '${{ steps.changelog.outputs.changed }}'
+    steps:
+      - name: 'Checkout release branch'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          token: '${{ secrets.CI_BOT_PAT }}'
-          ref: '${{ steps.meta.outputs.release_branch }}'
+          ref: '${{ needs.prepare.outputs.release_sha }}'
           fetch-depth: 0
           persist-credentials: false
 
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+        run: |-
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "${actual_sha}" == "${RELEASE_SHA}" ]] || { echo "::error::Checked out ${actual_sha}, expected ${RELEASE_SHA}"; exit 1; }
+
       - name: 'Setup Node.js'
-        if: |-
-          ${{ runner.environment != 'self-hosted' && steps.meta.outputs.is_stable == 'true' }}
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
 
       - name: 'Install Dependencies'
-        if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
         env:
           NPM_CONFIG_PREFER_OFFLINE: 'true'
         run: |-
@@ -106,96 +190,242 @@ jobs:
           npm run postinstall
           npm run generate
 
-      - name: 'Configure Git User'
+      - name: 'Download generated notes input'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
-        run: |-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git config core.hooksPath .husky
+          ${{ needs.prepare.outputs.has_generated_notes == 'true' }}
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'finalize-release-input'
+          path: '${{ runner.temp }}/finalize-input'
 
-      - name: 'Resolve previous stable release tag'
+      - name: 'Verify generated notes input digest'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
-        id: 'previous'
+          ${{ needs.prepare.outputs.has_generated_notes == 'true' }}
         env:
-          TAG: '${{ env.RELEASE_TAG }}'
+          INPUT_SHA256: '${{ needs.prepare.outputs.input_sha256 }}'
         run: |-
-          previous_tag=""
-          found_current="false"
-          while IFS= read -r stable_tag; do
-            if [[ "${found_current}" == "true" ]]; then
-              previous_tag="${stable_tag}"
-              break
-            fi
-            if [[ "${stable_tag}" == "${TAG}" ]]; then
-              found_current="true"
-            fi
-          done < <(git tag --list 'v*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$')
-
-          if [[ -z "${previous_tag}" ]]; then
-            echo "::error::Could not resolve the stable release before ${TAG}."
-            exit 1
-          fi
-          echo "tag=${previous_tag}" >> "${GITHUB_OUTPUT}"
+          set -euo pipefail
+          [[ "${INPUT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid input_sha256: ${INPUT_SHA256}"; exit 1; }
+          cd "${RUNNER_TEMP}/finalize-input"
+          actual_files="$(find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          expected_files=$'SHA256SUMS\ngenerated-notes.md'
+          [[ "${actual_files}" == "${expected_files}" ]] || { echo "::error::Unexpected files in finalize-release-input: ${actual_files}"; exit 1; }
+          for f in SHA256SUMS generated-notes.md; do
+            [[ -f "${f}" && ! -L "${f}" ]] || { echo "::error::Invalid input file: ${f}"; exit 1; }
+          done
+          printf '%s  SHA256SUMS\n' "${INPUT_SHA256}" | sha256sum -c -
+          sha256sum -c SHA256SUMS
 
       - name: 'Generate AI-assisted release notes'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
+          ${{ needs.prepare.outputs.has_generated_notes == 'true' }}
         continue-on-error: true
         timeout-minutes: 35
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
           OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
           OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
           OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
-          PREVIOUS_RELEASE_TAG: '${{ steps.previous.outputs.tag }}'
-          RELEASE_BRANCH: '${{ steps.meta.outputs.release_branch }}'
-          RELEASE_NOTES_FILE: '${{ runner.temp }}/release-notes.md'
+          PREVIOUS_RELEASE_TAG: '${{ needs.prepare.outputs.previous_tag }}'
+          RELEASE_BRANCH: '${{ needs.prepare.outputs.release_branch }}'
+          GENERATED_NOTES_FILE: '${{ runner.temp }}/finalize-input/generated-notes.md'
+          RELEASE_NOTES_FILE: '${{ runner.temp }}/finalize-artifacts/release-notes.md'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
         run: |-
           # The first publish keeps GitHub-generated notes; this improves them after the tag exists.
+          mkdir -p "${RUNNER_TEMP}/finalize-artifacts"
+          if ! grep -q -- '--generated-notes-file' scripts/generate-release-notes.js; then
+            echo "::warning::Checked-out scripts/generate-release-notes.js predates --generated-notes-file; keeping GitHub-generated notes."
+            exit 0
+          fi
           node scripts/generate-release-notes.js \
             --repo="${GITHUB_REPOSITORY}" \
             --tag="${RELEASE_TAG}" \
             --previous-tag="${PREVIOUS_RELEASE_TAG}" \
             --target="${RELEASE_BRANCH}" \
+            --generated-notes-file="${GENERATED_NOTES_FILE}" \
             --output="${RELEASE_NOTES_FILE}"
 
+      - name: 'Collect released PR numbers'
+        env:
+          PREVIOUS_TAG: '${{ needs.prepare.outputs.previous_tag }}'
+          RELEASE_TAG: '${{ env.RELEASE_TAG }}'
+        run: |-
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/finalize-artifacts"
+          # Squash-merge commit subjects carry the PR as "(#NNN)"; collect those between the two tags.
+          # The trailing "|| true" keeps "no matches" (empty range) from failing under pipefail.
+          git log --pretty=format:'%s' "${PREVIOUS_TAG}..${RELEASE_TAG}" \
+            | grep -oE '\(#[0-9]+\)$' \
+            | tr -d '()#' \
+            | sort -un \
+            > "${RUNNER_TEMP}/finalize-artifacts/released-prs.txt" || true
+
+      - name: 'Regenerate CHANGELOG.md'
+        id: 'changelog'
+        env:
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          RELEASE_TAG: '${{ env.RELEASE_TAG }}'
+          RELEASE_NOTES_FILE: '${{ runner.temp }}/finalize-artifacts/release-notes.md'
+        run: |-
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/finalize-artifacts"
+          changelog_args=()
+          if [[ -s "${RELEASE_NOTES_FILE}" && ! -L "${RELEASE_NOTES_FILE}" ]] && grep -q -- '--override-tag' scripts/generate-changelog.js; then
+            changelog_args+=(
+              "--override-tag=${RELEASE_TAG}"
+              "--override-notes-file=${RELEASE_NOTES_FILE}"
+            )
+          fi
+          node scripts/generate-changelog.js "${changelog_args[@]}"
+          cp CHANGELOG.md "${RUNNER_TEMP}/finalize-artifacts/CHANGELOG.md"
+          if git diff --quiet -- CHANGELOG.md; then
+            echo "CHANGELOG.md already up to date."
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: 'Record artifact SHA-256 manifest'
+        id: 'artifact_digest'
+        run: |-
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/finalize-artifacts"
+          files=(CHANGELOG.md released-prs.txt)
+          has_release_notes="false"
+          if [[ -f release-notes.md && ! -L release-notes.md && -s release-notes.md ]]; then
+            has_release_notes="true"
+            files+=(release-notes.md)
+          else
+            rm -f release-notes.md
+          fi
+          LC_ALL=C sha256sum "${files[@]}" > SHA256SUMS
+          echo "sha256=$(sha256sum SHA256SUMS | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+          echo "has_release_notes=${has_release_notes}" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Upload finalize artifacts'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'finalize-release-artifacts'
+          path: '${{ runner.temp }}/finalize-artifacts'
+          retention-days: 1
+          if-no-files-found: 'error'
+          overwrite: true
+
+  # ---------------------------------------------------------------------------
+  # Phase 3: Protected zero-build publisher (holds bot PATs, zero repo code)
+  # ---------------------------------------------------------------------------
+  publish:
+    name: 'Finalize Stable Release'
+    needs: ['prepare', 'draft']
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 20
+    environment:
+      name: 'production-release'
+    permissions:
+      contents: 'read'
+      pull-requests: 'write'
+    env:
+      GH_REPO: '${{ github.repository }}'
+      RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
+    steps:
+      - name: 'Validate candidate metadata'
+        env:
+          RELEASE_TAG: '${{ env.RELEASE_TAG }}'
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+          RELEASE_BRANCH: '${{ needs.prepare.outputs.release_branch }}'
+          ARTIFACT_SHA256: '${{ needs.draft.outputs.artifact_sha256 }}'
+          HAS_RELEASE_NOTES: '${{ needs.draft.outputs.has_release_notes }}'
+          CHANGELOG_CHANGED: '${{ needs.draft.outputs.changelog_changed }}'
+        run: |-
+          set -euo pipefail
+          [[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid RELEASE_TAG: ${RELEASE_TAG}"; exit 1; }
+          [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid RELEASE_SHA: ${RELEASE_SHA}"; exit 1; }
+          [[ "${RELEASE_BRANCH}" == "release/${RELEASE_TAG}" ]] || { echo "::error::Unexpected RELEASE_BRANCH: ${RELEASE_BRANCH}"; exit 1; }
+          [[ "${ARTIFACT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid ARTIFACT_SHA256: ${ARTIFACT_SHA256}"; exit 1; }
+          [[ "${HAS_RELEASE_NOTES}" =~ ^(true|false)$ ]] || { echo "::error::Invalid HAS_RELEASE_NOTES: ${HAS_RELEASE_NOTES}"; exit 1; }
+          [[ "${CHANGELOG_CHANGED}" =~ ^(true|false)$ ]] || { echo "::error::Invalid CHANGELOG_CHANGED: ${CHANGELOG_CHANGED}"; exit 1; }
+
+      - name: 'Download finalize artifacts'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'finalize-release-artifacts'
+          path: '${{ runner.temp }}/finalize-artifacts'
+
+      - name: 'Verify artifact SHA-256 digests'
+        id: 'verify_artifact'
+        env:
+          ARTIFACT_SHA256: '${{ needs.draft.outputs.artifact_sha256 }}'
+          HAS_RELEASE_NOTES: '${{ needs.draft.outputs.has_release_notes }}'
+        run: |-
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/finalize-artifacts"
+          actual_files="$(find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "${HAS_RELEASE_NOTES}" == "true" ]]; then
+            expected_files=$'CHANGELOG.md\nSHA256SUMS\nrelease-notes.md\nreleased-prs.txt'
+          else
+            expected_files=$'CHANGELOG.md\nSHA256SUMS\nreleased-prs.txt'
+          fi
+          [[ "${actual_files}" == "${expected_files}" ]] || { echo "::error::Unexpected files in finalize-release-artifacts: ${actual_files}"; exit 1; }
+          while IFS= read -r f; do
+            [[ -f "${f}" && ! -L "${f}" ]] || { echo "::error::Artifact ${f} is missing or symlinked."; exit 1; }
+          done <<< "${expected_files}"
+          printf '%s  SHA256SUMS\n' "${ARTIFACT_SHA256}" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          if [[ -s released-prs.txt ]]; then
+            while IFS= read -r num; do
+              [[ "${num}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid PR number in released-prs.txt: ${num}"; exit 1; }
+            done < released-prs.txt
+          fi
+
       - name: 'Update GitHub Release notes'
-        if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          RELEASE_NOTES_FILE: '${{ runner.temp }}/release-notes.md'
+          HAS_RELEASE_NOTES: '${{ needs.draft.outputs.has_release_notes }}'
+          RELEASE_NOTES_FILE: '${{ runner.temp }}/finalize-artifacts/release-notes.md'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
         run: |-
-          if [[ -s "${RELEASE_NOTES_FILE}" ]]; then
+          set -euo pipefail
+          export GH_HOST=github.com
+          unset GH_ENTERPRISE_TOKEN GH_TOKEN
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/finalize-gh-config.XXXXXX")"; then
+            echo '::error::Failed to create temporary gh config directory.'
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "${GH_CONFIG_DIR}" || true' EXIT
+
+          if [[ "${HAS_RELEASE_NOTES}" == "true" && -s "${RELEASE_NOTES_FILE}" ]]; then
             gh release edit "${RELEASE_TAG}" --notes-file "${RELEASE_NOTES_FILE}"
           else
             echo "::warning::AI release notes were not generated; keeping GitHub-generated notes."
           fi
 
       - name: 'Comment released-in version on merged PRs'
-        if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          PREVIOUS_TAG: '${{ steps.previous.outputs.tag }}'
+          PREVIOUS_TAG: '${{ needs.prepare.outputs.previous_tag }}'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
+          RELEASED_PRS_FILE: '${{ runner.temp }}/finalize-artifacts/released-prs.txt'
         run: |-
           set -euo pipefail
-          # Squash-merge commit subjects carry the PR as "(#NNN)"; collect those between the two tags.
-          # The trailing "|| true" keeps "no matches" (empty range) from failing under pipefail.
-          pr_numbers="$(git log --pretty=format:'%s' "${PREVIOUS_TAG}..${RELEASE_TAG}" | grep -oE '\(#[0-9]+\)$' | tr -d '()#' | sort -un || true)"
-          if [[ -z "${pr_numbers}" ]]; then
+          export GH_HOST=github.com
+          unset GH_ENTERPRISE_TOKEN GH_TOKEN
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/finalize-gh-config.XXXXXX")"; then
+            echo '::error::Failed to create temporary gh config directory.'
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "${GH_CONFIG_DIR}" || true' EXIT
+
+          if [[ ! -s "${RELEASED_PRS_FILE}" ]]; then
             echo "No PR references found between ${PREVIOUS_TAG} and ${RELEASE_TAG}."
             exit 0
           fi
           echo "Found PRs between ${PREVIOUS_TAG} and ${RELEASE_TAG}:"
-          echo "${pr_numbers}"
+          cat "${RELEASED_PRS_FILE}"
           marker='<!-- qwen-release-comment:v1 -->'
           release_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
           while IFS= read -r num; do
@@ -210,43 +440,80 @@ jobs:
             fi
             body="${marker}"$'\n'"Released in [${RELEASE_TAG}](${release_url})."
             gh pr comment "${num}" --body "${body}" && echo "Commented on PR #${num}." || echo "::warning::Failed to comment on PR #${num}."
-          done <<< "${pr_numbers}"
+          done < "${RELEASED_PRS_FILE}"
 
-      - name: 'Regenerate CHANGELOG.md'
+      - name: 'Commit and push CHANGELOG.md'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
+          ${{ needs.draft.outputs.changelog_changed == 'true' }}
         env:
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          BRANCH_NAME: '${{ steps.meta.outputs.release_branch }}'
+          BRANCH_NAME: '${{ needs.prepare.outputs.release_branch }}'
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
+          CHANGELOG_FILE: '${{ runner.temp }}/finalize-artifacts/CHANGELOG.md'
         run: |-
           set -euo pipefail
-          gh auth setup-git
-          node scripts/generate-changelog.js
-          git add CHANGELOG.md
-          if git diff --cached --quiet -- CHANGELOG.md; then
+          unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH \
+            GIT_CONFIG_PARAMETERS GIT_ALLOW_PROTOCOL GIT_PROXY_COMMAND \
+            GIT_SSL_NO_VERIFY GIT_SSL_CAINFO GIT_EXEC_PATH GIT_DIR \
+            GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+            GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE \
+            GIT_ASKPASS GIT_SSH GIT_SSH_COMMAND
+          export GIT_CONFIG_COUNT=0
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_SYSTEM=/dev/null
+          GIT_CONFIG_GLOBAL="$(mktemp "${RUNNER_TEMP}/finalize-gitconfig.XXXXXX")"
+          export GIT_CONFIG_GLOBAL
+          PUSH_DIR="$(mktemp -d "${RUNNER_TEMP}/finalize-push.XXXXXX")"
+          trap 'rm -rf -- "${PUSH_DIR}" "${GIT_CONFIG_GLOBAL}" || true' EXIT
+
+          git -c core.hooksPath=/dev/null -c http.sslVerify=true -c credential.helper= -c credential."https://github.com".helper='!f(){ echo username=x-access-token; echo "password=${GH_TOKEN}"; };f' \
+            clone --depth=1 --branch "${BRANCH_NAME}" \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "${PUSH_DIR}"
+          git -C "${PUSH_DIR}" config core.hooksPath /dev/null
+
+          actual_sha="$(git -C "${PUSH_DIR}" rev-parse HEAD)"
+          expected_subject="docs(changelog): sync for ${RELEASE_TAG}"
+          if [[ "${actual_sha}" != "${RELEASE_SHA}" ]]; then
+            if cmp -s "${CHANGELOG_FILE}" "${PUSH_DIR}/CHANGELOG.md" && [[ "$(git -C "${PUSH_DIR}" log -1 --pretty=%s)" == "${expected_subject}" ]]; then
+              echo "::notice::Identical CHANGELOG.md commit already landed on ${BRANCH_NAME}; continuing."
+              exit 0
+            fi
+            echo "::error::Release branch ${BRANCH_NAME} moved from ${RELEASE_SHA} to ${actual_sha}; refusing to push."
+            exit 1
+          fi
+
+          cp "${CHANGELOG_FILE}" "${PUSH_DIR}/CHANGELOG.md"
+          git -C "${PUSH_DIR}" add CHANGELOG.md
+          if git -C "${PUSH_DIR}" diff --cached --quiet -- CHANGELOG.md; then
             echo "CHANGELOG.md already up to date."
           else
-            git commit -m "docs(changelog): sync for ${RELEASE_TAG}"
-            git push origin "${BRANCH_NAME}"
+            git -C "${PUSH_DIR}" \
+              -c user.name='github-actions[bot]' \
+              -c user.email='github-actions[bot]@users.noreply.github.com' \
+              commit --no-verify -m "${expected_subject}"
+            git -C "${PUSH_DIR}" -c http.sslVerify=true -c credential.helper= -c credential."https://github.com".helper='!f(){ echo username=x-access-token; echo "password=${GH_TOKEN}"; };f' \
+              push --no-verify "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH_NAME}"
           fi
 
       - name: 'Create PR to merge release branch into main'
-        if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
         id: 'pr'
         env:
-          # Author the PR as the review bot (a third identity) so that NEITHER
-          # approve PAT (ci-bot / dev-bot) is the author: GitHub forbids
-          # self-approval, and the two approve steps below need both PAT
-          # identities free to supply the branch protection's two required
-          # approvals without a human. GITHUB_TOKEN cannot be used here
-          # because the org disables GitHub Actions from creating PRs.
+          # GitHub forbids self-approval, so use an identity distinct from
+          # CI_DEV_BOT_PAT. The org disables PR creation with GITHUB_TOKEN.
           GITHUB_TOKEN: '${{ secrets.CI_REVIEW_BOT_PAT }}'
-          RELEASE_BRANCH: '${{ steps.meta.outputs.release_branch }}'
+          RELEASE_BRANCH: '${{ needs.prepare.outputs.release_branch }}'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          unset GH_ENTERPRISE_TOKEN GH_TOKEN
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/finalize-gh-config.XXXXXX")"; then
+            echo '::error::Failed to create temporary gh config directory.'
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "${GH_CONFIG_DIR}" || true' EXIT
 
           # Merge the release branch back to main so package metadata and CHANGELOG converge.
           pr_data="$(gh pr list --head "${RELEASE_BRANCH}" --base main --state all --json url,state --jq '(map(select(.state == "MERGED"))[0] // map(select(.state == "OPEN"))[0]) // empty | [.url, .state] | @tsv')"
@@ -283,48 +550,40 @@ jobs:
 
       - name: 'Approve release PR'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' && steps.pr.outputs.SHOULD_MERGE == 'true' }}
+          ${{ steps.pr.outputs.SHOULD_MERGE == 'true' }}
         env:
           GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
           PR_URL: '${{ steps.pr.outputs.PR_URL }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          unset GH_ENTERPRISE_TOKEN GH_TOKEN
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/finalize-gh-config.XXXXXX")"; then
+            echo '::error::Failed to create temporary gh config directory.'
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "${GH_CONFIG_DIR}" || true' EXIT
           gh pr review "${PR_URL}" --approve --body "Automated approval for the release version bump."
 
-      # Second approval uses CI_BOT_PAT which MUST be a different GitHub user
-      # from both CI_REVIEW_BOT_PAT (PR author) and CI_DEV_BOT_PAT (first
-      # approver). GitHub rejects self-approval at the API level. If this step
-      # fails with "Can not approve your own pull request", rotate CI_BOT_PAT
-      # to a distinct account. The step is non-blocking so that auto-merge can
-      # still proceed when a human has already approved or when branch
-      # protection only requires one approval. See #14341.
-      - name: 'Approve release PR (second bot)'
-        id: 'second_approve'
-        if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' && steps.pr.outputs.SHOULD_MERGE == 'true' }}
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          PR_URL: '${{ steps.pr.outputs.PR_URL }}'
-        run: |-
-          set -euo pipefail
-          gh pr review "${PR_URL}" --approve --body "Automated second approval for the release version bump."
-
-      - name: 'Warn on second-bot approve failure'
-        if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' && steps.pr.outputs.SHOULD_MERGE == 'true' && steps.second_approve.outcome == 'failure' }}
-        run: |-
-          echo "::warning::Second-bot approve failed — CI_BOT_PAT may be the same GitHub user as the PR author (CI_REVIEW_BOT_PAT). Rotate CI_BOT_PAT to a distinct account. See https://github.com/QwenLM/qwen-code/issues/14341"
-
+      # The required Approval gate on main still needs a non-bot review.
       - name: 'Enable auto-merge for release PR'
         if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' && steps.pr.outputs.SHOULD_MERGE == 'true' }}
+          ${{ steps.pr.outputs.SHOULD_MERGE == 'true' }}
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           PR_URL: '${{ steps.pr.outputs.PR_URL }}'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          unset GH_ENTERPRISE_TOKEN GH_TOKEN
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/finalize-gh-config.XXXXXX")"; then
+            echo '::error::Failed to create temporary gh config directory.'
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "${GH_CONFIG_DIR}" || true' EXIT
           gh pr merge "${PR_URL}" \
             --squash \
             --auto \

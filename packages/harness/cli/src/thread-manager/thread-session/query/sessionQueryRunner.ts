@@ -16,10 +16,13 @@ import { backgroundContinuationRegistry } from '@qwen-code/core';
 import { randomUUID } from 'node:crypto';
 import {
   applyPostCompact,
+  getPostCompactMessages,
+  type ApplyPostCompactCallbacks,
   bindCwdContext,
   bindSessionCreditsPersistence,
   buildModelProjectionOptions,
   buildStartupMemoryPrefix,
+  TaskCancellationScope,
   clearSystemContext,
   cloneUsage,
   addAnthropicUsage,
@@ -29,6 +32,7 @@ import {
   coreEvents,
   CoreEvent,
   createAttachmentContext,
+  createAttachmentMessage,
   createCompactRequestResolver,
   modelConfigFromGeneration,
   createStartupMemoryContext,
@@ -55,6 +59,7 @@ import {
   recordSessionUsage,
   restoreAttachmentTranscriptState,
   restoreInvokedSkillsFromTranscript,
+  routeBackgroundShellNotifications,
   runWithCwdContext,
   seedStartupStaticMemoryFileReadState,
   sessionIdContext,
@@ -81,7 +86,10 @@ import {
   type AttachmentExternalContext,
   type AttachmentMessage,
   type AttachmentToolUseContext,
+  type BackgroundTaskStatusAttachment,
   type CacheSafeQuerySnapshot,
+  type CancelOrigin,
+  type CancelSource,
   type ChatCompressionInfo,
   type CommandMode,
   type CompressionPipeline,
@@ -174,6 +182,11 @@ export interface SessionRewindGuard {
   assertReady(): void;
 }
 
+export interface SessionCancelOptions {
+  source?: CancelSource;
+  origin?: CancelOrigin;
+}
+
 /** 一次提交的可选覆盖。 */
 export interface SessionSubmitOptions {
   /** 内部合成输入没有宿主用户消息，不发布其未落盘回执。 */
@@ -190,12 +203,13 @@ export interface SessionSubmitOptions {
   /** 本次 prompt 的持久 user 消息元数据。 */
   userMessage?: {
     uuid?: string;
+    source_uuid?: string;
     timestamp?: string;
     requestSetId?: string;
   };
   /** 开启这一轮的 user 消息的来源标记。 */
   origin?: MessageOrigin;
-  /** 每轮请求标识，贯穿 hook、工具、统计与模型追踪。 */
+  /** 每轮请求标识，贯穿 hook、工具、遥测与模型追踪。 */
   promptId?: string;
   /** 外部中止信号，与会话内部控制器合并。 */
   signal?: AbortSignal;
@@ -205,6 +219,7 @@ export interface SessionSubmitOptions {
   contextWindow?: number;
   /** result 之后尝试补发一条 prompt_suggestion。 */
   promptSuggestions?: boolean;
+  promptSuggestionAppend?: string;
   /** false 表示只把处理后的 user 消息写进 transcript，不发起模型请求。 */
   shouldQuery?: boolean;
   /** 用户随本轮输入选中的 Skill，处理时作为直接用户意图激活。 */
@@ -276,6 +291,9 @@ export interface SessionQueryRunnerConfig {
   toolRegistryFactory: ToolRegistryFactory;
   /** 要不要把流式增量投成 SDKPartialAssistantMessage。默认关。 */
   includePartialMessages?: boolean;
+  /** 要不要外发子 Agent 的 text / thinking 块。默认关。 */
+  forwardSubagentText?: boolean;
+  emitReferenceContent?: boolean;
   /** 每轮构造 attachment 外部上下文的工厂。 */
   buildAttachmentExternalContext?: () => AttachmentExternalContext;
   /** 会话执行目录，同时记进 transcript 条目。默认 `Config.getWorkingDir()`。 */
@@ -370,9 +388,6 @@ function createSubmitHookCoordinator(
     fireAfter(promptId, prompt, response, options) {
       return hookCoordinator.fireAfter(promptId, prompt, response, options);
     },
-    drainPendingAsyncContext() {
-      return hookCoordinator.drainPendingAsyncContext();
-    },
     fireStopFailure(error, options, signal) {
       return hookCoordinator.fireStopFailure(error, options, signal);
     },
@@ -385,6 +400,11 @@ function createSubmitHookCoordinator(
 // ---------------------------------------------------------------------------
 // SessionQueryRunner
 // ---------------------------------------------------------------------------
+
+export type ContextUsageRequestWindowSnapshot = Pick<
+  CacheSafeQuerySnapshot,
+  'model' | 'contextWindow' | 'modelResolution' | 'contextWindowSelection'
+>;
 
 export class SessionQueryRunner {
   private readonly cwdContext: CwdContext;
@@ -402,13 +422,28 @@ export class SessionQueryRunner {
 
   /** 在途提交的控制器。 */
   private activeAbortController: AbortController | undefined;
+  /**
+   * 延后静默附件刷盘的互斥计数：覆盖输入处理/`driveQuery`、手动压缩与回卷，避免插入
+   * `tool_use`/`tool_result` 之间、与写盘路径争抢 `lastTranscriptParentUuid` 或被历史替换覆盖。
+   */
+  private silentFlushDeferCount = 0;
+  /** 静默状态附件的串行刷盘承诺，保证并发 `stop_task` 维持线性 parentUuid 链。 */
+  private silentAttachmentFlushPromise: Promise<void> | null = null;
   /** 本轮 prompt suggestion 的取消信号；新命令入队时取消，避免阻塞用户插话。 */
   private promptSuggestionController: AbortController | undefined;
+  private readonly cancelReporter: TaskCancellationScope;
   private readonly compressionAbortControllers = new Set<AbortController>();
 
   /** 最近一次渲染出的系统提示词，fork 子 agent 要拿它当父上下文。 */
   private lastPromptBuildResult: PromptBuildResult | undefined;
   private lastCacheSafeSnapshot: CacheSafeQuerySnapshot | null = null;
+  /**
+   * 最近一次有效请求的窗口绑定，仅用于用量统计。
+   * 工具/提示词刷新（如 mcp_context.refresh）会清空 `lastCacheSafeSnapshot` 以避免误复用缓存前缀，
+   * 但不改变当前会话的生效上下文窗口；仅在模型路由重置或恢复其他会话时失效。
+   */
+  private lastContextUsageRequestWindow: ContextUsageRequestWindowSnapshot | null =
+    null;
 
   /**
    * 运行时系统提示词覆盖。
@@ -437,6 +472,7 @@ export class SessionQueryRunner {
   private attachmentCtx: AttachmentToolUseContext;
 
   private includePartialMessages: boolean;
+  private forwardSubagentText: boolean;
   private readonly emitSessionStateEvents: boolean;
 
   private readonly runnerConfig: SessionQueryRunnerConfig;
@@ -444,8 +480,9 @@ export class SessionQueryRunner {
   private readonly repeatedToolCallAllowedKeys = new Set<string>();
   /** One event bus and query state store for every query of this session. */
   private readonly queryEventRuntime: QueryEventRuntime | undefined;
-  private unsubSkillChange: (() => void) | null = null;
   private unsubPlanStateChange: (() => void) | null = null;
+  private stopRoutingAgentNotices?: () => void;
+  private wakeRouterAbortController?: AbortController;
   /**
    * 进程级共享的 host_action 完成关联存储；首次 staging 时惰性创建。
    * daemon 内 stage 的关联供 SDK 拉起的一次性 CLI 进程读取。
@@ -463,6 +500,7 @@ export class SessionQueryRunner {
         config.config.getHookSystem?.()?.onCwdChanged(oldCwd, newCwd),
     };
     config.config.getHookSystem?.()?.updateFileWatcherCwd(cwd);
+    this.cancelReporter = new TaskCancellationScope();
     this.lifecycleRunner = new QueryLifecycleRunner(
       config.lifecycleObservers ?? [],
       { timeoutMs: DEFAULT_LIFECYCLE_OBSERVER_TIMEOUT_MS, logger: runLogger },
@@ -471,6 +509,7 @@ export class SessionQueryRunner {
     this.messages = [];
     this.cumulativeUsage = cloneUsage();
     this.includePartialMessages = config.includePartialMessages ?? false;
+    this.forwardSubagentText = config.forwardSubagentText ?? false;
     this.emitSessionStateEvents =
       process.env[ENV_EMIT_SESSION_STATE_EVENTS] === 'true';
     this.attachmentCtx = this.rebuildAttachmentContext(
@@ -479,14 +518,6 @@ export class SessionQueryRunner {
     );
     this.sessionStateStore = this.openSessionStateStore(this.sessionId);
     this.sessionCreditsReady = this.bindSessionCreditsStore();
-
-    // skill 文件变化时清掉「已发过的 skill 名」，下一轮的 attachment delta 才会重发清单。
-    this.unsubSkillChange = config.config.onSkillChange(
-      () => {
-        this.attachmentCtx.sentSkillNames.clear();
-      },
-      { replay: false },
-    );
 
     // fork 子 agent 通过这两个注册口够到父会话的历史、渲染好的系统提示词与工具 schema。
     config.config.registerForkContextAccessors({
@@ -527,6 +558,8 @@ export class SessionQueryRunner {
         this.runnerConfig.config.topicState?.setTopic?.(title, undefined);
         await this.runnerConfig.transcriptWriter?.recordCustomTitle(title);
       },
+      recordSilentBackgroundTaskStatus: (attachment) =>
+        this.recordSilentBackgroundTaskStatus(attachment),
     });
 
     // plan 状态订阅（会话级事件，按本会话 sessionId 过滤）；实现与重订阅理由见
@@ -537,6 +570,7 @@ export class SessionQueryRunner {
       sessionId: this.sessionId,
       model: config.defaultModel,
       includePartialMessages: this.includePartialMessages,
+      forwardSubagentText: this.forwardSubagentText,
     });
   }
 
@@ -548,12 +582,7 @@ export class SessionQueryRunner {
   private subscribePlanStateChange(): void {
     this.unsubPlanStateChange?.();
     const onPlanStateChanged = ({ active }: { active: boolean }) => {
-      if (active) {
-        this.attachmentCtx.planModeJustEntered = true;
-        this.syncPlanFilePath();
-      } else {
-        this.attachmentCtx.planModeJustExited = true;
-      }
+      if (active) this.syncPlanFilePath();
     };
     this.unsubPlanStateChange = coreEvents.onSessionEvent(
       CoreEvent.PlanStateChanged,
@@ -584,22 +613,52 @@ export class SessionQueryRunner {
         requestSetId,
       },
     };
-    const requestPreparationTiming = new RequestPreparationTiming(userMessageSubmittedAtMs);
-    const stream = this.submitMessageImpl(
-      prompt,
-      tracedOptions,
-      requestSetId,
+    // 整轮计时只在提交边界创建一次；输入处理前 trigger 按入参形态给初值，
+    // 处理完再按实际 user 消息改写。
+    const requestPreparationTiming = new RequestPreparationTiming(
       userMessageSubmittedAtMs,
-      requestPreparationTiming,
     );
+    requestPreparationTiming.turn.setTrigger(
+      options?.isMeta || options?.commandMode === 'task-notification'
+        ? 'continuation'
+        : 'user_prompt',
+    );
+    requestPreparationTiming.turn.start({
+      config: this.runnerConfig.config,
+      sessionId: this.sessionId,
+      requestSetId,
+      promptId,
+      querySource: options?.querySource ?? 'sdk',
+    });
 
-    // 每个终态 result 出门前 stage host_action 完成关联；进程级共享 store 供
-    // 一次性 CLI fallback 读取。best-effort，不影响 result 帧。
-    for await (const message of bindCwdContext(this.cwdContext, stream)) {
-      if (message.type === 'result') {
-        await this.stageHostActionCorrelation(message, requestSetId);
+    try {
+      const stream = await (async () =>
+        this.submitMessageImpl(
+          prompt,
+          tracedOptions,
+          requestSetId,
+          userMessageSubmittedAtMs,
+          requestPreparationTiming,
+        ))();
+
+      // 每个终态 result 出门前 stage host_action 完成关联；进程级共享 store 供
+      // 一次性 CLI fallback 读取。best-effort，不影响 result 帧。
+      for await (const message of bindCwdContext(this.cwdContext, stream)) {
+        if (message.type === 'result') {
+          await this.stageHostActionCorrelation(message, requestSetId);
+        }
+        yield message;
       }
-      yield message;
+    } catch (error) {
+      requestPreparationTiming.turn.terminal(
+        options?.signal?.aborted ||
+          (error instanceof Error && error.name === 'AbortError')
+          ? 'abort'
+          : 'error',
+      );
+      throw error;
+    } finally {
+      requestPreparationTiming.turn.finish();
     }
   }
 
@@ -626,6 +685,8 @@ export class SessionQueryRunner {
         originClientType: identity.client_type,
         originProduct: identity.business_product,
         originCliVersion: await getVersion(),
+        usageStatisticsEnabled:
+          this.runnerConfig.config.getUsageStatisticsEnabled(),
       });
       await this.hostActionStore.commitCompletedResult(staged);
     } catch (error) {
@@ -643,7 +704,7 @@ export class SessionQueryRunner {
     userMessageSubmittedAtMs: number,
     requestPreparationTiming: RequestPreparationTiming,
   ): AsyncGenerator<SDKMessage> {
-    await this.sessionCreditsReady;
+    await requestPreparationTiming.waitForReady(() => this.sessionCreditsReady);
     const selectedModelKey =
       options.model ??
       this.runnerConfig.config.getModel?.() ??
@@ -676,15 +737,32 @@ export class SessionQueryRunner {
     );
     queryEnd.setBusinessId(businessInfo.id);
 
+    // 等掉空闲期尚未写完的静默状态附件，避免与本轮用户消息并发争抢 parentUuid 游标。
+    // 必须放在 beginCancellationScope 之前，避免等待期间生成器提前关闭导致取消作用域泄漏。
+    await this.drainIdleSilentAttachments();
+
     // 把根会话 id 绑进异步上下文，子 agent 的模型调用不必逐层透传就能共享它。
     // 安全：每次 async generator 调用都有自己的 AsyncResource。
     sessionIdContext.enterWith(this.sessionId);
     const cancellation = this.beginCancellationScope({
+      requestSetId,
+      promptId,
       externalSignal: options.signal,
+      externalAbortSource:
+        agentQuerySource === 'sdk' ? 'sdk_interrupt' : 'unknown',
     });
     const { signal, suggestionSignal } = cancellation;
-    const resultOrigin = projectMessageOriginForSdk(deriveOrigin(options));
+    const inputOrigin = deriveOrigin(options);
+    const resultOrigin = projectMessageOriginForSdk(inputOrigin);
     let userInputWriteStarted = false;
+    let submitDeferHeld = true;
+    this.silentFlushDeferCount += 1;
+    const releaseSubmitDefer = async () => {
+      if (!submitDeferHeld) return;
+      submitDeferHeld = false;
+      this.silentFlushDeferCount -= 1;
+      await this.flushPendingBackgroundTaskStatuses();
+    };
 
     runLogger.log('[session-runner] submit start', {
       sessionId: this.sessionId,
@@ -694,11 +772,25 @@ export class SessionQueryRunner {
 
     try {
       yield* drainPendingTaskSystemEvents(this.sessionId);
-      const queuedTaskNotification =
-        resultOrigin?.kind === 'task-notification'
-          ? projectQueuedTaskNotification(promptText, this.sessionId)
-          : null;
-      if (queuedTaskNotification) yield queuedTaskNotification;
+      const inputs: ModelStreamUserContent[] =
+        options.origin?.kind === 'task-notification' &&
+        options.origin.taskType === 'local_bash' &&
+        typeof prompt !== 'string'
+          ? prompt.map((block) => [block])
+          : [prompt];
+      const inputUuids = inputs.map((_, index) =>
+        index === 0 ? userMessageUuid : randomUUID(),
+      );
+      if (resultOrigin?.kind === 'task-notification') {
+        for (const input of inputs) {
+          const event = projectQueuedTaskNotification(
+            extractUserVisiblePromptText(input),
+            this.sessionId,
+            inputOrigin,
+          );
+          if (event) yield event;
+        }
+      }
 
       const fileHistory = this.runnerConfig.config.getFileHistoryManager();
       if (fileHistory) {
@@ -706,12 +798,13 @@ export class SessionQueryRunner {
         await fileHistory.makeSnapshot(userMessageUuid);
       }
 
-      const toolRegistry = this.runnerConfig.toolRegistryFactory.create();
+      const toolRegistry = this.getToolRegistry();
 
-      const rawExternalContext =
-        this.runnerConfig.buildAttachmentExternalContext?.();
-      const externalContext: AttachmentExternalContext | undefined =
-        rawExternalContext ? { ...rawExternalContext } : undefined;
+      const externalContext: AttachmentExternalContext = {
+        ...this.runnerConfig.buildAttachmentExternalContext?.(),
+        effectiveModel: selectedModelKey,
+        modelOverride: options.model,
+      };
       this.syncPlanFilePath();
 
       // Pass the caller's feature to the input hook as private metadata.
@@ -722,25 +815,25 @@ export class SessionQueryRunner {
           : undefined;
       const processed = await businessInfoContext.run(businessInfo, () =>
         executeUserInput(
-          [
-            {
-              prompt,
-              preExpansionPrompt: promptText,
-              commandMode: options.commandMode ?? 'prompt',
-              uuid: userMessageUuid,
-              bridgeOrigin: options.bridgeOrigin,
-              skipSlashCommands:
-                options.skipSlashCommands === true ||
-                options.bridgeOrigin === true
-                  ? true
-                  : undefined,
-              isMeta: options.isMeta,
-              origin: options.origin,
-              // 选中 Skill 只能在批次首命令上（core executor 的位置校验）；
-              // daemon 每次 submitMessage 只合成这一条命令，天然满足。
-              selectedSkills: options.selectedSkills,
-            },
-          ],
+          inputs.map((input, index) => ({
+            prompt: input,
+            preExpansionPrompt: extractUserVisiblePromptText(input),
+            commandMode: options.commandMode ?? 'prompt',
+            uuid: inputUuids[index]!,
+            ...(index === 0 && options.userMessage?.source_uuid
+              ? { source_uuid: options.userMessage.source_uuid }
+              : {}),
+            bridgeOrigin: options.bridgeOrigin,
+            skipSlashCommands:
+              options.skipSlashCommands === true ||
+              options.bridgeOrigin === true
+                ? true
+                : undefined,
+            isMeta: options.isMeta,
+            origin: options.origin,
+            // 选中 Skill 只能在批次首命令上（core executor 的位置校验）。
+            selectedSkills: index === 0 ? options.selectedSkills : undefined,
+          })),
           {
             attachmentCtx: this.attachmentCtx,
             config: this.runnerConfig.config,
@@ -758,7 +851,6 @@ export class SessionQueryRunner {
             promptId,
             taskId: requestSetId,
             querySource: agentQuerySource,
-            onQuery: async () => {},
             onSlashCommand: this.runnerConfig.onSlashCommand
               ? (
                   input,
@@ -787,6 +879,7 @@ export class SessionQueryRunner {
       )
         ? 'user_prompt'
         : 'continuation';
+      requestPreparationTiming.turn.setTrigger(taskTrigger);
       const processedMessagesToProject = [...processed.messages];
       const processedEffort = parseReasoningEffortLevel(processed.effort);
       const processedResultText = processed.resultText;
@@ -843,7 +936,7 @@ export class SessionQueryRunner {
           resultOrigin?.kind === 'task-notification' &&
           msg.type === 'user' &&
           msg.origin?.kind === 'task-notification' &&
-          msg.uuid === userMessageUuid;
+          inputUuids.includes(msg.uuid);
         if (
           msg.type === 'user' &&
           !isSubmittedTaskNotification &&
@@ -911,8 +1004,17 @@ export class SessionQueryRunner {
           onResponseTextReset: resetCumulativeResponseText,
           onToolResult: resetCumulativeResponseText,
           userMessage: options.userMessage,
-          onCompressionCompleted: async (priorHistory, newHistory) =>
-            this.applyPostCompact(priorHistory, newHistory),
+          onCompressionCompleted: (
+            priorHistory,
+            newHistory,
+            priorFileMtimes,
+          ) =>
+            this.applyPostCompact(
+              priorHistory,
+              newHistory,
+              priorFileMtimes,
+              effectiveModel,
+            ),
           skipInitialUserMessage: true,
           skipBeforeHook: true,
           querySource: agentQuerySource,
@@ -922,8 +1024,10 @@ export class SessionQueryRunner {
             queryEnd.setBusinessId(context.businessId);
           },
           onAgentLoopSettled: queryEnd.claim,
+          beforeQuery: processed.beforeQuery,
         });
 
+        requestPreparationTiming.turn.terminal(terminal.reason, terminal.error);
         await this.lifecycleRunner.notifyQueryEnd(
           terminal,
           this.buildLifecycleContext(promptId, requestSetId, effectiveModel),
@@ -949,6 +1053,13 @@ export class SessionQueryRunner {
           usage: cloneUsage(),
           durationMs: 0,
         };
+        requestPreparationTiming.turn.terminal(
+          blockingMessage
+            ? 'blocked'
+            : processedResultIsError
+              ? 'error'
+              : 'no_query',
+        );
         queryEnd.claim();
       }
 
@@ -964,6 +1075,8 @@ export class SessionQueryRunner {
 
       yield* drainPendingTaskSystemEvents(this.sessionId);
       await this.flushSessionUsageState();
+      await releaseSubmitDefer();
+      requestPreparationTiming.turn.resultReady();
       const terminalErrorMessage = terminalResultErrorMessage(terminal);
       if (terminal.reason === 'error') {
         yield buildResultError(
@@ -1069,6 +1182,14 @@ export class SessionQueryRunner {
             controller.signal,
           ]);
           try {
+            const useHostPrompt =
+              feature.enabled &&
+              !options.isSynthetic &&
+              !options.isMeta &&
+              resultOrigin?.kind !== 'task-notification';
+            const promptSuggestionAppend = useHostPrompt
+              ? options.promptSuggestionAppend
+              : undefined;
             const suggestion = feature.enabled
               ? await tryGeneratePromptSuggestion({
                   businessInfo,
@@ -1078,6 +1199,7 @@ export class SessionQueryRunner {
                   sessionId: this.sessionId,
                   promptId,
                   signal: deliverySignal,
+                  promptSuggestionAppend,
                 })
               : null;
             const currentConfig = getPromptSuggestionFeatureConfig();
@@ -1116,6 +1238,7 @@ export class SessionQueryRunner {
     } catch (err: unknown) {
       const aborted =
         signal.aborted || (err instanceof Error && err.name === 'AbortError');
+      requestPreparationTiming.turn.terminal(aborted ? 'abort' : 'error');
       await queryEnd.fire(aborted ? 'abort' : 'error');
       const message = err instanceof Error ? err.message : String(err);
       runLogger.error('[session-runner] query failed', err);
@@ -1127,6 +1250,8 @@ export class SessionQueryRunner {
       );
 
       await this.flushSessionUsageState();
+      await releaseSubmitDefer();
+      requestPreparationTiming.turn.resultReady();
       yield buildResultError(
         'error_during_execution',
         aborted
@@ -1162,6 +1287,7 @@ export class SessionQueryRunner {
         backgroundContinuationRegistry.discard([options.continuationId]);
       await queryEnd.fire('abort');
       cancellation.end();
+      await releaseSubmitDefer();
     }
   }
 
@@ -1175,7 +1301,7 @@ export class SessionQueryRunner {
     prompt: ModelStreamUserContent;
     promptId: string;
     preallocatedRequestSetId: string;
-    requestPreparationTiming?: RequestPreparationTiming;
+    requestPreparationTiming: RequestPreparationTiming;
     userMessageSubmittedAtMs?: number;
     model?: string;
     reasoningEffort?: SessionSubmitOptions['reasoningEffort'];
@@ -1192,6 +1318,7 @@ export class SessionQueryRunner {
     onCompressionCompleted?: (
       priorHistory: readonly Message[],
       newHistory: readonly Message[],
+      priorFileMtimes?: ApplyPostCompactCallbacks['priorFileMtimes'],
     ) => Promise<readonly Message[]>;
     skipInitialUserMessage?: boolean;
     /** 跳过 BeforeAgent hook，**不**跳过 PreToolUse。见 agent-loop.ts。 */
@@ -1201,6 +1328,7 @@ export class SessionQueryRunner {
     initialModelRequestId?: string;
     onBusinessContextReady?: (context: QueryBusinessContext) => void;
     onAgentLoopSettled?: () => void;
+    beforeQuery?: () => void;
   }): AsyncGenerator<SDKMessage, Terminal> {
     const {
       prompt,
@@ -1236,6 +1364,8 @@ export class SessionQueryRunner {
     );
 
     this.invalidateCacheSafeSnapshot();
+    this.enableBackgroundAgentWakes();
+    params.beforeQuery?.();
     // Select reads session defaults; only per-request overrides are forwarded.
     const generator = query({
       querySelection:
@@ -1315,6 +1445,12 @@ export class SessionQueryRunner {
       extra: options?.extra,
       onCacheSafeSnapshot: (snapshot) => {
         this.lastCacheSafeSnapshot = snapshot;
+        this.lastContextUsageRequestWindow = {
+          model: snapshot.model,
+          contextWindow: snapshot.contextWindow,
+          modelResolution: snapshot.modelResolution,
+          contextWindowSelection: snapshot.contextWindowSelection,
+        };
       },
     });
 
@@ -1347,17 +1483,10 @@ export class SessionQueryRunner {
           noteRequestStart(resultAcc);
         } else if (queryEvent.type === 'result_text_reset') {
           onResponseTextReset();
-        } else if (isDurableQueryEvent(queryEvent)) {
-          // uuid 已经记过（resume 回放、attachment 重放）：只投影，不重复计入历史与用量。
-          if (
-            queryEvent.uuid !== undefined &&
-            this.messageUuids.has(queryEvent.uuid)
-          ) {
-            yield* projectQueryEvent(queryEvent, projection, onResponseText);
-            result = await nextAgentLoopEvent();
-            continue;
-          }
-
+        } else if (
+          isDurableQueryEvent(queryEvent) &&
+          !this.messageUuids.has(queryEvent.uuid)
+        ) {
           accumulateDurableEvent(resultAcc, queryEvent, onToolResult);
 
           if (
@@ -1375,6 +1504,8 @@ export class SessionQueryRunner {
           }
         }
 
+        // 压缩可先于排队事件的消费更新历史。已在历史里的完整消息仍须经过下面的
+        // 流式块去重，不能因为跳过持久化就直接再次投影。
         if (
           queryEvent.type === 'assistant_block' &&
           this.includePartialMessages &&
@@ -1465,7 +1596,11 @@ export class SessionQueryRunner {
       strictFileHistoryRestore?: boolean;
     },
   ): Promise<void> {
+    if (this.silentAttachmentFlushPromise) {
+      await this.silentAttachmentFlushPromise;
+    }
     this.invalidateCacheSafeSnapshot();
+    this.lastContextUsageRequestWindow = null;
     this.conversationRevision++;
     this.messages = [...savedMessages];
     this.rebuildMessageUuids();
@@ -1511,36 +1646,51 @@ export class SessionQueryRunner {
   }
 
   /**
-   * 一次提交的中止武装：新的提交控制器、以及把外部触发的 abort 接进来的桥。
-   * `end()` 负责把它们收掉，属于该次提交的 `finally`。
+   * 一次提交的中止武装：新的提交控制器、按 task id 记账的取消遥测作用域、以及把外部
+   * 触发的 abort 上报出去的桥。`end()` 负责把三样都收掉，属于该次提交的 `finally`。
    */
   private beginCancellationScope(params: {
+    requestSetId: string;
+    promptId: string;
     externalSignal?: AbortSignal;
+    externalAbortSource: CancelSource;
   }): {
     controller: AbortController;
     signal: AbortSignal;
     suggestionSignal: AbortSignal;
     end: () => void;
   } {
-    const { externalSignal } = params;
+    const { requestSetId, promptId, externalSignal } = params;
     const controller = new AbortController();
     this.activeAbortController = controller;
     const suggestionController = new AbortController();
     this.promptSuggestionController = suggestionController;
+    this.cancelReporter.arm(requestSetId, promptId, this.runnerConfig.config);
 
+    const onExternalAbort = () => {
+      this.cancelReporter.cancel({
+        source: params.externalAbortSource,
+        origin: 'programmatic',
+        expectedTaskId: requestSetId,
+      });
+    };
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const signal = this.combineSignals(controller.signal, externalSignal);
+    if (externalSignal?.aborted) onExternalAbort();
 
     return {
       controller,
       signal,
       suggestionSignal: suggestionController.signal,
       end: () => {
+        externalSignal?.removeEventListener('abort', onExternalAbort);
         if (this.activeAbortController === controller) {
           this.activeAbortController = undefined;
         }
         if (this.promptSuggestionController === suggestionController) {
           this.promptSuggestionController = undefined;
         }
+        this.cancelReporter.disarm(requestSetId);
       },
     };
   }
@@ -1550,7 +1700,8 @@ export class SessionQueryRunner {
     this.promptSuggestionController?.abort();
   }
 
-  abort(): void {
+  abort(options: SessionCancelOptions = {}): void {
+    this.cancelReporter.cancel(options);
     // 记录留在原处：`end()` 才负责收，而对已中止的控制器再 abort 是 no-op。
     this.activeAbortController?.abort();
     for (const controller of this.compressionAbortControllers) {
@@ -1634,42 +1785,60 @@ export class SessionQueryRunner {
     targetUuid: string,
     guard?: SessionRewindGuard,
   ): Promise<ConversationRewindPlan> {
-    const writer = this.runnerConfig.transcriptWriter;
+    await this.drainIdleSilentAttachments();
+    this.silentFlushDeferCount += 1;
+    try {
+      const writer = this.runnerConfig.transcriptWriter;
 
-    const beforeMessages = [...this.messages];
-    const beforeTurnCount = this.turnCount;
-    const beforeLeaf = this.lastTranscriptParentUuid;
+      const beforeMessages = [...this.messages];
+      const beforeTurnCount = this.turnCount;
+      const beforeLeaf = this.lastTranscriptParentUuid;
 
-    return executeConversationRewind({
-      targetUuid,
-      writer,
-      ...(writer
-        ? {
-            resolvePlan: (_state, resolvedTargetUuid) =>
-              this.resolveConversationRewindPlan(resolvedTargetUuid, writer),
-          }
-        : {}),
-      adapter: {
-        readState: () => ({
-          sessionId: this.sessionId,
-          messages: [...this.messages],
-          leafUuid: this.lastTranscriptParentUuid,
-          guardRevision: guard?.getRevision() ?? 0,
-        }),
-        assertReady: () => guard?.assertReady(),
-        commit: (plan) => {
-          this.replaceMessages(plan.retainedMessages);
-          this.lastTranscriptParentUuid = plan.retainedLeafUuid;
+      return await executeConversationRewind({
+        targetUuid,
+        writer,
+        onOutcome: () => {},
+        ...(writer
+          ? {
+              resolvePlan: (_state, resolvedTargetUuid) =>
+                this.resolveConversationRewindPlan(resolvedTargetUuid, writer),
+            }
+          : {}),
+        adapter: {
+          readState: () => ({
+            sessionId: this.sessionId,
+            messages: [...this.messages],
+            leafUuid: this.lastTranscriptParentUuid,
+            guardRevision: guard?.getRevision() ?? 0,
+          }),
+          assertReady: () => guard?.assertReady(),
+          commit: (plan) => {
+            // 回退执行期间新到达的停止通知暂存在旧 attachmentCtx 中，replaceMessages 会
+            // 重建上下文，需搬到新上下文中，交由 finally 紧接在 plan.retainedLeafUuid 之后落盘。
+            const deferredDuringRewind = [
+              ...(this.attachmentCtx.pendingBackgroundTaskStatusAttachments ??
+                []),
+            ];
+            this.replaceMessages(plan.retainedMessages);
+            if (deferredDuringRewind.length > 0) {
+              (this.attachmentCtx.pendingBackgroundTaskStatusAttachments ??=
+                []).push(...deferredDuringRewind);
+            }
+            this.lastTranscriptParentUuid = plan.retainedLeafUuid;
+          },
+          restore: () => {
+            this.conversationRevision++;
+            this.messages = [...beforeMessages];
+            this.rebuildMessageUuids();
+            this.turnCount = beforeTurnCount;
+            this.lastTranscriptParentUuid = beforeLeaf;
+          },
         },
-        restore: () => {
-          this.conversationRevision++;
-          this.messages = [...beforeMessages];
-          this.rebuildMessageUuids();
-          this.turnCount = beforeTurnCount;
-          this.lastTranscriptParentUuid = beforeLeaf;
-        },
-      },
-    });
+      });
+    } finally {
+      this.silentFlushDeferCount -= 1;
+      await this.flushPendingBackgroundTaskStatuses();
+    }
   }
 
   private async readActiveChain(): Promise<readonly TranscriptMessage[]> {
@@ -1732,6 +1901,20 @@ export class SessionQueryRunner {
   // 运行时刷新
   // ===========================================================================
 
+  /** Model-facing host registry — the same instance requests and compaction use. */
+  getToolRegistry(): ReturnType<ToolRegistryFactory['create']> {
+    return this.runnerConfig.toolRegistryFactory.create();
+  }
+
+  async resolveMainModelSystemPrompt(): Promise<PromptBuildResult['blocks']> {
+    const model = await this.runnerConfig.config.getModelProviderManager().getMainModel();
+    return this.resolveSystemPromptBlocks(model.key);
+  }
+
+  getLastContextUsageRequestWindow(): ContextUsageRequestWindowSnapshot | null {
+    return this.lastContextUsageRequestWindow;
+  }
+
   refreshRuntimeContext({
     refreshTools,
     refreshSystemPrompt,
@@ -1748,6 +1931,9 @@ export class SessionQueryRunner {
       invalidateRequestSnapshot
     ) {
       this.invalidateCacheSafeSnapshot();
+    }
+    if (resetModelRouting) {
+      this.lastContextUsageRequestWindow = null;
     }
   }
 
@@ -1837,6 +2023,37 @@ export class SessionQueryRunner {
     });
   }
 
+  /** initialize 声明子 Agent text / thinking 外发开关时运行时改。 */
+  setForwardSubagentText(value: boolean): void {
+    this.forwardSubagentText = value;
+    runLogger.log('[session-runner] forwardSubagentText updated', {
+      sessionId: this.sessionId,
+      value,
+    });
+  }
+
+  /**
+   * 将外部停止后台任务的状态附件静默写入会话历史与 transcript，不唤醒新一轮查询、
+   * 不向宿主投影多余消息。
+   *
+   * - 会话空闲时立即追加并串行刷盘（`immediate: true`），避免并发 `stop_task` 分叉
+   *   `parentUuid` 链；
+   * - 轮次在途时暂存到 `attachmentCtx.pendingBackgroundTaskStatusAttachments`，由下一轮
+   *   `inter_turn` 边界注入，或在本轮 `driveQuery` 收尾 / `finally` 时落盘，避免插在
+   *   `assistant(tool_use)` 与 `user(tool_result)` 之间破坏相邻性。
+   */
+  async recordSilentBackgroundTaskStatus(
+    attachment: BackgroundTaskStatusAttachment,
+  ): Promise<void> {
+    const queue = (this.attachmentCtx.pendingBackgroundTaskStatusAttachments ??=
+      []);
+    queue.push(attachment);
+    if (this.silentFlushDeferCount > 0) {
+      return;
+    }
+    await this.flushPendingBackgroundTaskStatuses();
+  }
+
   /**
    * 把 turn 外补投的子 Agent 事件按同一套 wire 投影交给宿主。
    *
@@ -1847,12 +2064,30 @@ export class SessionQueryRunner {
     yield* projectQueryEvent(event, this.projectionContext(), () => {});
   }
 
+  enableBackgroundAgentWakes(): void {
+    const { config } = this.runnerConfig;
+    if (!config.taskRegistry || this.stopRoutingAgentNotices) return;
+    const controller = new AbortController();
+    this.wakeRouterAbortController = controller;
+    this.stopRoutingAgentNotices = routeBackgroundShellNotifications(
+      config,
+      config.taskRegistry,
+      { signal: controller.signal },
+    );
+  }
+
+  disableBackgroundAgentWakes(): void {
+    this.stopRoutingAgentNotices?.();
+    this.stopRoutingAgentNotices = undefined;
+    this.wakeRouterAbortController?.abort('session_shutdown');
+    this.wakeRouterAbortController = undefined;
+  }
+
   dispose(): void {
+    this.disableBackgroundAgentWakes();
     clearSystemContext(this.sessionId);
     this.runnerConfig.promptAssembler?.clearCache();
-    this.abort();
-    this.unsubSkillChange?.();
-    this.unsubSkillChange = null;
+    this.abort({ source: 'session_shutdown', origin: 'programmatic' });
     this.unsubPlanStateChange?.();
     this.unsubPlanStateChange = null;
     this.runnerConfig.config.registerForkContextAccessors(undefined);
@@ -1861,6 +2096,13 @@ export class SessionQueryRunner {
     this.runnerConfig.config.getHookSystem?.()?.dispose();
     void this.disposeSessionCreditsPersistence?.();
     this.disposeSessionCreditsPersistence = undefined;
+    // Message bodies can live in external string memory. Dropping the array
+    // contents here releases them even if a late listener still holds this
+    // runner; retaining the whole conversation is never useful after dispose.
+    this.messages.length = 0;
+    this.messageUuids.clear();
+    this.lastPromptBuildResult = undefined;
+    this.lastCacheSafeSnapshot = null;
   }
 
   // ===========================================================================
@@ -1871,6 +2113,8 @@ export class SessionQueryRunner {
     return {
       sessionId: this.sessionId,
       includePartialMessages: this.includePartialMessages,
+      forwardSubagentText: this.forwardSubagentText,
+      emitReferenceContent: this.runnerConfig.emitReferenceContent,
     };
   }
 
@@ -1931,6 +2175,13 @@ export class SessionQueryRunner {
     });
   }
 
+  private async resolveSystemPromptBlocks(
+    modelKey: string,
+  ): Promise<PromptBuildResult['blocks']> {
+    const resolve = await this.createSystemPromptResolver();
+    return (await resolve(modelKey)).blocks;
+  }
+
   /**
    * 换掉 attachment 上下文并重新播种它的 delta 状态。
    *
@@ -1985,6 +2236,101 @@ export class SessionQueryRunner {
       );
   }
 
+  private async drainIdleSilentAttachments(): Promise<void> {
+    while (
+      this.silentAttachmentFlushPromise ||
+      (this.silentFlushDeferCount === 0 &&
+        (this.attachmentCtx.pendingBackgroundTaskStatusAttachments?.length ??
+          0) > 0)
+    ) {
+      if (this.silentAttachmentFlushPromise) {
+        await this.silentAttachmentFlushPromise;
+      } else {
+        await this.flushPendingBackgroundTaskStatuses();
+      }
+    }
+  }
+
+  private flushPendingBackgroundTaskStatuses(): Promise<void> {
+    if (this.silentAttachmentFlushPromise) {
+      return this.silentAttachmentFlushPromise.then(async () => {
+        if (
+          this.silentFlushDeferCount === 0 &&
+          (this.attachmentCtx.pendingBackgroundTaskStatusAttachments?.length ??
+            0) > 0
+        ) {
+          await this.flushPendingBackgroundTaskStatuses();
+        }
+      });
+    }
+    const flush = (async () => {
+      while (this.silentFlushDeferCount === 0) {
+        const queue = this.attachmentCtx.pendingBackgroundTaskStatusAttachments;
+        if (!queue || queue.length === 0) break;
+        const startRevision = this.conversationRevision;
+        const batch = queue.splice(0);
+        const messages = batch.map((attachment) =>
+          createAttachmentMessage(attachment),
+        );
+        for (const message of messages) {
+          this.appendMessage(message);
+        }
+        try {
+          if (this.runnerConfig.transcriptWriter) {
+            const nextParentUuid =
+              await this.runnerConfig.transcriptWriter.recordMessages(
+                messages,
+                this.lastTranscriptParentUuid,
+                { immediate: true },
+              );
+            if (this.conversationRevision === startRevision) {
+              this.lastTranscriptParentUuid = nextParentUuid;
+            }
+          }
+        } catch (error) {
+          runLogger.warn(
+            '[session-runner] failed to persist silent background task status',
+            { error },
+          );
+        }
+      }
+    })().finally(() => {
+      if (this.silentAttachmentFlushPromise === flush) {
+        this.silentAttachmentFlushPromise = null;
+      }
+    });
+    this.silentAttachmentFlushPromise = flush;
+    return flush;
+  }
+
+  private pruneCompactedBackgroundTaskStatuses(
+    postCompactMessages: readonly Message[],
+  ): void {
+    const queue = this.attachmentCtx.pendingBackgroundTaskStatusAttachments;
+    if (!queue || queue.length === 0) return;
+    const announcedKilled = new Set<string>();
+    for (const message of postCompactMessages) {
+      if (
+        message.type === 'attachment' &&
+        message.attachment.type === 'background_task_status' &&
+        message.attachment['status'] === 'killed'
+      ) {
+        const kind = message.attachment['kind'];
+        const taskId = message.attachment['taskId'];
+        if (typeof kind === 'string' && typeof taskId === 'string') {
+          announcedKilled.add(`${kind}:${taskId}`);
+        }
+      }
+    }
+    // 只按已经落盘到压缩后历史的 killed 通知裁剪，不依据尚未投递的
+    // pendingPostCompactDeltaAttachments 提前删除（后者在投递时可能因超过宽限期被跳过，
+    // 其去重延后到 getAttachments 实际投递时刻处理）。
+    if (announcedKilled.size === 0) return;
+    this.attachmentCtx.pendingBackgroundTaskStatusAttachments = queue.filter(
+      (item) => !announcedKilled.has(`${item.kind}:${item.taskId}`),
+    );
+  }
+
   private async recordAssistantUsage(usage: NonNullableUsage): Promise<void> {
     try {
       await recordSessionUsage(this.sessionStateStore, usage);
@@ -2037,8 +2383,8 @@ export class SessionQueryRunner {
   }
 
   /**
-   * 手动压缩：跑压缩管线、恢复 attachment 并更新运行时状态，返回带 `newHistory`
-   * 的结果供 wire 投影。缓存关键字段整组复用最近一次安全快照，压缩可随会话中止。
+   * 手动压缩：更新完整上下文 `newHistory`，另返回新增记录 `messagesToEmit` 供 wire
+   * 投影。缓存关键字段整组复用最近一次安全快照，压缩可随会话中止。
    */
   async compressNow(options?: {
     force?: boolean;
@@ -2048,6 +2394,7 @@ export class SessionQueryRunner {
     customContext?: Readonly<Record<string, string>>;
   }): Promise<{
     newHistory: readonly Message[] | null;
+    messagesToEmit: readonly Message[];
     info: ChatCompressionInfo;
   }> {
     return runWithCwdContext(this.cwdContext, () =>
@@ -2062,6 +2409,7 @@ export class SessionQueryRunner {
     if (!pipeline) {
       return {
         newHistory: null,
+        messagesToEmit: [],
         info: {
           originalTokenCount: 0,
           newTokenCount: 0,
@@ -2070,145 +2418,158 @@ export class SessionQueryRunner {
       };
     }
 
-    const promptId = `compress-${randomUUID()}`;
-    const priorHistory: readonly Message[] = [...this.messages];
-    const snapshot = this.lastCacheSafeSnapshot;
-    const currentConfiguredModel =
-      this.runnerConfig.config.getModel?.() ??
-      this.runnerConfig.defaultModel ??
-      'unknown';
-    // 缓存关键请求字段以一个整体复用；显式换模型时在下面整组重建，绝不新旧混用。
-    const reusableSnapshot =
-      snapshot !== null &&
-      (options?.model === undefined || options.model === snapshot.model)
-        ? snapshot
-        : null;
-    const compactModel =
-      options?.model ?? reusableSnapshot?.model ?? currentConfiguredModel;
-    let requestPrefixMessages = reusableSnapshot?.requestPrefixMessages ?? [];
-    let compactSystemPrompt = reusableSnapshot?.systemPrompt;
-    let compactTools: readonly ModelStreamTool[] | undefined =
-      reusableSnapshot?.toolSchemas;
-    let compactReasoningEffort = reusableSnapshot?.reasoningEffort;
-    let compactGeneration = reusableSnapshot?.generation;
-    let compactContextWindow = reusableSnapshot?.contextWindow;
-
-    if (!reusableSnapshot) {
-      requestPrefixMessages = buildStartupMemoryPrefix(
-        createStartupMemoryContext(this.runnerConfig.config),
-      );
-      const resolveSystemPrompt = await this.createSystemPromptResolver();
-      compactSystemPrompt = (await resolveSystemPrompt(compactModel)).blocks;
-      const compactSchemaRegistry =
-        this.runnerConfig.toolRegistryFactory.create();
-      compactTools = compactSchemaRegistry.getSchema(compactModel);
-      if (options?.model !== undefined) {
-        const listed = await this.runnerConfig.config
-          .getModelProviderManager()
-          .getModel(compactModel);
-        compactReasoningEffort = getPreferredReasoningEffort(
-          this.runnerConfig.config,
-          listed,
-        );
-        compactGeneration = getPreferredGeneration(
-          this.runnerConfig.config,
-          listed,
-        );
-        compactContextWindow =
-          this.runnerConfig.config.getEffectiveContextWindow?.(
-            listed,
-            compactModel,
-          );
-      }
-    }
-
-    const compactParent: Parameters<
-      typeof createCompactRequestResolver
-    >[0]['parent'] = reusableSnapshot
-      ? {
-          modelResolution: reusableSnapshot.modelResolution,
-          model: compactModel,
-          source: options?.model !== undefined ? 'explicit' : 'current',
-          reasoningEffort: compactReasoningEffort,
-          generation: compactGeneration,
-          contextWindow: compactContextWindow,
-        }
-      : options?.model !== undefined
-        ? {
-            model: compactModel,
-            source: 'explicit',
-            config: modelConfigFromGeneration(
-              compactGeneration,
-              compactReasoningEffort,
-              compactContextWindow,
-            ),
-          }
-        : undefined;
-    const compactController = new AbortController();
-    this.compressionAbortControllers.add(compactController);
-    const compactSignal = compactController.signal;
+    await this.drainIdleSilentAttachments();
+    this.silentFlushDeferCount += 1;
     try {
-      const resolveCompactRequest = createCompactRequestResolver({
-        config: this.runnerConfig.config,
-        parent: compactParent,
-        signal: compactSignal,
-        sessionId: this.sessionId,
-        turnIndex: this.turnCount,
-        cumulativeUsage: this.cumulativeUsage,
-        logLabel: '[session-runner] manual compact resolve',
-      });
-      const preparedRequest = reusableSnapshot
-        ? undefined
-        : await resolveCompactRequest.prepareParent();
-      // fork 出的压缩 agent 经 AsyncLocalStorage 继承会话 UUID，与 submitMessage 一致。
-      sessionIdContext.enterWith(this.sessionId);
-      const result = await pipeline.compress(priorHistory as Message[], {
-        promptId,
-        force: options?.force ?? true,
-        rootSessionId: this.sessionId,
-        trigger: 'manual',
-        modelResolution:
-          preparedRequest?.modelResolution ?? reusableSnapshot!.modelResolution,
-        resolveCompactSelection: async () => {
-          const request = await resolveCompactRequest();
-          return {
-            selection: request.modelResolution,
-            policyLabels: request.policyLabels,
-            source: request.source,
-          };
-        },
-        config: this.runnerConfig.config,
-        requestPrefixMessages,
-        customInstructions: options?.customInstructions,
-        projectionOptions: buildModelProjectionOptions(
-          this.runnerConfig.config,
-          reusableSnapshot?.model ?? currentConfiguredModel,
-          reusableSnapshot?.modelResolution,
-        ),
-        sessionStateStore: this.sessionStateStore,
-        systemPrompt: compactSystemPrompt,
-        tools: compactTools,
-        ...(options?.customContext !== undefined
-          ? { customContext: options.customContext }
-          : {}),
-        abortSignal: compactSignal,
-      });
+      const promptId = `compress-${randomUUID()}`;
+      const priorHistory: readonly Message[] = [...this.messages];
+      const snapshot = this.lastCacheSafeSnapshot;
+      const currentConfiguredModel =
+        this.runnerConfig.config.getModel?.() ??
+        this.runnerConfig.defaultModel ??
+        'unknown';
+      // 缓存关键请求字段以一个整体复用；显式换模型时在下面整组重建，绝不新旧混用。
+      const reusableSnapshot =
+        snapshot !== null &&
+        (options?.model === undefined || options.model === snapshot.model)
+          ? snapshot
+          : null;
+      const compactModel =
+        options?.model ?? reusableSnapshot?.model ?? currentConfiguredModel;
+      let requestPrefixMessages = reusableSnapshot?.requestPrefixMessages ?? [];
+      let compactSystemPrompt = reusableSnapshot?.systemPrompt;
+      let compactTools: readonly ModelStreamTool[] | undefined =
+        reusableSnapshot?.toolSchemas;
+      let compactReasoningEffort = reusableSnapshot?.reasoningEffort;
+      let compactGeneration = reusableSnapshot?.generation;
+      let compactContextWindow = reusableSnapshot?.contextWindow;
 
-      let finalHistory: readonly Message[] | null = result.newHistory ?? null;
-      if (finalHistory) {
-        finalHistory = await this.applyPostCompact(priorHistory, finalHistory);
+      if (!reusableSnapshot) {
+        requestPrefixMessages = buildStartupMemoryPrefix(
+          createStartupMemoryContext(this.runnerConfig.config),
+        );
+        compactSystemPrompt =
+          await this.resolveSystemPromptBlocks(compactModel);
+        const compactSchemaRegistry = this.getToolRegistry();
+        compactTools = await compactSchemaRegistry.getSchema(compactModel);
+        if (options?.model !== undefined) {
+          const listed = await this.runnerConfig.config
+            .getModelProviderManager()
+            .getModel(compactModel);
+          compactReasoningEffort = getPreferredReasoningEffort(
+            this.runnerConfig.config,
+            listed,
+          );
+          compactGeneration = getPreferredGeneration(
+            this.runnerConfig.config,
+            listed,
+          );
+          compactContextWindow =
+            this.runnerConfig.config.getEffectiveContextWindow?.(
+              listed,
+              compactModel,
+            );
+        }
       }
 
-      return {
-        newHistory: finalHistory,
-        info: result.info ?? {
-          originalTokenCount: 0,
-          newTokenCount: 0,
-          compressionStatus: CompressionStatus.NOOP,
-        },
-      };
+      const compactParent: Parameters<
+        typeof createCompactRequestResolver
+      >[0]['parent'] = reusableSnapshot
+        ? {
+            modelResolution: reusableSnapshot.modelResolution,
+            model: compactModel,
+            source: options?.model !== undefined ? 'explicit' : 'current',
+            reasoningEffort: compactReasoningEffort,
+            generation: compactGeneration,
+            contextWindow: compactContextWindow,
+          }
+        : options?.model !== undefined
+          ? {
+              model: compactModel,
+              source: 'explicit',
+              config: modelConfigFromGeneration(
+                compactGeneration,
+                compactReasoningEffort,
+                compactContextWindow,
+              ),
+            }
+          : undefined;
+      const compactController = new AbortController();
+      this.compressionAbortControllers.add(compactController);
+      const compactSignal = compactController.signal;
+      try {
+        const resolveCompactRequest = createCompactRequestResolver({
+          config: this.runnerConfig.config,
+          parent: compactParent,
+          signal: compactSignal,
+          sessionId: this.sessionId,
+          turnIndex: this.turnCount,
+          cumulativeUsage: this.cumulativeUsage,
+          logLabel: '[session-runner] manual compact resolve',
+        });
+        const preparedRequest = reusableSnapshot
+          ? undefined
+          : await resolveCompactRequest.prepareParent();
+        // fork 出的压缩 agent 经 AsyncLocalStorage 继承会话 UUID，与 submitMessage 一致。
+        sessionIdContext.enterWith(this.sessionId);
+        const result = await pipeline.compress(priorHistory as Message[], {
+          promptId,
+          force: options?.force ?? true,
+          rootSessionId: this.sessionId,
+          trigger: 'manual',
+          modelResolution:
+            preparedRequest?.modelResolution ??
+            reusableSnapshot!.modelResolution,
+          resolveCompactSelection: async () => {
+            const request = await resolveCompactRequest();
+            return {
+              selection: request.modelResolution,
+              policyLabels: request.policyLabels,
+              source: request.source,
+            };
+          },
+          config: this.runnerConfig.config,
+          requestPrefixMessages,
+          customInstructions: options?.customInstructions,
+          projectionOptions: buildModelProjectionOptions(
+            this.runnerConfig.config,
+            reusableSnapshot?.model ?? currentConfiguredModel,
+            reusableSnapshot?.modelResolution,
+          ),
+          sessionStateStore: this.sessionStateStore,
+          systemPrompt: compactSystemPrompt,
+          tools: compactTools,
+          ...(options?.customContext !== undefined
+            ? { customContext: options.customContext }
+            : {}),
+          abortSignal: compactSignal,
+        });
+
+        let finalHistory: readonly Message[] | null = result.newHistory ?? null;
+        if (finalHistory) {
+          finalHistory = await this.applyPostCompact(
+            priorHistory,
+            finalHistory,
+          );
+        }
+
+        return {
+          newHistory: finalHistory,
+          messagesToEmit: finalHistory
+            ? getPostCompactMessages(priorHistory, finalHistory)
+            : [],
+          info: result.info ?? {
+            originalTokenCount: 0,
+            newTokenCount: 0,
+            compressionStatus: CompressionStatus.NOOP,
+          },
+        };
+      } finally {
+        this.compressionAbortControllers.delete(compactController);
+      }
     } finally {
-      this.compressionAbortControllers.delete(compactController);
+      this.silentFlushDeferCount -= 1;
+      await this.flushPendingBackgroundTaskStatuses();
     }
   }
 
@@ -2219,10 +2580,12 @@ export class SessionQueryRunner {
   async applyPostCompact(
     priorHistory: readonly Message[],
     newHistory: readonly Message[],
+    priorFileMtimes?: ApplyPostCompactCallbacks['priorFileMtimes'],
+    effectiveModel?: string,
   ): Promise<readonly Message[]> {
     return runWithCwdContext(this.cwdContext, async () => {
       this.invalidateCacheSafeSnapshot();
-      return applyPostCompact(priorHistory, newHistory, {
+      const result = await applyPostCompact(priorHistory, newHistory, {
         replaceMessages: (msgs) => {
           this.messages = msgs;
           this.rebuildMessageUuids();
@@ -2236,9 +2599,17 @@ export class SessionQueryRunner {
         },
         transcriptWriter: this.runnerConfig.transcriptWriter,
         attachmentCtx: this.attachmentCtx,
-        externalContext: this.runnerConfig.buildAttachmentExternalContext?.(),
+        priorFileMtimes,
+        externalContext: {
+          ...this.runnerConfig.buildAttachmentExternalContext?.(),
+          effectiveModel,
+        },
         config: this.runnerConfig.config,
       });
+      this.pruneCompactedBackgroundTaskStatuses(
+        getPostCompactMessages(priorHistory, result),
+      );
+      return result;
     });
   }
 }

@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RequestPreparationTiming } from '../model-request/preparation-timing.js';
 import type {
   ModelStreamMessage,
   ModelStreamUserContent,
@@ -30,10 +31,11 @@ import type { SessionContextInput } from '../attachments/models/session-context-
 import type { ToolExecutor } from '../tool-executor/index.js';
 import type { Message } from '../protocol/transcript/message.js';
 import type { CacheSafeQuerySnapshot } from './cache-safe-query-snapshot.js';
+import type { ProjectInstructionBytes } from '../utils/projectInstructionBudget.js';
 import type { QueryBusinessContext } from './query-business-context.js';
-import type { TaskTrigger } from './task-trigger.js';
+import type { TaskTrigger } from '../input/prompt-event.js';
 import type { TurnHookModuleFactory } from './turn-hooks.js';
-
+import type { WorkflowTelemetryContext } from '../workflows/workflow-event.js';
 import type { BusinessInfo } from '../qoder/business-info.js';
 import type {
   ModelRequestCompletedSnapshot,
@@ -44,6 +46,25 @@ import type { QueryEventRuntime } from '../event-bus/runtime.js';
 
 /** Default maximum number of tool-loop turns before forced termination. */
 export const DEFAULT_MAX_TURNS = 1000;
+
+export interface InterTurnDrainScope {
+  /** Root session id; a subagent carries the id of the session it serves. */
+  readonly sessionId: string;
+  readonly isSubagent: boolean;
+  /** Only set for subagents; some internal forks have none. */
+  readonly agentId?: string;
+  /** Aborted when the turn is cancelled; do not queue messages after that. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Awaited once per tool batch, right before the in-process message queue is
+ * read for the next request, so a host can queue messages it holds elsewhere.
+ * Errors are logged and ignored. The host owns any timeout.
+ */
+export type BeforeInterTurnDrain = (
+  scope: InterTurnDrainScope,
+) => Promise<void>;
 
 export interface QueryParams {
   /** 本次 query 的模型与配置要求；最终选择由 selector 决定，不修改会话默认值。 */
@@ -116,8 +137,8 @@ export interface QueryParams {
   preallocatedRequestSetId?: string;
   /** Monotonic performance.now() at user-message submission; absent for continuations. */
   userMessageSubmittedAtMs?: number;
-  requestPreparationTiming?: import('../model-request/preparation-timing.js').RequestPreparationTiming;
-  /** SDK metadata, passed intact to the first request. */
+  requestPreparationTiming?: RequestPreparationTiming;
+  /** SDK telemetry metadata, passed intact to the first request. */
   extra?: Record<string, unknown>;
   /**
    * Receives minimal business attribution once the main Agent lifecycle exists.
@@ -130,7 +151,7 @@ export interface QueryParams {
   modelPurpose?: ModelPurpose;
   /** Explicit business source of this Task; never inferred from message plumbing. */
   taskTrigger?: TaskTrigger;
-  /** Receives successful model-request stats before query-level aggregation. */
+  /** Receives successful model-request metrics before query-level aggregation. */
   onModelRequestCompleted?: (completion: ModelRequestCompletedSnapshot) => void;
   /** Receives success/failure and retry metadata for every logical model request. */
   onModelRequestFinished?: (result: ModelRequestFinishedSnapshot) => void;
@@ -192,8 +213,11 @@ export interface QueryParams {
    * - `'auto'`  — model decides (default when omitted)
    * - `{ type: 'function', function: { name: string } }` — force a specific tool
    *
-   * When set to `'none'`, tool schemas are still sent in the request for prompt
-   * cache alignment, but the model is structurally prevented from calling any tools.
+   * When set to `'none'`, tool schemas are still sent in the request, but the
+   * model is structurally prevented from calling any tools.
+   * 注意：部分 OpenAI Chat Completions 兼容服务端（如 DashScope/Qwen）收到
+   * `tool_choice: 'none'` 时会跳过 tools 渲染，从而破坏父前缀缓存对齐；
+   * 强依赖前缀缓存且已有流式 tool_use 拦截的单请求 Fork 不应设置此项。
    */
   toolChoice?: ModelToolChoice;
 
@@ -214,6 +238,8 @@ export interface QueryParams {
    * 格式，无需重复进行运行时历史投影。
    */
   preProjectedMessages?: readonly ModelStreamMessage[];
+  /** Project-instruction budget remaining after projecting that prefix. */
+  preProjectedProjectInstructionRemainingBytes?: ProjectInstructionBytes;
 
   /**
    * Attachment context for request preparation and inter-turn injection.
@@ -258,7 +284,7 @@ export interface QueryParams {
   hookCoordinator?: HookCoordinatorAdapter;
 
   /** Correlation for a real Workflow agent attempt. */
-  isWorkflowAgent?: boolean;
+  workflowTelemetry?: WorkflowTelemetryContext;
 
   /** Prompt slash-command invocation that dispatched this task. */
   commandInvocationId?: string;
@@ -283,12 +309,15 @@ export interface QueryParams {
    * extend `newHistory` with post-compact recovery attachments (file
    * restoration, plan, invoked skills, delta re-announcements). Returning
    * the input unchanged disables post-compact recovery.
+   * Automatic compaction also supplies file mtimes captured before rebuilding
+   * the live file cache.
    *
    * Mirrors the `compactConversation()` post-summary attachment append.
    */
   onCompressionCompleted?: (
     priorHistory: readonly Message[],
     newHistory: readonly Message[],
+    priorFileMtimes?: ReadonlyMap<string, number | undefined>,
   ) => Promise<readonly Message[]>;
 
   /**

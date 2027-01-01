@@ -4,11 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  BtwGenerationEvent,
+  GenerationResult,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
 import { t } from '../i18n/index.js';
-import type { GenerationEvent, GenerationResult } from './generation.js';
 
 export const BTW_STREAM_TIMEOUT_MS = 305_000;
 
@@ -16,7 +19,7 @@ export async function executeBtwGeneration(
   config: Config,
   question: string,
   signal: AbortSignal,
-  emit: (event: GenerationEvent) => Promise<void>,
+  emit: (event: BtwGenerationEvent) => Promise<void>,
 ): Promise<GenerationResult> {
   const model = config.getModel() ?? '';
   await emit({ type: 'started', model, modelSource: 'main' });

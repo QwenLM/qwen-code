@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type Ref } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon } from 'lucide-react';
 import { useOptionalWorkspace } from '../../daemon-react-sdk';
 import { useI18n } from '../../i18n';
@@ -47,6 +47,7 @@ export interface ManagedExtensionsManagerPageProps {
   sessionId?: string;
   onClose: () => void;
   view?: 'extensions' | 'skills';
+  initialFocusRef?: Ref<HTMLHeadingElement>;
 }
 
 function samePin(a: ManagedExtensionPin, b: ManagedExtensionPin) {
@@ -63,6 +64,7 @@ export function ManagedExtensionsManagerPage({
   sessionId,
   onClose,
   view = 'extensions',
+  initialFocusRef,
 }: ManagedExtensionsManagerPageProps) {
   const { t } = useI18n();
   const daemon = useOptionalWorkspace();
@@ -274,7 +276,11 @@ export function ManagedExtensionsManagerPage({
     >
       <header className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">
+          <h2
+            ref={initialFocusRef}
+            tabIndex={-1}
+            className="text-lg font-semibold outline-none"
+          >
             {t(
               view === 'skills'
                 ? 'managed.install.skillsTitle'
@@ -301,7 +307,7 @@ export function ManagedExtensionsManagerPage({
             aria-label={t('common.back')}
             onClick={onClose}
           >
-            <ArrowLeftIcon />
+            <ArrowLeftIcon className="rtl:-scale-x-100" />
           </Button>
         </div>
       </header>
@@ -864,13 +870,16 @@ export function ManagedExtensionsManagerPage({
       )}
       {inspection && (
         <Dialog open onOpenChange={(open) => !open && setInspection(undefined)}>
-          <DialogContent className="max-h-[80vh] overflow-y-auto">
+          <DialogContent className="max-h-[calc(80vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{inspection.value.manifest.name}</DialogTitle>
               <DialogDescription>
                 {inspection.value.manifest.components.join(', ')}
               </DialogDescription>
             </DialogHeader>
+            {inspection.value.manifest.components.includes('workflows') && (
+              <p>{t('managed.install.workflowsNotRun')}</p>
+            )}
             {inspection.value.skills.map((skill) => (
               <p key={skill.name}>
                 <strong>{skill.name}</strong> {skill.description}

@@ -10,9 +10,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import type { SkillDefinition } from '@qwen-code/resource';
+import { resolveSkillState } from '../skills/skillState.js';
 import type { Config } from '../config/config.js';
 import {
   emptySnapshotSource,
+  testListedModel,
 } from '../test-utils/listed-model.js';
 import type { HookCoordinatorAdapter } from '../core/hook-coordinator-types.js';
 import type {
@@ -31,6 +34,8 @@ import { DefaultHookCoordinator } from '../hooks/coordinators.js';
 import type { HookSystem } from '../hooks/hookSystem.js';
 import { coreEvents } from '../utils/events.js';
 import { businessInfoContext } from '../utils/sessionIdContext.js';
+import * as pdf from '../utils/pdf.js';
+import { createToolFileStateCache } from '../utils/fileStateCache.js';
 
 function makeHookCoordinator(
   fireBefore: HookCoordinatorAdapter['fireBefore'] = vi.fn(async () => null),
@@ -38,7 +43,6 @@ function makeHookCoordinator(
   return {
     fireBefore,
     fireAfter: vi.fn(async () => null),
-    drainPendingAsyncContext: vi.fn(() => undefined),
     fireStopFailure: vi.fn(async () => {}),
     dispose: vi.fn(),
   };
@@ -53,22 +57,30 @@ function makeContext(options?: {
   const attachmentCtx = {
     pendingHookOutputs: [],
     pendingHookAttachments: [],
-    sentSkillNames: new Map<string, Set<string>>(),
+    sentSkillFingerprints: new Map<string, Map<string, string | undefined>>(),
     announcedLazyMcpTools: new Set<string>(),
     announcedMcpInstructionServers: new Set<string>(),
     announcedAgentTypes: new Set<string>(),
     readFileState: new Map<string, unknown>(),
+    fileReadState: createToolFileStateCache(),
   } as unknown as AttachmentToolUseContext;
 
   const config = {
+    waitForSkillState: async () => {},
+    assertSkillStateCurrent: () => {},
     getHookSystem: () => undefined,
     storage: {
       getProjectTempDir: () => tempDir,
+      getSessionImagesDir: (sessionId: string) => path.join(tempDir, 'images', sessionId),
       getPlansDir: () => tempDir,
     },
     getPermissionMode: () => 'acceptEdits',
+    noteGoalHumanInput: vi.fn(),
     persistSessionTitle: options?.persistSessionTitle,
-    getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
+    getSkillManager: () => ({
+      isAdminEnabled: () => true,
+      getModelVisibleSkills: () => [],
+    }),
     getToolRegistry: () => ({ hasToolEnabled: () => false }),
     isWorkflowsEnabled: () => false,
     isTasksEnabled: () => false,
@@ -171,14 +183,129 @@ describe('processUserInput', () => {
       },
       context,
     );
+    const outcome = pending.catch((error: unknown) => error);
     try {
       await hookStarted;
       controller.abort();
       expect(cancelled).toBe(true);
-      await pending;
+      expect(await outcome).toBe(controller.signal.reason);
     } finally {
       releaseHook();
-      await pending;
+      await outcome;
+    }
+  });
+
+  it.each(['local-space', 'local-tab', 'hook-cancel', 'hook-stop'] as const)(
+    'reconciles PDF caches with retained input attachments: %s',
+    async (scenario) => {
+      const directory = mkdtempSync(path.join(tmpdir(), 'pdf-input-delivery-'));
+      const filename = path.join(directory, 'document.pdf');
+      writeFileSync(filename, '%PDF');
+      const controller = new AbortController();
+      const context = makeContext({ tempDir: directory });
+      context.attachmentCtx = createAttachmentContext(directory, context.sessionId);
+      context.attachmentCtx.config = context.config;
+      context.externalContext = { effectiveModel: 'text-model' };
+      context.signal = controller.signal;
+      Object.assign(context.config, {
+        getModelProviderManager: () => ({
+          ...emptySnapshotSource.getModelProviderManager(),
+          getModel: async () => testListedModel('text-model', { is_vl: false }),
+        }),
+      });
+      const read = vi.spyOn(pdf, 'readPDF').mockResolvedValue({
+        type: 'text', backend: 'wasm', originalSize: 4,
+        pageCount: 1, firstPage: 1, lastPage: 1, lastCompletePage: 1,
+        truncated: false, nextPage: null, content: 'PDF body for delivery',
+      });
+      const retained = scenario === 'hook-stop';
+      if (scenario.startsWith('local')) {
+        context.onSlashCommand = vi.fn<NonNullable<ProcessInputFullContext['onSlashCommand']>>(async (_input, _preceding, _images, attachments) => {
+          expect(attachments).toEqual([]);
+          expect(read).not.toHaveBeenCalled();
+          return { shouldQuery: false, messages: retained ? attachments : [] };
+        });
+      } else {
+        context.hookCoordinator = makeHookCoordinator(vi.fn(async () => {
+          expect(context.attachmentCtx.readFileState.has(filename)).toBe(true);
+          if (scenario === 'hook-stop') return { stopped: true };
+          controller.abort(new Error('cancelled during submit hook'));
+          return null;
+        }));
+      }
+      try {
+        const pending = processUserInput({
+          input: scenario.startsWith('local')
+            ? `${scenario === 'local-tab' ? '\t ' : ' '}/local @document.pdf`
+            : '@document.pdf',
+          commandMode: 'prompt', promptId: 'pdf-delivery',
+        }, context);
+        if (scenario === 'hook-cancel') {
+          await expect(pending).rejects.toThrow('cancelled during submit hook');
+        } else {
+          expect((await pending).shouldQuery).toBe(false);
+        }
+        for (const cache of [context.attachmentCtx.readFileState, context.attachmentCtx.fileReadState]) {
+          expect(cache.has(filename)).toBe(retained);
+        }
+        context.signal = new AbortController().signal;
+        context.hookCoordinator = makeHookCoordinator();
+        const retried = await processUserInput({ input: '@document.pdf', commandMode: 'prompt' }, context);
+        const attachments = retried.messages.filter((message) => message.type === 'attachment');
+        if (retained) {
+          expect(attachments.some((message) => message.attachment.type === 'already_read_file')).toBe(true);
+          expect(read).toHaveBeenCalledTimes(1);
+        } else {
+          expect(attachments.some((message) => message.attachment.type === 'file' && message.attachment['content'] === 'PDF body for delivery')).toBe(true);
+          expect(read).toHaveBeenCalledTimes(scenario.startsWith('local') ? 1 : 2);
+        }
+      } finally {
+        read.mockRestore();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    { handler: true, prefix: ' ' },
+    { handler: false, prefix: ' ' },
+    { handler: true, prefix: '' },
+    { handler: false, prefix: '' },
+  ])('keeps PDF text on slash fallback (handler=$handler, prefix="$prefix")', async ({ handler, prefix }) => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'pdf-slash-fallback-'));
+    const filename = path.join(directory, 'document.pdf');
+    writeFileSync(filename, '%PDF');
+    const context = makeContext({ tempDir: directory });
+    context.attachmentCtx = createAttachmentContext(directory, context.sessionId);
+    context.attachmentCtx.config = context.config;
+    context.externalContext = { effectiveModel: 'text-model' };
+    Object.assign(context.config, {
+      getModelProviderManager: () => ({
+        ...emptySnapshotSource.getModelProviderManager(),
+        getModel: async () => testListedModel('text-model', { is_vl: false }),
+      }),
+    });
+    if (handler) context.onSlashCommand = vi.fn(async () => false as const);
+    const read = vi.spyOn(pdf, 'readPDF').mockResolvedValue({
+      type: 'text', backend: 'wasm', originalSize: 4,
+      pageCount: 1, firstPage: 1, lastPage: 1, lastCompletePage: 1,
+      truncated: false, nextPage: null, content: 'PDF text for unknown command',
+    });
+    try {
+      const result = await processUserInput({ input: `${prefix}/unknown @document.pdf`, commandMode: 'prompt' }, context);
+      expect(result.shouldQuery).toBe(true);
+      const attachments = result.messages.filter((message) => message.type === 'attachment');
+      expect(attachments.filter((message) => message.attachment.type === 'file')).toMatchObject([
+        { attachment: { content: 'PDF text for unknown command' } },
+      ]);
+      expect(attachments.some((message) => message.attachment.type === 'already_read_file')).toBe(false);
+      expect(read).toHaveBeenCalledTimes(1);
+      for (const cache of [context.attachmentCtx.readFileState, context.attachmentCtx.fileReadState]) {
+        expect(cache.get(filename)?.content).toBe('PDF text for unknown command');
+      }
+    } finally {
+      read.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -320,6 +447,7 @@ describe('processUserInput', () => {
       getSessionId: () => 'session-1',
       getSkillManager: () => ({
         isAdminEnabled: () => true,
+        getSkillState: (skill: SkillDefinition) => resolveSkillState(skill, {}),
         getSkill: (name: string) =>
           name.toLowerCase() === 'review' ? selectedSkill : null,
         getModelVisibleSkills: () => [],
@@ -333,7 +461,7 @@ describe('processUserInput', () => {
         getFunctionDeclarations: () => [],
       }),
     });
-    return { context, activateSkill };
+    return { context, activateSkill, selectedSkill };
   }
 
   it('activates structured selections inside the accepted text-input route', async () => {
@@ -361,7 +489,52 @@ describe('processUserInput', () => {
     expect(JSON.stringify(result.messages[0])).toContain('/review');
     expect(JSON.stringify(result.messages[1])).toContain('Review --strict');
     expect(JSON.stringify(result.messages[2])).toContain('/workspace/file.ts');
+    expect(activateSkill).not.toHaveBeenCalled();
+    expect(result.skillActivations?.[0].commit).toEqual(expect.any(Function));
+    result.skillActivations![0].commit!();
     expect(activateSkill).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { input: '@document.pdf', override: undefined, mode: 'text' },
+    { input: '/unknown @document.pdf', override: undefined, mode: 'text' },
+    { input: '@document.pdf', override: 'explicit-vision', mode: 'images' },
+  ])('uses the selected Skill model for PDF $input (override=$override)', async ({ input, override, mode }) => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'selected-skill-pdf-'));
+    const { context, selectedSkill, activateSkill } = makeSelectedSkillContext();
+    Object.assign(selectedSkill, { model: 'skill-text' });
+    context.cwd = directory;
+    context.attachmentCtx = createAttachmentContext(directory, context.sessionId);
+    context.attachmentCtx.config = context.config;
+    context.externalContext = { effectiveModel: 'session-vision', modelOverride: override };
+    context.onSlashCommand = vi.fn(async () => false as const);
+    Object.assign(context.config, {
+      getModel: () => 'session-vision',
+      getModelProviderManager: () => ({
+        ...emptySnapshotSource.getModelProviderManager(),
+        getModel: async (key: string) => testListedModel(key, { is_vl: key !== 'skill-text' }),
+      }),
+    });
+    writeFileSync(path.join(directory, 'document.pdf'), '%PDF');
+    const read = vi.spyOn(pdf, 'readPDF').mockResolvedValue({ type: 'reference', backend: 'wasm', pageCount: 30, originalSize: 4 });
+    try {
+      const result = await processUserInput({ input, commandMode: 'prompt', selectedSkills: [{ name: 'review' }] }, context);
+      expect(result.shouldQuery).toBe(true);
+      expect(result.model).toBe('skill-text');
+      expect(activateSkill).not.toHaveBeenCalled();
+      expect(result.skillActivations?.[0].commit).toEqual(expect.any(Function));
+      result.skillActivations![0].commit!();
+      expect(activateSkill).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith(
+        expect.objectContaining({ mode }),
+        undefined,
+        { source: 'attachment', config: context.config },
+      );
+      expect(context.config.getModel()).toBe('session-vision');
+    } finally {
+      read.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('rejects selected skills when a slash command handles the owning input', async () => {
@@ -411,6 +584,40 @@ describe('processUserInput', () => {
   });
 
   it.each([
+    { name: 'Read', discoveries: 0 },
+    { name: 'Skill', discoveries: 1 },
+  ])(
+    'skips the empty Skill listing when the request declares $name',
+    async ({ name, discoveries }) => {
+      const scoped = makeContext();
+      scoped.isInitialTurn = true;
+      const discover = vi.fn(() => []);
+      vi.spyOn(scoped.config, 'getSkillManager').mockReturnValue({
+        isAdminEnabled: () => true,
+        getModelVisibleSkills: discover,
+      } as unknown as ReturnType<typeof scoped.config.getSkillManager>);
+      scoped.externalContext = {
+        declaredTools: [{ name }],
+        toolRegistry: {
+          hasToolEnabled: () => true,
+          getModelFunctionDeclarations: () => [{ name: 'Skill' }],
+        },
+      };
+      const restricted = await processUserInput(
+        { input: 'hello', commandMode: 'prompt' },
+        scoped,
+      );
+      expect(discover).toHaveBeenCalledTimes(discoveries);
+      expect(
+        restricted.messages.some(
+          (m) =>
+            m.type === 'attachment' && m.attachment.type === 'skill_listing',
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
     { model: 'claude-opus-4-6', workflows: true, descriptions: 5 },
     { model: 'claude-opus-4-7', workflows: true, descriptions: 4 },
     { model: 'qwen-max', workflows: true, descriptions: 4 },
@@ -434,8 +641,8 @@ describe('processUserInput', () => {
       Object.assign(context.config, {
         isWorkflowsEnabled: () => workflows,
         getModel: () => model,
-        getEffectiveContextWindow: () => 200_000,
-        getSkillListingMaxDescChars: () => 1536,
+        getEffectiveContextWindow: () => 45_000,
+        getSkillListingMaxDescChars: () => 1500,
         getSkillListingBudgetFraction: () => 0.01,
         getSkillManager: () => ({
           isAdminEnabled: () => true,
@@ -464,9 +671,11 @@ describe('processUserInput', () => {
           (attachment) => attachment.type === 'skill_listing',
         ) as unknown as SkillListingAttachment[];
       expect(listing?.names).toEqual(['a', 'b', 'c', 'd', 'e']);
-      expect(
-        listing?.content.split('\n').filter((line) => line.includes(': ')),
-      ).toHaveLength(descriptions);
+      expect(listing?.content.split('\n')).toEqual(
+        skills.map(({ name }, index) =>
+          index < descriptions ? `- ${name}: ${'x'.repeat(299)}…` : `- ${name}`,
+        ),
+      );
     },
   );
 
@@ -586,7 +795,7 @@ describe('processUserInput', () => {
     ).toBe(false);
   });
 
-  it('places task reminders after the current user message', async () => {
+  it('leaves task reminders to model request preparation', async () => {
     const context = makeContext();
     Object.assign(context.config as unknown as Record<string, unknown>, {
       getToolRegistry: () => ({
@@ -642,7 +851,7 @@ describe('processUserInput', () => {
       (message) => message.type === 'user' && message.uuid === 'current-user',
     );
     expect(userIndex).toBeGreaterThanOrEqual(0);
-    expect(reminderIndex).toBe(userIndex + 1);
+    expect(reminderIndex).toBe(-1);
   });
 
   it.each(['displayName', 'missing', 'blank', 'error'])(
@@ -720,18 +929,20 @@ describe('processUserInput', () => {
       }, context),
     );
 
+    const outcome = work.catch((error: unknown) => error);
     try {
       await entered;
       controller.abort();
       await vi.advanceTimersByTimeAsync(0);
 
+      expect(await outcome).toBe(controller.signal.reason);
       expect(fireBefore).toHaveBeenCalled();
       expect(fireBefore.mock.calls[0]?.at(-1)).toMatchObject({
         selectedModelDisplayName: undefined,
       });
     } finally {
       release([]);
-      await work;
+      await outcome;
       vi.useRealTimers();
     }
   });
@@ -786,7 +997,7 @@ describe('processUserInput', () => {
     ]);
   });
 
-  it('passes multi-block prompts to before hooks without system reminders', async () => {
+  it('passes multi-block prompts to before hooks including system reminders', async () => {
     const fireBefore = vi.fn(async () => null);
     const context = makeContext({
       hookCoordinator: makeHookCoordinator(fireBefore),
@@ -813,7 +1024,7 @@ describe('processUserInput', () => {
     expect(result.shouldQuery).toBe(true);
     expect(fireBefore).toHaveBeenCalledWith(
       'prompt-1',
-      '用户真实问题\n继续说明',
+      '用户真实问题\n<system-reminder>qwen internal</system-reminder>\n继续说明',
       undefined,
       undefined,
     );
@@ -827,6 +1038,37 @@ describe('processUserInput', () => {
       },
       { type: 'text', text: '继续说明' },
     ]);
+  });
+
+  it('still fires before hooks when block prompts only contain system reminders', async () => {
+    const fireBefore = vi.fn(async () => null);
+    const context = makeContext({
+      hookCoordinator: makeHookCoordinator(fireBefore),
+    });
+
+    const result = await processUserInput(
+      {
+        input: [
+          {
+            type: 'text',
+            text: '<system-reminder>internal context</system-reminder>\n用户问题',
+          },
+        ],
+        commandMode: 'prompt',
+        skipAttachments: true,
+        uuid: 'user-reminder-1',
+        promptId: 'prompt-reminder-1',
+      },
+      context,
+    );
+
+    expect(result.shouldQuery).toBe(true);
+    expect(fireBefore).toHaveBeenCalledWith(
+      'prompt-reminder-1',
+      '<system-reminder>internal context</system-reminder>\n用户问题',
+      undefined,
+      undefined,
+    );
   });
 
   it('passes resolved image URLs to before hooks for local TUI prompts', async () => {
@@ -1351,6 +1593,45 @@ describe('processUserInput', () => {
     expect(context.hookCoordinator.fireBefore).not.toHaveBeenCalled();
   });
 
+  it('describes MCP discovery through CodeMode in the first SDK input attachment', async () => {
+    const context = makeContext();
+    context.attachmentCtx = createAttachmentContext(
+      context.cwd,
+      context.sessionId,
+    );
+    let exposure: string | undefined;
+    context.config.preparePendingSessionTools = async () => {
+      exposure = 'on';
+    };
+    context.externalContext = {
+      toolRegistry: {
+        hasToolEnabled: () => true,
+        getCodeModeExposure: () => exposure,
+      },
+      mcpClientManager: {
+        getConnectedServerInstructions: () => [],
+        getLazyMcpServerSnapshot: () => [
+          { serverName: 'files', toolNames: ['mcp__files__read'] },
+        ],
+      },
+    };
+    const result = await processUserInput(
+      { input: 'read my file', commandMode: 'prompt', querySource: 'sdk' },
+      context,
+    );
+    const catalog = result.messages.find(
+      (message) =>
+        message.type === 'attachment' &&
+        message.attachment.type === 'mcp_lazy_tools_delta',
+    );
+    expect(catalog).toMatchObject({
+      attachment: { content: expect.stringContaining('searchTools') },
+    });
+    expect(context.attachmentCtx.announcedLazyMcpTools).toContain(
+      'mcp__files__read',
+    );
+  });
+
   it('collects bash attachments after the handler confirms a model query', async () => {
     const order: string[] = [];
     let lazyModeLocked = false;
@@ -1408,6 +1689,7 @@ describe('processUserInput', () => {
     const getConnectedServerInstructions = vi.fn(() => []);
     const getLazyMcpServerSnapshot = vi.fn(() => null);
     const context = makeContext();
+    const prepare = context.config.preparePendingSessionTools = vi.fn();
     context.attachmentCtx = createAttachmentContext(
       context.cwd,
       context.sessionId,
@@ -1435,6 +1717,7 @@ describe('processUserInput', () => {
     expect(result.shouldQuery).toBe(false);
     expect(getConnectedServerInstructions).not.toHaveBeenCalled();
     expect(getLazyMcpServerSnapshot).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
   });
 
   describe('lazy MCP reminder after an input is not accepted', () => {
@@ -1622,6 +1905,7 @@ describe('processUserInput', () => {
     );
 
     expect(result.shouldQuery).toBe(true);
+    expect(result.handledSlashCommand).not.toBe(true);
     expect(onSlashCommand).toHaveBeenCalledWith(
       '/unknown should be model text',
       [],
@@ -1673,6 +1957,30 @@ describe('processUserInput', () => {
       );
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers the directory reminder once after a slash skill body, including on reuse', async () => {
+    const context = makeContext();
+    const note = '<system-reminder>Use web:probe for web/</system-reminder>';
+    for (const body of ['full instructions', 'instructions already in context']) {
+      context.onSlashCommand = async () => ({
+        messages: [createUserMessage(body, { isMeta: true })],
+        shouldQuery: true,
+        skillActivations: [{
+          skillName: 'probe',
+          activationSource: 'slash_command',
+          scopedVariantReminder: note,
+        }],
+      });
+      const result = await processUserInput(
+        { input: '/probe', commandMode: 'prompt', skipAttachments: true },
+        context,
+      );
+      expect(result.messages).toMatchObject([
+        { type: 'user', isMeta: true, message: { content: body } },
+        { type: 'user', isMeta: true, message: { content: note } },
+      ]);
     }
   });
 
@@ -1731,6 +2039,7 @@ describe('processUserInput', () => {
       );
 
       expect(result.shouldQuery).toBe(true);
+      expect(result.handledSlashCommand).toBe(true);
       expect(result.messages[0]).toMatchObject({
         type: 'user',
         uuid: 'user-1',

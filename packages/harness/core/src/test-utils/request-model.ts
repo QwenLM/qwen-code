@@ -229,6 +229,7 @@ export function withSessionSelection<
 ): Omit<T, 'select'> & {
   select: SessionModelSelector['select'];
   setSelectionPreparation: (prepare: PrepareModelSelection) => void;
+  getContextUsageSelectionRevision: () => number;
 } {
   const selector = new SessionModelSelector({
     resolver: {
@@ -243,7 +244,9 @@ export function withSessionSelection<
   const manager: Omit<T, 'select'> & {
     select: SessionModelSelector['select'];
     setSelectionPreparation: (prepare: PrepareModelSelection) => void;
+    getContextUsageSelectionRevision: () => number;
   } = {
+    getContextUsageSelectionRevision: () => 0,
     ...base,
     setSelectionPreparation: (prepare) => selector.setPreparation(prepare),
     select: (input) => {

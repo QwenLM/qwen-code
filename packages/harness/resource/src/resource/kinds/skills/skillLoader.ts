@@ -10,6 +10,11 @@ import * as fs from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import * as path from 'node:path';
 import { load } from 'js-yaml';
+import {
+  normalizePluginMarketplaceMetadata,
+  type PluginMarketplaceMetadata,
+} from '../general/marketplaceMetadata.js';
+import { marketplaceMetadataLocator } from '../general/marketplaceMetadataLocator.js';
 import { closeDirHandleQuietly, logger } from './internal.js';
 import { repairYamlFrontmatter } from './yamlRepair.js';
 import { deriveCommandName } from './commandNamespace.js';
@@ -756,11 +761,15 @@ export async function loadSkillsFromCommandsDir(
           );
           return null;
         }
-        return loadSkillFromFile(
+        const skill = await loadSkillFromFile(
           filePath,
           derived.identity,
           derived.displayBase,
         );
+        const separator = derived.identity.indexOf(':');
+        if (skill && separator !== -1)
+          skill.unqualifiedName = derived.identity.slice(separator + 1);
+        return skill;
       }),
     );
 
@@ -852,6 +861,24 @@ interface SkillFileLoadResult {
   reportedLoadFailure: boolean;
 }
 
+async function readSkillMarketplaceMetadata(
+  skillRoot: string,
+): Promise<Readonly<PluginMarketplaceMetadata> | undefined> {
+  const metadataPath = marketplaceMetadataLocator.getFileMetadataPath(skillRoot);
+  try {
+    const text = await fs.readFile(metadataPath, 'utf8');
+    return Object.freeze(normalizePluginMarketplaceMetadata(JSON.parse(text)));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      logger.warn(
+        `Could not read Skill marketplace metadata at ${metadataPath}:`,
+        error,
+      );
+    }
+    return undefined;
+  }
+}
+
 async function loadSkillFileWithDiagnostics(
   filePath: string,
   identity?: string,
@@ -902,6 +929,11 @@ async function loadSkillFileWithDiagnostics(
       ...extendedFields
     } = frontmatter ?? { description: '' };
 
+    const skillRoot = path.dirname(filePath);
+    const marketplace = isSkillFile(filePath)
+      ? await readSkillMarketplaceMetadata(skillRoot)
+      : undefined;
+
     return {
       skill: {
         name: finalName,
@@ -909,7 +941,8 @@ async function loadSkillFileWithDiagnostics(
         description,
         hasUserSpecifiedDescription,
         location: filePath,
-        skillRoot: path.dirname(filePath),
+        skillRoot,
+        ...(marketplace === undefined ? {} : { marketplace }),
         resolvedPath,
         body,
         userInvocable: extendedFields.userInvocable ?? true,

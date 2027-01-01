@@ -7,7 +7,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import type { SessionStats } from '@qwen-code/core';
+import type { SessionMetrics } from '@qwen-code/core';
 import { renderWithProviders } from '../../test-utils/render.js';
 import {
   UsageStatusPanel,
@@ -27,10 +27,10 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
   return { ...actual, ...coreMocks };
 });
 
-const stats = {
+const metrics = {
   models: { a: { api: { totalLatencyMs: 1500 } } },
   files: { totalLinesAdded: 3, totalLinesRemoved: 1 },
-} as unknown as SessionStats;
+} as unknown as SessionMetrics;
 
 const ACCOUNT_LABELS = [
   'Plan',
@@ -50,7 +50,7 @@ async function render(initialTab: 'usage' | 'status') {
         initialTab={initialTab}
         currentModel="auto"
         sessionId="session-1"
-        sessionStats={stats}
+        sessionMetrics={metrics}
         cliVersion="9.9.9"
         onClose={vi.fn()}
       />,
@@ -90,9 +90,9 @@ describe('UsageStatusPanel', () => {
 });
 
 describe('session rows', () => {
-  it('builds the usage rows from session stats', () => {
+  it('builds the usage rows from session metrics', () => {
     expect(
-      buildSessionUsageRows({ sessionStats: stats }).map(([l]) => l),
+      buildSessionUsageRows({ sessionMetrics: metrics }).map(([l]) => l),
     ).toEqual([
       'Total Duration (API)',
       'Total Duration (wall)',

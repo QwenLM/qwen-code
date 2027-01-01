@@ -4,6 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonWorkspaceProvidersStatus } from '@qwen-code/sdk/daemon';
+import type { DaemonReasoningControls } from '../daemon/session/types';
+
+export function isUnconfiguredWorkspace(
+  providers: DaemonWorkspaceProvidersStatus | undefined,
+  cwd: string | undefined,
+): boolean {
+  if (!providers?.initialized || providers.workspaceCwd !== cwd) return false;
+  // A fresh daemon reports the discontinued OAuth placeholder as its model.
+  return (
+    !providers.errors?.length &&
+    !providers.current?.authType &&
+    (!providers.current?.modelId ||
+      providers.current.modelId === 'coder-model') &&
+    providers.providers.every(
+      (provider) => provider.status === 'ok' && !provider.current,
+    )
+  );
+}
+
 /**
  * Model IDs hidden from the composer's model picker — internal / duplicate
  * entries that must not be user-selectable. Shared by the main chat composer
@@ -58,26 +78,55 @@ export function isStandaloneModelPickerUnavailable(input: {
 }
 
 export interface ComposerModelOption {
+  channelKey?: string;
   id: string;
   label?: string;
+  description?: string;
+  reasoningPreview?: DaemonReasoningControls;
   tooltip?: string;
   disabled?: boolean;
+  authType?: string;
+  baseUrl?: string;
+  envKey?: string;
 }
+
+export type ComposerModelHint = Pick<
+  ComposerModelOption,
+  | 'id'
+  | 'label'
+  | 'channelKey'
+  | 'description'
+  | 'reasoningPreview'
+  | 'authType'
+  | 'baseUrl'
+  | 'envKey'
+>;
 
 /**
  * Append host-injected unavailable models after the daemon-available list.
  * Available ids win. Empty, hidden, and duplicate injected ids are skipped.
  */
 export function appendUnavailableComposerModels(
-  available: readonly { id: string; label?: string }[],
-  unavailable?: readonly { id: string; label?: string; tooltip?: string }[],
+  available: readonly ComposerModelHint[],
+  unavailable?: readonly (ComposerModelHint & { tooltip?: string })[],
 ): ComposerModelOption[] {
   const seen = new Set<string>();
   const merged: ComposerModelOption[] = [];
   for (const model of available) {
     if (!model.id || seen.has(model.id)) continue;
     seen.add(model.id);
-    merged.push({ id: model.id, label: model.label });
+    merged.push({
+      id: model.id,
+      label: model.label,
+      channelKey: model.channelKey,
+      ...(model.description ? { description: model.description } : {}),
+      ...(model.reasoningPreview
+        ? { reasoningPreview: model.reasoningPreview }
+        : {}),
+      ...(model.authType ? { authType: model.authType } : {}),
+      ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+      ...(model.envKey ? { envKey: model.envKey } : {}),
+    });
   }
   for (const model of unavailable ?? []) {
     const id = model.id.trim();

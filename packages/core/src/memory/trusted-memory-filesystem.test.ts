@@ -163,4 +163,59 @@ describe('trusted memory filesystem', () => {
       }
     },
   );
+
+  it('skips top-level archive directories case-insensitively while keeping nested archive paths', async () => {
+    const memoryRoot = path.join(tempDir, 'memory');
+    const upperRoot = path.join(tempDir, 'memory-upper');
+    await fs.mkdir(path.join(memoryRoot, 'archive'), { recursive: true });
+    await fs.mkdir(path.join(memoryRoot, 'archive-notes'), { recursive: true });
+    await fs.mkdir(path.join(memoryRoot, 'project', 'archive'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(upperRoot, 'Archive'), { recursive: true });
+    await fs.writeFile(
+      path.join(memoryRoot, 'archive', 'retired.md'),
+      'retired',
+      'utf-8',
+    );
+    await fs.writeFile(
+      path.join(memoryRoot, 'archive.md'),
+      'top-level archive file',
+      'utf-8',
+    );
+    await fs.writeFile(
+      path.join(memoryRoot, 'archive-notes', 'active.md'),
+      'archive notes',
+      'utf-8',
+    );
+    await fs.writeFile(
+      path.join(memoryRoot, 'project', 'archive', 'nested.md'),
+      'nested archive',
+      'utf-8',
+    );
+    await fs.writeFile(
+      path.join(upperRoot, 'Archive', 'retired-upper.md'),
+      'retired upper',
+      'utf-8',
+    );
+    await fs.writeFile(path.join(upperRoot, 'active.md'), 'active', 'utf-8');
+
+    const listed = await listTrustedMemoryMarkdownFiles(
+      memoryRoot,
+      tempDir,
+      'MEMORY.md',
+    );
+    const upperListed = await listTrustedMemoryMarkdownFiles(
+      upperRoot,
+      tempDir,
+      'MEMORY.md',
+    );
+
+    expect(listed.map((file) => file.relativePath)).toEqual([
+      'archive-notes/active.md',
+      'archive.md',
+      'project/archive/nested.md',
+    ]);
+    expect(upperListed.map((file) => file.relativePath)).toEqual(['active.md']);
+  });
 });

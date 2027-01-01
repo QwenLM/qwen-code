@@ -34,15 +34,18 @@ Provision request:
     "isolationKey": "broker-isolation-key"
   },
   "boot": { "type": "boot", "version": 1 },
-  "handle": { "requestId": "broker-minted-request" }
+  "handle": { "requestId": "broker-minted-request" },
+  "workerVersion": "0.29.7"
 }
 ```
 
 The example abbreviates `boot`: production sends the existing closed boot-v1 document with runtime identity, incarnation, lease, epoch, token, capability digest, tenant, Workspace identity/generation and cwd. The Broker persists the deterministic logical `handle` before sending the first provision request. `ensureResource` performs no remote I/O; `provision` performs the idempotent POST. Never log boot credentials. The provider must durably deduplicate `provisionRequestId`, bind it to `identity`, and reject a conflicting request. It must not replace an existing physical resource after a lost response or worker loss.
 
+`workerVersion` is the Maven version of the Broker's build. The Managed runtime release sets it to the CLI release version, so the provider can start the worker (its image tag or CLI package) from the same release instead of `latest` or a separately configured version. Other builds keep the source placeholder `0.1.0-alpha` unless they set a version the same way; the placeholder names no release, so pin such a worker by source revision. The field is not part of `identity`: a provision retried after a Broker upgrade may name a newer release than the original worker, and the provider still returns that original. Only `provision` carries it, because `observe` and `reattach` never start a worker.
+
 Provision response is `{protocolVersion:1, handle:{requestId:provisionRequestId}, endpoint?:"https://worker.example/"}`. The provider privately binds that logical handle to the immutable physical resource ID; physical IDs and credentials are not returned as the handle. The Broker persists an envelope binding it to provider ID, provision request and token-free identity digest. A response with another handle is rejected. The identity digest covers provider ID, isolation key and canonical boot without the token. This ordering lets a retry reach provider deduplication after the first HTTP response is lost, without leaving the Broker with a null resource handle.
 
-Observe request is `{protocolVersion:1, provisionRequestId, identity, handle}`. Response states are `RUNNING` (requires worker HTTP(S) origin), `STARTING`, or `UNKNOWN`. `GONE` blocks adoption and never triggers replacement. Observe must be read-only and must check the exact original physical handle. The Broker independently attests a returned endpoint; provider `RUNNING` is not proof of worker identity.
+Observe request is `{protocolVersion:1, provisionRequestId, identity, handle}`. Response states are `RUNNING` (requires worker HTTP(S) origin), `STARTING`, or `UNKNOWN`. `GONE` blocks adoption and never triggers replacement; only a shared Workspace on durable storage can get a replacement Worker, and only with a [termination record](2026-12-27-managed-external-worker-termination.md). Observe must be read-only and must check the exact original physical handle. The Broker independently attests a returned endpoint; provider `RUNNING` is not proof of worker identity.
 
 There is deliberately **no release endpoint**. Broker `release` can run after losing ownership or failing attestation, so it cannot authorize killing a worker another owner uses. Shutdown/recovery needs a separately fenced protocol and durable stopped-writer evidence. TTL expiration is loss, not a graceful stopped-writer receipt.
 
@@ -67,7 +70,7 @@ Introduce an explicit `external-workspace` profile rather than changing the mean
 3. Extend `WorkspaceRuntimeTransport` to verify external storage before claim, install context, then activate. Unknown outcomes retain ownership. Existing local/SSH/CSI branches must not be broadly bypassed.
 4. Add an explicit managed container boot path in the CLI worker. Today ordinary boot-v2 is refused in container mode. Verify expected storage identity in the worker as well as the control plane, retaining path containment and process ownership.
 5. For foreground shell, implement reachable publication/capture endpoints and the relevant control restrictions. Public file browsing, MCP, directory import, child workspaces, snapshots and migration remain unsupported unless separately implemented.
-6. Define exact-worker `stopDrained` proof before claiming automatic close/recovery. A generic `release`, failed probe, `GONE`, or expired sandbox is insufficient to release storage ownership.
+6. Define exact-worker `stopDrained` proof before claiming automatic close/recovery. A generic `release`, failed probe, `GONE`, or expired sandbox is insufficient to release storage ownership. For a shared Workspace on durable storage, the provider's [termination record](2026-12-27-managed-external-worker-termination.md) is a separate statement and is sufficient.
 7. Fully dynamic Workspace creation additionally needs a durable idempotent storage-allocation/registration operation followed by Workspace and grant creation. Creating a worker during `provision` does not implement that operation.
 
 Aone allocation, SDK authentication, ingress, mounts and process supervision live in the separate operator adapter. The upstream API remains vendor-neutral and requires neither Kubernetes nor SSH.

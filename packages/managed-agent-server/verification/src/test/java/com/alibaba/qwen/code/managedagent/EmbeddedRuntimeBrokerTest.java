@@ -6,41 +6,98 @@ import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
+import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class EmbeddedRuntimeBrokerTest {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("externalTransports")
+    void externalTransportIsSharedByWorkspaceOperationsAndPublication(
+            com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport transport) throws Exception {
+        var properties = properties();
+        var settings = properties.getRuntimeBroker();
+        settings.setProvisioner("external-workspace");
+        settings.setIsolationClass("session");
+        settings.setExternalProviderId("provider");
+        settings.setWorkspaceId("workspace-session");
+        settings.setWorkspaceCwd("/worker/workspace");
+        properties.getHarness().setEnabled(true);
+        properties.getToolPublication().setEnabled(true);
+        try (EmbeddedRuntimeBroker broker = transportBroker(properties, transport)) {
+            var actual = ReflectionTestUtils.getField(broker.service(), "transport");
+            assertThat(actual).isInstanceOf(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport.class);
+            assertThat(ReflectionTestUtils.getField(actual, "delegate")).isSameAs(transport);
+            assertThat(ReflectionTestUtils.getField(broker, "externalShellProducer")).extracting("transport").isSameAs(transport);
+        }
+    }
+
+    private static java.util.stream.Stream<com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport> externalTransports() {
+        return java.util.stream.Stream.of(mock(com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport.class),
+                mock(HttpRuntimeTransport.class));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"static", "local-process"})
+    void externalTransportDoesNotReplaceNonExternalProviderTransport(String provisioner,
+            @org.junit.jupiter.api.io.TempDir Path tempDir)
+            throws Exception {
+        var properties = properties();
+        properties.getRuntimeBroker().setProvisioner(provisioner);
+        if ("local-process".equals(provisioner)) {
+            properties.getRuntimeBroker().setWorkspaceId("");
+            properties.getRuntimeBroker().setStateDirectory(tempDir.resolve("runtime-state").toString());
+            properties.getRuntimeBroker().setNodeExecutable("node");
+            properties.getRuntimeBroker().setWorkerEntry("worker.js");
+            properties.getRuntimeBroker().setDurableLocalProcess(false);
+        }
+        var transport = mock(com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport.class);
+        try (EmbeddedRuntimeBroker broker = transportBroker(properties, transport)) {
+            var actual = ReflectionTestUtils.getField(broker.service(), "transport");
+            assertThat(ReflectionTestUtils.getField(actual, "delegate"))
+                    .isNotSameAs(transport).isInstanceOf(HttpRuntimeTransport.class);
+        }
+        org.mockito.Mockito.verifyNoInteractions(transport);
+    }
+
     @Test
     void stepCallBackstopExceedsEveryShippedCalleeWait() {
         // The never-answering step backstop is twice the operation lease; it
@@ -57,9 +114,7 @@ class EmbeddedRuntimeBrokerTest {
             "550e8400-e29b-41d4-a716-446655440000";
 
     @Test
-    void usesFetchCompatibleDefaultBrokerPort() {
-        assertThat(new ManagedAgentProperties().getRuntimeBroker().getPort())
-                .isEqualTo(4182);
+    void usesDurableLocalProvisioningByDefault() {
         assertThat(new ManagedAgentProperties().getRuntimeBroker().isDurableLocalProcess()).isTrue();
         assertThat(new ManagedAgentProperties().getRuntimeBroker().isTrustedLocalRebootRecovery()).isTrue();
     }
@@ -107,8 +162,7 @@ class EmbeddedRuntimeBrokerTest {
     }
 
     @Test
-    void startsPrivateListenerAndResolvesTenantFromTheSessionStore()
-            throws Exception {
+    void resolvesTenantFromTheSessionStore() throws Exception {
         ManagedAgentStore store = mock(ManagedAgentStore.class);
         when(store.findSessionById(SESSION_ID)).thenReturn(
                 Optional.of(new SessionRecord("tenant-a", SESSION_ID,
@@ -119,16 +173,95 @@ class EmbeddedRuntimeBrokerTest {
         try (EmbeddedRuntimeBroker broker = broker(store, properties)) {
             broker.warm(SESSION_ID).toCompletableFuture().join();
             verify(store).findSessionById(SESSION_ID);
+        }
+    }
 
-            URI endpoint = broker.getBaseUri().resolve(
-                    "/internal/runtime-broker/v1/tool-sessions:acquire");
-            HttpURLConnection connection = (HttpURLConnection) endpoint
-                    .toURL().openConnection();
-            connection.setRequestMethod("POST");
-            connection.setRequestProperty("Authorization", "Bearer wrong");
-            connection.setDoOutput(true);
-            connection.getOutputStream().write("{}".getBytes());
-            assertThat(connection.getResponseCode()).isEqualTo(401);
+    @Test
+    void observeReusesFreshWarmObservationAndEvictsOnDigestInvalidation() throws Exception {
+        ManagedAgentStore store = mock(ManagedAgentStore.class);
+        when(store.findSessionById(SESSION_ID)).thenReturn(
+                Optional.of(new SessionRecord("tenant-a", SESSION_ID,
+                        "qwen-code", null, "ACTIVE",
+                        null, null, 0, 0, 1, 1, null, 0)));
+        ManagedAgentProperties properties = properties();
+        var settings = properties.getRuntimeBroker();
+        settings.setProvisioner("external-scratch");
+        settings.setIsolationClass("session");
+        settings.setExternalProviderId("provider");
+        settings.setExternalProviderUrl("http://provider.invalid/api");
+        settings.setExternalProviderToken("provider-token");
+        ExternalRuntimeClient externalClient = mock(ExternalRuntimeClient.class);
+        when(externalClient.provision(any())).thenAnswer(invocation -> {
+            Map<String, Object> request = invocation.getArgument(0);
+            return CompletableFuture.completedFuture(Map.of(
+                    "protocolVersion", 1,
+                    "handle", request.get("handle")));
+        });
+        when(externalClient.observe(any())).thenReturn(CompletableFuture.completedFuture(Map.of(
+                "protocolVersion", 1,
+                "state", "RUNNING",
+                "endpoint", "http://127.0.0.1:4100")));
+        WorkspacePhysicalTransport transport = mock(WorkspacePhysicalTransport.class);
+        when(transport.attest(any(RuntimeLease.class), any(RuntimeProvisionRequest.class), any(RuntimeProvisionSeed.class)))
+                .thenAnswer(invocation -> {
+                    RuntimeProvisionRequest request = invocation.getArgument(1);
+                    RuntimeProvisionSeed seed = invocation.getArgument(2);
+                    return CompletableFuture.completedFuture(new RuntimeAttestation(
+                            seed.getProvisionalRuntimeId(),
+                            seed.getGatewayIncarnation(),
+                            seed.getLeaseId(),
+                            seed.getEpoch(),
+                            request.getScope(),
+                            seed.getProvisionRequestId()));
+                });
+        AtomicInteger environmentProbes = new AtomicInteger();
+        when(transport.observeWorkerEnvironment(any(RuntimeBindingRecord.class))).thenAnswer(invocation -> {
+            int call = environmentProbes.incrementAndGet();
+            return CompletableFuture.completedFuture(Map.of(
+                    "platform", "linux",
+                    "arch", "arm64",
+                    "osVersion", "Linux 6.8." + call));
+        });
+
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:embedded-observe-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        try (EmbeddedRuntimeBroker broker = new EmbeddedRuntimeBroker(
+                store,
+                properties,
+                new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
+                new JdbcRuntimeSessionRepository(source),
+                new JdbcToolExecutionRepository(source),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                externalClient,
+                transport)) {
+            broker.warm(SESSION_ID).toCompletableFuture().join();
+            RuntimeBindingRecord warmed = broker.service()
+                    .findBindingForHarnessSession("tenant-a", SESSION_ID)
+                    .toCompletableFuture()
+                    .join();
+            assertThat(broker.service().isBindingWarm(warmed)).isTrue();
+
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.1");
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.1");
+            assertThat(environmentProbes.get()).isEqualTo(1);
+
+            broker.invalidateConfirmedDigests(warmed.getLease().getLeaseId());
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.2");
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.2");
+            assertThat(environmentProbes.get()).isEqualTo(2);
+
+            broker.service().configureConfirmFreshness(Duration.ZERO);
+            assertThat(broker.service().isBindingWarm(warmed)).isFalse();
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.3");
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.4");
+            assertThat(environmentProbes.get()).isEqualTo(4);
         }
     }
 
@@ -150,34 +283,6 @@ class EmbeddedRuntimeBrokerTest {
                             ((RuntimeBrokerException) error.getCause())
                                     .getCode())
                             .isEqualTo("workspace_unavailable"));
-        }
-    }
-
-    @Test
-    void rejectsUnsupportedOrMalformedBrokerRoutesBeforeAnySideEffects()
-            throws Exception {
-        ManagedAgentStore store = mock(ManagedAgentStore.class);
-        try (EmbeddedRuntimeBroker broker = broker(store, properties())) {
-            for (String route : java.util.List.of("executions:prepare",
-                    "executions/execution-1:start",
-                    "executions/execution-1:resolve")) {
-                HttpURLConnection connection = (HttpURLConnection) broker
-                        .getBaseUri().resolve("/internal/runtime-broker/v1/"
-                                + route).toURL().openConnection();
-                connection.setRequestMethod("POST");
-                connection.setRequestProperty("Authorization",
-                        "Bearer broker-token");
-                connection.setDoOutput(true);
-                connection.getOutputStream().write("{}".getBytes());
-                boolean unsupported = route.endsWith(":resolve");
-                assertThat(connection.getResponseCode()).isEqualTo(unsupported ? 501 : 409);
-                assertThat(new String(connection.getErrorStream()
-                        .readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
-                        .contains(unsupported ? "runtime_broker_operation_unsupported"
-                                : "runtime_broker_protocol_conflict");
-                connection.disconnect();
-            }
-            org.mockito.Mockito.verifyNoInteractions(store);
         }
     }
 
@@ -206,7 +311,7 @@ class EmbeddedRuntimeBrokerTest {
     }
 
     @Test
-    void closingTheListenerAlsoClosesTheBrokerService() throws Exception {
+    void closingTheBrokerClosesTheBrokerService() throws Exception {
         EmbeddedRuntimeBroker broker = broker(mock(ManagedAgentStore.class),
                 properties());
 
@@ -336,26 +441,10 @@ class EmbeddedRuntimeBrokerTest {
                 properties, bindings, sessions,
                 new JdbcToolExecutionRepository(source))) {
             // The admission fence refuses new work on a closed Session, but
-            // release is a teardown route: it must still resolve the
-            // Session's scope so an already-released Runtime Session
-            // answers idempotently.
-            HttpURLConnection connection = (HttpURLConnection) broker
-                    .getBaseUri().resolve("/internal/runtime-broker/v1/"
-                            + "tool-sessions/" + RUNTIME_ID + ":release")
-                    .toURL().openConnection();
-            connection.setRequestMethod("POST");
-            connection.setRequestProperty("Authorization",
-                    "Bearer broker-token");
-            connection.setDoOutput(true);
-            connection.getOutputStream().write(("{\"protocolVersion\":1,"
-                    + "\"requestId\":\"req-release\","
-                    + "\"harnessSessionId\":\"" + SESSION_ID + "\"}")
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            assertThat(connection.getResponseCode()).isEqualTo(200);
-            assertThat(new String(connection.getInputStream().readAllBytes(),
-                    java.nio.charset.StandardCharsets.UTF_8))
-                    .contains("\"released\":true");
-            connection.disconnect();
+            // release is teardown: it must still resolve the Session's scope
+            // so an already-released Runtime Session answers idempotently.
+            assertThat(broker.service().release(SESSION_ID, RUNTIME_ID)
+                    .toCompletableFuture().join()).isTrue();
         }
     }
 
@@ -372,25 +461,13 @@ class EmbeddedRuntimeBrokerTest {
         try (EmbeddedRuntimeBroker broker = broker(store, properties())) {
             // A Runtime Session this process does not hold would provision a
             // Runtime, which is new work on a closed Session.
-            HttpURLConnection connection = (HttpURLConnection) broker
-                    .getBaseUri().resolve("/internal/runtime-broker/v1/"
-                            + "tool-sessions:acquire")
-                    .toURL().openConnection();
-            connection.setRequestMethod("POST");
-            connection.setRequestProperty("Authorization",
-                    "Bearer broker-token");
-            connection.setDoOutput(true);
-            connection.getOutputStream().write(("{\"protocolVersion\":1,"
-                    + "\"requestId\":\"req-acquire\","
-                    + "\"harnessSessionId\":\"" + SESSION_ID + "\","
-                    + "\"runtimeSessionId\":\"" + RUNTIME_ID + "\","
-                    + "\"turnKind\":\"bootstrap\"}")
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            assertThat(connection.getResponseCode()).isEqualTo(409);
-            assertThat(new String(connection.getErrorStream().readAllBytes(),
-                    java.nio.charset.StandardCharsets.UTF_8))
-                    .contains("runtime_broker_session_closed");
-            connection.disconnect();
+            assertThatThrownBy(() -> broker.service().acquire(SESSION_ID,
+                    RUNTIME_ID, "bootstrap").toCompletableFuture().join())
+                    .hasCauseInstanceOf(RuntimeBrokerException.class)
+                    .satisfies(error -> assertThat(
+                            ((RuntimeBrokerException) error.getCause())
+                                    .getCode())
+                            .isEqualTo("runtime_broker_session_closed"));
         }
     }
 
@@ -472,7 +549,7 @@ class EmbeddedRuntimeBrokerTest {
                         new com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
                         new com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/remote/workspace")));
         new com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", "actor", "materialize");
+                .materialize("tenant", "workspace", "Name", "actor", "materialize", null);
         var properties = properties();
         properties.getRuntimeBroker().setProvisioner("external-workspace");
         properties.getRuntimeBroker().setIsolationClass("session");
@@ -506,20 +583,6 @@ class EmbeddedRuntimeBrokerTest {
     }
 
     @Test
-    void refusesANonLoopbackListenAddressWithoutTheOptIn() throws Exception {
-        ManagedAgentProperties properties = properties();
-        properties.getRuntimeBroker().setHost("0.0.0.0");
-
-        assertThatThrownBy(() -> broker(mock(ManagedAgentStore.class),
-                properties))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("could not start")
-                .cause()
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("non-loopback");
-    }
-
-    @Test
     void refusesAV3ResultWindowBelowThePollFloor() throws Exception {
         // An absent value binds as null and a suffix-less one as seconds;
         // every shape below the floor must be refused here rather than
@@ -535,20 +598,6 @@ class EmbeddedRuntimeBrokerTest {
                     .as("window %s", window)
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("v3 result window");
-        }
-    }
-
-    @Test
-    void allowNonLoopbackLetsTheBrokerBindAWildcardAddress()
-            throws Exception {
-        ManagedAgentProperties properties = properties();
-        properties.getRuntimeBroker().setHost("0.0.0.0");
-        properties.getRuntimeBroker().setAllowNonLoopback(true);
-
-        try (EmbeddedRuntimeBroker broker = broker(
-                mock(ManagedAgentStore.class), properties)) {
-            assertThat(broker.getBaseUri()).isNotNull();
-            assertThat(broker.getBaseUri().getScheme()).isEqualTo("http");
         }
     }
 
@@ -675,6 +724,24 @@ class EmbeddedRuntimeBrokerTest {
                 mock(JdbcWorkspaceExecutionStore.class));
     }
 
+    private static EmbeddedRuntimeBroker transportBroker(ManagedAgentProperties properties,
+            com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport transport) {
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:embedded-transport-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        var bindings = new JdbcRuntimeBindingRepository(source,
+                new AesGcmSecretProtector("test", new byte[32]));
+        return new EmbeddedRuntimeBroker(mock(ManagedAgentStore.class), properties, bindings,
+                new JdbcRuntimeSessionRepository(source), new JdbcToolExecutionRepository(source),
+                mock(JdbcWorkspaceExecutionStore.class),
+                mock(com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore.class),
+                mock(com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore.class),
+                new org.springframework.jdbc.core.JdbcTemplate(source),
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(source), null,
+                mock(ExternalRuntimeClient.class), transport);
+    }
+
     private static ManagedAgentProperties properties() throws Exception {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getHarness().setCapabilityDigest("sha256:"
@@ -682,8 +749,6 @@ class EmbeddedRuntimeBrokerTest {
                 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         ManagedAgentProperties.RuntimeBroker broker =
                 properties.getRuntimeBroker();
-        broker.setHost("127.0.0.1");
-        broker.setPort(0);
         broker.setToken("broker-token");
         broker.setProvisioner("static");
         broker.setTrustedLocalRebootRecovery(false);

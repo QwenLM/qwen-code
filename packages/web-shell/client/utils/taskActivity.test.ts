@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ACPToolCall, Message } from '../adapters/types';
-import { getTaskActivityKey, hasActiveTaskActivity } from './taskActivity';
+import {
+  getScheduledTaskActivityKey,
+  getTaskActivityKey,
+  hasActiveTaskActivity,
+  hasActiveTimedWait,
+} from './taskActivity';
 
 function monitorCall(
   callId: string,
@@ -73,5 +78,124 @@ describe('hasActiveTaskActivity', () => {
     expect(getTaskActivityKey([group(parent)])).toBe(
       'parent:completed|child:in_progress',
     );
+  });
+});
+
+describe('getScheduledTaskActivityKey', () => {
+  it('tracks cron create, nested wakeups, and automatic turn sources', () => {
+    const nested = group({
+      callId: 'parent',
+      toolName: 'agent',
+      status: 'completed',
+      subTools: [
+        { callId: 'wake-1', toolName: 'loop_wakeup', status: 'completed' },
+      ],
+    });
+    expect(
+      getScheduledTaskActivityKey([
+        group({
+          callId: 'cron-1',
+          toolName: 'cron_create',
+          status: 'completed',
+        }),
+        nested,
+        { id: 'turn-cron', role: 'user', source: 'cron' },
+        { id: 'turn-loop', role: 'user', source: 'loop' },
+      ]),
+    ).toBe(
+      'cron-1:completed|wake-1:completed|turn:turn-cron:cron|turn:turn-loop:loop',
+    );
+    expect(getScheduledTaskActivityKey([nested])).toBe('wake-1:completed');
+  });
+
+  it('does not count human turns or unrelated calls as scheduled activity', () => {
+    expect(
+      getScheduledTaskActivityKey([
+        group({
+          callId: 'run-1',
+          toolName: 'run_shell_command',
+          status: 'completed',
+        }),
+        { id: 'turn-human', role: 'user' },
+      ]),
+    ).toBe('');
+  });
+});
+
+describe('hasActiveTimedWait', () => {
+  const sleepTool = (overrides: Partial<ACPToolCall> = {}): ACPToolCall => ({
+    callId: 'wait-1',
+    toolName: 'run_shell_command',
+    status: 'in_progress',
+    startTime: 1000,
+    args: { command: 'sleep 6', description: 'Wait' },
+    ...overrides,
+  });
+
+  it('requests a snapshot without keeping polling alive for a restored wait', () => {
+    const messages = [
+      group(
+        sleepTool({
+          args: { command: 'sleep 6', description: 'Wait for bg_1a2b3c4d' },
+        }),
+      ),
+    ];
+    expect(getTaskActivityKey(messages)).not.toBe('');
+    expect(hasActiveTaskActivity(messages)).toBe(false);
+  });
+
+  it('matches only waits that can render wait context', () => {
+    expect(hasActiveTimedWait([group(sleepTool())])).toBe(true);
+    expect(
+      hasActiveTimedWait([group(sleepTool({ args: { command: 'sleep 6' } }))]),
+    ).toBe(true);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
+            args: {
+              command: 'sleep 6 # intentional-sleep: wait for rate limit reset',
+              description: 'Wait',
+            },
+          }),
+        ),
+      ]),
+    ).toBe(true);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
+            args: { command: 'sleep 6 && echo ok', description: 'Wait' },
+          }),
+        ),
+      ]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
+            args: { command: 'sleep 6', description: `x${'y'.repeat(120)}` },
+          }),
+        ),
+      ]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
+            args: {
+              command: 'sleep 9999999999999991',
+              description: 'Wait',
+            },
+          }),
+        ),
+      ]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([group(sleepTool(), sleepTool({ callId: 'wait-2' }))]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([group(sleepTool({ status: 'completed' }))]),
+    ).toBe(false);
   });
 });

@@ -19,8 +19,16 @@ import java.util.Map;
 
 /** Preserves byte-exact schema identities at the JDBC map boundary. */
 public class ManagedSchemaJdbcTemplate extends JdbcTemplate {
+    private volatile Boolean h2;
+
     public ManagedSchemaJdbcTemplate(DataSource source) {
         super(source);
+    }
+
+    @Override
+    public void setDataSource(DataSource dataSource) {
+        super.setDataSource(dataSource);
+        this.h2 = null;
     }
 
     /**
@@ -52,7 +60,6 @@ public class ManagedSchemaJdbcTemplate extends JdbcTemplate {
     protected PreparedStatementSetter newArgPreparedStatementSetter(Object[] arguments) {
         return new ArgumentPreparedStatementSetter(arguments) {
             private ParameterMetaData parameters;
-            private Boolean h2;
 
             @Override
             protected void doSetValue(PreparedStatement statement, int index, Object value)
@@ -62,18 +69,8 @@ public class ManagedSchemaJdbcTemplate extends JdbcTemplate {
                     return;
                 }
                 if (value instanceof String text) {
-                    byte[] utf8 = ManagedSchemaKeys.identity(text);
-                    if (h2 == null) {
-                        h2 =
-                                "H2"
-                                        .equals(
-                                                statement
-                                                        .getConnection()
-                                                        .getMetaData()
-                                                        .getDatabaseProductName());
-                    }
                     // H2 does not implement MySQL's contextual string-to-binary coercion.
-                    if (h2) {
+                    if (isH2(statement)) {
                         if (parameters == null) {
                             parameters = statement.getParameterMetaData();
                         }
@@ -81,13 +78,39 @@ public class ManagedSchemaJdbcTemplate extends JdbcTemplate {
                         if (type == Types.BINARY
                                 || type == Types.VARBINARY
                                 || type == Types.LONGVARBINARY) {
-                            super.doSetValue(statement, index, utf8);
+                            super.doSetValue(statement, index, ManagedSchemaKeys.identity(text));
                             return;
                         }
                     }
+                    requireValidUnicode(text);
                 }
                 super.doSetValue(statement, index, value);
             }
         };
+    }
+
+    private boolean isH2(PreparedStatement statement) throws SQLException {
+        Boolean cached = this.h2;
+        if (cached == null) {
+            cached = "H2".equals(statement.getConnection().getMetaData().getDatabaseProductName());
+            this.h2 = cached;
+        }
+        return cached;
+    }
+
+    private static void requireValidUnicode(String value) {
+        int length = value.length();
+        for (int index = 0; index < length; index++) {
+            char current = value.charAt(index);
+            if (Character.isSurrogate(current)) {
+                if (Character.isHighSurrogate(current)
+                        && index + 1 < length
+                        && Character.isLowSurrogate(value.charAt(index + 1))) {
+                    index++;
+                } else {
+                    ManagedSchemaKeys.identity(value);
+                }
+            }
+        }
     }
 }

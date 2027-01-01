@@ -241,7 +241,7 @@ GC 根,会一直持有 registry,因此 `dispose()` 必须先有生产调用方,�
 
 存储权限是实测得到的,不是假设。`saveSettings` 最终走到 `writeWithBackupSync`,
 它保留已存在文件的权限并拒绝发布更宽权限,但在新建文件时传入 `mode: undefined`
-(`packages/cli/src/utils/write-with-backup.ts:81-105`)。在 umask 022 下直接驱动该
+(`packages/settings/src/utils/write-with-backup.ts:80-105`)。在 umask 022 下直接驱动该
 函数的探针得到:新建文件 `0644`,已存在的 `0600` 保持不变,已存在的 `0644` 保持不变,
 暂存目录 `0700` 且成功后清理。落点是 workspace settings 激活时的
 `<repo>/.qwen/settings.json`,否则为 `~/.qwen/settings.json`

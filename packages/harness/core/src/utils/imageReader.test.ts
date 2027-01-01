@@ -18,6 +18,7 @@ import {
   type ImageReadResult,
 } from './imageReader.js';
 import { createJpegBuffer, createPngBuffer } from '../test-utils/index.js';
+import { IMAGE_TARGET_RAW_SIZE } from './constants.js';
 
 function estimatedImageTokens(result: ImageReadResult): number {
   return Math.ceil(result.base64.length * 0.125);
@@ -89,6 +90,23 @@ describe('imageReader', () => {
     });
 
     it.each([
+      { name: 'clipboard footer', suffix: Buffer.from('clipboard footer') },
+      { name: 'another PNG', suffix: valid },
+      { name: 'oversized footer', suffix: Buffer.alloc(IMAGE_TARGET_RAW_SIZE + 1) },
+    ])('normalizes trailing $name after a complete PNG', async ({ suffix }) => {
+      const input = Buffer.concat([valid, suffix]);
+      const snapshot = Buffer.from(input);
+
+      const result = await processImageBufferWithMediaLimits(input);
+
+      expect(Buffer.from(result.base64, 'base64')).toEqual(valid);
+      expect(result.mediaType).toBe('image/png');
+      expect(result.originalSize).toBe(input.length);
+      expect(result.observation?.['compression_attempts']).toBe(0);
+      expect(input.equals(snapshot)).toBe(true);
+    });
+
+    it.each([
       {
         name: 'missing IEND',
         bytes: valid.subarray(0, valid.length - 12),
@@ -113,9 +131,13 @@ describe('imageReader', () => {
         reason: 'incomplete IHDR chunk',
       },
       {
-        name: 'trailing data after IEND',
-        bytes: Buffer.concat([valid, Buffer.from('trailing')]),
-        reason: 'unexpected data after IEND chunk',
+        name: 'invalid chunk CRC followed by trailing data',
+        bytes: (() => {
+          const bytes = Buffer.concat([valid, Buffer.from('clipboard footer')]);
+          bytes[29] = bytes[29]! ^ 1;
+          return bytes;
+        })(),
+        reason: 'CRC mismatch in IHDR chunk',
       },
     ])('rejects $name before returning image content', async ({ bytes, reason }) => {
       await expect(processImageBufferWithMediaLimits(bytes)).rejects.toThrow(

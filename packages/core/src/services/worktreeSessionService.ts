@@ -25,12 +25,25 @@ import {
   type CarriedEntry,
 } from './gitWorktreeService.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
+import {
+  DEFAULT_WORKTREE_ROOT_SEGMENTS,
+  assertWorktreeRootContainmentSync,
+  parseWorktreeRoot,
+  type ParsedWorktreeRoot,
+} from '../utils/worktree-root.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('WORKTREE_SESSION_SERVICE');
 
 const RUNTIME_STATUS_SCAN_MAX_DIRS = 5000;
 const WORKTREE_SESSION_SIDECAR_MAX_BYTES = 64 * 1024;
+const RUNTIME_BASE_CACHE_MAX_BASES = 32;
+const RUNTIME_BASE_DIR_MAX_ENTRIES = 50_000;
+let runtimeBaseCacheMaxBases = RUNTIME_BASE_CACHE_MAX_BASES;
+let runtimeBaseDirMaxEntries = RUNTIME_BASE_DIR_MAX_ENTRIES;
+const RUNTIME_DIR_SETTLE_NS = 2_000_000_000n;
+const RUNTIME_BASE_SCAN_CONCURRENCY = 32;
+const RUNTIME_STATUS_SUFFIX = '.runtime.json';
 const RUNTIME_STATUS_SCAN_SKIP_DIRS = new Set([
   '.git',
   '.hg',
@@ -89,6 +102,14 @@ export interface WorktreeSession {
    * `local_head_moved` gate keeps reading `originalHeadCommit`.
    */
   worktreeBase?: string;
+  /**
+   * Read-only stack metadata recorded at creation: the sessions this one
+   * builds on (a `baseSessionId` upstream and any explicitly declared ids).
+   * The session list lifts it onto the summary so a stacked sub-session keeps
+   * its dependency links across a daemon restart. It never orders execution.
+   * Absent on sidecars written before the field existed.
+   */
+  dependsOnSessionIds?: string[];
   /**
    * Set on the superseded session's sidecar by a worktree reset: the
    * replacement session this session's worktree ownership moved to. Readers
@@ -156,6 +177,9 @@ function isValidWorktreeSession(value: unknown): value is WorktreeSession {
     typeof v['originalHeadCommit'] === 'string' &&
     (v['worktreeBase'] === undefined ||
       typeof v['worktreeBase'] === 'string') &&
+    (v['dependsOnSessionIds'] === undefined ||
+      (Array.isArray(v['dependsOnSessionIds']) &&
+        v['dependsOnSessionIds'].every((id) => typeof id === 'string'))) &&
     (v['supersededBy'] === undefined ||
       typeof v['supersededBy'] === 'string') &&
     (v['supersedes'] === undefined || typeof v['supersedes'] === 'string') &&
@@ -630,10 +654,92 @@ export type SessionRuntimeLivenessInspection =
   | SessionRuntimeLiveness
   | 'missing';
 
+interface RuntimeBaseSnapshot {
+  readonly pathsBySessionKey: ReadonlyMap<string, readonly string[]>;
+  readonly hasUnreadableDir: boolean;
+}
+
+/**
+ * Per-sweep shared snapshot of `*.runtime.json` locations across runtime
+ * bases. Reusing one instance across multiple `inspectSessionRuntimeLiveness`
+ * calls scans each runtime base's `projects/` tree once instead of once per
+ * sidecar, while still verifying live PID status on every matched file.
+ */
+export interface SessionRuntimeBaseIndex {
+  getBaseSnapshot(runtimeBase: string): Promise<RuntimeBaseSnapshot>;
+  /**
+   * Supplies an already-read `chats/` directory listing from the current sweep
+   * so snapshot construction avoids redundantly re-reading that directory.
+   */
+  seedChatsDirectory(chatsDir: string, entries: readonly string[]): void;
+}
+
+interface CachedProjectDirEntry {
+  kind: 'chats' | 'project-no-chats';
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  verifiedAtMonoNs: bigint;
+  settled: boolean;
+  runtimeFiles: readonly string[];
+}
+
+interface CachedRuntimeBase {
+  entries: Map<string, CachedProjectDirEntry>;
+}
+
+const runtimeBaseDirCache = new Map<string, CachedRuntimeBase>();
+
+export function clearRuntimeBaseCacheForTesting(): void {
+  runtimeBaseDirCache.clear();
+}
+
+export function setRuntimeBaseCacheBoundsForTesting(bounds?: {
+  maxBases?: number;
+  maxEntriesPerBase?: number;
+}): void {
+  runtimeBaseCacheMaxBases = bounds?.maxBases ?? RUNTIME_BASE_CACHE_MAX_BASES;
+  runtimeBaseDirMaxEntries =
+    bounds?.maxEntriesPerBase ?? RUNTIME_BASE_DIR_MAX_ENTRIES;
+}
+
+export function createSessionRuntimeBaseIndex(): SessionRuntimeBaseIndex {
+  const snapshots = new Map<string, Promise<RuntimeBaseSnapshot>>();
+  const seededChatsDirs = new Map<string, readonly string[]>();
+  return {
+    seedChatsDirectory(chatsDir: string, entries: readonly string[]): void {
+      const resolved = path.resolve(chatsDir);
+      seededChatsDirs.set(resolved, entries);
+      const real = resolveExistingOrAncestor(resolved);
+      if (real !== resolved) {
+        seededChatsDirs.set(real, entries);
+      }
+    },
+    getBaseSnapshot(runtimeBase: string): Promise<RuntimeBaseSnapshot> {
+      const key = canonicalRuntimeBaseDir(runtimeBase);
+      let pending = snapshots.get(key);
+      if (!pending) {
+        pending = syncRuntimeBaseSnapshot(key, seededChatsDirs).catch(
+          (error) => {
+            snapshots.delete(key);
+            throw error;
+          },
+        );
+        snapshots.set(key, pending);
+      }
+      return pending;
+    },
+  };
+}
+
 export async function inspectSessionRuntimeLiveness(
   sessionId: string,
   projectRoots: string | readonly string[],
-  options?: { scanProjectRoots?: boolean },
+  options?: {
+    scanProjectRoots?: boolean;
+    runtimeBaseIndex?: SessionRuntimeBaseIndex;
+  },
 ): Promise<SessionRuntimeLivenessInspection> {
   const roots = uniquePaths(
     (Array.isArray(projectRoots) ? projectRoots : [projectRoots]).map((root) =>
@@ -648,10 +754,9 @@ export async function inspectSessionRuntimeLiveness(
     for (const projectRoot of roots) {
       // Pass runtimeBase directly instead of Storage.runWithRuntimeBaseDir,
       // which is intentionally a no-op inside pinned workspace storage scopes.
-      const statusPath = new Storage(
-        projectRoot,
-        runtimeBase,
-      ).getRuntimeStatusPath(sessionId);
+      const statusPath = path.resolve(
+        new Storage(projectRoot, runtimeBase).getRuntimeStatusPath(sessionId),
+      );
       const statusState = await getRuntimeStatusPathState(
         statusPath,
         sessionId,
@@ -663,7 +768,11 @@ export async function inspectSessionRuntimeLiveness(
       sawUnknownRuntimeStatus ||= statusState === 'unknown';
     }
 
-    const baseState = await getRuntimeStatusStateInBase(runtimeBase, sessionId);
+    const baseState = await getRuntimeStatusStateInBase(
+      runtimeBase,
+      sessionId,
+      options?.runtimeBaseIndex,
+    );
     if (baseState === 'active') {
       return 'active';
     }
@@ -672,7 +781,11 @@ export async function inspectSessionRuntimeLiveness(
   }
 
   if (options?.scanProjectRoots !== false) {
-    const scanResult = await scanRuntimeStatusUnderRoots(roots, sessionId);
+    const scanResult = await scanRuntimeStatusUnderRoots(
+      roots,
+      sessionId,
+      options?.runtimeBaseIndex,
+    );
     if (scanResult === 'active') {
       return 'active';
     }
@@ -722,6 +835,10 @@ function resolveExistingOrAncestor(candidate: string): string {
   }
 }
 
+function canonicalRuntimeBaseDir(runtimeBase: string): string {
+  return resolveExistingOrAncestor(path.resolve(runtimeBase));
+}
+
 function getRuntimeBaseCandidates(projectRoots: readonly string[]): string[] {
   const currentBase = path.resolve(Storage.getRuntimeBaseDir());
   const realCurrentBase = resolveExistingOrAncestor(currentBase);
@@ -751,38 +868,379 @@ function getRuntimeBaseCandidates(projectRoots: readonly string[]): string[] {
     }
   }
 
-  return uniquePaths(candidates);
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const canonical = resolveExistingOrAncestor(candidate);
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    deduped.push(path.resolve(candidate));
+  }
+  return deduped;
 }
 
 type RuntimeStatusState = 'active' | 'dead' | 'unknown' | 'missing';
 
-async function getRuntimeStatusStateInBase(
+function runtimeSessionLookupKey(sessionId: string): string {
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? sessionId.toLowerCase()
+    : sessionId;
+}
+
+function sameStatFingerprint(
+  cached: Pick<CachedProjectDirEntry, 'dev' | 'ino' | 'mtimeNs' | 'ctimeNs'>,
+  stat: nodeFs.BigIntStats,
+): boolean {
+  return (
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.mtimeNs === stat.mtimeNs &&
+    cached.ctimeNs === stat.ctimeNs
+  );
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function setCachedProjectEntry(
+  baseCache: CachedRuntimeBase,
+  projectName: string,
+  entry: CachedProjectDirEntry,
+): void {
+  baseCache.entries.set(projectName, entry);
+  if (baseCache.entries.size > runtimeBaseDirMaxEntries) {
+    const oldestKey = baseCache.entries.keys().next().value;
+    if (oldestKey !== undefined) {
+      baseCache.entries.delete(oldestKey);
+    }
+  }
+}
+
+function getOrCreateRuntimeBaseCache(resolvedBase: string): CachedRuntimeBase {
+  let cache = runtimeBaseDirCache.get(resolvedBase);
+  if (cache) {
+    runtimeBaseDirCache.delete(resolvedBase);
+    runtimeBaseDirCache.set(resolvedBase, cache);
+    return cache;
+  }
+  if (runtimeBaseDirCache.size >= runtimeBaseCacheMaxBases) {
+    const oldestKey = runtimeBaseDirCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      runtimeBaseDirCache.delete(oldestKey);
+    }
+  }
+  cache = { entries: new Map() };
+  runtimeBaseDirCache.set(resolvedBase, cache);
+  return cache;
+}
+
+type MissingChatsEntryState = 'absent' | 'entry-exists' | 'unreadable';
+
+async function inspectMissingChatsEntry(
+  chatsDir: string,
+): Promise<MissingChatsEntryState> {
+  try {
+    await fs.lstat(chatsDir);
+    return 'entry-exists';
+  } catch (error) {
+    if (isNodeError(error) && error.code === 'ENOENT') return 'absent';
+    return 'unreadable';
+  }
+}
+
+async function refreshProjectRuntimeEntry(
+  projectsDir: string,
+  projectName: string,
+  baseCache: CachedRuntimeBase,
+): Promise<{ files: readonly string[]; unreadable: boolean }> {
+  const projDir = path.join(projectsDir, projectName);
+  const chatsDir = path.join(projDir, 'chats');
+  const cached = baseCache.entries.get(projectName);
+  const checkMonoNs = process.hrtime.bigint();
+
+  if (cached?.kind === 'project-no-chats') {
+    let projStat: nodeFs.BigIntStats;
+    try {
+      projStat = await fs.lstat(projDir, { bigint: true });
+    } catch (error) {
+      baseCache.entries.delete(projectName);
+      if (isNodeError(error) && error.code === 'ENOENT') {
+        return { files: [], unreadable: false };
+      }
+      return { files: [], unreadable: true };
+    }
+    if (!projStat.isDirectory()) {
+      baseCache.entries.delete(projectName);
+      return { files: [], unreadable: false };
+    }
+    if (cached.settled && sameStatFingerprint(cached, projStat)) {
+      return { files: [], unreadable: false };
+    }
+    try {
+      const chatsStat = await fs.stat(chatsDir, { bigint: true });
+      if (!chatsStat.isDirectory()) {
+        baseCache.entries.delete(projectName);
+        return { files: [], unreadable: true };
+      }
+      return await readAndCacheChatsDir(
+        chatsDir,
+        projectName,
+        chatsStat,
+        undefined,
+        checkMonoNs,
+        baseCache,
+      );
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') {
+        const chatsEntry = await inspectMissingChatsEntry(chatsDir);
+        if (chatsEntry !== 'absent') {
+          baseCache.entries.delete(projectName);
+          return { files: [], unreadable: chatsEntry === 'unreadable' };
+        }
+        const same = sameStatFingerprint(cached, projStat);
+        const settled =
+          same &&
+          checkMonoNs - cached.verifiedAtMonoNs >= RUNTIME_DIR_SETTLE_NS;
+        setCachedProjectEntry(baseCache, projectName, {
+          kind: 'project-no-chats',
+          dev: projStat.dev,
+          ino: projStat.ino,
+          mtimeNs: projStat.mtimeNs,
+          ctimeNs: projStat.ctimeNs,
+          verifiedAtMonoNs: same
+            ? cached.verifiedAtMonoNs
+            : process.hrtime.bigint(),
+          settled,
+          runtimeFiles: [],
+        });
+        return { files: [], unreadable: false };
+      }
+      baseCache.entries.delete(projectName);
+      return { files: [], unreadable: true };
+    }
+  }
+
+  let chatsStat: nodeFs.BigIntStats;
+  try {
+    chatsStat = await fs.stat(chatsDir, { bigint: true });
+  } catch (error) {
+    if (isNodeError(error) && error.code === 'ENOENT') {
+      const chatsEntry = await inspectMissingChatsEntry(chatsDir);
+      if (chatsEntry !== 'absent') {
+        baseCache.entries.delete(projectName);
+        return { files: [], unreadable: chatsEntry === 'unreadable' };
+      }
+      try {
+        const projStat = await fs.lstat(projDir, { bigint: true });
+        if (projStat.isDirectory()) {
+          setCachedProjectEntry(baseCache, projectName, {
+            kind: 'project-no-chats',
+            dev: projStat.dev,
+            ino: projStat.ino,
+            mtimeNs: projStat.mtimeNs,
+            ctimeNs: projStat.ctimeNs,
+            verifiedAtMonoNs: process.hrtime.bigint(),
+            settled: false,
+            runtimeFiles: [],
+          });
+        } else {
+          baseCache.entries.delete(projectName);
+        }
+        return { files: [], unreadable: false };
+      } catch (projError) {
+        baseCache.entries.delete(projectName);
+        if (isNodeError(projError) && projError.code === 'ENOENT') {
+          return { files: [], unreadable: false };
+        }
+        return { files: [], unreadable: true };
+      }
+    }
+    baseCache.entries.delete(projectName);
+    return { files: [], unreadable: true };
+  }
+
+  if (!chatsStat.isDirectory()) {
+    baseCache.entries.delete(projectName);
+    return { files: [], unreadable: true };
+  }
+
+  if (
+    cached?.kind === 'chats' &&
+    cached.settled &&
+    sameStatFingerprint(cached, chatsStat)
+  ) {
+    return { files: cached.runtimeFiles, unreadable: false };
+  }
+
+  return readAndCacheChatsDir(
+    chatsDir,
+    projectName,
+    chatsStat,
+    cached?.kind === 'chats' ? cached : undefined,
+    checkMonoNs,
+    baseCache,
+  );
+}
+
+async function readAndCacheChatsDir(
+  chatsDir: string,
+  projectName: string,
+  chatsStat: nodeFs.BigIntStats,
+  previousChatsEntry: CachedProjectDirEntry | undefined,
+  checkMonoNs: bigint,
+  baseCache: CachedRuntimeBase,
+): Promise<{ files: readonly string[]; unreadable: boolean }> {
+  let names: string[];
+  try {
+    names = await fs.readdir(chatsDir);
+  } catch (error) {
+    baseCache.entries.delete(projectName);
+    if (isNodeError(error) && error.code === 'ENOENT') {
+      return { files: [], unreadable: false };
+    }
+    return { files: [], unreadable: true };
+  }
+
+  const runtimeFiles = names
+    .filter((name) => name.endsWith(RUNTIME_STATUS_SUFFIX))
+    .sort();
+  const same =
+    previousChatsEntry !== undefined &&
+    sameStatFingerprint(previousChatsEntry, chatsStat) &&
+    sameStringArray(previousChatsEntry.runtimeFiles, runtimeFiles);
+  const settled =
+    same &&
+    checkMonoNs - previousChatsEntry.verifiedAtMonoNs >= RUNTIME_DIR_SETTLE_NS;
+  setCachedProjectEntry(baseCache, projectName, {
+    kind: 'chats',
+    dev: chatsStat.dev,
+    ino: chatsStat.ino,
+    mtimeNs: chatsStat.mtimeNs,
+    ctimeNs: chatsStat.ctimeNs,
+    verifiedAtMonoNs: same
+      ? previousChatsEntry.verifiedAtMonoNs
+      : process.hrtime.bigint(),
+    settled,
+    runtimeFiles,
+  });
+  return { files: runtimeFiles, unreadable: false };
+}
+
+async function syncRuntimeBaseSnapshot(
   runtimeBase: string,
-  sessionId: string,
-): Promise<RuntimeStatusState> {
-  const projectsDir = path.join(runtimeBase, 'projects');
+  seededChatsDirs?: ReadonlyMap<string, readonly string[]>,
+): Promise<RuntimeBaseSnapshot> {
+  const resolvedBase = canonicalRuntimeBaseDir(runtimeBase);
+  const projectsDir = path.join(resolvedBase, 'projects');
   let entries: Array<import('node:fs').Dirent>;
   try {
     entries = await fs.readdir(projectsDir, { withFileTypes: true });
   } catch (error) {
+    runtimeBaseDirCache.delete(resolvedBase);
     if (isNodeError(error) && error.code === 'ENOENT') {
-      return 'missing';
+      return { pathsBySessionKey: new Map(), hasUnreadableDir: false };
     }
     throw error;
   }
 
-  let sawDeadRuntimeStatus = false;
-  let sawUnknownRuntimeStatus = false;
+  const projectNames: string[] = [];
+  const presentNames = new Set<string>();
   for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue;
     }
-    const statusPath = path.join(
-      projectsDir,
-      entry.name,
-      'chats',
-      `${sessionId}.runtime.json`,
-    );
+    projectNames.push(entry.name);
+    presentNames.add(entry.name);
+  }
+
+  const baseCache = getOrCreateRuntimeBaseCache(resolvedBase);
+  for (const cachedName of baseCache.entries.keys()) {
+    if (!presentNames.has(cachedName)) {
+      baseCache.entries.delete(cachedName);
+    }
+  }
+
+  const results = new Array<{
+    files: readonly string[];
+    unreadable: boolean;
+  }>(projectNames.length);
+  let cursor = 0;
+  const workerCount = Math.min(
+    RUNTIME_BASE_SCAN_CONCURRENCY,
+    projectNames.length,
+  );
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < projectNames.length) {
+        const index = cursor++;
+        const projectName = projectNames[index]!;
+        const seeded = seededChatsDirs?.get(
+          path.resolve(projectsDir, projectName, 'chats'),
+        );
+        if (seeded !== undefined) {
+          results[index] = {
+            files: seeded
+              .filter((name) => name.endsWith(RUNTIME_STATUS_SUFFIX))
+              .sort(),
+            unreadable: false,
+          };
+          continue;
+        }
+        results[index] = await refreshProjectRuntimeEntry(
+          projectsDir,
+          projectName,
+          baseCache,
+        );
+      }
+    }),
+  );
+
+  const pathsBySessionKey = new Map<string, string[]>();
+  let hasUnreadableDir = false;
+  for (let i = 0; i < projectNames.length; i++) {
+    const result = results[i];
+    if (!result) continue;
+    if (result.unreadable) {
+      hasUnreadableDir = true;
+    }
+    if (result.files.length === 0) continue;
+    const chatsDir = path.join(projectsDir, projectNames[i]!, 'chats');
+    for (const fileName of result.files) {
+      const id = fileName.slice(0, -RUNTIME_STATUS_SUFFIX.length);
+      if (!id) continue;
+      const key = runtimeSessionLookupKey(id);
+      let list = pathsBySessionKey.get(key);
+      if (!list) {
+        list = [];
+        pathsBySessionKey.set(key, list);
+      }
+      list.push(path.join(chatsDir, fileName));
+    }
+  }
+
+  return { pathsBySessionKey, hasUnreadableDir };
+}
+
+async function getRuntimeStatusStateInBase(
+  runtimeBase: string,
+  sessionId: string,
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
+): Promise<RuntimeStatusState> {
+  const resolvedBase = path.resolve(runtimeBase);
+  const snapshot = runtimeBaseIndex
+    ? await runtimeBaseIndex.getBaseSnapshot(resolvedBase)
+    : await syncRuntimeBaseSnapshot(resolvedBase);
+
+  let sawDeadRuntimeStatus = false;
+  let sawUnknownRuntimeStatus = snapshot.hasUnreadableDir;
+  const matchedPaths =
+    snapshot.pathsBySessionKey.get(runtimeSessionLookupKey(sessionId)) ?? [];
+  for (const statusPath of matchedPaths) {
     const statusState = await getRuntimeStatusPathState(statusPath, sessionId);
     if (statusState === 'active') {
       return 'active';
@@ -799,13 +1257,20 @@ type RuntimeStatusScanResult = 'active' | 'dead' | 'unknown' | 'not-found';
 async function scanRuntimeStatusUnderRoots(
   roots: readonly string[],
   sessionId: string,
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
 ): Promise<RuntimeStatusScanResult> {
   const seen = new Set<string>();
   const state = { dirs: 0 };
   let sawDeadRuntimeStatus = false;
   let sawUnknownRuntimeStatus = false;
   for (const root of roots) {
-    const result = await scanRuntimeStatusDir(root, sessionId, seen, state);
+    const result = await scanRuntimeStatusDir(
+      root,
+      sessionId,
+      seen,
+      state,
+      runtimeBaseIndex,
+    );
     if (result === 'active') {
       return result;
     }
@@ -821,6 +1286,7 @@ async function scanRuntimeStatusDir(
   sessionId: string,
   seen: Set<string>,
   state: { dirs: number },
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
 ): Promise<RuntimeStatusScanResult> {
   if (state.dirs >= RUNTIME_STATUS_SCAN_MAX_DIRS) {
     return 'unknown';
@@ -851,7 +1317,11 @@ async function scanRuntimeStatusDir(
     }
     const child = path.join(dir, entry.name);
     if (entry.name === 'projects') {
-      const baseState = await getRuntimeStatusStateInBase(dir, sessionId);
+      const baseState = await getRuntimeStatusStateInBase(
+        dir,
+        sessionId,
+        runtimeBaseIndex,
+      );
       if (baseState === 'active') {
         return 'active';
       }
@@ -862,7 +1332,13 @@ async function scanRuntimeStatusDir(
     if (shouldSkipRuntimeStatusScanDir(entry.name, dir)) {
       continue;
     }
-    const result = await scanRuntimeStatusDir(child, sessionId, seen, state);
+    const result = await scanRuntimeStatusDir(
+      child,
+      sessionId,
+      seen,
+      state,
+      runtimeBaseIndex,
+    );
     if (result === 'active') return 'active';
     sawDeadRuntimeStatus ||= result === 'dead';
     sawUnknownRuntimeStatus ||= result === 'unknown';
@@ -883,11 +1359,19 @@ async function getRuntimeStatusPathState(
   statusPath: string,
   sessionId: string,
 ): Promise<RuntimeStatusState> {
+  try {
+    await fs.lstat(statusPath);
+  } catch (error) {
+    return isNodeError(error) && error.code === 'ENOENT'
+      ? 'missing'
+      : 'unknown';
+  }
   const status = await readRuntimeStatus(statusPath);
   if (!status) {
-    // Distinguish genuine absence (ENOENT) from an unreadable, corrupt, or
-    // newer-schema record so callers that allow work on 'missing' stay
-    // fail-closed whenever a record file exists or cannot be inspected.
+    // Distinguish genuine absence (ENOENT from a concurrent unlink) from an
+    // unreadable, corrupt, or newer-schema record so callers that allow work
+    // on 'missing' stay fail-closed whenever a record file exists or cannot
+    // be inspected.
     try {
       await fs.lstat(statusPath);
       return 'unknown';
@@ -1014,6 +1498,7 @@ export async function restoreWorktreeContext(
   sidecarPath: string,
   onWarn?: (error: unknown) => void,
   expectedSessionId?: string,
+  worktreeRoot?: string,
 ): Promise<WorktreeRestoreResult> {
   let session: WorktreeSession | null = null;
   try {
@@ -1067,37 +1552,144 @@ export async function restoreWorktreeContext(
   }
 
   // Structural sanity check: the worktreePath MUST live under
-  // `<originalCwd>/.qwen/worktrees/`. Schema validation (readWorktreeSession)
-  // already ensures the fields are strings, but a manually-edited or
-  // copy-pasted sidecar could still point worktreePath at an arbitrary
-  // existing directory — the model would then be directed to operate
-  // there. Restrict to the Qwen-managed worktrees subtree so a
-  // tampered sidecar can't redirect file operations to /etc, ~/, etc.
+  // `<originalCwd>/<worktree.root>` (default `<originalCwd>/.qwen/worktrees`).
+  // Schema validation (readWorktreeSession) already ensures the fields are
+  // strings, but a manually-edited or copy-pasted sidecar could still point
+  // worktreePath at an arbitrary existing directory — the model would then be
+  // directed to operate there. Restrict to the Qwen-managed worktrees subtree
+  // so a tampered sidecar can't redirect file operations to /etc, ~/, etc.
   // (PR #4174 review #3256839787.)
+  let parsedRoot: ParsedWorktreeRoot;
+  try {
+    parsedRoot = parseWorktreeRoot(worktreeRoot);
+  } catch (error) {
+    // An invalid worktree.root setting must not destroy a valid sidecar, and
+    // the refusal must surface visibly (WorktreeRestoreRefusedError) rather
+    // than disappearing into debug logs.
+    const reason = error instanceof Error ? error.message : String(error);
+    onWarn?.(
+      new WorktreeRestoreRefusedError(
+        `Cannot restore worktree "${session.slug}" because worktree.root is invalid (${reason}); the sidecar was preserved.`,
+        { cause: error },
+      ),
+    );
+    return { contextMessage: null, session: null };
+  }
   const hasParentTraversalSegment = (value: string) =>
     value.split(/[/\\]/).includes('..');
-  const expectedParent = path.join(session.originalCwd, '.qwen', 'worktrees');
+  const expectedParent = path.join(session.originalCwd, ...parsedRoot.segments);
   const foldsCase =
     process.platform === 'win32' || process.platform === 'darwin';
   const normalizeForContainment = (value: string) =>
     foldsCase ? value.toLowerCase() : value;
+  let rootContainmentError: unknown;
+  if (
+    path.isAbsolute(session.originalCwd) &&
+    !hasParentTraversalSegment(session.originalCwd)
+  ) {
+    try {
+      assertWorktreeRootContainmentSync(
+        session.originalCwd,
+        expectedParent,
+        parsedRoot,
+        path.join(session.originalCwd, '.git'),
+      );
+    } catch (error) {
+      rootContainmentError = error;
+    }
+  }
+  const isStrictlyInsideDir = (candidate: string, parent: string): boolean => {
+    const rel = path.relative(parent, candidate);
+    return (
+      rel.length > 0 &&
+      rel !== '..' &&
+      !rel.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(rel)
+    );
+  };
   const realExpectedParent = normalizeForContainment(
     resolveExistingOrAncestor(expectedParent),
   );
   const realWorktree = normalizeForContainment(
     resolveExistingOrAncestor(session.worktreePath),
   );
-  const relWorktree = path.relative(realExpectedParent, realWorktree);
-  const isContained =
+  const pathsWellFormed =
     path.isAbsolute(session.originalCwd) &&
     path.isAbsolute(session.worktreePath) &&
     !hasParentTraversalSegment(session.originalCwd) &&
-    !hasParentTraversalSegment(session.worktreePath) &&
-    relWorktree.length > 0 &&
-    relWorktree !== '..' &&
-    !relWorktree.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relWorktree);
+    !hasParentTraversalSegment(session.worktreePath);
+  const isContained =
+    rootContainmentError === undefined &&
+    pathsWellFormed &&
+    isStrictlyInsideDir(realWorktree, realExpectedParent);
   if (!isContained) {
+    if (rootContainmentError !== undefined) {
+      // Containment failed because the configured worktree root itself is
+      // unsafe (e.g. symlink escaping the repo) — refuse visibly without
+      // destroying the sidecar.
+      const reason =
+        rootContainmentError instanceof Error
+          ? rootContainmentError.message
+          : String(rootContainmentError);
+      onWarn?.(
+        new WorktreeRestoreRefusedError(
+          `Cannot restore worktree "${session.slug}" because worktree.root failed containment (${reason}); the sidecar was preserved.`,
+          { cause: rootContainmentError },
+        ),
+      );
+      return { contextMessage: null, session: null };
+    }
+    // Check whether the sidecar belongs to a previous managed root (the
+    // default `.qwen/worktrees` or a real linked git worktree inside
+    // `originalCwd`). Changing `worktree.root` must fail closed WITHOUT
+    // destroying the sidecar so reverting `worktree.root` can still recover
+    // the binding.
+    let fromPriorManagedRoot = false;
+    if (pathsWellFormed) {
+      if (!parsedRoot.isDefault) {
+        const defaultParent = path.join(
+          session.originalCwd,
+          ...DEFAULT_WORKTREE_ROOT_SEGMENTS,
+        );
+        const realDefaultParent = normalizeForContainment(
+          resolveExistingOrAncestor(defaultParent),
+        );
+        if (isStrictlyInsideDir(realWorktree, realDefaultParent)) {
+          fromPriorManagedRoot = true;
+        }
+      }
+      if (!fromPriorManagedRoot) {
+        try {
+          const realOrig = normalizeForContainment(
+            resolveExistingOrAncestor(session.originalCwd),
+          );
+          const realGitDir = normalizeForContainment(
+            resolveExistingOrAncestor(path.join(session.originalCwd, '.git')),
+          );
+          const wtGitStat = nodeFs.lstatSync(
+            path.join(session.worktreePath, '.git'),
+          );
+          if (
+            wtGitStat.isFile() &&
+            isStrictlyInsideDir(realWorktree, realOrig) &&
+            !isStrictlyInsideDir(realWorktree, realGitDir) &&
+            realWorktree !== realGitDir
+          ) {
+            fromPriorManagedRoot = true;
+          }
+        } catch {
+          // Not an existing linked worktree under originalCwd.
+        }
+      }
+    }
+    if (fromPriorManagedRoot) {
+      onWarn?.(
+        new WorktreeRestoreRefusedError(
+          `Worktree "${session.slug}" at ${session.worktreePath} is outside the configured worktree.root "${parsedRoot.normalized}"; the sidecar was preserved. Revert worktree.root or remove the checkout manually.`,
+        ),
+      );
+      return { contextMessage: null, session: null };
+    }
     onWarn?.(
       new Error(
         `worktreePath ${session.worktreePath} is outside ${expectedParent}; ` +

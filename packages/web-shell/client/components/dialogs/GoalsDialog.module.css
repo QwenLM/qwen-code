@@ -6,7 +6,10 @@
 }
 
 .intro {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--muted-foreground);
 }
@@ -20,7 +23,10 @@
 }
 
 .count {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
@@ -28,6 +34,7 @@
 .toolbarActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -36,7 +43,10 @@
   appearance: none;
   border-radius: 8px;
   padding: 6px 14px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   border: 1px solid var(--border);
@@ -94,14 +104,17 @@
    dialogs sit side by side in the same sidebar and a field label is secondary
    text in both. */
 .fieldLabel {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--muted-foreground);
 }
 
 .required {
   color: var(--error-color);
-  margin-left: 2px;
+  margin-inline-start: 2px;
 }
 
 .textarea {
@@ -111,7 +124,10 @@
   border-radius: 8px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-family: inherit;
   padding: 8px 10px;
   resize: vertical;
@@ -129,7 +145,10 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   background: var(--background);
   color: var(--foreground);
   font-family: inherit;
@@ -141,21 +160,30 @@
 }
 
 .formHint {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--muted-foreground);
 }
 
 .formError,
 .loadError {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--error-color);
 }
 
 /* The list is incomplete because some sessions could not be probed — distinct
  * from a hard load error, which shows no list at all. */
 .degraded {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -174,7 +202,10 @@
   padding: 32px 16px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .list {
@@ -200,29 +231,84 @@
   gap: 10px;
 }
 
-/* Idle: the goal is registered but its session is between turns. Running: the
- * loop is mid-turn right now. */
-.statusDot {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted-foreground);
+.cardHeader,
+.cardMenu {
+  flex-wrap: wrap;
 }
-
-.statusDotRunning {
-  background: var(--agent-blue-500);
+.cardHeader .cardMenu {
+  margin-inline-start: auto;
+  flex-shrink: 1;
+}
+.cardMenuContent {
+  width: max-content;
+  min-width: 8rem;
+}
+.cardMenuContent [data-slot='dropdown-menu-item'] {
+  gap: 6px;
+}
+.hint {
+  color: var(--status-attention-fg);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+}
+.budgetRow[data-usage='warning'] {
+  --usage-color: var(--status-attention-fg);
+}
+.budgetRow[data-usage='critical'] {
+  --usage-color: var(--error-color);
+}
+.budgetRow[data-usage] .budgetFill {
+  background: var(--usage-color);
+}
+.budgetRow[data-usage] .budgetValue {
+  color: var(--usage-color);
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  .card .iconAction {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .cardMenuContent [data-slot='dropdown-menu-item'] {
+    min-height: 44px;
+  }
+}
+@media (max-width: 520px) {
+  .card .budgetRow {
+    flex-wrap: wrap;
+  }
+  .card .budgetTrack {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .card .budgetValue {
+    flex-shrink: 1;
+    margin-inline-start: auto;
+  }
+  .card .sessionLink {
+    max-width: 100%;
+  }
 }
 
 .cardTitle {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cardTitle[data-expanded='false'] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .cardMenu {
@@ -239,12 +325,18 @@
   color: var(--muted-foreground);
   cursor: pointer;
   border-radius: 6px;
-  width: 26px;
-  height: 26px;
-  font-size: 12px;
+  min-width: calc(26px * var(--web-shell-font-scale, 1));
+  min-height: calc(26px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
 }
 
 .iconAction:hover:not(:disabled) {
@@ -275,7 +367,10 @@
 }
 
 .cardReason {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--muted-foreground);
   display: -webkit-box;
@@ -301,7 +396,10 @@
 .statusPill {
   display: inline-flex;
   align-items: center;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--foreground);
   background: var(--muted);
@@ -345,7 +443,10 @@
    basis would clip the longer ru strings. */
 .budgetLabel {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -384,13 +485,19 @@
 
 .budgetValue {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
 
 .meta {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -402,9 +509,12 @@
   background: transparent;
   border: none;
   padding: 0;
-  margin-left: auto;
+  margin-inline-start: auto;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--agent-blue-500);
   cursor: pointer;

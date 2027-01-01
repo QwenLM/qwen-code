@@ -4,55 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo } from 'react';
 import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
-import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
+import { isShellResultDisplay } from '../../utils/shell-result-display';
 import type { ACPToolCall } from '../../adapters/types';
 import {
   extractText,
+  getExecSource,
   isShellToolName,
   MAX_TOOL_PAYLOAD_LENGTH,
   sanitizeControlChars,
   stringifyValue,
   truncateText,
 } from '../messages/toolFormatting';
-import { extractDiff, fencedCodeBlock } from '../messages/ToolGroup';
-import { Markdown } from '../messages/Markdown';
+import { extractDiff } from '../messages/ToolGroup';
 import { parseShellLiveOutput } from '../messages/tools/shellLiveOutput';
-import styles from './tool-call-content.module.css';
 
 /** The longest stretch of one argument or result put in the DOM by default. */
 export const MAX_DETAIL_LENGTH = MAX_TOOL_PAYLOAD_LENGTH;
 
 export { stringifyValue };
+export { ToolCallDetail } from './tool-call-detail';
 
 const EDIT_TOOL = /^(edit|editfile|write|write_file|writefile)$/;
-
-/** Valid JSON renders as a code block; anything else stays plain text. */
-export function ToolCallDetail({
-  text,
-  limit = MAX_DETAIL_LENGTH,
-}: {
-  text: string;
-  limit?: number;
-}) {
-  const json = useMemo(() => {
-    try {
-      JSON.parse(text);
-      return text;
-    } catch {
-      return undefined;
-    }
-  }, [text]);
-  const displayed = truncateText(json ?? text, limit);
-  return json !== undefined ? (
-    <div className={styles.json}>
-      <Markdown content={fencedCodeBlock('json', displayed)} />
-    </div>
-  ) : (
-    <pre className={styles.detailBody}>{displayed}</pre>
-  );
-}
 
 export function shellDetails(tool: ACPToolCall) {
   const raw = tool.rawOutput;
@@ -108,7 +81,8 @@ export function shellDetails(tool: ACPToolCall) {
 
 /**
  * What a tool call's arguments and result read as: a shell call as its command
- * and output, an edit or write as its diff, anything else as recorded.
+ * and output, an edit or write as its diff, an exec call as its JavaScript
+ * source, anything else as recorded.
  */
 export function toolCallContent(
   tool: ACPToolCall,
@@ -118,10 +92,13 @@ export function toolCallContent(
     ? extractDiff(tool)
     : '';
   const shell = isShellToolName(tool.toolName) ? shellDetails(tool) : undefined;
+  const execSource = getExecSource(tool);
   return {
     diff,
     shell,
-    argumentsText: shell ? shell.command : stringifyValue(block.rawInput),
+    argumentsText:
+      execSource ?? (shell ? shell.command : stringifyValue(block.rawInput)),
+    argumentsLanguage: execSource !== undefined ? 'javascript' : undefined,
     resultText: diff
       ? ''
       : shell

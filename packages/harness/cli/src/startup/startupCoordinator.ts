@@ -13,7 +13,7 @@ import {
   startDeferredStartupCleanup,
 } from '../utils/deferredStartupTasks.js';
 import {
-  runAfterAuthAttemptStartup as runAfterAuthAttemptStartupLifecycle,
+  flushStartupMetrics as flushStartupMetricsLifecycle,
   runAfterConfigInitializedStartup as runAfterConfigInitializedStartupLifecycle,
 } from '../core/startupLifecycle.js';
 import type { StartupCleanupPhase, StartupPolicy } from './startupPolicy.js';
@@ -61,16 +61,18 @@ export class StartupCoordinator {
     });
   }
 
-  async runAfterAuthAttemptStartup(config: Config): Promise<void> {
-    await runAfterAuthAttemptStartupLifecycle(config);
-  }
-
   async runAfterConfigInitializedStartup(config: Config): Promise<boolean> {
     return runAfterConfigInitializedStartupLifecycle(config);
+  }
+
+  async flushStartupMetrics(
+    config: Config,
+  ): Promise<boolean> {
+    return flushStartupMetricsLifecycle(config);
   }
 }
 
 export {
-  runAfterAuthAttemptStartupLifecycle as runAfterAuthAttemptStartup,
+  flushStartupMetricsLifecycle as flushStartupMetrics,
   runAfterConfigInitializedStartupLifecycle as runAfterConfigInitializedStartup,
 };

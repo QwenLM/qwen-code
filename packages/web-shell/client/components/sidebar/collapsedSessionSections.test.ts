@@ -2,8 +2,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   COLLAPSED_SESSION_SECTIONS_STORAGE_KEY,
+  EXPANDED_WORKING_SECTIONS_STORAGE_KEY,
+  isSessionSectionExpanded,
+  readWorkingSectionExpanded,
   readWorkspaceCollapsedGroupIds,
   replaceOwnedCollapsedSessionSectionIds,
+  toggleSessionSectionId,
+  writeWorkingSectionExpanded,
   writeWorkspaceCollapsedGroupIds,
 } from './collapsedSessionSections';
 
@@ -62,5 +67,51 @@ describe('collapsedSessionSections helpers', () => {
       'ws:ws-1|ungrouped',
       'ws:ws-2|group:group-b',
     ]);
+  });
+
+  it('starts scheduled tasks collapsed and other sections expanded', () => {
+    const task = 'scheduled-task:task-1';
+    let ids = new Set<string>();
+    expect(isSessionSectionExpanded(ids, task)).toBe(false);
+    expect(isSessionSectionExpanded(ids, 'recent')).toBe(true);
+
+    ids = toggleSessionSectionId(toggleSessionSectionId(ids, task), 'recent');
+    writeWorkspaceCollapsedGroupIds('ws-1', ids);
+    ids = readWorkspaceCollapsedGroupIds('ws-1');
+    expect(isSessionSectionExpanded(ids, task)).toBe(true);
+    expect(isSessionSectionExpanded(ids, 'recent')).toBe(false);
+
+    ids = toggleSessionSectionId(toggleSessionSectionId(ids, task), 'recent');
+    expect(ids).toEqual(new Set());
+  });
+
+  it('keeps a scheduled task collapsed by an earlier version collapsed', () => {
+    const task = 'scheduled-task:task-1';
+    const ids = new Set([task]);
+    expect(isSessionSectionExpanded(ids, task)).toBe(false);
+    expect(
+      isSessionSectionExpanded(toggleSessionSectionId(ids, task), task),
+    ).toBe(true);
+  });
+
+  it('defaults working folds to collapsed and persists per-scope expansion without clobbering siblings', () => {
+    expect(readWorkingSectionExpanded('ws:alpha')).toBe(false);
+    expect(readWorkingSectionExpanded('recent')).toBe(false);
+
+    writeWorkingSectionExpanded('ws:alpha', true);
+    writeWorkingSectionExpanded('recent', true);
+    expect(readWorkingSectionExpanded('ws:alpha')).toBe(true);
+    expect(readWorkingSectionExpanded('recent')).toBe(true);
+    expect(readWorkingSectionExpanded('ws:beta')).toBe(false);
+
+    writeWorkingSectionExpanded('ws:alpha', false);
+    expect(readWorkingSectionExpanded('ws:alpha')).toBe(false);
+    expect(readWorkingSectionExpanded('recent')).toBe(true);
+    expect(
+      JSON.parse(
+        window.localStorage.getItem(EXPANDED_WORKING_SECTIONS_STORAGE_KEY) ??
+          '[]',
+      ),
+    ).toEqual(['recent']);
   });
 });

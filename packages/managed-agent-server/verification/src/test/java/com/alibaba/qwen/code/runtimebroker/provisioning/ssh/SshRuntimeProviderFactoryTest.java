@@ -90,15 +90,18 @@ class SshRuntimeProviderFactoryTest {
     }
 
     @Test
-    void rejectsSshOnlyLocalRecoveryAndSessionCreateWarm() {
+    void rejectsSshOnlyLocalRecovery() {
         var settings = settings();
         var factory = new SshRuntimeProviderFactory();
         settings.getRuntimeBroker().setTrustedLocalRebootRecovery(true);
         assertThatThrownBy(() -> factory.validate(settings)).isInstanceOf(IllegalStateException.class);
-        settings.getRuntimeBroker().setTrustedLocalRebootRecovery(false);
-        settings.getRuntimeBroker().setSessionCreateWarm(true);
-        assertThatThrownBy(() -> factory.validate(settings))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("Session-create warm");
+    }
+
+    @Test
+    void allowsSessionWorktreesInSshOnlyMode() {
+        var settings = settings();
+        settings.getRuntimeBroker().setSessionWorktreesEnabled(true);
+        new SshRuntimeProviderFactory().validate(settings);
     }
 
     private static ManagedAgentProperties settings() {

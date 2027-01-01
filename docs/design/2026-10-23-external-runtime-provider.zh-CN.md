@@ -18,11 +18,13 @@ Issue：https://github.com/QwenLM/qwen-code/issues/15247
 
 Broker 在配置的 provider URL 下相对请求 `provision` 和 `observe`，使用 POST、provider Bearer 凭据、JSON 请求及响应头、`Cache-Control: no-store`。不跟随重定向，请求和响应各限制 64 KiB；成功必须返回 HTTP 200 和 `protocolVersion: 1`。网络错误、超时、408、429、5xx 可重试，但不证明资源消失，也不允许替换原 worker。错误消息不透出 provider 响应体。远程服务应使用 HTTPS，仅允许受信控制面访问。
 
-`provision` 请求包含 `protocolVersion`、`provisionRequestId`、`identity`、`scope`、`boot` 和固定逻辑 `handle: {requestId: provisionRequestId}`。Broker 在首次 HTTP 请求之前先持久化该 handle：ensureResource 不进行远程操作，provision 才发出幂等请求。scope 包含租户、Workspace ID/generation、worker 内 cwd、隔离类型和隔离键。boot 原样使用现有封闭的 v1 协议，携带 Broker 生成的 runtime/incarnation、lease/epoch/token、capability digest 等字段，不得记录到日志。
+`provision` 请求包含 `protocolVersion`、`provisionRequestId`、`identity`、`scope`、`boot`、固定逻辑 `handle: {requestId: provisionRequestId}` 和 `workerVersion`。Broker 在首次 HTTP 请求之前先持久化该 handle：ensureResource 不进行远程操作，provision 才发出幂等请求。scope 包含租户、Workspace ID/generation、worker 内 cwd、隔离类型和隔离键。boot 原样使用现有封闭的 v1 协议，携带 Broker 生成的 runtime/incarnation、lease/epoch/token、capability digest 等字段，不得记录到日志。
+
+`workerVersion` 是 Broker 构建产物的 Maven 版本。Managed runtime 发布流程会把它设为 CLI 发布版本（例如 `0.29.7`），因此 provider 可以按同一版本启动 worker（镜像标签或 CLI 包），而不是用 `latest` 或单独配置的版本。其他构建如果没有用同样方式设置版本，就保留源码占位版本 `0.1.0-alpha`；它不对应任何发布，这类 worker 应按源码 revision 固定。它不计入 `identity`：Broker 升级后重试的 provision 可能带着比原 worker 更新的版本，provider 仍返回原 worker。只有 `provision` 携带该字段，因为 `observe` 和 `reattach` 都不会启动 worker。
 
 适配服务必须持久化按 provisionRequestId 去重的结果，并绑定 identity；请求 ID 相同但 identity 不一致时必须拒绝（不能返回原资源）。相同请求只能指向原物理资源，丢失响应或原 worker 消失后不能悄悄新建替代者。响应为 `{protocolVersion:1,handle:{requestId:provisionRequestId},endpoint?:"https://worker.example/"}`。实际 sandbox ID 只保存在适配器的不可变资源记录中；物理 ID 和凭据都不作为 handle 返回。Broker 保存带 providerId、requestId、identity 的封装，拒绝返回不同逻辑 handle 的响应。identity 是 providerId、隔离键及去掉 token 的 boot 的规范 JSON SHA-256。这样首次 HTTP 响应丢失时 Broker 仍有已保存的 handle，可以重试同一幂等请求。
 
-`observe` 请求包含版本、请求 ID、identity 和原 handle，必须只读，且必须校验原物理 handle 完全一致。响应为 `RUNNING`（必须有 worker HTTP(S) origin）、`STARTING` 或 `UNKNOWN`。`GONE` 会阻止接管，不会触发自动替换。Broker 会独立向 worker 执行身份认证，provider 报告 RUNNING 不等于 worker 身份已验证。
+`observe` 请求包含版本、请求 ID、identity 和原 handle，必须只读，且必须校验原物理 handle 完全一致。响应为 `RUNNING`（必须有 worker HTTP(S) origin）、`STARTING` 或 `UNKNOWN`。`GONE` 会阻止接管，不会触发自动替换；只有使用持久存储的共享 Workspace，并且附带[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)时，才能更换 Worker。Broker 会独立向 worker 执行身份认证，provider 报告 RUNNING 不等于 worker 身份已验证。
 
 **没有 release HTTP 接口。** Broker 在并发竞争失败或认证失败时也可能调用 release，因此它不能授权杀死另一持有者正在使用的 worker。自动关闭与恢复必须另行定义带所有权约束的停止协议和持久化停止证明。TTL 到期属于资源丢失，不属于干净停止证明。
 
@@ -47,7 +49,7 @@ Preflight 仅验证配置，不证明网络连通、worker 身份或 Hosted 工�
 3. `WorkspaceRuntimeTransport` 在 claim 前验证外部存储，再安装 context 和激活；结果不确定时保留所有权。不能大范围绕过现有的 local/SSH/CSI 分支。
 4. CLI worker 增加明确的远程 managed container 启动路径。当前 container 模式拒绝普通 boot-v2。worker 和控制面都必须验证预期存储身份，保留路径范围与进程所有权检查。
 5. 前台 shell 需要 worker 可访问的中心 publication/capture 地址和相应控制限制。文件浏览、MCP、本地目录导入、子 Workspace、快照、迁移，未实现前继续拒绝。
-6. 声称自动关闭或恢复前，必须定义针对原 worker 的 stopDrained 证明。release、探测失败、GONE 或沙箱过期均不足以释放存储持有者。
+6. 声称自动关闭或恢复前，必须定义针对原 worker 的 stopDrained 证明。release、探测失败、GONE 或沙箱过期均不足以释放存储持有者。对持久存储上的共享 Workspace，provider 的[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)是单独的声明，足以释放。
 7. 完全动态创建 Workspace 还需要持久、幂等的存储分配与注册操作，然后创建 Workspace 和权限；provision 时创建沙箱本身不完成这个生命周期。
 
 Aone SDK、分配、入口地址、挂载和进程监管留在独立适配服务。通用实现不要求 Kubernetes 或 SSH。

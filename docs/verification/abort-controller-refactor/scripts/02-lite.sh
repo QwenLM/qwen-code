@@ -9,7 +9,7 @@ mkdir -p "$(dirname "$LOG")"
 NODE_OPTIONS=--trace-warnings node "$WT/packages/cli/dist/index.js" \
   --prompt "Reply with exactly 'OK' and nothing else." > "$LOG" 2>&1 &
 PID=$!
-for i in $(seq 1 90); do
+for _ in $(seq 1 90); do
   if ! kill -0 $PID 2>/dev/null; then break; fi
   sleep 1
 done

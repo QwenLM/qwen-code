@@ -12,13 +12,14 @@
 // push that touches a migration, and on a schedule. It reads each open PR's
 // changed paths from the API — no PR code is fetched — and sets a commit
 // status on every PR head that adds a migration: failure when a version it
-// adds is taken in the merge result, success otherwise, naming the other open
-// PRs that claim the same version, so the second of them turns red as soon as
-// the first one lands. A PR whose file list could not be read in full gets
-// error unless the files read already collide. A head that already carries
-// the status is re-evaluated even when it no longer adds a migration, so a
-// stale failure is cleared; a head whose status already says the same is
-// left alone, so a schedule does not pile statuses onto it.
+// adds is taken in the merge result or when it adds a migration outside
+// db/managed-schema (which Flyway ignores at runtime), success otherwise,
+// naming the other open PRs that claim the same version, so the second of
+// them turns red as soon as the first one lands. A PR whose file list could
+// not be read in full gets error unless the files read already fail. A head
+// that already carries the status is re-evaluated even when it no longer adds
+// a migration, so a stale failure is cleared; a head whose status already
+// says the same is left alone, so a schedule does not pile statuses onto it.
 
 import { appendFileSync, existsSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
@@ -27,6 +28,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   LOCATIONS,
+  MIGRATION_SOURCES,
   isMigrationFile,
   migrationFiles,
   migrationVersion,
@@ -97,6 +99,18 @@ const isTracked = (modules, file) =>
     ),
   );
 
+// Migration-shaped files inside a watched module's source roots but outside
+// the active Flyway locations (including the retired db/migration roots).
+const isMisplaced = (modules, file) =>
+  !isTracked(modules, file) &&
+  modules.some((module) =>
+    MIGRATION_SOURCES.some(
+      (source) =>
+        file.startsWith(`${[module, ...source.root].join('/')}/`) &&
+        isMigrationFile(path.posix.basename(file), source.suffix),
+    ),
+  );
+
 // Repository-relative paths, the same shape as the API's PR file paths.
 export function mainMigrations(root, modules) {
   for (const module of modules) {
@@ -135,20 +149,25 @@ async function openPullRequests(repo, gh) {
   do {
     const page = (await query(PRS_QUERY, { cursor })).pullRequests;
     for (const pr of page.nodes) {
-      const files = [...pr.files.nodes];
-      let next = pr.files.pageInfo;
-      while (next.hasNextPage && budget > 0) {
+      const files = pr.files ? [...pr.files.nodes] : [];
+      let next = pr.files?.pageInfo;
+      let truncated = !pr.files;
+      while (next?.hasNextPage && budget > 0) {
         budget -= 1;
         const more = (
           await query(FILES_QUERY, {
             number: pr.number,
             cursor: next.endCursor,
           })
-        ).pullRequest.files;
+        ).pullRequest?.files;
+        if (!more) {
+          truncated = true;
+          break;
+        }
         files.push(...more.nodes);
         next = more.pageInfo;
       }
-      if (next.hasNextPage) exhausted = true;
+      if (!truncated && next?.hasNextPage) exhausted = true;
       // The last commit has always been the head. If it ever is not, the
       // head reads as carrying no status and is written on every run.
       const head = pr.commits.nodes[0]?.commit;
@@ -156,8 +175,8 @@ async function openPullRequests(repo, gh) {
       prs.push({
         number: pr.number,
         sha: pr.headRefOid,
-        // Past the page budget, or the API's 3000-file cap.
-        incomplete: files.length < pr.changedFiles,
+        // Past the page budget, or the API cut the file list short.
+        incomplete: truncated || files.length < pr.changedFiles,
         current: current && {
           state: current.state.toLowerCase(),
           description: current.description,
@@ -179,22 +198,33 @@ function evaluate(modules, mainFiles, prs) {
   const claims = prs.map((pr) => {
     // Old PR heads still expose the retired roots; normalize only their
     // metadata so existing migrations compare as the same classpath resource.
-    const touched = pr.files
-      .map((file) => ({
-        ...file,
-        path: relocated
-          ? file.path
-              .replace(
-                /^packages\/sdk-java\/(?:managed-agent-server|runtime-broker)\/src\//,
-                `${currentModule}/src/`,
-              )
-              .replace(
-                /^packages\/managed-agent-server\/src\/main\/resources\/db\/managed-schema\//,
-                `${currentModule}/persistence/src/main/resources/db/managed-schema/`,
-              )
-          : file.path,
-      }))
-      .filter((file) => isTracked(modules, file.path));
+    const normalizedFiles = pr.files.map((file) => ({
+      ...file,
+      path: relocated
+        ? file.path
+            .replace(
+              /^packages\/sdk-java\/(?:managed-agent-server|runtime-broker)\/src\//,
+              `${currentModule}/src/`,
+            )
+            .replace(
+              /^packages\/managed-agent-server\/src\/main\/resources\/db\/managed-schema\//,
+              `${currentModule}/persistence/src/main/resources/db/managed-schema/`,
+            )
+        : file.path,
+    }));
+    const touched = normalizedFiles.filter((file) =>
+      isTracked(modules, file.path),
+    );
+    const misplaced = [
+      ...new Set(
+        normalizedFiles
+          .filter(
+            (file) =>
+              file.changeType !== 'DELETED' && isMisplaced(modules, file.path),
+          )
+          .map((file) => file.path),
+      ),
+    ];
     const deleted = new Set(
       touched
         .filter((file) => file.changeType === 'DELETED')
@@ -215,6 +245,7 @@ function evaluate(modules, mainFiles, prs) {
         ]),
       ],
       added: kept.filter((file) => !onMain.has(file)),
+      misplaced,
     };
   });
   const claimedBy = new Map();
@@ -228,14 +259,18 @@ function evaluate(modules, mainFiles, prs) {
     }
   }
   return claims
-    .filter(({ pr, added }) => pr.incomplete || pr.current || added.length > 0)
-    .map(({ pr, merged, added }) => {
+    .filter(
+      ({ pr, added, misplaced }) =>
+        pr.incomplete || pr.current || added.length > 0 || misplaced.length > 0,
+    )
+    .map(({ pr, merged, added, misplaced }) => {
       const versions = [...new Set(added.map(versionOf))];
       return {
         number: pr.number,
         sha: pr.sha,
         incomplete: pr.incomplete,
         current: pr.current,
+        misplaced,
         collisions: versions
           .map((version) => ({
             version,
@@ -277,6 +312,16 @@ function statusFor(verdict) {
           `V${version} = ${files.map(nameOf).join(' + ')}`,
       )
       .join('; ')}`;
+    if (verdict.misplaced.length > 0) {
+      text += `; outside db/managed-schema: ${verdict.misplaced
+        .map(nameOf)
+        .join(', ')}`;
+    }
+  } else if (verdict.misplaced.length > 0) {
+    state = 'failure';
+    text = `Migration outside db/managed-schema: ${verdict.misplaced
+      .map(nameOf)
+      .join(', ')}`;
   } else if (verdict.incomplete) {
     state = 'error';
     text = 'Could not list every changed file, so not checked against main';

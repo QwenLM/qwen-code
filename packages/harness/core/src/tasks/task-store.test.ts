@@ -25,12 +25,12 @@ describe('TaskStore', () => {
     await fs.rm(rootDir, { recursive: true, force: true });
   });
 
-  it('persists attribution when a task is assigned to a new user turn', async () => {
+  it.each(['1', undefined])('任务持久化保留业务归属及可选版本（%s）', async (version) => {
     const businessInfo = {
-      version: '1',
+      ...(version !== undefined ? { version } : {}),
       id: 'first-turn',
       model_key: 'auto',
-      product: 'cli',
+      product: 'cli' as const,
     };
     const task = await store.createTask({
       subject: 'Work',

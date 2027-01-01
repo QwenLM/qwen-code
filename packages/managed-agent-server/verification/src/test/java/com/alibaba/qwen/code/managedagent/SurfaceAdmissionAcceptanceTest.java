@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketController;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
 import com.alibaba.qwen.code.managedagent.api.ToolPublicationController;
+import com.alibaba.qwen.code.managedagent.api.UserShellController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
@@ -23,7 +24,9 @@ import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
 import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
@@ -170,6 +173,8 @@ public class SurfaceAdmissionAcceptanceTest {
     private final AtomicInteger keys = new AtomicInteger();
     private String bound;
     private String legacy;
+    private String strangerOwned;
+    private String actorless;
     private String pendingAction;
     private String pendingActionPublic;
     private String pendingActionWeb;
@@ -232,6 +237,12 @@ public class SurfaceAdmissionAcceptanceTest {
                 StandardCharsets.UTF_8));
         bound = createSession(tenant, OWNER, true);
         legacy = createSession(tenant, OWNER, false);
+        // Exercise both an owned Session and a historical shared Session.
+        strangerOwned = createSession(tenant, STRANGER, false);
+        actorless = createLegacySession(tenant);
+        jdbc.update("UPDATE ma_session SET title = 'surface-search-probe'"
+                + " WHERE tenant_id = ? AND session_id IN (?, ?, ?, ?)",
+                tenant, bound, legacy, strangerOwned, actorless);
         pendingAction = insertAction(tenant, bound);
         // An accepted answer consumes its Action, and the accepted probe
         // parks an ACTION_RESPONSE operation nothing else may shadow: the
@@ -342,11 +353,18 @@ public class SurfaceAdmissionAcceptanceTest {
     }
 
     public static Stream<SurfaceRegistry> everyRoute() {
-        // The client-files MCP leg carries no tenant context by design: the
-        // relay credential is its only admission (probed in the rule-class
-        // matrix), so a cross-tenant principal is not a meaningful probe.
+        // The client-files MCP leg, the Harness work routes, and the
+        // cluster-wide internal ops routes carry no tenant context by design:
+        // their relay, Harness, or loopback operator credential is their only
+        // admission (probed in the rule-class matrix), so a cross-tenant
+        // principal is not a meaningful probe.
         return Stream.of(SurfaceRegistry.values())
-                .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP);
+                .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON
+                        && entry != SurfaceRegistry.INTERNAL_MANAGED_OPS_STATUS
+                        && !entry.template().startsWith("/internal/managed-ops/v1/"));
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -374,6 +392,14 @@ public class SurfaceAdmissionAcceptanceTest {
             belowReadAndBelowFamilyProbesFollowTheRuleClass(SurfaceRegistry entry)
                     throws Exception {
         switch (entry.ruleClass()) {
+            case ACP_ACTOR -> {
+                expect(entry, null, 401, "actor_required");
+                if (entry == SurfaceRegistry.WEBSHELL_ACP_TICKET) {
+                    expect(entry, READER, 200, null);
+                } else if (entry != SurfaceRegistry.PUBLIC_ACP_POST) {
+                    expect(entry, READER, 404, "acp_connection_not_found");
+                }
+            }
             case SIDE_QUERY_OPERATOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
@@ -390,6 +416,14 @@ public class SurfaceAdmissionAcceptanceTest {
                 }
             }
             case INTERNAL_SIDE_QUERY -> expect(entry, null, 404, "side_query_not_found");
+            case INTERNAL_SESSION_IMPORT -> {
+                expect(entry, null, 403, "import_credential_invalid");
+                expect(entry, WRONG_TOKEN, 403, "import_credential_invalid");
+            }
+            case SESSION_IMPORT_ACTOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 409, "session_import_disabled");
+            }
             case CLIENT_FILES_OPERATOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
@@ -405,9 +439,26 @@ public class SurfaceAdmissionAcceptanceTest {
                 }
             }
             case INTERNAL_CLIENT_FILES -> expect(entry, null, 403, "client_files_credential_invalid");
+            case INTERNAL_HARNESS_WORK -> expect(entry, null, 403, "harness_work_poller_refused");
+            case INTERNAL_MANAGED_OPS -> expect(entry, null, 403, "managed_ops_refused");
             case PERSONAL_MEMORY -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 503, "memory_disabled");
+            }
+            case PERSONAL_INSTRUCTIONS -> {
+                expect(entry, null, 401, "actor_required");
+                expectAdmitted(entry, STRANGER);
+            }
+            case WORKSPACE_INSTRUCTIONS_READER -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expectAdmitted(entry, READER);
+            }
+            case WORKSPACE_INSTRUCTIONS_OPERATOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expect(entry, READER, 403, "workspace_forbidden");
+                expectAdmitted(entry, OPERATOR);
             }
             case SESSION_WORKTREE -> {
                 expect(entry, null, 401, "actor_required");
@@ -462,27 +513,53 @@ public class SurfaceAdmissionAcceptanceTest {
                     expect(entry, STRANGER, 404, "automation_not_found");
                     expect(entry, null, 404, "automation_not_found");
                     expectAdmitted(entry, READER);
-                } else if (entry.capabilities().contains(Capability.SESSION_LIST)) {
-                    // The 200 pins filtering, not just the status: the
-                    // bound row must stay invisible while the legacy rows
-                    // the tenant owns still list — an empty page would
-                    // satisfy the negative half with the filter removed.
+                } else if (entry.capabilities().contains(Capability.SESSION_LIST)
+                        || entry.capabilities().contains(Capability.SESSION_SEARCH)) {
                     MvcResult strangers = expect(entry, STRANGER, 200, null);
                     MvcResult anonymous = expect(entry, null, 200, null);
                     assertThat(strangers.getResponse().getContentAsString())
                             .as("%s leaks the bound Session to a stranger",
                                     entry.routeKey())
                             .doesNotContain(bound)
-                            .as("%s drops the legacy rows for a stranger",
+                            .as("%s leaks the owner's unbound row to a stranger",
                                     entry.routeKey())
-                            .contains(legacy);
+                            .doesNotContain(legacy)
+                            .as("%s drops the stranger's own row",
+                                    entry.routeKey())
+                            .contains(strangerOwned)
+                            .as("%s drops the tenant-wide legacy row",
+                                    entry.routeKey())
+                            .contains(actorless);
                     assertThat(anonymous.getResponse().getContentAsString())
                             .as("%s leaks the bound Session anonymously",
                                     entry.routeKey())
                             .doesNotContain(bound)
-                            .as("%s drops the legacy rows anonymously",
+                            .as("%s leaks the owner's unbound row anonymously",
                                     entry.routeKey())
-                            .contains(legacy);
+                            .doesNotContain(legacy)
+                            .as("%s leaks a stranger's row anonymously",
+                                    entry.routeKey())
+                            .doesNotContain(strangerOwned)
+                            .as("%s drops the tenant-wide legacy row anonymously",
+                                    entry.routeKey())
+                            .contains(actorless);
+                    if (entry.capabilities().contains(Capability.SESSION_SEARCH)) {
+                        MvcResult reader = expect(entry, READER, 200, null);
+                        assertThat(reader.getResponse().getContentAsString())
+                                .as("%s drops the workspace-granted Session for reader",
+                                        entry.routeKey())
+                                .contains(bound)
+                                .doesNotContain(legacy)
+                                .doesNotContain(strangerOwned);
+                    }
+                } else if (entry == SurfaceRegistry.WEBSHELL_ACTION_QUERY_BATCH) {
+                    for (String actor : new String[] {STRANGER, null}) {
+                        var response = expect(entry, actor, 200, null).getResponse();
+                        assertThat(JSON.readTree(response.getContentAsString())).isEqualTo(JSON.readTree(
+                                "{\"results\":[{\"sessionId\":\"%s\",\"error\":\"session_not_found\"}]}".formatted(bound)));
+                    }
+                    var response = expect(entry, READER, 200, null).getResponse();
+                    assertThat(JSON.readTree(response.getContentAsString()).at("/results/0/page/data").isArray()).isTrue();
                 } else {
                     // Every other reader family entry hides a bound
                     // Session below the grant and admits the reader. The
@@ -494,6 +571,13 @@ public class SurfaceAdmissionAcceptanceTest {
                         expectAdmitted(entry, READER);
                     }
                 }
+            }
+            case SESSION_PR_OPERATOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "session_not_found");
+                expect(entry, READER, 403, "session_operation_forbidden");
+                expectAdmitted(entry, OPERATOR);
+                expectAdmitted(entry, OWNER_RANK);
             }
             case READER_ACTOR -> {
                 expect(entry, null, 401, "actor_required");
@@ -531,7 +615,17 @@ public class SurfaceAdmissionAcceptanceTest {
                         expect(entry, OPERATOR, 409, "unsupported_feature");
                         expect(entry, OWNER_RANK, 409, "unsupported_feature");
                     }
+                } else if (entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)) {
+                    expect(entry, OPERATOR, 409, "runtime_retry_unavailable");
+                    expect(entry, OWNER_RANK, 409, "runtime_retry_unavailable");
+                } else if (entry.capabilities().contains(Capability.DELIVERABLE_CREATE)
+                        || entry.capabilities().contains(Capability.DELIVERABLE_DELETE)) {
+                    expectAdmitted(entry, OPERATOR);
+                    expectAdmitted(entry, OWNER_RANK);
                 } else if (entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
+                        || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)) {
                     expect(entry, OPERATOR, 409, "unsupported_feature");
                     expect(entry, OWNER_RANK, 409, "unsupported_feature");
@@ -543,8 +637,12 @@ public class SurfaceAdmissionAcceptanceTest {
                 // declared identity and visibility rules.
                 boolean actorRequired = entry.capabilities().contains(Capability.MCP_MANAGEMENT)
                         || entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
+                        || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_QUERY)
+                        || entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_COMMAND);
                 expect(entry, null, actorRequired ? 401 : 404,
                         actorRequired
@@ -577,9 +675,22 @@ public class SurfaceAdmissionAcceptanceTest {
             }
             case WORKSPACE_FILES -> {
                 expect(entry, null, 401, "actor_required");
-                expect(entry, STRANGER, 404, entry.capabilities().contains(
-                        Capability.WORKSPACE_FILES_UPLOAD_QUERY)
-                        ? "workspace_upload_not_found" : "workspace_not_found");
+                switch (entry.capabilities().iterator().next()) {
+                    case WORKSPACE_GIT_CLONE, WORKSPACE_GIT_MUTATE -> expect(entry, STRANGER, 409, "workspace_git_unsupported");
+                    case WORKSPACE_GIT_INSPECT -> expect(entry, STRANGER, 404, "session_not_found");
+                    case WORKSPACE_FILES_UPLOAD_QUERY -> expect(entry, STRANGER, 404, "workspace_upload_not_found");
+                    default -> expect(entry, STRANGER, 404, "workspace_not_found");
+                }
+            }
+            case WORKSPACE_OWNER -> {
+                expect(entry, null, 401, "actor_required");
+                if (entry.capabilities().contains(Capability.WORKSPACE_REMOVED_QUERY)) {
+                    var result = JSON.readTree(expect(entry, STRANGER, 200, null)
+                            .getResponse().getContentAsString());
+                    assertThat(result).isEqualTo(JSON.readTree("{\"data\":[]}"));
+                } else {
+                    expect(entry, STRANGER, 404, "workspace_not_found");
+                }
             }
             case WORKSPACE_ALLOCATION -> {
                 expect(entry, null, 401, "actor_required");
@@ -618,6 +729,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_OPTIONS ->
                 expect(entry, null, 401, "actor_required");
             case INTERNAL_OPERATOR -> expect(entry, null, 403, "operator_credential_required");
+            case INTERNAL_OPERATOR_ASSET -> expect(entry, null, 200, null);
             case INTERNAL_CHANNEL_ADAPTER -> {
                 // The tenant header admits the trusted adapter; the channel
                 // is the first domain gate. Registration is the one route
@@ -676,13 +788,25 @@ public class SurfaceAdmissionAcceptanceTest {
                         .value("workspace_unavailable"));
         jdbc.update("UPDATE ma_workspace SET state = 'ACTIVE'"
                 + " WHERE tenant_id = ? AND workspace_id = 'ws'", tenant);
-        // The legacy arm: no Workspace selection, no actor, admitted.
+        // The legacy creation arm now requires a trusted actor: the
+        // ownership row is mandatory on every fresh Session, so a
+        // tenant-header-only create answers 401 instead of writing a
+        // row-less Session. Pre-existing row-less Sessions keep their
+        // tenant-wide reads (pinned by the actorless fixture).
         mvc.perform(post("/v1/agents/sessions")
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", nextKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
-                .andExpect(status().isAccepted());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("actor_required"));
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"" + nextKey()
+                                + "\",\"agentId\":\"qwen-code\",\"input\":[]}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("actor_required"));
     }
 
     // The walk's pr-watch probes name a missing channel, so a swapped
@@ -867,19 +991,30 @@ public class SurfaceAdmissionAcceptanceTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sessionId\":\"" + bound + "\"}"))
                 .andExpect(status().isOk());
-        // The legacy arm is tenant-wide, anonymous callers included.
+        // A historical shared Session remains tenant-wide. A new private
+        // Session hides its existence from an anonymous caller.
         mvc.perform(get("/v1/agents/sessions/" + legacy)
                         .header(TenantContextFilter.HEADER, tenant))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("session_not_found"));
+        mvc.perform(get("/v1/agents/sessions/" + actorless)
+                        .header(TenantContextFilter.HEADER, tenant))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(legacy));
+                .andExpect(jsonPath("$.id").value(actorless));
+        // Authenticated Workspace READER is admitted to read user-message receipts (404 domain miss, not 403/session_not_found).
+        mvc.perform(get("/v1/agents/sessions/" + ARTIFACT_SESSION
+                        + "/user-messages/umsg_00000000-0000-4000-8000-000000000000")
+                        .header(TenantContextFilter.HEADER, ARTIFACT_TENANT)
+                        .principal(actor(ARTIFACT_TENANT, READER)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("user_message_not_found"));
     }
 
     @Test
     public void submitterRoutesAdmitTheLegacyArmAndAnOperatorHitsDomainRefusal()
             throws Exception {
-        // Every admitted mutation gets its own legacy Session, so no
-        // in-progress operation or Turn collides with the next probe.
-        String renamed = createSession(tenant, OWNER, false);
+        // Each mutation uses a separate historical shared Session.
+        String renamed = createLegacySession(tenant);
         mvc.perform(patch("/v1/agents/sessions/" + renamed)
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", nextKey())
@@ -887,8 +1022,8 @@ public class SurfaceAdmissionAcceptanceTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"renamed\"}"))
                 .andExpect(status().isOk());
-        String receiving = createSession(tenant, OWNER, false);
-        String second = createSession(tenant, OWNER, false);
+        String receiving = createLegacySession(tenant);
+        String second = createLegacySession(tenant);
         String message = "\"input\":[{\"type\":\"text\",\"text\":\"hi\"}]";
         MvcResult submitted = mvc.perform(post("/v1/agents/sessions/"
                         + receiving + "/events")
@@ -972,8 +1107,9 @@ public class SurfaceAdmissionAcceptanceTest {
                                 + "\"option_id\":\"allow\"}"))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.type").value("action_response"));
-        // The legacy arm of lifecycle is tenant-wide.
-        String extra = createSession(tenant, OWNER, false);
+        // The legacy arm of lifecycle is tenant-wide: a genuine no-row Session
+        // closes for any caller in the tenant, even a stranger.
+        String extra = createLegacySession(tenant);
         mvc.perform(post("/api/agent/web-shell/v1/sessions/close")
                         .header(TenantContextFilter.HEADER, tenant)
                         .principal(actor(tenant, STRANGER))
@@ -982,10 +1118,13 @@ public class SurfaceAdmissionAcceptanceTest {
                                 + "\",\"idempotencyKey\":\"" + nextKey()
                                 + "\"}"))
                 .andExpect(status().isAccepted());
-        // The legacy arm of respond: the recorded owner answers. The
+        // The legacy arm of respond: this no-row Session still carries the
+        // raw creator key, so its unbound Action gate is owner-only and a
+        // stranger is refused 403 (pinned by
+        // actionRespondOnLegacyRefusesTheNonOwnerWithTheFamilyCode). The
         // carrying Session is fresh: an accepted response parks an
         // ACTION_RESPONSE operation that must not shadow later probes.
-        String answered = createSession(tenant, OWNER, false);
+        String answered = createLegacySession(tenant);
         String action = insertAction(tenant, answered);
         String body = "{\"sessionId\":\"" + answered + "\",\"actionId\":\""
                 + action + "\",\"idempotencyKey\":\"" + nextKey()
@@ -1138,6 +1277,26 @@ public class SurfaceAdmissionAcceptanceTest {
 
     @Test
     public void actionRespondOnLegacyRefusesTheNonOwnerWithTheFamilyCode() throws Exception {
+        // The family code belongs to the genuine row-less arm: a legacy
+        // Session wrote no ownership row, so its unbound Action gate — never
+        // the read — refuses the non-owner with 403.
+        String rowless = createLegacySession(tenant);
+        String rowlessAction = insertAction(tenant, rowless);
+        mvc.perform(post("/api/agent/web-shell/v1/actions/respond")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, STRANGER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"" + rowless
+                                + "\",\"actionId\":\"" + rowlessAction
+                                + "\",\"idempotencyKey\":\"" + nextKey()
+                                + "\",\"response\":{\"kind\":\"permission\","
+                                + "\"inputRevision\":1,\"policyRevision\":"
+                                + "\"policy\",\"optionId\":\"allow\"}}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code")
+                        .value("action_forbidden"));
+        // A row-bearing Session stays closed at the read, so answering it is
+        // as invisible as its by-id read: one unified answer, not two.
         mvc.perform(post("/api/agent/web-shell/v1/actions/respond")
                         .header(TenantContextFilter.HEADER, tenant)
                         .principal(actor(tenant, STRANGER))
@@ -1148,9 +1307,9 @@ public class SurfaceAdmissionAcceptanceTest {
                                 + "\",\"response\":{\"kind\":\"permission\","
                                 + "\"inputRevision\":1,\"policyRevision\":"
                                 + "\"policy\",\"optionId\":\"allow\"}}"))
-                .andExpect(status().isForbidden())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code")
-                        .value("action_forbidden"));
+                        .value("session_not_found"));
     }
 
     @Test
@@ -1617,8 +1776,10 @@ public class SurfaceAdmissionAcceptanceTest {
      */
     private void expectInternal(SurfaceRegistry entry) throws Exception {
         int status = switch (entry.capabilities().iterator().next()) {
-            case STORE_MEMORY_QUERY, STORE_USER_MESSAGE_CLAIM, STORE_WRITER_ACQUIRE, STORE_WRITER_RENEW, STORE_WRITER_SEAL,
-                    STORE_RECOVERY_BLOCK, STORE_TRANSACTION_COMMIT,
+            case STORE_MEMORY_QUERY, STORE_USER_MESSAGE_CLAIM, STORE_DELIVERABLE_RECORD, STORE_DELIVERABLE_UPLOAD,
+                    STORE_WRITER_ACQUIRE, STORE_WRITER_RENEW, STORE_WRITER_SEAL,
+                    STORE_RECOVERY_BLOCK, STORE_EVENT_INGEST, STORE_TRANSACTION_COMMIT,
+                    STORE_RECOVERY_IMAGE_GET, STORE_RECOVERY_IMAGE_PUBLISH,
                     STORE_RESTORE, STORE_TOOL_RESULT_PUBLISH,
                     STORE_TRANSACTION_LIST, STORE_RESOURCE_GET, STORE_SNAPSHOT_PUBLISH,
                     STORE_SNAPSHOT_GET, STORE_SNAPSHOT_PAGES, PUB_FINISHED,
@@ -1740,7 +1901,9 @@ public class SurfaceAdmissionAcceptanceTest {
         String session = artifactArm ? ARTIFACT_SESSION : bound;
         Map<String, String> variables = new LinkedHashMap<>();
         variables.put("sessionId", session);
+        variables.put("messageId", "umsg_00000000-0000-4000-8000-000000000000");
         variables.put("queryId", "11111111-1111-4111-8111-111111111111");
+        variables.put("importId", "imp_0000000000000000");
         variables.put("operationId", (entry.capabilities().contains(Capability.MCP_MANAGEMENT) || entry.capabilities().contains(Capability.EXTENSION_CONFIG_GET)
                 || entry.capabilities().contains(Capability.EXTENSION_CONFIG_APPLY))
                 ? "11111111-1111-4111-8111-111111111111" : "op_0000000000000000");
@@ -1776,13 +1939,18 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("deliveryId", "delivery-missing");
         variables.put("itemId", artifactItemId);
         variables.put("artifactId", artifactId);
+        variables.put("deliverableId", "dlv_00000000000000000000000000000000");
         variables.put("resourceId", "resource-0000000000000000");
+        variables.put("imageId", "image-probe");
         variables.put("snapshotId", "snapshot-probe");
         variables.put("publicationId", "publication-0000000000000000");
         variables.put("streamId", "stdout");
         variables.put("kind", "stdout.raw");
         variables.put("slot", "0");
         variables.put("ordinal", "0");
+        variables.put("requestId", "request-probe");
+        variables.put("instanceId", "harness-probe");
+        variables.put("tenantId", "tenant-probe");
         String path = entry.template();
         for (Map.Entry<String, String> variable : variables.entrySet()) {
             String placeholder = "{" + variable.getKey() + "}";
@@ -1840,6 +2008,11 @@ public class SurfaceAdmissionAcceptanceTest {
             query.add("operation=session.create");
             query.add("commandId=command-genesis");
         }
+        if (entry == SurfaceRegistry.INTERNAL_DELIVERABLE_UPLOAD_CONTENT) {
+            query.add("workspaceId=ws");
+            query.add("writerId=writer-probe");
+            query.add("writerGeneration=1");
+        }
         if (!query.isEmpty()) {
             path += "?" + String.join("&", query);
         }
@@ -1851,15 +2024,23 @@ public class SurfaceAdmissionAcceptanceTest {
             default -> post(path);
         };
         request.header(TenantContextFilter.HEADER, headerTenant);
+        if (entry.capabilities().contains(Capability.MANAGED_ACP)
+                && entry != SurfaceRegistry.WEBSHELL_ACP_TICKET) {
+            request.header("Acp-Connection-Id", "probe-connection");
+        }
         if (entry == SurfaceRegistry.PUBLIC_EXTENSION_SOURCE_LOOKUP) {
             request.header("Idempotency-Key", nextKey());
+        }
+        if (entry == SurfaceRegistry.INTERNAL_SESSION_IMPORT_SOURCE) {
+            request.header("X-Qwen-Import-Claim-Generation", "1");
         }
         if ("POST".equals(entry.method()) || "PATCH".equals(entry.method()) || "PUT".equals(entry.method())) {
             boolean octets = entry.capabilities().contains(
                     Capability.PUB_SEGMENT) || entry.capabilities().contains(
                     Capability.PUB_RESOURCE) || (entry.capabilities().contains(Capability.EXTENSION_PUBLISH)
                     && entry != SurfaceRegistry.PUBLIC_EXTENSION_SOURCE_IMPORT)
-                    || entry.capabilities().contains(Capability.WORKSPACE_FILES_UPLOAD);
+                    || entry.capabilities().contains(Capability.WORKSPACE_FILES_UPLOAD)
+                    || entry.capabilities().contains(Capability.STORE_DELIVERABLE_UPLOAD);
             request.contentType(octets ? MediaType.APPLICATION_OCTET_STREAM
                     : MediaType.APPLICATION_JSON);
             request.content(bodyFor(entry, headerTenant, session));
@@ -1874,6 +2055,9 @@ public class SurfaceAdmissionAcceptanceTest {
                     Capability.PUB_ADMISSION_PREPARE)) {
                 request.header("X-Qwen-Managed-Writer-Id", "writer-probe");
                 request.header("X-Qwen-Managed-Writer-Generation", "1");
+            }
+            if (entry.ruleClass() == RuleClass.INTERNAL_SESSION_IMPORT) {
+                return request.header("Authorization", "Bearer " + WRONG_TOKEN);
             }
             return request.header(WRITER_TOKEN, WRONG_TOKEN);
         }
@@ -1896,6 +2080,9 @@ public class SurfaceAdmissionAcceptanceTest {
             return "{\"reference\":{\"providerId\":\"test\",\"kind\":\"skill\",\"resourceId\":\"source\",\"revision\":\"1\"},"
                     + "\"target\":{\"platform\":\"linux\",\"arch\":\"any\"}}";
         }
+        if (entry == SurfaceRegistry.INTERNAL_RESOURCE_READ_BATCH) {
+            return "{\"workspaceId\":\"ws\",\"resourceIds\":[\"resource-probe\"]}";
+        }
         if (entry == SurfaceRegistry.INTERNAL_WRITER_QUIESCE_OWNERSHIP
                 || entry == SurfaceRegistry.INTERNAL_WRITER_RELEASE_OWNERSHIP) {
             String scope = "\"workspaceId\":\"ws\",\"writerId\":\"boot-probe\",\"writerGeneration\":1,"
@@ -1907,6 +2094,8 @@ public class SurfaceAdmissionAcceptanceTest {
         Capability capability = entry.capabilities().iterator().next();
         boolean publicSurface = entry.surface() == Surface.PUBLIC;
         return switch (capability) {
+            case MANAGED_ACP -> entry == SurfaceRegistry.WEBSHELL_ACP_TICKET
+                    ? "{}" : "{\"jsonrpc\":\"2.0\",\"method\":\"session/new\",\"id\":1}";
             case SIDE_QUERY_CREATE -> publicSurface ? "{\"kind\":\"btw\",\"question\":\"probe\"}"
                     : "{\"sessionId\":\"" + session + "\",\"kind\":\"btw\",\"question\":\"probe\",\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT -> "{\"sessionId\":\"" + session + "\"}";
@@ -1919,6 +2108,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case CLIENT_FILES_RESPOND -> "{\"sessionId\":\"" + session
                     + "\",\"generation\":1,\"rpcRequestId\":\"probe\",\"responseJson\":\"{}\"}";
             case INTERNAL_CLIENT_FILES_MCP -> "{\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"method\":\"tools/list\"}";
+            case HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON -> "{}";
             case SIDE_QUERY_GET, SIDE_QUERY_STREAM, SIDE_QUERY_CANCEL -> "{\"sessionId\":\"" + session
                     + "\",\"queryId\":\"11111111-1111-4111-8111-111111111111\"}";
             case STORE_SIDE_QUERY -> {
@@ -1930,13 +2120,65 @@ public class SurfaceAdmissionAcceptanceTest {
                         : path.endsWith("/transactions") ? ",\"afterRevision\":0,\"limit\":1"
                         : path.endsWith("/resources/read") ? ",\"resourceId\":\"missing\"" : "") + "}";
             }
-            case MEMORY_STORE_CREATE, MEMORY_STORE_LIST -> "{}";
+            case STORE_SESSION_IMPORT -> {
+                String base = "\"workspaceId\":\"ws\",\"claimGeneration\":1";
+                String path = entry.template();
+                yield "{" + base + (path.endsWith("/heartbeat")
+                        ? ",\"phase\":\"INDEXING\",\"processedBytes\":0,\"totalBytes\":1"
+                        : path.endsWith("/public-batches")
+                                ? ",\"batchIndex\":0,\"totalBatches\":1"
+                        : path.endsWith(":complete")
+                                ? ",\"totalBytes\":1,\"totalTurns\":0,\"hotStartTurnIndex\":0,"
+                                        + "\"hotBoundaryKind\":\"empty\",\"committedSequence\":0"
+                        : path.endsWith(":fail")
+                                ? ",\"failureCode\":\"probe\",\"retryable\":false" : "") + "}";
+            }
+            case SESSION_IMPORT_CREATE -> {
+                String path = entry.template();
+                if (path.endsWith("/upload-urls")) {
+                    yield publicSurface
+                            ? "{\"part_numbers\":[1]}"
+                            : "{\"importId\":\"imp_0000000000000000\",\"partNumbers\":[1]}";
+                }
+                if (path.endsWith("/start")) {
+                    yield publicSurface
+                            ? "{}"
+                            : "{\"importId\":\"imp_0000000000000000\"}";
+                }
+                yield publicSurface
+                        ? "{\"agent_id\":\"qwen-code\",\"source_format\":\"qwen-chat-record-jsonl/1\","
+                                + "\"expected_bytes\":16}"
+                        : "{\"idempotencyKey\":\"" + nextKey()
+                                + "\",\"agentId\":\"qwen-code\",\"sourceFormat\":\"qwen-chat-record-jsonl/1\","
+                                + "\"expectedBytes\":16}";
+            }
+            case SESSION_IMPORT_GET, SESSION_IMPORT_CANCEL ->
+                    publicSurface ? "{}" : "{\"importId\":\"imp_0000000000000000\"}";
+            case MEMORY_STORE_CREATE, MEMORY_STORE_LIST, WORKSPACE_ORDER_GET -> "{}";
+            case WORKSPACE_ORDER_SET -> "{\"workspaceIds\":[]}";
+            case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
+                    "{\"text\":\"probe\"}";
+            case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";
+            case WORKSPACE_RULES_IMPORT -> "{\"importFromWorkspace\":true}";
+            case WORKSPACE_RULES_SYNC -> "{\"ruleFiles\":[]}";
+            case MODEL_CATALOG_PUT -> "{\"models\":[]}";
             case STORE_MEMORY_QUERY -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"operation\":\"binding\"}";
             case SESSION_WORKTREE -> "{\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"worktreeId\":\"worktree-probe\",\"idempotencyKey\":\"cleanup-probe\"}";
             case STORE_SNAPSHOT_PUBLISH -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","
                     + "\"writerGeneration\":1,\"snapshotId\":\"snapshot-probe\",\"expectedJournalRevision\":1,"
                     + "\"expectedCommittedSequence\":0}";
             case STORE_USER_MESSAGE_CLAIM -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"promptId\":\"prompt-probe\",\"initialOnly\":false}";
+            case DELIVERABLE_LIST -> "{\"sessionId\":\"" + session + "\"}";
+            case DELIVERABLE_GET, DELIVERABLE_DELETE -> "{\"sessionId\":\"" + session
+                    + "\",\"deliverableId\":\"dlv_00000000000000000000000000000000\"}";
+            case DELIVERABLE_CREATE -> publicSurface
+                    ? "{\"title\":\"probe\",\"url\":\"https://example.com/probe\"}"
+                    : "{\"sessionId\":\"" + session
+                            + "\",\"title\":\"probe\",\"url\":\"https://example.com/probe\"}";
+            case STORE_DELIVERABLE_RECORD -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","
+                    + "\"writerGeneration\":1,\"deliverables\":[{\"title\":\"probe\","
+                    + "\"url\":\"https://example.com/probe\"}]}";
+            case STORE_DELIVERABLE_UPLOAD -> "probe";
             case EXTENSION_CONFIG_GET -> entry.template().endsWith("/operations/lookup")
                     ? (publicSurface ? "{" : "{\"sessionId\":\"" + session + "\",")
                             + "\"idempotencyKey\":\"extensions-probe\"}"
@@ -1977,13 +2219,26 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_RENAME -> publicSurface ? "{\"title\":\"probe\"}"
                     : "{\"sessionId\":\"" + session + "\",\"title\":\"probe\","
                             + "\"idempotencyKey\":\"" + nextKey() + "\"}";
+            case SESSION_ENVIRONMENT_REPLACE -> "{\"expected_revision\":0,\"environment\":{}}";
+            case SESSION_DISABLED_SKILLS_REPLACE -> "{\"expected_revision\":0,\"disabled_skills\":[]}";
+            case SESSION_INSTRUCTIONS_REPLACE -> "{\"expected_revision\":0,\"additional_instructions\":\"\"}";
             case SESSION_TERMINAL_TICKET -> "{\"sessionId\":\"" + session
                     + "\",\"terminalId\":\"terminal-probe\"}";
+            case SESSION_USER_SHELL -> "{\"sessionId\":\"" + session
+                    + "\",\"command\":\"printf probe\"}";
             case SESSION_CONTEXT_COMPRESSION -> publicSurface
                     ? "{\"expected_compaction_revision\":0}"
                     : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\""
                             + nextKey() + "\",\"expectedCompactionRevision\":0}";
+            case SESSION_PR_BIND -> "{\"sessionId\":\"" + session
+                    + "\",\"ref\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_UNBIND -> "{\"sessionId\":\"" + session
+                    + "\",\"number\":1,\"url\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_REFRESH -> "{\"sessionId\":\"" + session + "\"}";
+            case WORKSPACE_GITHUB_CREDENTIALS_SET ->
+                    "{\"workspaceId\":\"ws\",\"clear\":true}";
             case SESSION_LIST -> "{}";
+            case SESSION_SEARCH -> "{\"query\":\"surface-search-probe\"}";
             case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";
             case USER_MESSAGE_QUERY -> "{\"sessionId\":\"" + session + "\"}";
             case USER_MESSAGE_COMMAND -> publicSurface
@@ -1994,7 +2249,13 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_RECOVERY_RECHECK -> publicSurface
                     ? "{\"turnId\":\"turn_0000000000000000\"}"
                     : "{\"sessionId\":\"" + session + "\",\"turnId\":\"turn_0000000000000000\"}";
-            case TRANSCRIPT_QUERY, ITEM_LIST, SESSION_RESOURCES, SESSION_AGENT_TRACE -> "{\"sessionId\":\"" + session + "\"}";
+            case SESSION_RECOVERY_CONFIRM_REATTACH -> publicSurface
+                    ? "{\"reason\":\"host restarted\"}"
+                    : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\"" + nextKey()
+                            + "\",\"reason\":\"host restarted\"}";
+            case SESSION_RUNTIME_RETRY -> "";
+            case TRANSCRIPT_QUERY, ITEM_LIST, SESSION_RESOURCES, SESSION_AGENT_TRACE,
+                    SESSION_TURN_TIMINGS -> "{\"sessionId\":\"" + session + "\"}";
             case TAIL_EVENTS -> "{\"sessionId\":\"" + session
                     + "\",\"afterSequence\":0}";
             case TASK_LIST -> "{\"sessionId\":\"" + session + "\"}";
@@ -2014,7 +2275,9 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\",\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SESSION_OPERATION_GET -> "{\"sessionId\":\"" + session
                     + "\",\"operationId\":\"op_0000000000000000\"}";
-            case ACTION_LIST -> "{\"sessionId\":\"" + session + "\"}";
+            case ACTION_LIST -> entry == SurfaceRegistry.WEBSHELL_ACTION_QUERY_BATCH
+                    ? "{\"targets\":[{\"sessionId\":\"%s\"}]}".formatted(session)
+                    : "{\"sessionId\":\"" + session + "\"}";
             case ACTION_GET -> "{\"sessionId\":\"" + session
                     + "\",\"actionId\":\"" + pendingAction + "\"}";
             case ACTION_RESPOND -> {
@@ -2031,21 +2294,43 @@ public class SurfaceAdmissionAcceptanceTest {
                             + "\"policyRevision\":\"policy\","
                             + "\"optionId\":\"allow\"}}";
             }
-            case TOOL_RESULT_GET -> "{\"sessionId\":\"" + session
-                    + "\",\"itemId\":\"" + artifactItemId + "\"}";
+            case TOOL_RESULT_GET -> entry == SurfaceRegistry.WEBSHELL_TOOL_DETAILS_BATCH_GET
+                    ? "{\"sessionId\":\"" + session
+                            + "\",\"itemIds\":[\"" + artifactItemId + "\"]}"
+                    : "{\"sessionId\":\"" + session
+                            + "\",\"itemId\":\"" + artifactItemId + "\"}";
             case ARTIFACT_GET -> "{\"sessionId\":\"" + session
                     + "\",\"artifactId\":\"" + artifactId + "\"}";
             case ARTIFACT_LIST -> "{\"sessionId\":\"" + session + "\"}";
             case WORKSPACE_ARTIFACT_LIST -> "{\"workspaceId\":\"" + ARTIFACT_WORKSPACE + "\"}";
             case WORKSPACE_CREATE -> "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"create-key\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW ->
+                    "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"version\":1,\"clientId\":\"client\"}";
+            case WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS -> """
+                    {"workspaceId":"workspace","cwdRelative":".","version":1,"clientId":"client",
+                     "previewId":"missing","number":1,"headSha":"%s"}
+                    """.formatted("a".repeat(40));
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
+            case WORKSPACE_GIT_INSPECT -> "{\"sessionId\":\"" + session + "\",\"operation\":\"changes\"}";
+            case WORKSPACE_GIT_MUTATE -> """
+                    {"operation":"createBranch","workspaceId":"workspace","cwdRelative":".","name":"topic",
+                     "requestId":"probe","target":"%s","expectedHead":"%s","refsVersion":"%s"}
+                    """.formatted("a".repeat(64), "b".repeat(40), "c".repeat(64));
+            case WORKSPACE_GIT_CLONE -> "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}";
+            case WORKSPACE_GIT_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"operation\":\"status\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
+            case WORKSPACE_FILES_SAVE -> """
+                    {"workspaceId":"workspace","cwdRelative":".","path":"file.txt","expectedScopeRevision":"%s",
+                     "expectedSha256":"%s","text":"updated","uploadId":"11111111-1111-4111-8111-111111111111"}
+                    """.formatted("a".repeat(64), "b".repeat(64));
             case WORKSPACE_FILES_UPLOAD_QUERY -> "{\"uploadId\":\"11111111-1111-4111-8111-111111111111\"}";
             case WORKSPACE_DIRECTORIES -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\"}";
             case SESSION_OPTIONS -> "{\"agentId\":\"qwen-code\"}";
             case SESSION_APPROVAL, SESSION_MODELS, SESSION_SKILLS, SESSION_MCP,
-                    SESSION_CONTEXT_USAGE, SESSION_MODEL_STATISTICS, SESSION_ACTIVITY_STATS ->
+                    SESSION_CONTEXT_USAGE, SESSION_COMPONENT_TIMINGS, SESSION_TURN_TIMELINE,
+                    SESSION_MODEL_STATISTICS, SESSION_ACTIVITY_STATS ->
                     "{\"sessionId\":\"" + session + "\"}";
+            case MODEL_HEALTH -> "{}";
             case SESSION_ACTIVITY -> "{\"sessionId\":\"" + session + "\",\"kind\":\"tools\"}";
             case MCP_MANAGEMENT -> {
                 if (entry == SurfaceRegistry.WEBSHELL_MCP_MANAGEMENT) {
@@ -2062,7 +2347,9 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_MODEL_CHANGE -> "{\"sessionId\":\"" + session
                     + "\",\"idempotencyKey\":\"model-change\",\"modelId\":\"model-a\",\"expectedRevision\":0}";
             case WORKSPACE_LIST -> "{}";
-            case WORKSPACE_GET -> "{\"workspaceId\":\"ws\"}";
+            case WORKSPACE_RENAME -> "{\"workspaceId\":\"ws\",\"displayName\":\"Renamed\"}";
+            case WORKSPACE_REMOVED_QUERY -> "{}";
+            case WORKSPACE_GET, WORKSPACE_REMOVE, WORKSPACE_RESTORE -> "{\"workspaceId\":\"ws\"}";
             case RUNTIME_NODE_LIST -> "{}";
             case WORKSPACE_DIRECTORY_CHECK ->
                 "{\"nodeId\":\"node-probe\",\"path\":\"/work/project\"}";
@@ -2089,17 +2376,34 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
                     + "\"recoveryStatus\":\"BLOCKED_WORKSPACE\","
                     + "\"recoveryDetailCode\":\"probe\"}";
-            case STORE_TRANSACTION_COMMIT -> "{\"workspaceId\":\"ws\","
+            case STORE_EVENT_INGEST -> "{\"workspaceId\":\"ws\","
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
-                    + "\"expectedJournalRevision\":0,"
-                    + "\"expectedCommittedSequence\":0,\"transactionId\":"
-                    + "\"tx-probe\",\"operation\":\"probe\",\"commandId\":"
-                    + "\"cmd-probe\",\"contentDigest\":\"" + digest()
-                    + "\",\"firstSequence\":0,\"lastSequence\":0,"
-                    + "\"eventCount\":0,\"eventsDigest\":\"" + digest()
-                    + "\",\"activationEpoch\":0,\"recordCount\":1,"
-                    + "\"recordBytesBase64\":\"eA==\",\"recordDigest\":\""
-                    + digest() + "\"}";
+                    + "\"eventEpoch\":\"epoch\",\"turnId\":\"turn\","
+                    + "\"promptId\":\"prompt\",\"afterSequence\":0,"
+                    + "\"throughSequence\":0,\"events\":[]}";
+            case STORE_TRANSACTION_COMMIT -> {
+                String commit = "{\"workspaceId\":\"ws\","
+                        + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
+                        + "\"expectedJournalRevision\":0,"
+                        + "\"expectedCommittedSequence\":0,\"transactionId\":"
+                        + "\"tx-probe\",\"operation\":\"probe\",\"commandId\":"
+                        + "\"cmd-probe\",\"contentDigest\":\"" + digest()
+                        + "\",\"firstSequence\":0,\"lastSequence\":0,"
+                        + "\"eventCount\":0,\"eventsDigest\":\"" + digest()
+                        + "\",\"activationEpoch\":0,\"recordCount\":1,"
+                        + "\"recordBytesBase64\":\"eA==\",\"recordDigest\":\""
+                        + digest() + "\"}";
+                yield entry == SurfaceRegistry.INTERNAL_TRANSACTION_COMMIT_BATCH
+                        ? "{\"transactions\":[" + commit + "]}"
+                        : commit;
+            }
+            case STORE_RECOVERY_IMAGE_PUBLISH -> "{\"workspaceId\":\"ws\","
+                    + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
+                    + "\"imageId\":\"image-probe\",\"expectedJournalRevision\":1,"
+                    + "\"expectedLastCommitDigest\":\"" + digest() + "\","
+                    + "\"format\":\"qwen-managed-recovery-image\",\"schemaVersion\":1,"
+                    + "\"byteLength\":1,\"sha256\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\","
+                    + "\"bytesBase64\":\"eA==\"}";
             case STORE_TOOL_RESULT_PUBLISH -> "{\"workspaceId\":\"ws\","
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
                     + "\"resourceId\":\"resource-probe\",\"kind\":\"k\","
@@ -2159,6 +2463,54 @@ public class SurfaceAdmissionAcceptanceTest {
         return "0".repeat(64);
     }
 
+    @Test
+    void unboundSessionCreationAndReplayStayWithTheAuthenticatedOwner() throws Exception {
+        String key = nextKey();
+        String create = "{\"agent_id\":\"qwen-code\",\"input\":[]}";
+        String sessionId = JSON.readTree(mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", key).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString())
+                .path("id").asText();
+        mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", key).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(sessionId));
+        for (String body : List.of(create, "{\"agent_id\":\"qwen-code\",\"metadata\":{\"title\":\"changed\"}}")) {
+            mvc.perform(post("/v1/agents/sessions")
+                            .header(TenantContextFilter.HEADER, tenant)
+                            .header("Idempotency-Key", key).principal(actor(tenant, STRANGER))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error.code").value("session_not_found"));
+        }
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
+                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of("sessionId", sessionId))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").value(sessionId));
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
+                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, STRANGER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of("sessionId", sessionId))))
+                .andExpect(status().isNotFound());
+        String renameKey = nextKey();
+        mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", renameKey).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"owner title\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(patch("/v1/agents/sessions/{id}", strangerOwned)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", renameKey).principal(actor(tenant, STRANGER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"other title\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("session_not_found"));
+    }
+
     private String createSession(String tenant, String actor, boolean workspace)
             throws Exception {
         MockHttpServletRequestBuilder create = post("/v1/agents/sessions")
@@ -2174,6 +2526,17 @@ public class SurfaceAdmissionAcceptanceTest {
         return JSON.readTree(mvc.perform(create)
                 .andExpect(status().isAccepted()).andReturn().getResponse()
                 .getContentAsString()).path("id").asText();
+    }
+
+    // A genuine pre-V40 row-less Session: creation now requires an actor on
+    // both surfaces, so the legacy fixture is created with one and its
+    // ownership row is removed, exactly the state a historical Session is
+    // in. Its tenant-wide reads and mutations stay pinned by the probes.
+    private String createLegacySession(String tenant) throws Exception {
+        String session = createSession(tenant, OWNER, false);
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, session);
+        return session;
     }
 
     private void grant(String tenant, String actor, boolean canCreate) {
@@ -2372,6 +2735,15 @@ public class SurfaceAdmissionAcceptanceTest {
                             mock(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations.class),
                             settings),
                     mock(TerminalTicketStore.class));
+        }
+
+        @Bean
+        public UserShellController acceptanceUserShell(
+                com.alibaba.qwen.code.managedagent.session.ManagedAgentService sessions,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings settings) {
+            RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+            return new UserShellController(new WorkspaceUserShellService(sessions, broker,
+                    new WorkspaceTerminalRelayService(sessions, broker, settings), null));
         }
     }
 

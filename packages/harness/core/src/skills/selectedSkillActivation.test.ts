@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SkillDefinition } from '@qwen-code/resource';
 import type { Config } from '../config/config.js';
 import { activateSelectedSkills } from './selectedSkillActivation.js';
+import { resolveSkillState } from './skillState.js';
 import { businessInfoContext } from '../utils/sessionIdContext.js';
 
 function skill(
@@ -33,6 +34,8 @@ function setup(skills: SkillDefinition[]) {
   const recordUsage = vi.fn(async () => {});
   const skillMap = new Map(skills.map((value) => [value.name.toLowerCase(), value]));
   const config = {
+    waitForSkillState: async () => {},
+    assertSkillStateCurrent: () => {},
     isSkillsSupportEnabled: () => true,
     isWorkflowsEnabled: () => false,
     isSkillShellExecutionDisabled: () => false,
@@ -41,6 +44,7 @@ function setup(skills: SkillDefinition[]) {
     getToolRegistry: () => ({ getFunctionDeclarations: () => [] }),
     getSkillManager: () => ({
       isAdminEnabled: () => true,
+      getSkillState: (skill: SkillDefinition) => resolveSkillState(skill, {}),
       getSkill: (name: string) => skillMap.get(name.toLowerCase()) ?? null,
       getRenderedBody: (name: string) => renderedBodies.get(name),
       activateSkill,
@@ -51,18 +55,42 @@ function setup(skills: SkillDefinition[]) {
 }
 
 describe('activateSelectedSkills', () => {
+  it('keeps each directory note after the matching selected skill body', async () => {
+    const { config } = setup([skill('review'), skill('explain')]);
+    const manager = config.getSkillManager();
+    Object.assign(config, {
+      getToolRegistry: () => ({ getSchema: async () => [{ name: 'Skill' }] }),
+      getSkillManager: () => manager,
+    });
+    Object.assign(manager, {
+      getModelVisibleSkills: () => [
+        skill('web:review', { unqualifiedName: 'review', directoryScope: 'web' }),
+      ],
+    });
+    const { messages } = await activateSelectedSkills(config, [
+      { name: 'review' }, { name: 'explain' },
+    ]);
+    expect(messages).toHaveLength(5);
+    expect(JSON.stringify(messages[1])).toContain('review body');
+    expect(messages[2].isMeta).toBe(true);
+    expect(JSON.stringify(messages[2])).toContain('`web:review`');
+    expect(JSON.stringify(messages[3])).toContain('/explain');
+  });
+
   it.each([false, true])(
-    'deduplicates selected skill instructions (body in context=%s)',
+    'forwards dedup counters for selected skills (body in context=%s)',
     async (hasBody) => {
       const { config } = setup([
         skill('review', { body: 'Review carefully. '.repeat(30) }),
       ]);
       const first = await activateSelectedSkills(config, [{ name: 'review' }]);
+      first.skillActivations[0].commit!();
       Object.assign(config, {
         getConversationMessages: () => (hasBody ? [first.messages[1]] : []),
       });
       const repeated = await activateSelectedSkills(config, [{ name: 'review' }]);
 
+      expect(repeated.skillActivations[0].bodyDedupHit).toBe(hasBody);
       expect(JSON.stringify(repeated.messages[1])).toContain(
         hasBody ? 'instructions unchanged' : 'Review carefully.',
       );
@@ -80,8 +108,9 @@ describe('activateSelectedSkills', () => {
           return {};
         },
         firePostToolUseEvent: async (...args: unknown[]) => {
-          events.push({ event: 'post', context: args[9] });
-          attributions.push(args[11]);
+          const attribution = args[9] as { skillContext: unknown };
+          events.push({ event: 'post', context: attribution.skillContext });
+          attributions.push(attribution);
           return {};
         },
       }),
@@ -148,10 +177,21 @@ describe('activateSelectedSkills', () => {
     );
     expect(JSON.stringify(result.messages[1])).toContain('review body: --strict');
     expect(result.messages[1]?.isMeta).toBe(true);
+    expect(result.messages[1]?.type === 'user' ? result.messages[1].invokedSkill : undefined).toEqual({
+      name: 'review',
+      path: first.location,
+    });
+    expect(result.messages[0]?.type === 'user' ? result.messages[0].invokedSkill : undefined).toBeUndefined();
     expect(JSON.stringify(result.messages[2])).toContain('/explain');
     expect(result.messages[2]?.isMeta).not.toBe(true);
     expect(JSON.stringify(result.messages[3])).toContain('explain body:');
     expect(result.messages[3]?.isMeta).toBe(true);
+    expect(result.messages[3]?.type === 'user' ? result.messages[3].invokedSkill : undefined).toEqual({
+      name: 'explain',
+      path: second.location,
+    });
+    expect(activateSkill).not.toHaveBeenCalled();
+    for (const activation of result.skillActivations) activation.commit!();
     expect(activateSkill).toHaveBeenNthCalledWith(
       1,
       'review',
@@ -197,7 +237,7 @@ describe('activateSelectedSkills', () => {
       getHookSystem: () => ({
         firePreToolUseEvent: async () => undefined,
         firePostToolUseFailureEvent: async (...args: unknown[]) => {
-          attributions.push(args[12]);
+          attributions.push(args[10]);
         },
       }),
     });
@@ -238,6 +278,7 @@ describe('activateSelectedSkills', () => {
       { name: 'third' },
     ]);
 
+    for (const activation of result.skillActivations) activation.commit!();
     expect(activateSkill).toHaveBeenCalledTimes(2);
     expect(activateSkill).toHaveBeenNthCalledWith(
       1,
@@ -282,6 +323,7 @@ describe('activateSelectedSkills', () => {
 
     expect(result.model).toBe('model-b');
     expect(result.effort).toBe('high');
+    for (const activation of result.skillActivations) activation.commit!();
     expect(activateSkill).toHaveBeenCalledTimes(2);
   });
 

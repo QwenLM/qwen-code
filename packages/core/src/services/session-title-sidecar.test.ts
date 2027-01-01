@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -72,6 +74,32 @@ describe('session title sidecar', () => {
     writeFileSync(filePath, '{"version":1,"displayName":');
     expect(readSessionTitleSidecar(filePath)).toBeUndefined();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlinked and FIFO title sidecars without following or blocking',
+    () => {
+      const outside = path.join(dir, 'outside.title.json');
+      writeFileSync(
+        outside,
+        JSON.stringify({
+          version: 1,
+          displayName: 'OUTSIDE TITLE',
+          source: 'manual',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+        }),
+      );
+      const symPath = sessionTitleSidecarPath(dir, sessionId);
+      symlinkSync(outside, symPath);
+      expect(readSessionTitleSidecar(symPath)).toBeUndefined();
+
+      const fifoPath = sessionTitleSidecarPath(
+        dir,
+        '550e8400-e29b-41d4-a716-446655440001',
+      );
+      execFileSync('mkfifo', [fifoPath]);
+      expect(readSessionTitleSidecar(fifoPath)).toBeUndefined();
+    },
+  );
 
   it('moves the sidecar and removes it with the session', () => {
     const from = sessionTitleSidecarPath(path.join(dir, 'chats'), sessionId);

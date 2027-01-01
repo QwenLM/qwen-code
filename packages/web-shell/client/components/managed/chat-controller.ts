@@ -83,9 +83,18 @@ export interface ManagedChatControllerDeps {
 
   // Live pending actions (permissions and questions) for this session.
   readonly pendingActions: readonly ManagedAgentPendingAction[];
+  canResumeResponse?(
+    action: ManagedAgentPendingAction,
+    operationId: string,
+  ): boolean;
 
   // Optional clock used to filter expired actions (defaults to Date.now).
   readonly now?: () => number;
+
+  // Keep expired actions visible in pendingApprovals / pendingQuestions so a
+  // host can show a disabled expired state; respondApproval / respondQuestion
+  // still reject expired submissions fail-closed.
+  readonly retainExpiredActions?: boolean;
 
   // Pass-through status and capability facts.
   readonly statusFacts: ChatStatusFacts;
@@ -184,6 +193,7 @@ export function toManagedQuestionPermissionRequest(
           id: option.id,
           label: option.label,
           description: option.description ?? '',
+          ...(option.recommended === true ? { recommended: true } : {}),
         })),
         multiSelect: question.multiple,
         required: question.required,
@@ -437,7 +447,14 @@ interface TrackedOperation {
   state: OperationState;
   backendOperationId?: string;
   boundTurnId?: string;
+  // Action settlement events carry bare `actionId`; `boundActionKey` adds
+  // `sessionId` for live/in-flight isolation across child sessions.
   boundActionId?: string;
+  boundActionKey?: string;
+}
+
+function pendingActionKey(action: ManagedAgentPendingAction): string {
+  return JSON.stringify([action.sessionId, action.actionId]);
 }
 
 function projectTurnOutcomeForKind(
@@ -473,7 +490,8 @@ export function createManagedChatController(
   let seq = 0;
   let inFlightDispatches = 0;
   let tracked: TrackedOperation[] = [];
-  const inFlightActionIds = new Set<string>();
+  const inFlightActionIds = new Map<string, number>();
+  const inFlightActionKeys = new Set<string>();
   const bufferedOperationSettlement = new Map<
     string,
     {
@@ -508,12 +526,19 @@ export function createManagedChatController(
     }
   };
 
-  const hasLiveAction = (actionId: string): boolean =>
+  const hasLiveAction = (
+    actionKey: string,
+    action: ManagedAgentPendingAction,
+  ): boolean =>
     tracked.some(
       (entry) =>
         (entry.kind === 'approval' || entry.kind === 'question') &&
-        entry.target.requestId === actionId &&
-        !isTerminalOperation(entry.state),
+        entry.boundActionKey === actionKey &&
+        !isTerminalOperation(entry.state) &&
+        !(
+          entry.backendOperationId &&
+          deps.canResumeResponse?.(action, entry.backendOperationId)
+        ),
     );
 
   const target = (extra?: Omit<IntentTarget, 'sessionId'>): IntentTarget =>
@@ -562,6 +587,14 @@ export function createManagedChatController(
     let matched = false;
     for (const entry of tracked) {
       if (entry.backendOperationId !== event.operationId) continue;
+      // Re-admission can complete the same failed response ID before the new intent binds it.
+      if (
+        entry.state === 'failed' &&
+        (entry.kind === 'approval' || entry.kind === 'question') &&
+        entry.boundActionKey &&
+        inFlightActionKeys.has(entry.boundActionKey)
+      )
+        continue;
       matched = true;
       applyState(entry, next);
     }
@@ -598,7 +631,7 @@ export function createManagedChatController(
     }
     // Only keep an early buffer entry while this action itself is in flight;
     // cross-attempt isolation is independently enforced by dispatchSequence.
-    if (inFlightActionIds.has(event.actionId)) {
+    if ((inFlightActionIds.get(event.actionId) ?? 0) > 0) {
       bufferedActionOutcome.set(event.actionId, {
         outcome: event.outcome,
         dispatchSequence: seq,
@@ -638,7 +671,16 @@ export function createManagedChatController(
       entry: TrackedOperation,
       admitted: ManagedTransportAdmission,
     ) => void,
+    responseKey?: string,
   ): Promise<IntentResult> => {
+    const resumed =
+      responseKey &&
+      tracked.find(
+        (previous) =>
+          previous.boundActionKey === responseKey &&
+          previous.kind === kind &&
+          !isTerminalOperation(previous.state),
+      );
     const sequence = ++seq;
     const entry: TrackedOperation = {
       id: `managed-op-${sequence}`,
@@ -687,6 +729,15 @@ export function createManagedChatController(
     }
 
     if (response.operationId) {
+      if (resumed && resumed.backendOperationId === response.operationId) {
+        removeTracked(entry);
+        pruneBuffers();
+        return {
+          admission: 'accepted',
+          outcome: 'unsettled',
+          target: opTarget,
+        };
+      }
       entry.backendOperationId = response.operationId;
       const buffered = bufferedOperationSettlement.get(response.operationId);
       if (
@@ -727,23 +778,29 @@ export function createManagedChatController(
     const questions: PendingQuestion[] = [];
     const signatures: string[] = [];
     for (const action of deps.pendingActions) {
-      if (isActionExpired(action, nowMs)) continue;
+      if (!deps.retainExpiredActions && isActionExpired(action, nowMs))
+        continue;
       const request =
         action.kind === 'question'
           ? toManagedQuestionPermissionRequest(action)
-          : toManagedPermissionRequest(action, messages);
+          : toManagedPermissionRequest(
+              action,
+              action.sessionId === deps.sessionId ? messages : [],
+            );
+      const cacheKey = pendingActionKey(action);
       const signature = JSON.stringify([
+        action.sessionId,
         action.actionId,
         action.kind,
         action.inputRevision,
         action.policyRevision,
         request,
       ]);
-      const previous = pendingProjection?.requests.get(action.actionId);
+      const previous = pendingProjection?.requests.get(cacheKey);
       const stableRequest =
         previous?.signature === signature ? previous.request : request;
       requests.set(
-        action.actionId,
+        cacheKey,
         previous?.signature === signature
           ? previous
           : { signature, request: stableRequest },
@@ -878,12 +935,14 @@ export function createManagedChatController(
       const action = deps.pendingActions.find(
         (candidate) => candidate.actionId === requestId,
       );
+      const actionKey = action ? pendingActionKey(action) : undefined;
       if (
         !action ||
+        !actionKey ||
         action.kind === 'question' ||
         isActionExpired(action, getNow()) ||
-        inFlightActionIds.has(requestId) ||
-        hasLiveAction(requestId) ||
+        inFlightActionKeys.has(actionKey) ||
+        hasLiveAction(actionKey, action) ||
         !action.options.some((option) => option.id === optionId)
       ) {
         return {
@@ -891,7 +950,11 @@ export function createManagedChatController(
           target: opTarget,
         };
       }
-      inFlightActionIds.add(requestId);
+      inFlightActionKeys.add(actionKey);
+      inFlightActionIds.set(
+        requestId,
+        (inFlightActionIds.get(requestId) ?? 0) + 1,
+      );
       try {
         return await dispatchIntent(
           'approval',
@@ -899,6 +962,7 @@ export function createManagedChatController(
           () => deps.submitApproval(requestId, optionId),
           (entry) => {
             entry.boundActionId = requestId;
+            entry.boundActionKey = actionKey;
             const buffered = bufferedActionOutcome.get(requestId);
             if (
               buffered !== undefined &&
@@ -911,9 +975,13 @@ export function createManagedChatController(
               );
             }
           },
+          actionKey,
         );
       } finally {
-        inFlightActionIds.delete(requestId);
+        inFlightActionKeys.delete(actionKey);
+        const remaining = (inFlightActionIds.get(requestId) ?? 1) - 1;
+        if (remaining <= 0) inFlightActionIds.delete(requestId);
+        else inFlightActionIds.set(requestId, remaining);
       }
     },
     async respondQuestion(
@@ -925,11 +993,13 @@ export function createManagedChatController(
         (candidate): candidate is ManagedAgentPendingQuestionAction =>
           candidate.actionId === requestId && candidate.kind === 'question',
       );
+      const actionKey = action ? pendingActionKey(action) : undefined;
       if (
         !action ||
+        !actionKey ||
         isActionExpired(action, getNow()) ||
-        inFlightActionIds.has(requestId) ||
-        hasLiveAction(requestId)
+        inFlightActionKeys.has(actionKey) ||
+        hasLiveAction(actionKey, action)
       ) {
         return {
           admission: 'rejected',
@@ -943,7 +1013,11 @@ export function createManagedChatController(
           target: opTarget,
         };
       }
-      inFlightActionIds.add(requestId);
+      inFlightActionKeys.add(actionKey);
+      inFlightActionIds.set(
+        requestId,
+        (inFlightActionIds.get(requestId) ?? 0) + 1,
+      );
       try {
         return await dispatchIntent(
           'question',
@@ -951,6 +1025,7 @@ export function createManagedChatController(
           () => deps.submitQuestion(requestId, normalized),
           (entry) => {
             entry.boundActionId = requestId;
+            entry.boundActionKey = actionKey;
             const buffered = bufferedActionOutcome.get(requestId);
             if (
               buffered !== undefined &&
@@ -963,9 +1038,13 @@ export function createManagedChatController(
               );
             }
           },
+          actionKey,
         );
       } finally {
-        inFlightActionIds.delete(requestId);
+        inFlightActionKeys.delete(actionKey);
+        const remaining = (inFlightActionIds.get(requestId) ?? 1) - 1;
+        if (remaining <= 0) inFlightActionIds.delete(requestId);
+        else inFlightActionIds.set(requestId, remaining);
       }
     },
     get statusFacts() {

@@ -9,6 +9,7 @@ import type {
   HooksConfigSource,
   HookEventName,
 } from '@qwen-code/qwen-code-core';
+import type { HookHealthStatus } from '../../../config/hook-health.js';
 
 export interface HookExitCode {
   code: number | string;
@@ -39,6 +40,14 @@ export interface HookConfigDisplayInfo {
   enabled: boolean;
   /** Withheld because the user rejected the project hooks block. */
   rejected?: boolean;
+  /** Stable identity used by `hooks.disabled`; absent for rows built without it. */
+  hookKey?: string;
+  /** Read-only static health, set by the management dialog. */
+  health?: HookHealthStatus;
+  /** Named by an entry in an effective scope's `hooks.disabled`. */
+  disabledByList?: boolean;
+  /** Disabled directly by `"enabled": false` on the hook definition. */
+  disabledByConfig?: boolean;
 }
 
 export const HOOKS_MANAGEMENT_STEPS = {

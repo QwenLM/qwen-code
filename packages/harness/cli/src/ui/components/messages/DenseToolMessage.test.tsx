@@ -536,7 +536,9 @@ describe('DenseToolMessage', () => {
       newContent: 'new content',
     };
 
-    it('renders inline diff while alternate buffer rendering is disabled', async () => {
+    // useAlternateBuffer now really enables the alternate-buffer layout
+    // (67ffbbff3c), where the diff stays collapsed until expanded.
+    it('collapses the diff until expanded in alternate buffer mode', async () => {
       const { lastFrame, waitUntilReady } = await renderWithProviders(
         <DenseToolMessage
           {...defaultProps}
@@ -551,7 +553,8 @@ describe('DenseToolMessage', () => {
       await waitUntilReady();
       const output = lastFrame();
       expect(output).toContain('Accepted');
-      expect(output).toContain('new line');
+      expect(output).toContain('test.ts');
+      expect(output).not.toContain('new line');
       expect(stripTrailingWhitespace(output)).toMatchSnapshot();
     });
 

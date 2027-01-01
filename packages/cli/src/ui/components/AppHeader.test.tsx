@@ -119,8 +119,9 @@ describe('<AppHeader />', () => {
           }),
         }),
       );
+      expect(ui.lastFrame()).toContain('qwen3.8-max');
       expect(ui.lastFrame()).toContain(
-        `Qwen ${plan === 'pro' ? 'Pro' : 'Plus'} | [Qwen Subscription] qwen3.8-max`,
+        `Qwen ${plan === 'pro' ? 'Pro' : 'Plus'} · Qwen Subscription`,
       );
       ui.unmount();
     },
@@ -188,11 +189,6 @@ describe('<AppHeader />', () => {
     ui.unmount();
   });
 
-  it('shows the working directory', () => {
-    const { lastFrame } = renderWithProviders(createMockUIState());
-    expect(lastFrame()).toContain('/projects/qwen-code');
-  });
-
   it('hides the header when screen reader is enabled', () => {
     const { lastFrame } = renderWithProviders(
       createMockUIState(),
@@ -206,7 +202,7 @@ describe('<AppHeader />', () => {
 
   it('shows the header with all info when banner is visible', () => {
     const { lastFrame } = renderWithProviders(createMockUIState());
-    expect(lastFrame()).toContain('>_ Qwen Code');
+    expect(lastFrame()).toContain('Qwen Code');
     expect(lastFrame()).toContain('Gemini Pro');
     expect(lastFrame()).toContain('/projects/qwen-code');
   });
@@ -216,8 +212,8 @@ describe('<AppHeader />', () => {
       createMockUIState(),
       createSettings({ hideTips: false, hideBanner: true }),
     );
-    expect(lastFrame()).not.toContain('>_ Qwen Code');
-    expect(lastFrame()).not.toContain('██╔═══██╗');
+    expect(lastFrame()).not.toContain('Qwen Code (v');
+    expect(lastFrame()).not.toContain('Gemini Pro');
   });
 
   it('renders the custom subtitle end-to-end through resolveCustomBanner (replaces the blank spacer between title and auth line)', () => {

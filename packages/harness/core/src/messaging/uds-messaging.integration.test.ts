@@ -24,13 +24,7 @@ import {
   ENV_PRODUCT_HOME,
 } from '../config/brand.js';
 import type { QueuedCommand } from '../input/types.js';
-import {
-  _resetInboundPolicyForTest,
-  setCrossSessionInboundResolver,
-  setPermissionModeGetter,
-  listHeldMessages,
-  resolveHeldMessage,
-} from './inbound-policy.js';
+import { _resetInboundPolicyForTest, setCrossSessionInboundResolver, setPermissionModeGetter, listHeldMessages, resolveHeldMessage } from './inbound-policy.js';
 import { setConfigHomeDirOverride } from '../utils/paths.js';
 import { buildCrossSessionEnvelope } from './cross-session-envelope.js';
 import { hopIdForAddress, toUdsAddress } from './peer-address.js';
@@ -492,6 +486,10 @@ describe('uds messaging integration', () => {
       await expect(fs.stat(uploadsRoot)).rejects.toThrow();
     });
   });
+
+  // [RA19] The refuse path reports through the gate and then tells the drop
+  // reporter, which is a log. Routing that second call through the drop counter
+  // as well would file one message under two mutually exclusive outcomes.
 
   describe('failure reporting', () => {
     it('rejects a send to a path with no listener', async () => {

@@ -60,32 +60,87 @@ describe('Runtime Hooks', () => {
       await hookSystem.initialize();
       const owner = config.getBuiltinSessionContext();
       const sessionId = config.getSessionId();
-      backgroundContinuationRegistry.register(sessionId, 'retiring', owner);
-      const newer = backgroundContinuationRegistry.register(sessionId, 'newer', {});
-      if (fails) {
-        vi.spyOn(hookSystem.getEventHandler(), 'fireSessionEndEvent').mockRejectedValue(Error('hook failure'));
-      }
+      backgroundContinuationRegistry.register(
+        sessionId,
+        'retiring',
+        owner
+      );
+      const newer = backgroundContinuationRegistry.register(
+        sessionId,
+        'newer',
+        {}
+      );
+      if (fails)
+        vi.spyOn(
+          hookSystem.getEventHandler(),
+          'fireSessionEndEvent'
+        ).mockRejectedValue(Error('hook failure'));
       await hookSystem.fireSessionEndEvent(SessionEndReason.Other);
-      expect(backgroundContinuationRegistry.isPending(sessionId, 'retiring')).toBe(false);
-      expect(backgroundContinuationRegistry.isPending(sessionId, 'newer')).toBe(true);
+      expect(
+        backgroundContinuationRegistry.isPending(
+          sessionId,
+          'retiring'
+        )).toBe(false);
+      expect(backgroundContinuationRegistry.isPending(
+        sessionId,
+        'newer'
+      )).toBe(
+        true);
       backgroundContinuationRegistry.discard([newer]);
-    },
+    }
   );
 
-  it('carries explicit attribution and timing only in execution', async () => {
+  it(
+    'carries explicit attribution and timing only in execution',
+    async () => {
+      await hookSystem.initialize();
+      const action = vi.fn();
+      hookSystem.registerHook(
+        { type: HookType.Runtime, name: 'metrics', action },
+        HookEventName.UserPromptSubmit
+      );
+      const timing = { submittedAtMs: 1, observedAtMs: 5, durationMs: 4 };
+      await hookSystem.fireUserPromptSubmitEvent(
+        'hello',
+        undefined,
+        undefined,
+        'request',
+        { businessId: 'original', requestSetId: 'request', turnTiming: timing }
+      );
+      expect(action.mock.calls[0][1].execution).toMatchObject({
+        businessId: 'original',
+        requestSetId: 'request',
+        turnTiming: timing
+      });
+      expect(action.mock.calls[0][0]).not.toHaveProperty('businessId');
+      expect(action.mock.calls[0][0]).not.toHaveProperty('business_id');
+      expect(action.mock.calls[0][0]).not.toHaveProperty('turnTiming');
+    }
+  );
+
+  it('keeps overlapping turns isolated and consumes timing once', async () => {
     await hookSystem.initialize();
-    const action = vi.fn();
-    hookSystem.registerHook({ type: HookType.Runtime, name: 'metrics', action }, HookEventName.UserPromptSubmit);
-    const timing = { submittedAtMs: 1, observedAtMs: 5, durationMs: 4 };
-    await hookSystem.fireUserPromptSubmitEvent('hello', undefined, undefined, 'request', {
-      businessId: 'original', requestSetId: 'request', turnTiming: timing,
-    });
-    expect(action.mock.calls[0][1].execution).toMatchObject({
-      businessId: 'original', requestSetId: 'request', turnTiming: timing,
-    });
-    expect(action.mock.calls[0][0]).not.toHaveProperty('businessId');
-    expect(action.mock.calls[0][0]).not.toHaveProperty('business_id');
-    expect(action.mock.calls[0][0]).not.toHaveProperty('turnTiming');
+    await hookSystem.fireUserPromptSubmitEvent('first', undefined, undefined, 'round-1');
+    hookSystem.registerHook({ type: HookType.Runtime, name: 'counted', action: async () => undefined }, HookEventName.UserPromptSubmit);
+    await hookSystem.fireUserPromptSubmitEvent('second', undefined, undefined, 'round-2');
+    expect(hookSystem.takeUserPromptSubmitTiming('round-2')).toMatchObject({ count: 1 });
+    expect(hookSystem.takeUserPromptSubmitTiming('round-1')).toMatchObject({ count: 0, blockingMs: 0 });
+    expect(hookSystem.takeUserPromptSubmitTiming('round-2')).toBeUndefined();
+    expect(hookSystem.takeUserPromptSubmitTiming('other')).toBeUndefined();
+  });
+
+  it('cleans telemetry for blocked or abandoned turns and on disposal', async () => {
+    await hookSystem.initialize();
+    await hookSystem.fireUserPromptSubmitEvent('first', undefined, undefined, 'ended');
+    await hookSystem.fireQueryEndEvent('ended', undefined, 'test-model', 'end_turn');
+    expect(hookSystem.takeUserPromptSubmitTiming('ended')).toBeUndefined();
+    for (let n = 0; n < 129; n++) {
+      await hookSystem.fireUserPromptSubmitEvent('hello', undefined, undefined, `abandoned-${n}`);
+    }
+    expect(hookSystem.takeUserPromptSubmitTiming('abandoned-0')).toBeUndefined();
+    expect(hookSystem.takeUserPromptSubmitTiming('abandoned-128')).toMatchObject({ count: 0 });
+    hookSystem.dispose();
+    expect(hookSystem.takeUserPromptSubmitTiming('abandoned-1')).toBeUndefined();
   });
 
   it('should register a runtime hook', async () => {

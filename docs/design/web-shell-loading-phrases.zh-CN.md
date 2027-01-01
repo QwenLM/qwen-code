@@ -1,56 +1,66 @@
-# Web Shell 加载文案设置
+# Web Shell 加载文案设置（已取代——功能已移除）
 
 [English](web-shell-loading-phrases.md) | [简体中文](web-shell-loading-phrases.zh-CN.md)
 
+## 状态
+
+**已取代 / 已移除。** 轮换俏皮加载文案及对应的设置界面项
+（`ui.accessibility.enableLoadingPhrases` / `setting:loading-phrases`）
+已在 CLI 终端渲染器与 Web Shell 中一并移除。
+
 ## 问题与范围
 
-终端支持 `ui.accessibility.enableLoadingPhrases`，但 Web Shell 的设置接口会
-过滤该配置，主聊天始终启用加载文案。嵌入宿主可以通过 `loadingPhrases`
-自定义文案，也可以返回空数组隐藏文案。用户需要在关闭现有设置时覆盖宿主的
-自定义文案。
+原设计在 Web Shell 中暴露 `ui.accessibility.enableLoadingPhrases`，让用户可
+隐藏任务运行中的轮换俏皮文案。实际上，这批轮换文案在 CLI 多语言包、Web
+Shell 和一个未使用的 VS Code 插件文件中重复维护了三份文案表，并引入额外的
+15 秒轮换定时器与设置行，而 Managed Agent 会话和 Web Shell 分屏本来就只显
+示简洁状态行。
 
 ## 设计
 
-从设置路由的终端专用排除列表移除该键。复用 Web Shell 其他 UI 偏好使用的
-现有有效设置资源，仅当有效值严格等于 `false` 时，向主聊天加载状态传入
-`showPhrase={false}`。缺失值保持当前默认行为。
-
-| 有效设置      | 宿主解析器       | 结果         |
-| ------------- | ---------------- | ------------ |
-| `false`       | 任意             | 隐藏轮换文案 |
-| `true` 或缺失 | 非空文案         | 显示宿主文案 |
-| `true` 或缺失 | 空数组           | 隐藏轮换文案 |
-| `true` 或缺失 | 未提供或返回空值 | 显示内置文案 |
-
-现有状态组件在 `showPhrase` 为 false 时已经会停止文案轮换计时器。
-加载动画、耗时、token 指标、取消提示和后台任务标签保持不变。
-分屏面板原本就隐藏文案，继续保持。
-
-该设置继续使用布尔类型、默认值 `true` 和现有重启元数据，保留终端行为。
-为新增设置行补充 `setting:loading-phrases` 展示别名及中英文标签。
+- **彻底移除轮换加载文案**：删除 CLI 终端渲染器（Ink 与 OpenTUI）、Web
+  Shell 以及未使用的 VS Code 插件常量文件中的内置俏皮文案表和 15 秒轮换定
+  时器。
+- **解耦保留真实功能性状态提示**：保留终端中的真实状态文本
+  （`Waiting for user confirmation...` 与 `/btw` 提示）及 Web Shell 的后台
+  任务标签，同时继续展示加载动画、耗时、token 指标、可选速率和取消提示。
+- **平滑退役旧配置键而不破坏存量文件**：在配置 schema 中保留
+  `ui.accessibility.enableLoadingPhrases` 和 `ui.customWittyPhrases`，将其
+  标记为 `Deprecated.` 并设为 `showInDialog: false`，确保老 `settings.json`
+  继续正常加载不报未知键警告，同时从 CLI 设置对话框、daemon 设置路由和 Web
+  Shell 设置面板中移除该开关；移除 `setting:loading-phrases` 展示别名及无用
+  多语言翻译。
+- **保持 Web Shell 宿主的 TypeScript 兼容**：在 `WebShellProps` 和
+  `WebShellCustomization` 中保留 `LoadingPhrasesResolver` 与
+  `loadingPhrases` 作为 `@deprecated` 空实现，避免外部宿主直接编译报错。
 
 ## 归属与约束
 
 不新增 daemon 路由。`/workspace/settings` 继续属于 legacy-primary 范围，
-`/workspaces/:workspace/settings` 继续属于 selected-runtime 范围，沿用现有
-信任、环境、持久化和失败处理。Web Shell 主界面使用现有设置资源；本次变更
-不将其他 UI 偏好迁移为会话所选工作区设置。配置优先级仍由 daemon 现有合并
-逻辑决定。
+`/workspaces/:workspace/settings` 继续属于 selected-runtime 范围。由于两个
+已弃用键均设为 `showInDialog: false`，两个路由都不会再下发它们，也会拒绝
+写入。
 
 ## 影响范围
 
-- 设置 API 允许列表及路由测试。
-- Web Shell 主聊天加载状态接线及应用测试。
-- 设置展示别名、翻译和嵌入文档。
+- CLI 加载状态 hook、Ink 与 OpenTUI 渲染器、多语言包及相关测试。
+- 配置 schema、生成的 VS Code schema 及 daemon 设置路由测试。
+- Web Shell 加载状态组件、弃用自定义类型、设置别名/翻译、E2E 用例和嵌入
+  文档。
 
 ## 验证与验收
 
-运行相关路由、应用、加载状态和设置别名单元测试。使用宿主自定义文案验证
-配置关闭、开启、缺失及回复过程中更新的行为。验证用户和工作区值的读取，
-以及写入沿用现有作用域处理。执行构建、类型检查和打包。
-
-先使用全局 daemon 确认当前接口排除了该设置。再通过模拟 daemon 的浏览器
-E2E 验证实际加载界面，捕获开启与关闭截图。另行验证本地 daemon 的真实设置
-读写路径；模拟界面证据不代表验证了真实模型或 Git 操作。
+- CLI 单元测试确认 `useLoadingIndicator`、`Composer` 与
+  `OpenTuiLoadingIndicator` 不再输出轮换俏皮文案或注册 15 秒轮换定时器，同
+  时继续正常展示 `Waiting for user confirmation...`、耗时、token 指标与取消
+  提示。
+- Daemon 设置路由测试确认 `ui.accessibility.enableLoadingPhrases` 和
+  `ui.customWittyPhrases` 不再出现在 `GET /workspace/settings` 和
+  `GET /workspaces/:workspace/settings` 响应中，且 `POST` 写入会被拒绝；别
+  名漂移测试确认 `SETTING_KEYS` 与接口返回设置保持同步。
+- Web Shell 单元测试与 Playwright Chromium E2E 确认 `StreamingStatus` 仅展
+  示加载动画、耗时、token 数和取消提示，不出现轮换文案或多余括号（即使存在
+  旧配置或已弃用的 `loadingPhrases` 属性），且在浅色与深色主题下保持后台
+  任务标签与前景色样式。
 
 没有待定设计问题。

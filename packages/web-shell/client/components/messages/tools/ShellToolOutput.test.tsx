@@ -39,13 +39,17 @@ function envelope(
 ) {
   return `Command: ${cmd}\nDirectory: (root)\nOutput: ${output}\n${footer}`;
 }
-function render(value: ACPToolCall, documentMode = false) {
+function render(
+  value: ACPToolCall,
+  documentMode = false,
+  language: 'en' | 'ar' = 'en',
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() =>
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <TranscriptRenderModeProvider
           value={documentMode ? 'document' : 'interactive'}
         >
@@ -77,6 +81,42 @@ function result(overrides: Record<string, unknown> = {}) {
 }
 
 describe('shell result presentation', () => {
+  it('omits the live ring from HTML exports while keeping the running status', () => {
+    vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+    try {
+      const view = render(tool('Compiling', { status: 'in_progress' }));
+      expect(view.textContent).toContain('Running');
+      expect(view.querySelector('.animate-spin')).toBeNull();
+      expect(view.querySelector('circle[stroke-opacity="0.22"]')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('renders a lightweight background-shell summary in document mode', () => {
+    const container = render(
+      tool('', {
+        rawOutput: [
+          'Background shell started.',
+          'id: bg_watch01',
+          'To inspect: /tasks',
+        ].join('\n'),
+      }),
+      true,
+    );
+    expect(container.textContent).toBe('Shell · bg_watch01');
+  });
+
+  it.each([
+    { text: 'health OK', dir: 'ltr' },
+    { text: '', dir: null },
+  ])('document-mode output carries dir=$dir', ({ text, dir }) => {
+    const container = render(tool(text), true);
+    expect(
+      container.querySelector('[class*="expandedOutput"]')?.getAttribute('dir'),
+    ).toBe(dir);
+  });
+
   it('does not open an empty execution details list for elapsed-only metadata', () => {
     render(
       tool('', {
@@ -161,6 +201,49 @@ describe('shell result presentation', () => {
     render(tool('', { content: undefined, status: 'in_progress' }));
     expect(container.textContent).toContain('Waiting for output…');
     expect(container.textContent).not.toContain('Output is unavailable');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellWaiting');
+    expect(pre?.className).not.toContain('shellOutput');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).toContain('shellBodyWaiting');
+  });
+  it.each(['completed', 'cancelled', 'failed'] as const)(
+    'keeps output styling and spacing for %s cards with empty output',
+    (status) => {
+      render(tool('', { content: undefined, status }));
+      const pre = container.querySelector('[class*="shellDetails"] > pre');
+      expect(pre?.className).toContain('shellOutput');
+      expect(pre?.className).not.toContain('shellWaiting');
+      expect(
+        container.querySelector('[class*="shellBody"]')?.className,
+      ).not.toContain('shellBodyWaiting');
+    },
+  );
+  it('keeps output styling and spacing once a running card has output', () => {
+    render(tool('health OK', { status: 'in_progress' }));
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
+  });
+  it('keeps settled spacing when a sticky cancellation outlives the active status', () => {
+    render(
+      tool('', {
+        content: undefined,
+        status: 'in_progress',
+        wasCancelled: true,
+      }),
+    );
+    expect(container.textContent).toContain('Cancelled');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
   });
   it.each([
     ['cancelled', null],
@@ -306,6 +389,65 @@ describe('shell result presentation', () => {
     expect(container.querySelector('.lucide-circle-x')).toBeNull();
   });
 
+  it('keeps shell result paths left-to-right in an RTL transcript', () => {
+    const directory = '/workspace/project';
+    const outputFile = '/tmp/output.txt';
+    const transcript = render(
+      tool('', {
+        rawOutput: result({ directory, outputFiles: [outputFile] }),
+      }),
+      true,
+    );
+    transcript.dir = 'rtl';
+    const values = Array.from(transcript.querySelectorAll('dd'));
+    expect(values.find((value) => value.textContent === directory)?.dir).toBe(
+      'ltr',
+    );
+    expect(values.find((value) => value.textContent === outputFile)?.dir).toBe(
+      'ltr',
+    );
+  });
+
+  it('leaves the Arabic waiting placeholder to the shell direction', () => {
+    render(
+      tool('', { content: undefined, status: 'in_progress' }),
+      false,
+      'ar',
+    );
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.textContent).toBe('في انتظار المخرجات…');
+    expect(pre?.getAttribute('dir')).toBeNull();
+  });
+
+  it('leaves the Arabic empty-output placeholder to the shell direction', () => {
+    render(tool('', { content: undefined }), false, 'ar');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.textContent).toBe('المخرجات غير متوفرة لاستدعاء الأداة هذا.');
+    expect(pre?.getAttribute('dir')).toBeNull();
+  });
+
+  it('pins command, output and notices LTR in an RTL shell', () => {
+    render(
+      tool('', {
+        rawOutput: result({ notices: ['This foreground command ran for 90s'] }),
+      }),
+      false,
+      'ar',
+    );
+    container.dir = 'rtl';
+    expect(
+      container
+        .querySelector('[class*="shellSection"] pre')
+        ?.getAttribute('dir'),
+    ).toBe('ltr');
+    const pres = container.querySelectorAll('[class*="shellDetails"] > pre');
+    expect(pres).toHaveLength(2);
+    expect(pres[0].textContent).toBe('health OK');
+    expect(pres[0].getAttribute('dir')).toBe('ltr');
+    expect(pres[1].textContent).toBe('This foreground command ran for 90s');
+    expect(pres[1].getAttribute('dir')).toBe('ltr');
+  });
+
   it('keeps long-running notices outside output and copies stdout only', async () => {
     render(
       tool('model text', {
@@ -442,7 +584,11 @@ describe('shell result presentation', () => {
     );
     expect(container.textContent).toContain('green');
     expect(container.textContent).toContain('30000 ms');
-    expect(container.querySelector('.lucide-loader-circle')).not.toBeNull();
+    const ring = container.querySelector(
+      'svg:has(circle[stroke-opacity="0.22"])',
+    );
+    expect(ring?.getAttribute('aria-hidden')).toBe('true');
+    expect(ring?.getAttribute('stroke-width')).toBe('1.7');
     const text = '{"ansiOutput":[],"message":"important diagnostic"}';
     act(() =>
       root.render(
@@ -511,5 +657,214 @@ describe('shell result presentation', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
       'Failed to copy',
     );
+  });
+
+  it('renders a lightweight timed-wait card with progress while running', () => {
+    vi.useFakeTimers();
+    try {
+      const start = 1_700_000_000_000;
+      vi.setSystemTime(start + 8_000);
+      render(
+        tool('', {
+          status: 'in_progress',
+          startTime: start,
+          args: {
+            command:
+              'sleep 20 # intentional-sleep: wait out GitHub rate limit reset',
+            description: 'Wait 20s for GitHub PR creation rate limit',
+          },
+          rawOutput: undefined,
+        }),
+      );
+      expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+      expect(container.textContent).toContain('Timed wait');
+      expect(container.textContent).toContain(
+        'Wait 20s for GitHub PR creation rate limit',
+      );
+      expect(container.textContent).toContain('8s / 20s');
+      expect(container.textContent).toContain('12s left in wait');
+      expect(
+        container.querySelector('[class*="shellStatus"]')?.textContent,
+      ).toContain('Waiting');
+      expect(
+        container.querySelector('[class*="shellStatus"]')?.textContent,
+      ).not.toContain('8s');
+      expect(container.textContent).not.toContain('Waiting for output');
+      expect(container.textContent).not.toContain('Use default');
+      const commandDetails = container.querySelector('details');
+      expect(commandDetails?.hasAttribute('open')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a clean running timed wait lightweight when live metrics are zero', () => {
+    render(
+      tool('', {
+        status: 'in_progress',
+        startTime: Date.now() - 1_000,
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: { ansiOutput: [], totalLines: 0, totalBytes: 0 },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-timed-wait-progress]'),
+    ).not.toBeNull();
+  });
+
+  it('falls back when a timed wait reports non-zero live output metrics', () => {
+    render(
+      tool('', {
+        status: 'in_progress',
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: { ansiOutput: [], totalLines: 2, totalBytes: 10 },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
+    expect(container.textContent).toContain('Output lines');
+    expect(container.textContent).toContain('2');
+  });
+
+  it('omits live progress when startTime is missing on a running timed wait', () => {
+    render(
+      tool('', {
+        status: 'in_progress',
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: undefined,
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.querySelector('[data-timed-wait-progress]')).toBeNull();
+    expect(container.textContent).toContain('Planned');
+    expect(container.textContent).toContain('20s');
+    expect(container.textContent).not.toContain('Waiting for output');
+  });
+
+  it('renders planned and actual duration without empty output for a completed timed wait', () => {
+    render(
+      tool('', {
+        status: 'completed',
+        durationMs: 20_000,
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: {
+          type: 'shell_result',
+          version: 1,
+          text: '',
+          outcome: 'completed',
+          directory: '/repo',
+          output: '',
+          exitCode: 0,
+          signal: null,
+          pid: 1234,
+          error: null,
+          truncated: false,
+          notices: [],
+          outputFiles: [],
+        },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.textContent).toContain('Completed');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).toContain('Completed');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).not.toContain('20s');
+    expect(container.textContent).toContain('Planned');
+    expect(container.textContent).toContain('Actual');
+    expect(container.textContent).toContain('20s');
+    expect(container.textContent).not.toContain('No output');
+    expect(container.textContent).not.toContain('Use default');
+    const details = [...container.querySelectorAll('details')];
+    expect(details).toHaveLength(2);
+    expect(details.every((el) => !el.hasAttribute('open'))).toBe(true);
+  });
+
+  it('shows cancelled status with measured duration when a timed wait stops early', () => {
+    render(
+      tool('', {
+        status: 'failed',
+        wasCancelled: true,
+        durationMs: 7_000,
+        args: {
+          command: 'sleep 65 # intentional-sleep: wait for GitHub 60s cooldown',
+          description: 'Wait 65s for cooldown',
+        },
+        rawOutput: {
+          type: 'shell_result',
+          version: 1,
+          text: '',
+          outcome: 'cancelled',
+          directory: '/repo',
+          output: '',
+          exitCode: null,
+          signal: null,
+          pid: null,
+          error: null,
+          truncated: false,
+          notices: [],
+          outputFiles: [],
+        },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.textContent).toContain('Cancelled');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).toContain('Cancelled');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).not.toContain('7s');
+    expect(container.textContent).toContain('1m 5s');
+    expect(container.textContent).toContain('7s');
+    expect(container.textContent).not.toContain('No output');
+    expect(container.querySelector('[class*="shellFailure"]')).toBeNull();
+  });
+
+  it('falls back to the standard shell card when a timed wait produces output or times out', () => {
+    render(
+      tool('', {
+        status: 'completed',
+        args: { command: 'sleep 5', description: 'Wait briefly' },
+        rawOutput: { output: 'Command timed out after 1000ms.' },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
+    expect(container.textContent).toContain('Command timed out after 1000ms.');
+    expect(container.textContent).toContain('Output');
+  });
+
+  it('opens raw command details in document export mode for a completed timed wait', () => {
+    render(
+      tool('', {
+        status: 'completed',
+        durationMs: 20_000,
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: '',
+      }),
+      true,
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.textContent).toContain('Planned');
+    expect(container.textContent).toContain('20s');
+    expect(container.textContent).not.toContain('No output');
+    expect(container.querySelector('details')?.hasAttribute('open')).toBe(true);
   });
 });

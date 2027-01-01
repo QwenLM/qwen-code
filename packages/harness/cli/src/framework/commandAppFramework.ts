@@ -200,7 +200,7 @@ export class CommandAppFramework extends AppFramework {
       create: async () => {
         const registry = new AppPluginRegistry(this.createAppPlugins(), {
           signal: this.signal,
-          mode: 'headless',
+          mode: 'command',
           localSession: this.isLocalSession(),
           getLaunchSetting: (section) =>
             (
@@ -255,7 +255,10 @@ export class CommandAppFramework extends AppFramework {
         this.assertStarting();
         const manager = this.createMcpManager();
         return initializeMcp(manager, {
-          userServers: collectUserMcpRegistrations(this.input.settings),
+          userServers: collectUserMcpRegistrations(
+            this.input.settings,
+            this.input.argv,
+          ),
           signal: this.signal,
         });
       },

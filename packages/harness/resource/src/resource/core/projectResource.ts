@@ -19,19 +19,18 @@ import {
   type WatchTarget,
 } from '../watch/resourceWatchBridge.js';
 import { SkillResource } from '../kinds/skills/skillResource.js';
-import { ProjectSkillProvider } from '../kinds/skills/providers/projectSkillProvider.js';
-import type { SkillDirectorySet } from '../kinds/skills/providers/skillProvider.js';
+import {
+  getProjectSkillDirectorySets,
+  ProjectSkillProvider,
+} from '../kinds/skills/providers/projectSkillProvider.js';
+import type { SkillProviderContribution } from '../kinds/skills/providers/skillProvider.js';
 import { SKILL_SCAN_IGNORED_DIRS } from '../kinds/skills/skillLoader.js';
 import { logger } from '../kinds/skills/internal.js';
 import { AgentResource } from '../kinds/agents/agentResource.js';
 import { ProjectAgentProvider } from '../kinds/agents/providers/projectAgentProvider.js';
 import { OutputStyleResource } from '../kinds/outputStyles/outputStyleResource.js';
 import { OutputStyleProvider } from '../kinds/outputStyles/providers/outputStyleProvider.js';
-import type {
-  SkillDefinition,
-  SkillLoadError,
-  SkillSource,
-} from '../kinds/skills/types.js';
+import type { SkillSource } from '../kinds/skills/types.js';
 import type { AgentResourceSource } from '../kinds/agents/types.js';
 import type {
   SkillResourceView,
@@ -103,10 +102,7 @@ export class ProjectResource {
     this.isTrusted = options.isTrusted;
 
     this.skillResource = new SkillResource({
-      load: async () => ({
-        source: 'project',
-        ...(await this.loadProjectSkills()),
-      }),
+      load: () => this.loadProjectSkills(),
       reloadMode: 'queue',
       disposedError: 'ProjectResource is disposed',
     });
@@ -219,63 +215,41 @@ export class ProjectResource {
     if (failure?.status === 'rejected') throw failure.reason;
   }
 
-  private async loadProjectSkills(): Promise<{
-    skills: SkillDefinition[];
-    loadErrors: SkillLoadError[];
-  }> {
-    const isSourceAllowed = (source: SkillSource): boolean =>
-      !this.skillAllowedSources || this.skillAllowedSources.includes(source);
-
-    if (!isSourceAllowed('project')) {
-      return { skills: [], loadErrors: [] };
-    }
+  private async loadProjectSkills(): Promise<SkillProviderContribution> {
+    const empty = { source: 'project' as const, skills: [], loadErrors: [] };
+    if (
+      this.skillAllowedSources &&
+      !this.skillAllowedSources.includes('project')
+    )
+      return empty;
     if (!this.isTrusted) {
       logger.debug('Workspace skills disabled because folder is not trusted.');
-      return { skills: [], loadErrors: [] };
+      return empty;
     }
 
-    const projectDirectories: SkillDirectorySet[] = [];
+    const directories = this.getSkillDirectorySets();
     if (this.isWorkspaceHomeDir()) {
+      directories.shift();
       logger.debug(
         'Skipping project skills because cwd is the home directory.',
       );
-    } else {
-      projectDirectories.push(this.buildProjectSkillDirectorySet());
     }
-    projectDirectories.push(...this.buildAdditionalSkillDirectorySets());
-    if (projectDirectories.length === 0) {
-      return { skills: [], loadErrors: [] };
-    }
-    const contribution = await new ProjectSkillProvider(
-      projectDirectories,
-    ).load();
-    return {
-      skills: contribution.skills,
-      loadErrors: contribution.loadErrors,
-    };
+    return directories.length
+      ? new ProjectSkillProvider(directories).load()
+      : empty;
   }
 
-  private buildProjectSkillDirectorySet(): SkillDirectorySet {
-    return {
-      skillsDir: this.paths.project.skillsDir,
-      commandsDir: this.paths.project.commandsDir,
-      agentSkillsDir: this.resolveAgentSkillsDir(
-        this.projectAgentSkillsDirOverride,
-        this.paths.cwd,
-      ),
-    };
-  }
-
-  private buildAdditionalSkillDirectorySets(): SkillDirectorySet[] {
-    return this.additionalDirectories.map((directory) => ({
-      skillsDir: join(directory, this.paths.configDirName, 'skills'),
-      commandsDir: join(directory, this.paths.configDirName, 'commands'),
-      agentSkillsDir: this.resolveAgentSkillsDir(undefined, directory),
-    }));
+  private getSkillDirectorySets() {
+    return getProjectSkillDirectorySets(
+      this.paths,
+      this.additionalDirectories,
+      this.loadFromAgentsDirectory,
+      this.projectAgentSkillsDirOverride,
+    );
   }
 
   private createSkillWatchTargets(): WatchTarget[] {
-    const project = this.buildProjectSkillDirectorySet();
+    const [project, ...additional] = this.getSkillDirectorySets();
     const projectRoot = this.paths.cwd;
     const targets: WatchTarget[] = [
       {
@@ -301,7 +275,7 @@ export class ProjectResource {
       projectRoot,
     );
 
-    for (const directorySet of this.buildAdditionalSkillDirectorySets()) {
+    for (const directorySet of additional) {
       const additionalRoot = dirname(dirname(directorySet.skillsDir));
       targets.push(
         {
@@ -333,14 +307,6 @@ export class ProjectResource {
       preferNativeRecursive: true,
       ignoredDirectoryNames: [...SKILL_SCAN_IGNORED_DIRS],
     }));
-  }
-
-  private resolveAgentSkillsDir(
-    override: string | undefined,
-    root: string,
-  ): string | undefined {
-    if (!this.loadFromAgentsDirectory) return undefined;
-    return override ?? join(root, '.agents', 'skills');
   }
 
   private isWorkspaceHomeDir(): boolean {

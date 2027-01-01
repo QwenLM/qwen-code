@@ -5,6 +5,7 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { getCliNodeExecutable } from '../utils/nodeRuntime.js';
 import {
   ClientSideConnection,
   ndJsonStream,
@@ -40,6 +41,7 @@ import type { ChildProcess, SpawnOptions } from 'child_process';
 import { execFile, spawn } from 'child_process';
 import { Readable, Writable } from 'node:stream';
 import * as fs from 'node:fs';
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AcpFileHandler } from './acpFileHandler.js';
 import { ACP_ERROR_CODES } from '../constants/acpSchema.js';
 import type { PromptSubmissionOptions } from '../types/connectionTypes.js';
@@ -107,7 +109,7 @@ export class AcpConnection {
       env['https_proxy'] = proxyUrl;
     }
 
-    const spawnCommand: string = process.execPath;
+    const spawnCommand: string = getCliNodeExecutable(workingDir);
     const spawnArgs: string[] = [
       cliEntryPath,
       '--acp',
@@ -377,6 +379,7 @@ export class AcpConnection {
       wiredConnection.initialize({
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: {
+          _meta: { 'qwen.structuredQuestions': true },
           fs: {
             readTextFile: true,
             writeTextFile: true,
@@ -631,8 +634,8 @@ export class AcpConnection {
         const existingMeta = (params['_meta'] ?? {}) as Record<string, unknown>;
         params['_meta'] = { ...existingMeta, size: options.size };
       }
-      const response = await conn.unstable_listSessions(
-        params as Parameters<typeof conn.unstable_listSessions>[0],
+      const response = await conn.listSessions(
+        params as Parameters<typeof conn.listSessions>[0],
       );
       const sessionCount = Array.isArray(response.sessions)
         ? response.sessions.length
@@ -737,6 +740,9 @@ export class AcpConnection {
     const res = await conn.unstable_setSessionModel({
       sessionId: this.sessionId,
       modelId,
+      _meta: {
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+      },
     });
     logger.log('[ACP] set_model response:', res);
     return res;

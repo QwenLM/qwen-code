@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Config } from '@qwen-code/core';
+import { type Config } from '@qwen-code/core';
 import type { LoadedSettings } from './config/settings.js';
 import { CommandService } from './services/CommandService.js';
 import { CommandKind, type SlashCommand } from './ui/commands/types.js';
@@ -53,6 +53,7 @@ describe('handleSlashCommand', () => {
     } as CommandService);
     const config = {
       getSessionId: () => 'nested-command-session',
+      getBuiltinPluginContributions: () => undefined,
     } as unknown as Config;
 
     const result = await handleSlashCommand(
@@ -62,7 +63,11 @@ describe('handleSlashCommand', () => {
       {} as LoadedSettings,
     );
 
-    expect(result).toMatchObject({ type: 'query', content: 'goal prompt' });
+    expect(result).toMatchObject({
+      type: 'query',
+      content: 'goal prompt',
+      commandInvocationId: expect.any(String),
+    });
     expect(action).toHaveBeenCalledWith(
       expect.objectContaining({
         invocation: {
@@ -73,11 +78,7 @@ describe('handleSlashCommand', () => {
       }),
       'demo',
     );
-    expect(result).toMatchObject({
-      type: 'query',
-      content: 'goal prompt',
-      commandInvocationId: expect.any(String),
-    });
+
   });
 
   it('returns empty direct output when the parent aborts a command action', async () => {
@@ -107,6 +108,7 @@ describe('handleSlashCommand', () => {
     const controller = new AbortController();
     const config = {
       getSessionId: () => 'aborted-command-session',
+      getBuiltinPluginContributions: () => undefined,
     } as unknown as Config;
 
     const resultPromise = handleSlashCommand(
@@ -141,7 +143,10 @@ describe('handleSlashCommand', () => {
     const result = await handleSlashCommand(
       '/pause-local-work',
       new AbortController(),
-      { getSessionId: () => 'void-command-session' } as unknown as Config,
+      {
+        getSessionId: () => 'void-command-session',
+        getBuiltinPluginContributions: () => undefined,
+      } as unknown as Config,
       {} as LoadedSettings,
     );
 
@@ -169,7 +174,10 @@ describe('handleSlashCommand', () => {
     const result = await handleSlashCommand(
       '/local-status',
       new AbortController(),
-      { getSessionId: () => 'message-command-session' } as unknown as Config,
+      {
+        getSessionId: () => 'message-command-session',
+        getBuiltinPluginContributions: () => undefined,
+      } as unknown as Config,
       {} as LoadedSettings,
     );
 
@@ -200,7 +208,10 @@ describe('handleSlashCommand', () => {
     const result = await handleSlashCommand(
       '/local-tool',
       new AbortController(),
-      { getSessionId: () => 'tool-command-session' } as unknown as Config,
+      {
+        getSessionId: () => 'tool-command-session',
+        getBuiltinPluginContributions: () => undefined,
+      } as unknown as Config,
       {} as LoadedSettings,
     );
 
@@ -230,7 +241,10 @@ describe('handleSlashCommand', () => {
     const result = await handleSlashCommand(
       '/parent',
       new AbortController(),
-      { getSessionId: () => 'parent-command-session' } as unknown as Config,
+      {
+        getSessionId: () => 'parent-command-session',
+        getBuiltinPluginContributions: () => undefined,
+      } as unknown as Config,
       {} as LoadedSettings,
     );
 
@@ -245,6 +259,7 @@ describe('handleSlashCommand', () => {
       const persistSessionTitle = vi.fn().mockResolvedValue(undefined);
       const config = {
         getSessionId: () => 'rename-session',
+        getBuiltinPluginContributions: () => undefined,
         persistSessionTitle,
         get config() {
           return config;
@@ -323,6 +338,7 @@ describe('handleSlashCommand', () => {
     it('falls back to the model with the visible command inventory', async () => {
       const config = {
         getSessionId: () => 'fallback-session',
+        getBuiltinPluginContributions: () => undefined,
       } as unknown as Config;
 
       const result = await handleSlashCommand(
@@ -338,11 +354,13 @@ describe('handleSlashCommand', () => {
         availableCommandNames: ['security-scan', 'simplify'],
         availableCommandCount: 2,
       });
+
     });
 
     it('suggests the closest command within edit distance two', async () => {
       const config = {
         getSessionId: () => 'fallback-suggestion-session',
+        getBuiltinPluginContributions: () => undefined,
       } as unknown as Config;
 
       const result = await handleSlashCommand(
@@ -362,6 +380,7 @@ describe('handleSlashCommand', () => {
     it('still treats path-like input as plain text', async () => {
       const config = {
         getSessionId: () => 'fallback-path-session',
+        getBuiltinPluginContributions: () => undefined,
       } as unknown as Config;
 
       const result = await handleSlashCommand(

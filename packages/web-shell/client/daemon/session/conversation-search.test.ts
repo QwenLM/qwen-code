@@ -13,6 +13,10 @@ import {
   createDaemonTurnNavigationStore,
   type DaemonTurnNavigationClient,
 } from './turn-navigation-store';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../../utils/reply-quote';
 
 function fixture(maxHistoricalPages = 2) {
   const turns: DaemonSessionTurnIndexPage = {
@@ -252,6 +256,35 @@ describe('conversation search', () => {
       ),
     ).toBe('MATCH');
   });
+  it('searches only the visible body of quoted user messages', async () => {
+    const { store, second } = fixture();
+    const quote = createReplyQuote({
+      messageId: 'a1',
+      text: 'Hidden quoted phrase',
+    })!;
+    second[0]!.text = expandPromptWithReplyQuotes(
+      [quote],
+      'Needle follow-up question',
+    );
+    await ready(store);
+    const bodyHit = await store.scanConversation('Needle follow-up', {
+      isCurrent: () => true,
+    });
+    expect(bodyHit.hits).toHaveLength(1);
+    expect(bodyHit.hits[0]!.snippet).not.toContain('qwen-quote://');
+    expect(
+      bodyHit.hits[0]!.snippet.slice(
+        bodyHit.hits[0]!.matchStart,
+        bodyHit.hits[0]!.matchEnd,
+      ),
+    ).toBe('Needle follow-up');
+
+    const quoteHit = await store.scanConversation('Hidden quoted phrase', {
+      isCurrent: () => true,
+    });
+    expect(quoteHit.hits.some((hit) => hit.recordId === 'u2')).toBe(false);
+  });
+
   it('stops the threshold count before fetching all history', async () => {
     const { store, client } = fixture();
     await ready(store);

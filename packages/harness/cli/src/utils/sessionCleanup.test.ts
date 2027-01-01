@@ -32,6 +32,7 @@ const transcriptDeletionMocks = vi.hoisted(() => ({
 
 vi.mock('@qwen-code/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@qwen-code/core')>()),
+  deleteFileCheckpointSession: vi.fn().mockResolvedValue(undefined),
   releasePersistedWorktreeSessionOwnership:
     transcriptDeletionMocks.releaseOwnership,
 }));

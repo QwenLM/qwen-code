@@ -261,13 +261,13 @@ export function ContextWindowPanel({
 
   const totalMessageTokens = getModelMessageTokens(tokenStats);
 
-  const toolsStats = sessionStats.stats?.tools;
-  const filesStats = sessionStats.stats?.files;
-  const totalSessionToolCalls = toolsStats?.totalCalls ?? 0;
-  const totalSessionToolSuccess = toolsStats?.totalSuccess ?? 0;
-  const totalSessionToolFail = toolsStats?.totalFail ?? 0;
-  const linesAdded = filesStats?.totalLinesAdded ?? 0;
-  const linesRemoved = filesStats?.totalLinesRemoved ?? 0;
+  const toolsMetrics = sessionStats.metrics?.tools;
+  const filesMetrics = sessionStats.metrics?.files;
+  const totalSessionToolCalls = toolsMetrics?.totalCalls ?? 0;
+  const totalSessionToolSuccess = toolsMetrics?.totalSuccess ?? 0;
+  const totalSessionToolFail = toolsMetrics?.totalFail ?? 0;
+  const linesAdded = filesMetrics?.totalLinesAdded ?? 0;
+  const linesRemoved = filesMetrics?.totalLinesRemoved ?? 0;
 
   const dupEntries = [...tokenStats.duplicateFileReads.entries()];
 

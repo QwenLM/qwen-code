@@ -17,6 +17,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import {
   readZipEntries,
@@ -53,6 +54,31 @@ describe('scanArtifactRoots', () => {
       await expect(scanArtifactRoots([root])).resolves.toEqual([
         { file, signature: 'class McpContext' },
         { file, signature: 'class PageCollector' },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('detects preserved class names in a minified CLI without a metafile', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'qwen-artifact-cli-'));
+    try {
+      const file = path.join(root, 'cli.js');
+      await build({
+        stdin: {
+          contents: 'export class McpContext {} export class PageCollector {}',
+        },
+        bundle: true,
+        format: 'esm',
+        platform: 'node',
+        target: 'node22',
+        minify: true,
+        keepNames: true,
+        outfile: file,
+      });
+      await expect(scanArtifactRoots([root])).resolves.toEqual([
+        { file, signature: '(this,"McpContext")' },
+        { file, signature: '(this,"PageCollector")' },
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });

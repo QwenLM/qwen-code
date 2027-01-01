@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import jakarta.websocket.server.ServerContainer;
 import org.junit.jupiter.api.Test;
@@ -31,9 +32,7 @@ import static org.mockito.Mockito.verify;
  * pins neither flag: reverting either YAML placeholder default turns it red
  * through the binding assertions (and the coupling guard for durable); a
  * silent scan-configuration regression (coordinator never reaching the
- * candidate query) turns it red through the batch-read verification; and the
- * `ManagedAgentProperties` field defaults are pinned by
- * `EmbeddedRuntimeBrokerTest#usesFetchCompatibleDefaultBrokerPort`.
+ * candidate query) turns it red through the batch-read verification.
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:runtime-broker-default-on;MODE=MySQL;"
@@ -46,8 +45,6 @@ import static org.mockito.Mockito.verify;
                 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "qwen.managed-agent.runtime-broker.enabled=true",
-        "qwen.managed-agent.runtime-broker.host=127.0.0.1",
-        "qwen.managed-agent.runtime-broker.port=0",
         "qwen.managed-agent.runtime-broker.token=broker-token",
         "qwen.managed-agent.runtime-broker.credential-key-id=test-key",
         "qwen.managed-agent.runtime-broker.credential-key="
@@ -72,8 +69,9 @@ class RuntimeBrokerDefaultOnTest {
             com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver> terminalResolvers;
 
     @Test
-    void defaultCombinationBootsWithTheYmlDefaultsBound() {
+    void defaultCombinationBootsWithTheYmlDefaultsBound(@Autowired WorkerEnvironmentRouting.Source source) {
         assertThat(runtimeWarmer).isInstanceOf(EmbeddedRuntimeBroker.class);
+        assertThat(source).isSameAs(runtimeWarmer);
         var broker = properties.getRuntimeBroker();
         assertThat(broker.isDurableLocalProcess()).isTrue();
         assertThat(broker.isTrustedLocalRebootRecovery()).isTrue();

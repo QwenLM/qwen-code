@@ -17,6 +17,22 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  processUserInput,
+  type Config,
+  type ProcessInputFullContext,
+} from '@qwen-code/core';
+import { createAttachmentContext } from '../../../../../core/src/attachments/get-attachments.js';
+import {
+  emptySnapshotSource,
+  testListedModel,
+} from '../../../../../core/src/test-utils/listed-model.js';
+import { createJpegBuffer } from '../../../../../core/src/test-utils/index.js';
+import * as pdf from '../../../../../core/src/utils/pdf.js';
+import { createMockConfig } from '../../../test-utils/mockConfig.js';
 
 const commandService = {
   getCommands: vi.fn(() => []),
@@ -82,6 +98,178 @@ describe('parseCompactInvocation（逐字镜像自 worker 版）', () => {
 });
 
 describe('createSessionSlashHandler', () => {
+  it.each(
+    ['', ' ', '\t '].flatMap((prefix) =>
+      (['text', 'images'] as const).flatMap((mode) =>
+        ['unknown', 'known'].map((command) => ({ prefix, mode, command })),
+      ),
+    ),
+  )(
+    'delivers PDF $mode once on $command command with prefix "$prefix"',
+    async ({ prefix, mode, command }) => {
+      const directory = mkdtempSync(path.join(tmpdir(), 'pdf-session-slash-'));
+      const filename = path.join(directory, 'document.pdf');
+      writeFileSync(filename, '%PDF');
+      const config = {
+        getPermissionMode: () => 'default',
+        getHookSystem: () => undefined,
+        storage: {
+          getProjectTempDir: () => directory,
+          getPlansDir: () => directory,
+        },
+        getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
+        getToolRegistry: () => ({ hasToolEnabled: () => false }),
+        isWorkflowsEnabled: () => false,
+        isTasksEnabled: () => false,
+        getSkillListingMaxDescChars: () => 80,
+        getSkillListingBudgetFraction: () => 0.1,
+        getSkillVisibilityOverrides: () => undefined,
+        getWorkflowKeywordTriggerEnabled: () => true,
+        isUltracodeActive: () => false,
+        getModel: () => 'pdf-model',
+        getModelRequestIdentity: () => 'pdf-account',
+        getCustomProviderRegistry: () => ({
+          isCustomProviderModel: () => false,
+        }),
+        isConfiguredCustomProviderModelKey: () => false,
+        getModelProviderManager: () => ({
+          ...emptySnapshotSource.getModelProviderManager(),
+          getModel: async () =>
+            testListedModel('pdf-model', { is_vl: mode === 'images' }),
+        }),
+      } as unknown as Config;
+      const attachmentCtx = createAttachmentContext(directory, 'pdf-session');
+      attachmentCtx.config = config;
+      const handler = createSessionSlashHandler(config, {});
+      const signal = new AbortController().signal;
+      const context: ProcessInputFullContext = {
+        config,
+        attachmentCtx,
+        signal,
+        cwd: directory,
+        sessionId: 'pdf-session',
+        messages: [],
+        externalContext: { effectiveModel: 'pdf-model' },
+        hookCoordinator: {
+          fireBefore: async () => null,
+          fireAfter: async () => null,
+          fireStopFailure: async () => {},
+          dispose: () => {},
+        },
+        onSlashCommand: (input, preceding, images, attachments) =>
+          handler(input, preceding, images, attachments, {
+            signal,
+            promptId: 'pdf-prompt',
+            userMessageUuid: 'pdf-user',
+          }),
+      };
+      handleSlash.mockResolvedValue(
+        command === 'unknown'
+          ? {
+              type: 'unknown_command_fallback',
+              commandName: 'unknown',
+              availableCommandNames: [],
+              availableCommandCount: 0,
+            }
+          : { type: 'query', content: [{ text: 'Read @document.pdf' }] },
+      );
+      const jpeg = await createJpegBuffer(32, 32);
+      const read = vi.spyOn(pdf, 'readPDF').mockImplementation(async () => {
+        if (mode === 'text')
+          return {
+            type: 'text',
+            backend: 'wasm',
+            originalSize: 4,
+            pageCount: 1,
+            firstPage: 1,
+            lastPage: 1,
+            lastCompletePage: 1,
+            truncated: false,
+            nextPage: null,
+            content: 'CHECKPOINT: 137',
+          };
+        const outputDir = mkdtempSync(path.join(directory, 'images-'));
+        writeFileSync(path.join(outputDir, 'page-00000001.jpg'), jpeg);
+        return {
+          type: 'images',
+          backend: 'wasm',
+          originalSize: 4,
+          pageCount: 1,
+          firstPage: 1,
+          lastPage: 1,
+          outputDir,
+        };
+      });
+      try {
+        const input = `${prefix}/${command} @document.pdf`;
+        const result = await processUserInput(
+          { input, commandMode: 'prompt' },
+          context,
+        );
+        expect(result.shouldQuery).toBe(true);
+        if (command === 'unknown') {
+          expect(
+            result.messages.filter((message) => message.type === 'user'),
+          ).toMatchObject([
+            { message: { content: input } },
+            {
+              isMeta: true,
+              message: {
+                content: expect.stringContaining('so it did not run'),
+              },
+            },
+          ]);
+        } else {
+          expect(JSON.stringify(result.messages)).toContain(
+            'Read @document.pdf',
+          );
+        }
+        const files = result.messages.filter(
+          (message) =>
+            message.type === 'attachment' &&
+            ['file', 'pdf_file', 'already_read_file'].includes(
+              message.attachment.type,
+            ),
+        );
+        expect(files).toHaveLength(1);
+        expect(files[0]).toMatchObject({
+          attachment:
+            mode === 'text'
+              ? { type: 'file', content: 'CHECKPOINT: 137' }
+              : {
+                  type: 'pdf_file',
+                  pages: [{ base64: jpeg.toString('base64') }],
+                },
+        });
+        expect(read).toHaveBeenCalledTimes(1);
+        if (mode === 'text') {
+          context.messages.push(...result.messages);
+          const repeated = await processUserInput(
+            { input, commandMode: 'prompt' },
+            context,
+          );
+          expect(
+            repeated.messages.filter(
+              (message) =>
+                message.type === 'attachment' &&
+                message.attachment.type === 'already_read_file',
+            ),
+          ).toHaveLength(1);
+          expect(read).toHaveBeenCalledTimes(1);
+          for (const cache of [
+            attachmentCtx.readFileState,
+            attachmentCtx.fileReadState,
+          ]) {
+            expect(cache.get(filename)?.content).toBe('CHECKPOINT: 137');
+          }
+        }
+      } finally {
+        read.mockRestore();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('/plan 不被 headless 文案拒掉（worker 版的行为是错的）', async () => {
     handleSlash.mockResolvedValueOnce(undefined);
     const handler = createSessionSlashHandler(makeConfig(), {});
@@ -105,6 +293,85 @@ describe('createSessionSlashHandler', () => {
     } as never);
     expect(result).toBe(false);
     expect(handleSlash).not.toHaveBeenCalled();
+  });
+
+  it('stores the full resolved name when a top-level directory contains spaces', async () => {
+    const handler = createSessionSlashHandler(makeConfig(), {});
+    handleSlash.mockResolvedValueOnce({
+      type: 'query',
+      content: 'Deploy',
+      isMeta: true,
+      skillActivation: {
+        skillName: 'web admin:deploy',
+        activationSource: 'slash_command',
+      },
+    });
+    const result = await handler('/web admin:deploy staging', [], [], [], {
+      signal: new AbortController().signal,
+    } as never);
+    const first = result && result.messages[0];
+    const metadata = first && first.type === 'user' && first.message.content;
+    expect(metadata).toContain(
+      '<command-name>/web admin:deploy</command-name>',
+    );
+    expect(metadata).toContain('<command-args>staging</command-args>');
+  });
+
+  it('tags slash skill body messages with invokedSkill and omits it when elided', async () => {
+    const config = createMockConfig({
+      getPermissionMode: () => 'default',
+      getSkillManager: () =>
+        ({
+          getSkill: (name: string) =>
+            name === 'review'
+              ? { location: '/project/.qoder/skills/review/SKILL.md' }
+              : null,
+        }) as ReturnType<Config['getSkillManager']>,
+    });
+    const handler = createSessionSlashHandler(config, {});
+    const meta = {
+      signal: new AbortController().signal,
+      promptId: 'p1',
+      userMessageUuid: 'u1',
+    } as never;
+
+    handleSlash.mockResolvedValueOnce({
+      type: 'query',
+      content: 'Base directory for this skill: /project/.qoder/skills/review\n\nBody',
+      isMeta: true,
+      commandInvocationId: 'inv-1',
+      skillActivation: {
+        skillName: 'review',
+        activationSource: 'slash_command',
+        bodyDedupHit: false,
+      },
+    });
+    const loaded = await handler('/review', [], [], [], meta);
+    expect(loaded).not.toBe(false);
+    if (loaded !== false) {
+      expect(loaded.messages[0]?.type === 'user' ? loaded.messages[0].invokedSkill : undefined).toBeUndefined();
+      expect(loaded.messages[1]?.type === 'user' ? loaded.messages[1].invokedSkill : undefined).toEqual({
+        name: 'review',
+        path: '/project/.qoder/skills/review/SKILL.md',
+      });
+    }
+
+    handleSlash.mockResolvedValueOnce({
+      type: 'query',
+      content: 'Skill /review is already loaded above; instructions unchanged.',
+      isMeta: true,
+      commandInvocationId: 'inv-2',
+      skillActivation: {
+        skillName: 'review',
+        activationSource: 'slash_command',
+        bodyDedupHit: true,
+      },
+    });
+    const elided = await handler('/review', [], [], [], meta);
+    expect(elided).not.toBe(false);
+    if (elided !== false) {
+      expect(elided.messages[1]?.type === 'user' ? elided.messages[1].invokedSkill : undefined).toBeUndefined();
+    }
   });
 });
 

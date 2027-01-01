@@ -48,8 +48,13 @@ vi.mock('../../utils/memoryDiscovery.js', async (importOriginal) => {
 
 import { MemoryContextManager } from '../../context/memoryContextManager.js';
 import { applyPostCompact } from '../../compression-v2/apply-post-compact.js';
-import { normalizeMessagesForAPI } from '../../protocol/provider/request-converter.js';
+import {
+  normalizeMessagesForAPI,
+  normalizeMessagesWithInstructionBudget,
+} from '../../protocol/provider/request-converter.js';
 import { createUserMessage } from '../../protocol/transcript/conversions.js';
+import { createAttachmentMessage } from '../factory.js';
+import { PROJECT_INSTRUCTION_LIMITS } from '../../utils/projectInstructionBudget.js';
 import {
   buildStartupMemoryPrefix,
   createStartupMemoryContext,
@@ -60,7 +65,8 @@ import {
   getRelevantMemoriesAttachments,
 } from './memory-generators.js';
 import { createFileStateCacheWithSizeLimit } from '../../utils/fileStateCache.js';
-import type { Config } from '../../config/config.js';
+import { Config } from '../../config/config.js';
+import { createEmptyLoadedSettings } from '../../test-utils/config.js';
 import { CONFIG_DIR } from '../../utils/paths.js';
 import type {
   AttachmentToolUseContext,
@@ -73,7 +79,7 @@ function makeCtx(): AttachmentToolUseContext {
     readFileState: createFileStateCacheWithSizeLimit(10),
     cwd: '/',
     loadedNestedMemoryPaths: new Set(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
     pendingHookOutputs: [],
     pendingHookAttachments: [],
     postCompactCandidates: null,
@@ -95,7 +101,7 @@ function makeConfig(workingDir: string): Config {
     getWorkspaceContext: vi.fn().mockReturnValue({
       getDirectories: vi.fn().mockReturnValue([workingDir]),
     }),
-    getMcpClientManager: vi.fn().mockReturnValue({
+    getSessionMcpManager: vi.fn().mockReturnValue({
       getMcpInstructions: vi.fn().mockReturnValue(''),
     }),
     isTrustedFolder: vi.fn().mockReturnValue(true),
@@ -166,32 +172,123 @@ describe('memory → attachment pipeline (integration)', () => {
     expect(mgr.getEnvironmentMemory()).toContain('children instruction');
   });
 
+  it('shares each startup budget with JIT and replayed attachments', async () => {
+    const { agentsMd, rules } = PROJECT_INSTRUCTION_LIMITS;
+    const startupDir = path.join(tmpDir, 'startup');
+    const rulesDir = path.join(tmpDir, CONFIG_DIR, 'rules');
+    await fs.mkdir(startupDir);
+    await fs.mkdir(rulesDir, { recursive: true });
+    const firstRule = 'first rule'.padEnd(rules.fileBytes, 'a');
+    const secondRule = 'second rule'.padEnd(rules.fileBytes, 'b');
+    await Promise.all([
+      fs.writeFile(
+        path.join(tmpDir, 'AGENTS.md'),
+        'r'.repeat(agentsMd.fileBytes),
+      ),
+      fs.writeFile(
+        path.join(startupDir, 'AGENTS.md'),
+        's'.repeat(agentsMd.totalBytes - agentsMd.fileBytes - 3),
+      ),
+      fs.writeFile(path.join(rulesDir, 'first.md'), firstRule),
+      fs.writeFile(path.join(rulesDir, 'second.md'), secondRule),
+    ]);
+    vi.mocked(config.getWorkingDir).mockReturnValue(startupDir);
+    vi.mocked(config.getTargetDir).mockReturnValue(startupDir);
+    vi.mocked(config.getWorkspaceContext().getDirectories).mockReturnValue([
+      startupDir,
+    ]);
+    await mgr.refresh();
+    Object.assign(config, { getMemoryContextManager: () => mgr });
+    expect(mgr.getProjectInstructionBytes()).toEqual({
+      agentsMd: agentsMd.totalBytes - 3,
+      rules: rules.totalBytes,
+    });
+
+    const ctx = makeCtx();
+    ctx.cwd = startupDir;
+    seedStaticMemoryPaths(ctx, ext);
+    const nestedDir = path.join(startupDir, 'late');
+    await fs.mkdir(nestedDir);
+    const nestedFile = path.join(nestedDir, 'AGENTS.md');
+    await fs.writeFile(nestedFile, '猫hidden');
+    await mgr.discoverContext(path.join(nestedDir, 'index.js'), [startupDir]);
+    const [jit] = await getRelevantMemoriesAttachments(ctx, ext);
+    expect(jit.files[0]?.content).toBe('猫hidden');
+
+    const prefix = buildStartupMemoryPrefix(createStartupMemoryContext(config));
+    const nestedMessage = createAttachmentMessage(jit);
+    const messages = [
+      ...prefix,
+      // JSON round-trip simulates a session resumed from a transcript.
+      JSON.parse(JSON.stringify(nestedMessage)) as typeof nestedMessage,
+      createUserMessage('Hello'),
+    ];
+    const projected = normalizeMessagesWithInstructionBudget(messages, {});
+    const request = JSON.stringify(projected.messages);
+    expect(request).toContain(firstRule);
+    expect(request).toContain(secondRule);
+    expect(request).toContain('猫');
+    expect(request).not.toContain('hidden');
+    expect(request).toContain('was truncated');
+    expect(request).toContain('Use Read with offset and limit');
+    expect(projected.remainingBytes).toEqual({ agentsMd: 0, rules: 0 });
+    expect(projected.limitedPaths).toEqual(new Set([jit.files[0].filePath]));
+    expect(jit.files[0].content).toBe('猫hidden');
+
+    const mtime = (await fs.stat(nestedFile)).mtimeMs;
+    await fs.writeFile(nestedFile, 'updated secret suffix');
+    await fs.utimes(nestedFile, new Date(), new Date(mtime + 1000));
+    const changes = (await getChangedFiles(ctx, mgr)).map((attachment) =>
+      createAttachmentMessage(attachment),
+    );
+    expect(changes).toHaveLength(1);
+    const next = JSON.stringify(
+      normalizeMessagesForAPI([...messages, ...changes]),
+    );
+    expect(next).toContain(
+      'Changes were omitted because the automatic instruction budget was reached.',
+    );
+    expect(next).toContain('Use Read with offset and limit');
+    expect(next).not.toContain('updated secret suffix');
+    expect(next).toContain('Hello');
+  });
+
   async function createWorktreeMemoryFixture() {
     const originalCwd = path.join(tmpDir, 'apps', 'desktop');
     const worktreePath = path.join(tmpDir, 'checkout');
     const worktreeCwd = path.join(worktreePath, 'apps', 'desktop');
     const extraRoot = path.join(tmpDir, 'checkout-extra');
-    for (const [directory, label] of [
-      [originalCwd, 'original'],
-      [worktreeCwd, 'worktree'],
-      [extraRoot, 'additional'],
+    for (const [directory, projectRoot, label] of [
+      [originalCwd, tmpDir, 'original'],
+      [worktreeCwd, worktreePath, 'worktree'],
+      [extraRoot, extraRoot, 'additional'],
     ]) {
-      await fs.mkdir(path.join(directory, CONFIG_DIR, 'rules'), {
-        recursive: true,
-      });
+      const projectRules = path.join(projectRoot, CONFIG_DIR, 'rules');
+      await fs.mkdir(directory, { recursive: true });
+      await fs.mkdir(projectRules, { recursive: true });
       await fs.writeFile(
         path.join(directory, 'AGENTS.md'),
         `${label} instructions`,
       );
       await fs.writeFile(
-        path.join(directory, CONFIG_DIR, 'rules', 'always.md'),
+        path.join(projectRules, 'always.md'),
         `${label} always rule`,
       );
       await fs.writeFile(
-        path.join(directory, CONFIG_DIR, 'rules', 'review.md'),
+        path.join(projectRules, 'review.md'),
         `---\ntrigger: model_decision\ndescription: ${label} review rule\n---\nReview instructions`,
       );
     }
+    const nestedRules = path.join(originalCwd, CONFIG_DIR, 'rules');
+    await fs.mkdir(nestedRules, { recursive: true });
+    await fs.writeFile(
+      path.join(nestedRules, 'always.md'),
+      'nested always rule',
+    );
+    await fs.writeFile(
+      path.join(nestedRules, 'review.md'),
+      '---\ntrigger: model_decision\ndescription: nested review rule\n---\nNested review instructions',
+    );
     await fs.mkdir(path.join(worktreePath, '.git'));
     await fs.mkdir(path.join(extraRoot, '.git'));
     const config = makeConfig(originalCwd);
@@ -225,21 +322,30 @@ describe('memory → attachment pipeline (integration)', () => {
   }
 
   it('keeps refreshed project instructions and rule indexes in originalCwd while preserving additional workspaces', async () => {
-    const { memory, extraRoot, enterWorktree } = await createWorktreeMemoryFixture();
+    const { memory, extraRoot, enterWorktree } =
+      await createWorktreeMemoryFixture();
     await memory.refresh();
     expect(memory.getEnvironmentMemory()).toContain('original instructions');
     expect(memory.getEnvironmentMemory()).toContain('original always rule');
     expect(memory.getEnvironmentMemory()).toContain('additional instructions');
-    expect(memory.getEnvironmentMemory()).not.toContain('additional always rule');
+    expect(memory.getEnvironmentMemory()).not.toContain(
+      'additional always rule',
+    );
+    expect(memory.getEnvironmentMemory()).not.toContain('nested always rule');
 
     enterWorktree();
     await memory.refresh('compact');
 
     expect(memory.getEnvironmentMemory()).toContain('original instructions');
     expect(memory.getEnvironmentMemory()).toContain('additional instructions');
-    expect(memory.getEnvironmentMemory()).not.toContain('worktree instructions');
+    expect(memory.getEnvironmentMemory()).not.toContain(
+      'worktree instructions',
+    );
     expect(memory.getEnvironmentMemory()).toContain('original always rule');
-    expect(memory.getEnvironmentMemory()).not.toContain('additional always rule');
+    expect(memory.getEnvironmentMemory()).not.toContain(
+      'additional always rule',
+    );
+    expect(memory.getEnvironmentMemory()).not.toContain('nested always rule');
     expect(memory.getUserContext()['modelDecisionRules']).toContain(
       'original review rule',
     );
@@ -248,6 +354,9 @@ describe('memory → attachment pipeline (integration)', () => {
     );
     expect(memory.getUserContext()['modelDecisionRules']).not.toContain(
       'worktree review rule',
+    );
+    expect(memory.getUserContext()['modelDecisionRules']).not.toContain(
+      'nested review rule',
     );
 
     const discovered = await memory.discoverContext(
@@ -279,6 +388,7 @@ describe('memory → attachment pipeline (integration)', () => {
     );
     expect(context).toContain('original nested instructions');
     expect(context).not.toContain('worktree nested instructions');
+    expect(context).not.toContain('nested always rule');
   });
 
   it('first turn: seed populates paths, dynamic stays silent on @import child', async () => {
@@ -345,6 +455,53 @@ describe('memory → attachment pipeline (integration)', () => {
 
     const dynamic = await getRelevantMemoriesAttachments(ctx, ext);
     expect(dynamic).toEqual([]);
+  });
+
+  it('preserves the model prefix across MCP refresh and appends a memory index edit', async () => {
+    const memoryDir = path.join(tmpDir, '.memory');
+    const index = path.join(memoryDir, 'MEMORY.md');
+    await fs.mkdir(memoryDir);
+    await fs.writeFile(index, '- Previous memory entry');
+    Object.assign(config, {
+      isAutoMemoryConsumptionEnabled: () => true,
+      isAutoMemoryProjectScopeEnabled: () => true,
+      isAutoMemoryUserScopeEnabled: () => false,
+      storage: { getProjectMemoryTempDir: () => memoryDir },
+    });
+    await mgr.refresh();
+
+    const runtime = new Config({
+      loadedSettings: createEmptyLoadedSettings(),
+      sessionId: 'memory-pipeline-test',
+      targetDir: tmpDir,
+      cwd: tmpDir,
+      debugMode: false,
+      model: 'test-model',
+    });
+    Object.assign(runtime, { memoryContextManager: mgr });
+    const ctx = makeCtx();
+    ctx.cwd = tmpDir;
+    seedStaticMemoryPaths(ctx, { ...ext, memoryContextManager: mgr });
+    const prefix = () =>
+      normalizeMessagesForAPI(
+        buildStartupMemoryPrefix(createStartupMemoryContext(runtime)),
+      );
+    const before = prefix();
+    expect(JSON.stringify(before)).toContain('Previous memory entry');
+
+    const { mtimeMs } = await fs.stat(index);
+    await fs.writeFile(index, '- Updated memory entry');
+    await fs.utimes(index, new Date(), new Date(mtimeMs + 1000));
+    await runtime.refreshMcpContext();
+
+    expect(prefix()).toEqual(before);
+    expect(await getChangedFiles(ctx)).toEqual([
+      expect.objectContaining({
+        type: 'edited_text_file',
+        filename: index,
+        snippet: expect.stringContaining('Updated memory entry'),
+      }),
+    ]);
   });
 
   it('post-compact: refreshes the prefix and reseeds changes without repeating imports', async () => {

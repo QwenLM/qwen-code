@@ -1,4 +1,14 @@
+import { CREATE_PROJECT_TOOL_NAME } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { ACPToolCall, PermissionRequest } from './types.js';
+
+export function requiresExplicitToolApproval(
+  request: PermissionRequest,
+): boolean {
+  return (
+    request.toolName === CREATE_PROJECT_TOOL_NAME ||
+    isNamedSubSessionApproval(request)
+  );
+}
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -15,6 +25,25 @@ export function resolveToolCallName(
   return toolName === 'tool_call' && typeof name === 'string' && name.trim()
     ? name
     : toolName;
+}
+
+/**
+ * Subagent prompt ids are `<session>#<subagentId>#<round>`; the main session
+ * uses an empty middle (`<session>########<n>`). Same test core applies in
+ * `openaiLogger`, kept in step with it.
+ *
+ * This is the only marker a daemon tool timing frame carries: `logToolCall`
+ * does not expand subagent identity. Managed projection stamps `subagentId` on
+ * the child tool frames it splices in, so readers prefer that field and fall
+ * back to the prompt id.
+ */
+export function subagentIdFromPromptId(promptId?: string): string | undefined {
+  if (promptId === undefined) return undefined;
+  const parts = promptId.split('#');
+  if (parts.length !== 3) return undefined;
+  const [, subagentId, round] = parts;
+  if (!subagentId || !round || !/^\d+$/.test(round)) return undefined;
+  return subagentId;
 }
 
 export function isNamedSubSessionApproval(request: PermissionRequest): boolean {
@@ -145,7 +174,7 @@ const BACKGROUND_SHELL_NAMES = new Set([
   'exec',
 ]);
 const BACKGROUND_SHELL_ID_PATTERN =
-  /^(?:Background shell|Promoted to background:)\s+(bg_[\w-]+)/i;
+  /^(?:(?:Background shell|Promoted to background:)\s+(bg_[\w-]+)|Background shell started\.\r?\nid:\s*(bg_[\w-]+))/i;
 
 export function backgroundShellTaskId(tool: ACPToolCall): string | undefined {
   if (
@@ -154,7 +183,7 @@ export function backgroundShellTaskId(tool: ACPToolCall): string | undefined {
   ) {
     return undefined;
   }
-  return typeof tool.rawOutput === 'string'
-    ? BACKGROUND_SHELL_ID_PATTERN.exec(tool.rawOutput)?.[1]
-    : undefined;
+  if (typeof tool.rawOutput !== 'string') return undefined;
+  const match = BACKGROUND_SHELL_ID_PATTERN.exec(tool.rawOutput);
+  return match?.[1] ?? match?.[2];
 }

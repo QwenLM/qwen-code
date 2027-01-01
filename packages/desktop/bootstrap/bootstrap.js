@@ -7,6 +7,7 @@ const detail = document.querySelector('#detail');
 const pulse = document.querySelector('#pulse');
 const workspace = document.querySelector('#workspace');
 const error = document.querySelector('#error');
+const download = document.querySelector('#download');
 const choose = document.querySelector('#choose');
 const retry = document.querySelector('#retry');
 const logs = document.querySelector('#logs');
@@ -17,30 +18,78 @@ const macosTitlebar = document.querySelector('#macos-titlebar-drag-region');
 macosTitlebar.hidden = window.__QWEN_CODE_MACOS_TITLEBAR__ !== true;
 
 let currentWorkspace = '';
+let currentError = '';
+let currentErrorKind = null;
 let snapshotOverrideStatus;
 let updateVersion;
+let runtimeEventRevision = 0;
 
 function setWorkspace(path) {
   workspace.hidden = !path;
   workspace.textContent = path || '';
 }
 
-function setStatus(kind, heading, message, failure = '') {
+function setStatus(
+  kind,
+  heading,
+  message,
+  failure = '',
+  { showDownload = false } = {},
+) {
   document.body.dataset.state = kind;
   title.textContent = heading;
   detail.textContent = message;
   pulse.className = `pulse ${kind === 'starting' ? '' : kind}`;
   error.style.display = failure ? 'block' : 'none';
   error.textContent = failure;
-  retry.hidden = kind !== 'error';
+  download.hidden = !showDownload;
+  retry.hidden = kind !== 'error' && kind !== 'stopped';
   choose.hidden = kind === 'starting';
   choose.disabled = kind === 'starting';
+  choose.classList?.toggle('primary', !showDownload);
+  update.hidden = showDownload || !updateVersion;
   setWorkspace(kind === 'starting' ? '' : currentWorkspace);
+}
+
+function isRosettaMismatch() {
+  return currentErrorKind === 'rosetta-mismatch';
+}
+
+function showFailure(message, kind = 'generic') {
+  currentError = message;
+  currentErrorKind = kind;
+  if (isRosettaMismatch()) {
+    setStatus(
+      'error',
+      'Intel version installed on Apple Silicon',
+      'This Intel (x64) build of Qwen Code Desktop is running under Rosetta 2 and could not start. Download and install the Apple Silicon (arm64) version instead. The release page links the current installers; choose the Apple Silicon (arm64) one.',
+      message,
+      { showDownload: true },
+    );
+    return;
+  }
+  setStatus(
+    'error',
+    'Qwen Code could not start',
+    'Review the details, open the log, or choose another workspace.',
+    message,
+  );
 }
 
 async function chooseWorkspace() {
   if (!invoke) return;
+  const retryWasHidden = retry.hidden;
+  const previousStopped =
+    document.body.dataset.state === 'stopped'
+      ? {
+          heading: title.textContent,
+          message: detail.textContent,
+        }
+      : null;
+  const eventRevision = runtimeEventRevision;
   snapshotOverrideStatus = 'starting';
+  currentError = '';
+  currentErrorKind = null;
   setStatus(
     'starting',
     'Opening workspace',
@@ -48,10 +97,19 @@ async function chooseWorkspace() {
   );
   try {
     const path = await invoke('choose_workspace');
+    // The tray can start a daemon while the native picker is still open.
+    // Its event owns the new workspace and status, even if the picker fails.
+    if (runtimeEventRevision !== eventRevision) return;
     if (path) currentWorkspace = path;
-    else
+    else if (previousStopped) {
+      setStatus('stopped', previousStopped.heading, previousStopped.message);
+    } else {
       setStatus('idle', 'Choose another workspace', 'No folder was selected.');
+      retry.hidden = retryWasHidden;
+    }
   } catch (failure) {
+    if (runtimeEventRevision !== eventRevision) return;
+    currentErrorKind = null;
     setStatus(
       'error',
       'Workspace could not start',
@@ -63,7 +121,9 @@ async function chooseWorkspace() {
 
 async function retryRuntime() {
   if (!invoke) return;
+  const eventRevision = runtimeEventRevision;
   snapshotOverrideStatus = 'starting';
+  currentErrorKind = null;
   setStatus(
     'starting',
     'Restarting Qwen Code',
@@ -72,6 +132,8 @@ async function retryRuntime() {
   try {
     await invoke('restart_runtime');
   } catch (failure) {
+    if (runtimeEventRevision !== eventRevision) return;
+    currentErrorKind = null;
     setStatus(
       'error',
       'Qwen Code could not restart',
@@ -88,6 +150,7 @@ async function installUpdate() {
   try {
     await invoke('install_update');
   } catch (failure) {
+    currentErrorKind = null;
     setStatus(
       'error',
       'Update failed',
@@ -100,20 +163,39 @@ async function installUpdate() {
   }
 }
 
+async function openDownloadPage() {
+  if (!invoke) return;
+  try {
+    await invoke('open_download_page');
+  } catch (failure) {
+    const failureText = String(failure);
+    setStatus(
+      'error',
+      'Download page could not open',
+      'The release address is included in the details below.',
+      currentError ? `${currentError}\n\n${failureText}` : failureText,
+      { showDownload: isRosettaMismatch() },
+    );
+  }
+}
+
 async function openLogs() {
   if (!invoke) return;
   try {
     await invoke('open_logs');
   } catch (failure) {
+    const failureText = String(failure);
     setStatus(
       'error',
       'Logs could not open',
       'Review the details or try again.',
-      String(failure),
+      currentError ? `${currentError}\n\n${failureText}` : failureText,
+      { showDownload: isRosettaMismatch() },
     );
   }
 }
 
+download.addEventListener('click', openDownloadPage);
 choose.addEventListener('click', chooseWorkspace);
 retry.addEventListener('click', retryRuntime);
 logs.addEventListener('click', openLogs);
@@ -132,7 +214,10 @@ async function initialize() {
 
   await Promise.all([
     listen('runtime-starting', ({ payload }) => {
+      runtimeEventRevision += 1;
       snapshotOverrideStatus = 'starting';
+      currentError = '';
+      currentErrorKind = null;
       currentWorkspace = String(payload || '');
       setStatus(
         'starting',
@@ -141,17 +226,17 @@ async function initialize() {
       );
     }),
     listen('runtime-failed', ({ payload }) => {
+      runtimeEventRevision += 1;
       snapshotOverrideStatus = 'failed';
-      setStatus(
-        'error',
-        'Qwen Code could not start',
-        'Review the details, open the log, or choose another workspace.',
-        String(payload),
-      );
+      if (payload && typeof payload === 'object') {
+        showFailure(String(payload.message ?? ''), payload.kind || 'generic');
+      } else {
+        showFailure(String(payload), 'generic');
+      }
     }),
     listen('update-available', ({ payload }) => {
       updateVersion = String(payload);
-      update.hidden = false;
+      update.hidden = download.hidden === false;
       update.textContent = `Install ${updateVersion}`;
     }),
   ]);
@@ -175,13 +260,14 @@ async function initialize() {
       'Loading Qwen Code',
       'Connecting to the local Web Shell…',
     );
-  } else if (state.error) {
+  } else if (state.status === 'stopped') {
     setStatus(
-      'error',
-      'Qwen Code could not start',
-      'Review the details, open the log, or choose another workspace.',
-      state.error,
+      'stopped',
+      'Local daemon stopped',
+      'Start the local daemon again from the system tray or click Retry below.',
     );
+  } else if (state.error) {
+    showFailure(state.error, state.errorKind || 'generic');
   } else {
     setStatus(
       'idle',

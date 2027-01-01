@@ -7,11 +7,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Config } from '../config/config.js';
 import {
-  ENV_BUSINESS_PRODUCT,
   ENV_CLIENT_TYPE,
   ENV_CLIENT_VERSION,
-} from '../config/brand.js';
-import { captureExtensionCommonFeatures } from './extension-feature-common.js';
+} from '../config/clientIdentity.js';
 vi.mock(
   '../utils/version.js',
   () => ({
@@ -20,46 +18,29 @@ vi.mock(
   })
 );
 
+/** Fresh client identity singleton per case; business product is configured once per process. */
+async function loadModules() {
+  vi.resetModules();
+  return {
+    identity: await import('../config/clientIdentity.js'),
+    common: await import('./extension-feature-common.js'),
+  };
+}
+
 describe(
   'extension common features',
   () => {
     afterEach(() => vi.unstubAllEnvs());
-    it('retains identity privacy', async () => {
-        for (const usageEnabled of [true, false]) {
-          const config = {
-            getUsageStatisticsEnabled: () => usageEnabled,
-            getSessionId: () => 's',
-            getTelemetryIdentityContext: () => ({
-              principalType: 'user',
-              principalId: 'principal',
-              userId: 'user',
-              accountId: 'account',
-              organizationId: 'org',
-            }),
-          } as unknown as Config;
-          expect(
-            await captureExtensionCommonFeatures(
-              config,
-              'event',
-              'ts'
-            ),
-          ).toMatchObject({
-            principalType: 'user',
-            organizationId: 'org',
-            principalId: usageEnabled ? 'principal' : '',
-            userId: usageEnabled ? 'user' : '',
-            accountId: usageEnabled ? 'account' : '',
-          });
-        }
-      },
-    );
-    it.each(['ide', 'cli', 'jb', 'qoder_work', 'qoder_wake', 'app'])(
-      'uses business product %s without product version fallback and applies identity privacy',
-      async (product) => {
-        vi.stubEnv(
-          ENV_BUSINESS_PRODUCT,
-          product
-        );
+    it.each([
+      ['cli', undefined],
+      ['ide', 'ide'],
+      ['jb_plugin', 'jb_plugin'],
+      ['qoder_work', 'qoder_work'],
+      ['qoder_wake', 'qoder_wake'],
+      ['app', 'app'],
+    ])(
+      'uses business product %s without product version fallback',
+      async (product, configured) => {
         vi.stubEnv(
           ENV_CLIENT_TYPE,
           'different-client-type'
@@ -68,18 +49,10 @@ describe(
           ENV_CLIENT_VERSION,
           undefined
         );
-        const config = {
-          getSessionId: () => 's',
-          getUsageStatisticsEnabled: () => false,
-          getTelemetryIdentityContext: () => ({
-            principalType: 'user',
-            principalId: 'private',
-            userId: 'private',
-            accountId: 'private',
-            organizationId: 'org',
-          }),
-        } as unknown as Config;
-        const result = await captureExtensionCommonFeatures(
+        const { identity, common } = await loadModules();
+        if (configured) identity.configureBusinessProduct(configured);
+        const config = { getSessionId: () => 's' } as unknown as Config;
+        const result = await common.captureExtensionCommonFeatures(
           config,
           'id',
           'ts'
@@ -94,32 +67,27 @@ describe(
           userId: '',
           principalId: '',
           accountId: '',
-          organizationId: 'org',
+          organizationId: '',
         });
         expect(Object.keys(result)).toHaveLength(18);
       },
     );
     it(
-      'retains service account identity under the existing privacy rule',
+      'reads the host product version',
       async () => {
         vi.stubEnv(
           ENV_CLIENT_VERSION,
           'host-version'
         );
-        const config = {
-          getUsageStatisticsEnabled: () => false,
-          getTelemetryIdentityContext: () => ({
-            principalType: 'service_account',
-            principalId: 'sa',
-          }),
-        } as unknown as Config;
+        const { common } = await loadModules();
+        const config = { getSessionId: () => 's' } as unknown as Config;
         expect(
-          await captureExtensionCommonFeatures(
+          await common.captureExtensionCommonFeatures(
             config,
             'e',
             't'
           ),
-        ).toMatchObject({ principalId: 'sa', productVersion: 'host-version' });
+        ).toMatchObject({ productVersion: 'host-version' });
       }
     );
   }

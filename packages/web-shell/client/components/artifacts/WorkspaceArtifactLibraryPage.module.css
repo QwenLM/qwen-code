@@ -5,6 +5,8 @@
   height: 100%;
   min-height: 0;
   padding: 16px;
+  overflow-y: auto;
+  container-type: inline-size;
 }
 
 .toolbar {
@@ -25,10 +27,38 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .filterInput {
+  flex: 1 1 220px;
   min-width: 220px;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: 1fr 2fr 1fr 1.25fr;
+  gap: 8px;
+}
+
+@container (max-width: 660px) {
+  .toolbarControls {
+    width: 100%;
+  }
+
+  .filterInput {
+    min-width: 0;
+  }
+
+  .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.filterInput,
+.filters select {
+  min-height: 34px;
+  text-overflow: ellipsis;
   padding: 6px 10px;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -37,7 +67,20 @@
   font-size: 13px;
 }
 
+.filters select {
+  min-width: 0;
+}
+
+.filterInput:focus-visible,
+.filters select:focus-visible,
+.rowSelectButton:focus-visible,
+.sessionLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 .statusBar {
+  font-variant-numeric: tabular-nums;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -69,13 +112,15 @@
   display: grid;
   grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
   gap: 16px;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 240px;
+  min-height: 240px;
 }
 
-@media (max-width: 820px) {
+@container (max-width: 660px) {
   .body {
     grid-template-columns: minmax(0, 1fr);
+    flex: 0 0 auto;
+    min-height: auto;
   }
 }
 
@@ -131,6 +176,15 @@
   min-width: 0;
 }
 
+.rowTitleGroup > svg {
+  flex-shrink: 0;
+}
+
+.rowSize {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .rowTitle {
   font-size: 13px;
   font-weight: 500;
@@ -149,7 +203,14 @@
   color: var(--muted-foreground);
 }
 
+.sessionLink > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sessionLink {
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -162,7 +223,21 @@
   cursor: pointer;
 }
 
+@container (max-width: 660px) {
+  .sessionLink {
+    flex-wrap: wrap;
+    text-align: start;
+  }
+
+  .sessionLink > span:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .archiveBadge {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 1px 5px;
   border-radius: 4px;
   border: 1px solid var(--border);
@@ -171,11 +246,36 @@
 }
 
 .detailPane {
+  position: relative;
   min-height: 0;
   overflow-y: auto;
   border-radius: 8px;
   border: 1px solid var(--border);
   padding: 12px;
+}
+
+@container (max-width: 660px) {
+  .listPane {
+    max-height: clamp(220px, 42dvh, 420px);
+    overflow-y: auto;
+  }
+
+  .detailPane {
+    height: clamp(360px, 65dvh, 640px);
+    overflow-y: auto;
+  }
+}
+
+.selectPrompt {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 24px 16px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 
 .sessionErrors {

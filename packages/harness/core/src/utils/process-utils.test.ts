@@ -16,16 +16,30 @@ import {
   type MockInstance,
 } from 'vitest';
 import os from 'node:os';
+import { readdir, readFile } from 'node:fs/promises';
 import * as childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import {
+  DEFAULT_KILL_BACKSTOP_DRAIN_TIMEOUT_MS,
+  drainPendingKillBackstops,
   killProcessGroup,
+  parseLinuxProcStat,
   SIGKILL_TIMEOUT_MS,
+  trackKillBackstop,
   WindowsTaskkillError,
 } from './process-utils.js';
 import { spawnAsync } from './shell-utils.js';
 import { runLogger } from './runLogger.js';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    readFile: vi.fn(fs.readFile),
+    readdir: vi.fn(fs.readdir),
+  };
+});
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
@@ -495,9 +509,221 @@ describe('process-utils', () => {
       expect(mockProcessKill).not.toHaveBeenCalledWith(2000, 'SIGKILL');
     });
 
+    it('propagates EPERM after attempting every known Unix signal target', async () => {
+      vi.mocked(os.platform).mockReturnValue('linux');
+      mockSpawnAsync.mockResolvedValue({ stdout: '1235 1234', stderr: '' });
+      const denied = Object.assign(new Error('permission denied'), { code: 'EPERM' });
+      mockProcessKill.mockImplementation(() => { throw denied; });
+      const onLeaderSignaled = vi.fn();
+      const [caught] = await Promise.all([
+        killProcessGroup({ pid: 1234, escalate: true, onLeaderSignaled }).catch(
+          (err: unknown) => err,
+        ),
+        vi.advanceTimersByTimeAsync(2 * SIGKILL_TIMEOUT_MS),
+      ]);
+      expect(caught).toBe(denied);
+      expect(onLeaderSignaled).not.toHaveBeenCalled();
+      expect(mockProcessKill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
+        [1234, 'SIGTERM'], [-1234, 'SIGTERM'], [1235, 'SIGTERM'],
+        [1234, 'SIGKILL'], [-1234, 'SIGKILL'], [1235, 'SIGKILL'],
+      ]);
+    });
+
+    it.each<{
+      extraEntries: string[];
+      extraStats: Record<string, string>;
+      errorEntries?: Record<string, string>;
+      succeeds: boolean;
+    }>([
+      { extraEntries: [], extraStats: {}, succeeds: true },
+      {
+        extraEntries: ['999'],
+        extraStats: {},
+        errorEntries: { '/proc/999/stat': 'EACCES' },
+        succeeds: true,
+      }, // unreadable unrelated PID is skipped
+      {
+        extraEntries: ['1237'],
+        extraStats: {},
+        errorEntries: { '/proc/1237/stat': 'EACCES' },
+        succeeds: false,
+      }, // unreadable surviving descendant still blocks confirmation
+      {
+        extraEntries: ['1236'],
+        extraStats: { '/proc/1236/stat': '1236 (sleep) S 1 1234 1234 0 -1' },
+        succeeds: false,
+      }, // surviving group member
+      {
+        extraEntries: ['1237'],
+        extraStats: { '/proc/1237/stat': '1237 (escaped) R 1 9999 9999 0 -1' },
+        succeeds: false,
+      }, // escaped descendant
+    ])(
+      'confirms an unreaped Linux tree via /proc/<pid>/stat without spawning ps: $extraEntries ($succeeds)',
+      async ({ extraEntries, extraStats, errorEntries, succeeds }) => {
+        vi.mocked(os.platform).mockReturnValue('linux');
+        mockSpawnAsync.mockResolvedValue({
+          stdout: '1235 1234\n1237 1234',
+          stderr: '',
+        });
+        vi.mocked(readdir).mockResolvedValue([
+          '1',
+          '1235',
+          '1238',
+          'self',
+          ...extraEntries,
+        ] as unknown as Awaited<ReturnType<typeof readdir>>);
+        const statFiles: Record<string, string> = {
+          '/proc/self/mounts': 'proc /proc proc rw 0 0',
+          '/proc/1/stat': '1 (init) S 0 1 1 0 -1',
+          '/proc/1235/stat': '1235 (node (worker)) Z 1 1234 1234 0 -1',
+          ...extraStats,
+        };
+        vi.mocked(readFile).mockImplementation(async (target) => {
+          const targetKey = String(target);
+          const errorCode = errorEntries?.[targetKey];
+          if (errorCode) {
+            throw Object.assign(new Error(errorCode), { code: errorCode });
+          }
+          const content = statFiles[targetKey];
+          if (content !== undefined) return content;
+          throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+        });
+        mockProcessKill.mockImplementation((pid, signal) => {
+          if (
+            signal === 0 &&
+            (pid === 1234 || (pid === 1237 && !extraEntries.includes('1237')))
+          ) {
+            throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+          }
+          return true;
+        });
+        try {
+          const [outcome] = await Promise.all([
+            killProcessGroup({ pid: 1234, escalate: true }).then(
+              () => undefined,
+              (err: unknown) => err,
+            ),
+            vi.advanceTimersByTimeAsync(2 * SIGKILL_TIMEOUT_MS),
+          ]);
+          if (succeeds) {
+            expect(outcome).toBeUndefined();
+          } else {
+            expect(outcome).toBeInstanceOf(Error);
+            expect((outcome as Error).message).toContain(
+              'Could not confirm process tree exit',
+            );
+          }
+          // Zombie inspection must never spawn a `ps ... stat=` subprocess.
+          expect(
+            mockSpawnAsync.mock.calls.some(([, args]) =>
+              (args as string[]).some((arg) => arg.includes('stat=')),
+            ),
+          ).toBe(false);
+        } finally {
+          vi.mocked(readdir).mockReset();
+          vi.mocked(readFile).mockReset();
+          vi.mocked(readdir).mockRejectedValue(
+            Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+          );
+          vi.mocked(readFile).mockRejectedValue(
+            Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+          );
+        }
+      },
+    );
+
+    it('parses /proc/<pid>/stat safely with spaces and nested parentheses in comm', () => {
+      expect(
+        parseLinuxProcStat('4242 (my (tricky) cmd) Z 1 1234 1234 0 -1 42'),
+      ).toEqual({
+        state: 'Z',
+        ppid: 1,
+        pgid: 1234,
+      });
+      expect(parseLinuxProcStat('malformed')).toBeUndefined();
+    });
+
+    it('tracks and drains async kill backstops safely even when one rejects', async () => {
+      let settled = false;
+      let release!: () => void;
+      const slow = trackKillBackstop(
+        new Promise<void>((resolve) => {
+          release = () => {
+            settled = true;
+            resolve();
+          };
+        }),
+      );
+      let rejectFailing!: (error: Error) => void;
+      const failingRaw = new Promise<void>((_resolve, reject) => {
+        rejectFailing = reject;
+      });
+      const failing = trackKillBackstop(failingRaw);
+      void failing.catch(() => {});
+      rejectFailing(new Error('cleanup warning'));
+
+      const draining = drainPendingKillBackstops();
+      expect(settled).toBe(false);
+      release();
+      await slow;
+      await expect(draining).resolves.toBeUndefined();
+      expect(settled).toBe(true);
+    });
+
+    it('bounds drainPendingKillBackstops so hung OS cleanups cannot hang CLI exit', async () => {
+      const warnSpy = vi.spyOn(runLogger, 'warn').mockImplementation(() => {});
+      let release!: () => void;
+      const hung = trackKillBackstop(
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      try {
+        const draining = drainPendingKillBackstops();
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_KILL_BACKSTOP_DRAIN_TIMEOUT_MS,
+        );
+        await expect(draining).resolves.toBeUndefined();
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Timed out after 5000ms waiting for'),
+        );
+      } finally {
+        release();
+        await hung;
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('rejects when a descendant is still present after SIGKILL', async () => {
+      vi.mocked(os.platform).mockReturnValue('linux');
+      mockSpawnAsync.mockResolvedValue({ stdout: '1235 1234', stderr: '' });
+      mockProcessKill.mockImplementation((pid, signal) => {
+        if (pid !== 1235 && signal === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      });
+      const [caught] = await Promise.all([
+        killProcessGroup({ pid: 1234, escalate: true }).catch(
+          (err: unknown) => err,
+        ),
+        vi.advanceTimersByTimeAsync(2 * SIGKILL_TIMEOUT_MS),
+      ]);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain(
+        'Could not confirm process tree exit after SIGKILL',
+      );
+      expect(mockProcessKill).toHaveBeenCalledWith(1235, 'SIGKILL');
+    });
+
     it('should use escalation on Unix if requested', async () => {
       vi.mocked(os.platform).mockReturnValue('linux');
 
+      let forced = false;
+      mockProcessKill.mockImplementation((_pid, signal) => {
+        if (signal === 'SIGKILL') forced = true;
+        if (forced && signal === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      });
       const killPromise = killProcessGroup({
         pid: 1234,
         escalate: true,
@@ -552,7 +778,7 @@ describe('process-utils', () => {
     it('still signals the leader when its process group is unavailable', async () => {
       vi.mocked(os.platform).mockReturnValue('linux');
       mockProcessKill.mockImplementation((pid) => {
-        if (pid < 0) throw new Error('ESRCH');
+        if (pid < 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
         return true;
       });
 

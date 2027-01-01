@@ -20,7 +20,7 @@
  */
 
 import type { SystemPrompt } from '../prompts/types.js';
-import { restoreToolFileReadState } from '../attachments/transcript-state.js';
+import { restoreAttachmentTranscriptState } from '../attachments/transcript-state.js';
 import { runLogger } from '../utils/runLogger.js';
 import { query } from '../core/agent-loop.js';
 import { collectQueryResults } from '../core/query-result-collector.js';
@@ -48,10 +48,18 @@ import type {
   AttachmentExternalContext,
   AttachmentToolUseContext,
 } from '../attachments/types.js';
+import { CriticalSystemReminderAttachment } from '../attachments/models/system-attachments.js';
 import { createAttachmentMessage } from '../attachments/factory.js';
 import { createAttachmentContext } from '../attachments/get-attachments.js';
 import { getCwd, runWithShellSession } from '../utils/Shell.js';
+import { getYoloBashReminderAttachments } from '../attachments/generators/auto-mode-generators.js';
 import { getAgentListingDeltaAttachments } from '../attachments/generators/agent-generators.js';
+import {
+  getSkillListingAttachments,
+  getSkillListingConfigFor,
+} from '../attachments/generators/skill-generators.js';
+import { getModelVisibleSkillsForTools } from '../workflows/workflow-skills.js';
+import { getCodeModeReceiptAttachments } from '../attachments/generators/system-generators.js';
 import type { HookCoordinatorAdapter } from '../core/hook-coordinator-types.js';
 import {
   attachSubagentMessageContext,
@@ -70,8 +78,8 @@ import type { ModelSelection } from '../provider/model/modelSelection.js';
 import type { RequestModelOverride } from '../provider/model/modelSelectContext.js';
 import { mergeModelConfig } from '../provider/model/modelConfig.js';
 
-
-import { getForkCompletionBilling } from '../model-request/credit-usage.js';
+import type { WorkflowTelemetryContext } from '../workflows/workflow-event.js';
+import { getForkCompletionBillingTelemetry } from '../model-request/credit-telemetry.js';
 import { modelConfigFromGeneration } from '../config/generation-config.js';
 import {
   generationOverridesFromDefinition,
@@ -92,6 +100,8 @@ export interface RunSubagentParams {
   prompt: ModelStreamUserContent;
   /** Synthetic memory, workspace, and preloaded-skill messages before the task. */
   contextMessages?: Message[];
+  /** Directory guidance belongs after the forked skill body, outside its cache. */
+  scopedSkillReminder?: string;
   /** Agent-specific system prompt (built by buildSubagentSystemPrompt). */
   systemPrompt: SystemPrompt;
   /** Model identifier. */
@@ -396,6 +406,17 @@ export async function runSubagent(
     }
   }
 
+  // Resolve against the same live override as tool execution, including on
+  // resumed tool rounds. A child's plan state is independent of the parent.
+  attachmentCtx.getSubagentPermissionMode = () => {
+    if (schedulerContext?.planModeActive ?? requestedPlan) return undefined;
+    return (
+      schedulerContext?.permissionContext?.()?.mode ??
+      schedulerContext?.permission?.getPermissionMode() ??
+      context.config.getPermissionMode()
+    );
+  };
+
   // ── Compression ──
   const compressionPipeline = disableCompression
     ? undefined
@@ -421,6 +442,8 @@ export async function runSubagent(
     const modelRequestIds = new Set<string>();
     const modelRequests: ModelRequestCompletedSnapshot[] = [];
     const modelRequestResults: ModelRequestFinishedSnapshot[] = [];
+    restoreAttachmentTranscriptState(attachmentCtx, contextMessages ?? []);
+    const declaredTools = (await toolRegistry?.getSchema?.(model)) ?? [];
     const subagentToolRegistry = params.schedulerContext?.toolRegistry;
     const agentRegistry = subagentToolRegistry
       ? context.config.getAgentRegistry?.()
@@ -431,27 +454,53 @@ export async function runSubagent(
       subagentToolRegistry && agentRegistry
         ? {
             effectiveModel: model,
+            declaredTools,
             toolRegistry: subagentToolRegistry,
             agentRegistry,
           }
         : undefined;
-    const initialInputAttachments = agentAttachmentExternalContext
+    const agentListingAttachments = agentAttachmentExternalContext
       ? getAgentListingDeltaAttachments(
           attachmentCtx,
           agentAttachmentExternalContext,
-        ).map((attachment) => createAttachmentMessage(attachment))
-      : undefined;
-    const { fileReadState } = attachmentCtx;
-    restoreToolFileReadState(
-      fileReadState,
-      contextMessages ?? [],
-      attachmentCtx.cwd,
+        )
+      : [];
+    const skills = getModelVisibleSkillsForTools(
+      context.config,
+      declaredTools.map((tool) => tool.name),
+      { isMainSession: false },
     );
+    const skillAttachments =
+      skills !== null
+        ? await getSkillListingAttachments(
+            attachmentCtx,
+            skills,
+            true,
+            await getSkillListingConfigFor(skills, context.config, { model }),
+          )
+        : [];
+    // A resumed agent learns here what its cancelled CodeMode scripts had done.
+    const initialInputAttachments = [
+      ...(params.scopedSkillReminder
+        ? [new CriticalSystemReminderAttachment({
+            type: 'critical_system_reminder',
+            content: params.scopedSkillReminder,
+          })]
+        : []),
+      ...getYoloBashReminderAttachments(
+        attachmentCtx,
+        { effectiveModel: model, declaredTools, toolRegistry: subagentToolRegistry },
+        contextMessages,
+      ),
+      ...agentListingAttachments,
+      ...skillAttachments,
+      ...getCodeModeReceiptAttachments(attachmentCtx, agentId),
+    ].map((attachment) => createAttachmentMessage(attachment));
     const generator = query({
       querySelection,
       parentSelection,
       turnHookFactories: context.config.turnHookFactories,
-      fileReadState,
+      fileReadState: attachmentCtx.fileReadState,
       prompt,
       userMessage: { isDelegatedTask: true },
       messages: contextMessages,
@@ -485,7 +534,7 @@ export async function runSubagent(
         modelRequestResults.push(result);
       },
       onCacheSafeSnapshot: forkContext.setCacheSafeSnapshot,
-      isWorkflowAgent: isWorkflowAgentFromSchedulerContext(
+      workflowTelemetry: workflowTelemetryFromSchedulerContext(
         params.schedulerContext,
       ),
       querySource,
@@ -512,7 +561,7 @@ export async function runSubagent(
         (message) => attachSubagentMessageContext(message, messageContext),
       );
 
-    const credits = getForkCompletionBilling({
+    const credits = getForkCompletionBillingTelemetry({
       modelRequests,
       totalUsage,
     }).credits;
@@ -558,16 +607,30 @@ export async function runSubagent(
     return await wrappedRunCore();
   } finally {
     permission.releaseAutoClassifier(agentId);
-    context.config
-      .getSkillManager?.()
-      ?.clearInvokedSkillsForAgent?.(agentId);
+    context.config.getSkillManager?.()?.clearInvokedSkillsForAgent?.(agentId);
   }
 }
 
-function isWorkflowAgentFromSchedulerContext(
+function workflowTelemetryFromSchedulerContext(
   context: AgentLoopContext | undefined,
-): boolean {
-  return context?.internalExecutionOwner?.kind === 'workflow-agent';
+): WorkflowTelemetryContext | undefined {
+  const owner = context?.internalExecutionOwner;
+  if (
+    owner?.kind !== 'workflow-agent' ||
+    !owner.workflowRunId ||
+    !owner.workflowExecutionId ||
+    owner.workflowAgentIndex === undefined ||
+    owner.workflowAttempt === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    workflowRunId: owner.workflowRunId,
+    workflowExecutionId: owner.workflowExecutionId,
+    workflowAgentIndex: owner.workflowAgentIndex,
+    workflowPhaseIndex: owner.workflowPhaseIndex,
+    workflowAttempt: owner.workflowAttempt,
+  };
 }
 
 // ---------------------------------------------------------------------------

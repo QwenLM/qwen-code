@@ -359,7 +359,9 @@ describe('SessionSelector', () => {
     const {
       current: [session],
     } = await selector.listSessionScopes();
-    const blocker = await beginResumeRead();
+    const blockers = await Promise.all(
+      Array.from({ length: 4 }, () => beginResumeRead()),
+    );
     const controller = new AbortController();
     let enteredQueue!: () => void;
     const queued = new Promise<void>((resolve) => {
@@ -384,7 +386,7 @@ describe('SessionSelector', () => {
       controller.abort();
       await expect(pending).rejects.toThrow('cancelled');
     } finally {
-      blocker.finish();
+      for (const blocker of blockers) blocker.finish();
       await rejected;
     }
     const next = await selector.resolveSelectedSession(session!);

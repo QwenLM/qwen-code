@@ -108,6 +108,13 @@ class BrokerValuesTest {
     }
 
     @Test
+    void toolExecutionKeyFitsBothReservationIdsAndTheirSeparator() {
+        String key = "s".repeat(128) + ":" + "c".repeat(128);
+        assertEquals(key, BrokerValues.requireExecutionIdempotencyKey(key));
+        assertThrows(IllegalArgumentException.class, () -> BrokerValues.requireExecutionIdempotencyKey(key + "c"));
+    }
+
+    @Test
     void workspaceIdsUseThe512CharacterNoTrailingSpaceBudget() {
         String workspace = "w".repeat(512);
         assertEquals(workspace, BrokerValues.requireWorkspaceId(workspace, "workspaceId"));

@@ -2010,6 +2010,39 @@ describe('SessionTranscriptWriter through TranscriptStore', () => {
 });
 
 describe('recordMessages immediate', () => {
+  it('writes a durable file checkpoint only for an already persisted message', async () => {
+    const { writer, filePath } = await createWriter();
+    try {
+      const message = makeUserMessage('delete old.ts');
+      const checkpoint = {
+        messageId: message.uuid,
+        snapshot: {
+          messageId: message.uuid,
+          trackedFileBackups: {},
+          timestamp: new Date(),
+          deletions: { 'old.ts': 'prepared' as const },
+        },
+        isSnapshotUpdate: false,
+      };
+      await expect(
+        writer.recordFileHistorySnapshot(checkpoint, true),
+      ).rejects.toThrow('user message is not persisted');
+      await writer.recordMessages([message], null, { immediate: true });
+      await writer.recordFileHistorySnapshot(checkpoint, true);
+      expect(await readJsonl(filePath)).toContainEqual(
+        expect.objectContaining({
+          type: 'file-history-snapshot',
+          messageId: message.uuid,
+          snapshot: expect.objectContaining({
+            deletions: { 'old.ts': 'prepared' },
+          }),
+        }),
+      );
+    } finally {
+      await writer.close();
+    }
+  });
+
   it('immediate 在 60s 批量间隔下仍立即落盘：首条（materialize）与后续（append）都不等定时器', async () => {
     const dir = await fs.mkdtemp(
       path.join(os.tmpdir(), 'transcript-immediate-'),

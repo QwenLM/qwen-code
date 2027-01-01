@@ -10,6 +10,7 @@
  * fan-out via `parallel()` / `pipeline()` throttled at the dispatch layer.
  */
 
+import { codeModeFields } from '../../code-mode/tool-call-runtime.js';
 import {
   readWorkflowSourceRef,
   type WorkflowSourceRef,
@@ -60,7 +61,7 @@ import {
 import {
   MAX_TOKENS_PER_WORKFLOW_ENV,
   WorkflowBudgetImpl,
-  type WorkflowBudgetSource,
+  type WorkflowRunLimits,
 } from '../../agents/runtime/workflow-budget.js';
 import {
   hostSupportsBackgroundWorkflows,
@@ -310,6 +311,7 @@ class WorkflowToolInvocation extends BaseToolInvocation<
      * model or client call. The name-only lock does not reach such a run.
      */
     private readonly sessionOwned = false,
+    private readonly limits?: WorkflowRunLimits,
   ) {
     super(params);
   }
@@ -565,6 +567,7 @@ class WorkflowToolInvocation extends BaseToolInvocation<
         config: this.config,
         signal,
         toolUseId: this.callId,
+        limits: this.limits,
         ...(this.workflowName ? { workflowName: this.workflowName } : {}),
         ...authoringHintOption(this.authoredScriptHint()),
         script: this.params.script,
@@ -629,6 +632,10 @@ class WorkflowToolInvocation extends BaseToolInvocation<
         handle.budget,
       );
       return {
+        ...codeModeFields(() => ({
+          ...publicRunHandle(handle),
+          run_status: sanitizeLine(status),
+        })),
         workflowRunId: handle.runId,
         ...(handle.scriptPath ? { scriptPath: handle.scriptPath } : {}),
         ...(handle.journalPath ? { journalPath: handle.journalPath } : {}),
@@ -707,6 +714,18 @@ class WorkflowToolInvocation extends BaseToolInvocation<
         ...(handle.scriptPath ? { scriptPath: handle.scriptPath } : {}),
         ...(handle.journalPath ? { journalPath: handle.journalPath } : {}),
         ...(handle.sourceRef ? { sourceRef: handle.sourceRef } : {}),
+        ...codeModeFields(() => {
+          const fields = publicRunHandle(handle);
+          if (outcome.result === undefined) return fields;
+          if (typeof outcome.result === 'string')
+            return { ...fields, result: llmText };
+          try {
+            return { ...fields, result: JSON.parse(llmText) as unknown };
+          } catch {
+            // A fallback description for a non-serializable value is already in output.
+            return fields;
+          }
+        }),
         // Two parts: the script's return value is left exactly as it was,
         // and the run handle follows as a separate part. Note what this does
         // NOT mean — `convertToFunctionResponse` joins the text parts with a
@@ -864,9 +883,10 @@ function buildRunTrailer(
   // turn will be gated on.
   const budget = handle.budget;
   const runSpent = budget.runSpent();
+  const runCap = budget.runCap();
   lines.push(
     budget.source === 'directive' && budget.total !== null
-      ? `tokens: ${runSpent} spent by this run · ${budget.spent()} / ${budget.total} this turn` +
+      ? `tokens: ${runCap === null ? `${runSpent} spent by this run` : `${runSpent} / ${runCap} spent by this run`} · ${budget.spent()} / ${budget.total} this turn` +
           (budget.directiveText
             ? ` (${sanitizeLine(budget.directiveText)} directive)`
             : '')
@@ -949,6 +969,18 @@ function buildRunTrailer(
     );
   }
   return lines.join('\n');
+}
+
+function publicRunHandle(handle: WorkflowRunHandle) {
+  return {
+    run_id: sanitizeLine(handle.runId),
+    ...(handle.scriptPath
+      ? { script_path: sanitizeLine(handle.scriptPath) }
+      : {}),
+    ...(handle.journalPath
+      ? { journal_path: sanitizeLine(handle.journalPath) }
+      : {}),
+  };
 }
 
 /**
@@ -1072,7 +1104,7 @@ function buildLivePhaseTreeDisplay(entry: WorkflowTask): string {
 function resolveUsageBanner(
   config: Config,
   registry: { shouldShowUsageWarning(): boolean } | undefined,
-  budget: UsageBannerBudget,
+  budget: WorkflowBudgetImpl,
 ): string {
   if (!registry) return '';
   if (config.getSkipWorkflowUsageWarning?.()) return '';
@@ -1385,25 +1417,18 @@ function buildWorkflowGrantRule(
   return `${getRuleDisplayName(resolveToolName(ToolNames.WORKFLOW))}(${key}:${value},${WORKFLOW_RULE_DIGEST_KEY}:${digest})`;
 }
 
-/** What the usage banner needs to know about the budget a run will get. */
-interface UsageBannerBudget {
-  readonly total: number | null;
-  readonly source?: WorkflowBudgetSource;
-  readonly directiveText?: string;
-}
-
 /**
  * P5 T7: build the one-time usage-warning banner. Three shapes:
  * (a) `total === null` — explain the uncapped state and both ways to cap it;
  * (b) a turn directive — confirm the turn's target and what it stops;
- * (c) an env cap — confirm the per-run cap is in effect.
+ * (c) a per-run cap — confirm the cap and its source.
  *
  * Every shape mentions `skipWorkflowUsageWarning` so the user knows how
  * to suppress further banners. The banner ends with two newlines so it
  * separates cleanly from the fenced JSON code block that follows in
  * `returnDisplay`.
  */
-function buildUsageBanner(budget: UsageBannerBudget): string {
+function buildUsageBanner(budget: WorkflowBudgetImpl): string {
   // Banner says "soft cap" rather than "hard ceiling" because the gate
   // is checked at dispatch ENTRY — concurrent fan-out can overshoot by
   // up to (concurrency_window - 1) × per_dispatch_tokens before the
@@ -1419,19 +1444,25 @@ function buildUsageBanner(budget: UsageBannerBudget): string {
     );
   }
   if (budget.source === 'directive') {
+    const runCap = budget.runCap();
     return (
       `> This turn's output-token target is ${budget.total}` +
       (budget.directiveText
         ? ` (set by \`${budget.directiveText}\` in your message)`
         : '') +
-      `; workflow agent() calls stop once the turn's spend reaches it. ` +
+      (runCap === null
+        ? `. New workflow agent() calls stop once the turn reaches this target. `
+        : `. New workflow agent() calls stop when the turn reaches this target or this run reports ${runCap} output tokens, whichever comes first. `) +
       `Suppress this notice with \`skipWorkflowUsageWarning: true\` ` +
       `in settings.\n\n`
     );
   }
+  const source =
+    budget.source === 'run'
+      ? 'this run'
+      : `per \`${MAX_TOKENS_PER_WORKFLOW_ENV}\``;
   return (
-    `> Workflow token cap is ${budget.total} (per ` +
-    `\`${MAX_TOKENS_PER_WORKFLOW_ENV}\`). ` +
+    `> Workflow token cap is ${budget.total} (${source}). ` +
     `Suppress this notice with \`skipWorkflowUsageWarning: true\` ` +
     `in settings.\n\n`
   );
@@ -1520,7 +1551,7 @@ Otherwise do not call it, however well the task would parallelize. Do the work i
 
 **What a workflow is for**
 
-Reach for one to be comprehensive (cover every part of the work in parallel), to be confident (independent perspectives and adversarial checks before an answer is committed to), or to take on scale a single context cannot hold. Parallelism on its own is not a reason; work that is already one short sequence of edits belongs in the main loop.`;
+Parallelism on its own is not a reason. When the choice is yours, keep simple work in the main loop and use ordinary tools for a few independent tasks. Consider a workflow for multi-stage fan-out, such as auditing packages, independently verifying findings and merging the results.`;
 
 /**
  * The runtime facts a model needs to plan a run and to read back a result it
@@ -1535,7 +1566,7 @@ Reach for one to be comprehensive (cover every part of the work in parallel), to
  */
 const WORKFLOW_TOOL_RUNTIME = `**Runtime**
 
-\`phase(title)\`, \`log(msg)\`, \`agent(prompt, opts?)\`, \`parallel(thunks)\`, \`pipeline(items, ...stages)\`, \`workflow(nameOrRef, args?)\`, plus the \`args\` and \`budget\` globals. Saved workflows are \`<name>.js\` files under \`<projectRoot>/.qwen/workflows\` (project scope, also surfaced as \`/<name>\` slash commands) or \`~/.qwen/workflows\` (user scope). Local hosts may enable trusted ancestor \`.qwen/workflows\` up to the nearest Git root (project scope); lookup prefers target, nearest ancestors, then user. Project saves stay in the current target. Extensions use \`<extension>:<name>\`; \`scriptPath\` additionally accepts an active extension's workflow file or a path inside the generated-scripts root (\`$QWEN_CODE_PROJECT_DIR/workflows/generated\` — the per-project runtime dir, not the project tree); any other path is refused. Default \`max(2, min(16, availableParallelism()-2))\` agents in flight per run, which follows CPU affinity and container CPU limits (\`${MAX_WORKFLOW_CONCURRENCY_ENV}\`), up to ${DEFAULT_MAX_AGENTS_PER_RUN} agents total (\`${MAX_WORKFLOW_AGENTS_ENV}\`), under a 30-minute wall-clock cap per run (\`QWEN_CODE_MAX_WORKFLOW_SECONDS\`) — a fan-out near the agent cap will not fit inside the default cap. Each subagent attempt is separately capped at ${DEFAULT_WORKFLOW_SUBAGENT_MAX_TURNS} turns (\`${WORKFLOW_SUBAGENT_MAX_TURNS_ENV}\`) and ${DEFAULT_WORKFLOW_SUBAGENT_MAX_TIME_MINUTES} minutes (\`${WORKFLOW_SUBAGENT_MAX_MINUTES_ENV}\`). \`agent()\` resolves to \`null\` when that admitted agent fails on its own — turn/time caps, model or setup errors, missing structured output, exhausted stall retries — for a bare \`await agent()\` exactly as inside \`parallel()\`/\`pipeline()\`, so check for \`null\` wherever you read a result; run-level rejections no later call could survive (the token budget, the ${DEFAULT_MAX_AGENTS_PER_RUN}-agent cap, cancellation) throw instead. \`budget.total\` is the turn's output-token target when the user's message sets one with a \`+500k\`-style directive, and \`budget.spent()\` then counts every output token this turn, the main loop included. Every run hands back its runId, the script's path on disk (an inline script is persisted, so a resume edits that file rather than re-sending the source) and its journal path; read it before diagnosing an empty or surprising result. Runs appear in the background-tasks view and the \`/workflows\` dialog (live phase tree, token usage, cooperative pause/resume, cancel); \`run_in_background: true\` returns a run handle immediately and delivers completion through the conversation; a headless run waits for it before exiting. Scripts run in a node:vm sandbox with no filesystem or shell access — all I/O happens through the spawned agents.`;
+\`phase(title)\`, \`log(msg)\`, \`agent(prompt, opts?)\`, \`parallel(thunks)\`, \`pipeline(items, ...stages)\`, \`workflow(nameOrRef, args?)\`, plus the \`args\` and \`budget\` globals. Saved workflows are \`<name>.js\` files under \`<projectRoot>/.qwen/workflows\` (project scope, also surfaced as \`/<name>\` slash commands) or \`~/.qwen/workflows\` (user scope). Local hosts may enable trusted ancestor \`.qwen/workflows\` up to the nearest Git root (project scope); lookup prefers target, nearest ancestors, then user. Project saves stay in the current target. Extensions use \`<extension>:<name>\`; \`scriptPath\` additionally accepts an active extension's workflow file or a path inside the generated-scripts root (\`$QWEN_CODE_PROJECT_DIR/workflows/generated\` — the per-project runtime dir, not the project tree); any other path is refused. Default \`max(2, min(16, availableParallelism()-2))\` agents in flight per run, which follows CPU affinity and container CPU limits (\`${MAX_WORKFLOW_CONCURRENCY_ENV}\`), up to ${DEFAULT_MAX_AGENTS_PER_RUN} agents total (\`${MAX_WORKFLOW_AGENTS_ENV}\`), under a 30-minute wall-clock cap per run (\`QWEN_CODE_MAX_WORKFLOW_SECONDS\`) — a fan-out near the agent cap will not fit inside the default cap. Each subagent attempt is separately capped at ${DEFAULT_WORKFLOW_SUBAGENT_MAX_TURNS} turns (\`${WORKFLOW_SUBAGENT_MAX_TURNS_ENV}\`) and ${DEFAULT_WORKFLOW_SUBAGENT_MAX_TIME_MINUTES} minutes (\`${WORKFLOW_SUBAGENT_MAX_MINUTES_ENV}\`). \`agent()\` resolves to \`null\` when that admitted agent fails on its own — turn/time caps, model or setup errors, missing structured output, exhausted stall retries — for a bare \`await agent()\` exactly as inside \`parallel()\`/\`pipeline()\`, so check for \`null\` wherever you read a result; run-level rejections no later call could survive (the token budget, the ${DEFAULT_MAX_AGENTS_PER_RUN}-agent cap, cancellation) throw instead. \`budget.total\` is a \`+500k\`-style turn target (\`spent()\` then counts the whole turn) or a per-run cap (\`null\` if uncapped); \`remaining()\` gates further \`agent()\` calls against the tighter cap. Every run hands back its runId, the script's path on disk (an inline script is persisted, so a resume edits that file rather than re-sending the source) and its journal path; read it before diagnosing an empty or surprising result. Runs appear in the background-tasks view and the \`/workflows\` dialog (live phase tree, token usage, cooperative pause/resume, cancel); \`run_in_background: true\` returns a run handle immediately and delivers completion through the conversation; a headless run waits for it before exiting. Scripts run in a node:vm sandbox with no filesystem or shell access — all I/O happens through the spawned agents.`;
 
 /**
  * Replaces the authoring reference when the model can load it on its own.
@@ -1810,6 +1841,9 @@ export class WorkflowTool extends BaseDeclarativeTool<
   WorkflowParams,
   WorkflowToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
+  override readonly codeModeResultSignature =
+    'run_id?: string; run_status?: string; script_path?: string; journal_path?: string; result?: unknown; truncated?: boolean';
   /**
    * What this tool's description says about the authoring reference, decided
    * once here. The failure hint and the keyword reminder read it instead of
@@ -1873,6 +1907,7 @@ export class WorkflowTool extends BaseDeclarativeTool<
   buildSessionOwnedBackground(
     params: Omit<WorkflowParams, 'run_in_background'>,
     workflowName?: string,
+    limits?: WorkflowRunLimits,
   ): ToolInvocation<WorkflowParams, WorkflowToolResult> {
     const validationError = this.validateToolParams(params);
     if (validationError) {
@@ -1890,6 +1925,7 @@ export class WorkflowTool extends BaseDeclarativeTool<
       buildWorkflowAuthoringHint(this.authoringSurface),
       workflowName,
       /* sessionOwned */ true,
+      limits,
     );
   }
 

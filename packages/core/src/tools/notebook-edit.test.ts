@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { formatNotebookWithMetadata } from '../utils/notebook.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,10 +41,11 @@ describe('NotebookEditTool', () => {
   let config: Config;
   let tool: NotebookEditTool;
   let mockFileHistoryService: { trackEdit: ReturnType<typeof vi.fn> };
+  let commitAttributionService: CommitAttributionService;
   const abortSignal = new AbortController().signal;
 
   beforeEach(() => {
-    CommitAttributionService.resetInstance();
+    commitAttributionService = new CommitAttributionService();
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notebook-edit-test-'));
     fileReadCache = new FileReadCache();
     mockFileHistoryService = { trackEdit: vi.fn() };
@@ -57,6 +60,7 @@ describe('NotebookEditTool', () => {
       getDefaultFileEncoding: () => 'utf-8',
       getFileReadCache: () => fileReadCache,
       getFileHistoryService: () => mockFileHistoryService,
+      getCommitAttributionService: () => commitAttributionService,
       getFileReadCacheDisabled: () => false,
       getLlmClient: vi.fn(),
       getBaseLlmClient: vi.fn(),
@@ -84,7 +88,6 @@ describe('NotebookEditTool', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    CommitAttributionService.resetInstance();
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -178,7 +181,31 @@ describe('NotebookEditTool', () => {
       'writeTextFile',
     );
 
-    const result = await replaceLoadData(filePath);
+    const result = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      async () => {
+        const read = formatNotebookWithMetadata(
+          fs.readFileSync(filePath, 'utf8'),
+        );
+        expect(read.codeModeData).toEqual({
+          fields: {
+            cells: [{ id: 'load-data', type: 'code' }],
+            truncated: false,
+          },
+        });
+        if (!read.codeModeData || !('fields' in read.codeModeData))
+          throw new Error('Missing notebook fields');
+        const [cell] = read.codeModeData.fields['cells'] as Array<{
+          id: string;
+        }>;
+        return edit({
+          notebook_path: filePath,
+          cell_id: cell.id,
+          new_source: 'x = 2\nprint(x)',
+        });
+      },
+    );
+    expect(result.codeModeData).toEqual({ fields: { cellId: 'load-data' } });
 
     expect(result.error).toBeUndefined();
     expectFreshCode(readNotebook(filePath).cells[0], ['x = 2\n', 'print(x)']);
@@ -877,7 +904,7 @@ describe('NotebookEditTool', () => {
     expect(readNotebook(filePath).cells[0].source).toEqual(['x = 99']);
     expect(result.llmContent).toContain('modified by the user');
     expect(
-      CommitAttributionService.getInstance().getFileAttribution(filePath),
+      commitAttributionService.getFileAttribution(filePath),
     ).toBeUndefined();
   });
 
@@ -909,8 +936,7 @@ describe('NotebookEditTool', () => {
     const result = await editA(filePath);
 
     expect(result.error).toBeUndefined();
-    const attribution =
-      CommitAttributionService.getInstance().getFileAttribution(filePath);
+    const attribution = commitAttributionService.getFileAttribution(filePath);
     expect(attribution).toBeDefined();
     expect(attribution!.aiContribution).toBeGreaterThan(0);
     expect(mockFileHistoryService.trackEdit).toHaveBeenCalledWith(filePath);

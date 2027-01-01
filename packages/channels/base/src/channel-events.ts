@@ -14,7 +14,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { open, readdir, stat, type FileHandle } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { getGlobalQwenDir, getWorkspaceScopeDirName } from './paths.js';
 import { sanitizeLogText } from './sanitize.js';
 
@@ -458,6 +458,16 @@ export async function readChannelEvents(
           // (the page renders the raw string) ahead of every dated record.
           const at = Date.parse(record.at);
           if (!Number.isFinite(at) || at < query.since) continue;
+        }
+        // A sanitized label may belong to a different journal, even after the
+        // original channel was deleted. Keep the row but not its routing proof.
+        if (
+          record.sessionWorkspaceCwd &&
+          !basename(file.path).startsWith(
+            channelEventFilePrefix(record.channel),
+          )
+        ) {
+          delete record.sessionWorkspaceCwd;
         }
         events.push(record);
       }

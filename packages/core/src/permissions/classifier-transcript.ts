@@ -39,9 +39,10 @@ import {
   resolveRegisteredToolName,
   ToolNames,
 } from '../tools/tool-names.js';
-import type {
-  TrustedUserAnswerRecord,
-  TrustedUserAnswerSnapshot,
+import {
+  redactAsyncUserReplies,
+  type TrustedUserAnswerRecord,
+  type TrustedUserAnswerSnapshot,
 } from './trusted-user-answers.js';
 
 /** Registered-name prefix every discovered MCP tool carries. */
@@ -143,8 +144,8 @@ export function buildClassifierContents(
       for (const part of msg.parts ?? []) {
         if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true)
           continue;
-        if (typeof (part as Part).text === 'string') {
-          textParts.push({ text: (part as Part).text });
+        if (typeof part.text === 'string') {
+          textParts.push({ text: redactAsyncUserReplies(part.text) });
           continue;
         }
         const trustedAnswer = findTrustedAnswerForResponse(
@@ -365,6 +366,8 @@ function projectFunctionArgs(
   if (projected && typeof projected === 'object') return projected;
   const normalizedName =
     resolveBuiltinToolName(name.trim()) ?? name.trim().toLowerCase();
+  // A resumed session may no longer have this tool's empty projection.
+  if (normalizedName === ToolNames.ASK_USER_QUESTION_ASYNC) return {};
   if (canonicalToolName(normalizedName) === ToolNames.TOOL_CALL) {
     const rawTargetName = rawArgs['name'];
     if (typeof rawTargetName !== 'string') return {};

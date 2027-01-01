@@ -20,7 +20,7 @@ import type { LoadedSettings } from '../config/settings.js';
 import { CommandKind, type SlashCommand } from '../ui/commands/types.js';
 import { sanitizeTerminalLine } from '../ui/utils/textUtils.js';
 import { registerCleanup } from '../utils/cleanup.js';
-import { ModSession, type ModTurn } from './mod-session.js';
+import { ModSession, type ModStatus, type ModTurn } from './mod-session.js';
 import { modsWanted } from './display-translation-mod.js';
 import type { ICommandLoader } from './types.js';
 
@@ -102,7 +102,11 @@ export class InteractiveModSession implements ICommandLoader {
     this.startup.catch(() => {});
     this.session = ModSession.create(config, settings, {
       surface: 'terminal',
-      presentation: () => this.presentation,
+      // Report the user's NO_COLOR preference at command time.
+      presentation: () =>
+        process.env['NO_COLOR']
+          ? { ...this.presentation, isColorless: true }
+          : this.presentation,
       sites: () => this.sites,
       prompts: () => this.prompts,
       runsPrompts: () => this.runsPrompts,
@@ -192,6 +196,16 @@ export class InteractiveModSession implements ICommandLoader {
     this.rejectStartup(error);
   }
 
+  /**
+   * What became of the Mod of the extension `name`; undefined where it has
+   * none, or while the Mods still load.
+   */
+  status(name: string): ModStatus | undefined {
+    return this.closing || !this.started
+      ? undefined
+      : this.session.status(name);
+  }
+
   async loadCommands(signal: AbortSignal) {
     await this.startup;
     signal.throwIfAborted();
@@ -278,6 +292,10 @@ export class InteractiveModSession implements ICommandLoader {
 
   invalidateTools(): void {
     this.session.invalidateTools();
+  }
+
+  get hasToolHooks(): boolean {
+    return !this.closing && this.session.hasToolHooks;
   }
 
   toolCall(): ModToolCall | undefined {

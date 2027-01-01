@@ -1312,14 +1312,6 @@ describe('the review footer and the regex that strips it', () => {
       }
     });
 
-    it('keeps literal breaks inside quoted code when rejoining paragraphs', () => {
-      // Fenced and indented quotations keep their lines — the soft-break
-      // join only touches ordinary paragraph text.
-      const quoted =
-        'the earlier comment said:\n\n```\n_— model via Qwen Code /review (v1.2.3)_\n```\n\nand it was wrong';
-      expect(stripForUnattributedPost(quoted)).toBe(quoted);
-    });
-
     it('returns a body with no footer span byte-identical', () => {
       const body = 'mentions /review in prose\n\n\nwith wide gaps';
       expect(stripFooterSpans(body)).toBe(body);

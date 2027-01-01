@@ -25,8 +25,9 @@ import { createPermissionManager } from '../../../../../core/src/test-utils/conf
 import { buildSessionInitializeSnapshot, buildSessionPermissionPolicy } from './sessionInitializeSnapshot.js';
 
 // 这张网只关心 skill 过滤；命令快照用最小桩，fake config 不必撑起整个 CommandService。
-vi.mock('../../../sdkCommandCatalog.js', () => ({
-  buildSdkCommandSnapshot: async () => [],
+vi.mock('../../../sdkCommandCatalog.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../sdkCommandCatalog.js')>()),
+  readSdkCommandSnapshot: async () => [],
 }));
 
 interface FakeSkill {
@@ -55,6 +56,9 @@ function fakeSkillManager(options: {
 
 function fakeConfig(skillManager: unknown): Config {
   return {
+    waitForSkillState: async () => {},
+    assertSkillStateCurrent: () => {},
+    getSkillStateRevision: () => 0,
     getAvailableOutputStyles: async () => ({ default: null }),
     getAgentRegistry: () => undefined,
     getSkillManager: () => skillManager,

@@ -16,10 +16,12 @@ import type { HookDiagnosticsSnapshot } from '@qwen-code/core';
 
 import type {
   Config,
+  InterTurnDrainScope,
   PermissionPolicySnapshot,
   SDKMessage,
 } from '@qwen-code/core';
 import type { ThreadSessionDeclarations } from './threadSessionTypes.js';
+import type { SessionModelInfo } from '../../../session/sessionModels.js';
 
 // ===========================================================================
 // 终止原因
@@ -139,6 +141,12 @@ export type ThreadNotice =
       serverName: string;
       change: 'tools' | 'resources' | 'prompts' | 'status';
       toolsCount?: number;
+    }
+  /** 会话内某个 MCP server 的已订阅资源内容发生变更；宿主据此重读 URI。 */
+  | {
+      kind: 'mcpResourceUpdated';
+      serverName: string;
+      uri: string;
     };
 
 /**
@@ -186,11 +194,22 @@ export type ThreadEvent =
 
 export interface ThreadEventSink {
   emit(event: ThreadEvent): void;
+  /** Finish encoding accepted events into the host's ordered output queue. */
+  flush?(): Promise<void>;
 }
 
 // ===========================================================================
 // 反向：会话向宿主要东西
 // ===========================================================================
+
+/** setModel 能力入参：ThreadManager、ThreadSession 与 handler 共用，避免内联重复漂移。 */
+export interface ThreadSetModelRequest {
+  model?: string;
+  reasoningEffort?: string | null;
+  contextWindow?: unknown;
+  /** ACP 的模型选择要写回设置；SDK 的会话级切换是临时的。 */
+  persisted?: boolean;
+}
 
 /**
  * 会话可以向上游发起的八种反向请求。参数与返回值刻意让 `unknown` 与具名结构体并存：
@@ -198,13 +217,27 @@ export interface ThreadEventSink {
  * 会话只透传，强类型化会把协议形状钉进中立层。
  */
 export interface ThreadHostRequests {
-  /** Optional host model switch implementation; absent hosts write Config directly. */
-  changeModel?(input: {
-    config: Config;
-    model: string;
-    isTemporary?: boolean;
-    persisted?: boolean;
-  }): Promise<boolean>;
+  /**
+   * Product-owned controller model projection. Must use this session Config and
+   * omit connection secrets. Absent hosts retain the public model projection.
+   */
+  buildSessionModelList?(config: Config): Promise<SessionModelInfo[]>;
+
+  /**
+   * Optional product wrapper; absent hosts use Core's explicit switch flow.
+   * Cancellation uses the call context. The internal guard protects the handler's
+   * session binding across awaits and must reach Core's selection ticket.
+   */
+  changeModel?(
+    input: {
+      config: Config;
+      model: string;
+      isTemporary?: boolean;
+      persisted?: boolean;
+    },
+    ctx: ThreadCallContext,
+    isCurrent: () => boolean,
+  ): Promise<boolean>;
 
   /**
    * 会话推理就绪前的身份准备。凭据从哪来、要不要登录属于宿主；缺省视为该宿主不需要
@@ -217,6 +250,12 @@ export interface ThreadHostRequests {
    * 全部是宿主产品逻辑，缺省视为无需额外准备。
    */
   prepareInference?(input: ThreadInferencePreparation): Promise<void>;
+
+  /**
+   * 每批工具结束后、内核读取进程内排队消息之前等待一次，宿主可在此把外部队列里的消息
+   * 用 `submitMessage` 放进来。子 agent 也会触发，用 `scope.isSubagent` 区分；缺省不等待。
+   */
+  beforeInterTurnDrain?(scope: InterTurnDrainScope): Promise<void>;
 
   /**
    * 执行内核捕获的原始错误（诊断用，不产生 wire）。宿主可按自己的输出形态补充诊断，

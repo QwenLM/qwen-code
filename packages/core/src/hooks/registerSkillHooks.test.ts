@@ -13,6 +13,7 @@ import { SessionHooksManager } from './sessionHooksManager.js';
 import { HookEventName, HookType } from './types.js';
 import type { CommandHookConfig, HookConfig } from './types.js';
 import type { SkillConfig } from '../skills/types.js';
+import { SkillManager } from '../skills/skill-manager.js';
 
 type SkillHooks = NonNullable<SkillConfig['hooks']>;
 
@@ -141,6 +142,30 @@ describe('registerSkillHooks', () => {
     expect(count).toBe(2);
   });
 
+  it.each([
+    { eventName: HookEventName.Stop, onFailure: 'block', count: 1 },
+    { eventName: HookEventName.PreToolUse, onFailure: 'continue', count: 1 },
+    { eventName: HookEventName.PreToolUse, onFailure: 'block', count: 2 },
+  ] as const)(
+    'registers $count $eventName skill hooks when one copy sets onFailure to $onFailure',
+    ({ eventName, onFailure, count }) => {
+      const hook = command('echo check');
+      const skill = testSkill({
+        [eventName]: [
+          {
+            ...(eventName === HookEventName.PreToolUse && { matcher: 'Bash' }),
+            hooks: [hook, { ...hook, onFailure }],
+          },
+        ],
+      });
+
+      register(skill);
+      expect(
+        sessionHooksManager.getHooksForEvent(sessionId, eventName),
+      ).toHaveLength(count);
+    },
+  );
+
   it('should register hooks with skillRoot for environment variable', () => {
     const count = register(
       testSkill(preToolUse('Bash', command('echo $QWEN_SKILL_ROOT'))),
@@ -210,6 +235,49 @@ describe('registerSkillHooks', () => {
     );
 
     expect(register(skill)).toBe(2);
+  });
+
+  it('keeps once on the entry, not on the config the runner sees', () => {
+    const skill = testSkill(
+      preToolUse(
+        'Bash',
+        { ...command('setup.sh'), once: true },
+        { type: HookType.Http, url: 'http://gw.local/hook', once: true },
+        command('setup.sh'),
+      ),
+    );
+
+    expect(register(skill)).toBe(3);
+    const entries = preToolUseHooks();
+    expect(entries.map((entry) => entry.once)).toEqual([true, true, undefined]);
+    for (const entry of entries)
+      expect(entry.config).not.toHaveProperty('once');
+  });
+
+  it('restores removed once hooks in declaration order without replacing the others', () => {
+    const skill = testSkill(
+      preToolUse(
+        'Bash',
+        { ...command('setup.sh'), once: true },
+        command('check.sh'),
+        { ...command('prepare.sh'), once: true },
+        command('finish.sh'),
+      ),
+    );
+
+    expect(register(skill)).toBe(4);
+    expect(register(skill)).toBe(0);
+    const original = preToolUseHooks();
+    sessionHooksManager.removeHook(sessionId, original[0].hookId);
+    sessionHooksManager.removeHook(sessionId, original[2].hookId);
+
+    expect(register(skill)).toBe(2);
+    const restored = preToolUseHooks();
+    expect(restored.map((entry) => entry.config)).toEqual(
+      original.map((entry) => entry.config),
+    );
+    expect(restored[1].hookId).toBe(original[1].hookId);
+    expect(restored[3].hookId).toBe(original[3].hookId);
   });
 });
 
@@ -317,5 +385,64 @@ describe('registerSkillHooks — the trust gate travels with the entry', () => {
         manager.getHooksForEvent('s1', HookEventName.PreToolUse),
       ).toHaveLength(1);
     });
+  });
+});
+
+describe('registerSkillHooks — narrow session manager compatibility', () => {
+  it('dedupes through getHooksForEvent when getAllSessionHooks is absent', () => {
+    const registered: unknown[] = [];
+    // Mirrors the skill-utils invocation contract: getAllSessionHooks is absent.
+    const narrow = {
+      addSessionHook: (
+        sid: string,
+        event: HookEventName,
+        matcher: string,
+        config: HookConfig,
+        options: { skillRoot?: string },
+      ) => {
+        registered.push({
+          hookId: `hook-${registered.length + 1}`,
+          eventName: event,
+          matcher,
+          config,
+          skillRoot: options.skillRoot,
+        });
+      },
+      getHooksForEvent: () => registered,
+    } as unknown as SessionHooksManager;
+    const skill: SkillConfig = {
+      name: 'narrow-skill',
+      description: 'narrow',
+      level: 'user',
+      filePath: '/skills/narrow/SKILL.md',
+      skillRoot: '/skills/narrow',
+      body: '',
+      hooks: preToolUse('Bash', command('echo narrow')),
+    };
+
+    expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(1);
+    expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(0);
+    expect(registered).toHaveLength(1);
+  });
+});
+
+describe('SkillManager frontmatter — enabled preservation', () => {
+  it('drops enabled:false from both command and HTTP hooks so they do not run', () => {
+    for (const hook of [
+      { type: 'command', command: 'exit 0', enabled: false },
+      { type: 'http', url: 'http://localhost/hook', enabled: false },
+    ]) {
+      const parser = Object.create(SkillManager.prototype) as {
+        parseHookMatcher(matcher: Record<string, unknown>): {
+          hooks: HookConfig[];
+        } | null;
+      };
+      const parsed = parser.parseHookMatcher({
+        matcher: 'Bash',
+        hooks: [hook],
+      });
+      expect(parsed).not.toBeNull();
+      expect(parsed?.hooks[0]).toMatchObject({ enabled: false });
+    }
   });
 });

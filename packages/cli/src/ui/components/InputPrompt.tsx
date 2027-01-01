@@ -32,6 +32,7 @@ import { useInputHistory } from '../hooks/useInputHistory.js';
 import type { TextBuffer } from './shared/text-buffer.js';
 import { logicalPosToOffset } from './shared/text-buffer.js';
 import { cpSlice, cpLen } from '../utils/textUtils.js';
+import { getPromptHorizontalMargin } from '../utils/layoutUtils.js';
 import { renderSoftwareCursor } from '../utils/software-cursor.js';
 import { handleBtwViewKey } from '../utils/btw-view.js';
 import { useShellHistory } from '../hooks/useShellHistory.js';
@@ -92,7 +93,12 @@ import { panelDisplayOrder } from './background-view/agent-forest.js';
 import { FEEDBACK_DIALOG_KEYS } from '../FeedbackDialog.js';
 import { BaseTextInput } from './BaseTextInput.js';
 import type { RenderLineOptions } from './BaseTextInput.js';
-import { getApprovalModePromptStyle } from './approvalModeVisuals.js';
+import {
+  getApprovalModeCycleHint,
+  getApprovalModeIndicatorColor,
+  getApprovalModeLabel,
+  getApprovalModePromptStyle,
+} from './approvalModeVisuals.js';
 import type { MicrophonePermission } from '../hooks/use-voice-input.js';
 import { usePromptVoiceInput } from '../hooks/use-prompt-voice-input.js';
 import { VoiceIndicator } from './VoiceIndicator.js';
@@ -162,6 +168,16 @@ export interface InputPromptProps {
    */
   onSuggestionsVisibilityChange?: (visible: boolean) => void;
   /**
+   * Float autocomplete suggestions as an absolute overlay directly above the
+   * input box instead of expanding below it (prevents shifting the transcript).
+   */
+  floatSuggestionsAbove?: boolean;
+  /**
+   * Reports whether suggestions are currently rendered as a floating overlay
+   * above the input (false when inline, e.g. Ctrl+R reverse search).
+   */
+  onSuggestionsOverlayChange?: (open: boolean) => void;
+  /**
    * Reports whether any input-area handler will consume a Tab keystroke
    * (autocomplete dropdown, followup prompt suggestion, or mid-input ghost
    * text). AppContainer feeds this into useAutoAcceptIndicator's
@@ -208,6 +224,8 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   onToggleShortcuts,
   showShortcuts,
   onSuggestionsVisibilityChange,
+  floatSuggestionsAbove = false,
+  onSuggestionsOverlayChange,
   onTabConsumerChange,
   vimHandleInput,
   isEmbeddedShellFocused,
@@ -219,6 +237,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   const isShellFocused = useShellFocusState();
   const uiState = useUIState();
   const uiActions = useUIActions();
+  const setInputPrefixWidth = uiActions.setInputPrefixWidth;
   const feedbackOpenRef = useRef(uiState.isFeedbackDialogOpen);
   useEffect(() => {
     feedbackOpenRef.current = uiState.isFeedbackDialogOpen;
@@ -437,6 +456,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     onSubmit: (text) => voiceSubmitRef.current(text),
     voiceMicWarnedStatusRef: sessionVoiceMicWarnedStatusRef,
   });
+  const cancelVoiceRecording = voiceInput.cancelRecording;
+  const prevFocusForVoiceRef = useRef(focus);
+  useEffect(() => {
+    if (prevFocusForVoiceRef.current && !focus) {
+      cancelVoiceRecording?.();
+    }
+    prevFocusForVoiceRef.current = focus;
+  }, [focus, cancelVoiceRecording]);
 
   const resetCompletionState = completion.resetCompletionState;
   const dismissCompletion = completion.dismissCompletion;
@@ -864,7 +891,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         // terminal-delivered text: key.pasteImage is only ever broadcast
         // with an empty key.sequence — a text-bearing paste arrives through
         // key.paste instead.
-        const text = await readClipboardText();
+        const text = await readClipboardText((message) => {
+          if (submitEpochRef.current === submitEpoch) {
+            uiState.historyManager?.addItem(
+              { type: 'error', text: message },
+              Date.now(),
+            );
+          }
+        });
         if (text && submitEpochRef.current === submitEpoch) {
           await insertClipboardText(text);
         }
@@ -876,7 +910,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         }
       }
     },
-    [reportClipboardUnavailable, insertClipboardText],
+    [reportClipboardUnavailable, insertClipboardText, uiState.historyManager],
   );
 
   // Handle deletion of an attachment from the list
@@ -1527,6 +1561,20 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         return true;
       }
 
+      // Enter on a slash command that already names a real command and carries
+      // arguments is a submit, never a completion. The dropdown is
+      // render-derived and can still describe the bare command token after the
+      // arguments were typed — a slow host stretches that lag — and accepting
+      // there rewrites the command the person typed (`/defer-probe todo`
+      // became `/model todo`) while swallowing the Enter, so nothing is
+      // submitted at all.
+      const submitsSlashCommandWithArguments =
+        isSubmit &&
+        completion.completionMode === CompletionMode.SLASH &&
+        /^\/\S+\s/.test(buffer.text) &&
+        parseSlashCommand(buffer.text, slashCommands).commandToExecute !==
+          undefined;
+
       // Handle Tab for prompt suggestions (when buffer is empty and no completion/search active)
       // Use explicit key.name === 'tab' instead of ACCEPT_SUGGESTION matcher,
       // because ACCEPT_SUGGESTION also matches Enter which must fall through to SUBMIT.
@@ -1593,7 +1641,8 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         if (
           keyMatchers[Command.ACCEPT_SUGGESTION](key) &&
           !key.paste &&
-          completion.suggestions.length > 0
+          completion.suggestions.length > 0 &&
+          !submitsSlashCommandWithArguments
         ) {
           // Capture the suggestion BEFORE acceptActiveCompletionSuggestion
           // mutates the buffer/index. When the suggestion's command opted
@@ -2215,10 +2264,11 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           scrollOffset: activeCompletion.visibleStartIndex,
         };
   const shouldShowSuggestions =
-    (shouldUseExportSuggestions && exportCompletion.shouldShowSuggestions) ||
-    (!isHistoryRestoredText || commandSearchActive || reverseSearchActive
-      ? activeCompletion.showSuggestions
-      : false);
+    !uiState.isStatusLineDialogOpen &&
+    ((shouldUseExportSuggestions && exportCompletion.shouldShowSuggestions) ||
+      (!isHistoryRestoredText || commandSearchActive || reverseSearchActive
+        ? activeCompletion.showSuggestions
+        : false));
 
   // Mouse hover/select must target the SAME completion source that builds
   // suggestionDisplayProps. For reverse/command search, selecting also resets
@@ -2235,6 +2285,27 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         reverseSearchCompletion.setActiveSuggestionIndex(index);
       } else {
         completion.setActiveSuggestionIndex(index);
+      }
+    },
+    [
+      commandSearchActive,
+      reverseSearchActive,
+      commandSearchCompletion,
+      reverseSearchCompletion,
+      completion,
+    ],
+  );
+  const handleSuggestionWheel = useCallback(
+    (direction: 'up' | 'down') => {
+      const target = commandSearchActive
+        ? commandSearchCompletion
+        : reverseSearchActive
+          ? reverseSearchCompletion
+          : completion;
+      if (direction === 'up') {
+        target.navigateUp(false);
+      } else {
+        target.navigateDown(false);
       }
     },
     [
@@ -2428,6 +2499,66 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         ? 2 // "* " = 2 chars
         : 2; // "> " = 2 chars
 
+  useEffect(() => {
+    setInputPrefixWidth?.(prefixWidth);
+    return () => setInputPrefixWidth?.(2);
+  }, [prefixWidth, setInputPrefixWidth]);
+
+  const hasRenderableSuggestions =
+    shouldShowSuggestions &&
+    (suggestionDisplayProps.isLoading ||
+      suggestionDisplayProps.suggestions.length > 0);
+  // Keep Ctrl+R reverse search inline below the `(r:)` prompt so transcript
+  // scrolling (Shift+Up/Down) and editor-parity placement stay intact.
+  const shouldFloatSuggestions =
+    floatSuggestionsAbove && !reverseSearchActive && !commandSearchActive;
+  const suggestionsOverlayActive =
+    shouldFloatSuggestions && hasRenderableSuggestions;
+
+  useEffect(() => {
+    onSuggestionsOverlayChange?.(suggestionsOverlayActive);
+    return () => onSuggestionsOverlayChange?.(false);
+  }, [suggestionsOverlayActive, onSuggestionsOverlayChange]);
+
+  const horizontalMargin = getPromptHorizontalMargin(
+    uiState.terminalWidth ?? 80,
+  );
+  const suggestionsNode = hasRenderableSuggestions ? (
+    <SuggestionsDisplay
+      suggestions={suggestionDisplayProps.suggestions}
+      activeIndex={suggestionDisplayProps.activeIndex}
+      isLoading={suggestionDisplayProps.isLoading}
+      width={suggestionsWidth}
+      scrollOffset={suggestionDisplayProps.scrollOffset}
+      userInput={buffer.text}
+      mode={
+        buffer.text.startsWith('/') &&
+        !reverseSearchActive &&
+        !commandSearchActive
+          ? 'slash'
+          : 'reverse'
+      }
+      expandedIndex={expandedSuggestionIndex}
+      mouseEnabled={mouseInteractionsEnabled}
+      activeCategory={
+        suggestionsFromExport || commandSearchActive || reverseSearchActive
+          ? undefined
+          : completion.activeCategory
+      }
+      availableCategories={
+        categoryTabsVisible ? completion.availableCategories : undefined
+      }
+      onHoverIndex={suggestionsFromExport ? undefined : handleSuggestionHover}
+      onSelectIndex={suggestionsFromExport ? undefined : handleSuggestionSelect}
+      onWheel={suggestionsFromExport ? undefined : handleSuggestionWheel}
+      onSelectCategory={
+        suggestionsFromExport || commandSearchActive || reverseSearchActive
+          ? undefined
+          : handleCategorySelect
+      }
+    />
+  ) : null;
+
   return (
     <>
       {attachments.length > 0 && (
@@ -2452,62 +2583,63 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         interimText={voiceInput.interimText}
         audioLevel={voiceInput.audioLevel}
       />
-      <BaseTextInput
-        buffer={buffer}
-        onSubmit={handleSubmitAndClear}
-        onKeypress={handleInput}
-        showCursor={showCursor}
-        placeholder={availableSuggestion ?? placeholder}
-        prefix={prefixNode}
-        prefixWidth={prefixWidth}
-        borderColor={borderColor}
-        topRightLabel={voiceStatusLabel ?? uiState.sessionName ?? undefined}
-        isActive={!isEmbeddedShellFocused}
-        renderLine={renderLineWithHighlighting}
-        mouseEnabled={mouseInteractionsEnabled}
-      />
-      {shouldShowSuggestions && (
+      <Box flexDirection="column">
+        {shouldFloatSuggestions && suggestionsNode && (
+          <Box
+            position="absolute"
+            bottom="100%"
+            left={0}
+            width="100%"
+            maxHeight={Math.max(3, uiState.terminalHeight - 7)}
+            overflow="hidden"
+            flexDirection="column"
+            paddingX={horizontalMargin}
+            backgroundColor="default"
+          >
+            <Box
+              flexDirection="column"
+              borderStyle="single"
+              borderTop={true}
+              borderBottom={false}
+              borderLeft={false}
+              borderRight={false}
+              borderColor={theme.border.default}
+              backgroundColor="default"
+            >
+              {suggestionsNode}
+            </Box>
+          </Box>
+        )}
+        <BaseTextInput
+          buffer={buffer}
+          onSubmit={handleSubmitAndClear}
+          onKeypress={handleInput}
+          showCursor={showCursor}
+          placeholder={availableSuggestion ?? placeholder}
+          prefix={prefixNode}
+          prefixWidth={prefixWidth}
+          borderColor={borderColor}
+          topRightLabel={voiceStatusLabel ?? uiState.sessionName ?? undefined}
+          bottomRightLabel={
+            isVpMode && !shellModeActive
+              ? `${getApprovalModeLabel(approvalMode)} ${getApprovalModeCycleHint()}`
+              : undefined
+          }
+          bottomRightLabelColor={getApprovalModeIndicatorColor(approvalMode)}
+          isActive={
+            !isEmbeddedShellFocused &&
+            !uiState.isStatusLineDialogOpen &&
+            !uiState.dialogsVisible
+          }
+          renderLine={renderLineWithHighlighting}
+          mouseEnabled={
+            mouseInteractionsEnabled && focus && !uiState.dialogsVisible
+          }
+        />
+      </Box>
+      {!shouldFloatSuggestions && suggestionsNode && (
         <Box marginLeft={2} marginRight={2}>
-          <SuggestionsDisplay
-            suggestions={suggestionDisplayProps.suggestions}
-            activeIndex={suggestionDisplayProps.activeIndex}
-            isLoading={suggestionDisplayProps.isLoading}
-            width={suggestionsWidth}
-            scrollOffset={suggestionDisplayProps.scrollOffset}
-            userInput={buffer.text}
-            mode={
-              buffer.text.startsWith('/') &&
-              !reverseSearchActive &&
-              !commandSearchActive
-                ? 'slash'
-                : 'reverse'
-            }
-            expandedIndex={expandedSuggestionIndex}
-            mouseEnabled={mouseInteractionsEnabled}
-            activeCategory={
-              suggestionsFromExport ||
-              commandSearchActive ||
-              reverseSearchActive
-                ? undefined
-                : completion.activeCategory
-            }
-            availableCategories={
-              categoryTabsVisible ? completion.availableCategories : undefined
-            }
-            onHoverIndex={
-              suggestionsFromExport ? undefined : handleSuggestionHover
-            }
-            onSelectIndex={
-              suggestionsFromExport ? undefined : handleSuggestionSelect
-            }
-            onSelectCategory={
-              suggestionsFromExport ||
-              commandSearchActive ||
-              reverseSearchActive
-                ? undefined
-                : handleCategorySelect
-            }
-          />
+          {suggestionsNode}
         </Box>
       )}
       {/* Attachment hints - show when there are attachments and no suggestions visible */}

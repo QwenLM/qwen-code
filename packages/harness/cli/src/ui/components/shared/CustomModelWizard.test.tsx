@@ -70,9 +70,13 @@ describe('CustomModelWizard', () => {
         expect(result.lastFrame()).not.toContain('CLI ->');
         await press(ENTER);
         if (value) await press(value);
+        // The key stays visible while it is being typed (c557f1f9e6); once
+        // submitted, every later frame shows it masked.
+        if (value === 'top-secret-key')
+          expect(result.lastFrame()).toContain(value);
+        await press(ENTER);
         if (value === 'top-secret-key')
           expect(result.lastFrame()).not.toContain(value);
-        await press(ENTER);
       }
       await press(DOWN);
       await press(ENTER);
@@ -109,6 +113,7 @@ describe('CustomModelWizard', () => {
           baseUrl: 'https://gateway.example/v1',
           authType: protocol === 'anthropic' ? 'api-key' : 'bearer',
         }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
       result.unmount();
     },

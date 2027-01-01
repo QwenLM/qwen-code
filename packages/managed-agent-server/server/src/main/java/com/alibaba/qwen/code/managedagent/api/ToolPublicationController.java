@@ -40,6 +40,7 @@ import java.util.function.Supplier;
 public class ToolPublicationController {
     public static final String PUBLICATION_TOKEN_HEADER = "X-Qwen-Tool-Publication-Token";
     public static final String OPERATION_ID_HEADER = "X-Qwen-Tool-Publication-Operation";
+    private static final long FAST_VERIFICATION_WAIT_MILLIS = 100L;
     private static final ObjectMapper JSON = new ObjectMapper();
     private final ToolPublicationStore grants;
     private final ToolPublicationDataStore data;
@@ -59,6 +60,20 @@ public class ToolPublicationController {
         return ResponseEntity.status("PENDING".equals(result.path("state").asText())
                         ? HttpStatus.ACCEPTED : HttpStatus.OK)
                 .header(HttpHeaders.CACHE_CONTROL, "no-store").body(result);
+    }
+
+    private ResponseEntity<JsonNode> awaitIfPending(JsonNode key, String publicationId,
+            String token, String operationId, JsonNode result) {
+        if ("PENDING".equals(result.path("state").asText()) && data.hasActiveVerifier()) {
+            try {
+                result = data.awaitVerification(key, publicationId, token, operationId,
+                        FAST_VERIFICATION_WAIT_MILLIS);
+            } catch (RuntimeException ignored) {
+                // Submission already succeeded durably; fall back to 202 PENDING
+                // if the fast-path wait encounters a transient error.
+            }
+        }
+        return producerResponse(result);
     }
 
     @PostMapping("/grants")
@@ -81,12 +96,13 @@ public class ToolPublicationController {
             @RequestHeader(OPERATION_ID_HEADER) String operationId,
             @RequestHeader(value = "X-Qwen-Tool-Segment-Digest", required = false) String digest,
             HttpServletRequest request) throws IOException {
-        return producerResponse(limited(() -> {
-            JsonNode key = scope(tenant, workspaceId, sessionId);
+        JsonNode key = scope(tenant, workspaceId, sessionId);
+        JsonNode result = limited(() -> {
             byte[] bytes = read(request, 16 * 1024 * 1024);
             return data.publishSegment(key, publicationId, token,
                     operationId, streamId, ordinal, bytes, digest);
-        }));
+        });
+        return awaitIfPending(key, publicationId, token, operationId, result);
     }
 
     @PostMapping("/publications/{publicationId}/resources/{kind}/{slot}")
@@ -96,12 +112,13 @@ public class ToolPublicationController {
             @RequestHeader(PUBLICATION_TOKEN_HEADER) String token,
             @RequestHeader(OPERATION_ID_HEADER) String operationId,
             HttpServletRequest request) throws IOException {
-        return producerResponse(limited(() -> {
-            JsonNode key = scope(tenant, workspaceId, sessionId);
+        JsonNode key = scope(tenant, workspaceId, sessionId);
+        JsonNode result = limited(() -> {
             byte[] bytes = read(request, 16 * 1024 * 1024);
             return data.publishResource(key, publicationId, token,
                     operationId, slot, kind, bytes);
-        }));
+        });
+        return awaitIfPending(key, publicationId, token, operationId, result);
     }
 
     @PostMapping("/publications/{publicationId}/streams/{streamId}/seal")
@@ -111,13 +128,14 @@ public class ToolPublicationController {
             @RequestHeader(PUBLICATION_TOKEN_HEADER) String token,
             @RequestHeader(OPERATION_ID_HEADER) String operationId,
             HttpServletRequest request) throws IOException {
-        return producerResponse(limited(() -> {
+        JsonNode key = scope(tenant, workspaceId, sessionId);
+        JsonNode result = limited(() -> {
             JsonNode body = ToolPublicationContract.readJson(read(request, 64 * 1024));
-            JsonNode key = scope(tenant, workspaceId, sessionId);
             return data.seal(key, publicationId, token, operationId,
                     streamId, body.path("segmentCount").asInt(-1),
                     body.path("byteLength").asLong(-1), body.path("digest").asText(null));
-        }));
+        });
+        return awaitIfPending(key, publicationId, token, operationId, result);
     }
 
     @PostMapping("/publications/{publicationId}/streams/{streamId}/prefix")
@@ -127,8 +145,9 @@ public class ToolPublicationController {
             @RequestHeader(PUBLICATION_TOKEN_HEADER) String token,
             @RequestHeader(OPERATION_ID_HEADER) String operationId) {
         JsonNode key = scope(tenant, workspaceId, sessionId);
-        return producerResponse(limited(() -> data.prefix(key, publicationId, token,
-                operationId, streamId)));
+        JsonNode result = limited(() -> data.prefix(key, publicationId, token,
+                operationId, streamId));
+        return awaitIfPending(key, publicationId, token, operationId, result);
     }
 
     @PostMapping("/publications/{publicationId}/finish")
@@ -137,11 +156,12 @@ public class ToolPublicationController {
             @RequestHeader(PUBLICATION_TOKEN_HEADER) String token,
             @RequestHeader(OPERATION_ID_HEADER) String operationId,
             HttpServletRequest request) throws IOException {
-        return producerResponse(limited(() -> {
+        JsonNode key = scope(tenant, workspaceId, sessionId);
+        JsonNode result = limited(() -> {
             byte[] body = read(request, 2 * 1024 * 1024);
-            JsonNode key = scope(tenant, workspaceId, sessionId);
             return data.finish(key, publicationId, token, operationId, body);
-        }));
+        });
+        return awaitIfPending(key, publicationId, token, operationId, result);
     }
 
     @GetMapping("/publications/{publicationId}/operations/{operationId}")

@@ -19,6 +19,8 @@ export interface UseDeleteCommandOptions {
    * only drive the dialog don't have to wire it up.
    */
   logger?: Logger | null;
+  /** Called after session logs are purged so cached ↑-history can refresh. */
+  onSessionsDeleted?: () => void;
 }
 
 export interface UseDeleteCommandResult {
@@ -42,7 +44,7 @@ export function useDeleteCommand(
     setIsDeleteDialogOpen(false);
   }, []);
 
-  const { config, addItem, logger } = options ?? {};
+  const { config, addItem, logger, onSessionsDeleted } = options ?? {};
 
   const isDeletingManyRef = useRef(false);
 
@@ -64,8 +66,9 @@ export function useDeleteCommand(
           // eslint-disable-next-line no-console
           console.error('Failed to purge deleted sessions from log:', error);
         });
+      onSessionsDeleted?.();
     },
-    [logger],
+    [logger, onSessionsDeleted],
   );
 
   const handleDelete = useCallback(

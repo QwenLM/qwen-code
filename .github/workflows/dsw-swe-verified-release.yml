@@ -53,14 +53,14 @@ permissions:
   contents: 'read'
 
 concurrency:
-  group: 'dsw-swe-verified-release'
+  group: 'dsw-swe-verified-release-${{ github.event.release.tag_name || inputs.release_tag }}'
   cancel-in-progress: false
 
 jobs:
   release_gate:
     name: 'Check benchmark release'
     if: |-
-      ${{ github.repository == 'QwenLM/qwen-code' }}
+      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || (!startsWith(github.event.release.tag_name, 'sdk-typescript-') && !startsWith(github.event.release.tag_name, 'desktop-'))) }}
     # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     outputs:
@@ -138,6 +138,11 @@ jobs:
     name: 'Dispatch SWE-bench and Terminal-Bench to DSW'
     needs: 'release_gate'
     if: "${{ needs.release_gate.outputs.should_run == 'true' }}"
+    # Serialize only runnable dispatches on the shared DSW runner host so
+    # skipped release tags never enter or cancel the dispatch queue.
+    concurrency:
+      group: "${{ needs.release_gate.result == 'success' && needs.release_gate.outputs.should_run == 'true' && 'dsw-swe-verified-release-job:dispatch' || format('dsw-swe-verified-release-job:skip-{0}', github.event.release.tag_name || inputs.release_tag) }}"
+      cancel-in-progress: false
     runs-on: ['self-hosted', 'Linux', 'X64', 'qwen-benchmark-dsw-hk-eas']
     timeout-minutes: 100
     env:

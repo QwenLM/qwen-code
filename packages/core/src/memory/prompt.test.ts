@@ -83,6 +83,26 @@ describe('managed auto-memory prompt helpers', () => {
     expect(prompt).toContain('live tool definitions are authoritative');
   });
 
+  it('excludes dated run logs, prefers in-place topic updates, and keeps workspace operational facts out of user memory', () => {
+    const prompt = buildManagedAutoMemoryPrompt(
+      '/tmp/project/.qwen/memory',
+      '- [Note](note.md) — a note.',
+      { memoryDir: '/home/u/.qwen/memories', indexContent: null },
+    );
+
+    expect(prompt).toContain('One-off execution or run outcomes');
+    expect(prompt).toContain('project/*_YYYYMMDD.md');
+    expect(prompt).toContain(
+      'update an existing topic file in place when an initiative or decision advances instead of creating a dated or versioned sibling file',
+    );
+    expect(prompt).toContain(
+      'never save workspace-bound facts in user memory.',
+    );
+    expect(prompt).toContain(
+      'workspace-bound operational rules (e.g., project-specific node IDs, workspace IDs, or workspace-only workflows)',
+    );
+  });
+
   it('builds a standalone managed auto-memory section', () => {
     const result = buildManagedAutoMemoryPrompt(
       '/tmp/project/.qwen/memory',
@@ -1130,6 +1150,7 @@ describe('managed auto-memory prompt helpers', () => {
   it('states the per-item frontmatter bounds in the writer example', () => {
     const example = MEMORY_FRONTMATTER_EXAMPLE.join('\n');
 
+    expect(example).toContain('at most 512 characters');
     expect(example).toContain('at most 64 characters');
     expect(example).toContain('unique case-insensitively');
   });
@@ -1150,6 +1171,22 @@ describe('managed auto-memory prompt helpers', () => {
     expect(scenariosLine).toContain('double-quote every value');
     expect(example).not.toContain('starts with "#"');
     expect(MEMORY_METADATA_ITEM_BOUNDS).toContain('double-quote every');
+    // An unquoted `description: Rule: ...` is a YAML mapping error at any
+    // length, yet the lenient scanner still serves the file — so the example
+    // every writer prompt renders must show the description quoted.
+    expect(example).toMatch(/^description: "/m);
+    expect(MEMORY_METADATA_ITEM_BOUNDS).toContain('and description value');
+    // Quoting alone is not a recipe: `"say "no""` and `"matches \d+"` are
+    // malformed frontmatter, so both rules must carry the escape forms.
+    const descriptionLine = example
+      .split('\n')
+      .find((line) => line.startsWith('description:'));
+    expect(MEMORY_METADATA_ITEM_BOUNDS).toContain(
+      'escaping any quote inside it as \\" and any backslash as \\\\',
+    );
+    expect(descriptionLine).toContain(
+      'escape any quote inside it as \\" and any backslash as \\\\',
+    );
   });
 
   it('carries the user and team tiers through the request-tail catalog', () => {
@@ -1187,6 +1224,53 @@ describe('managed auto-memory prompt helpers', () => {
     expect(prompt).toContain('- Do not write duplicate memories.');
   });
 
+  it('omits refusal, recall, and persistence-alternative sections for explicitRemember', () => {
+    const prompt = buildManagedAutoMemoryPrompt(
+      '/tmp/project/.qwen/memory',
+      '- [Note](project/note.md) — existing note.',
+      { memoryDir: '/home/u/.qwen/memories', indexContent: null },
+      { memoryDir: '/tmp/project/.qwen/team', indexContent: null },
+      {
+        explicitRemember: true,
+        keywordVocabularySnapshot:
+          '## Existing keyword vocabulary\n- `memory-writer`',
+      },
+    );
+
+    expect(prompt).toContain('## Types of memory');
+    expect(prompt).toContain('## Memory categories');
+    expect(prompt).toContain('## Saving to team memory');
+    expect(prompt).toContain('never API keys, tokens, or credentials');
+    expect(prompt).toContain('## How to save memories');
+    expect(prompt).toContain('## Existing keyword vocabulary');
+    expect(prompt).toContain('## /tmp/project/.qwen/memory/MEMORY.md');
+    expect(prompt).toContain('[Note](project/note.md)');
+
+    expect(prompt).not.toContain('## What NOT to save in memory');
+    expect(prompt).not.toContain(
+      'These exclusions apply even when the user explicitly asks you to save',
+    );
+    expect(prompt).not.toContain('ask what was *surprising* or *non-obvious*');
+    expect(prompt).not.toContain('## When to access memories');
+    expect(prompt).not.toContain('## Before recommending from memory');
+    expect(prompt).not.toContain('## Memory and other forms of persistence');
+    expect(prompt).not.toContain('use a Plan rather than saving');
+    expect(prompt).not.toContain('use tasks instead of saving');
+    expect(prompt).not.toContain('If they ask you to forget something');
+
+    const withoutIndexes = buildManagedAutoMemoryPrompt(
+      '/tmp/project/.qwen/memory',
+      '- [Note](project/note.md) — existing note.',
+      undefined,
+      undefined,
+      { explicitRemember: true, includeIndexes: false },
+    );
+    expect(withoutIndexes).not.toContain(
+      '## /tmp/project/.qwen/memory/MEMORY.md',
+    );
+    expect(withoutIndexes.endsWith('\n')).toBe(false);
+  });
+
   it.each(['single', 'multi'] as const)(
     'keeps the save and update contract in the %s-tier full protocol',
     (tier) => {
@@ -1203,30 +1287,30 @@ describe('managed auto-memory prompt helpers', () => {
       );
 
       for (const rule of [
-        'Saving a memory is a two-step process:',
         'You MUST access memory when the user explicitly asks',
         'Keep one independently retrievable fact or rule per file.',
         'Keep the name, description, type, category, keywords, and usage_scenarios fields',
         'Update or remove memories that turn out to be wrong',
         'Keep each memory body near or below 1,200 characters.',
+        'Keep each memory description to a single concise line of at most 512 characters',
       ]) {
         expect(prompt).toContain(rule);
       }
       if (tier === 'multi') {
         expect(prompt).toContain(
-          '**Step 1** — write the memory to its own file inside the directory chosen by its `<scope>`',
+          'Write the memory to its own file inside the directory chosen by its `<scope>`',
         );
         expect(prompt).toContain(
-          '**Step 2** — add a pointer to that file in the `MEMORY.md` index that lives in the SAME directory',
+          'The runtime rebuilds every `MEMORY.md` index (PROJECT, USER, and TEAM) from topic files.',
         );
         expect(prompt).toContain('in any of your memory directories');
         expect(prompt).toContain('— never save them to TEAM');
       } else {
         expect(prompt).toContain(
-          '**Step 1** — write the memory to its own file under the matching type subdirectory',
+          'Write the memory to its own file under the matching type subdirectory',
         );
         expect(prompt).toContain(
-          `**Step 2** — add a pointer to that file in \`${memoryDir}/MEMORY.md\` (the full absolute path)`,
+          'The runtime rebuilds the index from these files.',
         );
       }
     },
@@ -1246,6 +1330,38 @@ describe('managed auto-memory prompt helpers', () => {
     expect(result).not.toContain('</system-reminder> early');
     expect(result).toContain('<\\/system-reminder>');
   });
+
+  it.each([
+    [64_000, 100, 12_500, false],
+    [127_999, 100, 12_500, false],
+    [128_000, 200, 25_000, true],
+    [undefined, 200, 25_000, true],
+  ] as const)(
+    'bounds the loaded project index for a %s-token model',
+    (window, maxLines, maxChars, includesLaterTopic) => {
+      const memoryDir = '/tmp/project-memory';
+      const index = Array.from(
+        { length: 160 },
+        (_, i) => `- [Topic ${i}](memory-${i}.md) — ${'中'.repeat(105)}`,
+      ).join('\n');
+      const catalog = buildAutoMemoryIndexContext(
+        memoryDir,
+        index + INDEX_TRUNCATION_NOTICE,
+        undefined,
+        undefined,
+        window,
+      );
+      const projectIndex = catalog
+        .split(`## ${memoryDir}/MEMORY.md\n\n`)[1]!
+        .split('</system-reminder>')[0]!
+        .trim();
+      expect(projectIndex.split('\n').length).toBeLessThanOrEqual(maxLines);
+      expect(projectIndex.length).toBeLessThanOrEqual(maxChars);
+      expect(projectIndex).toContain('memory-0.md');
+      expect(projectIndex.includes('memory-140.md')).toBe(includesLaterTopic);
+      expect(projectIndex).toContain(INDEX_TRUNCATION_WARNING);
+    },
+  );
 });
 
 describe("the main session's resident auto-memory policy", () => {
@@ -1265,8 +1381,8 @@ describe("the main session's resident auto-memory policy", () => {
       'remember or update a memory, save the change now',
     ],
     [
-      'forget and its index update',
-      'find and remove the matching entry and its private index pointer',
+      'forget guidance',
+      'When asked to forget, find and remove the matching entry.',
     ],
     [
       'the user type and its scope',
@@ -1275,6 +1391,10 @@ describe("the main session's resident auto-memory policy", () => {
     [
       'the feedback scope',
       'PROJECT for conventions every contributor must follow',
+    ],
+    [
+      'workspace-bound operational rules stay in PROJECT',
+      'or workspace-bound operational rules.',
     ],
     ['absolute dates', 'Convert relative dates to absolute ones'],
     ['the reference scope', 'PROJECT, or USER for personal resources'],
@@ -1285,15 +1405,23 @@ describe("the main session's resident auto-memory policy", () => {
       'Write only the topic file because the TEAM index is generated',
     ],
     ['what not to save', 'temporary details even when asked'],
+    [
+      'in-place topic updates over dated sibling files',
+      'updating existing topic files in place instead of creating dated sibling files',
+    ],
+    ['skipping dated run logs', 'dated run/delivery status logs'],
     ['the frontmatter template', 'the lists `keywords` and `usage_scenarios`'],
     ['the category list', 'Pick one category from basic_information'],
     ['metadata limits', 'keep it within 64 characters'],
-    ['the same-directory index', "in the same directory's `MEMORY.md`"],
+    ['description limit', 'one-line `description` (at most 512 characters)'],
     [
-      'no body or frontmatter in the index',
-      'Use only pointers under ~150 characters, without frontmatter',
+      'the generated indexes',
+      'The runtime generates the PROJECT, USER, and TEAM `MEMORY.md` indexes from topic files.',
     ],
-    ['the index line limit', 'Lines after 200 are truncated'],
+    [
+      'no manual MEMORY.md edits',
+      'Save changes directly to the topics; do not edit `MEMORY.md`.',
+    ],
     ['deduplication', 'Check the current catalog for duplicates first'],
     ['when to read memory', 'asks to check, recall, or remember'],
     [

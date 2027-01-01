@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { createChildAbortController } from '../utils/abortController.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { PROMPT_HOOK_ID } from '../telemetry/tool-duration.js';
 import { HookAbortError, HookTimeoutError } from './hook-errors.js';
 import { DEFAULT_PROMPT_HOOK_TIMEOUT_SECONDS } from './hook-timeout.js';
 import type {
@@ -15,8 +16,8 @@ import type {
   HookInput,
   HookOutput,
   HookExecutionResult,
-  HookEventName,
 } from './types.js';
+import { HookEventName } from './types.js';
 import type { Config } from '../config/config.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { Content, GenerateContentResponse } from '@google/genai';
@@ -331,7 +332,7 @@ export class PromptHookRunner {
             contents,
             config: requestConfig,
           },
-          'prompt_hook',
+          PROMPT_HOOK_ID,
         ),
         timeoutPromise,
         ...(signal ? [abortPromise] : []),
@@ -457,14 +458,19 @@ export class PromptHookRunner {
       };
     }
 
-    // Success - allow operation
+    // Success - allow operation. On Stop events `ok: true` lets the agent
+    // stop, so its context must not turn into a continuation.
+    const isStopEvent =
+      eventName === HookEventName.Stop ||
+      eventName === HookEventName.SubagentStop;
     const output: HookOutput = {
       continue: true,
       decision: 'allow',
       reason: response.reason,
-      hookSpecificOutput: response.additionalContext
-        ? { additionalContext: response.additionalContext }
-        : undefined,
+      hookSpecificOutput:
+        response.additionalContext && !isStopEvent
+          ? { additionalContext: response.additionalContext }
+          : undefined,
     };
 
     return {

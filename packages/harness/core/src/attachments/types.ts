@@ -26,7 +26,12 @@ import type { SubagentActivityItem } from '../agents/types.js';
 import type { PendingHookOutput } from '../hooks/types.js';
 import type { PermissionMode } from '../permissions/manager/decision/index.js';
 import type { ScopedMemoryIndexFileState } from '../memory/memory-index.js';
-import type { RuleFileState } from '../utils/memoryDiscovery.js';
+import type {
+  MemoryFileContent,
+  MemoryFileReadState,
+  RuleFileState,
+  RuleFrontmatterMetadata,
+} from '../utils/memoryDiscovery.js';
 import type { ReadResourceResult } from '@modelcontextprotocol/client';
 import type { Resource } from '@modelcontextprotocol/client';
 import type {
@@ -34,12 +39,14 @@ import type {
   PeerMentionAttachment,
   AgentListingDeltaAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
 } from './models/agent-attachments.js';
 export {
   AgentMentionAttachment,
   PeerMentionAttachment,
   AgentListingDeltaAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
 } from './models/agent-attachments.js';
 import type {
   AutoModeAttachment,
@@ -53,6 +60,8 @@ import type { QueuedCommandAttachment } from './models/command-attachments.js';
 export { QueuedCommandAttachment } from './models/command-attachments.js';
 import type { EnvironmentAttachment } from './models/environment-attachment.js';
 export { EnvironmentAttachment } from './models/environment-attachment.js';
+import type { ModelAttachment } from './models/model-attachment.js';
+export { ModelAttachment } from './models/model-attachment.js';
 import type { SessionContextAttachment } from './models/session-context-attachment.js';
 export { SessionContextAttachment } from './models/session-context-attachment.js';
 import type {
@@ -81,6 +90,7 @@ export {
 } from './models/file-attachments.js';
 import type { GoalStateAttachment } from './models/goal-attachments.js';
 export { GoalStateAttachment } from './models/goal-attachments.js';
+import type { LanguageAttachment } from './models/language-attachment.js';
 import type {
   TurnBudgetGuidanceAttachment,
   TurnBudgetExhaustedAttachment,
@@ -103,6 +113,7 @@ import type {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
 } from './models/hook-attachments.js';
 export {
   HookOutputAttachment,
@@ -114,6 +125,7 @@ export {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
 } from './models/hook-attachments.js';
 import type {
   McpInstructionsDeltaAttachment,
@@ -151,6 +163,7 @@ import type { PostCompactRestoredFilesAttachment } from './models/restore-attach
 export { PostCompactRestoredFilesAttachment } from './models/restore-attachments.js';
 import type {
   SkillListingAttachment,
+  SkillListingFingerprint,
   InvokedSkillsAttachment,
 } from './models/skill-attachments.js';
 export {
@@ -161,6 +174,7 @@ import type {
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   TokenUsageAttachment,
   CompactionReminderAttachment,
 } from './models/system-attachments.js';
@@ -168,14 +182,17 @@ export {
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   TokenUsageAttachment,
   CompactionReminderAttachment,
 } from './models/system-attachments.js';
 import type {
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
 } from './models/task-attachments.js';
 export {
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
 } from './models/task-attachments.js';
@@ -252,6 +269,7 @@ export type Attachment =
   | PlanModeReentryAttachment
   | PlanModeExitAttachment
   | GoalStateAttachment
+  | LanguageAttachment
   | TurnBudgetGuidanceAttachment
   | TurnBudgetExhaustedAttachment
   | RemainingTurnsAttachment
@@ -261,10 +279,12 @@ export type Attachment =
   | VerifyPlanReminderAttachment
   // ── System & State ──
   | EnvironmentAttachment
+  | ModelAttachment
   | SessionContextAttachment
   | DateChangeAttachment
   | CriticalSystemReminderAttachment
   | StreamInterruptionAttachment
+  | CodeModeReceiptAttachment
   | WorkflowKeywordRequestAttachment
   | UltraEffortEnterAttachment
   | UltraEffortExitAttachment
@@ -273,6 +293,7 @@ export type Attachment =
   // ── Queue & Commands ──
   | QueuedCommandAttachment
   // ── Task & Agent ──
+  | BackgroundTaskStatusAttachment
   | TaskReminderAttachment
   | TodoReminderAttachment
   | AgentMentionAttachment
@@ -284,9 +305,11 @@ export type Attachment =
   | McpResourceAttachment
   // ── Hook outputs ──
   | HookOutputAttachment
+  | AsyncHookResponseAttachment
   | HookAttachment
   // ── Agent swarms ──
   | TeamContextAttachment
+  | TeammateMailboxAttachment
   // ── Post-compact restore ──
   | PostCompactRestoredFilesAttachment;
 
@@ -379,25 +402,25 @@ export interface AttachmentToolUseContext {
    * Also used by getRelevantMemoriesAttachments() for delta detection.
    */
   loadedNestedMemoryPaths: Set<string>;
+  /** Versions disclosed by plugin JIT bodies, independent of file/tool LRUs. */
+  pluginRuleReadStates?: Map<
+    string,
+    MemoryFileReadState & { ruleGlobs?: string[] }
+  >;
 
   /**
-   * Per-agent skill tracking: maps agentId → Set of already-sent skill names.
-   * Used to implement delta logic (only send new/changed skills).
+   * Per-agent skill listing baselines with logical and delivered display digests.
+   * Older attachments only recorded a logical digest.
+   * An unknown digest is announced the next time the skill is visible.
    */
-  sentSkillNames: Map<string, Set<string>>;
+  sentSkillFingerprints: Map<
+    string,
+    Map<string, SkillListingFingerprint | string | undefined>
+  >;
 
   /**
-   * Per-agent fingerprint of the last skill listing actually injected.
-   * Hot reloads clear `sentSkillNames` so the next turn can resend, but most
-   * reload triggers (settings edits, trust changes, plugin reloads) leave the
-   * listing unchanged — re-injecting it would only add noise to the context.
-   */
-  sentSkillListingFingerprints?: Map<string, string>;
-
-  /**
-   * Most recent local date observed by getDateChangeAttachments() when no
-   * stable startup date is available. Normal session deduplication uses the
-   * model-visible message history.
+   * Legacy baseline for consumers without transcript access. Normal
+   * requests compare against date announcements retained in their history.
    */
   lastDateSeen?: string;
 
@@ -409,48 +432,13 @@ export interface AttachmentToolUseContext {
    */
   isFirstTurnSeedDone?: boolean;
 
-  /**
-   * Absolute path to the current session's plan file, kept in sync by
-   * QueryEngine via two mechanisms:
-   *   - human-turn boundary (submitMessage): covers the normal case
-   *   - PermissionModeChanged listener: covers mid-turn entry via enter_plan_mode
-   *
-   * Used by getPlanModeInterTurnAttachment() so inter-turn reminders include
-   * the plan file path without needing PlanStateManager.
-   * Undefined until plan mode is first entered.
-   */
+  /** Fallback when a continuation has no plans directory or session ID. */
   currentPlanFilePath?: string;
 
-  /**
-   * One-shot flag set by QueryEngine's PermissionModeChanged listener when the
-   * mode transitions into PLAN mid-turn (e.g. enter_plan_mode tool executes).
-   *
-   * Consumed (read + reset) by getPlanModeInterTurnAttachment(): the first
-   * inter-turn injection after entering plan mode emits a 'full' reminder
-   * instead of 'sparse', so the model receives the complete 5-phase workflow
-   * instructions in the same turn it entered plan mode.
-   *
-   * Reset to false after consumption; never set by human-turn boundary sync.
-   */
-  planModeJustEntered?: boolean;
-
-  /**
-   * One-shot flag set by the PermissionModeChanged listener (QueryEngine and TUI
-   * orchestrator) when the mode transitions OUT of PLAN mid-turn.
-   *
-   * Causes the next inter-turn injection to emit a plan_mode_exit attachment
-   * so the model immediately knows it can proceed without waiting for the next
-   * human turn. The flag is also consumed by the inter-turn path to disarm the
-   * planStateManager exit flag, preventing a duplicate injection on the next turn.
-   */
-  planModeJustExited?: boolean;
-
-  /**
-   * One-shot flag set at the start of each inter-turn injection and cleared at
-   * human-turn boundaries. Prevents the sparse plan_mode reminder from firing
-   * more than once per assistant turn (i.e., once per round of tool calls).
-   */
-  interTurnSparseEmittedThisTurn?: boolean;
+  /** The child scheduler may constrain the parent mode or hold its own plan. */
+  getSubagentPermissionMode?: () =>
+    | import('../permissions/manager/decision/index.js').PermissionMode
+    | undefined;
 
   /**
    * SHA-1 hash of the last emitted subagent progress list.
@@ -512,6 +500,12 @@ export interface AttachmentToolUseContext {
   pendingHookAttachments: HookAttachment[];
 
   /**
+   * Optional pull hook for unread AgentTeam mailbox messages.
+   * Drained by drainHookOutputAttachments() before compression.
+   */
+  drainTeammateMailbox?: () => TeammateMailboxAttachment[];
+
+  /**
    * Files to restore after context compaction.
    * Set to an array by QueryEngine after compression completes.
    * Drained (one-shot) by drainPostCompactRestoreAttachments() on the next turn.
@@ -535,6 +529,12 @@ export interface AttachmentToolUseContext {
   pendingPostCompactDeltaAttachments?: Attachment[] | null;
 
   /**
+   * 轮次在途期间收到的后台任务静默状态通知（例如宿主通过 SDK `stop_task` 停止后台任务）。
+   * 在下一轮 `inter_turn` 边界排空注入；若本轮提前结束或中止，由会话执行器在收尾阶段落盘。
+   */
+  pendingBackgroundTaskStatusAttachments?: BackgroundTaskStatusAttachment[];
+
+  /**
    * Last known todo list, preserved across context compression.
    *
    * After compaction, write_todos tool_use blocks fall outside the retained
@@ -550,6 +550,12 @@ export interface AttachmentToolUseContext {
 // AttachmentExternalContext — external system references for generators
 // ============================================================================
 
+interface AttachmentToolDeclaration {
+  name?: string;
+  aliases?: readonly string[];
+  isMcp?: boolean;
+}
+
 /**
  * External system references passed to getAttachments() / getAttachmentMessages()
  * on each turn. These are read-only snapshots of runtime state from outside the
@@ -561,6 +567,10 @@ export interface AttachmentToolUseContext {
 export interface AttachmentExternalContext {
   /** Model selected for model-aware Agent listing descriptions, when known. */
   effectiveModel?: string;
+  /** Actual request declarations when the host has already built them. */
+  declaredTools?: readonly AttachmentToolDeclaration[];
+  /** 本次 query 显式指定的模型，优先级高于 slash command 的模型。 */
+  modelOverride?: string;
 
   /** SDK consumption files whose initial contents form the stable prompt prefix. */
   sdkMemoryFileStates?: ReadonlyArray<{
@@ -578,6 +588,16 @@ export interface AttachmentExternalContext {
     getEnvironmentMemory(): string;
     getLocalMemory(): string;
     getLoadedPaths(): ReadonlySet<string>;
+    /** Whether a path belongs to plugin rules in the active memory snapshot. */
+    isPluginRulePath?(filePath: string): boolean;
+    getPluginRuleGlobBaseDir?(filePath: string): string | undefined;
+    getPluginRuleMetadata?(
+      filePath: string,
+    ): RuleFrontmatterMetadata | undefined;
+    getJitPluginRuleContent?(filePath: string): MemoryFileContent | undefined;
+    refreshJitPluginRuleContent?(
+      filePath: string,
+    ): Promise<MemoryFileContent | undefined>;
     getCategorizedPaths?(): {
       global: readonly string[];
       plugin: readonly string[];
@@ -593,6 +613,7 @@ export interface AttachmentExternalContext {
     getJitDiscoveredPaths?(): {
       project: readonly string[];
       local: readonly string[];
+      plugin?: readonly string[];
     };
     /** Auto-memory MEMORY.md files loaded at startup, used to seed readFileState. */
     getAutoMemoryIndexFileStates?(): readonly ScopedMemoryIndexFileState[];
@@ -639,16 +660,16 @@ export interface AttachmentExternalContext {
      * Returns null before the main registry is attached; an empty array when
      * no server currently contributes deferred tools.
      */
-    getLazyMcpServerSnapshot?(): Array<
+    getLazyMcpServerSnapshot?(
+      scopeId?: string,
+    ): Array<
       import('../tools/mcp-lazy/tool-list-text.js').LazyMcpServerSnapshot
     > | null;
     /**
      * MCP tools declared to the model directly. Lets the lazy reminder tell a
      * tool that moved to the tool list from one that is gone.
      */
-    getDeclaredMcpToolNames?(): readonly string[];
-    /** 当前会话是否以 lazy 模式注册 MCP 工具。 */
-    peekLazyMode?(): boolean | null;
+    getDeclaredMcpToolNames?(scopeId?: string): readonly string[];
   };
 
   /** Explicit host opt-in for @server:uri resource reads, separate from tools. */
@@ -683,10 +704,32 @@ export interface AttachmentExternalContext {
    */
   toolRegistry?: {
     hasToolEnabled(name: string): boolean;
+    getModelFunctionDeclarations?(
+      modelId?: string,
+    ): readonly AttachmentToolDeclaration[];
     getTool?(name: string): unknown;
     /** With CodeMode the agent reaches deferred MCP tools in scripts instead of the meta tools. */
     getCodeModeExposure?(): string | undefined;
+    getLatchScopeId?(): string | undefined;
   };
+}
+
+/**
+ * Older attachment hosts expose only an enabled-tool predicate. Returns
+ * undefined when the context carries no tool information at all.
+ */
+export function isToolDeclaredForAttachment(
+  context: AttachmentExternalContext | undefined,
+  name: string,
+): boolean | undefined {
+  const registry = context?.toolRegistry;
+  const declared =
+    context?.declaredTools ??
+    registry?.getModelFunctionDeclarations?.(context?.effectiveModel);
+  return (
+    declared?.some((tool) => tool.name === name) ??
+    registry?.hasToolEnabled(name)
+  );
 }
 
 // ============================================================================

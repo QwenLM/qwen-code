@@ -20,7 +20,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ConfigParameters } from '@qwen-code/core';
-import { Config, DEFAULT_FILE_FILTERING_OPTIONS } from '@qwen-code/core';
+import {
+  Config,
+  DEFAULT_FILE_FILTERING_OPTIONS,
+} from '@qwen-code/core';
+import { http, HttpResponse } from 'msw';
+
 import { setupServer } from 'msw/node';
 
 export const server = setupServer();
@@ -38,6 +43,8 @@ afterAll(() => {
   server.close();
 });
 
+const CLEARCUT_URL = 'https://play.googleapis.com/log';
+
 // Parsing a matched command runs it, and for the root command that means the
 // whole startup tail. These tests only exercise argv parsing, so the root
 // command's body is stubbed out.
@@ -50,10 +57,11 @@ vi.mock('@qwen-code/core', async () => {
   const actual = await vi.importActual('@qwen-code/core');
   return {
     ...actual,
-    reportCliStartedEvent: vi.fn(() => false),
-    FileDiscoveryService: vi.fn().mockImplementation(() => ({
-      initialize: vi.fn(),
-    })),
+    FileDiscoveryService: vi.fn().mockImplementation(function Mock () {
+      return {
+        initialize: vi.fn(),
+      };
+    }),
     createToolRegistry: vi.fn().mockResolvedValue({}),
   };
 });
@@ -62,6 +70,8 @@ describe('Configuration Integration Tests', () => {
   let tempDir: string;
 
   beforeEach(() => {
+    server.resetHandlers(http.post(CLEARCUT_URL, () => HttpResponse.text()));
+
     tempDir = fs.mkdtempSync(path.join(tmpdir(), 'gemini-cli-test-'));
     vi.stubEnv('GEMINI_API_KEY', 'test-api-key');
     vi.clearAllMocks();
@@ -167,42 +177,6 @@ describe('Configuration Integration Tests', () => {
     });
   });
 
-  describe('匿名启动路由隔离', () => {
-    it.each([['--help'], ['--version'], ['mcp', '--help'], ['startup-probe']])(
-      '非 root 路由不触发启动上报：%j',
-      async (...args) => {
-        const originalArgv = process.argv;
-        const { createCommand } = await import('../commands/index.js');
-        const { handleRootCommand } = await import(
-          '../startup/rootCommandHandler.js'
-        );
-        const { reportCliStartedEvent } = await import('@qwen-code/core');
-        const report = vi.mocked(reportCliStartedEvent);
-        report.mockClear();
-        const action = vi.fn();
-        try {
-          process.argv = ['node', 'script.js', ...args];
-          const program = await createCommand();
-          program.command('startup-probe').action(action);
-          program.configureOutput({ writeOut: () => {}, writeErr: () => {} });
-          vi.mocked(handleRootCommand).mockClear();
-          try {
-            await program.parseAsync(process.argv);
-          } catch (error) {
-            expect(error).toMatchObject({ exitCode: 0 });
-          }
-          expect(handleRootCommand).not.toHaveBeenCalled();
-          expect(report).not.toHaveBeenCalled();
-          expect(action).toHaveBeenCalledTimes(
-            args[0] === 'startup-probe' ? 1 : 0,
-          );
-        } finally {
-          process.argv = originalArgv;
-        }
-      },
-    );
-  });
-
   describe('Permission Mode Integration Tests', () => {
     let createCommand: typeof import('../commands/index.js').createCommand;
     let handleRootCommand: typeof import('../startup/rootCommandHandler.js').handleRootCommand;
@@ -210,9 +184,7 @@ describe('Configuration Integration Tests', () => {
     beforeEach(async () => {
       // Import the command tree builder for integration testing
       ({ createCommand } = await import('../commands/index.js'));
-      ({ handleRootCommand } = await import(
-        '../startup/rootCommandHandler.js'
-      ));
+      ({ handleRootCommand } = await import('../startup/rootCommandHandler.js'));
     });
 
     /** Runs process.argv through the real command tree, the way main() does. */

@@ -6,8 +6,8 @@
 
 import type { SystemPrompt } from '../prompts/types.js';
 import type { Message, UserMessage } from '../protocol/transcript/message.js';
-import type { TaskTrigger } from '../core/task-trigger.js';
-import type { QueryState } from './state.js';
+import type { TaskTrigger } from '../input/prompt-event.js';
+import type { WorkflowTelemetryContext } from '../workflows/workflow-event.js';
 
 /** Business facts at the first selected model, before result handling. */
 export interface TaskStartedFacts {
@@ -29,6 +29,7 @@ export interface TaskStartedFacts {
   readonly reasoningEffort?: string;
   readonly isSubagent: boolean;
   readonly goal?: Readonly<{ id?: string; active: boolean }>;
+  readonly workflow?: WorkflowTelemetryContext;
 }
 
 /** A detached, recursively frozen snapshot; transcript input is serializable. */
@@ -41,48 +42,4 @@ export function immutableSnapshot<T>(value: T): T {
   };
   freeze(copy);
   return copy;
-}
-
-export function captureTaskStarted(
-  state: QueryState,
-): TaskStartedFacts | undefined {
-  const { input, lifecycle, model } = state;
-  if (state.task.started || !lifecycle || !model) return undefined;
-  state.task.started = true;
-  const { params } = input;
-  let goal: TaskStartedFacts['goal'];
-  try {
-    const manager =
-      params.isSubagent === true ? undefined : input.config.getGoalManager();
-    if (manager)
-      goal = { id: manager.getGoalId(), active: manager.isGoalActive };
-  } catch {
-    // An unavailable optional goal manager does not prevent task startup.
-  }
-  const initialMessages = state.task.initialMessages ?? [];
-  const frozenInitialMessages = Object.isFrozen(initialMessages)
-    ? initialMessages
-    : immutableSnapshot(initialMessages);
-  return Object.freeze({
-    ...immutableSnapshot({
-      occurredAt: Date.now(),
-      taskId: lifecycle.requestSetId,
-      sessionId: input.sessionId,
-      promptId: params.promptId,
-      commandInvocationId: params.commandInvocationId,
-      trigger: state.task.trigger!,
-      promptText: input.promptText,
-      priorHistory: params.messages ?? [],
-      currentMessage: state.userMessage,
-      currentMessageUuid: params.userMessage?.uuid,
-      systemPrompt: model.systemPrompt,
-      permissionMode: params.permissionMode,
-      model: model.key,
-      thinkingBudget: model.initialThinkingBudget,
-      reasoningEffort: model.resolution.config.reasoning?.effort,
-      isSubagent: params.isSubagent === true,
-      goal,
-    }),
-    initialMessages: frozenInitialMessages,
-  });
 }

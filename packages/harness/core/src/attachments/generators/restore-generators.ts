@@ -6,15 +6,18 @@
  */
 
 import { estimateTextTokens } from '../../utils/tokenCalculation.js';
+import { runLogger } from '../../utils/runLogger.js';
+import { getBackgroundTaskStatusAttachments } from './task-generators.js';
 import { registerRestoredFileReads } from '../transcript-state.js';
 import {
   type Attachment,
+  type AttachmentExternalContext,
   type AttachmentToolUseContext,
   PostCompactRestoredFilesAttachment,
   type PlanFileReferenceAttachment,
 } from '../types.js';
 
-/** Maximum number of files to restore. */
+/** Maximum number of files to restore per recovery group. */
 export const POST_COMPACT_MAX_FILES = 5;
 
 /** Total token budget across all restored files. */
@@ -25,7 +28,7 @@ export function selectFilesWithinBudget(
 ): PostCompactRestoredFilesAttachment['files'] {
   const picked: PostCompactRestoredFilesAttachment['files'] = [];
   let used = 0;
-  for (const candidate of candidates.slice(0, POST_COMPACT_MAX_FILES)) {
+  for (const candidate of candidates) {
     const attachment = candidate.referenceOnly
       ? {
           type: 'compact_file_reference',
@@ -84,8 +87,8 @@ export function drainPostCompactRestoreAttachments(
  * One-shot: after draining, ctx.postCompactPlanAttachment is set back to null.
  * Returns [] if no plan attachment is pending.
  *
- * Called by get-attachments.ts on the turn after context compaction to restore
- * the approved plan content so the model does not need to re-read it.
+ * Called by get-attachments.ts to send the approved plan path once a pending
+ * tool call has finished.
  */
 export function drainPostCompactPlanAttachment(
   ctx: AttachmentToolUseContext,
@@ -111,6 +114,7 @@ export function drainPostCompactPlanAttachment(
  */
 export function drainPendingPostCompactDeltaAttachments(
   ctx: AttachmentToolUseContext,
+  tools?: AttachmentExternalContext['toolRegistry'],
 ): Attachment[] {
   const pending = ctx.pendingPostCompactDeltaAttachments;
   if (!pending || pending.length === 0) {
@@ -118,5 +122,27 @@ export function drainPendingPostCompactDeltaAttachments(
     return [];
   }
   ctx.pendingPostCompactDeltaAttachments = null;
+  const pendingBgKeys = new Set(
+    pending
+      .filter((a) => a.type === 'background_task_status')
+      .map((a) => `${a.kind}:${a.taskId}`),
+  );
+  if (ctx.config && pendingBgKeys.size > 0) {
+    // Re-snapshot only the still-pending deferred tasks when they actually land.
+    try {
+      return [
+        ...pending.filter((a) => a.type !== 'background_task_status'),
+        ...getBackgroundTaskStatusAttachments(ctx.config, ctx, tools).filter(
+          (a) => pendingBgKeys.has(`${a.kind}:${a.taskId}`),
+        ),
+      ];
+    } catch (error) {
+      runLogger.warn(
+        '[restore-generators] Failed to refresh deferred background task status:',
+        error,
+      );
+      return pending;
+    }
+  }
   return pending;
 }

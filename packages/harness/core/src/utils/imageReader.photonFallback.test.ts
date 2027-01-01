@@ -84,6 +84,20 @@ function createBmp(): Buffer {
 }
 
 describe('imageReader portable WebAssembly fallback', () => {
+  it('normalizes trailing data before the portable pixel decoder', async () => {
+    const input = Buffer.concat([validPng, Buffer.from('clipboard footer')]);
+
+    const result = await maybeResizeAndDownsampleImageBuffer(
+      input,
+      input.length,
+      'png',
+    );
+
+    expect(result.buffer).toEqual(validPng);
+    expect(result.mediaType).toBe('png');
+    expect(result.dimensions?.originalWidth).toBe(11);
+  });
+
   it('fully decodes a compatible image before preserving original bytes', async () => {
     const result = await maybeResizeAndDownsampleImageBuffer(
       validPng,

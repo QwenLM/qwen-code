@@ -116,7 +116,8 @@ export function resolvePromptBehavior(options: {
         flags?.autonomy === true),
     actDontRederive:
       overrides.actDontRederive ??
-      policy.sectionGates['behavior.act_dont_rederive'] === 'enable',
+      explicitMode(policy.sectionGates['behavior.act_dont_rederive']) ??
+      bundle === 'lean',
     deliveringWork:
       overrides.deliveringWork ??
       explicitMode(policy.sectionGates['behavior.delivering_work']) ??

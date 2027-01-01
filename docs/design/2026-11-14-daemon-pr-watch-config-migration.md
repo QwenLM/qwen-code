@@ -400,7 +400,7 @@ scans are accepted as-is.
    would require enumerating rollup contexts and special-casing those conclusions,
    instead of reading each entry's own state or conclusion.
    The recurring noise is accepted explicitly under **Decisions and open
-   questions** below.
+   questions** below _(superseded 2026-12-08; see decision 2 there)_.
 9. **The setting is operator-only.** It spends daemon-wide `gh` budget and
    injects prompts across workspaces, so a repository must not enable it for the
    whole daemon; the trust-gated alias is the per-workspace path. That places it
@@ -452,6 +452,11 @@ scans are accepted as-is.
 
 1. With no setting and no alias, the daemon runs no view, writes no watch file
    and claims no ownership; the adapter's state detection is gone.
+   **Superseded by
+   [Web Shell session PR attention signals](2026-12-01-web-shell-pr-attention-signals.md)
+   §1:** with no events subscribed the daemon still runs UI observation (views,
+   watch files and ownership) in its workspace-scoped `pr-watch-ui/<hash>`
+   directory to feed the session-list badges; only prompt delivery stays off.
 2. With `events` set, a bound session receives each subscribed transition once,
    and an unsubscribed type is never recorded or delivered by **either**
    producer.
@@ -477,6 +482,12 @@ Decided by the maintainer on 2026-11-14:
    repository cancels superseded runs routinely, so the accepted cost is
    recurring noise rather than a rare edge. Excluding them would mean
    enumerating rollup contexts and changing a predicate PR A settled.
+   **Superseded 2026-12-08:** core's `aggregateChecks` and `parseGhPrView`
+   (`packages/core/src/utils/github-prs.ts`) now exclude `CANCELLED` and `STALE`
+   from failing conclusions and reduce each check (`workflowName` + `name` /
+   `context`) to its latest decisive or active run so concurrency cancellations
+   and passing/in-progress reruns no longer produce false `failing` states while
+   `SKIPPED`/`CANCELLED`/`STALE` attempts still cannot hide an earlier failure.
 3. **Accept a stale `%title%`, documented.** The alternative adds an API call
    per PR to a lane this increment promises not to make more expensive. The
    empty case is already documented for comment-only channels; §7 extends it,

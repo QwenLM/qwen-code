@@ -23,7 +23,7 @@ import { stripForUnattributedPost } from './review-footer.js';
 import {
   FINDING_BASELINES,
   FINDING_DIRECTIONS,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/report-findings.js';
 
 describe('stripSeverityPrefix — the attribution-off posted shape', () => {
   it('strips both markers, with the whitespace the counter tolerates', () => {

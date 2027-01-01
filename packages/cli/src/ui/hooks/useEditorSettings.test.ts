@@ -20,21 +20,16 @@ import { useEditorSettings } from './useEditorSettings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { SettingScope } from '../../config/settings.js';
 import { MessageType, type HistoryItemWithoutId } from '../types.js';
+import type { EditorType, Config } from '@qwen-code/qwen-code-core';
 import {
-  type EditorType,
-  type Config,
   checkHasEditorType,
   allowEditorTypeInSandbox,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/editor.js';
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    checkHasEditorType: vi.fn(() => true),
-    allowEditorTypeInSandbox: vi.fn(() => true),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/editor.js', () => ({
+  checkHasEditorType: vi.fn(() => true),
+  allowEditorTypeInSandbox: vi.fn(() => true),
+}));
 
 const mockCheckHasEditorType = vi.mocked(checkHasEditorType);
 const mockAllowEditorTypeInSandbox = vi.mocked(allowEditorTypeInSandbox);

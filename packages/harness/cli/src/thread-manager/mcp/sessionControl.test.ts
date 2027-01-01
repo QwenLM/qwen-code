@@ -29,7 +29,7 @@ function controlFor(
   managerServers: Record<string, unknown> | null = servers ?? null,
 ) {
   const config = {
-    getMcpClientManager: () =>
+    getSessionMcpManager: () =>
       managerServers === null
         ? undefined
         : {
@@ -112,6 +112,8 @@ describe('managed MCP controls', () => {
       })),
       getClientByName: vi.fn((_name: string) => ({
         getStatus: () => MCPServerStatus.CONNECTED,
+        getDiscoveredResources: () => [],
+        getDiscoveredPrompts: () => [],
       })),
       getLastError: vi.fn(),
       isServerEnabled: vi.fn((name: string) => !disabled.has(name)),
@@ -127,10 +129,11 @@ describe('managed MCP controls', () => {
         disabled.add(name);
       }),
       restart: vi.fn(async () => {}),
+      restartServer: vi.fn(async () => {}),
     };
     const setDynamicMcpServers = vi.fn();
     const config = {
-      getMcpClientManager: () => manager,
+      getSessionMcpManager: () => manager,
       getManagedMcpServer: (name: string) =>
         name === 'enterprise_a' ? policy : undefined,
       getDynamicMcpServers: () => ({ keep: { command: 'keep' } }),
@@ -296,6 +299,31 @@ describe('managed MCP controls', () => {
       }),
     ).toMatchObject({ ok: false });
     expect(manager.disableMcpServer).not.toHaveBeenCalled();
+  });
+
+  it('toggles an ordinary server through the session manager', async () => {
+    const { control, manager } = fixture();
+    expect(
+      await control.handle('mcp_toggle', {
+        serverName: 'ordinary',
+        enabled: false,
+      }),
+    ).toEqual({ ok: true });
+    expect(manager.disableMcpServer).toHaveBeenCalledExactlyOnceWith(
+      'ordinary',
+    );
+    expect(
+      await control.handle('mcp_toggle', {
+        serverName: 'ordinary',
+        enabled: true,
+      }),
+    ).toEqual({ ok: true });
+    expect(manager.enableMcpServer).toHaveBeenCalledExactlyOnceWith(
+      'ordinary',
+    );
+    // Session enablement must go through the session manager's reload, not a
+    // bare restart that cannot restore a server skipped at initialization.
+    expect(manager.restartServer).not.toHaveBeenCalled();
   });
 
   it('rejects an entire reserved dynamic replacement before mutating or restarting', async () => {
@@ -578,8 +606,6 @@ const disk = vi.hoisted(() => ({
   pending: {} as Record<string, unknown>,
   error: undefined as Error | undefined,
 }));
-const plugins = vi.hoisted(() => ({ refresh: vi.fn(async () => ({})) }));
-
 vi.mock('../../config/config.js', () => ({
   refreshMcpServersFromDisk: (config: { servers: unknown }) => {
     if (disk.error) throw disk.error;
@@ -587,22 +613,21 @@ vi.mock('../../config/config.js', () => ({
     return { approved: disk.next, pending: disk.pending };
   },
 }));
-vi.mock('@qwen-code/core', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  refreshActivePlugins: plugins.refresh,
-}));
 
 function setup(initial: Record<string, MCPServerConfig>) {
+  const entries: Record<string, MCPServerConfig> = {};
   const sessionMcp = {
     reloadMcpServers: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
+    getMcpServers: () => entries,
+    syncPluginsFromSnapshot: vi.fn(async () => {}),
   };
   const config = {
     servers: initial,
     getMcpServers() {
       return this.servers;
     },
-    getMcpClientManager: () => sessionMcp,
+    getSessionMcpManager: () => sessionMcp,
     reloadManagedMcpServers: vi.fn(async (options?: { beforeReload?: () => Promise<void>; serverNames?: string[] }) => {
       await options?.beforeReload?.();
       await sessionMcp.reloadMcpServers();
@@ -615,14 +640,13 @@ function setup(initial: Record<string, MCPServerConfig>) {
     config: config as unknown as Config,
     runLogger: { log: () => {}, warn: () => {} },
   });
-  return { module, sessionMcp, config };
+  return { module, sessionMcp, entries, config };
 }
 
 describe('mcp_reload', () => {
   beforeEach(() => {
     disk.pending = {};
     disk.error = undefined;
-    plugins.refresh.mockClear();
   });
 
   it('reports the diff and reloads without reconnecting everything', async () => {
@@ -653,7 +677,6 @@ describe('mcp_reload', () => {
     expect(config.reloadManagedMcpServers).toHaveBeenCalledTimes(1);
     expect(sessionMcp.reloadMcpServers).toHaveBeenCalledTimes(1);
     expect(sessionMcp.restart).not.toHaveBeenCalled();
-    expect(plugins.refresh).not.toHaveBeenCalled();
   });
 
   it('a scope-only difference is not reported as changed', async () => {
@@ -665,23 +688,20 @@ describe('mcp_reload', () => {
     expect(result).toMatchObject({ ok: true, response: { changed: [] } });
   });
 
-  it('reloads the session plugins when asked, before re-registering', async () => {
+  it('syncs plugin bindings from the snapshot before re-registering', async () => {
     const { module, sessionMcp } = setup({});
     disk.next = {};
     const order: string[] = [];
-    plugins.refresh.mockImplementationOnce(async () => {
+    sessionMcp.syncPluginsFromSnapshot.mockImplementationOnce(async () => {
       order.push('plugins');
-      return {};
     });
     sessionMcp.reloadMcpServers.mockImplementationOnce(async () => {
       order.push('mcp');
     });
 
-    await module.handle('mcp_reload', { plugins: true });
+    await module.handle('mcp_reload', {});
 
-    expect(plugins.refresh).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: 'reload-command', emitToFeed: false }),
-    );
+    expect(sessionMcp.syncPluginsFromSnapshot).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['plugins', 'mcp']);
   });
 
@@ -696,6 +716,63 @@ describe('mcp_reload', () => {
       error: 'Failed to reload MCP servers: settings.json is not valid JSON',
     });
     expect(sessionMcp.reloadMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('accepts a target that only enters the config through this reread', async () => {
+    const { module, sessionMcp } = setup({});
+    disk.next = { wechat: { command: 'node' } };
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['wechat'],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      response: { added: ['wechat'], removed: [], changed: [], pending: [] },
+    });
+    expect(sessionMcp.reloadMcpServers).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a plugin target bound by the snapshot sync', async () => {
+    const { module, entries, sessionMcp } = setup({});
+    disk.next = {};
+    sessionMcp.syncPluginsFromSnapshot.mockImplementationOnce(async () => {
+      entries['wechat'] = { command: 'node' };
+    });
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['wechat'],
+    });
+
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it('keeps a removed target known so the reload can report it', async () => {
+    const { module } = setup({ gone: { command: 'b' } });
+    disk.next = {};
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['gone'],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      response: { added: [], removed: ['gone'], changed: [], pending: [] },
+    });
+  });
+
+  it('still rejects a target unknown before and after the reread', async () => {
+    const { module } = setup({});
+    disk.next = {};
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['ghost'],
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'Failed to reload MCP servers: Unknown MCP server "ghost"',
+    });
   });
 
   it('works from the Config alone, before a control module exists', async () => {
@@ -725,6 +802,8 @@ describe('mcp_status', () => {
       getClientByName: () => ({
         getStatus: () => MCPServerStatus.CONNECTED,
         getLastError: () => undefined,
+        getDiscoveredResources: () => [{ uri: 'ui://x/view' }],
+        getDiscoveredPrompts: () => [],
       }),
       getAllDiscoveredMcpTools: () => [
         {
@@ -742,7 +821,7 @@ describe('mcp_status', () => {
       getAuthorizationOutcome: () => undefined,
     };
     const config = {
-      getMcpClientManager: () => manager,
+      getSessionMcpManager: () => manager,
       getManagedMcpServer: () => undefined,
       getToolRegistry: () => undefined,
     } as unknown as Config;
@@ -760,6 +839,8 @@ describe('mcp_status', () => {
           {
             name: 'srv',
             authState: 'polling',
+            resourceCount: 1,
+            promptCount: 0,
             tools: [
               {
                 name: 'mcp__srv__show',
@@ -772,6 +853,273 @@ describe('mcp_status', () => {
         ],
       },
     });
+  });
+});
+
+describe('mcp_status counts', () => {
+  it('omits resource and prompt counts while the server is not connected', async () => {
+    const getClientByName = vi.fn();
+    const config = {
+      getSessionMcpManager: () => ({
+        isServerEnabled: () => true,
+        canUseMcpServer: () => true,
+        getServerStatus: () => MCPServerStatus.DISCONNECTED,
+        getMcpServers: () => ({ srv: { command: 'node' } }),
+        getClientByName,
+        getAllDiscoveredMcpTools: () => [],
+      }),
+      getManagedMcpServer: () => undefined,
+      getToolRegistry: () => undefined,
+    } as unknown as Config;
+    const control = createMcpControlModule({
+      config,
+      runLogger: { log: () => {}, warn: () => {} },
+    });
+
+    const result = await control.handle('mcp_status', {});
+
+    const server = result?.ok
+      ? (result.response?.['servers'] as object[])[0]
+      : undefined;
+    expect(server).toMatchObject({ name: 'srv' });
+    expect(server).not.toHaveProperty('resourceCount');
+    expect(server).not.toHaveProperty('promptCount');
+    expect(getClientByName).not.toHaveBeenCalled();
+  });
+});
+
+describe('mcp_add_server / mcp_remove_server', () => {
+  function fixture(
+    options: {
+      disk?: Record<string, MCPServerConfig>;
+      managedOriginalNames?: string[];
+    } = {},
+  ) {
+    let dynamic: Record<string, MCPServerConfig> = {
+      keep: { command: 'keep' },
+    };
+    const manager = {
+      validateMcpServerConfig: vi.fn((cfg: MCPServerConfig) => {
+        if (!cfg.command && !cfg.url && !cfg.httpUrl)
+          throw new Error('missing transport');
+      }),
+      reloadMcpServers: vi.fn(async (_options: { serverNames: string[] }) => {}),
+      restart: vi.fn(async () => {}),
+      isServerEnabled: vi.fn(() => true),
+      canUseMcpServer: vi.fn(() => true),
+      getMcpServerDenyMessage: vi.fn((): string | undefined => undefined),
+      hasSdkClient: vi.fn(() => false),
+      getServerStatus: vi.fn(() => MCPServerStatus.CONNECTED),
+      getLastError: vi.fn((): string | undefined => undefined),
+      getClientByName: vi.fn(() => ({
+        getDiscoveredTools: () => [{ name: 'a' }, { name: 'b' }],
+      })),
+    };
+    const config = {
+      getSessionMcpManager: () => manager,
+      getDynamicMcpServers: () => dynamic,
+      setDynamicMcpServers: (next: Record<string, MCPServerConfig>) => {
+        dynamic = next;
+      },
+      getDiskMcpServers: () => options.disk,
+      getManagedMcpServers: () =>
+        (options.managedOriginalNames ?? []).map((originalName) => ({
+          name: `enterprise_${originalName}`,
+          originalName,
+        })),
+      getSessionId: () => 'test-session',
+    } as unknown as Config;
+    return {
+      manager,
+      dynamic: () => dynamic,
+      control: createMcpControlModule({
+        config,
+        runLogger: { log: () => {}, warn: () => {} },
+      }),
+    };
+  }
+
+  it('adds one server and reloads only that name', async () => {
+    const { control, manager, dynamic } = fixture({
+      disk: { srv: { command: 'disk' } },
+    });
+
+    const result = await control.handle('mcp_add_server', {
+      name: 'srv',
+      config: { command: 'node', scope: 'user', plugin: { id: 'x' } },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      response: {
+        name: 'srv',
+        replaced: false,
+        shadowedSettings: true,
+        status: MCPServerStatus.CONNECTED,
+        toolCount: 2,
+      },
+    });
+    expect(Object.keys(dynamic())).toEqual(['keep', 'srv']);
+    expect(dynamic()['srv']).toMatchObject({ command: 'node' });
+    expect(dynamic()['srv']).not.toHaveProperty('plugin');
+    expect(manager.reloadMcpServers).toHaveBeenCalledExactlyOnceWith({
+      serverNames: ['srv'],
+    });
+    expect(manager.restart).not.toHaveBeenCalled();
+  });
+
+  it('reports a replaced server and its connect error', async () => {
+    const { control, manager } = fixture();
+    manager.getServerStatus.mockReturnValue(MCPServerStatus.DISCONNECTED);
+    manager.getLastError.mockReturnValue('spawn ENOENT');
+
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'keep',
+        config: { command: 'other' },
+      }),
+    ).toMatchObject({
+      ok: true,
+      response: {
+        name: 'keep',
+        replaced: true,
+        shadowedSettings: false,
+        status: MCPServerStatus.DISCONNECTED,
+        error: 'spawn ENOENT',
+      },
+    });
+  });
+
+  it('reports a blocked server with its policy message and no tools', async () => {
+    const { control, manager } = fixture();
+    manager.canUseMcpServer.mockReturnValue(false);
+    manager.getMcpServerDenyMessage.mockReturnValue('Blocked by policy');
+
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'srv',
+        config: { command: 'node' },
+      }),
+    ).toMatchObject({
+      ok: true,
+      response: {
+        name: 'srv',
+        status: MCPServerStatus.BLOCKED,
+        toolCount: 0,
+        error: 'Blocked by policy',
+      },
+    });
+    expect(manager.getClientByName).not.toHaveBeenCalled();
+  });
+
+  it('restores the previous entry when the add reload fails', async () => {
+    const { control, manager, dynamic } = fixture();
+    const before = dynamic();
+    manager.reloadMcpServers.mockRejectedValue(new Error('boom'));
+
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'keep',
+        config: { command: 'other' },
+      }),
+    ).toEqual({ ok: false, error: 'Failed to add MCP server: boom' });
+    expect(dynamic()).toEqual(before);
+    // The failed reload plus one reload to bring the session back in line.
+    expect(manager.reloadMcpServers.mock.calls).toEqual([
+      [{ serverNames: ['keep'] }],
+      [{ serverNames: ['keep'] }],
+    ]);
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'srv',
+        config: { command: 'node' },
+      }),
+    ).toEqual({ ok: false, error: 'Failed to add MCP server: boom' });
+    expect(dynamic()).toEqual(before);
+  });
+
+  it('keeps both servers when two adds run concurrently', async () => {
+    const { control, dynamic } = fixture();
+
+    await Promise.all([
+      control.handle('mcp_add_server', { name: 'a', config: { command: 'a' } }),
+      control.handle('mcp_add_server', { name: 'b', config: { command: 'b' } }),
+    ]);
+
+    expect(Object.keys(dynamic()).sort()).toEqual(['a', 'b', 'keep']);
+  });
+
+  it('rejects sdk, invalid, reserved and organization-managed names without changes', async () => {
+    const { control, manager, dynamic } = fixture({
+      managedOriginalNames: ['docs'],
+    });
+
+    for (const [request, error] of [
+      [{ config: { command: 'x' } }, '`name` is required'],
+      [
+        { name: 'enterprise_x', config: { command: 'x' } },
+        'The enterprise_ MCP namespace is reserved.',
+      ],
+      [
+        { name: 'docs', config: { command: 'x' } },
+        'MCP server "docs" is managed by your organization.',
+      ],
+      [{ name: 'srv', config: 'x' }, '`config` must be an object'],
+      [
+        { name: 'srv', config: { type: 'sdk' } },
+        'SDK-hosted MCP servers cannot be added at runtime',
+      ],
+      [{ name: 'srv', config: {} }, 'missing transport'],
+    ] as const) {
+      expect(await control.handle('mcp_add_server', request)).toEqual({
+        ok: false,
+        error,
+      });
+    }
+    expect(Object.keys(dynamic())).toEqual(['keep']);
+    expect(manager.reloadMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('removes one dynamic server and reloads only that name', async () => {
+    const { control, manager, dynamic } = fixture({
+      disk: { keep: { command: 'disk' } },
+    });
+
+    expect(await control.handle('mcp_remove_server', { name: 'keep' })).toEqual(
+      {
+        ok: true,
+        response: { name: 'keep', removed: true, wasShadowingSettings: true },
+      },
+    );
+    expect(dynamic()).toEqual({});
+    expect(manager.reloadMcpServers).toHaveBeenCalledExactlyOnceWith({
+      serverNames: ['keep'],
+    });
+    expect(manager.restart).not.toHaveBeenCalled();
+  });
+
+  it('reports an unknown name as not removed', async () => {
+    const { control, manager } = fixture();
+
+    expect(
+      await control.handle('mcp_remove_server', { name: 'missing' }),
+    ).toEqual({
+      ok: true,
+      response: { name: 'missing', removed: false, wasShadowingSettings: false },
+    });
+    expect(manager.reloadMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('restores the entry when the remove reload fails', async () => {
+    const { control, manager, dynamic } = fixture();
+    const before = dynamic();
+    manager.reloadMcpServers.mockRejectedValue(new Error('boom'));
+
+    expect(await control.handle('mcp_remove_server', { name: 'keep' })).toEqual(
+      { ok: false, error: 'Failed to remove MCP server: boom' },
+    );
+    expect(dynamic()).toEqual(before);
+    expect(manager.reloadMcpServers).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -872,6 +1220,9 @@ describe('mcp_read_resource / mcp_call_tool', () => {
     const callTool = vi.fn(async () => ({
       content: [{ type: 'text', text: 'ok' }],
     }));
+    const subscribeResource = vi.fn(async () => {});
+    const unsubscribeResource = vi.fn(async () => {});
+    const deliverSdkMcpMessage = vi.fn((name: string) => name === 'sdk-srv');
     const manager = {
       isServerEnabled: () => true,
       canUseMcpServer: () => true,
@@ -880,21 +1231,34 @@ describe('mcp_read_resource / mcp_call_tool', () => {
       getClientByName: () => ({
         getStatus: () => MCPServerStatus.CONNECTED,
         getLastError: () => undefined,
+        getDiscoveredResources: () => [],
+        getDiscoveredPrompts: () => [],
       }),
       getAllDiscoveredMcpTools: () => tools,
       readResource,
       listResources,
       callTool,
+      subscribeResource,
+      unsubscribeResource,
+      deliverSdkMcpMessage,
     };
     const control = createMcpControlModule({
       config: {
-        getMcpClientManager: () => manager,
+        getSessionMcpManager: () => manager,
         getManagedMcpServer: () => undefined,
-      getToolRegistry: () => undefined,
+        getToolRegistry: () => undefined,
       } as unknown as Config,
       runLogger: { log: () => {}, warn: () => {} },
     });
-    return { control, readResource, listResources, callTool };
+    return {
+      control,
+      readResource,
+      listResources,
+      callTool,
+      subscribeResource,
+      unsubscribeResource,
+      deliverSdkMcpMessage,
+    };
   }
 
   it('lists one page of resources and passes the cursor through', async () => {
@@ -971,6 +1335,83 @@ describe('mcp_read_resource / mcp_call_tool', () => {
       { signal: controller.signal },
     );
   });
+
+  it('forwards per-call _meta as a sibling of arguments and validates _meta is an object', async () => {
+    const { control, callTool } = appTools();
+
+    const withMeta = await control.handle('mcp_call_tool', {
+      serverName: 'srv',
+      toolName: 'show',
+      arguments: { a: 1 },
+      _meta: { 'qoder/resource': { path: '/workspace/src/index.ts' } },
+    });
+    expect(withMeta).toMatchObject({ ok: true });
+    expect(callTool).toHaveBeenCalledWith('srv', {
+      name: 'show',
+      arguments: { a: 1 },
+      _meta: { 'qoder/resource': { path: '/workspace/src/index.ts' } },
+    });
+
+    for (const invalidMeta of [null, ['array'], 'string', 42]) {
+      const rejected = await control.handle('mcp_call_tool', {
+        serverName: 'srv',
+        toolName: 'show',
+        arguments: { a: 1 },
+        _meta: invalidMeta,
+      });
+      expect(rejected).toEqual({
+        ok: false,
+        error: '`_meta` must be an object when provided',
+      });
+    }
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('subscribes and unsubscribes resources with optional abort signal', async () => {
+    const { control, subscribeResource, unsubscribeResource } = appTools();
+    const controller = new AbortController();
+
+    const sub = await control.handle(
+      'mcp_subscribe_resource',
+      { serverName: 'srv', uri: 'ui://x' },
+      { signal: controller.signal },
+    );
+    expect(sub).toEqual({ ok: true, response: {} });
+    expect(subscribeResource).toHaveBeenCalledWith('srv', 'ui://x', {
+      signal: controller.signal,
+    });
+
+    const unsub = await control.handle('mcp_unsubscribe_resource', {
+      serverName: 'srv',
+      uri: 'ui://x',
+    });
+    expect(unsub).toEqual({ ok: true, response: {} });
+    expect(unsubscribeResource).toHaveBeenCalledWith('srv', 'ui://x');
+  });
+
+  it('routes inbound mcp_message notifications to the SDK MCP server transport', async () => {
+    const { control, deliverSdkMcpMessage } = appTools();
+    const message = {
+      jsonrpc: '2.0',
+      method: 'notifications/tools/list_changed',
+    };
+
+    const delivered = await control.handle('mcp_message', {
+      server_name: 'sdk-srv',
+      message,
+    });
+    expect(delivered).toEqual({ ok: true, response: {} });
+    expect(deliverSdkMcpMessage).toHaveBeenCalledWith('sdk-srv', message);
+
+    const missing = await control.handle('mcp_message', {
+      server_name: 'unknown',
+      message,
+    });
+    expect(missing).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Unknown or disconnected SDK MCP server'),
+    });
+  });
 });
 
 describe('mcp_cancel_authorization', () => {
@@ -983,6 +1424,8 @@ describe('mcp_cancel_authorization', () => {
       getClientByName: () => ({
         getStatus: () => MCPServerStatus.CONNECTED,
         getLastError: () => undefined,
+        getDiscoveredResources: () => [],
+        getDiscoveredPrompts: () => [],
       }),
       getAuthorizationState: () => 'polling',
       getAuthorizationOutcome: () => ({
@@ -993,7 +1436,7 @@ describe('mcp_cancel_authorization', () => {
       cancelAuthorization: vi.fn(cancelAuthorization),
     };
     const config = {
-      getMcpClientManager: () => manager,
+      getSessionMcpManager: () => manager,
       getManagedMcpServer: () => undefined,
       getToolRegistry: () => undefined,
     } as unknown as Config;
@@ -1055,7 +1498,7 @@ describe('mcp_authenticate with explicit endpoints (F-24)', () => {
       authUrl: 'https://auth.example.com/authorize',
     }));
     const config = {
-      getMcpClientManager: () => ({ authenticateWithHost }),
+      getSessionMcpManager: () => ({ authenticateWithHost }),
       isServerEnabled: () => true,
       canUseMcpServer: () => true,
       getServerStatus: () => MCPServerStatus.CONNECTED,

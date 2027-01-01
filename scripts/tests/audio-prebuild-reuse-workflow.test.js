@@ -117,7 +117,7 @@ describe('audio prebuild reuse wiring', () => {
     );
   });
 
-  it.each(['build_release', 'publish'])(
+  it.each(['publish'])(
     'rechecks the reused source and validates either path in %s',
     (job) => {
       expect(releaseYaml.jobs[job].permissions.actions).toBe('read');
@@ -209,79 +209,21 @@ describe('audio prebuild reuse wiring', () => {
 });
 
 describe('prebuild collector hygiene', () => {
-  it('wipes the workspace through the shared preflight before merging', () => {
-    // download-artifact's merge-multiple merges into existing paths, so a
-    // stale prebuilds/ tree on a persistent host would leak into the artifact.
-    // The shared preflight wipes with path containment; the subtree rm it
-    // replaced followed a leftover symlinked parent out of the workspace.
-    const steps = audioYaml.jobs.collect.steps;
-    expect(steps[0].name).toBe('Prepare isolated release runner');
-    expect(steps[0].uses).toBeUndefined();
-    expect(steps[0].if).toContain("runner.environment == 'self-hosted'");
-    expect(steps[0]['working-directory']).toBe('${{ runner.temp }}');
-    expect(steps[0].env).toEqual({
-      GH_TOKEN: '${{ github.token }}',
-      WORKFLOW_SHA: '${{ github.workflow_sha }}',
-    });
-    expect(steps[0].run).toContain(
-      'bash "$bootstrap/prepare-release-runner.sh"',
-    );
-    expect(steps[1].name).toBe('Merge per-platform prebuilds');
+  it('runs the collector on hosted ubuntu-latest and sets up Node before validating', () => {
+    const collect = audioYaml.jobs.collect;
+    expect(collect['runs-on']).toBe('ubuntu-latest');
+    const steps = collect.steps;
+    expect(steps[0].name).toBe('Merge per-platform prebuilds');
     for (const entry of steps)
       expect(entry.run ?? '').not.toContain('rm -rf -- "${GITHUB_WORKSPACE}');
-  });
 
-  it('keeps the release-only label architecture-free', () => {
-    // The release pool includes ARM64 runners. An "x64"
-    // component does not fall back to hosted — it never matches, and the job
-    // queues until it times out. Resolve the expression rather than
-    // substring-matching it, which would pass with the pin present.
-    const route = (enabled, repository = 'QwenLM/qwen-code') =>
-      Function(
-        'github',
-        'vars',
-        'fromJSON',
-        `return (${audioYaml.jobs.collect['runs-on'].slice(3, -2)})`,
-      )(
-        { repository },
-        { ECS_RELEASE_HOST_RUNNER_ENABLED: enabled },
-        JSON.parse,
-      );
-    expect(route('true')).toEqual([
-      'self-hosted',
-      'linux',
-      'ecs-qwen-release-host',
-    ]);
-    expect([route(''), route('false'), route('true', 'fork/repo')]).toEqual([
-      ['ubuntu-latest'],
-      ['ubuntu-latest'],
-      ['ubuntu-latest'],
-    ]);
-  });
-
-  it('has a Node contract on both runner kinds before it runs node', () => {
-    // The validator shells out to `node`; the collector previously inherited
-    // Node from the hosted image by accident and asserted nothing.
-    const steps = audioYaml.jobs.collect.steps;
-    const node = steps.filter(
-      (entry) =>
-        entry.uses?.endsWith('.github/actions/self-hosted-node') ||
-        entry.uses?.startsWith('actions/setup-node@'),
+    const setupNode = steps.findIndex((entry) =>
+      entry.uses?.startsWith('actions/setup-node@'),
     );
-    expect(node.map((entry) => entry.if)).toEqual([
-      "${{ runner.environment == 'self-hosted' }}",
-      "${{ runner.environment != 'self-hosted' }}",
-    ]);
     const validate = steps.findIndex((entry) =>
       entry.run?.includes('audio-prebuilds.mjs validate'),
     );
-    for (const entry of node)
-      expect(steps.indexOf(entry)).toBeLessThan(validate);
-    // self-hosted-node is resolved from the helper checkout, so that checkout
-    // has to include it.
-    expect(
-      steps.find((entry) => entry.name === 'Checkout audio workflow helper')
-        .with['sparse-checkout'],
-    ).toContain('.github/actions/self-hosted-node');
+    expect(setupNode).toBeGreaterThan(-1);
+    expect(setupNode).toBeLessThan(validate);
   });
 });

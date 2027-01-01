@@ -8,6 +8,13 @@
 import { captureMcpToolIdentity } from '../../mcp/tools/mcp-tool-history.js';
 import { withConversationMetering } from '../../usage/conversation-metering.js';
 import { mergeModelRequestProgress } from '../../model-request/request-scope.js';
+import {
+  createRetryMessage,
+  getRetrySession,
+  type RetryDelay,
+  waitForRetry,
+} from '../../utils/delay.js';
+import { classifyStopFailureError } from '../../core/stream-errors.js';
 import type { ModelRequestOutcome } from '../../model-request/types.js';
 import { createAssistantMessage } from '../../protocol/transcript/conversions.js';
 import type { AssistantMessage } from '../../protocol/transcript/message.js';
@@ -26,15 +33,18 @@ import {
   streamProviderRequest,
   taskIdForQuerySource,
 } from '../../core/model-request-execution.js';
-import { sessionStatsService } from '../../services/session-stats.js';
+import { uiTelemetryService } from '../../services/uiTelemetry.js';
 import {
   runModelWithTurnHooks,
   withSubagentBusinessSubTask,
 } from './inference.js';
+import { createEventLoopYieldBudget } from '../handler-support.js';
+import { reportOutputLimitRecoveryStarted } from '../output-limit-telemetry.js';
+import { raceWithAbortSignal } from '../../utils/abort-race.js';
 import {
-  createEventLoopYieldBudget,
-  yieldToEventLoop,
-} from '../handler-support.js';
+  hasImageBlocks,
+  prepareImageFallbackMessages,
+} from './request-preparation-image.js';
 
 export interface InferenceResult {
   outcome:
@@ -50,6 +60,7 @@ export interface InferenceResult {
   dispatchedToolUseBlocks: ModelToolUseBlock[];
   /** Assistant parts of the dispatched tools, for failures that keep them. */
   dispatchedAssistantMessages: AssistantMessage[];
+  assistantBlockUuids: ReadonlyMap<number, string>;
   iterationHadThought: boolean;
 }
 
@@ -77,7 +88,15 @@ export async function runInference(
   const requestIndex = ctx.round.requestIndex;
   const dispatchedToolUseBlocks: ModelToolUseBlock[] = [];
   const dispatchedAssistantMessages: AssistantMessage[] = [];
+  const assistantBlockUuids = new Map<number, string>();
   let iterationHadThought = false;
+  let clearOutputLimitEscalation: (() => void) | undefined;
+  let declaredMcpLatchCommitted = false;
+  const commitDeclaredMcpLatch = () => {
+    if (declaredMcpLatchCommitted) return;
+    declaredMcpLatchCommitted = true;
+    assembled.commitDeclaredMcpLatch?.();
+  };
 
   try {
     const requestPolicyLabels = withSubagentBusinessSubTask(
@@ -102,17 +121,55 @@ export async function runInference(
     const patches =
       isSubagent === true ? undefined : options.modelRequestPatches;
     const workdirs = input.selectInput.workdirs;
+    const resolvedModel = model.resolution.model;
+    let supportsVisionWithFallback = false;
+    let messages = conversation.messages;
+    // 主模型看不了图且消息里有图片时，先查有没有其他模型可以识图。
+    // 如果有，就在构建 prompt 前找出会话目录里的图片文件，缺失时用消息里的图片数据保存一份。
+    // 构建 prompt 时会把这些文件的路径写进占位文本。
+    if (!resolvedModel.capabilities.vision && hasImageBlocks(messages)) {
+      try {
+        signal.throwIfAborted();
+        supportsVisionWithFallback = await raceWithAbortSignal(
+          input.config.getModelProviderManager()
+            .isVisionSupportedWithFallback(resolvedModel),
+          signal,
+        );
+      } catch (error) {
+        // 用户取消时终止请求。查询出错时，继续使用原来不带 URL 或路径的占位文本。
+        signal.throwIfAborted();
+        runLogger.warn('Image fallback capability lookup failed', error);
+      }
+      signal.throwIfAborted();
+      if (supportsVisionWithFallback) {
+        messages = await prepareImageFallbackMessages(
+          messages,
+          input.config.storage.getSessionImagesDir(sid),
+          signal,
+        );
+      }
+    }
+    const retrySession = getRetrySession(input);
+    // Provider 在原请求内重试时，外层对话还在等结果。
+    // 在这里把倒计时发给界面，让用户能在等待期间选择“立即重试”。
+    const retryDelay: RetryDelay = (retry, requestSignal) => {
+      ctx.emit(
+        createRetryMessage(sid, retry, classifyStopFailureError(retry.error)),
+      );
+      return waitForRetry(retry.delayMs, requestSignal, retrySession);
+    };
     // 单轮请求在这里完成装配，之后原样交给 Provider。
     const request = {
       resolution: model.resolution,
       prompt: buildModelPrompt(model.resolution, {
         system: model.systemPrompt,
-        messages: conversation.messages,
+        messages,
         tools: assembled.toolSchemas,
         toolChoice: options.toolChoice,
         skipCacheWrite: options.skipCacheWrite,
+        supportsVisionWithFallback,
       }),
-      control: { signal },
+      control: retrySession ? { signal, retryDelay } : { signal },
       qoder: {
         identity: {
           sessionId: sid,
@@ -121,7 +178,13 @@ export async function runInference(
           requestId: modelRequestId,
         },
         ...(workdirs ? { workdirs } : {}),
-        taskRouting: { taskId, policyTaskId: requestPolicyLabels?.taskId },
+        taskRouting: {
+          taskId,
+          policyTaskId: requestPolicyLabels?.taskId,
+          ...(options.querySource === 'prompt_suggestion'
+            ? { internalAuxiliary: true }
+            : {}),
+        },
         ...(options.customContext !== undefined
           ? { customContext: options.customContext }
           : {}),
@@ -136,6 +199,7 @@ export async function runInference(
       assembled.parentTurn.taskRouting = { ...request.qoder.taskRouting };
       assembled.parentTurn.businessInfo = requestBusiness;
     }
+    const promptResult = model.promptResult;
     const diagnostic = {
       loopId: assembled.loopId,
       requestIndex,
@@ -143,7 +207,13 @@ export async function runInference(
       toolSchemaCount: assembled.toolSchemas.length,
       taskId: lifecycle.requestSetId,
       isSubagent: isSubagent === true,
-      requestMessagesBuildDurationMs: assembled.requestMessagesBuildDurationMs,
+      promptTelemetry: promptResult
+        ? {
+            systemPromptSource: promptResult.source,
+            systemPromptBundle: promptResult.bundle,
+            memoryPromptVersion: promptResult.memoryPromptVersion,
+          }
+        : undefined,
       userMessageTiming:
         !isSubagent && options.userMessageSubmittedAtMs !== undefined
           ? {
@@ -158,6 +228,7 @@ export async function runInference(
       onCompleted: options.onModelRequestCompleted,
       onFinished: options.onModelRequestFinished,
       onObservation: options.onModelRequestObservation,
+      workflowTelemetry: options.workflowTelemetry,
     };
     const gen = mergeModelRequestProgress(
       {
@@ -168,6 +239,7 @@ export async function runInference(
       runModelWithTurnHooks(
         input.turn,
         request,
+        sid,
         diagnostic.requestMessageCount,
         () =>
           withConversationMetering(
@@ -186,17 +258,24 @@ export async function runInference(
                   : 'main'
                 : undefined,
             },
-            () =>
-              streamProviderRequest(input.config, request, {
+            () => {
+              clearOutputLimitEscalation = reportOutputLimitRecoveryStarted(
+                state,
+                ctx.round,
+                assembled,
+              );
+              return streamProviderRequest(input.config, request, {
                 diagnostic,
+                onEnterInference: commitDeclaredMcpLatch,
                 // Only the foreground conversation owns the session context meter.
                 onMainPromptTokenCount:
                   !diagnostic.isSubagent &&
                   options.querySource !== 'side_question'
                     ? (count) =>
-                        sessionStatsService.setLastPromptTokenCount(count)
+                        uiTelemetryService.setLastPromptTokenCount(count)
                     : undefined,
-              }),
+              });
+            },
           ),
       ),
     );
@@ -216,10 +295,20 @@ export async function runInference(
                 : { kind: 'complete', value: outcome },
             dispatchedToolUseBlocks,
             dispatchedAssistantMessages,
+            assistantBlockUuids,
             iterationHadThought,
           };
         }
         const event = iterResult.value;
+        if (
+          event.type === 'stream_event' &&
+          event.event.type === 'message_start'
+        ) {
+          // Provider retries restart block indexes within the same request.
+          assistantBlockUuids.clear();
+        } else if (event.type === 'assistant_block') {
+          assistantBlockUuids.set(event.index, event.uuid);
+        }
         const toolBlock =
           event.type === 'assistant_block' &&
           event.message.blocks[0]?.type === 'tool_use'
@@ -241,14 +330,7 @@ export async function runInference(
         ) {
           iterationHadThought = true;
         }
-        const pause =
-          event.type === 'assistant_block' ||
-          (event.type === 'stream_event' &&
-            event.event.type === 'content_block_delta')
-            ? yieldToEventLoop()
-            : yieldIfNeeded();
-        if (pause) await pause;
-        if (event.type === 'assistant_block' && toolBlock && !signal.aborted) {
+        if (event.type === 'assistant_block' && toolBlock) {
           logToolRequested({
             sessionId: sid,
             promptId,
@@ -265,6 +347,7 @@ export async function runInference(
               event.mcpToolIdentities,
               projectModelUsage(event.message.usage, blockRequestId),
               responseGroupId,
+              event.uuid,
             );
             dispatchToolUse(toolBlock, blockRequestId, streamedAssistant.uuid);
             runLogger.log(
@@ -274,6 +357,8 @@ export async function runInference(
             dispatchedAssistantMessages.push(streamedAssistant);
           }
         }
+        const pause = yieldIfNeeded();
+        if (pause) await pause;
       }
     } finally {
       if (!requestStreamDone) {
@@ -289,7 +374,13 @@ export async function runInference(
       outcome: { kind: 'error', error },
       dispatchedToolUseBlocks,
       dispatchedAssistantMessages,
+      assistantBlockUuids,
       iterationHadThought,
     };
+  } finally {
+    if (!declaredMcpLatchCommitted) {
+      assembled.cancelDeclaredMcpLatch?.();
+    }
+    clearOutputLimitEscalation?.();
   }
 }

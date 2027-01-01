@@ -4,18 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export function formatWorkspaceMemoryForgetSummary(
-  removedEntryCount: number,
-): string {
-  return removedEntryCount > 0
-    ? `Forgot ${removedEntryCount} memory entr${removedEntryCount === 1 ? 'y' : 'ies'}.`
-    : 'No managed auto-memory entries matched.';
-}
-
-export function formatWorkspaceMemoryDreamSummary(
-  touchedTopicCount: number,
-): string {
-  return touchedTopicCount > 0
-    ? 'Managed auto-memory dream completed.'
-    : 'No managed auto-memory topics changed.';
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/runtime/workspace-memory-summaries.js';

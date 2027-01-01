@@ -273,9 +273,11 @@ provider cost, and exact external billing limits are not a recovery guarantee.
 Recovery retains the absolute deadline already committed in
 `input.accepted.deadline`; preparing a replacement request does not start a new
 `deadlineMs` interval. If admission committed but no prepared-request snapshot
-did, the first model slice retains refusal. Covering that earlier window would
-require a separately durable initial-turn preparation plan and is not implied
-by request snapshots.
+did, this step retains refusal, because request snapshots do not cover that
+earlier window.
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)
+closes it later, without a separately durable preparation plan: it starts the
+Turn again when the journal proves that nothing beyond its input took effect.
 
 ### 5.2 Reissue only the saved unfinished request
 
@@ -628,11 +630,17 @@ cross-host stop/ownership proof and production event pruning remain separate.
 
 A local cancel aborts immediately. If its durable append fails, the route returns 503: the current process stops, but the cancellation is not durable and must be retried before relying on replacement recovery. Cleanup tracks the requested Turn separately from other Turns' debt and clears a held lease only after its original owner is confirmed released. Wake input IDs retain the same path-safe Runtime mapping as ordinary acquisition. Transient cleanup failures continue to fence new work until a successful attachment retry clears the cleanup block.
 
-Prepared-request capture bounds defensive cloning at 64 KiB; oversized borrowed views are synchronously serialized and rejected by the Hosted publisher rather than retained. Recovered generation configuration lasts only for its request, while history restoration runs the usual registry reconciliation. Hosted closure validation shares one reference memo and one verified-resource cache per transaction; reference metadata conflicts and the complete transaction census remain enforced.
+Prepared-request capture hands the Hosted publisher a borrowed view of the live conversation. The publisher serializes it synchronously before the request is dispatched, rejects an oversized result, and never retains the view. Recovered generation configuration lasts only for its request, while history restoration runs the usual registry reconciliation. Hosted closure validation shares one reference memo and one verified-resource cache per transaction; reference metadata conflicts and the complete transaction census remain enforced.
 
 ## Review correction: request intent and cleanup liveness (2026-10-12)
 
 Prepared requests now carry an optional boolean `allowPersistentRetry` that records primary versus fallback retry eligibility. Replay also requires the current unattended-retry opt-in; it does not persist credentials or enable persistent retries for a fallback. The TS and Java readers accept the legacy six-field prepared shape and the new seven-field shape, with a boolean type check and rejection of unknown fields. Legacy snapshots retain bounded retries because they contain no evidence of primary eligibility. This changes the unmerged G3 nested codec; it does not establish compatibility with earlier revisions of this PR or relax the released G2 reader-floor gate.
+
+A prepared request holds the conversation twice: `history` restores the chat state, and `request.contents` is what the model receives. The second is derived from the first and nearly always repeats its entries, so the saved form replaces each entry of `contents` that equals an entry of `history` with the index of that entry. The search goes forward only and looks at most eight history entries past the last match, which bounds its cost. Entries that differ are saved whole.
+
+The history in turn repeats messages that the Session has already committed, so the saved form replaces each history entry made of whole committed messages with the list of their message IDs. The list has several IDs when the chat joins messages into one entry, as it does for parallel tool results and for user messages sent during the Turn. An entry that differs from the committed messages, such as a cleared tool result, a compression summary, or a prompt with a reminder added, is saved whole. Committed messages are kept as long as the Session, so the IDs stay valid. The Turn finds the IDs among the messages it has already read or written, so saving a request needs no extra Store reads. Only the recovery of an unfinished model round reads the messages back, through the same projection that loads the Session.
+
+The request digest covers the saved form, and the reader restores the full history and then the full contents after checking it. A missing message fails the recovery instead of shortening the history. The reader also accepts requests saved without IDs or without indexes. The Java Store checks only that `history` and `contents` are arrays. A Harness from before either change refuses the newer form as invalid content, so during a rolling update it cannot resume a Turn whose request was saved by a newer Harness.
 
 A history containing externalized image references depends on an in-memory payload table that is absent from the durable snapshot. Its ordinary online request keeps the existing image reattachment behavior, but the capture callback marks the snapshot unsupported. The cold reader and direct prepared replay also decline earlier unsafe image-reference snapshots before inference. A completed, committed final answer may still receive terminal-only compensation; this is not image-history restoration.
 

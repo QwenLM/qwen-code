@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { updateCommand, handleUpdate } from './update.js';
 import yargs from 'yargs';
-import { ExtensionUpdateState } from '@qwen-code/qwen-code-core';
+import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 
 const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
 const mockUpdateExtension = vi.hoisted(() => vi.fn());
@@ -19,18 +19,22 @@ const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
-    getLoadedExtensions: mockGetLoadedExtensions,
+    getExtensionsForUpdate: mockGetLoadedExtensions,
     updateExtension: mockUpdateExtension,
     checkForAllExtensionUpdates: mockCheckForAllExtensionUpdates,
     updateAllUpdatableExtensions: mockUpdateAllUpdatableExtensions,
   }),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/extension/github.js', () => ({
   checkForExtensionUpdate: mockCheckForExtensionUpdate,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
   ExtensionUpdateState: {
     UPDATE_AVAILABLE: 'update available',
     UP_TO_DATE: 'up to date',
+    NOT_UPDATABLE: 'not updatable',
     ERROR: 'error',
   },
 }));
@@ -39,7 +43,7 @@ vi.mock('../../utils/errors.js', () => ({
   getErrorMessage: vi.fn((error: Error) => error.message),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),
@@ -119,6 +123,25 @@ describe('handleUpdate', () => {
 
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Extension "test-extension" is already up to date.',
+      );
+    });
+
+    it('guides users to switch versions instead of reporting a workspace slot as up to date', async () => {
+      mockGetLoadedExtensions.mockReturnValueOnce([
+        {
+          name: 'test-extension',
+          versionSlot: '1.0.0',
+          installMetadata: { type: 'npm', source: 'test-extension' },
+        },
+      ]);
+      mockCheckForExtensionUpdate.mockResolvedValueOnce(
+        ExtensionUpdateState.NOT_UPDATABLE,
+      );
+
+      await handleUpdate({ name: 'test-extension' });
+
+      expect(mockWriteStdoutLine).toHaveBeenCalledExactlyOnceWith(
+        'Install a new version of "test-extension" with --scope workspace to switch this workspace to it.',
       );
     });
 

@@ -29,11 +29,11 @@ import {
   shouldEnterAlternateScreen,
   writeToStdout,
   getVersion,
-  markStartupMilestone,
   rememberApproval,
   createPermissionRequestHookBridge,
   permissionPromptNotifier,
   BRAND_CLI_NAME,
+  markStartupMilestone,
 } from '@qwen-code/core';
 import type { LoadedSettings } from './config/settings.js';
 import type { SessionUiBinding } from './ui/session/prepareSessionUi.js';
@@ -64,7 +64,6 @@ import { KeyboardContextProvider } from './ui/contexts/KeyboardContextRegistry.j
 import { ActionHandlerRegistryProvider } from './ui/contexts/ActionHandlerRegistry.js';
 import { AppFocusProvider } from './ui/state/AppFocusContext.js';
 import { AlternateScreen } from './ink/components/AlternateScreen.js';
-import { profiler } from './ui/components/profiler-state.js';
 import {
   createPermissionQueueStore,
   createContinuationPresenter,
@@ -92,7 +91,7 @@ function createTuiPermissionQueue(config: Config) {
     hookBridge: tuiHookBridge,
     onPromptShown: permissionPromptNotifier(config),
     getCurrentMode: () => config.getPermissionMode(),
-    askFacts: config.permissionAskChannel.askFacts,
+    askMetrics: config.permissionTelemetry.askMetrics,
     onRemember: (scope, suggestions) => {
       // 队列早于会话权限对象创建；记住审批时才解析当前模块。
       const permission = config.permission;
@@ -170,7 +169,7 @@ export async function startInteractiveUI(
   });
   consolePatcher.patch();
   // Use process 'exit' event instead of registerCleanup so consolePatcher stays
-  // active throughout all async cleanup (hooks, et al.) and only restores
+  // active throughout all async cleanup (hooks, telemetry, etc.) and only restores
   // console at the very end — preventing debug/warn leaks to terminal on exit.
   process.on('exit', consolePatcher.cleanup);
 
@@ -216,7 +215,9 @@ export async function startInteractiveUI(
     );
     useInput(
       (input, key) => {
-        if (key.ctrl && input === 'c') void gracefulExit(1);
+        if (key.ctrl && input === 'c') {
+          void gracefulExit(1, { exitReason: 'user_quit' });
+        }
       },
       { isActive: !runtime },
     );
@@ -357,7 +358,6 @@ export async function startInteractiveUI(
             alternate_buffer: useAlternateBuffer,
           });
         }
-        profiler.reportFrameRendered();
       },
       // CC Ink engine deprecations: terminalBuffer, renderProcess,
       // incrementalRendering, standardReactLayoutTiming are no longer needed —

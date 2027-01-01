@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import path from 'node:path';
-import { getTurnSkillSourcePath } from '../skills/turn-skill-snapshot.js';
+import os from 'node:os';
+import {
+  partitionDataSinkHeredocs,
+  trimBashSpaces,
+  type DataSinkHeredocPartition,
+} from './heredoc-partition.js';
 import {
   parseRules,
   parseRule,
@@ -21,12 +25,16 @@ import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
+import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
-  isShellCommandReadOnlyAST,
-  isShellCommandReadOnlyASTInDirectory,
+  classifyShellCommandSafetyInDirectory,
+  getShellReadContextChange,
+  shellOutputPartsAfterDirectoryChanges,
+  skipRedundantDirectoryChange,
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
+  hasNonPlainMonitorWrapper,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -76,6 +84,33 @@ const DECISION_PRIORITY: Readonly<Record<PermissionDecision, number>> = {
   default: 1,
   allow: 0,
 };
+
+const VIRTUAL_SHELL_OP_TOOL_SET: Readonly<
+  Record<ShellOperation['virtualTool'], true>
+> = {
+  read_file: true,
+  list_directory: true,
+  edit: true,
+  write_file: true,
+  web_fetch: true,
+  grep_search: true,
+};
+
+const VIRTUAL_SHELL_OP_TOOLS = Object.keys(
+  VIRTUAL_SHELL_OP_TOOL_SET,
+) as ReadonlyArray<ShellOperation['virtualTool']>;
+
+const MAX_HEREDOC_PARTITION_CACHE_ENTRIES = 2;
+const MAX_BODY_SPLIT_DEPTH = 16;
+
+interface HeredocPartitionCacheEntry {
+  command: string;
+  partition: DataSinkHeredocPartition | null;
+  outerVirtualOps?: ShellOperation[];
+  bodyVirtualOps?: ShellOperation[];
+  bodySegments?: string[];
+  bodySplitTruncated?: boolean;
+}
 
 /**
  * Split a command for `Bash(...)` rule matching, recognising a trailing Bash
@@ -154,6 +189,7 @@ function splitCommandForRules(command: string, toolName: string): string[] {
  */
 export interface PermissionManagerConfig {
   getToolRegistry?(): Pick<ToolRegistry, 'getMcpToolIdentities'>;
+  /** Returns `true` for rule-only evaluation without a shell execution policy. */
   getShellExecutionSandbox?(): unknown;
   getToolMode?(): ToolMode;
   /** Merged allow-rules (settings + coreTools + allowedTools). */
@@ -238,12 +274,23 @@ export class PermissionManager {
     deny: [],
   };
 
+  private readonly autoRuleOwners = new Set<object>();
   /**
-   * Allow rules temporarily removed while the user is in AUTO mode.
+   * Bounded 2-entry cache for pure data-sink heredoc partitioning and derived
+   * body analyses shared across `hasRelevantRules`, `evaluate`,
+   * `findMatchingDenyRule`, and `hasMatchingAskRule`.
+   */
+  private readonly heredocPartitionCache = new Map<
+    string,
+    HeredocPartitionCacheEntry
+  >();
+
+  /**
+   * Allow rules temporarily removed while any AUTO owner is active.
    * Populated by `stripDangerousRulesForAutoMode` (called from
    * `Config.setApprovalMode` on AUTO entry) and drained by
-   * `restoreDangerousRules` (called on AUTO exit). `undefined` means
-   * "not currently in AUTO mode" — distinct from "no rules stripped".
+   * `restoreDangerousRules` (after the last AUTO owner exits). `undefined` means
+   * "no AUTO owner remains" — distinct from "no rules stripped".
    */
   private strippedAllowRules?: {
     persistent: PermissionRule[];
@@ -280,7 +327,14 @@ export class PermissionManager {
    */
   private eagerToolAllowList: string[] | null = null;
 
-  constructor(private readonly config: PermissionManagerConfig) {}
+  /**
+   * @param canRead Whether a shell command that no rule matches may read this
+   * path without approval. By default it may read none.
+   */
+  constructor(
+    private readonly config: PermissionManagerConfig,
+    private readonly canRead: (filePath: string) => boolean = () => false,
+  ) {}
 
   /**
    * Initialise from the config's permission parameters.
@@ -379,6 +433,30 @@ export class PermissionManager {
     ctx = this.normalizePermissionContext(ctx);
     const { command, toolName } = ctx;
 
+    const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
+    const pathCtx: PathMatchContext | undefined =
+      isShellTool && this.config.getProjectRoot && this.config.getCwd
+        ? {
+            projectRoot: this.config.getProjectRoot(),
+            cwd: ctx.cwd ?? this.config.getCwd(),
+          }
+        : undefined;
+    // Virtual-op extraction must stay anchored to `pathCtx?.cwd ?? process.cwd()`
+    // (matching `evaluateSingle` and `matchesRule`) so relative path rules stay
+    // aligned when `PermissionManagerConfig` omits `getProjectRoot`/`getCwd`.
+    const cwdForOps = pathCtx?.cwd ?? process.cwd();
+    const cwdForPartition =
+      pathCtx?.cwd ?? ctx.cwd ?? this.config.getCwd?.() ?? process.cwd();
+    const heredocEntry = isShellTool
+      ? this.getHeredocPartitionEntry(
+          command,
+          toolName,
+          cwdForPartition,
+          cwdForOps,
+        )
+      : undefined;
+    const partition = heredocEntry?.partition ?? null;
+
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // Run the compound-aware extractor on the FULL original command before
     // splitting. This is the single source of truth for cd tracking and
@@ -391,16 +469,11 @@ export class PermissionManager {
     // 'default' here means "shell semantics have no opinion" and we still
     // need to consult Bash rules below.
     let virtualDecision: PermissionDecision = 'default';
-    if (command !== undefined && SHELL_TOOL_NAMES.has(toolName)) {
-      const pathCtx: PathMatchContext | undefined =
-        this.config.getProjectRoot && this.config.getCwd
-          ? {
-              projectRoot: this.config.getProjectRoot(),
-              cwd: ctx.cwd ?? this.config.getCwd(),
-            }
-          : undefined;
-      const cwd = pathCtx?.cwd ?? process.cwd();
-      const ops = extractShellOperationsAcrossCommand(command, cwd);
+    if (isShellTool && this.hasVirtualOpRules()) {
+      const ops =
+        partition && heredocEntry
+          ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       virtualDecision = this.evaluateShellVirtualOps(ops, pathCtx);
       // deny short-circuits — most restrictive verdict possible.
       if (virtualDecision === 'deny') return 'deny';
@@ -410,7 +483,50 @@ export class PermissionManager {
     // sub-command independently against Bash(...) patterns, returning the
     // most restrictive result. Priority: deny > ask > allow.
     let bashDecision: PermissionDecision;
-    if (command !== undefined) {
+    if (partition && heredocEntry) {
+      if (partition.outerCommands.length > 1) {
+        bashDecision = await this.evaluateCompoundCommand(
+          { ...ctx, command: partition.outerWithoutBodies },
+          partition.outerCommands,
+        );
+      } else {
+        bashDecision = this.evaluateSingle({
+          ...ctx,
+          command: partition.outerCommands[0]!,
+        });
+        if (bashDecision === 'default') {
+          bashDecision = await this.resolveDefaultPermission(
+            ctx.shellReadCommand ?? partition.outerWithoutBodies,
+            ctx.cwd ?? this.config.getCwd?.(),
+          );
+        }
+      }
+
+      // Prefix allow rules (e.g. `Bash(cat *)`) match only the outer header;
+      // floor partitioned heredocs at `ask` unless a tool-wide allow rule
+      // (`Bash` / `Bash(*)`) matches.
+      if (
+        bashDecision === 'allow' &&
+        !this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity)
+      ) {
+        bashDecision = 'ask';
+      }
+
+      if (bashDecision !== 'deny') {
+        const bodyDecision = this.evaluateHeredocBodiesRestrictive(
+          ctx,
+          heredocEntry,
+          cwdForOps,
+          pathCtx,
+        );
+        if (
+          bodyDecision !== 'default' &&
+          DECISION_PRIORITY[bodyDecision] > DECISION_PRIORITY[bashDecision]
+        ) {
+          bashDecision = bodyDecision;
+        }
+      }
+    } else if (command !== undefined) {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
         bashDecision = await this.evaluateCompoundCommand(ctx, subCommands);
@@ -424,7 +540,7 @@ export class PermissionManager {
           command !== undefined
         ) {
           bashDecision = await this.resolveDefaultPermission(
-            command,
+            ctx.shellReadCommand ?? command,
             ctx.cwd ?? this.config.getCwd?.(),
           );
         }
@@ -529,7 +645,11 @@ export class PermissionManager {
     // must never downgrade an explicit 'allow' decision from a Bash rule.
     // Example: `git status` has no file ops; an allow rule for `Bash(git *)`
     // should return 'allow', not be downgraded to 'default'.
-    if (SHELL_TOOL_NAMES.has(toolName) && command !== undefined) {
+    if (
+      SHELL_TOOL_NAMES.has(toolName) &&
+      command !== undefined &&
+      this.hasVirtualOpRules()
+    ) {
       const cwd = pathCtx?.cwd ?? process.cwd();
       // Use the compound-aware extractor here too so a single
       // `evaluateSingle` call on a segment like
@@ -566,28 +686,20 @@ export class PermissionManager {
       toolAliases,
       mcpIdentity,
     } = ctx;
-    const sourcePath =
-      filePath &&
-      getTurnSkillSourcePath(
-        path.resolve(pathCtx?.cwd ?? process.cwd(), filePath),
-      );
-    const filePaths = sourcePath ? [filePath, sourcePath] : [filePath];
     return (rule, restrictive = false) =>
-      filePaths.some((permissionPath) =>
-        matchesRule(
-          rule,
-          toolName,
-          command,
-          permissionPath,
-          domain,
-          pathCtx,
-          specifier,
-          toolParams,
-          toolAliases,
-          restrictive ? 'canonical' : 'lexical',
-          mcpIdentity,
-          restrictive,
-        ),
+      matchesRule(
+        rule,
+        toolName,
+        command,
+        filePath,
+        domain,
+        pathCtx,
+        specifier,
+        toolParams,
+        toolAliases,
+        restrictive ? 'canonical' : 'lexical',
+        mcpIdentity,
+        restrictive,
       );
   }
 
@@ -652,6 +764,13 @@ export class PermissionManager {
     );
   }
 
+  hasRestrictiveReadRules(): boolean {
+    return (
+      this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE) ||
+      this.hasDenyOrAskRuleForTool(ToolNames.LS)
+    );
+  }
+
   /**
    * Evaluate a compound command by splitting it into sub-commands,
    * evaluating each independently, and returning the most restrictive result.
@@ -664,7 +783,8 @@ export class PermissionManager {
    *   - Otherwise (including command substitution) → 'ask'
    *
    * Example: with rules `allow: [git checkout *]`
-   *   - "cd /path && git checkout -b feature" → allow (cd) + allow (rule) → allow
+   *   - "cd <cwd> && git checkout -b feature" → allow (rule), the cd is skipped
+   *   - "cd /path && git checkout -b feature" → ask, the rule may mean this directory only
    *   - "rm /path && git checkout -b feature" → ask (rm) + allow (rule) → ask
    *   - "evil-cmd && git checkout" (deny: [evil-cmd]) → deny + allow → deny
    */
@@ -680,12 +800,52 @@ export class PermissionManager {
       allow: 0,
     };
 
+    const cwd = ctx.cwd ?? this.config.getCwd?.();
+    if (
+      cwd !== undefined &&
+      ctx.command !== undefined &&
+      ctx.shellReadCommand === undefined &&
+      this.config.getShellExecutionSandbox?.() !== true
+    ) {
+      const firstDecision = this.evaluateSingle({
+        ...ctx,
+        command: subCommands[0],
+      });
+      const rest =
+        firstDecision === 'default' || firstDecision === 'allow'
+          ? await skipRedundantDirectoryChange(ctx.command, subCommands, cwd)
+          : null;
+      if (rest) {
+        subCommands = rest.parts;
+        ctx = { ...ctx, command: rest.command };
+      }
+    }
+
     let mostRestrictive: ResolvedDecision = 'allow';
+    // In interpreter heredocs, the rule splitter can expose directory changes
+    // that the outer Bash tree sees as heredoc text.
     const changesDirectory = subCommands.some((command) =>
       /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
     );
+    const wholeReadCommand =
+      ctx.shellReadCommand ??
+      (ctx.command !== undefined &&
+      (changesDirectory ||
+        (await getShellReadContextChange(ctx.command)) === 'directory')
+        ? ctx.command
+        : undefined);
+    let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
+    const independentOutputs =
+      wholeReadCommand !== undefined &&
+      ctx.shellReadCommand === undefined &&
+      getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(
+            wholeReadCommand,
+            subCommands,
+          )
+        : undefined;
 
-    for (const subCmd of subCommands) {
+    for (const [index, subCmd] of subCommands.entries()) {
       const subCtx: PermissionCheckContext = {
         ...ctx,
         command: subCmd,
@@ -693,14 +853,32 @@ export class PermissionManager {
       const rawDecision = this.evaluateSingle(subCtx);
 
       // Resolve 'default' to actual permission using AST analysis
-      // (same logic as ShellToolInvocation.getDefaultPermission)
-      const decision: ResolvedDecision =
-        rawDecision === 'default'
-          ? await this.resolveDefaultPermission(
-              changesDirectory ? ctx.command! : subCmd,
-              ctx.cwd ?? this.config.getCwd?.(),
-            )
-          : (rawDecision as ResolvedDecision);
+      // (same logic as ShellToolInvocation.getDefaultPermission).
+      // Memoize the full-command AST parse when the read check needs it, and
+      // skip further AST calls once `mostRestrictive` is already `'ask'` since
+      // `resolveDefaultPermission` can only ever return `'allow' | 'ask'`.
+      let decision: ResolvedDecision;
+      if (rawDecision === 'default') {
+        if (mostRestrictive === 'ask') {
+          decision = 'ask';
+        } else if (
+          wholeReadCommand !== undefined &&
+          !independentOutputs?.has(index)
+        ) {
+          fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
+            wholeReadCommand,
+            ctx.cwd ?? this.config.getCwd?.(),
+          );
+          decision = fullCommandDefaultDecision;
+        } else {
+          decision = await this.resolveDefaultPermission(
+            subCmd,
+            ctx.cwd ?? this.config.getCwd?.(),
+          );
+        }
+      } else {
+        decision = rawDecision as ResolvedDecision;
+      }
 
       if (PRIORITY[decision] > PRIORITY[mostRestrictive]) {
         mostRestrictive = decision;
@@ -713,6 +891,332 @@ export class PermissionManager {
     }
 
     return mostRestrictive;
+  }
+
+  private getHeredocPartitionEntry(
+    command: string,
+    toolName: string,
+    cwdForPartition: string,
+    cwdForOps: string,
+  ): HeredocPartitionCacheEntry {
+    if (
+      toolName !== 'run_shell_command' ||
+      !command.includes('<<') ||
+      !command.includes('\n')
+    ) {
+      return { command, partition: null };
+    }
+    const shell = getShellConfiguration().shell;
+    const envHome =
+      process.env['HOME'] === undefined ? '\x01UNSET' : process.env['HOME'];
+    const cacheKey = `${shell}\0${toolName}\0${os.homedir()}\0${envHome}\0${cwdForPartition}\0${cwdForOps}\0${command}`;
+    const cached = this.heredocPartitionCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const partition = partitionDataSinkHeredocs(
+      command,
+      toolName,
+      cwdForPartition,
+    );
+    if (partition === null) {
+      return { command, partition: null };
+    }
+    const entry: HeredocPartitionCacheEntry = { command, partition };
+    if (
+      this.heredocPartitionCache.size >= MAX_HEREDOC_PARTITION_CACHE_ENTRIES
+    ) {
+      const oldestKey = this.heredocPartitionCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.heredocPartitionCache.delete(oldestKey);
+      }
+    }
+    this.heredocPartitionCache.set(cacheKey, entry);
+    return entry;
+  }
+
+  private getOuterVirtualOps(
+    entry: HeredocPartitionCacheEntry,
+    cwd: string,
+  ): ShellOperation[] {
+    if (entry.outerVirtualOps === undefined) {
+      if (!entry.partition) {
+        entry.outerVirtualOps = [];
+      } else {
+        // Union the full-command walk (fast ~0.2 ms via `stripHeredocBodies`,
+        // preserving exact `origin/main` parity even when a body contains
+        // whitespace-padded pseudo-delimiters) with `outerWithoutBodies` (which
+        // tracks real Bash closure for trailing outer commands).
+        const combined = [
+          ...extractShellOperationsAcrossCommand(entry.command, cwd),
+          ...extractShellOperationsAcrossCommand(
+            entry.partition.outerWithoutBodies,
+            cwd,
+          ),
+        ];
+        const seen = new Set<string>();
+        const deduped: ShellOperation[] = [];
+        for (const op of combined) {
+          const key = `${op.virtualTool}\0${op.filePath ?? ''}\0${op.domain ?? ''}\0${op.cwdUnknown ? '1' : '0'}\0${op.pathMayDependOnCwd ? '1' : '0'}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            deduped.push(op);
+          }
+        }
+        entry.outerVirtualOps = deduped;
+      }
+    }
+    return entry.outerVirtualOps;
+  }
+
+  private getBodyVirtualOps(
+    entry: HeredocPartitionCacheEntry,
+    cwd: string,
+  ): ShellOperation[] {
+    if (entry.bodyVirtualOps === undefined) {
+      // Extract per deduplicated body segment (mirroring `origin/main`'s
+      // `evaluateSingle(subCmd)` path) so a leading `# <<X`, shift `1 << 8`,
+      // nested heredoc, or failed `cd /nonexistent || true` never hides later
+      // body operations, while benign lines like `# cd $DIR && echo hi > out`
+      // stay split into independent segments.
+      entry.bodyVirtualOps = this.getBodySegments(entry).flatMap((seg) =>
+        extractShellOperationsAcrossCommand(seg, cwd),
+      );
+    }
+    return entry.bodyVirtualOps;
+  }
+
+  private getBodySegments(entry: HeredocPartitionCacheEntry): string[] {
+    if (entry.bodySegments === undefined) {
+      if (!entry.partition) {
+        entry.bodySegments = [];
+      } else {
+        const seen = new Set<string>();
+        const segments: string[] = [];
+        const queue: Array<{ text: string; depth: number }> = [];
+        const enqueue = (raw: string, depth: number): void => {
+          const trimmed = trimBashSpaces(raw);
+          if (trimmed && !seen.has(trimmed)) {
+            seen.add(trimmed);
+            segments.push(trimmed);
+            if (/[;&|\n]/.test(trimmed)) {
+              queue.push({ text: trimmed, depth });
+            }
+          }
+        };
+        const addSplit = (text: string): void => {
+          for (const seg of splitCompoundCommand(text)) {
+            enqueue(seg, 1);
+          }
+        };
+        for (const body of entry.partition.bodies) {
+          addSplit(body);
+        }
+        // Always union the full-command split (and concatenated-bodies split
+        // when multiple heredocs are present) so a quote opened inside any
+        // heredoc body and closed in a later body or trailing outer `echo`
+        // never hides restrictive `deny`/`ask` matches relative to `origin/main`.
+        if (entry.partition.bodies.length > 1) {
+          addSplit(entry.partition.bodies.join('\n'));
+        }
+        addSplit(entry.command);
+        // Iterate `splitCompoundCommand` to its fixed point (bounded by
+        // `MAX_BODY_SPLIT_DEPTH` for O(N) safety), mirroring `origin/main`'s
+        // recursive per-segment descent for non-idempotent `((` arithmetic
+        // depth leaks and dual-pass backslash re-splitting at depth >= 2.
+        // If a crafted cycle still splits at the depth cap, record truncation
+        // so restrictive checks fail closed to `'ask'` instead of `'allow'`.
+        let cursor = 0;
+        let truncated = false;
+        while (cursor < queue.length) {
+          const current = queue[cursor++]!;
+          const sub = splitCompoundCommand(current.text);
+          if (sub.length > 1) {
+            if (current.depth >= MAX_BODY_SPLIT_DEPTH) {
+              truncated = true;
+              break;
+            }
+            for (const seg of sub) {
+              enqueue(seg, current.depth + 1);
+            }
+          }
+        }
+        entry.bodySegments = segments;
+        entry.bodySplitTruncated = truncated;
+      }
+    }
+    return entry.bodySegments;
+  }
+
+  private hasVirtualOpRules(
+    scope: 'all' | 'restrictive' | 'deny' | 'ask' = 'all',
+  ): boolean {
+    const ruleLists =
+      scope === 'deny'
+        ? [this.sessionRules.deny, this.persistentRules.deny]
+        : scope === 'ask'
+          ? [this.sessionRules.ask, this.persistentRules.ask]
+          : scope === 'restrictive'
+            ? [
+                this.sessionRules.deny,
+                this.persistentRules.deny,
+                this.sessionRules.ask,
+                this.persistentRules.ask,
+              ]
+            : [
+                this.sessionRules.deny,
+                this.persistentRules.deny,
+                this.sessionRules.ask,
+                this.persistentRules.ask,
+                this.activeSessionAllowRules(),
+                this.persistentRules.allow,
+              ];
+    for (const list of ruleLists) {
+      for (const rule of list) {
+        if (rule.invalid) continue;
+        for (const vTool of VIRTUAL_SHELL_OP_TOOLS) {
+          if (toolMatchesRuleToolName(rule.toolName, vTool)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private hasDirectRestrictiveRulesForTool(
+    toolName: string,
+    scope: 'restrictive' | 'deny' | 'ask' = 'restrictive',
+  ): boolean {
+    const ruleLists =
+      scope === 'deny'
+        ? [this.sessionRules.deny, this.persistentRules.deny]
+        : scope === 'ask'
+          ? [this.sessionRules.ask, this.persistentRules.ask]
+          : [
+              this.sessionRules.deny,
+              this.persistentRules.deny,
+              this.sessionRules.ask,
+              this.persistentRules.ask,
+            ];
+    for (const list of ruleLists) {
+      for (const rule of list) {
+        if (!rule.invalid && toolMatchesRuleToolName(rule.toolName, toolName)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private hasMatchingToolWideAllowRule(
+    toolName: string,
+    mcpIdentity: McpToolIdentity | undefined,
+  ): boolean {
+    for (const rule of [
+      ...this.activeSessionAllowRules(),
+      ...this.persistentRules.allow,
+    ]) {
+      if (rule.invalid) continue;
+      if (!toolMatchesRuleToolName(rule.toolName, toolName)) continue;
+      if (
+        rule.specifier !== undefined &&
+        rule.specifier !== '' &&
+        rule.specifier !== '*' &&
+        rule.specifier !== '**'
+      ) {
+        continue;
+      }
+      if (this.isMcpAllowAmbiguous(rule.toolName, mcpIdentity)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Evaluate restrictive-only (`deny` / `ask`) rules against partitioned
+   * data-sink heredoc bodies. Allow rules are intentionally skipped so inert
+   * file payloads never trigger allow-rule relevance while preserving exact
+   * base deny/ask coverage (including single-segment wrapper `cwdUnknown`).
+   */
+  private evaluateHeredocBodiesRestrictive(
+    ctx: PermissionCheckContext,
+    entry: HeredocPartitionCacheEntry,
+    cwd: string,
+    pathCtx: PathMatchContext | undefined,
+  ): PermissionDecision {
+    let worst: PermissionDecision = 'default';
+    const denyRules = [...this.sessionRules.deny, ...this.persistentRules.deny];
+    const askRules = [...this.sessionRules.ask, ...this.persistentRules.ask];
+
+    const hasDirectRestrictive = this.hasDirectRestrictiveRulesForTool(
+      ctx.toolName,
+      'restrictive',
+    );
+    const hasVirtualRestrictive = this.hasVirtualOpRules('restrictive');
+
+    if (hasDirectRestrictive) {
+      for (const seg of this.getBodySegments(entry)) {
+        const matches = this.createRuleMatcher(
+          { ...ctx, command: seg },
+          pathCtx,
+        );
+        for (const rule of denyRules) {
+          if (matches(rule, true)) return 'deny';
+        }
+        if (worst !== 'ask') {
+          for (const rule of askRules) {
+            if (matches(rule, true)) {
+              worst = 'ask';
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (hasVirtualRestrictive) {
+      for (const op of this.getBodyVirtualOps(entry, cwd)) {
+        const matches = this.createRuleMatcher(
+          {
+            toolName: op.virtualTool,
+            cwd: pathCtx?.cwd,
+            filePath: op.filePath,
+            domain: op.domain,
+          },
+          pathCtx,
+        );
+        for (const rule of denyRules) {
+          if (matches(rule, true)) return 'deny';
+        }
+        if (worst !== 'ask') {
+          if (
+            op.cwdUnknown &&
+            op.pathMayDependOnCwd &&
+            this.hasDenyOrAskRuleForTool(op.virtualTool)
+          ) {
+            worst = 'ask';
+            continue;
+          }
+          for (const rule of askRules) {
+            if (matches(rule, true)) {
+              worst = 'ask';
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      worst !== 'ask' &&
+      entry.bodySplitTruncated &&
+      (hasDirectRestrictive || hasVirtualRestrictive)
+    ) {
+      worst = 'ask';
+    }
+
+    return worst;
   }
 
   /**
@@ -729,7 +1233,7 @@ export class PermissionManager {
    * "relevant" rules for the surrounding compound command.
    *
    * @param command - The shell command to analyze.
-   * @returns 'allow' for read-only, 'ask' otherwise.
+   * @returns 'allow' for reads that need no approval, 'ask' otherwise.
    */
   private async resolveDefaultPermission(
     command: string,
@@ -737,10 +1241,15 @@ export class PermissionManager {
   ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
-      const isReadOnly = cwd
-        ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
-        : await isShellCommandReadOnlyAST(command);
-      if (isReadOnly) {
+      if (
+        await isUnpromptedShellRead(
+          command,
+          cwd ?? process.cwd(),
+          (filePath, context) =>
+            (context !== 'leading-glob' || !this.hasRestrictiveReadRules()) &&
+            this.canRead(filePath),
+        )
+      ) {
         return 'allow';
       }
     } catch (e) {
@@ -769,9 +1278,13 @@ export class PermissionManager {
     // virtual shell ops in evaluateSingle() — resolve against the monitor's
     // working directory rather than the global config cwd. Direct callers
     // of `evaluate()` that bypass that helper must pass `cwd` themselves.
+    const normalized = normalizeMonitorCommand(ctx.command);
     return {
       ...ctx,
-      command: normalizeMonitorCommand(ctx.command).safetyCommand,
+      command: normalized.safetyCommand,
+      ...(hasNonPlainMonitorWrapper(normalized)
+        ? { shellReadCommand: normalized.spawnCommand }
+        : {}),
     };
   }
 
@@ -816,6 +1329,8 @@ export class PermissionManager {
     'cron_delete',
     'loop_wakeup',
     'create_sub_session',
+    'list_sub_sessions',
+    'wait_sub_sessions',
     'monitor',
     'autofix_pr',
   ]);
@@ -907,6 +1422,8 @@ export class PermissionManager {
     return (
       canonicalName === ToolNames.STRUCTURED_OUTPUT ||
       PermissionManager.PLAN_LIFECYCLE_TOOLS.has(canonicalName) ||
+      canonicalName === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      canonicalName === ToolNames.WAIT_FOR_USER_INPUT ||
       canonicalName === ToolNames.TASK_STOP ||
       canonicalName === ToolNames.TOOL_CALL ||
       canonicalName === ToolNames.TOOL_SEARCH ||
@@ -943,15 +1460,14 @@ export class PermissionManager {
    *   `ask_user_question`): the plan-mode system reminder tells the model
    *   to call `exit_plan_mode` to present a plan, so their schemas must
    *   reach the model for the sanctioned plan flow to complete (#9827).
+   * - Foreground async questions: the host renders cards from direct calls.
+   *   ToolSearch wrapping would obscure the question and its call ID.
    * - `task_stop`: registered tools advertise it to the model —
    *   `run_shell_command`'s schema says to use `task_stop` to stop a
    *   background command (and not to use broad process-name kills), and
    *   the background-promotion result instructs `task_stop({ task_id })`
-   *   verbatim. It is `shouldDefer=true` (task-stop.ts), the exact
-   *   property the computer_use__* exemption below cites: deferred
-   *   schemas never enter the eager model request, so gating it buys
-   *   nothing for the schema-shrink goal and only strips the sanctioned
-   *   stop flow while the tool that advertises it stays listed (#9827).
+   *   verbatim. Keep that direct call available from the first turn,
+   *   even with an empty eager list, unless explicitly denied.
    * - Computer Use tools (`computer_use__*`): the generated cua-driver
    *   surface (35 tools, `computerUseEnabled` defaults to true) has no
    *   alias entry, meta-category, or wildcard rule form — the wire names
@@ -1072,15 +1588,30 @@ export class PermissionManager {
         : undefined;
 
     const denyRules = [...this.sessionRules.deny, ...this.persistentRules.deny];
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+    const cwdForOps = pathCtx?.cwd ?? process.cwd();
+    const cwdForPartition =
+      pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+    const heredocEntry = isShellTool
+      ? this.getHeredocPartitionEntry(
+          command,
+          toolName,
+          cwdForPartition,
+          cwdForOps,
+        )
+      : undefined;
+    const partition = heredocEntry?.partition ?? null;
 
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // Mirrors evaluate(): a shell command can be denied by a Read/Edit/Write/
     // WebFetch rule matching an operation extracted from the command, even
     // though the deny rule's toolName (e.g. `read_file`) never matches the
     // shell tool name. Without this pass the citation silently drops.
-    if (SHELL_TOOL_NAMES.has(toolName) && command !== undefined) {
-      const cwdForOps = pathCtx?.cwd ?? process.cwd();
-      const ops = extractShellOperationsAcrossCommand(command, cwdForOps);
+    if (isShellTool && this.hasVirtualOpRules('deny')) {
+      const ops =
+        partition && heredocEntry
+          ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       for (const op of ops) {
         const opMatchArgs = [
           op.virtualTool,
@@ -1100,11 +1631,44 @@ export class PermissionManager {
       }
     }
 
-    // ── Compound-command pass ────────────────────────────────────────────
-    // Mirrors evaluate(): each segment is evaluated independently, so a deny
-    // rule matching any segment is the deciding rule. Recurse per segment so
-    // nested compounds and per-segment virtual ops are covered.
-    if (SHELL_TOOL_NAMES.has(toolName) && command !== undefined) {
+    // ── Partitioned data-sink heredoc pass ───────────────────────────────
+    if (partition && heredocEntry) {
+      for (const outerCmd of partition.outerCommands) {
+        const rule = this.findMatchingDenyRule({ ...ctx, command: outerCmd });
+        if (rule) return rule;
+      }
+      if (this.hasDirectRestrictiveRulesForTool(toolName, 'deny')) {
+        for (const seg of this.getBodySegments(heredocEntry)) {
+          const matches = this.createRuleMatcher(
+            { ...ctx, command: seg },
+            pathCtx,
+          );
+          for (const rule of denyRules) {
+            if (matches(rule, true)) return rule.raw;
+          }
+        }
+      }
+      if (this.hasVirtualOpRules('deny')) {
+        for (const op of this.getBodyVirtualOps(heredocEntry, cwdForOps)) {
+          const matches = this.createRuleMatcher(
+            {
+              toolName: op.virtualTool,
+              cwd: pathCtx?.cwd,
+              filePath: op.filePath,
+              domain: op.domain,
+            },
+            pathCtx,
+          );
+          for (const rule of denyRules) {
+            if (matches(rule, true)) return rule.raw;
+          }
+        }
+      }
+    } else if (isShellTool) {
+      // ── Compound-command pass ──────────────────────────────────────────
+      // Mirrors evaluate(): each segment is evaluated independently, so a deny
+      // rule matching any segment is the deciding rule. Recurse per segment so
+      // nested compounds and per-segment virtual ops are covered.
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
         for (const subCmd of subCommands) {
@@ -1173,12 +1737,39 @@ export class PermissionManager {
   async isCommandAllowed(
     command: string,
     cwd?: string,
+    shellReadCommand?: string,
   ): Promise<PermissionDecision> {
     return this.evaluate({
       toolName: 'run_shell_command',
       command,
       cwd,
+      shellReadCommand,
     });
+  }
+
+  /**
+   * Returns true when `command` is partitioned as a pure quoted-delimiter
+   * Bash data-sink heredoc (`cat`/`tee`). Reuses the bounded partition cache.
+   */
+  isPartitionedDataSinkHeredoc(command: string, cwd?: string): boolean {
+    const pathCtx: PathMatchContext | undefined =
+      this.config.getProjectRoot && this.config.getCwd
+        ? {
+            projectRoot: this.config.getProjectRoot(),
+            cwd: cwd ?? this.config.getCwd(),
+          }
+        : undefined;
+    const cwdForOps = pathCtx?.cwd ?? process.cwd();
+    const cwdForPartition =
+      pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+    return (
+      this.getHeredocPartitionEntry(
+        command,
+        'run_shell_command',
+        cwdForPartition,
+        cwdForOps,
+      ).partition !== null
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1229,13 +1820,34 @@ export class PermissionManager {
       ...this.persistentRules.deny,
     ];
 
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+    const cwdForOps = pathCtx?.cwd ?? process.cwd();
+    const cwdForPartition =
+      pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+    const heredocEntry = isShellTool
+      ? this.getHeredocPartitionEntry(
+          command,
+          toolName,
+          cwdForPartition,
+          cwdForOps,
+        )
+      : undefined;
+    const partition = heredocEntry?.partition ?? null;
+
+    // Every partitioned data-sink heredoc either matches a tool-wide allow rule
+    // or is floored at `ask` by `evaluate()`, so `evaluate()` is always
+    // authoritative over L3's default (in particular, preventing L3's AST
+    // read-only check from approving file writes nested under a heredoc node).
+    if (partition && heredocEntry) {
+      return true;
+    }
+
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // Run before the splitCompound recursion so cd tracking and recursive
     // wrapper unwrapping see the FULL original command. Required so
     // rules like `Write(.qwen/settings.json)` are recognised as relevant
     // for `cd .qwen && bash -lc 'echo > settings.json'`.
-    if (SHELL_TOOL_NAMES.has(toolName) && command !== undefined) {
-      const cwdForOps = pathCtx?.cwd ?? process.cwd();
+    if (isShellTool && this.hasVirtualOpRules()) {
       const ops = extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
@@ -1265,7 +1877,7 @@ export class PermissionManager {
       }
     }
 
-    if (SHELL_TOOL_NAMES.has(ctx.toolName) && command !== undefined) {
+    if (isShellTool) {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
         return subCommands.some((subCmd) =>
@@ -1307,13 +1919,28 @@ export class PermissionManager {
         : undefined;
 
     const askRules = [...this.sessionRules.ask, ...this.persistentRules.ask];
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+    const cwdForOps = pathCtx?.cwd ?? process.cwd();
+    const cwdForPartition =
+      pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+    const heredocEntry = isShellTool
+      ? this.getHeredocPartitionEntry(
+          command,
+          toolName,
+          cwdForPartition,
+          cwdForOps,
+        )
+      : undefined;
+    const partition = heredocEntry?.partition ?? null;
 
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // See `hasRelevantRules` for the rationale; same cd-tracking and
     // wrapper-unwrapping requirement applies to ask rules.
-    if (SHELL_TOOL_NAMES.has(toolName) && command !== undefined) {
-      const cwdForOps = pathCtx?.cwd ?? process.cwd();
-      const ops = extractShellOperationsAcrossCommand(command, cwdForOps);
+    if (isShellTool && this.hasVirtualOpRules('ask')) {
+      const ops =
+        partition && heredocEntry
+          ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
           if (
@@ -1339,7 +1966,76 @@ export class PermissionManager {
       }
     }
 
-    if (SHELL_TOOL_NAMES.has(ctx.toolName) && command !== undefined) {
+    if (partition && heredocEntry) {
+      if (
+        partition.outerCommands.some((outerCmd) =>
+          this.hasMatchingAskRule({ ...ctx, command: outerCmd }),
+        )
+      ) {
+        return true;
+      }
+      if (this.hasDirectRestrictiveRulesForTool(toolName, 'ask')) {
+        for (const seg of this.getBodySegments(heredocEntry)) {
+          const matches = this.createRuleMatcher(
+            { ...ctx, command: seg },
+            pathCtx,
+          );
+          if (askRules.some((rule) => matches(rule, true))) {
+            return true;
+          }
+        }
+      }
+      if (this.hasVirtualOpRules('ask')) {
+        for (const op of this.getBodyVirtualOps(heredocEntry, cwdForOps)) {
+          if (
+            op.cwdUnknown &&
+            op.pathMayDependOnCwd &&
+            this.hasAskRuleForTool(op.virtualTool)
+          ) {
+            return true;
+          }
+          const matches = this.createRuleMatcher(
+            {
+              toolName: op.virtualTool,
+              cwd: pathCtx?.cwd,
+              filePath: op.filePath,
+              domain: op.domain,
+            },
+            pathCtx,
+          );
+          if (askRules.some((rule) => matches(rule, true))) {
+            return true;
+          }
+        }
+      }
+      // Mirror evaluate()'s two non-ask-rule `ask` sources so the confirmation
+      // dialog hides "Always allow" when no command-scoped grant could ever
+      // lift the prompt:
+      // (1) body split truncation fail-safe under any restrictive (deny/ask) rule;
+      // (2) the prefix-allow floor when a scoped allow matched an outer segment
+      //     without a tool-wide allow rule.
+      if (
+        this.hasDirectRestrictiveRulesForTool(toolName, 'restrictive') ||
+        this.hasVirtualOpRules('restrictive')
+      ) {
+        this.getBodySegments(heredocEntry);
+        if (heredocEntry.bodySplitTruncated) {
+          return true;
+        }
+      }
+      if (
+        !this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity) &&
+        partition.outerCommands.some(
+          (outerCmd) =>
+            this.evaluateSingle({ ...ctx, command: outerCmd }) === 'allow',
+        )
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    if (isShellTool) {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
         return subCommands.some((subCmd) =>
@@ -1352,7 +2048,68 @@ export class PermissionManager {
     return askRules.some((rule) => matches(rule, true));
   }
 
-  private hasAskRuleForTool(toolName: string): boolean {
+  /**
+   * Returns true when the invocation is matched by an explicit `allow` rule
+   * (rather than falling through to a tool's default read-only permission).
+   * In an allowed compound command, an unmatched segment must be read-only.
+   *
+   * Partitioned data-sink heredocs conservatively require a tool-wide allow
+   * rule (`hasMatchingToolWideAllowRule`), matching `evaluate()`'s prefix-allow
+   * floor so partial outer-segment allow rules do not skip AUTO review.
+   */
+  async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
+    ctx = this.normalizePermissionContext(ctx);
+    const { toolName, command, cwd } = ctx;
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+
+    if (isShellTool) {
+      const pathCtx: PathMatchContext | undefined =
+        this.config.getProjectRoot && this.config.getCwd
+          ? {
+              projectRoot: this.config.getProjectRoot(),
+              cwd: cwd ?? this.config.getCwd(),
+            }
+          : undefined;
+      const cwdForOps = pathCtx?.cwd ?? process.cwd();
+      const cwdForPartition =
+        pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+      const heredocEntry = this.getHeredocPartitionEntry(
+        command,
+        toolName,
+        cwdForPartition,
+        cwdForOps,
+      );
+      if (heredocEntry.partition) {
+        return this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity);
+      }
+
+      const subCommands = splitCommandForRules(command, toolName);
+      if (subCommands.length > 1) {
+        const decisions = subCommands.map((subCmd) =>
+          this.evaluateSingle({ ...ctx, command: subCmd }),
+        );
+        if (!decisions.includes('allow')) return false;
+        for (const [index, decision] of decisions.entries()) {
+          if (decision === 'allow') continue;
+          if (
+            decision !== 'default' ||
+            (await classifyShellCommandSafetyInDirectory(
+              subCommands[index]!,
+              cwdForPartition,
+            )) !== 'read-only'
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }
+    }
+
+    return this.evaluateSingle(ctx) === 'allow';
+  }
+
+  /** Includes parameter-scoped rules even before invocation arguments are known. */
+  hasAskRuleForTool(toolName: string): boolean {
     return [...this.sessionRules.ask, ...this.persistentRules.ask].some(
       (rule) =>
         !rule.invalid && toolMatchesRuleToolName(rule.toolName, toolName),
@@ -1626,14 +2383,16 @@ export class PermissionManager {
   /**
    * Remove any allow rules whose breadth would defeat the AUTO classifier
    * (see {@link findDangerousAllowRules}) and stash them for restore.
-   * Idempotent — calling twice while in AUTO is a no-op. Deny rules are
+   * Idempotent per owner; the root uses this manager as its owner token.
+   * Child owners keep rules stripped after the root leaves AUTO. Deny rules are
    * never stripped; users intend deny rules as hard blocks regardless of
    * mode.
    */
-  stripDangerousRulesForAutoMode(): {
+  stripDangerousRulesForAutoMode(owner: object = this): {
     persistent: PermissionRule[];
     session: PermissionRule[];
   } {
+    this.autoRuleOwners.add(owner);
     if (this.strippedAllowRules) {
       return this.strippedAllowRules;
     }
@@ -1667,10 +2426,12 @@ export class PermissionManager {
 
   /**
    * Reverse of {@link stripDangerousRulesForAutoMode}: re-attach previously
-   * stripped allow rules to their original scope. Idempotent when not
-   * currently in AUTO.
+   * stripped allow rules to their original scope once the last owner releases.
+   * Releasing the same owner twice is harmless.
    */
-  restoreDangerousRules(): void {
+  restoreDangerousRules(owner: object = this): void {
+    this.autoRuleOwners.delete(owner);
+    if (this.autoRuleOwners.size > 0) return;
     if (!this.strippedAllowRules) return;
     if (this.strippedAllowRules.persistent.length > 0) {
       this.persistentRules.allow = [
@@ -1703,7 +2464,7 @@ export class PermissionManager {
   /**
    * Return a snapshot of currently-stashed dangerous allow rules.
    * Used by the UI to surface a "the following rules are disabled in AUTO
-   * mode" notice. Returns `undefined` when not currently in AUTO.
+   * mode" notice. Returns `undefined` when no AUTO owner holds the stash.
    */
   getStrippedDangerousRules():
     | {

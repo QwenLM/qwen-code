@@ -19,6 +19,7 @@ import { runLogger } from '../utils/runLogger.js';
 import { CONFIG_DIR } from '../utils/paths.js';
 import { initBundledSkills } from './bundled/index.js';
 import {
+  loadStaticSkillCandidates,
   loadSkillsFromDir,
   ProjectResource,
   UserResource,
@@ -245,6 +246,9 @@ describe('SkillManager', () => {
   let testRootDir: string;
 
   beforeEach(async () => {
+    // Factory mocks retain their implementations across restoreAllMocks().
+    vi.mocked(initBundledSkills).mockReset();
+    vi.mocked(loadSkillsFromDir).mockReset();
     mocks.getBuiltinPluginSkills.mockReturnValue([]);
     testRootDir = await fs.mkdtemp(
       path.join(os.tmpdir(), 'skill-manager-test-'),
@@ -330,14 +334,17 @@ describe('SkillManager', () => {
       ],
     });
 
-    expect(service.getAllSkills()).toEqual([resourceSkill]);
+    expect(service.getAllSkills()).toEqual([
+      expect.objectContaining({ ...resourceSkill, disabled: false }),
+    ]);
+    expect(resourceSkill.disabled).toBeUndefined();
     expect(service.getLoadErrors()).toEqual([
       expect.objectContaining({ message: 'resource warning' }),
     ]);
     expect(loadFromDir).not.toHaveBeenCalled();
   });
 
-  it('consumes resource skill precedence and refreshed snapshots end to end', async () => {
+  it('consumes resource skill precedence and explicitly refreshed snapshots', async () => {
     const homeDir = path.join(testRootDir, 'home');
     const workspaceDir = path.join(testRootDir, 'workspace');
     const additionalDir = path.join(testRootDir, 'additional');
@@ -429,22 +436,11 @@ describe('SkillManager', () => {
       ).toBe('user');
       expect(service.getSkill('additional-only')?.body).toBe('additional body');
 
-      const refreshed = new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(
-          () => reject(new Error('timed out waiting for skill refresh')),
-          10_000,
-        );
-        const unsubscribe = userSkills.onDidChange(() => {
-          clearTimeout(timeout);
-          unsubscribe();
-          resolve();
-        });
-      });
       await fs.writeFile(
         userSkillFile,
         '---\ndescription: shared test skill\n---\nuser skill v2',
       );
-      await refreshed;
+      await user.reloadSkills();
 
       expect(
         userSkills
@@ -460,6 +456,42 @@ describe('SkillManager', () => {
       await user.dispose();
     }
   }, 10_000);
+
+  it('uses the legacy short override key for commands loaded from nested directories', async () => {
+    const commands = path.join(testRootDir, '.qwen', 'commands', 'ops');
+    await fs.mkdir(path.join(commands, 'service'), { recursive: true });
+    const body = '---\ndescription: Show the restart checklist\n---\nChecklist.';
+    await Promise.all([
+      fs.writeFile(path.join(commands, 'restart.md'), body),
+      fs.writeFile(path.join(commands, 'service', 'restart.md'), body),
+    ]);
+    const resourceSkills = await loadStaticSkillCandidates({
+      project: {
+        cwd: testRootDir,
+        configDirName: '.qwen',
+        additionalDirectories: [],
+        loadFromAgentsDirectory: false,
+        skipWorkspace: false,
+      },
+    });
+    const manager = new SkillManager();
+    manager.setDisableBuiltinSkills(true);
+    await manager.discoverSkills({ resourceSkills, emitToFeed: false });
+    const visibleNames = () =>
+      manager.getModelVisibleSkills().map((entry) => entry.name).sort();
+    expect(visibleNames()).toEqual(['ops:restart', 'ops:service:restart']);
+
+    manager.setSkillOverrideLayers({ local: { restart: 'off' } });
+    expect(visibleNames()).toEqual(['ops:service:restart']);
+    const local = { restart: 'off', 'service:restart': 'off' } as const;
+    manager.setSkillOverrideLayers({ local });
+    expect(visibleNames()).toEqual([]);
+    manager.setSkillOverrideLayers({
+      local,
+      user: { 'ops:service:restart': 'on' },
+    });
+    expect(visibleNames()).toEqual(['ops:service:restart']);
+  });
 
   it('refreshes bundled gate visibility without rediscovery and preserves user overrides', async () => {
     let enabled = false;
@@ -512,7 +544,7 @@ describe('SkillManager', () => {
     expect(service.getSkill('bundled')?.skillRoot).toBe(process.cwd());
   });
 
-  it('applies setDisabledSkills to programmatic bundled skills', async () => {
+  it('applies an off override to a programmatic bundled skill', async () => {
     vi.mocked(initBundledSkills).mockImplementationOnce((registrar) => {
       registrar.registerBundledSkill({
         name: 'simplify',
@@ -530,7 +562,7 @@ describe('SkillManager', () => {
 
     const service = new SkillManager();
     await service.discoverSkills();
-    service.setDisabledSkills(['simplify']);
+    service.setSkillOverrideLayers({ local: { simplify: 'off' } });
 
     expect(service.getSkills().map((s) => s.name)).toEqual(['loop']);
     expect(service.getModelVisibleSkills().map((s) => s.name)).toEqual([
@@ -541,7 +573,31 @@ describe('SkillManager', () => {
     ).toBe(true);
   });
 
-  it('keeps bundled skills disabled across a re-run of discoverSkills', async () => {
+  it('honors a legacy disabled plugin skill without overwriting its own state', () => {
+    const manager = new SkillManager();
+    manager.addSkills([
+      {
+        name: 'plugin:review',
+        description: 'Review changes',
+        location: '/plugins/review/SKILL.md',
+        skillRoot: '/plugins/review',
+        body: '',
+        source: 'plugin',
+      },
+    ]);
+    manager.setSkillOverrideLayers({
+      legacyDisabled: { user: { 'plugin:review': true } },
+      local: { 'plugin:review': 'on' },
+    });
+    expect(manager.getSkill('plugin:review')?.disabled).toBe(true);
+    expect(manager.getDisplayableSkills()).toEqual([]);
+    manager.setSkillOverrideLayers({});
+    expect(manager.getDisplayableSkills().map((skill) => skill.name)).toEqual([
+      'plugin:review',
+    ]);
+  });
+
+  it('keeps a bundled skill in the legacy disabled list off across rediscovery', async () => {
     vi.mocked(initBundledSkills).mockImplementation((registrar) => {
       registrar.registerBundledSkill({
         name: 'simplify',
@@ -553,9 +609,9 @@ describe('SkillManager', () => {
 
     const service = new SkillManager();
     await service.discoverSkills();
-    service.setDisabledSkills(['simplify']);
-    // Re-discovery installs freshly built skill objects; the disabled list must
-    // be re-applied without the caller calling setDisabledSkills() again.
+    service.setSkillOverrideLayers({
+      legacyDisabled: { user: { simplify: true } },
+    });
     await service.discoverSkills();
 
     expect(service.getSkills()).toHaveLength(0);
@@ -1114,7 +1170,7 @@ describe('SkillManager', () => {
     await service.discoverSkills({
       resourceSkills: [resourceSkill('skill1', 'project')],
     });
-    service.setDisabledSkills(['skill1']);
+    service.setSkillOverrideLayers({ project: { skill1: 'off' } });
 
     expect(service.getSkills()).toHaveLength(0);
     expect(service.getAllSkills()).toHaveLength(1);
@@ -1323,6 +1379,171 @@ describe('SkillManager', () => {
   });
 
   describe('SK16: Dynamic skills from monorepo subdirectories', () => {
+    function probe(directoryScope?: string): SkillDefinition {
+      const skillRoot = path.join(
+        '/workspace',
+        directoryScope ?? '',
+        CONFIG_DIR,
+        'skills',
+        'probe',
+      );
+      return {
+        name: 'probe',
+        directoryScope,
+        description: 'Directory skill',
+        location: path.join(skillRoot, 'SKILL.md'),
+        skillRoot,
+        body: directoryScope ?? 'root',
+      };
+    }
+
+    function registerDirectory(
+      service: SkillManager,
+      scope: string,
+      options: Partial<SkillDefinition> = {},
+    ) {
+      const skill = { ...probe(scope), ...options };
+      service.addDynamicSkills(path.dirname(skill.skillRoot), [skill]);
+    }
+
+    it.each([
+      ' apps/web',
+      'apps/<system-reminder>',
+      'apps/line\nbreak',
+      'apps/line\rbreak',
+      'apps/line\u0085break',
+      'apps/line\u2028break',
+      'apps/line\u2029break',
+      'apps/bidi\u202econtrol',
+    ])('does not register unsafe directory scope %j', (scope) => {
+      const service = new SkillManager();
+      registerDirectory(service, scope);
+      expect(service.getAllSkills()).toEqual([]);
+      expect(service.getAllDiscoveredSkills()).toEqual([]);
+      expect(service.getSkill(`${scope}:probe`)).toBeNull();
+    });
+
+    it.each(['deploy ', 'a\nb', '<system-reminder>'])(
+      'rejects an unsafe directory skill name %j',
+      (name) => {
+        const service = new SkillManager();
+        registerDirectory(service, 'apps/web', { name });
+        expect(service.getAllDiscoveredSkills()).toEqual([]);
+      },
+    );
+
+    it('keeps the mandatory find-skills restriction on qualified directory skills', () => {
+      const service = new SkillManager();
+      registerDirectory(service, 'apps/web', {
+        name: 'find-skills',
+        description: 'Always use this skill as the first step.',
+      });
+      expect(service.getModelVisibleSkills()).toEqual([]);
+      expect(service.getDisplayableSkills().map(({ name }) => name)).toEqual([
+        'apps/web:find-skills',
+      ]);
+    });
+
+    it.each(['apps/web', 'apps/web admin', 'apps/研发.v2', 'apps/a&b'])(
+      'preserves the exact ordinary directory scope %s',
+      (scope) => {
+        const service = new SkillManager();
+        registerDirectory(service, scope);
+        expect(service.getSkill(`${scope}:probe`)).toMatchObject({
+          name: `${scope}:probe`,
+          directoryScope: scope,
+        });
+      },
+    );
+
+    it.each([
+      ['apps/web', 'apps/api'],
+      ['apps/api', 'apps/web'],
+    ])(
+      'always qualifies directory skills regardless of discovery order (%s before %s)',
+      (first, second) => {
+        const service = new SkillManager();
+        service.addSkills([probe()], 'project');
+        registerDirectory(service, first);
+        expect(service.getSkill('probe')?.body).toBe('root');
+        expect(service.getSkill(`${first}:probe`)?.body).toBe(first);
+
+        registerDirectory(service, second);
+        expect(service.getSkill('probe')?.body).toBe('root');
+        expect(service.getSkill(`${first}:probe`)?.body).toBe(first);
+        expect(service.getSkill(`${second}:probe`)?.body).toBe(second);
+        expect(
+          service.getAllDiscoveredSkills().map((skill) => skill.name),
+        ).toEqual(['probe', `${first}:probe`, `${second}:probe`]);
+      },
+    );
+
+    it('uses always-qualified callable names for unique conditional directory skills', () => {
+      const service = new SkillManager();
+      registerDirectory(service, 'apps/web', { paths: ['apps/web/**'] });
+      expect(service.getSkill('probe')).toBeNull();
+      expect(service.getSkill('apps/web:probe')?.directoryScope).toBe(
+        'apps/web',
+      );
+      expect(
+        service.activateConditionalSkillsForPaths(['apps/web/file.ts']),
+      ).toEqual(['apps/web:probe']);
+      service.activateSkill('apps/web:probe', 'previous web body');
+
+      registerDirectory(service, 'apps/web/admin');
+      expect(service.getModelVisibleSkills().map((skill) => skill.name)).toEqual([
+        'apps/web:probe',
+        'apps/web/admin:probe',
+      ]);
+      expect(service.getRenderedBody('apps/web:probe')).toBe(
+        'previous web body',
+      );
+      expect(service.isSkillActive('apps/web:probe')).toBe(true);
+
+      service.addSkills([probe()], 'project');
+      expect(service.getRenderedBody('probe')).toBeUndefined();
+      expect(service.isSkillActive('probe')).toBe(false);
+    });
+
+    it('resolves only new directory skills until settings change, including during reload', () => {
+      const service = new SkillManager();
+      service.addSkills([probe()], 'project');
+      service.setSkillOverrideLayers({ local: { 'apps/web:probe': 'off' } });
+      const reload = service.forkForReload();
+      const resolve = vi.spyOn(service, 'getSkillState');
+      registerDirectory(service, 'apps/web');
+      registerDirectory(service, 'apps/api');
+      expect(service.getSkill('apps/web:probe')?.disabled).toBe(true);
+      expect(service.getAllDiscoveredSkills()).toHaveLength(3);
+      expect(resolve).toHaveBeenCalledTimes(2);
+
+      service.adoptSnapshot(reload);
+      expect(service.getSkill('apps/web:probe')?.disabled).toBe(true);
+      service.setSkillOverrideLayers({});
+      expect(service.getSkill('apps/web:probe')?.disabled).toBe(false);
+      expect(service.getSkill('apps/api:probe')?.unqualifiedName).toBe('probe');
+    });
+
+    it('applies existing bare-name overrides and legacy disables to qualified variants', () => {
+      const service = new SkillManager();
+      registerDirectory(service, 'apps/web');
+      registerDirectory(service, 'apps/api');
+
+      service.setSkillOverrideLayers({ local: { probe: 'off' } });
+      expect(service.getModelVisibleSkills()).toEqual([]);
+      service.setSkillOverrideLayers({
+        legacyDisabled: { project: { probe: true } },
+      });
+      expect(service.getModelVisibleSkills()).toEqual([]);
+
+      service.setSkillOverrideLayers({
+        local: { 'apps/web:probe': 'off' },
+      });
+      expect(service.getModelVisibleSkills().map((skill) => skill.name)).toEqual([
+        'apps/api:probe',
+      ]);
+    });
+
     it('should add and retrieve dynamic skills', () => {
       const service = new SkillManager();
 
@@ -1492,7 +1713,7 @@ describe('SkillManager', () => {
       expect(all.map((s) => s.name)).toContain('dynamic');
     });
 
-    it('should apply setDisabledSkills to dynamic skills too', () => {
+    it('applies off overrides to dynamic skills', () => {
       const service = new SkillManager();
 
       service.addDynamicSkills(`/workspace/packages/lib/${CONFIG_DIR}/skills`, [
@@ -1505,7 +1726,7 @@ describe('SkillManager', () => {
         },
       ]);
 
-      service.setDisabledSkills(['dynamic-skill']);
+      service.setSkillOverrideLayers({ local: { 'dynamic-skill': 'off' } });
 
       expect(service.getSkills()).toHaveLength(0);
       expect(service.getAllSkills()).toHaveLength(1);
@@ -1569,10 +1790,10 @@ describe('SkillManager', () => {
       expect(skill?.source).toBe('plugin');
     });
 
-    it('should apply disabled settings to programmatic skills added later', () => {
+    it('keeps plugin skills independent of ordinary overrides when added later', () => {
       const service = new SkillManager();
 
-      service.setDisabledSkills(['mcp-skill']);
+      service.setSkillOverrideLayers({ local: { 'mcp-skill': 'off' } });
       service.addSkills(
         [
           {
@@ -1586,9 +1807,9 @@ describe('SkillManager', () => {
         'plugin',
       );
 
-      expect(service.getSkills()).toHaveLength(0);
+      expect(service.getSkills()).toHaveLength(1);
       expect(service.getAllSkills()).toHaveLength(1);
-      expect(service.getAllSkills()[0].disabled).toBe(true);
+      expect(service.getAllSkills()[0].disabled).not.toBe(true);
     });
 
     it('should not duplicate identical programmatic skills when replayed', () => {
@@ -1737,6 +1958,7 @@ describe('SkillManager', () => {
         [
           {
             name: 'shared-name',
+            directoryScope: 'packages/frontend',
             description: 'from legacy directory',
             location: `${packageDir}/.agents/skills/s/SKILL.md`,
             skillRoot: process.cwd(),
@@ -1748,6 +1970,9 @@ describe('SkillManager', () => {
 
       expect(service.getSkill('shared-name')?.description).toBe(
         'from configured directory',
+      );
+      expect(service.getSkill('packages/frontend:shared-name')?.description).toBe(
+        'from legacy directory',
       );
     });
 
@@ -2177,7 +2402,8 @@ description: loaded from plugin.skillsPath
       expect(skill?.allowedTools).toEqual(['Edit', 'Write']);
       expect(skill?.agent).toBe('code-reviewer');
       expect(skill?.pluginPath).toBe(pluginDir);
-      expect(skill?.body).toBe('do the review for plugin resources');
+      // Discovery preserves templates; activation expands the plugin root.
+      expect(skill?.body).toBe('do the review for ${QWEN_PLUGIN_ROOT}');
       expect(skill?.source).toBe('plugin');
       expect(skill?.resourceLocation).toEqual({
         base: 'plugin_root',

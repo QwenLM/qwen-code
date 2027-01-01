@@ -17,9 +17,13 @@ import type { QueryEvent, Terminal } from '../../core/query-event.js';
 import type { QueryParams } from '../../core/query-params.js';
 import { createHistoryOnlyRuntimeState } from '../../core/query-runtime-state.js';
 import { QueryTurn } from '../../core/query-turn.js';
-import { TaskRunStatsAccumulator } from '../../core/task-run-stats.js';
+import { QueryStatistics } from '../../core/query-statistics.js';
 import { buildStartupMemoryPrefix } from '../../prompts/context-injection.js';
 import { cloneUsage } from '../../protocol/provider/empty-usage.js';
+import { createCompressionTelemetryContext } from '../../compression-v2/compaction-observation.js';
+import { TaskTelemetryAccumulator } from '../../core/task-telemetry-accumulator.js';
+import { publishQueryFact } from '../../core/query-facts.js';
+import { EVENT_NAMES } from '../../telemetry/eventNames.js';
 import { isCancellationError } from '../../utils/errors.js';
 import { extractUserVisiblePromptText } from '../../utils/promptTextUtils.js';
 import { runLogger } from '../../utils/runLogger.js';
@@ -39,6 +43,10 @@ const CLOSE_SETTLEMENT_CAP_MS = 10_000;
 
 const NO_RESULT: AnyHandleResult = { source: 'query', result: undefined };
 
+type BufferedEntry =
+  | { kind: 'event'; event: QueryEvent }
+  | { kind: 'barrier'; barrierId: string };
+
 type ListenerItem =
   | { kind: 'event'; event: QueryEvent }
   | { kind: 'finished' }
@@ -50,7 +58,9 @@ type ListenerItem =
  * into query.cancelled. Never references a handler or decides a next step.
  */
 class QueryListener {
-  private readonly buffer: QueryEvent[] = [];
+  private readonly buffer: BufferedEntry[] = [];
+  // Non-empty only while neither finished nor cancelled; both transitions release it.
+  private readonly pendingBarriers = new Map<string, () => void>();
   private wake?: () => void;
   private cancelled = false;
   private conversationFailure?: { error: unknown };
@@ -69,11 +79,21 @@ class QueryListener {
     const { queryId } = state.input;
     this.unsubscribe = bus.subscribe(
       'query',
-      ['query.output', 'query.finished', 'handler.failed'],
+      ['query.output', 'query.drain', 'query.finished', 'handler.failed'],
       (event) => {
         if (event.type === 'query.output') {
           if (!this.closed && !this.finished) {
-            this.buffer.push(event.data.event);
+            this.buffer.push({ kind: 'event', event: event.data.event });
+            this.notify();
+          }
+          return NO_RESULT;
+        }
+        if (event.type === 'query.drain') {
+          if (!this.closed && !this.finished) {
+            this.buffer.push({
+              kind: 'barrier',
+              barrierId: event.data.barrierId,
+            });
             this.notify();
           }
           return NO_RESULT;
@@ -98,6 +118,20 @@ class QueryListener {
     return this.conversationFailure;
   }
 
+  private resolveBarrier(barrierId: string): void {
+    const resolve = this.pendingBarriers.get(barrierId);
+    if (!resolve) return;
+    this.pendingBarriers.delete(barrierId);
+    resolve();
+  }
+
+  private resolveAllBarriers(): void {
+    for (const resolve of this.pendingBarriers.values()) {
+      resolve();
+    }
+    this.pendingBarriers.clear();
+  }
+
   private notify(): void {
     const wake = this.wake;
     this.wake = undefined;
@@ -107,8 +141,31 @@ class QueryListener {
   private markFinished(): void {
     if (this.finished) return;
     this.finished = true;
+    this.resolveAllBarriers();
     this.resolveFinished();
     this.notify();
+  }
+
+  /**
+   * Publishes a FIFO barrier on the same bus chain as `query.output`, resolving
+   * only after the consumer has finished processing every earlier yielded event
+   * and asked for the next one (or when the query is cancelled/closed/finished).
+   */
+  drain(): Promise<void> {
+    if (
+      this.closed ||
+      this.finished ||
+      this.state.control.abort.signal.aborted
+    ) {
+      return Promise.resolve();
+    }
+    const barrierId = randomUUID();
+    return new Promise<void>((resolve) => {
+      this.pendingBarriers.set(barrierId, resolve);
+      this.bus.publish(
+        createBusEvent('query.drain', this.state.input, { barrierId }),
+      );
+    });
   }
 
   submit(): void {
@@ -118,8 +175,21 @@ class QueryListener {
   cancel(reason: QueryCancelReason, signalReason?: unknown): void {
     if (this.cancelled) return;
     this.cancelled = true;
+    if (reason !== 'conversation_failed') {
+      publishQueryFact(
+        EVENT_NAMES.CANCEL,
+        {
+          task_id: this.state.input.queryEndState.requestSetId,
+          prompt_id: this.state.input.params.promptId,
+          cancel_origin: 'programmatic',
+          cancel_source: reason,
+        },
+        this.state.input.config,
+      );
+    }
     // Handlers read the shared signal; the event tells them it happened.
     this.state.control.abort.abort(signalReason);
+    this.resolveAllBarriers();
     this.bus.publish(
       createBusEvent('query.cancelled', this.state.input, {
         reason,
@@ -140,8 +210,14 @@ class QueryListener {
   async next(): Promise<ListenerItem> {
     for (;;) {
       if (this.closed) return { kind: 'closed' };
-      const event = this.buffer.shift();
-      if (event) return { kind: 'event', event };
+      const entry = this.buffer.shift();
+      if (entry) {
+        if (entry.kind === 'barrier') {
+          this.resolveBarrier(entry.barrierId);
+          continue;
+        }
+        return entry;
+      }
       if (this.finished) return { kind: 'finished' };
       await new Promise<void>((resolve) => {
         this.wake = resolve;
@@ -284,6 +360,7 @@ async function* listen(
     | 'selectInput'
     | 'startupMemoryPrefix'
     | 'runInContext'
+    | 'compressionTelemetry'
     | 'params'
   >,
   signal: AbortSignal,
@@ -329,6 +406,7 @@ async function* listen(
       startupMemoryPrefix: buildStartupMemoryPrefix(
         options.startupMemoryContext,
       ),
+      compressionTelemetry: createCompressionTelemetryContext(),
       runInContext: captureAsyncContext(),
     },
     {
@@ -338,6 +416,7 @@ async function* listen(
         toolsInFlight: false,
         finishing: false,
         businessFinishStarted: false,
+        loopIterationReported: false,
       },
       runtime: createHistoryOnlyRuntimeState({ history: [] }),
       toolUseContext: { signal },
@@ -357,6 +436,7 @@ async function* listen(
   );
   control.state = state;
   const listener = new QueryListener(runtime.bus, state);
+  state.control.drainOutputs = () => listener.drain();
   control.listener = listener;
   if (control.closeReason) listener.close(control.closeReason);
   // The caller is never aborted back; outputs keep flowing until finished.
@@ -394,7 +474,7 @@ async function* listen(
 }
 
 /**
- * The outer query generator: turn lifecycle and QueryEnd around
+ * The outer query generator: turn lifecycle, trace span and QueryEnd around
  * the listener. Synchronous validation stays in query(); nothing is submitted
  * before the first next().
  */
@@ -413,9 +493,11 @@ async function* runQuery(
       requestPreparationTiming: new RequestPreparationTiming(performance.now()),
     };
   }
+  options.requestPreparationTiming?.markAgentStart();
   const { sessionId } = options;
   const signal = options.signal ?? new AbortController().signal;
-  const taskRunStats = new TaskRunStatsAccumulator();
+  const taskTelemetry = new TaskTelemetryAccumulator(options.config, sessionId);
+  const queryStatistics = new QueryStatistics();
   const turn = new QueryTurn({
     turnId: options.promptId,
     sessionId,
@@ -425,7 +507,8 @@ async function* runQuery(
     isSubagent: options.isSubagent,
     signal,
     modules: [
-      taskRunStats.turnHookModule,
+      queryStatistics.turnHookModule,
+      taskTelemetry.turnHookModule,
       ...(options.turnHookFactories ?? []).map((createModule) =>
         createModule(),
       ),
@@ -437,18 +520,20 @@ async function* runQuery(
     model: initialModel,
   };
 
-  const stream = await listen(
-    options,
-    control,
-    {
-      sessionId,
-      parentQueryId: options.parentQueryId,
-      turn,
-      taskRunStats,
-      queryEndState,
-    },
-    signal,
-  );
+  const stream = await (async () =>
+    listen(
+      options,
+      control,
+      {
+        sessionId,
+        parentQueryId: options.parentQueryId,
+        turn,
+        taskTelemetry,
+        queryStatistics,
+        queryEndState,
+      },
+      signal,
+    ))();
 
   const startedCommandUuids = new Set<string>();
   let fallbackReason: Terminal['reason'] = 'abort';
@@ -468,6 +553,10 @@ async function* runQuery(
     const terminal = result.value;
     // The consumer closed while a next() was pending.
     if (!terminal) return undefined as never;
+    options.requestPreparationTiming?.turn.terminal(
+      terminal.reason,
+      terminal.error,
+    );
     fallbackReason = terminal.reason;
     const terminalState =
       terminal.reason === 'end_turn' || terminal.reason === 'max_turns'
@@ -483,6 +572,7 @@ async function* runQuery(
     return terminal;
   } catch (error) {
     fallbackReason = isCancellationError(error, signal) ? 'abort' : 'error';
+    options.requestPreparationTiming?.turn.terminal(fallbackReason);
     queryEndState.reason ??= fallbackReason;
     throw error;
   } finally {
@@ -506,6 +596,7 @@ async function* runQuery(
           queryEndState.reason ?? fallbackReason,
         );
       } finally {
+        if (ownsTiming) options.requestPreparationTiming?.turn.finish();
         if (control.state) {
           control.runtime?.store.delete(control.state.input.queryId);
         }

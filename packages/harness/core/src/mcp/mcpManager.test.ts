@@ -8,7 +8,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'node:os';
 import type { ResourceService } from '@qwen-code/resource';
-import type { MCPServerConfig } from './mcpServerConfig.js';
+import { MCP_PROCESS_ENV, type MCPServerConfig } from './mcpServerConfig.js';
+import { createMcpRegistration } from './mcpRegistration.js';
 import type { McpConnector, McpConnectorMap } from './connector/types.js';
 import { UnauthorizedError } from '../utils/errors.js';
 import {
@@ -62,6 +63,7 @@ const { MCPServerStatus } = await import('./client/mcpClient.js');
 function createFakeClient() {
   const handlers = new Map<unknown, (n: unknown) => Promise<void>>();
   return {
+    handlers,
     getProtocolEra: () => 'legacy',
     getServerCapabilities: () => ({ tools: {}, prompts: {}, resources: {} }),
     setNotificationHandler: (s: unknown, h: (n: unknown) => Promise<void>) => {
@@ -71,6 +73,8 @@ function createFakeClient() {
     callTool: vi.fn(async () => ({ content: [] })),
     request: vi.fn(async () => ({ contents: [] })),
     notification: vi.fn(async () => {}),
+    subscribeResource: vi.fn(async () => ({})),
+    unsubscribeResource: vi.fn(async () => ({})),
     close: vi.fn(async () => {}),
     onclose: undefined,
     onerror: undefined,
@@ -78,15 +82,33 @@ function createFakeClient() {
 }
 
 const stdioConfig = { command: 'node', args: ['s.js'] } as MCPServerConfig;
+const httpConfig = {
+  type: 'http',
+  httpUrl: 'https://example.test/mcp',
+} as MCPServerConfig;
 const connector: McpConnector = {
   connect: vi.fn(async () => ({ transport: {} as never })),
 };
-const connectorMap: McpConnectorMap = new Map([['stdio', connector]]);
+const connectorMap: McpConnectorMap = new Map([
+  ['stdio', connector],
+  ['http', connector],
+]);
 
 function reg(name: string, source: McpSourceId = 'sdk'): McpServerRegistration {
   return {
     key: mcpServerKey(source, name),
     config: stdioConfig,
+    rootsDir: os.tmpdir(),
+  };
+}
+
+function httpReg(
+  name: string,
+  source: McpSourceId = 'sdk',
+): McpServerRegistration {
+  return {
+    key: mcpServerKey(source, name),
+    config: httpConfig,
     rootsDir: os.tmpdir(),
   };
 }
@@ -165,6 +187,31 @@ describe('McpManager process lifecycle', () => {
     } finally {
       await manager.dispose();
     }
+  });
+
+  it('deduplicates project stdio by launch inputs without merging pool identities', () => {
+    const { manager } = createManager();
+    const project = { cwd: '/workspace', defaultScope: 'project' } as const;
+    const config = { command: 'node' };
+    const first = createMcpRegistration('first', config, project);
+    const alias = createMcpRegistration('alias', { ...config, env: {} }, project);
+    expect(alias.key.source).not.toBe(first.key.source);
+    const otherEnv = {
+      ...config,
+      [MCP_PROCESS_ENV]: { base: () => ({}), project: () => ({ A: '1' }) },
+    };
+    const registrations = [
+      first,
+      alias,
+      createMcpRegistration('empty', { ...config, args: [] }, project),
+      createMcpRegistration('timeout', { ...config, timeout: 5000 }, project),
+      createMcpRegistration('explicit', { ...config, env: { A: '2' } }, project),
+      createMcpRegistration('inherited', otherEnv, project),
+      createMcpRegistration('other', config, { ...project, cwd: '/other' }),
+    ];
+    expect(
+      manager.filterDuplicateStdioMcpServers(registrations).map((r) => r.key.name),
+    ).toEqual(['first', 'explicit', 'inherited', 'other']);
   });
 
   it('recomputes prewarm winners when configs change or the first name is removed', async () => {
@@ -282,6 +329,217 @@ describe('McpManager process lifecycle', () => {
     for (const release of releases) release();
     await registration;
 
+    await manager.dispose();
+  });
+
+  it('joins an in-flight dial instead of dialing again from a session', async () => {
+    let release: ((client: unknown) => void) | undefined;
+    mocks.connectToMcpServer.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { manager } = createManager();
+    const server = reg('slow');
+
+    const prewarm = manager.reloadUserMcpServers([server]);
+    await vi.waitFor(() =>
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1),
+    );
+    const session = manager.registerMcpServers('s1', [server]);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    release!(createFakeClient());
+    await Promise.all([prewarm, session]);
+
+    expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+    expect(manager.getStatus(server.key)).toBe(MCPServerStatus.CONNECTED);
+    await manager.dispose();
+  });
+
+  it('does not redial the failed attempt for a queued session registration', async () => {
+    let rejectDial: ((error: unknown) => void) | undefined;
+    mocks.connectToMcpServer.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDial = reject;
+        }),
+    );
+    const { manager } = createManager();
+    const server = reg('failing');
+
+    const prewarm = manager.reloadUserMcpServers([server]);
+    await vi.waitFor(() => expect(rejectDial).toBeTypeOf('function'));
+    const session = manager.registerMcpServers('s1', [server]);
+    rejectDial!(new Error('dial failed'));
+    await Promise.all([prewarm, session]);
+
+    expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+    expect(manager.getStatus(server.key)).toBe(MCPServerStatus.DISCONNECTED);
+    await manager.dispose();
+  });
+
+  it('backs off an HTTP network failure until an explicit retry', async () => {
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(1_000_000);
+    mocks.connectToMcpServer.mockImplementation(() =>
+      Promise.reject(new TypeError('fetch failed')),
+    );
+    const { manager } = createManager();
+    const server = httpReg('flaky');
+
+    try {
+      await manager.reloadUserMcpServers([server]);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+
+      // A reload inside the backoff window observes the failure without dialing.
+      await manager.reloadUserMcpServers([server]);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+
+      // The session re-tags the same config with its runtime scope; that is not
+      // a config change, so the backoff record must survive the entry switch.
+      await manager.reloadUserMcpServers([
+        {
+          ...server,
+          config: { ...server.config, scope: 'user' },
+        },
+      ]);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+
+      // An explicit reconnect is the user's retry and bypasses backoff.
+      await manager.reconnect(server.key);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(2);
+
+      // Once the window passes, an automatic attempt is allowed again.
+      now.mockReturnValue(1_000_000 + 61_000);
+      await manager.reloadUserMcpServers([server]);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(3);
+    } finally {
+      now.mockRestore();
+      await manager.dispose();
+    }
+  });
+
+  it('never redials a failed stdio server until an explicit retry', async () => {
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(1_000_000);
+    mocks.connectToMcpServer.mockImplementation(() =>
+      Promise.reject(new Error('handshake timed out')),
+    );
+    const { manager } = createManager();
+    const server = reg('spawned');
+
+    try {
+      await manager.reloadUserMcpServers([server]);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+
+      // Reloads and entry switches keep the failed child from being spawned
+      // again, even long after any network backoff window would have passed.
+      await manager.reloadUserMcpServers([server]);
+      await manager.reloadUserMcpServers([
+        { ...server, config: { ...server.config, scope: 'user' } },
+      ]);
+      now.mockReturnValue(1_000_000 + 10 * 60_000);
+      await manager.reloadUserMcpServers([server]);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+      expect(manager.getStatus(server.key)).toBe(MCPServerStatus.DISCONNECTED);
+
+      // Only an explicit retry starts the server again.
+      await manager.reconnect(server.key);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+      await manager.dispose();
+    }
+  });
+
+  it('does not back off an HTTP failure that is not a network error', async () => {
+    mocks.connectToMcpServer.mockImplementation(() =>
+      Promise.reject(new Error('unsupported protocol revision')),
+    );
+    const { manager } = createManager();
+    const server = httpReg('protocol-error');
+
+    await manager.reloadUserMcpServers([server]);
+    await manager.reloadUserMcpServers([server]);
+
+    expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(2);
+    await manager.dispose();
+  });
+
+  it('does not bind a registration the session revoked while connecting', async () => {
+    let release: ((client: unknown) => void) | undefined;
+    mocks.connectToMcpServer.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { manager } = createManager();
+    const server = reg('late');
+
+    const registration = manager.registerMcpServers('s1', [server], true, {
+      isCurrent: () => false,
+    });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    release!(createFakeClient());
+    await registration;
+
+    expect(await manager.discoverTools('s1')).toEqual([]);
+    expect(manager.getClient(server.key)).toBeUndefined();
+    await manager.dispose();
+  });
+
+  it('keeps a shared handshake alive when the project owner unloads', async () => {
+    let finish!: (client: unknown) => void;
+    mocks.connectToMcpServer.mockImplementationOnce(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    const { manager } = createManager();
+    const server = reg('shared-project');
+    const stop = new AbortController();
+    const prewarm = manager.registerMcpServers('project', [server], false, { signal: stop.signal });
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    const session = manager.registerMcpServers('session', [server]);
+
+    stop.abort();
+    await manager.unregisterSession('project');
+    await prewarm;
+    expect(manager.getClient(server.key)).toBeDefined();
+    finish(createFakeClient());
+    await session;
+
+    expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+    expect(manager.getStatus(server.key)).toBe(MCPServerStatus.CONNECTED);
+    await manager.unregisterSession('session');
+    expect(manager.getClient(server.key)).toBeUndefined();
+    await manager.dispose();
+  });
+
+  it('discards an unloaded project dial and lets the next load connect', async () => {
+    let finish!: (client: unknown) => void;
+    mocks.connectToMcpServer.mockImplementationOnce(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    const { manager } = createManager();
+    const server = reg('cancelled-project');
+    const stop = new AbortController();
+    const first = manager.registerMcpServers('first-project', [server], false, {
+      signal: stop.signal,
+    });
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    stop.abort();
+    await manager.unregisterSession('first-project');
+    await first;
+    expect(manager.getClient(server.key)).toBeUndefined();
+
+    const next = manager.registerMcpServers('next-project', [server], false);
+    const abandoned = createFakeClient();
+    finish(abandoned);
+    await next;
+    expect(abandoned.close).toHaveBeenCalled();
+    expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(2);
+    expect(manager.getStatus(server.key)).toBe(MCPServerStatus.CONNECTED);
     await manager.dispose();
   });
 
@@ -427,6 +685,33 @@ describe('McpManager process lifecycle', () => {
       MCPServerStatus.CONNECTED,
     );
     await manager.dispose();
+  });
+
+  it('aborts an in-flight session dial on process shutdown and rejects further dials', async () => {
+    const { manager } = createManager();
+    const shutdown = new AbortController();
+    await manager.init({ signal: shutdown.signal });
+    const fake = createFakeClient();
+    let release!: () => void;
+    mocks.connectToMcpServer.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve(fake);
+    }));
+    const first = manager.registerMcpServers('s1', [reg('shared')]);
+    const second = manager.registerMcpServers('s2', [reg('shared')]);
+    try {
+      await vi.waitFor(() => expect(release).toBeDefined());
+      const signal: AbortSignal = mocks.connectToMcpServer.mock.calls[0][0].signal;
+      await manager.unregisterSession('s1');
+      expect(signal.aborted).toBe(false);
+      shutdown.abort();
+      expect(signal.aborted).toBe(true);
+      await manager.registerMcpServers('s3', [reg('new')]);
+      expect(mocks.connectToMcpServer).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      await Promise.all([first, second]);
+      await manager.dispose();
+    }
   });
 
   it('does not reconnect a queued session registration after the prewarm abort', async () => {
@@ -765,6 +1050,61 @@ describe('targeted daemon ownership', () => {
       MCPServerStatus.CONNECTED,
     );
     expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(3);
+    await manager.dispose();
+  });
+
+  it('reference-counts resource subscriptions across subscribers and auto-unsubscribes on session exit', async () => {
+    const fake = createFakeClient();
+    mocks.connectToMcpServer.mockResolvedValue(fake);
+    const { manager } = createManager();
+    const server = reg('shared', 'file:/user/settings.json');
+    await manager.reloadUserMcpServers([server]);
+    await manager.registerMcpServers('s1', [server]);
+    await manager.registerMcpServers('s2', [server]);
+
+    await manager.subscribeResource(server.key, 'ui://panel', 'session:s1');
+    await manager.subscribeResource(server.key, 'ui://panel', 'session:s2');
+    expect(fake.subscribeResource).toHaveBeenCalledTimes(1);
+
+    // Unsubscribing s1 while s2 still holds a subscription must not send upstream unsubscribe.
+    await manager.unsubscribeResource(server.key, 'ui://panel', 'session:s1');
+    expect(fake.unsubscribeResource).not.toHaveBeenCalled();
+
+    // When s2 exits without explicit unsubscribe, the remaining subscription is released upstream.
+    await manager.unregisterSession('s2');
+    expect(fake.unsubscribeResource).toHaveBeenCalledTimes(1);
+    expect(fake.unsubscribeResource).toHaveBeenCalledWith(
+      { uri: 'ui://panel' },
+      expect.any(Object),
+    );
+    await manager.dispose();
+  });
+});
+
+describe('user-level park state is shared with session registrations', () => {
+  it('a session registration reuses the prewarm park instead of re-dialing a normalized stdio config', async () => {
+    const { manager } = createManager();
+    mocks.connectToMcpServer.mockRejectedValue(new Error('handshake timeout'));
+    const key = mcpServerKey('file:/user/settings.json', 'wrapped');
+    // Prewarm keeps the raw user spelling (explicit type:'stdio').
+    const prewarm = {
+      key,
+      config: { ...stdioConfig, type: 'stdio' } as unknown as MCPServerConfig,
+      rootsDir: os.tmpdir(),
+    };
+    await manager.reloadUserMcpServers([prewarm]);
+    expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
+
+    // The session pipeline normalizes (drops inferable stdio) and tags scope.
+    const session = {
+      key,
+      config: { ...stdioConfig, scope: 'user' } as MCPServerConfig,
+      rootsDir: os.tmpdir(),
+    };
+    await manager.registerMcpServers('s1', [session]);
+
+    // Same connection => the stdio-failed park must defer, not spawn again.
+    expect(mocks.connectToMcpServer).toHaveBeenCalledTimes(1);
     await manager.dispose();
   });
 });

@@ -13,10 +13,11 @@ import {
   type Config,
   type PluginMcpServerStatus,
 } from '@qwen-code/core';
-import {
-  McpServerEnablementManager,
-  normalizeServerId,
-} from '../../../config/mcp/mcpServerEnablement.js';
+
+/** The session surface only needs to notify when its enablement changes. */
+type SessionMcpChangeSource = {
+  onToolListChange(listener: () => void): () => void;
+};
 
 /**
  * Project live MCP state onto the status vocabulary rendered under /plugins.
@@ -28,20 +29,16 @@ export function collectPluginMcpServerStatuses(
   serverNames: Iterable<string>,
 ): Map<string, PluginMcpServerStatus> {
   const statuses = new Map<string, PluginMcpServerStatus>();
-  const manager = config?.getMcpClientManager();
+  const manager = config?.getSessionMcpManager();
   if (!config || !manager) return statuses;
 
   const names = [...new Set(serverNames)];
   const servers = manager.getMcpServers();
-  const displayStates = McpServerEnablementManager.getInstance().getAllDisplayStates(
-    names,
-    config.getLoadedSettings(),
-  );
 
   for (const name of names) {
     if (!(name in servers)) {
       statuses.set(name, 'pending');
-    } else if (displayStates[normalizeServerId(name)]?.enabled === false) {
+    } else if (!manager.isServerEnabled(name)) {
       statuses.set(name, 'disabled');
     } else if (
       manager.isMcpServerBlockedByHostPolicy(name) ||
@@ -77,13 +74,15 @@ function toPluginStatus(
   }
 }
 
-/** Subscribe to MCP connection and enablement changes for the given listener. */
-export function subscribeToPluginMcpChanges(listener: () => void): () => void {
+/** Subscribe to MCP connection and session enablement changes. */
+export function subscribeToPluginMcpChanges(
+  listener: () => void,
+  sessionManager?: SessionMcpChangeSource | null,
+): () => void {
   coreEvents.on(CoreEvent.McpClientUpdate, listener);
-  const unsubscribeEnablement =
-    McpServerEnablementManager.getInstance().subscribe(listener);
+  const unsubscribeSession = sessionManager?.onToolListChange?.(listener);
   return () => {
     coreEvents.off(CoreEvent.McpClientUpdate, listener);
-    unsubscribeEnablement();
+    unsubscribeSession?.();
   };
 }

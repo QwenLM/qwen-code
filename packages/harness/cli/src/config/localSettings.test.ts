@@ -27,6 +27,11 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
     ...actual,
     homedir: () => '/home/user',
     sessionLogger: { setExitContext: vi.fn() },
+    loadProjectMcpJson: (...args: unknown[]) =>
+      mocks.loadProjectMcpJson(...args),
+    writeProjectMcpJson: (...args: unknown[]) =>
+      mocks.writeProjectMcpJson(...args),
+    getProjectMcpJsonPath: () => '/workspace/.mcp.json',
   };
 });
 
@@ -36,14 +41,6 @@ vi.mock('./settings.js', () => ({
     Project: 'Project',
     Local: 'Local',
   },
-}));
-
-vi.mock('./mcp/projectMcpJson.js', () => ({
-  loadProjectMcpJson: (...args: unknown[]) =>
-    mocks.loadProjectMcpJson(...args),
-  writeProjectMcpJson: (...args: unknown[]) =>
-    mocks.writeProjectMcpJson(...args),
-  getProjectMcpJsonPath: () => '/workspace/.mcp.json',
 }));
 
 let settings: CommandSettings;

@@ -1,11 +1,14 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public interface AutomationLedgerStore {
     public static final String STATE_LIVE = "live";
@@ -38,7 +41,7 @@ public interface AutomationLedgerStore {
             String definitionDigest, String goal, String cron, String timezone,
             String sessionMode, String overlap, String catchUp,
             Long catchUpLimit, boolean enabled, String state,
-            String blockedReason, long armedAt, Long watermarkSlot,
+            String blockedReason, long armedAt, Long nextFireAt, Long watermarkSlot,
             String leaseOwner, Long leaseUntil, long fence, long createdAt,
             long updatedAt, String gate, String gateLastOutcome,
             Long gateLastAt, int gateQuietSinceDelivery, int gateFailures,
@@ -50,7 +53,7 @@ public interface AutomationLedgerStore {
             String trigger, String outcome, String reason,
             long definitionRevision, long fence, int attempts,
             long nextRetryAt, String lastError, long createdAt,
-            long updatedAt) {
+            long updatedAt, TraceContext traceContext) {
         /** A fresh decision of one occurrence of the definition as held. */
         public static OccurrenceRow decision(ScheduleRow definition,
                 String occurrenceKey, Long slot, String trigger,
@@ -60,7 +63,7 @@ public interface AutomationLedgerStore {
                     automationRunId(definition.scheduleId(), occurrenceKey),
                     definition.sessionId(), slot, trigger, outcome, reason,
                     definition.definitionRevision(), fence, 0, 0L, null, now,
-                    now);
+                    now, null);
         }
     }
 
@@ -102,12 +105,43 @@ public interface AutomationLedgerStore {
 
     public int countLive(String tenantId, String sessionId);
 
-    public List<ScheduleRow> findArmed(long now, int limit);
+    public List<ScheduleRow> findArmed(int limit);
 
-    public List<ScheduleRow> findFiringSchedules(long now, int limit);
+    default List<ScheduleRow> findArmed(long now, int limit) {
+        return findArmed(now, limit, Set.of(), Set.of(), false, null);
+    }
+
+    public record DueCursor(long at, String scheduleId, String tenantId) {}
+
+    public record DeliveryBacklog(long pending, long oldestCreatedAt,
+            long readyPressure, Map<String, Long> byTenant) {}
+
+    AutomationShards schedulerShards(String owner);
+
+    void renewScheduler(String owner, long leaseMillis);
+
+    default List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
+            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after) {
+        return findArmed(now, limit, excludedKeys, saturatedTenants, initializeFirst, after, AutomationShards.ALL);
+    }
+
+    List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
+            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after, AutomationShards shards);
+
+    default DeliveryBacklog deliveryBacklog(long now, long capacity) {
+        return deliveryBacklog(now, capacity, AutomationShards.ALL);
+    }
+
+    DeliveryBacklog deliveryBacklog(long now, long capacity, AutomationShards shards);
+
+    default List<ScheduleRow> findFiringSchedules(long now, int limit) {
+        return findFiringSchedules(now, limit, AutomationShards.ALL);
+    }
+
+    List<ScheduleRow> findFiringSchedules(long now, int limit, AutomationShards shards);
 
     public long claim(String tenantId, String scheduleId, String owner,
-            long leaseUntil, long now);
+            long leaseMillis, long now);
 
     public void release(String tenantId, String scheduleId, String owner,
             long fence, long now);
@@ -115,8 +149,11 @@ public interface AutomationLedgerStore {
     public boolean advanceWatermark(String tenantId, String scheduleId,
             String owner, long fence, long slot, long now);
 
-    public void block(String tenantId, String scheduleId, String owner,
-            long fence, String reason, long now);
+    boolean advanceWatermark(String tenantId, String scheduleId, String owner,
+            long fence, long revision, long slot, long nextFireAt, long now);
+
+    void block(String tenantId, String scheduleId, String owner, long fence,
+            long revision, String reason, long now);
 
     public void retire(String tenantId, String scheduleId, long now);
 

@@ -6,7 +6,7 @@
 
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { render } from 'ink';
+import { getFrameController, render } from 'ink';
 import React from 'react';
 import {
   createDebugLogger,
@@ -51,11 +51,11 @@ import {
 } from './utils/kittyProtocolDetector.js';
 import { installTerminalRedrawOptimizer } from './utils/terminalRedrawOptimizer.js';
 import { installTerminalResizeReflow } from './utils/terminal-resize-reflow.js';
-import { installSynchronizedOutput } from './utils/synchronizedOutput.js';
 import {
   isInteractiveTerminal,
   shouldUseVirtualViewport,
 } from './utils/terminal-buffer.js';
+import { getWindowsUnsupportedMouseTrackingWarning } from './utils/mouse.js';
 import {
   ErrorBoundary,
   consumeLastRenderError,
@@ -122,10 +122,6 @@ export async function startInteractiveUI(
     process.stdout.isTTY && !config.getScreenReader()
       ? installTerminalRedrawOptimizer(process.stdout)
       : () => {};
-  const restoreSynchronizedOutput =
-    process.stdout.isTTY && !config.getScreenReader()
-      ? installSynchronizedOutput(process.stdout)
-      : () => {};
 
   // Create dual output bridge if --json-fd or --json-file is specified.
   // Errors are caught so a bad fd/path degrades gracefully instead of
@@ -187,7 +183,11 @@ export async function startInteractiveUI(
   // ahead of Ink's resized().
   const resizeReflow =
     process.stdout.isTTY && !config.getScreenReader()
-      ? installTerminalResizeReflow(process.stdout, { virtualViewport: useVP })
+      ? installTerminalResizeReflow(process.stdout, {
+          virtualViewport: useVP,
+          getLastOutput: () =>
+            getFrameController(process.stdout)?.getLastOutput?.() ?? '',
+        })
       : { restore: () => {}, repaint: () => {} };
 
   // Cross-session messaging (on by default; see peerMessaging/enabled.ts). The inbox is
@@ -201,6 +201,16 @@ export async function startInteractiveUI(
   const peerMessagingReady = new Promise<PeerMessaging | null>((resolve) => {
     publishPeerMessaging = resolve;
   });
+
+  const windowsMouseWarning =
+    process.stdout.isTTY &&
+    !config.getScreenReader() &&
+    settings.merged.ui?.mouseTracking !== false
+      ? getWindowsUnsupportedMouseTrackingWarning()
+      : null;
+  const effectiveStartupWarnings = windowsMouseWarning
+    ? [...startupWarnings, windowsMouseWarning]
+    : startupWarnings;
 
   // Create wrapper component to use hooks inside render
   const AppWrapper = () => {
@@ -278,7 +288,7 @@ export async function startInteractiveUI(
                           <AppContainer
                             config={config}
                             settings={settings}
-                            startupWarnings={startupWarnings}
+                            startupWarnings={effectiveStartupWarnings}
                             version={version}
                             initializationResult={initializationResult}
                             initialUseVirtualViewport={useVP}
@@ -336,6 +346,7 @@ export async function startInteractiveUI(
     {
       exitOnCtrlC: false,
       isScreenReaderEnabled: config.getScreenReader(),
+      incrementalRendering: !config.getScreenReader(),
       alternateScreen: useVP,
       ...(useVP ? { maxFps: 60 } : {}),
     },
@@ -412,7 +423,6 @@ export async function startInteractiveUI(
     // installed last / outermost); the identity-guarded restores silently
     // no-op and leak wrappers otherwise.
     resizeReflow.restore();
-    restoreSynchronizedOutput();
     restoreTerminalRedrawOptimizer();
     // If the ErrorBoundary caught a rendering error, echo it to stderr
     // now that we are back on the main screen buffer. In VP mode the
@@ -466,10 +476,12 @@ export async function startInteractiveUI(
   // project filesystem, so startup and terminal restoration must not await it.
   // Config owns the ordering with /clear, /cd, and exit: transitions queued
   // while registration is pending run after it, and unregister runs last.
+  const storageProjectRoot = config.storage?.getProjectRoot?.();
   config.trackSessionRegistration(
     registerSession({
       sessionId: config.getSessionId(),
       cwd: config.getTargetDir(),
+      ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
       qwenVersion: version,
       kind: 'tui',
     }),

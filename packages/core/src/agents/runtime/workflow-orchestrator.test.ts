@@ -13,7 +13,10 @@ import {
   recordWatchTask,
   resetUnattendedFixGrantsForTests,
 } from '../../tools/autofix-pr-grants.js';
+import { ConditionalRulesRegistry } from '../../config/rulesDiscovery.js';
+import type { ToolConfig } from './agent-types.js';
 import { runWithAgentContext } from './agent-context.js';
+import { getToolApprovalMode } from '../../core/permissionFlow.js';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -31,10 +34,10 @@ import {
   type WorkflowAgentDispatch,
   type WorkflowRunRequest,
 } from './workflow-orchestrator.js';
-import type {
+import {
   ApprovalMode,
-  Config,
-  SessionWorkflowPlanRevision,
+  type Config,
+  type SessionWorkflowPlanRevision,
 } from '../../config/config.js';
 import { AgentEventType, type AgentEventEmitter } from './agent-events.js';
 import { ToolConfirmationOutcome } from '../../tools/tools.js';
@@ -79,7 +82,7 @@ const {
     promptConfigSystemPrompt?: string;
     promptConfigInitialMessages?: unknown[];
     runConfig?: { max_turns?: number; max_time_minutes?: number };
-    toolConfig?: { tools?: string[]; disallowedTools?: string[] };
+    toolConfig?: ToolConfig;
     agentId?: string | null;
     taskName?: string;
     subagentId?: string;
@@ -181,7 +184,7 @@ vi.mock('./agent-headless.js', () => ({
       promptConfig: { systemPrompt?: string; initialMessages?: unknown[] },
       _modelConfig: unknown,
       runConfig: { max_turns?: number; max_time_minutes?: number },
-      toolConfig?: { tools?: string[]; disallowedTools?: string[] },
+      toolConfig?: ToolConfig,
       // The next three optional params reflect the real AgentHeadless.create
       // signature (eventEmitter?, hooks?, runtimeView?). Accepting them as
       // `unknown` lets the mock detect if the production call site ever adds
@@ -2084,6 +2087,27 @@ describe('createProductionDispatch', () => {
     });
   });
 
+  it('keeps default workflow rule reminders local to each dispatch', async () => {
+    const parent = new ConditionalRulesRegistry(
+      [{ filePath: 'rule.md', paths: ['src/**'], content: 'Use cents' }],
+      '/repo',
+    );
+    const config = fakeConfig();
+    config.getConditionalRulesRegistry = () => parent;
+    const dispatch = createProductionDispatch(config);
+    await dispatch('one', {});
+    await dispatch('two', {});
+    for (const agent of created) {
+      const rules = agent.toolConfig?.getConditionalRulesRegistry;
+      expect(await rules?.()?.matchAndConsume('/repo/src/a')).toContain(
+        'Use cents',
+      );
+      expect(await rules?.()?.matchAndConsume('/repo/src/b')).toBeUndefined();
+    }
+    expect(created).toHaveLength(2);
+    expect(parent.injectedCount).toBe(0);
+  });
+
   // T11: SendMessage plus tools breaking workflow return/cleanup contracts.
   it('disallows workflow-only floor tools for workflow subagents', async () => {
     await dispatchHello();
@@ -3096,6 +3120,10 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       }),
       getSessionId: () => 'sess_fake_test_id',
       getProjectRoot: () => opts.transcriptDir ?? '/fake/repo',
+      getProjectMemoryOwner: () => ({
+        cwd: opts.transcriptDir ?? '/fake/repo',
+        memoryBaseDir: '/fake/runtime',
+      }),
       getCliVersion: () => '9.9.9',
       storage: opts.transcriptDir
         ? { getProjectDir: () => opts.transcriptDir }
@@ -3702,6 +3730,19 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
     await expect(result).rejects.toThrow(
       /^agent\(\{agentType\}\): agent type 'NotARealAgent' not found\.$/,
     );
+  });
+
+  it('passes a run default to production agent creation without replacing explicit models', async () => {
+    const { config, calls } = fakeConfigWithMgr({});
+    await runWf({
+      dispatch: createProductionDispatch(config),
+      defaultModel: 'test:small',
+      script: `await agent('first'); await agent('second', {model:'chosen'})`,
+    });
+    expect(calls.map((call) => call.config.model)).toEqual([
+      'test:small',
+      'chosen',
+    ]);
   });
 
   it('opts.model is threaded into SubagentConfig.model for provider routing', async () => {
@@ -4813,6 +4854,67 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
   const isolated = (mgrOpts: MgrOpts = {}) =>
     dispatchVia(mgrOpts, 'hi', { isolation: 'worktree' });
 
+  it('reports a pending worktree tool timeout before dispatch settlement', async () => {
+    let releaseTool!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseTool = resolve;
+    });
+    let reportStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      reportStarted = resolve;
+    });
+    const message = 'Tool write_file timed out. Waiting for it to stop.';
+    const { config } = fakeConfigWithMgr({
+      onCreate: async () => ({
+        finalText: 'done',
+        terminateMode: 'GOAL',
+        runWithEmitter: async (emitter) => {
+          emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+            subagentId: 'sub-1',
+            callId: 'write-1',
+            outputChunk: message,
+            pendingTimeout: { toolName: 'write_file', message },
+          });
+          reportStarted();
+          await held;
+        },
+      }),
+    });
+    const toolTimeoutPending = vi.fn();
+    const dispatchSettled = vi.fn();
+    const orchestrator = new WorkflowOrchestrator(
+      createProductionDispatch(config),
+    );
+    const running = orchestrator.run({
+      script: `return await agent('write', { label: 'writer', isolation: 'worktree' });`,
+      args: {},
+      emitter: { logAppended: toolTimeoutPending, dispatchSettled },
+    });
+    try {
+      await Promise.race([started, running]);
+      expect(toolTimeoutPending).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(message),
+        true,
+      );
+      expect(dispatchSettled).not.toHaveBeenCalled();
+      expect(
+        worktreeStubs.instances.flatMap(
+          (stub) => stub.removeUserWorktree.mock.calls,
+        ),
+      ).toHaveLength(0);
+    } finally {
+      releaseTool();
+      await running;
+    }
+    expect((await running).logs).toEqual([expect.stringContaining(message)]);
+    expect(dispatchSettled).toHaveBeenCalledOnce();
+    expect(
+      worktreeStubs.instances.flatMap(
+        (stub) => stub.removeUserWorktree.mock.calls,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("isolation:'worktree' refuses when parent cwd is already inside a worktree", async () => {
     const { config } = fakeConfigWithMgr({});
     // A target dir that looks nested-worktree-ish.
@@ -5149,6 +5251,29 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       });
       return { ...setup, dispatch: createProductionDispatch(setup.config) };
     }
+
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+      'preserves Plan policy %s through the schema override',
+      async (policy) => {
+        const { config, calls, dispatch } = dispatchWith([
+          { success: true, args: {} },
+        ]);
+        Object.assign(config, {
+          planExecutionMode: policy,
+          getApprovalMode: () => ApprovalMode.PLAN,
+          getPrePlanMode: () => ApprovalMode.YOLO,
+          getPlanExecutionMode(this: { planExecutionMode?: ApprovalMode }) {
+            return Object.hasOwn(this, 'planExecutionMode')
+              ? this.planExecutionMode
+              : undefined;
+          },
+        });
+        await dispatch('extract', { schema: { type: 'object' } });
+        expect(
+          getToolApprovalMode(calls[0].runtimeContext, ToolNames.SHELL),
+        ).toBe(policy);
+      },
+    );
 
     it.each([
       ['a non-string type', { type: 42 }],

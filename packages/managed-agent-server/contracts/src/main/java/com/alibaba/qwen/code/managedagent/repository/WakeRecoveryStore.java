@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+
 import java.util.List;
 import java.util.Optional;
 
@@ -17,4 +19,7 @@ public interface WakeRecoveryStore {
     public Optional<Boolean> hasPendingInput(Candidate candidate);
 
     public boolean recordPending(Candidate candidate, boolean pending);
+
+    /** The admission context of the Session's latest traced Turn, which the wake continues; null when none. */
+    public TraceContext latestTurnTraceContext(Candidate candidate);
 }

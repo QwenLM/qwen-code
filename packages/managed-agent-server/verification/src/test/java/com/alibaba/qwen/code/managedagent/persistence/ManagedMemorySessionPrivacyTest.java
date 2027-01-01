@@ -52,13 +52,13 @@ public class ManagedMemorySessionPrivacyTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:memory-privacy-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
         workspaces = new JdbcManagedWorkspaceRegistry(jdbc);
@@ -113,6 +113,10 @@ public class ManagedMemorySessionPrivacyTest {
         notFound(() -> service.renameSession(tenant, "other", "rename", session, "renamed"));
         notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
                 .authorizeUserMessageActor(tenant, "other", session));
+        notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
+                .authorizeUserMessageRead(tenant, "other", session));
+        assertThat(new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
+                .authorizeUserMessageRead(tenant, "owner", session).sessionId()).isEqualTo(session);
         notFound(() -> transaction.execute(status -> store.changeSessionModel(
                 tenant, "other", session, "model", "digest", "model", 0, true)));
         notFound(() -> transaction.execute(status -> store.changeSessionApproval(
@@ -151,10 +155,11 @@ public class ManagedMemorySessionPrivacyTest {
         transaction.execute(status -> service.createSession(tenant, "owner", "racing-create",
                 "qwen-code", null, "title", Map.of(), List.of(), null, memory));
         var racedStore = org.mockito.Mockito.spy(store);
-        org.mockito.Mockito.doReturn(java.util.Optional.empty(), store.findCommand(tenant, "CREATE_SESSION", "racing-create"))
+        org.mockito.Mockito.doReturn(java.util.Optional.empty())
                 .when(racedStore).findCommand(tenant, "CREATE_SESSION", "racing-create");
         var racedService = new ManagedAgentService(racedStore, new RequestDigests(), mock(HarnessCoordinator.class),
                 harness, workspaces, new SdkHarnessRules());
+        ReflectionTestUtils.setField(racedService, "memory", mock(MemoryRepository.class));
         notFound(() -> racedService.createSession(tenant, "other", "racing-create", "qwen-code", null,
                 "title", Map.of(), List.of(), null, memory));
     }

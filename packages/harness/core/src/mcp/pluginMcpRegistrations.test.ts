@@ -79,6 +79,14 @@ describe('pluginMcpRegistrations', () => {
     ).not.toEqual(base);
   });
 
+  it('gives another plugin version its own key', () => {
+    const versioned = owner({ version: '0.1.7' });
+
+    expect(keyOf(versioned)).not.toEqual(keyOf(owner()));
+    expect(keyOf(owner({ version: '0.1.7' }))).toEqual(keyOf(versioned));
+    expect(keyOf(owner({ version: '0.1.8' }))).not.toEqual(keyOf(versioned));
+  });
+
   it('roots a server at the default directory when the plugin has no path', () => {
     const [registration] = pluginMcpRegistrations(owner({ path: undefined as never }), '/cwd');
 

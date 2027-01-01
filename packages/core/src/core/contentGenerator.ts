@@ -28,10 +28,7 @@ import {
 } from '../models/modelConfigErrors.js';
 import { PROVIDER_SOURCED_FIELDS } from '../models/constants.js';
 import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
-import {
-  getModuleNotFoundError,
-  wrapLazyModuleLoadError,
-} from '../utils/errors.js';
+import { wrapLazyModuleLoadError } from '../utils/errors.js';
 import type { ReasoningEffort } from './reasoning-effort.js';
 
 /**
@@ -60,6 +57,12 @@ export type PromptCacheSharingParameters = GenerateContentParameters & {
    * final message is deliberately excluded from cache breakpoints.
    */
   promptCacheSharing?: boolean;
+  /**
+   * Local control signal, never sent on the wire: mark only the system prompt
+   * for prompt caching. For a request whose conversation no later request
+   * resends, where a conversation marker would only pay for a cache write.
+   */
+  promptCacheSystemOnly?: boolean;
   /**
    * Local control signal, never sent on the wire: true when a streaming send
    * is a transport-continuation attempt resuming an answer whose prefix was
@@ -104,9 +107,8 @@ export type ContentGeneratorConfig = {
   // arrival: a drip-fed stream resets the idle watchdog forever while never
   // completing the message (issue #8597), so that shape needs a bound the
   // chunks cannot reset. `<= 0` disables it. Honored by the OpenAI-compatible
-  // pipeline and the Anthropic generator (shared `withStreamGuards`,
-  // issue #9005 finding 4); the Gemini generator does not implement it, so on
-  // that auth type the drip-fed shape stays unbounded.
+  // pipeline, the Anthropic generator, and the Gemini/Vertex generator via
+  // shared `withStreamGuards`.
   streamMaxLifetimeMs?: number;
   maxRetries?: number; // Maximum retries for rate-limit errors
   retryInitialDelayMs?: number; // Initial delay for stream rate-limit retries
@@ -197,6 +199,11 @@ export type ContentGeneratorConfig = {
   // When true, the model rejects enable_thinking=false with a 400 error
   // (e.g. qwen3.8-max-preview), so thinking must never be disabled on the wire.
   thinkingMandatory?: boolean;
+  // Set with `reasoning: false` when the user turned thinking off for this
+  // model. A provider that insists on thinking then fails the request instead
+  // of getting it again with thinking on. Not a setting, and never inherited by
+  // another model or endpoint.
+  thinkingOffRequired?: boolean;
   // Supported input modalities. Unsupported media types are replaced with text
   // placeholders. Leave undefined to use automatic detection from model name.
   modalities?: InputModalities;
@@ -519,10 +526,14 @@ export function resetPreloadedContentGenerator(
   }
 }
 
+// Boolean callers retain the existing initial-auth semantics. Only a login
+// request can opt into starting a legacy Qwen OAuth device flow.
+export type AuthRefreshMode = boolean | 'qwen-oauth-login';
+
 export async function createContentGenerator(
   generatorConfig: ContentGeneratorConfig,
   config: Config,
-  isInitialAuth?: boolean,
+  authMode?: AuthRefreshMode,
 ): Promise<ContentGenerator> {
   const validation = validateModelConfig(generatorConfig, false);
   if (!validation.valid) {
@@ -568,23 +579,15 @@ export async function createContentGenerator(
         '../qwen/qwenOAuth2.js'
       );
 
-      try {
-        const qwenClient = await getQwenOauthClient(
-          config,
-          isInitialAuth ? { requireCachedCredentials: true } : undefined,
+      const qwenClient = await getQwenOauthClient(config, {
+        requireCachedCredentials: authMode !== 'qwen-oauth-login',
+      });
+      loadBaseGenerator = async () => {
+        const { QwenContentGenerator } = await import(
+          '../qwen/qwenContentGenerator.js'
         );
-        loadBaseGenerator = async () => {
-          const { QwenContentGenerator } = await import(
-            '../qwen/qwenContentGenerator.js'
-          );
-          return new QwenContentGenerator(qwenClient, generatorConfig, config);
-        };
-      } catch (error) {
-        if (getModuleNotFoundError(error)) {
-          throw error;
-        }
-        throw new Error(error instanceof Error ? error.message : String(error));
-      }
+        return new QwenContentGenerator(qwenClient, generatorConfig, config);
+      };
     } else if (authType === AuthType.USE_ANTHROPIC) {
       loadBaseGenerator = async () => {
         const { createAnthropicContentGenerator } = await import(

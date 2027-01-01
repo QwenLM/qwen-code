@@ -35,6 +35,12 @@ export type DaemonSseConnectReason =
  * params, JSON-RPC params, etc.).
  */
 export interface DaemonTransportSubscribeOptions {
+  /**
+   * Optional workspace cwd/selector for workspace-scoped sessions. Forwarded
+   * on multiplexed SSE subscriptions so the daemon resolves the exact
+   * workspace runtime without falling back to the primary runtime.
+   */
+  workspaceCwd?: string;
   /** Resume from after this event id (`Last-Event-ID` for REST/SSE). */
   lastEventId?: number;
   /**
@@ -61,14 +67,37 @@ export interface DaemonTransportSubscribeOptions {
   previousSseStreamId?: string;
   /** Called after a REST/SSE handshake is accepted. */
   onSseStreamAccepted?: (streamId: string | undefined) => void;
+  /** Called when the subscription is ready to receive session events. */
+  onEventStreamReady?: () => void;
   /** Aborts the subscription cleanly. */
   signal?: AbortSignal;
   /**
-   * Connect-phase timeout in ms. Applied to the initial request →
-   * headers-received phase; the long-lived event body itself is NOT
-   * timed. `0` or `undefined` = no connect timeout.
+   * Time allowed to establish the session event stream. A waiter joining an
+   * in-flight shared connection uses its own timer for that wait rather than
+   * cancelling the shared connection. The long-lived event body is NOT timed.
+   * `0` or `undefined` = no connect timeout.
    */
   connectTimeoutMs?: number;
+  /**
+   * Read-idle watchdog threshold in ms for SSE streams. When zero bytes
+   * (including `: heartbeat` comments) arrive within this window, the
+   * transport cancels the stalled reader and throws
+   * `DaemonSseIdleTimeoutError`. Pass `0` to disable; omitted uses the
+   * transport default (`DEFAULT_SSE_READ_IDLE_TIMEOUT_MS`, 45s).
+   */
+  sseReadIdleTimeoutMs?: number;
+  /**
+   * Invoked whenever non-empty bytes arrive on the underlying event stream
+   * (including `: heartbeat` comments).
+   */
+  onActivity?: () => void;
+  /**
+   * Minimum wire-activity timestamp (epoch ms) required for a shared
+   * multiplexed SSE connection to be reused. If the current physical mux
+   * stream has not received bytes at or after this timestamp, the multiplexer
+   * aborts it and opens one fresh shared stream for reconnecting subscribers.
+   */
+  minStreamActivityAt?: number;
 }
 
 /** Transport type discriminant. */
@@ -123,6 +152,13 @@ export interface DaemonTransport {
    * transports (REST) always return `true`.
    */
   readonly connected: boolean;
+
+  /**
+   * Optional hook for transports that support capability-negotiated SSE
+   * multiplexing (e.g. `RestSseTransport` and wrapper transports forwarding
+   * to it). No-op or omitted on transports that do not use REST SSE mux.
+   */
+  setMultiplexEnabled?(enabled: boolean): void;
 
   /**
    * Release any underlying connection resources (WebSocket close,

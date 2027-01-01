@@ -11,7 +11,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class MySqlStatementCacheTest {
     private static final Map<String, String> ALL = Map.of(
-            "cachePrepStmts", "true", "prepStmtCacheSize", "512", "prepStmtCacheSqlLimit", "8192");
+            "cachePrepStmts", "true",
+            "prepStmtCacheSize", "512",
+            "prepStmtCacheSqlLimit", "8192",
+            "rewriteBatchedStatements", "true");
 
     @Test
     void aMySqlPoolGetsEveryDefault() {
@@ -24,15 +27,28 @@ class MySqlStatementCacheTest {
     @Test
     void aSettingTheUrlNamesKeepsItsValueInAnyCaseOrPlace() {
         assertThat(filled("jdbc:mysql://db/qwen?CachePrepStmts=false", new Properties())).isEqualTo(Map.of(
-                "prepStmtCacheSize", "512", "prepStmtCacheSqlLimit", "8192"));
+                "prepStmtCacheSize", "512",
+                "prepStmtCacheSqlLimit", "8192",
+                "rewriteBatchedStatements", "true"));
         assertThat(filled("jdbc:mysql://address=(host=db)(port=3306)(prepstmtcachesize=64)/qwen", new Properties()))
-                .isEqualTo(Map.of("cachePrepStmts", "true", "prepStmtCacheSqlLimit", "8192"));
+                .isEqualTo(Map.of(
+                        "cachePrepStmts", "true",
+                        "prepStmtCacheSqlLimit", "8192",
+                        "rewriteBatchedStatements", "true"));
         // Connector/J decodes percent escapes in names before it reads them.
         assertThat(filled("jdbc:mysql://db/qwen?%63achePrepStmts=false", new Properties())).isEqualTo(Map.of(
-                "prepStmtCacheSize", "512", "prepStmtCacheSqlLimit", "8192"));
+                "prepStmtCacheSize", "512",
+                "prepStmtCacheSqlLimit", "8192",
+                "rewriteBatchedStatements", "true"));
         // A fragment is not decoded, so a stray escape in it does not hide the name.
         assertThat(filled("jdbc:mysql://db/qwen?prepStmt%43acheSize=16#50%", new Properties())).isEqualTo(Map.of(
-                "cachePrepStmts", "true", "prepStmtCacheSqlLimit", "8192"));
+                "cachePrepStmts", "true",
+                "prepStmtCacheSqlLimit", "8192",
+                "rewriteBatchedStatements", "true"));
+        assertThat(filled("jdbc:mysql://db/qwen?REWRITEBATCHEDSTATEMENTS=false", new Properties())).isEqualTo(Map.of(
+                "cachePrepStmts", "true",
+                "prepStmtCacheSize", "512",
+                "prepStmtCacheSqlLimit", "8192"));
     }
 
     @Test
@@ -42,14 +58,16 @@ class MySqlStatementCacheTest {
         properties.setProperty("PREPSTMTCACHESQLLIMIT", "2048");
         assertThat(filled("jdbc:mysql://db/qwen", properties)).isEqualTo(Map.of(
                 "connectTimeout", "5000", "PREPSTMTCACHESQLLIMIT", "2048",
-                "cachePrepStmts", "true", "prepStmtCacheSize", "512"));
+                "cachePrepStmts", "true", "prepStmtCacheSize", "512",
+                "rewriteBatchedStatements", "true"));
         // Druid keeps the space after a separator in the name.
         var source = new DruidDataSource();
         source.setUrl("jdbc:mysql://db/qwen");
-        source.setConnectionProperties("connectTimeout=5000; cachePrepStmts=false");
+        source.setConnectionProperties("connectTimeout=5000; cachePrepStmts=false; rewriteBatchedStatements=false");
         MySqlStatementCache.fillDefaults(source);
         assertThat(Map.copyOf(source.getConnectProperties())).isEqualTo(Map.of(
                 "connectTimeout", "5000", " cachePrepStmts", "false",
+                " rewriteBatchedStatements", "false",
                 "prepStmtCacheSize", "512", "prepStmtCacheSqlLimit", "8192"));
     }
 

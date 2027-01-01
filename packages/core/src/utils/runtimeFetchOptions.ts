@@ -7,6 +7,10 @@
 import type { Dispatcher } from 'undici';
 
 import { createDebugLogger } from './debugLogger.js';
+import {
+  getCertificateAuthorities,
+  withBunCertificateAuthorities,
+} from './certificate-store.js';
 
 const debugLogger = createDebugLogger('RUNTIME_FETCH');
 
@@ -106,6 +110,9 @@ export type OpenAIRuntimeFetchOptions =
       fetchOptions?: {
         dispatcher?: Dispatcher;
         timeout?: false;
+        tls?: {
+          ca?: readonly string[];
+        };
       };
       // Optional fetch override. When a custom dispatcher is being passed,
       // we pin this to the bundled undici's fetch so the dispatcher and
@@ -118,9 +125,9 @@ export type OpenAIRuntimeFetchOptions =
   | undefined;
 
 /**
- * Runtime fetch options for Anthropic SDK
+ * Runtime fetch options backed by a shared undici dispatcher.
  */
-export type AnthropicRuntimeFetchOptions = {
+export type DispatcherFetchOptions = {
   fetchOptions?: {
     dispatcher?: Dispatcher;
   };
@@ -129,9 +136,19 @@ export type AnthropicRuntimeFetchOptions = {
 };
 
 /**
+ * Runtime fetch options for Anthropic SDK
+ */
+export type AnthropicRuntimeFetchOptions = DispatcherFetchOptions;
+
+/**
+ * Runtime fetch options for Google GenAI (Gemini / Vertex) SDK
+ */
+export type GeminiRuntimeFetchOptions = DispatcherFetchOptions;
+
+/**
  * SDK type identifier
  */
-export type SDKType = 'openai' | 'anthropic';
+export type SDKType = 'openai' | 'anthropic' | 'gemini';
 
 /**
  * Build runtime-specific fetch options for OpenAI SDK
@@ -148,17 +165,27 @@ export function buildRuntimeFetchOptions(
   proxyUrl?: string,
 ): AnthropicRuntimeFetchOptions;
 /**
+ * Build runtime-specific fetch options for Google GenAI (Gemini / Vertex) SDK
+ */
+export function buildRuntimeFetchOptions(
+  sdkType: 'gemini',
+  proxyUrl?: string,
+): GeminiRuntimeFetchOptions;
+/**
  * Build runtime-specific fetch options based on the detected runtime and SDK type
  * This function applies runtime-specific configurations to handle timeout differences
  * across Node.js and Bun, ensuring user-configured timeout works as expected.
  *
- * @param sdkType - The SDK type ('openai' or 'anthropic') to determine return type
+ * @param sdkType - The SDK type ('openai', 'anthropic', or 'gemini') to determine return type
  * @returns Runtime-specific options compatible with the specified SDK
  */
 export function buildRuntimeFetchOptions(
   sdkType: SDKType,
   proxyUrl?: string,
-): OpenAIRuntimeFetchOptions | AnthropicRuntimeFetchOptions {
+):
+  | OpenAIRuntimeFetchOptions
+  | AnthropicRuntimeFetchOptions
+  | GeminiRuntimeFetchOptions {
   const runtime = detectRuntime();
 
   // When using a custom dispatcher (proxy mode), disable undici timeouts (set to 0)
@@ -170,34 +197,40 @@ export function buildRuntimeFetchOptions(
 
   switch (runtime) {
     case 'bun': {
+      // Bun: Disable built-in 300s timeout so SDK/stream timeouts govern the
+      // request lifecycle, and forward merged OS/extra CA authorities via
+      // `init.tls.ca` when they extend Bun's default store (required on Bun
+      // 1.4.4 where native fetch ignores `tls.setDefaultCACertificates()`,
+      // and a no-op when Bun 1.5.0's default store already covers all OS
+      // roots or when `SSL_CERT_FILE`/`SSL_CERT_DIR` is set).
+      // Bun's native fetch honors HTTP_PROXY, HTTPS_PROXY, and NO_PROXY from
+      // the environment automatically.
+      const bunFetch: typeof fetch = async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
+        const tlsInit = withBunCertificateAuthorities(init);
+        const bunFetchOptions: RequestInit = {
+          ...tlsInit,
+          // @ts-expect-error - Bun-specific timeout option
+          timeout: false,
+        };
+        return fetch(input, bunFetchOptions);
+      };
+
       if (sdkType === 'openai') {
-        // Bun: Disable built-in 300s timeout to let OpenAI SDK timeout control
-        // This ensures user-configured timeout works as expected without interference
+        const authorities = getCertificateAuthorities();
         return {
           fetchOptions: {
             timeout: false,
+            ...(authorities ? { tls: { ca: [...authorities] } } : {}),
           },
-        };
-      } else {
-        // Bun: Use custom fetch to disable built-in 300s timeout
-        // This allows Anthropic SDK timeout to control the request
-        // Note: Bun's fetch automatically uses proxy settings from environment variables
-        // (HTTP_PROXY, HTTPS_PROXY, NO_PROXY), so proxy behavior is preserved
-        const bunFetch: typeof fetch = async (
-          input: RequestInfo | URL,
-          init?: RequestInit,
-        ) => {
-          const bunFetchOptions: RequestInit = {
-            ...init,
-            // @ts-expect-error - Bun-specific timeout option
-            timeout: false,
-          };
-          return fetch(input, bunFetchOptions);
-        };
-        return {
           fetch: bunFetch,
         };
       }
+      return {
+        fetch: bunFetch,
+      };
     }
 
     case 'node': {
@@ -228,11 +261,13 @@ const proxyFailureCounts = new Map<string, number>();
 /**
  * Fallback return value when no custom dispatcher is used.
  * OpenAI SDK accepts `undefined` for fetchOptions to use runtime built-in fetch;
- * Anthropic SDK requires an empty object `{}`.
+ * Anthropic SDK and Google GenAI (Gemini) transport callers read properties from
+ * the returned options object directly and require an empty object `{}`.
  */
 const NO_DISPATCHER_FALLBACK = {
   openai: undefined,
   anthropic: {},
+  gemini: {},
 } as const;
 
 /**
@@ -510,7 +545,6 @@ function redactProxyErrorValue(
     cause?: unknown;
     errors?: unknown;
   };
-  const needsClone = shouldCloneForRedaction(error, errorRecord);
   const redactedMessage =
     typeof errorRecord.message === 'string'
       ? redactProxyCredentials(errorRecord.message)
@@ -522,8 +556,28 @@ function redactProxyErrorValue(
   let redactedCause: unknown = errorRecord.cause;
   let redactedErrors: unknown = errorRecord.errors;
 
+  const messageUnchanged =
+    redactedMessage === undefined || redactedMessage === errorRecord.message;
+  const stackUnchanged =
+    redactedStack === undefined || redactedStack === errorRecord.stack;
+
+  if (
+    messageUnchanged &&
+    stackUnchanged &&
+    errorRecord.cause === undefined &&
+    errorRecord.errors === undefined
+  ) {
+    seen.set(error, error);
+    return error;
+  }
+
+  const needsClone = shouldCloneForRedaction(error, errorRecord);
+
   if (needsClone) {
-    const clone = Object.create(Object.getPrototypeOf(error));
+    const { clone, messageApplied } = createRedactedClone(
+      error,
+      redactedMessage,
+    );
     seen.set(error, clone);
 
     if (errorRecord.cause !== undefined) {
@@ -536,6 +590,7 @@ function redactProxyErrorValue(
     cloneErrorWithRedactedFields(
       error,
       clone,
+      messageApplied,
       redactedMessage,
       redactedStack,
       redactedCause,
@@ -563,7 +618,10 @@ function redactProxyErrorValue(
     }
     return error;
   } catch {
-    const clone = Object.create(Object.getPrototypeOf(error));
+    const { clone, messageApplied } = createRedactedClone(
+      error,
+      redactedMessage,
+    );
     seen.set(error, clone);
     if (errorRecord.cause !== undefined) {
       redactedCause = redactProxyErrorValue(errorRecord.cause, seen);
@@ -574,6 +632,7 @@ function redactProxyErrorValue(
     cloneErrorWithRedactedFields(
       error,
       clone,
+      messageApplied,
       redactedMessage,
       redactedStack,
       redactedCause,
@@ -581,6 +640,34 @@ function redactProxyErrorValue(
     );
     return clone;
   }
+}
+
+function isDomException(
+  value: object,
+): value is { name: string; message: string } {
+  return (
+    (typeof DOMException === 'function' && value instanceof DOMException) ||
+    Object.prototype.toString.call(value) === '[object DOMException]'
+  );
+}
+
+function createRedactedClone(
+  error: object,
+  redactedMessage: string | undefined,
+): { clone: object; messageApplied: boolean } {
+  // DOMException prototype accessors (.name, .message, .code) enforce an
+  // internal WebIDL brand check in Node.js; Object.create(DOMException.prototype)
+  // produces an unbranded object whose .name getter throws ERR_INVALID_THIS.
+  if (isDomException(error) && typeof DOMException === 'function') {
+    return {
+      clone: new DOMException(redactedMessage ?? error.message, error.name),
+      messageApplied: true,
+    };
+  }
+  return {
+    clone: Object.create(Object.getPrototypeOf(error)),
+    messageApplied: false,
+  };
 }
 
 function redactProxyErrorCollection(
@@ -642,6 +729,7 @@ function canAssignProperty(target: object, key: PropertyKey): boolean {
 function cloneErrorWithRedactedFields(
   error: object,
   clone: object,
+  messageApplied: boolean,
   redactedMessage: string | undefined,
   redactedStack: string | undefined,
   redactedCause: unknown,
@@ -671,7 +759,9 @@ function cloneErrorWithRedactedFields(
     }
   }
 
-  defineMissingRedactedValue(clone, copiedKeys, 'message', redactedMessage);
+  if (!messageApplied) {
+    defineMissingRedactedValue(clone, copiedKeys, 'message', redactedMessage);
+  }
   defineMissingRedactedValue(clone, copiedKeys, 'stack', redactedStack);
   defineMissingRedactedValue(clone, copiedKeys, 'cause', redactedCause);
   defineMissingRedactedValue(clone, copiedKeys, 'errors', redactedErrors);
@@ -743,7 +833,10 @@ function recordProxyFailure(hostname: string): number {
 function buildFetchOptionsWithDispatcher(
   sdkType: SDKType,
   proxyUrl?: string,
-): OpenAIRuntimeFetchOptions | AnthropicRuntimeFetchOptions {
+):
+  | OpenAIRuntimeFetchOptions
+  | AnthropicRuntimeFetchOptions
+  | GeminiRuntimeFetchOptions {
   const insecure = isTlsVerificationDisabled();
   const { Agent, fetch: undiciFetch } = requireUndici();
   // When no proxy is configured, use a cached plain undici Agent with disabled
@@ -797,5 +890,78 @@ function buildFetchOptionsWithDispatcher(
     // eslint-disable-next-line no-console
     console.error(`[RUNTIME_FETCH] ${logMessage}`);
     return NO_DISPATCHER_FALLBACK[sdkType];
+  }
+}
+
+/**
+ * Perform a bounded, best-effort HEAD preconnect against `baseUrl`'s origin
+ * using the shared undici dispatcher cached by `buildRuntimeFetchOptions` so
+ * the subsequent LLM request reuses the warm TCP+TLS socket.
+ *
+ * Returns `true` on any HTTP response (including 401/404/405) and `false` on
+ * error. Never throws.
+ */
+export async function preconnectRuntimeOrigin(
+  baseUrl: string,
+  proxyUrl?: string,
+  timeoutMs = 2_000,
+): Promise<boolean> {
+  let origin: string;
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    origin = parsed.origin;
+  } catch {
+    return false;
+  }
+  const boundedTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 2_000;
+  try {
+    await preloadRuntimeFetchModule();
+    const runtimeOptions = buildRuntimeFetchOptions('openai', proxyUrl);
+    const dispatcher = runtimeOptions?.fetchOptions?.dispatcher;
+    const signal = AbortSignal.timeout(boundedTimeoutMs);
+    if (dispatcher) {
+      // undici's `fetch()` defaults `reset = true` for HEAD requests, which
+      // sends `Connection: close` and discards the freshly handshaked socket.
+      // Use `undici.request(..., { reset: false })` on the exact cached
+      // dispatcher so the TCP/TLS socket is returned to the keep-alive pool.
+      const { request: undiciRequest } = requireUndici();
+      const response = await undiciRequest(origin, {
+        method: 'HEAD',
+        reset: false,
+        dispatcher,
+        signal,
+      });
+      await response.body.dump().catch(() => undefined);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return true;
+    }
+    if (proxyUrl || detectRuntime() !== 'bun') {
+      return false;
+    }
+    const fetchFn = (runtimeOptions?.fetch ?? globalThis.fetch) as (
+      input: string,
+      init?: RequestInit & Record<string, unknown>,
+    ) => Promise<Response>;
+    const response = await fetchFn(origin, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal,
+      ...(runtimeOptions?.fetchOptions ?? {}),
+    });
+    await response.arrayBuffer().catch(() => undefined);
+    return true;
+  } catch (error) {
+    debugLogger.debug(
+      `Runtime origin preconnect failed for ${origin}: ${
+        error instanceof Error
+          ? redactProxyCredentials(error.message)
+          : String(error)
+      }`,
+    );
+    return false;
   }
 }

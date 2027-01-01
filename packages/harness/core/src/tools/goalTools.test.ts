@@ -70,11 +70,14 @@ describe('CreateGoalTool', () => {
 
     const result = await invokeCreate({ objective: 'Natural language goal' });
 
-    expect(mgr.setGoal).toHaveBeenCalledWith({
-      objective: 'Natural language goal',
-      status: GoalStatus.Active,
-      maxTurns: undefined,
-    });
+    expect(mgr.setGoal).toHaveBeenCalledWith(
+      {
+        objective: 'Natural language goal',
+        status: GoalStatus.Active,
+        maxTurns: undefined,
+      },
+      { triggerSource: 'create_goal_tool', reason: 'agent' },
+    );
     expect(JSON.parse(result.llmContent as string).max_turns).toBe(220);
   });
 });
@@ -136,7 +139,10 @@ describe('UpdateGoalTool', () => {
 
     const result = await invoke({ status: 'complete' });
 
-    expect(mgr.setGoal).toHaveBeenCalledWith({ status: GoalStatus.Complete });
+    expect(mgr.setGoal).toHaveBeenCalledWith(
+      { status: GoalStatus.Complete },
+      { triggerSource: 'update_goal_tool', reason: 'agent' },
+    );
     expect(result.error).toBeUndefined();
   });
 
@@ -161,7 +167,9 @@ describe('UpdateGoalTool', () => {
 
     const result = await invoke({ status: 'blocked' });
 
-    expect(mgr.markBlocked).toHaveBeenCalledWith();
+    expect(mgr.markBlocked).toHaveBeenCalledWith(
+      expect.objectContaining({ triggerSource: 'update_goal_tool' }),
+    );
     expect(result.error).toBeUndefined();
     expect(result.llmContent as string).toContain('"status":"blocked"');
     expect(result.returnDisplay).toContain('Goal blocked');

@@ -16,6 +16,7 @@ import type {
   SessionChange,
   SessionMessageInput,
   SessionSubmitOptions,
+  SessionInterruptOptions,
   SessionPort,
 } from '../../session/sessionPort.js';
 import type {
@@ -116,7 +117,10 @@ export interface CliSessionBridge {
     options?: SessionSubmitOptions,
     writer?: HistoryWriter,
   ) => Promise<void>;
-  interrupt: (writer?: HistoryWriter) => void;
+  interrupt: (
+    writer?: HistoryWriter,
+    options?: SessionInterruptOptions,
+  ) => void;
   subscribe: (listener: () => void) => () => void;
   apply: (
     change: CliSessionDisplayChange,
@@ -522,9 +526,9 @@ export function createCliSessionBridge({
         submissions.delete(message.id);
       }
     },
-    interrupt: (writer = addHistoryItem) => {
+    interrupt: (writer = addHistoryItem, options) => {
       void requirePort()
-        .interrupt()
+        .interrupt(options)
         .catch((error: unknown) => {
           apply(
             {

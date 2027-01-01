@@ -15,8 +15,9 @@
  *   .claude/docs/PLAN-qwen-config-dir-e2e-tests.md
  *
  * NOTE: Most tests require a full prompt run (config.initialize() must run to
- * write installation_id). Only scenario 2b can use --help because settings
- * migration runs before arg parsing.
+ * write installation_id) and opt into usage statistics because installation_id
+ * is only generated when QwenLogger is initialized. Only scenario 2b can use
+ * --help because settings migration runs before arg parsing.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -36,7 +37,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-// Keep in sync with SETTINGS_VERSION in packages/cli/src/config/settings.ts.
+// Keep in sync with SETTINGS_VERSION in packages/settings/src/config/settings.ts.
 const CURRENT_SETTINGS_VERSION = 4;
 
 // The fake server is reached over loopback, so a runner-level proxy must not
@@ -90,7 +91,9 @@ describe('QWEN_HOME environment variable', () => {
      * --help exits before that point.
      */
     it('1a: installation_id is written inside QWEN_HOME, not ~/.qwen', async () => {
-      await rig.setup('qwen-home-1a-installation-id');
+      await rig.setup('qwen-home-1a-installation-id', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
 
       customConfigDir = join(rig.testDir!, 'custom-config');
       mkdirSync(customConfigDir, { recursive: true });
@@ -115,7 +118,9 @@ describe('QWEN_HOME environment variable', () => {
      * 1b. CLI creates the config dir structure when the path does not yet exist.
      */
     it('1b: config dir is created when it does not exist', async () => {
-      await rig.setup('qwen-home-1b-dir-creation');
+      await rig.setup('qwen-home-1b-dir-creation', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
 
       // Point to a path that does NOT exist yet
       customConfigDir = join(rig.testDir!, 'nonexistent-config');
@@ -151,7 +156,9 @@ describe('QWEN_HOME environment variable', () => {
      * <testDir>/custom-qwen inside the subprocess.
      */
     it('1c: relative QWEN_HOME path is resolved against subprocess cwd', async () => {
-      await rig.setup('qwen-home-1c-relative-path');
+      await rig.setup('qwen-home-1c-relative-path', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
 
       const relativePath = './custom-qwen';
       process.env['QWEN_HOME'] = relativePath;
@@ -191,7 +198,9 @@ describe('QWEN_HOME environment variable', () => {
      * the launcher re-pins QWEN_HOME for the containerized CLI.
      */
     it('1d: CLI functions normally when QWEN_HOME is not set', async () => {
-      await rig.setup('qwen-home-1d-default-behaviour');
+      await rig.setup('qwen-home-1d-default-behaviour', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
 
       // Explicitly ensure QWEN_HOME is absent for this test
       delete process.env['QWEN_HOME'];
@@ -389,7 +398,9 @@ describe('QWEN_HOME environment variable', () => {
      * Runtime files (debug logs) go to QWEN_RUNTIME_DIR.
      */
     it('4a: config files land in QWEN_HOME and runtime files land in QWEN_RUNTIME_DIR', async () => {
-      await rig.setup('qwen-home-4a-independence');
+      await rig.setup('qwen-home-4a-independence', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
 
       customConfigDir = join(rig.testDir!, 'config-dir');
       const runtimeDir = join(rig.testDir!, 'runtime-dir');

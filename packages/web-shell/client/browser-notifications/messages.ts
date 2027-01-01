@@ -51,6 +51,49 @@ export const BROWSER_NOTIFICATION_MESSAGES_EN: Record<
   'browserNotifications.temporary':
     'This setting is saved for the current page only.',
 };
+export const BROWSER_NOTIFICATION_MESSAGES_JA: Record<
+  string,
+  BrowserNotificationMessage
+> = {
+  'browserNotifications.label': 'タスク通知',
+  'browserNotifications.description':
+    'このページがバックグラウンドにあるかフォーカスが外れているときに、現在のチャットや分割表示のチャットが完了・失敗・承認待ち・回答待ちになったら通知します。完了したターンではプロンプトと返信の抜粋を表示し、対応が必要なリマインダーではセッションのタイトルと待機状態を表示します。設定はこのブラウザーのこのサイトにのみ保存されます。ページは開いたままにしてください。',
+  'browserNotifications.prompt': (v) => `プロンプト: ${v?.text ?? ''}`,
+  'browserNotifications.reply': (v) => `返信: ${v?.text ?? ''}`,
+  'browserNotifications.completed': 'このターンは完了しました。',
+  'browserNotifications.failed':
+    'このターンは失敗しました。戻って詳細を確認してください。',
+  'browserNotifications.ended':
+    'このターンは終了しました。戻って結果を確認してください。',
+  'browserNotifications.approval':
+    'このセッションにはあなたの承認が必要です。戻ってリクエストを確認してください。',
+  'browserNotifications.question':
+    'このセッションはあなたの回答を待っています。戻って回答してください。',
+  'browserNotifications.allow': '通知を許可',
+  'browserNotifications.enable': '通知を有効化',
+  'browserNotifications.helpEnabled': 'このサイトで有効です。',
+  'browserNotifications.helpWaiting': '通知はまだ許可されていません。',
+  'browserNotifications.helpWhen':
+    'このページがバックグラウンドにあるときや別のタブに切り替えたときに、現在のチャットが承認を必要としている、回答を待っている、完了した、または失敗したことを通知します。通知をクリックすると、承認や回答を行わずにそのチャットに戻ります。',
+  'browserNotifications.helpSystem':
+    'リマインダーが表示されない場合は、以下の手順でシステム通知を確認してください。',
+  'browserNotifications.helpMac':
+    'システム設定 → 通知を開きます。お使いのブラウザを選択し（Chrome の場合は、リストに Google Chrome Helper（Alerts）があればそれも確認してください）、通知とデスクトップのバナー/アラートを有効にします。「集中モード」の設定と、画面共有中に通知が許可されているかを確認してください。',
+  'browserNotifications.helpWindows':
+    '設定 → システム → 通知（Windows 10: 通知とアクション）を開きます。通知とお使いのブラウザを有効にし、通知バナーも有効にします。「応答不可」/「フォーカス アシスト」をオフにするか、そのルールでブラウザを許可してください。',
+  'browserNotifications.enabled': '有効になりました。',
+  'browserNotifications.disabled': '無効化しました。',
+  'browserNotifications.waiting': 'ブラウザの許可を待っています。',
+  'browserNotifications.denied':
+    '通知がブロックされています。ブラウザーのサイト設定で許可してください。',
+  'browserNotifications.unavailable':
+    'このブラウザーまたはページのコンテキストでは通知を利用できません。',
+  'browserNotifications.requesting': 'あなたの許可を待っています…',
+  'browserNotifications.error':
+    '通知を有効化または表示できません。ブラウザとシステムの設定を確認してください。',
+  'browserNotifications.temporary':
+    'この設定は現在のページにのみ保存されます。',
+};
 
 export const BROWSER_NOTIFICATION_MESSAGES_ZH: Record<
   string,
@@ -130,4 +173,44 @@ export const BROWSER_NOTIFICATION_MESSAGES_RU: Record<
     'Не удалось включить или показать уведомления. Проверьте настройки браузера и системы.',
   'browserNotifications.temporary':
     'Этот параметр сохраняется только для текущей страницы.',
+};
+
+export const BROWSER_NOTIFICATION_MESSAGES_AR: Record<
+  string,
+  BrowserNotificationMessage
+> = {
+  'browserNotifications.label': 'إشعارات المهام',
+  'browserNotifications.description':
+    'إرسال تنبيه عندما تنتهي المحادثة الحالية أو محادثة العرض المقسم أو تفشل أو تحتاج إلى موافقة أو تنتظر إجابتك أثناء وجود الصفحة في الخلفية أو خارج التركيز. تعرض الأدوار المكتملة مقتطفاً من الموجه والرد؛ وتعرض تذكيرات الإجراء عنوان الجلسة وحالة الانتظار. يُحفظ لهذا الموقع في المتصفح فقط؛ ويجب أن تبقى الصفحة مفتوحة.',
+  'browserNotifications.prompt': (v) => `الموجه: ${v?.text ?? ''}`,
+  'browserNotifications.reply': (v) => `الرد: ${v?.text ?? ''}`,
+  'browserNotifications.completed': 'اكتمل هذا الدور.',
+  'browserNotifications.failed': 'فشل هذا الدور. ارجع لعرض التفاصيل.',
+  'browserNotifications.ended': 'انتهى هذا الدور. ارجع للتحقق من النتيجة.',
+  'browserNotifications.approval':
+    'تحتاج هذه الجلسة إلى موافقتك. ارجع لمراجعة الطلب.',
+  'browserNotifications.question': 'تنتظر هذه الجلسة إجابتك. ارجع للرد.',
+  'browserNotifications.allow': 'السماح بالإشعارات',
+  'browserNotifications.enable': 'تفعيل الإشعارات',
+  'browserNotifications.helpEnabled': 'مفعّلة لهذا الموقع.',
+  'browserNotifications.helpWaiting': 'لم يُمنح إذن الإشعارات بعد.',
+  'browserNotifications.helpWhen':
+    'عند وجود الصفحة في الخلفية أو انتقالك إلى تبويب آخر، احصل على تذكيرات عندما تحتاج المحادثة الحالية إلى موافقة أو تنتظر إجابتك أو تنتهي أو تفشل. النقر على الإشعار يعيدك إلى المحادثة دون موافقة أو إجابة تلقائية.',
+  'browserNotifications.helpSystem':
+    'إذا لم تظهر التذكيرات، اتبع الخطوات أدناه لفحص إشعارات النظام.',
+  'browserNotifications.helpMac':
+    'افتح إعدادات النظام ← الإشعارات. اختر متصفحك (بالنسبة لـ Chrome تحقق أيضاً من Google Chrome Helper (Alerts) إن وُجد)، وفعّل الإشعارات وشعارات/تنبيهات سطح المكتب. تحقق من وضع التركيز وما إذا كانت الإشعارات مسموحة أثناء مشاركة الشاشة.',
+  'browserNotifications.helpWindows':
+    'افتح الإعدادات ← النظام ← الإشعارات (في Windows 10: الإشعارات والإجراءات). فعّل الإشعارات ومتصفحك بما في ذلك لافتات الإشعارات. أوقف عدم الإزعاج / مساعد التركيز، أو اسمح لمتصفحك ضمن قواعده.',
+  'browserNotifications.enabled': 'مفعّلة.',
+  'browserNotifications.disabled': 'معطّلة.',
+  'browserNotifications.waiting': 'في انتظار إذن المتصفح.',
+  'browserNotifications.denied':
+    'الإشعارات محظورة. اسمح بها في إعدادات الموقع بالمتصفح.',
+  'browserNotifications.unavailable':
+    'الإشعارات غير متوفرة في هذا المتصفح أو سياق الصفحة.',
+  'browserNotifications.requesting': 'في انتظار إذنك…',
+  'browserNotifications.error':
+    'تعذر تفعيل الإشعارات أو عرضها. تحقق من إعدادات المتصفح والنظام.',
+  'browserNotifications.temporary': 'تم حفظ هذا الإعداد للصفحة الحالية فقط.',
 };

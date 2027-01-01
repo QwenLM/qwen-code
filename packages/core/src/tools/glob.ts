@@ -15,11 +15,14 @@ import {
   resolveAndValidatePath,
   formatDisplayPath,
   resolvePath,
-  isSubpath,
   unescapePath,
 } from '../utils/paths.js';
-import { getMemoryBaseDir } from '../memory/paths.js';
-import { type Config } from '../config/config.js';
+import {
+  getSearchDefaultPermission,
+  pathlessGlobLeavesManagedRoots,
+  resolveAuthorizedGlobSearchDir,
+} from './file-read-permission.js';
+import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   DEFAULT_FILE_FILTERING_OPTIONS,
@@ -29,15 +32,36 @@ import { ToolErrorType } from './tool-error.js';
 import { getErrorMessage } from '../utils/errors.js';
 import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import {
   searchGlobDirectory,
   type GlobDirectorySearch,
   type GlobDirectoryReply,
   type GlobPath,
 } from './glob-search.js';
+import { searchGlobDirectoryContainedNative } from './glob-contained-native.js';
+import {
+  searchGlobDirectoryNative,
+  splitPathlessGlobBranches,
+} from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
+
+type GlobSearchWorkerFactory = (
+  filename: string | URL,
+  options: { workerData: unknown },
+) => Worker;
+
+let createGlobSearchWorker: GlobSearchWorkerFactory = (filename, options) =>
+  new Worker(filename, options);
+
+export function setGlobSearchWorkerFactoryForTesting(
+  factory?: GlobSearchWorkerFactory,
+): void {
+  createGlobSearchWorker =
+    factory ?? ((filename, options) => new Worker(filename, options));
+}
 
 const MAX_FILE_COUNT = 100;
 const MAX_GLOB_COLLECTED_ENTRIES = MAX_FILE_COUNT * 10;
@@ -138,20 +162,14 @@ class GlobToolInvocation extends BaseToolInvocation<
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
     if (!this.params.path) {
-      return 'allow'; // Default workspace directory
+      return pathlessGlobLeavesManagedRoots(this.config, this.params.pattern)
+        ? 'ask'
+        : 'allow';
     }
-    const workspaceContext = this.config.getWorkspaceContext();
-    const resolvedPath = resolvePath(
-      this.config.getTargetDir(),
-      this.params.path,
+    return getSearchDefaultPermission(
+      this.config,
+      resolvePath(this.config.getTargetDir(), this.params.path),
     );
-    if (
-      workspaceContext.isPathWithinWorkspace(resolvedPath) ||
-      isSubpath(getMemoryBaseDir(), resolvedPath)
-    ) {
-      return 'allow';
-    }
-    return 'ask';
   }
 
   private async globInDirectory(
@@ -166,14 +184,58 @@ class GlobToolInvocation extends BaseToolInvocation<
       entryLimit,
       projectRoot: this.config.getTargetDir(),
       fileFilteringOptions: this.getFileFilteringOptions(),
-      containmentRoot: this.containmentRoot,
+      containmentRoot:
+        this.containmentRoot ??
+        (!this.config.getWorkspaceContext().isPathWithinWorkspace(searchDir) &&
+        getSearchDefaultPermission(this.config, searchDir) === 'allow'
+          ? searchDir
+          : undefined),
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
+      if (options.containmentRoot !== undefined) {
+        const containedNativeResult = await searchGlobDirectoryContainedNative(
+          options,
+          this.fileService,
+          signal,
+          undefined,
+        );
+        if (containedNativeResult !== null) {
+          return containedNativeResult;
+        }
+      } else if (this.config.getUseRipgrep?.() ?? true) {
+        const nativeResult = await searchGlobDirectoryNative(
+          options,
+          this.fileService,
+          signal,
+          this.config.getUseBuiltinRipgrep?.() ?? true,
+        );
+        if (nativeResult !== null) {
+          return nativeResult;
+        }
+      }
       return searchGlobDirectory(options, this.fileService, signal);
     }
 
     signal.throwIfAborted();
+    const deadline = Date.now() + timeoutMs;
+    const containedNativeResult = await searchGlobDirectoryContainedNative(
+      options,
+      this.fileService,
+      signal,
+      timeoutMs,
+    );
+    if (containedNativeResult !== null) {
+      return containedNativeResult;
+    }
+
+    const remainingTimeoutMs = deadline - Date.now();
+    if (remainingTimeoutMs <= 0) {
+      throw new Error(
+        `Glob search exceeded ${timeoutMs / 1000} seconds. Narrow the pattern or path and retry.`,
+      );
+    }
+
     // A timer on the matching thread cannot interrupt a backtracking regexp.
     const workerFile = path.join(
       resolveBundleDir(import.meta.url),
@@ -188,7 +250,7 @@ class GlobToolInvocation extends BaseToolInvocation<
             )}`,
           )
         : workerFile;
-    const worker = new Worker(workerEntry, { workerData: options });
+    const worker = createGlobSearchWorker(workerEntry, { workerData: options });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort = () => {};
     try {
@@ -217,7 +279,7 @@ class GlobToolInvocation extends BaseToolInvocation<
                   `Glob search exceeded ${timeoutMs / 1000} seconds. Narrow the pattern or path and retry.`,
                 ),
               ),
-            timeoutMs,
+            remainingTimeoutMs,
           );
           signal.addEventListener('abort', onAbort, { once: true });
           if (signal.aborted) onAbort();
@@ -232,38 +294,52 @@ class GlobToolInvocation extends BaseToolInvocation<
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
     try {
-      // Determine which directories to search
-      const searchDirs: string[] = [];
+      const pattern = this.params.pattern;
+      const searchTasks: Array<{ dir: string; branchPattern: string }> = [];
       let searchLocationDescription: string;
 
       if (this.params.path) {
-        // User specified a path — search only that directory
         const searchDirAbs = resolveAndValidatePath(
           this.config,
           this.params.path,
           { allowExternalPaths: true },
         );
-        searchDirs.push(searchDirAbs);
+        searchTasks.push({ dir: searchDirAbs, branchPattern: pattern });
         searchLocationDescription = `within ${searchDirAbs}`;
       } else {
-        // No path specified — search all workspace directories
         const workspaceDirs = this.config
           .getWorkspaceContext()
           .getDirectories();
-        searchDirs.push(...workspaceDirs);
+        const split = splitPathlessGlobBranches(pattern);
+        if (!split) {
+          for (const dir of workspaceDirs) {
+            searchTasks.push({ dir, branchPattern: pattern });
+          }
+        } else {
+          for (const relBranch of split.relativeBranches) {
+            for (const dir of workspaceDirs) {
+              searchTasks.push({ dir, branchPattern: relBranch });
+            }
+          }
+          const fallbackDir = workspaceDirs[0] ?? this.config.getTargetDir();
+          for (const { pattern: absBranch, prefix } of split.absoluteBranches) {
+            const dir =
+              resolveAuthorizedGlobSearchDir(this.config, prefix) ??
+              fallbackDir;
+            searchTasks.push({ dir, branchPattern: absBranch });
+          }
+        }
         searchLocationDescription =
           workspaceDirs.length > 1
             ? `across ${workspaceDirs.length} workspace directories`
             : `in the workspace directory`;
       }
 
-      // Collect entries from all search directories
-      const pattern = this.params.pattern;
       const allFilteredEntries: GlobPath[] = [];
       const seenPaths = new Set<string>();
       let hitCollectionLimit = false;
 
-      for (const searchDir of searchDirs) {
+      for (const { dir, branchPattern } of searchTasks) {
         const remainingEntries =
           MAX_GLOB_COLLECTED_ENTRIES - allFilteredEntries.length;
         if (remainingEntries <= 0) {
@@ -271,8 +347,8 @@ class GlobToolInvocation extends BaseToolInvocation<
           break;
         }
         const { entries, hitLimit } = await this.globInDirectory(
-          searchDir,
-          pattern,
+          dir,
+          branchPattern,
           signal,
           remainingEntries,
         );
@@ -288,11 +364,15 @@ class GlobToolInvocation extends BaseToolInvocation<
       }
 
       const filteredEntries = allFilteredEntries;
+      const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 
       if (!filteredEntries || filteredEntries.length === 0) {
         return {
           llmContent: `No files found matching pattern "${this.params.pattern}" ${searchLocationDescription}`,
           returnDisplay: `No files found`,
+          ...(codeMode && {
+            codeModeData: { paths: [], truncated: hitCollectionLimit },
+          }),
         };
       }
 
@@ -342,6 +422,9 @@ class GlobToolInvocation extends BaseToolInvocation<
         llmContent: resultMessage,
         returnDisplay: `${hitCollectionLimit ? 'Found at least' : 'Found'} ${totalFileCount} matching file(s)${truncated ? ' (truncated)' : ''}`,
         resultFilePaths: sortedAbsolutePaths,
+        ...(codeMode && {
+          codeModeData: { paths: sortedAbsolutePaths, truncated },
+        }),
         // The certified count covers the collected set, not the display
         // slice — containment consumers must check this, never the slice.
         collectedFilePaths: sortedEntries.map((entry) => entry.fullpath()),
@@ -383,6 +466,7 @@ class GlobToolInvocation extends BaseToolInvocation<
  */
 export class GlobTool extends BaseDeclarativeTool<GlobToolParams, ToolResult> {
   static readonly Name = ToolNames.GLOB;
+  override readonly codeModeResultKind = 'paths';
 
   constructor(
     private config: Config,

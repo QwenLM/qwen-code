@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { goalTurnContext } from '../goals/goal-turn-context.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
 import {
@@ -70,11 +71,13 @@ vi.mock('../utils/github-prs.js', async (importOriginal) => ({
   fetchAttributionRepoKeys: vi.fn(),
   fetchCurrentBranchName: vi.fn(),
   fetchCurrentBranchPullRequest: vi.fn(),
+  fetchPullRequestsForHead: vi.fn(),
 }));
 
 import { isCommandAllowed, stripShellWrapper } from '../utils/shell-utils.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
+  SHELL_LEFTOVERS_STOPPED_NOTICE,
   SHELL_PR_BINDING_DIRECTORY_NOTICE,
   SHELL_RECORD_ARTIFACT_REMINDER,
   ShellTool,
@@ -82,11 +85,13 @@ import {
   type ShellToolParams,
 } from './shell.js';
 import { detectBlockedSleepPattern } from './shell.js';
+import { ToolNames } from './tool-names.js';
 import { upsertSessionPrs } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
   fetchCurrentBranchName,
   fetchCurrentBranchPullRequest,
+  fetchPullRequestsForHead,
 } from '../utils/github-prs.js';
 import { ApprovalMode, type Config } from '../config/config.js';
 import {
@@ -178,9 +183,15 @@ describe('ShellTool', () => {
   };
   /** What `mockConfig.getBackgroundShellRegistry()` returns. */
   let registry: Record<
-    'register' | 'get' | 'getAll' | 'cancel' | 'complete' | 'fail',
+    | 'register'
+    | 'get'
+    | 'getAll'
+    | 'cancel'
+    | 'complete'
+    | 'fail'
+    | 'registerPendingExitSettler',
     Mock
-  >;
+  > & { hasNotificationCallback: boolean };
 
   /** The entry the run registered with the background registry. */
   const registeredEntry = () => registry.register.mock.calls[0][0];
@@ -347,12 +358,23 @@ describe('ShellTool', () => {
       recordWrite: vi.fn(),
     };
     registry = {
+      hasNotificationCallback: true,
       register: vi.fn(),
       get: vi.fn(),
       getAll: vi.fn().mockReturnValue([]),
       cancel: vi.fn(),
       complete: vi.fn(),
       fail: vi.fn(),
+      registerPendingExitSettler: vi.fn(
+        (_shellId: string, settle: () => void) => {
+          let settled = false;
+          return () => {
+            if (settled) return;
+            settled = true;
+            settle();
+          };
+        },
+      ),
     };
 
     mockConfig = {
@@ -360,6 +382,7 @@ describe('ShellTool', () => {
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
       getPermissionsDeny: vi.fn().mockReturnValue([]),
+      getDisabledTools: vi.fn().mockReturnValue(new Set()),
       getDebugMode: vi.fn().mockReturnValue(false),
       isRecordArtifactEnabled: vi.fn().mockReturnValue(true),
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
@@ -371,7 +394,9 @@ describe('ShellTool', () => {
         getUserSkillsDirs: vi.fn().mockReturnValue(['/test/dir/.qwen/skills']),
         getProjectTempDir: vi.fn().mockReturnValue(outputDirectory),
         getProjectDir: vi.fn().mockReturnValue('/test/proj'),
+        getWorkflowRunsDir: vi.fn().mockReturnValue('/test/proj/workflows'),
       },
+      getPlansDir: vi.fn().mockReturnValue('/test/plans'),
       getTruncateToolOutputThreshold: vi.fn().mockReturnValue(0),
       getTruncateToolOutputLines: vi.fn().mockReturnValue(0),
       isTruncateToolOutputThresholdExplicit: vi.fn().mockReturnValue(false),
@@ -379,6 +404,9 @@ describe('ShellTool', () => {
       getLlmClient: vi.fn(),
       getFileSystemService: vi.fn().mockReturnValue(mockFileSystemService),
       getFileHistoryService: vi.fn().mockReturnValue(mockFileHistoryService),
+      getCommitAttributionService: vi
+        .fn()
+        .mockReturnValue(new CommitAttributionService()),
       getFileReadCache: vi.fn().mockReturnValue(mockFileReadCache),
       getFileReadCacheDisabled: vi.fn().mockReturnValue(false),
       getModel: vi.fn().mockReturnValue('qwen3-coder-plus'),
@@ -451,9 +479,6 @@ describe('ShellTool', () => {
         }),
       };
     });
-
-    // Ensure attribution singleton is clean between tests
-    CommitAttributionService.resetInstance();
   });
 
   it('exposes the accepted timeout range in its schema', () => {
@@ -577,6 +602,7 @@ describe('ShellTool', () => {
     );
     const fetchCurrentBranchNameMock = vi.mocked(fetchCurrentBranchName);
     const fetchAttributionRepoKeysMock = vi.mocked(fetchAttributionRepoKeys);
+    const fetchPullRequestsForHeadMock = vi.mocked(fetchPullRequestsForHead);
     const upsertSessionPrsMock = vi.mocked(upsertSessionPrs);
 
     beforeEach(() => {
@@ -615,6 +641,14 @@ describe('ShellTool', () => {
           ...branchPr(number),
           headRefName: 'main',
           ...pr,
+        });
+
+    const mockCreatedHeadPr = (number: number, headRefName: string) =>
+      fetchPullRequestsForHeadMock
+        .mockResolvedValueOnce({ status: 'ok', prs: [] })
+        .mockResolvedValueOnce({
+          status: 'ok',
+          prs: [{ ...prRecord(number), state: 'open', headRefName }],
         });
 
     /** The sidecar record for PR `number` (o/r, open). */
@@ -943,8 +977,8 @@ describe('ShellTool', () => {
       );
       fetchCurrentBranchPullRequestMock
         .mockResolvedValueOnce({ status: 'none' })
-        .mockResolvedValueOnce({ status: 'none' })
-        .mockResolvedValueOnce({ ...branchPr(77), headRefName: 'main' });
+        .mockResolvedValueOnce({ status: 'none' });
+      mockCreatedHeadPr(77, 'main');
 
       await runShell(
         'cd /other/checkout && gh pr create --repo o/r --head main --title t --body b',
@@ -967,8 +1001,8 @@ describe('ShellTool', () => {
         );
         fetchCurrentBranchPullRequestMock
           .mockResolvedValueOnce({ status: 'none' })
-          .mockResolvedValueOnce({ status: 'none' })
-          .mockResolvedValueOnce({ ...branchPr(77), headRefName: 'main' });
+          .mockResolvedValueOnce({ status: 'none' });
+        mockCreatedHeadPr(77, 'main');
 
         await runShell(
           `cd /other/checkout && gh pr create ${repoArg} --head main --title t --body b`,
@@ -1303,7 +1337,10 @@ describe('ShellTool', () => {
 
       it('keeps a quoted title containing parentheses from blocking resolution', async () => {
         // The qwen-code-x4 incident shape: `fix(managed-agent)` in the title.
-        mockCreatedPr(77);
+        fetchCurrentBranchPullRequestMock.mockResolvedValueOnce({
+          status: 'none',
+        });
+        mockCreatedHeadPr(77, 'fix/x');
         await runShell(
           'cd /test/dir/.qwen/worktrees/fix-16712 && gh pr create --repo o/r --base main --head fix/x --title "fix(managed-agent): dedupe the probe case labels" --body-file /tmp/body.md 2>&1 | tail -5',
           PR_77,
@@ -2387,6 +2424,32 @@ describe('ShellTool', () => {
       expect(overCapError).not.toContain('add a trailing comment like');
     });
 
+    it('should omit the Monitor suggestion when Monitor is disabled', async () => {
+      (mockConfig.getDisabledTools as Mock).mockReturnValue(
+        new Set([ToolNames.MONITOR]),
+      );
+
+      const standaloneError = validate('sleep 30');
+      expect(standaloneError).toContain('is_background: true');
+      expect(standaloneError).not.toContain('Monitor');
+
+      const overCapError = validate(
+        'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+      );
+      expect(overCapError).toContain('is_background: true');
+      expect(overCapError).not.toContain('Monitor');
+    });
+
+    it('should suggest Monitor when Monitor is available', async () => {
+      expect(validate('sleep 30')).toContain('use the Monitor tool');
+
+      expect(
+        validate(
+          'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+        ),
+      ).toContain('or Monitor');
+    });
+
     it('should allow sleep with a valid intentional sleep comment', async () => {
       expect(
         validate('sleep 5 # intentional-sleep: wait for MCP rate limit reset'),
@@ -2579,7 +2642,7 @@ describe('ShellTool', () => {
       // Stub the attribution singleton so the commit has one AI-touched file
       // (the mocked `crypto` breaks the real recordEdit's hashing), then make
       // the note payload build throw so the catch branch warns.
-      const attributionService = CommitAttributionService.getInstance();
+      const attributionService = mockConfig.getCommitAttributionService();
       vi.spyOn(attributionService, 'hasAttributions').mockReturnValue(true);
       vi.spyOn(attributionService, 'matchCommittedFiles').mockReturnValue(
         new Set(['/test/dir/file.txt']),
@@ -2956,7 +3019,7 @@ describe('ShellTool', () => {
       it('logs non-fatal sed attribution and read-cache failures', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         ).mockImplementation(() => {
           throw new Error('attribution failed');
@@ -2984,7 +3047,7 @@ describe('ShellTool', () => {
       it('applies confirmed inline modifications to a simulated sed edit', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         const recordEditSpy = vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         );
 
@@ -3203,6 +3266,15 @@ describe('ShellTool', () => {
       expectText(result.llmContent, [entry.shellId, entry.outputPath]);
     });
 
+    it('keeps Goal waiting instead of suggesting a plain reply', async () => {
+      const permit = { goalId: 'g', revision: 1, turnId: 't' };
+      const { llmContent } = await goalTurnContext.run(permit, () =>
+        runBg('npm test'),
+      );
+      const waiting = `update_goal with status="waiting", task_id="${registeredEntry().shellId}"`;
+      const hints = [waiting, 'Background tasks dialog'];
+      expectText(llmContent, hints, ['end your turn']);
+    });
     it('settles a background entry as completed when the process exits cleanly', async () => {
       const entry = await runBgToExit('true');
 
@@ -3224,6 +3296,7 @@ describe('ShellTool', () => {
         entry.shellId,
         'spawn ENOENT',
         expect.any(Number),
+        { exitCode: null, signal: null },
       );
       expect(registry.complete).not.toHaveBeenCalled();
     });
@@ -3237,6 +3310,7 @@ describe('ShellTool', () => {
         entry.shellId,
         expect.stringContaining('exited with code 1'),
         expect.any(Number),
+        { exitCode: 1, signal: null },
       );
       expect(registry.complete).not.toHaveBeenCalled();
     });
@@ -3468,6 +3542,20 @@ describe('ShellTool', () => {
       expect(passedSignal.aborted).toBe(false);
     });
 
+    it('forwards description and toolUseId from setCallId into direct background registration', async () => {
+      const invocation = build('npm run watch', {
+        is_background: true,
+        description: '  Capture review-pr completion (stage 1)  ',
+      });
+      (invocation as ShellToolInvocation).setCallId('call_bg_direct');
+      await invocation.execute(mockAbortSignal);
+
+      expect(registeredEntry()).toMatchObject({
+        description: 'Capture review-pr completion (stage 1)',
+        toolUseId: 'call_bg_direct',
+      });
+    });
+
     it('should not add ampersand when is_background is false', async () => {
       await runFg('npm test', { pid: 54321 });
 
@@ -3500,6 +3588,35 @@ describe('ShellTool', () => {
       const result = await runFg('npm test', { output: 'done', exitCode: 0 });
 
       expect(result.interruptedBeforeCompletion).toBeUndefined();
+    });
+
+    it('identifies a rewritten command that started before cancellation', async () => {
+      const command = 'npm run check';
+      const invocation = build(command) as ShellToolInvocation;
+      const result = await settle(
+        invocation.execute(
+          mockAbortSignal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { originalCommand: 'npm test' },
+        ),
+        { output: 'start', exitCode: null, signal: 15, aborted: true },
+      );
+
+      expectText(
+        result.llmContent,
+        [
+          `Executed Command: ${JSON.stringify(command)}`,
+          'Command was cancelled by user before it could complete.',
+          'Below is the output before it was cancelled:\nstart',
+        ],
+        ['npm test'],
+      );
+      expect(result.interruptedBeforeCompletion).toBe(true);
     });
 
     it('preserves shell wrapper environment and flags during foreground execution', async () => {
@@ -3600,7 +3717,6 @@ describe('ShellTool', () => {
 
       expect(result.llmContent).toBe(
         [
-          'Command: node probe.cjs',
           'Directory: (root)',
           'Output (stdout and stderr combined): EXPECTED_FAILURE',
           'Execution Error: (none)',
@@ -3608,6 +3724,32 @@ describe('ShellTool', () => {
           'Signal: (none)',
           'Process Group PGID: 12345',
         ].join('\n'),
+      );
+      expect(result.error?.message).toBe(result.llmContent);
+    });
+
+    it('does not spend the output budget on a long foreground command', async () => {
+      const command = `node probe.cjs ${'x'.repeat(1000)}`;
+      setExplicitThreshold(250);
+      const result = await runFg(command, { output: 'short output' });
+
+      expectText(
+        result.llmContent,
+        ['Output (stdout and stderr combined): short output', 'Exit Code: 0'],
+        [command, 'truncated'],
+      );
+      expect(result.persistedOutputFiles).toBeUndefined();
+      expect(shellResultText(result.returnDisplay)).toBe('short output');
+    });
+
+    it('keeps the command in the debug display only', async () => {
+      vi.mocked(mockConfig.getDebugMode).mockReturnValue(true);
+      const command = 'pwd';
+      const result = await runFg(command, { output: 'probe output' });
+
+      expect(result.llmContent).not.toContain(command);
+      expect(shellResultText(result.returnDisplay)).toBe(
+        `Command: ${command}\n${result.llmContent}`,
       );
     });
 
@@ -4245,6 +4387,24 @@ describe('ShellTool', () => {
           ['large-script-source'],
         );
         expect(String(result.llmContent).length).toBeLessThan(1000);
+        const receipt = String(result.llmContent);
+        expect(result.projectCodeModeShell?.(receipt)).toMatchObject({
+          output: 'diagnostic output',
+          exit_code: exitCode,
+        });
+        expect(
+          result.projectCodeModeShell?.(receipt + '\n\nHook advice'),
+        ).toMatchObject({
+          output: 'diagnostic output',
+          notices: expect.arrayContaining(['Hook advice']),
+        });
+        expect(
+          result.projectCodeModeShell?.('A shorter summary'),
+        ).toMatchObject({
+          output: '',
+          notices: ['A shorter summary'],
+          truncated: true,
+        });
         if (exitCode !== 0) {
           expectText(
             result.error?.message,
@@ -4254,6 +4414,27 @@ describe('ShellTool', () => {
         }
       },
     );
+
+    it('keeps runner capture guidance separate from identical process output in Code Mode', async () => {
+      const notice = '[Output exceeded the maximum captured size]';
+      const promise = runWithToolCallSource({ kind: 'code_mode' }, () =>
+        build('printf result').execute(mockAbortSignal),
+      );
+      resolveShellExecution({
+        output: `${notice}\n\n${notice}`,
+        capturePreview: { output: notice, notice },
+        outputCaptureLimitExceeded: true,
+        exitCode: 0,
+      });
+      const result = await promise;
+      expect(
+        result.projectCodeModeShell?.(String(result.llmContent)),
+      ).toMatchObject({
+        output: notice,
+        notices: expect.arrayContaining([notice]),
+        truncated: true,
+      });
+    });
 
     it.each(['failed output', ''])(
       'reports a foreground non-zero exit with output %j as a tool error',
@@ -4509,6 +4690,19 @@ describe('ShellTool', () => {
         }
       });
 
+      it('tells the model when leftover processes were stopped', async () => {
+        const result = await runFg('server & echo started', {
+          output: 'started',
+          exitCode: 0,
+          leftoversStopped: true,
+        });
+        expectText(
+          result.llmContent,
+          ['started', SHELL_LEFTOVERS_STOPPED_NOTICE],
+          [],
+        );
+      });
+
       it('passes an explicit low threshold to output truncation', async () => {
         setExplicitThreshold(10_000);
         const outputFile = '/tmp/qwen-temp/shell-output.txt';
@@ -4723,6 +4917,25 @@ describe('ShellTool', () => {
       expect(result.outputBudgetApplied).toBe(true);
       expect(result.persistedOutputFiles?.length).toBeGreaterThan(0);
       expect(result.llmContent).not.toContain('HOOK_MIDDLE_SENTINEL');
+    });
+
+    it('retains command diagnostics when the nested shell cannot save its full output', async () => {
+      const receipt = 'Truncated output: FATAL (session disk budget exhausted)';
+      await spyTruncation({ content: receipt });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        runFg('large-output-cmd', {
+          output: 'x'.repeat(100_000) + 'FATAL',
+          exitCode: 7,
+        }),
+      );
+      const value = result.projectCodeModeShell?.(String(result.llmContent));
+      expect(value?.output).toMatch(/^x+FATAL$/);
+      expect(value?.output.length).toBeLessThanOrEqual(4_000);
+      expect(value).toMatchObject({
+        exit_code: 7,
+        truncated: true,
+        notices: expect.arrayContaining([receipt]),
+      });
     });
 
     it('retains shell truncation without an artifact and records the persistence decision', async () => {
@@ -5084,8 +5297,16 @@ describe('ShellTool', () => {
         // liveness heuristic became "empty file = dead process", wrong for
         // block-buffering children (Python/ML jobs) whose file stays at 0
         // bytes, which led to duplicate relaunches of running processes.
-        const result = await runBg('python train.py');
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          runBg('python train.py'),
+        );
         const text = String(result.llmContent);
+        const task = registeredEntry();
+        expect(result.projectCodeModeShell?.(text)).toMatchObject({
+          task_id: task.shellId,
+          output_file: task.outputPath,
+          status_file: task.outputPath.replace(/\.output$/, '.status'),
+        });
         expect(text).toContain('status file: ');
         expect(text).toMatch(/status file: .*shell-bg_[0-9a-f]+\.status/);
         expectText(text, [
@@ -5575,7 +5796,7 @@ describe('ShellTool', () => {
       it('should escape generator names with shell metacharacters in double-quoted body', async () => {
         setCoAuthor('Bot $(rm -rf /) "danger" `eval`');
         // The generator name only reaches the attribution when shots > 0.
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           'gh pr create --title "x" --body "Summary"',
@@ -5588,7 +5809,7 @@ describe('ShellTool', () => {
 
       it('should escape single-quoted body containing apostrophes in generator name', async () => {
         setCoAuthor("O'Brien-Bot");
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           "gh pr create --title 'x' --body 'Summary'",
@@ -5638,8 +5859,8 @@ describe('ShellTool', () => {
       });
 
       it('registers a bg_xxx entry on `result.promoted: true` and returns promote-flavored ToolResult', async () => {
-        const promise = build('tail -f /tmp/never.log').execute(
-          mockAbortSignal,
+        const promise = runWithToolCallSource({ kind: 'code_mode' }, () =>
+          build('tail -f /tmp/never.log').execute(mockAbortSignal),
         );
         // Service signals promote: snapshot ready, child still alive.
         resolveShellExecution({
@@ -5655,6 +5876,13 @@ describe('ShellTool', () => {
         // Entry registered with the spawn pid + promote AbortController.
         expect(registry.register).toHaveBeenCalledTimes(1);
         const entry = registeredEntry();
+        expect(
+          result.projectCodeModeShell?.(String(result.llmContent)),
+        ).toMatchObject({
+          task_id: entry.shellId,
+          output_file: entry.outputPath,
+          status_file: entry.outputPath.replace(/\.output$/, '.status'),
+        });
         expect(entry.command).toBe('tail -f /tmp/never.log');
         expect(entry.cwd).toBe('/test/dir');
         expect(entry.status).toBe('running');
@@ -5679,6 +5907,9 @@ describe('ShellTool', () => {
         // included, so the copies cannot drift.
         expectText(result.llmContent, [
           `promoted to background as ${entry.shellId}`,
+          `<task-notification> for ${entry.shellId} will arrive automatically`,
+          'Do not sleep or poll',
+          'end your turn',
           `PID: 99999`,
           '/tasks',
           `task_stop({ task_id: '${entry.shellId}'`,
@@ -5694,6 +5925,37 @@ describe('ShellTool', () => {
         // @tanzhenxin's PR-1 review).
         expect(result.error).toBeUndefined();
         expect(result.keptWhenCancelled).toBeUndefined();
+      });
+
+      it('omits automatic wakeup and TUI hints on headless promotion', async () => {
+        registry.hasNotificationCallback = false;
+        vi.mocked(mockConfig.isInteractive).mockReturnValue(false);
+        const result = await runPromoted('npm test', 54321);
+        expect(result.llmContent).not.toMatch(
+          /task-notification|Background tasks|\/tasks|footer/,
+        );
+        expect(result.llmContent).toContain('task_stop({');
+      });
+      it('forwards description and toolUseId from setCallId when promoting a foreground shell to background', async () => {
+        const invocation = build('npm test', {
+          description: '  Run full unit test suite  ',
+        });
+        (invocation as ShellToolInvocation).setCallId('call_bg_promote');
+        const promise = invocation.execute(mockAbortSignal);
+        resolveShellExecution({
+          pid: 99999,
+          output: 'partial output',
+          exitCode: null,
+          signal: null,
+          aborted: false,
+          promoted: true,
+        });
+        await promise;
+
+        expect(registeredEntry()).toMatchObject({
+          description: 'Run full unit test suite',
+          toolUseId: 'call_bg_promote',
+        });
       });
 
       it('reports the registered id and says why when moved for a user message', async () => {
@@ -5834,7 +6096,10 @@ describe('ShellTool', () => {
         // abort just after the child ended; the race guard refuses, giving
         // `aborted: true, promoted: false`. Unless the promote signal is left
         // out of the timeout discriminator, that reads "Command timed out".
-        const { promise, setPromoteAc } = executeWithPromote(build('sleep 1'));
+        const { promise, setPromoteAc } = runWithToolCallSource(
+          { kind: 'code_mode' },
+          () => executeWithPromote(build('sleep 1')),
+        );
         await Promise.resolve();
         const promoteAc = setPromoteAc.mock.calls[0]?.[0] as
           | AbortController
@@ -5857,6 +6122,12 @@ describe('ShellTool', () => {
           ['Command finished before the background-promote', 'oops too late'],
           ['timed out'],
         );
+        expect(
+          result.projectCodeModeShell?.(String(result.llmContent)),
+        ).toMatchObject({
+          output: 'oops too late\n',
+          notices: [expect.stringContaining('background')],
+        });
         expect(result.returnDisplay).toMatchObject({ outcome: 'completed' });
         // Neither a timeout nor a refused promote is a returned interruption.
         expect(result.interruptedBeforeCompletion).toBeUndefined();
@@ -5921,7 +6192,7 @@ describe('ShellTool', () => {
         expectText(
           result.llmContent,
           [`Status: ${status}.`, 'already exited'],
-          ['Status: running.', 'task_stop({'],
+          ['Status: running.', 'task_stop({', '<task-notification>'],
         );
 
       /** Installs a stream whose 'error' listeners are captured and whose 'finish' never fires. */
@@ -5980,28 +6251,28 @@ describe('ShellTool', () => {
         await runPromoted('cmd', 33333);
         const onSettle = spawnedOnSettle();
         const { shellId } = registeredEntry();
-        const expectFailed = (message: string, endTime: number) =>
-          expect(registry.fail).toHaveBeenCalledWith(shellId, message, endTime);
+        const expectFailed = (info: SettleInfo, message: string) => {
+          const { endTime, exitCode, signal } = info;
+          onSettle(info);
+          const outcome = { exitCode, signal };
+          expect(registry.fail).toHaveBeenLastCalledWith(
+            shellId,
+            message,
+            endTime,
+            outcome,
+          );
+        };
 
-        onSettle({ exitCode: 137, signal: null, endTime: 1 });
-        expectFailed('Exited with code 137', 1);
-
+        expectFailed(settled(1, 137), 'Exited with code 137');
         // Signal-killed (no exitCode).
-        onSettle({ exitCode: null, signal: 15, endTime: 2 });
-        expectFailed('Terminated by signal 15', 2);
-
+        expectFailed(settled(2, null, 15), 'Terminated by signal 15');
         // node-pty can preserve exitCode 0 alongside a non-zero signal.
-        onSettle({ exitCode: 0, signal: 15, endTime: 2.5 });
-        expectFailed('Terminated by signal 15', 2.5);
-
+        expectFailed(settled(2.5, 0, 15), 'Terminated by signal 15');
         // Spawn-side error → fail with err.message.
-        onSettle({
-          exitCode: null,
-          signal: null,
-          error: new Error('ENOENT'),
-          endTime: 3,
-        });
-        expectFailed('ENOENT', 3);
+        expectFailed(
+          { ...settled(3, null), error: new Error('ENOENT') },
+          'ENOENT',
+        );
       });
 
       it('treats a child-process signal string as a failed settle', async () => {
@@ -6012,6 +6283,7 @@ describe('ShellTool', () => {
           registeredEntry().shellId,
           'Terminated by signal SIGTERM',
           3.5,
+          { exitCode: null, signal: 'SIGTERM' },
         );
       });
 
@@ -6061,6 +6333,7 @@ describe('ShellTool', () => {
           registeredEntry().shellId,
           'Exited with code 1',
           1700000000456,
+          { exitCode: 1, signal: null },
         );
         expectExitedCopy(result, 'failed');
       });
@@ -6244,6 +6517,13 @@ describe('ShellTool', () => {
   });
 
   describe('getDefaultPermission and getConfirmationDetails', () => {
+    beforeEach(() => {
+      const realpath = vi
+        .spyOn(fs.realpathSync, 'native')
+        .mockImplementation((filePath) => path.resolve(String(filePath)));
+      onTestFinished(() => realpath.mockRestore());
+    });
+
     const detailsOf = async (
       invocation: ToolInvocation<ShellToolParams, ToolResult>,
     ) =>
@@ -6314,8 +6594,23 @@ describe('ShellTool', () => {
         'asks for backtick env-prefix substitution inside a bash wrapper',
         `FOO=\`whoami\` bash -c 'ls -la'`,
       ],
+      ['asks for a command after a bash wrapper', "bash -c 'ls' && touch x"],
+      ['asks for a command on a line after it', "bash -c 'ls'\ntouch x"],
+      ['asks for an escaped command on the next line', 'ls\n\\touch x'],
+      ['asks for a line after a backslash and a CRLF', 'ls \\\r\ntouch x'],
+      ['asks for a substitution after a lone dollar', 'echo "$ $(touch x)"'],
+      ['asks for an option that touches a heredoc', 'find . -delete<<E\nE'],
+      ['asks for output written by a bash wrapper', "bash -c 'ls' > x"],
+      ['asks for a variable before a bash wrapper', "PATH=. bash -c 'ls'"],
+      ['asks for a shell from the workspace', "./bash -c 'ls'"],
+      ['asks for a script that writes', "bash -c 'ls && touch x'"],
     ])('%s', async (_title, command) => {
       expect(await build(command).getDefaultPermission()).toBe('ask');
+    });
+
+    it('allows a plain bash wrapper around read-only commands', async () => {
+      const invocation = build("bash -c 'ls src | head -5'");
+      expect(await invocation.getDefaultPermission()).toBe('allow');
     });
 
     it('asks for a read-only command only when its directory is outside the workspace', async () => {
@@ -6327,6 +6622,13 @@ describe('ShellTool', () => {
       expect(details.warnings ?? []).toContain(
         'Runs outside the workspace in /test/dir-other',
       );
+    });
+
+    it('asks for a read-only command on a path outside the workspace', async () => {
+      const invocation = build('cat notes.txt && head /test/other/notes.txt');
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect((await detailsOf(invocation)).rootCommand).toBe('head');
+      expect(await build('cat notes.txt').getDefaultPermission()).toBe('allow');
     });
 
     it('should request confirmation for a non-read-only command and return details', async () => {

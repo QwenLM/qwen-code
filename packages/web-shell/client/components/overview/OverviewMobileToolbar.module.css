@@ -1,0 +1,422 @@
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.topRow {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.managedHint {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+}
+
+.searchWrap {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.searchIcon {
+  position: absolute;
+  inset-inline-start: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+
+.searchInput {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  height: auto;
+  padding-block: 8px;
+  padding-inline-start: 34px;
+  padding-inline-end: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--input);
+  background: transparent;
+  color: var(--foreground);
+  font-size: max(16px, calc(16px * var(--web-shell-font-scale, 1)));
+  line-height: 1.35;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.searchInput::placeholder {
+  color: var(--muted-foreground);
+}
+
+.searchInput:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 25%, transparent);
+}
+
+.searchInputWithClear {
+  padding-inline-end: 44px;
+}
+
+.searchClearButton {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.searchClearButton:hover {
+  color: var(--foreground);
+}
+
+.searchClearButton:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.iconActionButton {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  height: auto;
+  padding-inline: 10px;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+}
+
+.filterButtonActive {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, var(--background));
+  color: var(--primary);
+}
+
+.filterBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.resourceElevated,
+.resourceWarning {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-color);
+}
+
+.resourceCritical {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 45%,
+    var(--border)
+  );
+  background: var(--error-bg);
+  color: var(--error-color, var(--destructive));
+}
+
+.quickFilterRow {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.quickFilterRow::-webkit-scrollbar {
+  display: none;
+}
+
+.quickFilterButton {
+  flex: 0 0 auto;
+  min-height: 44px;
+  height: auto;
+  padding-inline: 12px;
+  gap: 5px;
+  white-space: nowrap;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+}
+
+.quickFilterCount {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.sheetContent {
+  max-height: 85dvh;
+  overflow: hidden;
+  padding: 0;
+}
+
+.sheetHandle {
+  width: 36px;
+  height: 4px;
+  margin: 8px auto 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted-foreground) 32%, transparent);
+  flex: 0 0 auto;
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 6px 10px;
+  padding-inline: 16px 12px;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.sheetTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(
+    --web-shell-text-md,
+    calc(16px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.sheetHeaderAction {
+  min-height: 44px;
+  min-width: 44px;
+  height: auto;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+}
+
+.sheetBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.sheetSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  outline: none;
+}
+
+.sheetSectionTitle {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.statusGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.statusOptionButton {
+  min-height: 44px;
+  height: auto;
+  width: 100%;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  white-space: normal;
+  text-align: start;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+}
+
+.statusOptionLabel {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.workspaceList {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  padding: 4px;
+}
+
+.workspaceRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 400;
+  line-height: 1.35;
+}
+
+.workspaceRow:hover {
+  background: var(--muted);
+}
+
+.workspaceLabel {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelControlsStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheetSelect {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  height: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--input);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: max(16px, calc(16px * var(--web-shell-font-scale, 1)));
+  line-height: 1.35;
+  touch-action: manipulation;
+}
+
+.sheetSelect:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.segmentedGroup {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+}
+
+.segmentedButton {
+  min-height: 44px;
+  height: auto;
+  width: 100%;
+  padding: 8px 6px;
+  white-space: normal;
+  text-align: center;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+}
+
+.sheetActionButton {
+  min-height: 44px;
+  height: auto;
+  width: 100%;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+}
+
+.sheetFooter {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--border);
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+  background: var(--popover);
+}
+
+.sheetApplyButton {
+  min-height: 44px;
+  height: auto;
+  width: 100%;
+  touch-action: manipulation;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+}

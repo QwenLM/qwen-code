@@ -12,6 +12,7 @@ import {
 } from './types.js';
 import type { HookSystem } from './hookSystem.js';
 import { runLogger } from '../utils/runLogger.js';
+import { setSkillHookGuard } from './skillHookGuard.js';
 
 /**
  * Register per-agent frontmatter hooks as session-scoped hooks.
@@ -36,6 +37,7 @@ export function registerFrontmatterHooks(
   hooks: Record<string, unknown>,
   isAgent: boolean,
   fromSkill: boolean = false,
+  skillGuard?: { wait(event: HookEventName): Promise<void>; assert(): void },
 ): void {
   let registeredCount = 0;
 
@@ -77,6 +79,10 @@ export function registerFrontmatterHooks(
       }
 
       for (let hookConfig of matcher.hooks as HookConfig[]) {
+        if (skillGuard) {
+          hookConfig = { ...hookConfig };
+          setSkillHookGuard(hookConfig, skillGuard);
+        }
         // `once` is only honored for skill frontmatter; strip it for agents.
         // Clone to avoid mutating the shared frontmatter parse result.
         if (!fromSkill && 'once' in hookConfig) {

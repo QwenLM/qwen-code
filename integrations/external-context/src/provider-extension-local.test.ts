@@ -541,6 +541,11 @@ describe('local provider extension example', () => {
               https_proxy: undefined,
               all_proxy: undefined,
               no_proxy: undefined,
+              // This case pins the provider's own proxy validation. A runner
+              // that exports NODE_USE_ENV_PROXY would otherwise make node
+              // build its global agent from the deliberately invalid
+              // HTTP_PROXY and crash at startup, before the provider runs.
+              NODE_USE_ENV_PROXY: undefined,
               PROVIDER_CONTEXT_BASE_URL: baseUrl,
               PROVIDER_CONTEXT_TOKEN: token,
               HTTP_PROXY: httpProxy,

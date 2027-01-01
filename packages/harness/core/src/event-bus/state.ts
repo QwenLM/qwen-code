@@ -7,7 +7,6 @@
 import type { SessionContextReason } from '../attachments/models/session-context-attachment.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 import type { Config } from '../config/config.js';
-import type { TaskRunStatsAccumulator } from '../core/task-run-stats.js';
 import type { AgentLifecycleState } from '../core/agent-lifecycle-state.js';
 import type { CacheSafeQuerySnapshot } from '../core/cache-safe-query-snapshot.js';
 import type { CompressionRequestModel } from '../core/compact-request-resolver.js';
@@ -37,7 +36,10 @@ import type { Model } from '../provider/model/model.js';
 import type { ModelSelection } from '../provider/model/modelSelection.js';
 import type { ModelStreamTool } from '../provider/modelStreamRequest.js';
 import type { BusinessInfo } from '../qoder/business-info.js';
-import type { TaskTrigger } from '../core/task-trigger.js';
+import type { TaskTrigger } from '../input/prompt-event.js';
+import type { createCompressionTelemetryContext } from '../compression-v2/compaction-observation.js';
+import type { TaskTelemetryAccumulator } from '../core/task-telemetry-accumulator.js';
+import type { QueryStatistics } from '../core/query-statistics.js';
 import type { ToolExecutionSummary } from '../tool-executor/index.js';
 import type { QueryLifecycle, ToolUseContext } from '../tools/tool-types.js';
 import type { LlmFailureKind, LlmOutcome, RequestReason } from './events.js';
@@ -61,12 +63,17 @@ export interface QueryInput {
   readonly promptText: string;
   readonly startTime: number;
   readonly turn: QueryTurn;
-  readonly taskRunStats: TaskRunStatsAccumulator;
+  readonly taskTelemetry: TaskTelemetryAccumulator;
+  readonly queryStatistics: QueryStatistics;
   readonly queryEndState: QueryEndNotificationState;
+  readonly compressionTelemetry: ReturnType<
+    typeof createCompressionTelemetryContext
+  >;
+
   readonly toolAgentContext: AgentLoopContext;
   readonly selectInput: ModelPolicySelectContext;
   readonly startupMemoryPrefix: readonly Message[];
-  /** Binds session, request set, business and request context for handler work. */
+  /** Binds session, request set, business and trace context for handler work. */
   readonly runInContext: <T>(fn: () => T) => T;
 }
 
@@ -84,7 +91,6 @@ export interface QueryModelState {
   contextWindow?: number;
   contextWindowSelection?: CacheSafeQuerySnapshot['contextWindowSelection'];
   readonly initialThinkingBudget?: number;
-  readonly initialMaxOutputTokens?: number;
 }
 
 /** Facts fixed when the request is assembled; tools of this round use them. */
@@ -129,7 +135,6 @@ export interface ModelResult {
   dispatchedToolUseBlocks: ModelToolUseBlock[];
   responseText: string;
   malformedToolUse: boolean;
-  nextMaxOutputTokens?: number;
   /** complete / interrupted: the split response; failed: dispatched tool parts. */
   assistantMessages: AssistantMessage[];
   iterationHadThought: boolean;
@@ -187,6 +192,11 @@ export interface QueryControl {
   readonly toolSignal: AbortSignal;
   /** Cleanups run by Conversation when the query finishes. */
   readonly queryLifecycle: QueryLifecycle;
+  /**
+   * Waits until the query consumer has received and finished processing every
+   * `query.output` published before this call (or the query closes/aborts).
+   */
+  drainOutputs?: () => Promise<void>;
 }
 
 /** The settled response the tool continuation still needs. */
@@ -225,6 +235,8 @@ export interface ConversationFlow {
   failure?: { error: unknown };
   finishing: boolean;
   businessFinishStarted: boolean;
+  loopIterationReported: boolean;
+
   settled?: SettledRound;
   afterTools?: ToolContinuation;
 }
@@ -263,6 +275,12 @@ export interface QueryStateStore {
   create(input: QueryInput, initial: Omit<QueryState, 'input'>): QueryState;
   get(queryId: string): QueryState | undefined;
   delete(queryId: string): void;
+  /**
+   * Drop queries belonging to this session instance. Reopened sessions reuse
+   * the session ID and shared runtime, but own a different Config; a retiring
+   * instance must not remove its successor's active queries.
+   */
+  deleteSession?(sessionId: string, owner: Config): void;
 }
 
 export function createQueryStateStore(): QueryStateStore {
@@ -280,7 +298,22 @@ export function createQueryStateStore(): QueryStateStore {
     delete: (queryId) => {
       states.delete(queryId);
     },
+    deleteSession: (sessionId, owner) => {
+      for (const [queryId, state] of states) {
+        if (state.input.sessionId === sessionId && state.input.config === owner) {
+          states.delete(queryId);
+        }
+      }
+    },
   };
+}
+
+export function isMainQuery(input: QueryInput): boolean {
+  return (
+    !input.params.isSubagent &&
+    input.selectInput.purpose === 'main' &&
+    input.params.preProjectedMessages === undefined
+  );
 }
 
 /** The round an event belongs to, or undefined for a late event. */
@@ -293,4 +326,17 @@ export function currentRound(
     return undefined;
   }
   return round;
+}
+
+/** 取消优先于其他失败分类。 */
+export function isAbortedResult(
+  result: ModelResult,
+  signal: AbortSignal,
+): boolean {
+  return (
+    signal.aborted ||
+    result.failure === 'aborted' ||
+    result.failure === 'aborted_before_request' ||
+    result.interrupted?.failure.kind === 'abort'
+  );
 }

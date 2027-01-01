@@ -179,6 +179,56 @@ describe('projectModelStreamEventForSdk', () => {
     ).toMatchObject({ usage: { input_tokens: 0, output_tokens: 0 } });
   });
 
+  it.each(['true', 'false'])(
+    '流式占比按完整输入量计算且不受 Token 可见性影响：%s',
+    (visible) => {
+      process.env[ENV_EXPOSE_TOKEN_USAGE] = visible;
+      const event: ModelStreamEvent = {
+        type: 'message_delta',
+        delta: { stopReason: 'tool_use' },
+        usage: {
+          inputTokens: 10000,
+          cacheReadInputTokens: 9000,
+          outputTokens: 100,
+        },
+      };
+      expect(
+        projectModelStreamEventForSdk(event, 'request-1', 400000),
+      ).toMatchObject({
+        usage: {
+          context_usage_ratio: 0.025,
+          input_tokens: visible === 'true' ? 10000 : 0,
+          cache_read_input_tokens: visible === 'true' ? 9000 : 0,
+        },
+      });
+      expect(event.usage).not.toHaveProperty('context_usage_ratio');
+    },
+  );
+
+  it.each([
+    [undefined, 400000, undefined],
+    [{ outputTokens: 100 }, 400000, undefined],
+    [{ inputTokens: 10000 }, undefined, undefined],
+    [{ inputTokens: 10000 }, 0, undefined],
+    [{ inputTokens: 0 }, 400000, 0],
+  ])('缺少输入量或有效窗口不伪造占比：%j / %s', (usage, window, ratio) => {
+    const projected = projectModelStreamEventForSdk(
+      {
+        type: 'message_delta',
+        delta: { stopReason: 'end_turn' },
+        usage,
+      },
+      'request-1',
+      window,
+    );
+    expect(projected).toHaveProperty('type', 'message_delta');
+    if (projected.type !== 'message_delta')
+      throw new Error('Expected message_delta');
+    if (ratio === undefined)
+      expect(projected.usage).not.toHaveProperty('context_usage_ratio');
+    else expect(projected.usage).toHaveProperty('context_usage_ratio', ratio);
+  });
+
   it('在块出口转换思考元数据并保留密文、原始下标和工具身份', () => {
     const reasoning: ModelReasoningMetadata = {
       id: 'reasoning-1',
@@ -564,6 +614,39 @@ describe('splitAssistantForSdk', () => {
       expect(calls[0]).not.toHaveProperty('inputJson');
     },
   );
+
+  it('forwardSubagentText 开启后只外发子 Agent 的 thinking、redacted_thinking、text 与 tool_use 块', () => {
+    const assistant = makeAssistant();
+    assistant.parent_tool_use_id = 'parent-call';
+    assistant.message = {
+      ...assistant.message,
+      content: [
+        { type: 'thinking', thinking: '思考', signature: 'sig' },
+        { type: 'redacted_thinking', data: 'opaque' },
+        { type: 'text', text: '正文' },
+        { type: 'tool_use', id: 'first', name: 'Read', input: {} },
+        { type: 'server_tool_use', id: 'srv-1', name: 'web_search', input: {} } as never,
+      ],
+    };
+    const blockTypes = (events: ReturnType<typeof splitAssistantForSdk>) =>
+      events.map((event) => event.message.content[0]?.type);
+
+    expect(blockTypes(splitAssistantForSdk(assistant, 'session'))).toEqual([
+      'tool_use',
+    ]);
+
+    const forwarded = splitAssistantForSdk(assistant, 'session', true);
+    expect(blockTypes(forwarded)).toEqual([
+      'thinking',
+      'redacted_thinking',
+      'text',
+      'tool_use',
+    ]);
+    expect(
+      forwarded.every((event) => event.parent_tool_use_id === 'parent-call'),
+    ).toBe(true);
+    expect(new Set(forwarded.map((event) => event.uuid)).size).toBe(4);
+  });
 
   it('preserves the compaction replay marker on every split block without changing history', () => {
     const assistant = makeAssistant();

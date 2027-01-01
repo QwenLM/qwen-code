@@ -173,6 +173,27 @@ describe('buildResponsesStreamReq', () => {
     expect(buildResponsesStreamReq(req({}))).not.toHaveProperty('instructions');
   });
 
+  it('developer 模式只移动开头的系统提示，保留对话中的系统消息顺序', () => {
+    const body = buildResponsesStreamReq(
+      req({
+        messages: [
+          { role: 'system', content: 'first' },
+          { role: 'system', content: 'second' },
+          { role: 'user', content: 'q' },
+          { role: 'system', content: 'later' },
+        ],
+      }),
+      'developer',
+    );
+    expect(body).not.toHaveProperty('instructions');
+    expect(body.input).toEqual([
+      { type: 'message', role: 'developer', content: 'first\n\nsecond' },
+      { type: 'message', role: 'user', content: 'q' },
+      { type: 'message', role: 'system', content: 'later' },
+    ]);
+    expect(buildResponsesStreamReq(req({}), 'developer').input).toEqual([]);
+  });
+
   it('cacheKey 投影为 prompt_cache_key，缺省不落键', () => {
     expect(
       buildResponsesStreamReq({ ...req({}), cacheKey: 'session-1' }),

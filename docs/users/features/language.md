@@ -18,7 +18,7 @@ This is the CLI’s UI localization layer (i18n/l10n): it controls the language 
 
 ### Web Shell and Desktop
 
-The Web Shell (including Qwen Code Desktop) reads the same `general.language` setting. Built-in UI catalogs are `en`, `zh-CN`, and `ru`. Custom packs in `~/.qwen/locales/` apply to the CLI only; they are not loaded by the Web Shell.
+The Web Shell (including Qwen Code Desktop) reads the same `general.language` setting. Built-in UI catalogs are `en`, `zh-CN`, `zh-TW`, `ru`, and `ar`; Arabic renders right-to-left, and keys it does not cover fall back to English. Custom packs in `~/.qwen/locales/` apply to the CLI only; they are not loaded by the Web Shell.
 
 ### Setting the UI Language
 
@@ -30,8 +30,10 @@ Use the `/language ui` command:
 /language ui ru-RU    # Russian
 /language ui de-DE    # German
 /language ui ja-JP    # Japanese
+/language ui ko-KR    # Korean
 /language ui pt-BR    # Portuguese (Brazil)
 /language ui fr-FR    # French
+/language ui es-ES    # Spanish
 /language ui ca-ES    # Catalan
 ```
 
@@ -43,8 +45,10 @@ Aliases are also supported:
 /language ui ru       # Russian
 /language ui de       # German
 /language ui ja       # Japanese
+/language ui ko       # Korean
 /language ui pt       # Portuguese
 /language ui fr       # French
+/language ui es       # Spanish
 /language ui ca       # Catalan
 ```
 
@@ -76,8 +80,10 @@ On first startup, if no `output-language.md` file exists, Qwen Code automaticall
 - System locale `ru` creates a rule for Russian responses
 - System locale `de` creates a rule for German responses
 - System locale `ja` creates a rule for Japanese responses
+- System locale `ko` creates a rule for Korean responses
 - System locale `pt` creates a rule for Portuguese responses
 - System locale `fr` creates a rule for French responses
+- System locale `es` creates a rule for Spanish responses
 - System locale `ca` creates a rule for Catalan responses
 
 ### Manual Setting
@@ -105,7 +111,7 @@ Any language name works. The LLM will be instructed to respond in that language.
 
 ## Display Translation
 
-Display translation leaves the model's language alone and translates what you read. With `general.displayLanguage` set to `zh-CN` (Simplified Chinese) or `en` (English), completed replies and the thoughts you open are shown in that language. This works in the Ink and OpenTUI terminals and in the Web Shell.
+Display translation leaves the model's language alone and translates what you read. With `general.displayLanguage` set to `zh-CN` (Simplified Chinese), `en` (English), `ru` (Russian), `ja` (Japanese) or `ko` (Korean), completed replies and the thoughts you open are shown in that language. This works in the Ink and OpenTUI terminals and in the Web Shell.
 
 ```json
 {
@@ -116,7 +122,7 @@ Display translation leaves the model's language alone and translates what you re
 You can also set **Language: Display Translation** on the **User** tab in `/settings` or in the Web Shell's settings. User and system settings can enable it for new sessions, including sessions in an untrusted workspace.
 
 - **Only the display changes.** The model still works in its own language. The stored conversation, what the model reads in later turns, `/copy` and the Web Shell's copy buttons keep the original.
-- **Some blocks are left as they are.** A block that is already in the target language, or that is only code, is not translated. With English as the target, a block written mostly in Latin script counts as English, so French or German replies are not translated.
+- **Some blocks are left as they are.** A block that is already in the target language, or that is only code, is not translated. With English as the target, a block written mostly in Latin script counts as English, so French or German replies are not translated. With Russian as the target, a block written mostly in Cyrillic script counts as Russian, so Ukrainian or Bulgarian replies are not translated. With Japanese as the target, a block that contains Hiragana or Katakana counts as Japanese. Kanji-only prose stays eligible, because it cannot be told apart from Chinese. With Korean as the target, a block written mostly in Hangul counts as Korean.
 - **Translation waits for a block to finish.** A reply block shows its original text while it streams and switches to the translation once it is complete. A thought is translated when you open it, so a thought that stays collapsed costs nothing.
 - **Each translation is a model call.** Every translated block and opened thought costs one call to the [fast model](../configuration/settings.md#fastmodel), or to the session's model when none is set. A fast model without thinking keeps each translation inside the 30 seconds a row may take. A block whose call runs out of time, fails or returns an incomplete translation keeps its original text. A reload or a second Web Shell tab reuses the translations, but a resumed session translates the rows it shows again.
 - **The text goes to the fast model's provider.** Each translated block is sent to the fast model's endpoint. If your fast model uses a different provider than your session model, that provider receives the text.
@@ -146,7 +152,7 @@ This influences auto-detection on first startup (if you haven’t set a UI langu
 
 For UI translations, you can create custom language packs in `~/.qwen/locales/`:
 
-- Example: `~/.qwen/locales/es.js` for Spanish
+- Example: `~/.qwen/locales/it.js` for Italian
 - Example: `~/.qwen/locales/fr.js` for French
 
 User directory takes precedence over built-in translations.
@@ -182,10 +188,10 @@ The `check-i18n` script (run in CI via `npm run check-i18n`) will fail the build
 ### Language Pack Format
 
 ```javascript
-// ~/.qwen/locales/es.js
+// ~/.qwen/locales/it.js
 export default {
-  Hello: 'Hola',
-  Settings: 'Configuracion',
+  Hello: 'Ciao',
+  Settings: 'Impostazioni',
   // ... more translations
 };
 ```

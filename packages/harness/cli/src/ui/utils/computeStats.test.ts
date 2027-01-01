@@ -13,13 +13,13 @@ import {
   computeSessionStats,
 } from './computeStats.js';
 import type {
-  ModelStats,
-  SessionStats,
+  ModelMetrics,
+  SessionMetrics,
 } from '../contexts/SessionContext.js';
 
 describe('calculateErrorRate', () => {
   it('should return 0 if totalRequests is 0', () => {
-    const stats: ModelStats = {
+    const metrics: ModelMetrics = {
       api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 0 },
       tokens: {
         input: 0,
@@ -32,11 +32,11 @@ describe('calculateErrorRate', () => {
       },
       roles: {},
     };
-    expect(calculateErrorRate(stats)).toBe(0);
+    expect(calculateErrorRate(metrics)).toBe(0);
   });
 
   it('should calculate the error rate correctly', () => {
-    const stats: ModelStats = {
+    const metrics: ModelMetrics = {
       api: { totalRequests: 10, totalErrors: 2, totalLatencyMs: 0 },
       tokens: {
         input: 0,
@@ -49,13 +49,13 @@ describe('calculateErrorRate', () => {
       },
       roles: {},
     };
-    expect(calculateErrorRate(stats)).toBe(20);
+    expect(calculateErrorRate(metrics)).toBe(20);
   });
 });
 
 describe('calculateAverageLatency', () => {
   it('should return 0 if totalRequests is 0', () => {
-    const stats: ModelStats = {
+    const metrics: ModelMetrics = {
       api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 1000 },
       tokens: {
         input: 0,
@@ -68,11 +68,11 @@ describe('calculateAverageLatency', () => {
       },
       roles: {},
     };
-    expect(calculateAverageLatency(stats)).toBe(0);
+    expect(calculateAverageLatency(metrics)).toBe(0);
   });
 
   it('should calculate the average latency correctly', () => {
-    const stats: ModelStats = {
+    const metrics: ModelMetrics = {
       api: { totalRequests: 10, totalErrors: 0, totalLatencyMs: 1500 },
       tokens: {
         input: 0,
@@ -85,13 +85,13 @@ describe('calculateAverageLatency', () => {
       },
       roles: {},
     };
-    expect(calculateAverageLatency(stats)).toBe(150);
+    expect(calculateAverageLatency(metrics)).toBe(150);
   });
 });
 
 describe('calculateCacheHitRate', () => {
   it('should return 0 if prompt tokens is 0', () => {
-    const stats: ModelStats = {
+    const metrics: ModelMetrics = {
       api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 0 },
       tokens: {
         input: 0,
@@ -104,11 +104,11 @@ describe('calculateCacheHitRate', () => {
       },
       roles: {},
     };
-    expect(calculateCacheHitRate(stats)).toBe(0);
+    expect(calculateCacheHitRate(metrics)).toBe(0);
   });
 
   it('should calculate the cache hit rate correctly', () => {
-    const stats: ModelStats = {
+    const metrics: ModelMetrics = {
       api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 0 },
       tokens: {
         input: 150,
@@ -121,13 +121,13 @@ describe('calculateCacheHitRate', () => {
       },
       roles: {},
     };
-    expect(calculateCacheHitRate(stats)).toBe(25);
+    expect(calculateCacheHitRate(metrics)).toBe(25);
   });
 });
 
 describe('computeSessionStats', () => {
-  it('should return all zeros for initial empty stats', () => {
-    const stats: SessionStats = {
+  it('should return all zeros for initial empty metrics', () => {
+    const metrics: SessionMetrics = {
       models: {},
       tools: {
         totalCalls: 0,
@@ -143,7 +143,7 @@ describe('computeSessionStats', () => {
       },
     };
 
-    const result = computeSessionStats(stats);
+    const result = computeSessionStats(metrics);
 
     expect(result).toEqual({
       totalApiTime: 0,
@@ -164,7 +164,7 @@ describe('computeSessionStats', () => {
   });
 
   it('should correctly calculate API and tool time percentages', () => {
-    const stats: SessionStats = {
+    const metrics: SessionMetrics = {
       models: {
         'gemini-pro': {
           api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 750 },
@@ -194,7 +194,7 @@ describe('computeSessionStats', () => {
       },
     };
 
-    const result = computeSessionStats(stats);
+    const result = computeSessionStats(metrics);
 
     expect(result.totalApiTime).toBe(750);
     expect(result.totalToolTime).toBe(250);
@@ -204,7 +204,7 @@ describe('computeSessionStats', () => {
   });
 
   it('should correctly calculate cache efficiency', () => {
-    const stats: SessionStats = {
+    const metrics: SessionMetrics = {
       models: {
         'gemini-pro': {
           api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1000 },
@@ -234,13 +234,13 @@ describe('computeSessionStats', () => {
       },
     };
 
-    const result = computeSessionStats(stats);
+    const result = computeSessionStats(metrics);
 
     expect(result.cacheEfficiency).toBeCloseTo(33.33); // 50 / 150
   });
 
   it('should correctly calculate success and agreement rates', () => {
-    const stats: SessionStats = {
+    const metrics: SessionMetrics = {
       models: {},
       tools: {
         totalCalls: 10,
@@ -256,14 +256,14 @@ describe('computeSessionStats', () => {
       },
     };
 
-    const result = computeSessionStats(stats);
+    const result = computeSessionStats(metrics);
 
     expect(result.successRate).toBe(80); // 8 / 10
     expect(result.agreementRate).toBe(60); // 6 / 10
   });
 
   it('should handle division by zero gracefully', () => {
-    const stats: SessionStats = {
+    const metrics: SessionMetrics = {
       models: {},
       tools: {
         totalCalls: 0,
@@ -279,7 +279,7 @@ describe('computeSessionStats', () => {
       },
     };
 
-    const result = computeSessionStats(stats);
+    const result = computeSessionStats(metrics);
 
     expect(result.apiTimePercent).toBe(0);
     expect(result.toolTimePercent).toBe(0);
@@ -289,7 +289,7 @@ describe('computeSessionStats', () => {
   });
 
   it('should correctly include line counts', () => {
-    const stats: SessionStats = {
+    const metrics: SessionMetrics = {
       models: {},
       tools: {
         totalCalls: 0,
@@ -305,7 +305,7 @@ describe('computeSessionStats', () => {
       },
     };
 
-    const result = computeSessionStats(stats);
+    const result = computeSessionStats(metrics);
 
     expect(result.totalLinesAdded).toBe(42);
     expect(result.totalLinesRemoved).toBe(18);

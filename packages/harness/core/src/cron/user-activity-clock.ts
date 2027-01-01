@@ -6,20 +6,24 @@
  */
 
 /**
- * Process-level presence clock injected by the host.
+ * A finer-grained presence clock supplied by the host, returning the epoch millisecond of
+ * the last real user interaction.
  *
- * Turn submission is too coarse for a threshold of minutes. A `/loop` task
- * firing every five minutes means someone reading its output, typing nothing,
- * looks identical to someone who walked away — the submission clock only moves
- * when they send something. The TUI already keeps exactly the clock this needs,
- * updated on every real keypress with automated terminal responses and passive
- * cursor drift excluded.
+ * Turn submission is too coarse for a threshold of minutes. A `/loop` task firing
+ * every five minutes means someone reading its output, typing nothing, looks
+ * identical to someone who walked away — the submission clock only moves when they
+ * send something. The TUI already keeps exactly the clock this needs, updated on
+ * every real keypress in the central input handler with automated terminal
+ * responses and passive cursor drift excluded.
  *
  * Injected rather than imported because that clock lives in the CLI package and
- * core cannot depend on it. Shared across sessions on purpose: a physical
- * keyboard belongs to the process, not to a conversation.
- * `CronManager.getUserIdleDurationMs` reads it first and falls back to that
- * session's own submission time.
+ * core cannot depend on it. Same shape as the loading provider the cron scheduler
+ * already uses.
+ *
+ * Stays process-level while the submission clock it overrides does not: a
+ * physical keyboard belongs to the process, not to a conversation, so sharing it
+ * across sessions is correct here. `CronManager.getUserIdleDurationMs` reads it
+ * first and falls back to that session's own submission time.
  *
  * Hosts without a keyboard — headless, SDK, remote worker — register nothing and
  * keep the submission clock, which for them is the only interaction there is.
@@ -38,9 +42,4 @@ export function registerUserActivityClock(
  */
 export function readUserActivityClock(): number | undefined {
   return userActivityClock?.();
-}
-
-/** Test-only. A test that registers a clock and does not clear it leaks it. */
-export function resetUserActivityClockForTest(): void {
-  userActivityClock = undefined;
 }

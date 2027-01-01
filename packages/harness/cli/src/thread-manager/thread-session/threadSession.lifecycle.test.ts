@@ -5,7 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';import { createTestPermissionManager } from '../../test-utils/permissionManager.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTestPermissionManager } from '../../test-utils/permissionManager.js';
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -18,8 +19,10 @@ import {
   Storage,
   CustomProviderManager,
   ResourceService,
+  TaskRegistry,
   disposeSessionEventQueue,
   enqueueSubagentSdkEvent,
+  runLogger,
   type QueryEvent,
 } from '@qwen-code/core';
 import * as core from '@qwen-code/core';
@@ -28,13 +31,10 @@ import { ThreadSession, type ThreadSessionParams } from './threadSession.js';
 import type { SessionQueryRunner } from './query/sessionQueryRunner.js';
 
 vi.mock('../../config/config.js', () => ({ loadCliConfig: vi.fn() }));
-vi.mock(
-  '../../startup/startupModePolicy.js',
-  async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    waitForNonInteractiveRequestReady: vi.fn().mockResolvedValue(undefined),
-  })
-);
+vi.mock('../../startup/startupModePolicy.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  waitForNonInteractiveRequestReady: vi.fn().mockResolvedValue(undefined),
+}));
 import { loadCliConfig } from '../../config/config.js';
 import * as startupModePolicy from '../../startup/startupModePolicy.js';
 import type { ThreadEvent } from './contract/hostContext.js';
@@ -65,6 +65,20 @@ const lifecycle = ThreadSession.prototype as unknown as {
   retire(): Promise<void>;
 };
 
+it('skips only an active retry delay and only once', () => {
+  const session = new ThreadSession(params());
+  const state = core.createSessionState({ sessionId: session.sessionId });
+  vi.spyOn(session, 'requireConfig').mockReturnValue({
+    getSessionState: () => state,
+  } as core.Config);
+  expect(session.skipRetryDelay()).toEqual({ skipped: false });
+  const skip = vi.fn(() => true);
+  state.registerRetrySkip(skip);
+  expect(session.skipRetryDelay()).toEqual({ skipped: true });
+  expect(session.skipRetryDelay()).toEqual({ skipped: false });
+  expect(skip).toHaveBeenCalledOnce();
+});
+
 it('configures an injected service before resolving a directly created session', async () => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'thread-settings-'));
   const storage = vi.spyOn(Storage, 'getGlobalConfigDir').mockReturnValue(root);
@@ -87,86 +101,60 @@ it('configures an injected service before resolving a directly created session',
   }
 });
 
-describe(
-  'background wake businessId',
-  () => {
-    it(
-      'passes the internal argument into runner options without reading the inbound frame',
-      async () => {
-        const options = params();
-        const session = new ThreadSession(options);
-        const submitMessage = vi.fn<SessionQueryRunner['submitMessage']>(
-          async function* () {
-            yield* [];
-          },
-        );
-        vi.spyOn(
-          session,
-          'getQueryRunner'
-        ).mockResolvedValue({
-          submitMessage,
-        } as never);
-        const internals = session as unknown as {
-          hooks: { ensureStart(): Promise<void> };
-          emitInitMessage(): Promise<void>;
-          requireConfig(): unknown;
-          runTurn(
-            msg: unknown,
-            controller: AbortController,
-            uuid?: string,
-            backgroundWakeBusinessId?: string,
-          ): Promise<unknown>;
-        };
-        vi.spyOn(
-          internals.hooks,
-          'ensureStart'
-        ).mockResolvedValue(undefined);
-        vi.spyOn(
-          internals,
-          'emitInitMessage'
-        ).mockResolvedValue(undefined);
-        vi.spyOn(
-          internals,
-          'requireConfig'
-        ).mockReturnValue({
-          getProcessPermissionManager: () => undefined,
-          getPermissionModeRestriction: () => undefined,
-          getPermissionMode: () => 'default',
-          getGlobalPermissionModeRestriction: () => undefined,
-        });
-        const message = {
-          type: 'user',
-          message: { role: 'user', content: [{ type: 'text', text: 'done' }] },
-          parent_tool_use_id: null,
-          isSynthetic: true,
-          commandMode: 'task-notification',
-          backgroundWakeBusinessId: 'forged',
-        };
-        try {
-          await internals.runTurn(
-            message,
-            new AbortController(),
-            undefined,
-            'B1'
-          );
-          expect(submitMessage.mock.calls[0]?.[1]).toMatchObject({
-            backgroundWakeBusinessId: 'B1',
-          });
-          await internals.runTurn(
-            message,
-            new AbortController()
-          );
-          expect(
-            submitMessage.mock.calls[1]?.[1]?.backgroundWakeBusinessId,
-          ).toBeUndefined();
-        } finally {
-          await options.resourceService.dispose();
-          await options.settingsService.dispose();
-        }
-      }
+describe('background wake businessId', () => {
+  it('passes the internal argument into runner options without reading the inbound frame', async () => {
+    const options = params();
+    const session = new ThreadSession(options);
+    const submitMessage = vi.fn<SessionQueryRunner['submitMessage']>(
+      async function* () {
+        yield* [];
+      },
     );
-  }
-);
+    vi.spyOn(session, 'getQueryRunner').mockResolvedValue({
+      submitMessage,
+    } as never);
+    const internals = session as unknown as {
+      hooks: { ensureStart(): Promise<void> };
+      emitInitMessage(): Promise<void>;
+      requireConfig(): unknown;
+      runTurn(
+        msg: unknown,
+        controller: AbortController,
+        uuid?: string,
+        backgroundWakeBusinessId?: string,
+      ): Promise<unknown>;
+    };
+    vi.spyOn(internals.hooks, 'ensureStart').mockResolvedValue(undefined);
+    vi.spyOn(internals, 'emitInitMessage').mockResolvedValue(undefined);
+    vi.spyOn(internals, 'requireConfig').mockReturnValue({
+      getProcessPermissionManager: () => undefined,
+      getPermissionModeRestriction: () => undefined,
+      getPermissionMode: () => 'default',
+      getGlobalPermissionModeRestriction: () => undefined,
+    });
+    const message = {
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text: 'done' }] },
+      parent_tool_use_id: null,
+      isSynthetic: true,
+      commandMode: 'task-notification',
+      backgroundWakeBusinessId: 'forged',
+    };
+    try {
+      await internals.runTurn(message, new AbortController(), undefined, 'B1');
+      expect(submitMessage.mock.calls[0]?.[1]).toMatchObject({
+        backgroundWakeBusinessId: 'B1',
+      });
+      await internals.runTurn(message, new AbortController());
+      expect(
+        submitMessage.mock.calls[1]?.[1]?.backgroundWakeBusinessId,
+      ).toBeUndefined();
+    } finally {
+      await options.resourceService.dispose();
+      await options.settingsService.dispose();
+    }
+  });
+});
 describe('ThreadSession fork 收尾', () => {
   it('fork 会话把源计划状态复制到本会话；失败只告警不抛出', async () => {
     const resumeData = {
@@ -274,6 +262,82 @@ describe('ThreadSession 恢复准入生命周期', () => {
       }
     },
   );
+
+  it('openSignal 在恢复装配期间中止时同步触发 resumeAbort、关闭半成品并释放恢复读取名额', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'resume-cancel-'));
+    const filePath = path.join(root, 'session.jsonl');
+    const openAbort = new AbortController();
+    const options = params();
+    const disposeConfig = vi.fn(async () => {});
+    try {
+      await fs.writeFile(
+        filePath,
+        `${JSON.stringify({ type: 'active-leaf', sessionId: options.sessionId, leafUuid: null, explicit: true, timestamp: '2026-10-27T00:00:00.000Z' })}\n`,
+      );
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      vi.spyOn(lifecycle, 'start').mockImplementationOnce(async function (
+        this: ThreadSession,
+      ) {
+        Object.assign(this, {
+          config: {
+            dispose: disposeConfig,
+            bindGoalCheckinRuntime: vi.fn(),
+            disposeToolExecution: vi.fn(),
+          },
+        });
+        const resumeAttempt = (
+          this as unknown as {
+            resumeAttempt?: { check(): void };
+            resumeAbort: AbortController;
+          }
+        ).resumeAttempt;
+        const resumeAbort = (
+          this as unknown as {
+            resumeAbort: AbortController;
+          }
+        ).resumeAbort;
+        expect(resumeAttempt).toBeDefined();
+        markStarted();
+        await new Promise<void>((_resolve, reject) => {
+          resumeAbort.signal.addEventListener(
+            'abort',
+            () => {
+              try {
+                resumeAttempt?.check();
+                reject(new Error('expected resumeAttempt.check() to throw'));
+              } catch (error) {
+                reject(error);
+              }
+            },
+            { once: true },
+          );
+        });
+      });
+
+      const creating = ThreadSession.create({
+        ...options,
+        cwd: root,
+        resumeTranscriptPath: filePath,
+        openSignal: openAbort.signal,
+      });
+      await started;
+      openAbort.abort(
+        new DOMException('open_session timed out', 'AbortError'),
+      );
+
+      await expect(creating).rejects.toThrow();
+      expect(disposeConfig).toHaveBeenCalledOnce();
+      const next = await beginResumeRead({});
+      next.finish();
+    } finally {
+      await options.resourceService.dispose();
+      await options.settingsService.dispose();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ThreadSession 资源回收', () => {
@@ -286,6 +350,8 @@ describe('ThreadSession 资源回收', () => {
       Object.assign(this, {
         config: {
           dispose,
+          bindGoalCheckinRuntime: vi.fn(),
+          disposeToolExecution: vi.fn(),
         },
       });
       throw startupError;
@@ -316,7 +382,7 @@ describe('ThreadSession 资源回收', () => {
     const dispose = vi.fn(async () => {});
     const getModelProviderManager = vi.fn();
     Object.assign(session, {
-      config: { dispose, getModelProviderManager },
+      config: { dispose, bindGoalCheckinRuntime: vi.fn(), disposeToolExecution: vi.fn(), getModelProviderManager },
     });
     vi.spyOn(lifecycle, 'interruptTurn').mockResolvedValue();
 
@@ -332,78 +398,111 @@ describe('ThreadSession 资源回收', () => {
   });
 
   it.each([
-    'background', 'cancel', 'pipelines', 'broadcast', 'sessionEnd',
-    'toolUnsubscribe', 'hookUnsubscribe', 'runner', 'transcript', 'config',
-  ])('%s 失败仍执行其余释放；信道阶段失败不抛，退休阶段失败由 close 报告', async (failure) => {
-    const options = params();
-    const session = new ThreadSession(options);
-    const calls: string[] = [];
-    const error = new Error(`${failure} failed`);
-    const step = (name: string) => vi.fn(() => {
-      calls.push(name);
-      if (failure === name) throw error;
-    });
-    const internals = session as unknown as {
-      drainBackgroundWork(): Promise<void>;
-      drainSessionPipelines(): Promise<void>;
-    };
-    vi.spyOn(lifecycle, 'interruptTurn').mockImplementation(async () => {
-      step('interrupt')();
-    });
-    vi.spyOn(internals, 'drainBackgroundWork').mockImplementation(async () => {
-      step('background')();
-    });
-    options.host.requests.memory = {
-      prepare: vi.fn(),
-      refreshMemory: vi.fn(),
-      flushMemory: vi.fn(),
-      flushSkillEvolution: vi.fn(),
-      drain: async () => { step('pipelines')(); },
-    };
-    Object.assign(session, {
-      config: {
-        dispose: step('config'),
-      },
-      commands: {
-        cancelAndDrain: vi.fn(),
-        discardQueuedAndReport: step('discard'),
-        dispose: step('commands'),
-        clear: step('clear'),
-      },
-      transcriptUnsubscribe: step('transcriptUnsubscribe'),
-      scheduler: { cancelAll: step('cancel'), dispose: step('scheduler') },
-      cleanupTaskRegistryBridge: step('taskBridge'),
-      broadcast: { dispose: step('broadcast') },
-      sessionEndCloseout: { run: step('sessionEnd') },
-      unsubscribeToolProgress: step('toolUnsubscribe'),
-      unsubscribeHookEvents: step('hookUnsubscribe'),
-      runner: { dispose: step('runner') },
-      transcriptWriter: { close: step('transcript'), flush: step('flush') },
-    });
+    'background',
+    'toolExecution',
+    'pipelines',
+    'broadcast',
+    'sessionEnd',
+    'toolUnsubscribe',
+    'hookUnsubscribe',
+    'runner',
+    'transcript',
+    'config',
+  ])(
+    '%s 失败仍执行其余释放；信道阶段失败不抛，退休阶段失败由 close 报告',
+    async (failure) => {
+      const options = params();
+      const session = new ThreadSession(options);
+      const calls: string[] = [];
+      const error = new Error(`${failure} failed`);
+      const step = (name: string) =>
+        vi.fn(() => {
+          calls.push(name);
+          if (failure === name) throw error;
+        });
+      const internals = session as unknown as {
+        drainBackgroundWork(): Promise<void>;
+        drainSessionPipelines(): Promise<void>;
+      };
+      vi.spyOn(lifecycle, 'interruptTurn').mockImplementation(async () => {
+        step('interrupt')();
+      });
+      vi.spyOn(internals, 'drainBackgroundWork').mockImplementation(
+        async () => {
+          step('background')();
+        },
+      );
+      options.host.requests.memory = {
+        prepare: vi.fn(),
+        refreshMemory: vi.fn(),
+        flushMemory: vi.fn(),
+        flushSkillEvolution: vi.fn(),
+        drain: async () => {
+          step('pipelines')();
+        },
+      };
+      Object.assign(session, {
+        config: {
+          disposeToolExecution: step('toolExecution'),
+          bindGoalCheckinRuntime: vi.fn(),
+          dispose: step('config'),
+        },
+        commands: {
+          cancelAndDrain: vi.fn(),
+          discardQueuedAndReport: step('discard'),
+          dispose: step('commands'),
+          clear: step('clear'),
+        },
+        transcriptUnsubscribe: step('transcriptUnsubscribe'),
+        cleanupTaskRegistryBridge: step('taskBridge'),
+        broadcast: { dispose: step('broadcast') },
+        sessionEndCloseout: { run: step('sessionEnd') },
+        unsubscribeToolProgress: step('toolUnsubscribe'),
+        unsubscribeHookEvents: step('hookUnsubscribe'),
+        runner: { dispose: step('runner') },
+        transcriptWriter: { close: step('transcript'), flush: step('flush') },
+      });
 
-    const first = session.close();
-    expect(session.close()).toBe(first);
-    const channelStage = ['sessionEnd', 'interrupt', 'discard', 'flush'].includes(
-      failure,
-    );
-    if (channelStage) {
-      await expect(first).resolves.toBeUndefined();
-    } else {
-      await expect(first).rejects.toBe(error);
-      await expect(session.close()).rejects.toBe(error);
-    }
+      const first = session.close();
+      expect(session.close()).toBe(first);
+      const channelStage = [
+        'sessionEnd',
+        'interrupt',
+        'discard',
+        'flush',
+      ].includes(failure);
+      if (channelStage) {
+        await expect(first).resolves.toBeUndefined();
+      } else {
+        await expect(first).rejects.toBe(error);
+        await expect(session.close()).rejects.toBe(error);
+      }
 
-    // 信道阶段在前（interrupt → discard → SessionEnd → flush），退休阶段随后；
-    // 任一阶段失败都不跳过其余释放。
-    expect(calls).toEqual([
-      'interrupt', 'discard', 'sessionEnd', 'flush',
-      'background', 'commands', 'transcriptUnsubscribe', 'cancel', 'scheduler',
-      'taskBridge', 'pipelines', 'broadcast',
-      'toolUnsubscribe', 'hookUnsubscribe', 'runner', 'transcript', 'config', 'clear',
-    ]);
-    await options.resourceService.dispose();
-    await options.settingsService.dispose();
-  });
+      // 信道阶段在前（interrupt → discard → SessionEnd → flush），退休阶段随后；
+      // 任一阶段失败都不跳过其余释放。
+      expect(calls).toEqual([
+        'interrupt',
+        'discard',
+        'sessionEnd',
+        'flush',
+        'background',
+        'commands',
+        'transcriptUnsubscribe',
+        'toolExecution',
+        'taskBridge',
+        'pipelines',
+        'broadcast',
+        'toolUnsubscribe',
+        'hookUnsubscribe',
+        'runner',
+        'transcript',
+        'config',
+        'clear',
+      ]);
+      await options.resourceService.dispose();
+      await options.settingsService.dispose();
+    },
+  );
 
   it('汇总多个退休错误，Config 释放失败也不跳过最后的命令清理', async () => {
     const options = params();
@@ -424,7 +523,9 @@ describe('ThreadSession 资源回收', () => {
       .mockResolvedValue();
     Object.assign(session, {
       config: {
+        disposeToolExecution: vi.fn(),
         dispose: vi.fn().mockRejectedValue(configError),
+        bindGoalCheckinRuntime: vi.fn(),
       },
       commands: {
         discardQueuedAndReport: vi.fn(),
@@ -448,7 +549,9 @@ describe('ThreadSession 资源回收', () => {
     const session = new ThreadSession(options);
     const error = new Error('memory failed');
     let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     const drainDream = vi
       .spyOn(core, 'drainAutoDream')
       .mockImplementation(() => pending);
@@ -467,7 +570,9 @@ describe('ThreadSession 资源回收', () => {
     vi.spyOn(internals, 'drainBackgroundWork').mockResolvedValue();
     Object.assign(session, {
       config: {
+        disposeToolExecution: vi.fn(),
         dispose,
+        bindGoalCheckinRuntime: vi.fn(),
       },
       commands: {
         discardQueuedAndReport: vi.fn(),
@@ -502,7 +607,7 @@ describe('ThreadSession 资源回收', () => {
     vi.spyOn(internals, 'drainBackgroundWork').mockResolvedValue();
     vi.spyOn(internals, 'drainSessionPipelines').mockResolvedValue();
     Object.assign(session, {
-      config: { dispose: vi.fn() },
+      config: { dispose: vi.fn(), bindGoalCheckinRuntime: () => calls.push('checkinDetached'), disposeToolExecution: vi.fn() },
       commands: {
         cancelAndDrain: vi.fn(async () => {
           calls.push('waitTurn');
@@ -525,14 +630,77 @@ describe('ThreadSession 资源回收', () => {
 
     const closed = session.close();
     await vi.waitFor(() => expect(calls).toContain('waitTurn'));
+    expect(calls.slice(0, 2)).toEqual(['checkinDetached', 'waitTurn']);
     expect(calls).not.toContain('transcriptClosed');
 
     finishTurn();
     await closed;
-    expect(calls).toEqual(['waitTurn', 'turnFinished', 'transcriptClosed']);
+    expect(calls).toEqual(['checkinDetached', 'waitTurn', 'turnFinished', 'transcriptClosed']);
     await options.resourceService.dispose();
     await options.settingsService.dispose();
   });
+});
+
+it('print 收尾开始即解除 Goal 检查，即使没有 print 可等待任务', async () => {
+  const options = params();
+  const session = new ThreadSession(options);
+  const bindGoalCheckinRuntime = vi.fn();
+  Object.assign(session, { config: { bindGoalCheckinRuntime } });
+  await session.waitForPrintTasks();
+  expect(bindGoalCheckinRuntime).toHaveBeenCalledWith(undefined);
+  await options.resourceService.dispose();
+  await options.settingsService.dispose();
+});
+
+it('print 收尾遇到后台任务进程树清理未确认时仅记录告警，不将整次会话升级为致命失败', async () => {
+  const registry = new TaskRegistry();
+  registry.register({
+    id: 'b-bash-036',
+    publicId: 'bash-036',
+    sessionId: 'session-036',
+    type: 'local_bash',
+    kind: 'bash',
+    status: 'killed',
+    description: 'watch server logs',
+    startTime: 1_000,
+    endTime: 2_000,
+    notified: true,
+    executionId: 40_036,
+    completionBehavior: 'silent',
+    command: 'tail -f app.log',
+    isBackgrounded: true,
+    output: '',
+    terminationError:
+      'Could not confirm process tree exit after SIGKILL (pid=40036)',
+  });
+  const options: ThreadSessionParams = {
+    ...params(),
+    sessionId: 'session-036',
+    backgroundWindDownPolicy: { waitCeilingMs: 50 },
+  };
+  const session = new ThreadSession(options);
+  const warnSpy = vi.spyOn(runLogger, 'warn');
+  Object.assign(session, {
+    config: { bindGoalCheckinRuntime: vi.fn() },
+    taskRegistryRef: registry,
+  });
+
+  await expect(session.waitForPrintTasks()).resolves.toBeUndefined();
+  expect(warnSpy).toHaveBeenCalledWith(
+    '[thread-session] Background work finished with warnings during print wind-down.',
+    expect.objectContaining({
+      sessionId: 'session-036',
+      warnings: [
+        expect.stringContaining(
+          'bash-036: Could not confirm process tree exit after SIGKILL (pid=40036)',
+        ),
+      ],
+    }),
+  );
+
+  warnSpy.mockRestore();
+  await options.resourceService.dispose();
+  await options.settingsService.dispose();
 });
 
 describe('ThreadSession refreshMemory', () => {
@@ -746,6 +914,7 @@ describe('ThreadSession fork transcript mirror', () => {
       };
       const config = {
         getSessionId: () => 'startup-cleanup',
+        bindGoalCheckinRuntime: vi.fn(),
         setBusinessType: vi.fn(),
         setBusinessModelKey: vi.fn(),
         disposeToolExecution: vi.fn(async () => {}),
@@ -821,9 +990,15 @@ describe('ThreadSession fork transcript mirror', () => {
         });
         if (outcome === 'success') await created;
         else await expect(created).rejects.toBe(failure);
-        expect(config.setBusinessType).toHaveBeenCalledExactlyOnceWith('code_review');
-        expect(config.setBusinessModelKey).toHaveBeenCalledExactlyOnceWith('provider/review-model');
-        expect(vi.mocked(loadCliConfig).mock.lastCall?.[3]?.customProviderManager).toBe(options.customProviderManager);
+        expect(config.setBusinessType).toHaveBeenCalledExactlyOnceWith(
+          'code_review',
+        );
+        expect(config.setBusinessModelKey).toHaveBeenCalledExactlyOnceWith(
+          'provider/review-model',
+        );
+        expect(
+          vi.mocked(loadCliConfig).mock.lastCall?.[3]?.customProviderManager,
+        ).toBe(options.customProviderManager);
         expect(order).toEqual(
           outcome === 'replay-failure'
             ? ['observer', 'replay']
@@ -1014,36 +1189,36 @@ describe('acknowledged session checkpoint', () => {
   });
 });
 
-
 describe('startup hook interrupt wiring', () => {
-  it.each(['interrupt', 'interruptTurn'] as const)('%s cancels startup before waiting for the turn', async (method) => {
-    const options = params();
-    const session = new ThreadSession(options);
-    const calls: string[] = [];
-    Object.assign(session, {
-      hooks: { cancelStart: () => calls.push('startup') },
-      commands: {
-        interrupt: () => { calls.push('turn'); return Promise.resolve({}); },
-        interruptTurn: () => calls.push('turn'),
-      },
-    });
-    if (method === 'interrupt') await session.interrupt({} as never);
-    else session.interruptTurn();
-    expect(calls).toEqual(['startup', 'turn']);
-    await options.resourceService.dispose();
-    await options.settingsService.dispose();
-  });
+  it.each(['interrupt', 'interruptTurn'] as const)(
+    '%s cancels startup before waiting for the turn',
+    async (method) => {
+      const options = params();
+      const session = new ThreadSession(options);
+      const calls: string[] = [];
+      Object.assign(session, {
+        hooks: { cancelStart: () => calls.push('startup') },
+        commands: {
+          interrupt: () => {
+            calls.push('turn');
+            return Promise.resolve({});
+          },
+          interruptTurn: () => calls.push('turn'),
+        },
+      });
+      if (method === 'interrupt') await session.interrupt({} as never);
+      else session.interruptTurn();
+      expect(calls).toEqual(['startup', 'turn']);
+      await options.resourceService.dispose();
+      await options.settingsService.dispose();
+    },
+  );
 });
 
 describe('ThreadSession 后台收尾策略', () => {
   it.each([
     ['未注入时用 core 缺省策略', undefined, 600_000, 10_000],
-    [
-      '宿主注入的策略原样生效',
-      { waitCeilingMs: 3_000 },
-      3_000,
-      undefined,
-    ],
+    ['宿主注入的策略原样生效', { waitCeilingMs: 3_000 }, 3_000, undefined],
   ] as const)('%s', async (_label, policy, waitCeilingMs, boundMs) => {
     const options: ThreadSessionParams = {
       ...params(),
@@ -1051,7 +1226,7 @@ describe('ThreadSession 后台收尾策略', () => {
     };
     const session = new ThreadSession(options);
     Object.assign(session, {
-      taskRegistryRef: { all: () => [] },
+      taskRegistryRef: { all: () => [], getSupersededNotifications: () => [] },
       commands: {
         hasOwnContinuation: () => false,
         drainContinuations: async () => 0,
@@ -1072,7 +1247,6 @@ describe('ThreadSession 后台收尾策略', () => {
   });
 });
 
-
 describe('ThreadSession managed mode admission', () => {
   it.each(['auto', 'yolo'] as const)(
     'checks the latest %s policy after preparation and when queued input executes',
@@ -1087,13 +1261,14 @@ describe('ThreadSession managed mode admission', () => {
         finishPreparation = resolve;
       });
       const ensureStart = vi.fn(() => preparation);
+      const preparePendingSessionTools = vi.fn(async () => {});
       Object.assign(session, {
         config: {
+          preparePendingSessionTools,
+          getProcessPermissionManager: () => undefined,
           getPermissionMode: () => selectedMode,
           getPermissionModeRestriction: (value: core.PermissionMode) =>
-            restricted && value === mode
-              ? reason
-              : undefined,
+            restricted && value === mode ? reason : undefined,
         },
         hooks: { ensureStart, cancelStart: vi.fn() },
       });
@@ -1165,10 +1340,18 @@ describe('ThreadSession managed mode admission', () => {
         expect(session.queuedCommandUuids()).toEqual([]);
 
         selectedMode = 'default';
+        preparePendingSessionTools.mockClear();
         await session.submitMessage({} as never, message(`${mode}-ordinary`));
         await vi.waitFor(() => expect(failures()).toHaveLength(5));
         expect(failures()[4].error).toBe(admitted);
+        expect(preparePendingSessionTools).toHaveBeenCalledExactlyOnceWith(
+          expect.any(AbortSignal),
+          'request',
+        );
         expect(emitInit).toHaveBeenCalledOnce();
+        expect(
+          preparePendingSessionTools.mock.invocationCallOrder[0],
+        ).toBeLessThan(emitInit.mock.invocationCallOrder[0]!);
       } finally {
         finishPreparation();
         await commands.cancelAndDrain();
@@ -1198,12 +1381,22 @@ describe('ThreadSession 诊断 segment 目录', () => {
     }
   });
 
-  it('退休时解除目录绑定', async () => {
+  it('退休时解除目录绑定并仅按本会话作用域回收遗留执行，不触碰进程级 terminateAll', async () => {
     const options = params();
     const clear = vi.spyOn(core.sessionLogger, 'clearSessionProject');
+    const terminateSession = vi
+      .spyOn(core.ExecutionLifecycleService, 'terminateSession')
+      .mockResolvedValue(undefined);
+    const terminateAll = vi
+      .spyOn(core.ExecutionLifecycleService, 'terminateAll')
+      .mockResolvedValue(undefined);
     try {
       const session = new ThreadSession(options);
       await (session as unknown as { retire(): Promise<void> }).retire();
+      expect(terminateSession).toHaveBeenCalledExactlyOnceWith(
+        'startup-cleanup',
+      );
+      expect(terminateAll).not.toHaveBeenCalled();
       expect(clear).toHaveBeenCalledWith('startup-cleanup');
     } finally {
       await options.resourceService.dispose();

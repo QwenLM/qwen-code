@@ -6,7 +6,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 let script: string;
 let selectionScript: string;
@@ -144,7 +144,7 @@ test('generated radio defaults and user edits survive sanitized updates @smoke',
   expect(errors).toEqual([]);
 });
 
-test('generated dropdown rebuilding preserves newer edits and accepts a fresh round @smoke', async ({
+test('generated dropdown rebuilding preserves newer edits and accepts a fresh round', async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -169,7 +169,7 @@ test('generated dropdown rebuilding preserves newer edits and accepts a fresh ro
   expect(errors).toEqual([]);
 });
 
-test('generated radio insertion preserves newer group selections and accepts a fresh round @smoke', async ({
+test('generated radio insertion preserves newer group selections and accepts a fresh round', async ({
   page,
 }) => {
   const errors: string[] = [];

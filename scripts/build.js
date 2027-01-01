@@ -18,12 +18,35 @@
 // limitations under the License.
 
 import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
+
+const MANAGED_TRIGGER_FLAGS = new Set([
+  '--managed',
+  '--managed-host',
+  '--no-java',
+  '--no-web',
+  '--no-bundle',
+  '--verify-java',
+  '--force',
+]);
+
+const cliArgs = process.argv.slice(2);
+const usesManagedBuild = cliArgs.some((arg) => MANAGED_TRIGGER_FLAGS.has(arg));
+let managedBuildModule = null;
+if (usesManagedBuild) {
+  managedBuildModule = await import('./managed-build.js');
+  try {
+    managedBuildModule.parseManagedBuildArgs(cliArgs);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
 
 // Shared with the incremental CI build (scripts/ci-build-cache.mjs), which
 // rebuilds only changed workspaces and so never reaches the rest of this file.
@@ -44,7 +67,21 @@ const preflight = () => {
     root,
     'node_modules/ink/build/frame-controller.d.ts',
   );
-  if (!existsSync(inkFrameController)) {
+  // patches/chokidar+4.0.3.patch adds this call to `_handleDir`, after its
+  // watch attaches. A skipped postinstall leaves 4.0.3 installed without it,
+  // and the lost-add race returns. A regenerated patch that edits this line
+  // fails scripts/tests/package-scripts.test.js until the needle follows.
+  const chokidarPatchNeedle =
+    'if (closer && !initialAdd && !target && !tracked)';
+  const hasChokidarPatch = () =>
+    ['handler.js', 'esm/handler.js'].every((file) => {
+      const handler = join(root, 'node_modules/chokidar', file);
+      return (
+        existsSync(handler) &&
+        readFileSync(handler, 'utf8').includes(chokidarPatchNeedle)
+      );
+    });
+  if (!existsSync(inkFrameController) || !hasChokidarPatch()) {
     execSync('npm run postinstall', { stdio: 'inherit', cwd: root });
     if (!existsSync(inkFrameController)) {
       console.error(
@@ -54,11 +91,40 @@ const preflight = () => {
       );
       process.exit(1);
     }
+    if (!hasChokidarPatch()) {
+      console.error(
+        'build: patches/chokidar+4.0.3.patch is not applied to both module formats.\n' +
+          'Run "npm run postinstall" and resolve what patch-package reports.',
+      );
+      process.exit(1);
+    }
   }
+};
+
+const generateSettingsSchema = () => {
+  // The test-tree workflow generates and checks the schema after bundling.
+  if (process.env.QWEN_CI_TEST_TREE === '1') return;
+  execSync('node --import tsx/esm scripts/generate-settings-schema.ts', {
+    stdio: 'inherit',
+    cwd: root,
+  });
 };
 
 preflight();
 if (process.argv.includes('--preflight')) {
+  process.exit(0);
+}
+
+if (managedBuildModule) {
+  try {
+    managedBuildModule.runManagedBuild(cliArgs, { root });
+    generateSettingsSchema();
+  } catch (error) {
+    console.error(
+      `[managed-build] ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  }
   process.exit(0);
 }
 
@@ -76,10 +142,7 @@ execSync(`corepack pnpm -r ${filter} run build`, {
   cwd: root,
 });
 
-execSync('node --import tsx/esm scripts/generate-settings-schema.ts', {
-  stdio: 'inherit',
-  cwd: root,
-});
+generateSettingsSchema();
 
 // also build container image if sandboxing is enabled
 // skip (-s) npm install + build since we did that above

@@ -161,7 +161,7 @@ describe('ContextUsagePanel', () => {
     expect(refresh(container).disabled).toBe(true);
     expect(button.parentElement?.title).toBe('');
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing…',
+      'Compressing context…',
     );
     const updated = fixture();
     updated.usage.totalTokens = 30;
@@ -176,6 +176,58 @@ describe('ContextUsagePanel', () => {
     expect(container.querySelector('[class*="percentage"]')?.textContent).toBe(
       '30.0%',
     );
+    expect(container.querySelector('svg[aria-label="60 → 30"]')).not.toBeNull();
+  });
+
+  it('displays an unwitnessed completion without dating it as a new sample', async () => {
+    const get = vi.fn().mockResolvedValue(fixture());
+    const { container, rerender } = renderPanel(get);
+    await act(async () => {});
+    expect(container.querySelector('time')).not.toBeNull();
+    const updated = fixture();
+    updated.usage.totalTokens = 30;
+    rerender(undefined, 's-1', {
+      sessionId: 's-1',
+      canCompress: true,
+      compressing: false,
+      compress: vi.fn(),
+      getContextUsage: get,
+      result: { kind: 'completed', usage: updated },
+    });
+    expect(container.textContent).toContain('30.0%');
+    expect(container.querySelector('time')).toBeNull();
+    expect(container.querySelector('svg[role="img"]')).toBeNull();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('timestamps successful reads and plots only changed totals', async () => {
+    vi.useFakeTimers();
+    const next = fixture();
+    next.usage.totalTokens = 75;
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(fixture())
+      .mockResolvedValueOnce(fixture())
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(next);
+    const { container } = renderPanel(get);
+    await act(async () => {});
+    const timestamp = () => container.querySelector('time')?.dateTime;
+    expect(timestamp()).toBe(new Date().toISOString());
+    vi.advanceTimersByTime(1000);
+    await act(async () => refresh(container).click());
+    const last = new Date().toISOString();
+    expect(timestamp()).toBe(last);
+    expect(container.querySelector('svg[role="img"]')).toBeNull();
+    vi.advanceTimersByTime(1000);
+    await act(async () => refresh(container).click());
+    expect(timestamp()).toBe(last);
+    await act(async () => refresh(container).click());
+    expect(container.textContent).toContain('Last 2 readings');
+    expect(
+      container.querySelector('svg[aria-label="60 → 75"] polyline'),
+    ).not.toBeNull();
+    expect(get).toHaveBeenCalledTimes(4);
   });
 
   it('offers a read-only retry after compression succeeded but its reading failed', async () => {
@@ -350,6 +402,7 @@ describe('ContextUsagePanel', () => {
       expect(
         container.querySelector('[class*="percentage"]')?.textContent,
       ).toBe(ownerId === 's-1' ? '30.0%' : undefined);
+      expect(container.querySelector('time')).toBeNull();
       expect(
         container.textContent?.includes('Context usage is unavailable'),
       ).toBe(ownerId !== 's-1');
@@ -869,11 +922,7 @@ describe('ContextUsagePanel', () => {
     );
     await act(async () => {});
 
-    const summaries = Array.from(container.querySelectorAll('summary'));
-    const advanced = summaries.find((node) =>
-      node.textContent?.includes('Advanced'),
-    )!;
-    await act(async () => advanced.click());
+    expect(container.querySelector('details')?.open).toBe(true);
     const instruction = Array.from(container.querySelectorAll('summary')).find(
       (node) => node.textContent?.includes('Instruction files'),
     )!;
@@ -920,10 +969,7 @@ describe('ContextUsagePanel', () => {
     );
     await act(async () => {});
 
-    const advanced = Array.from(container.querySelectorAll('summary')).find(
-      (node) => node.textContent?.includes('Advanced'),
-    )!;
-    await act(async () => advanced.click());
+    expect(container.querySelector('details')?.open).toBe(true);
     const instruction = Array.from(container.querySelectorAll('summary')).find(
       (node) => node.textContent?.includes('Instruction files'),
     )!;

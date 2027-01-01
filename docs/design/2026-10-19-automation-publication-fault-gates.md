@@ -2,9 +2,11 @@
 
 [English](2026-10-19-automation-publication-fault-gates.md) | [简体中文](2026-10-19-automation-publication-fault-gates.zh-CN.md)
 
-Status: slice 1 is delivered. All three in-process arms — `fail-before-write`,
-`drop-ack-after-write` and `timeout` — run green against the packaged stack.
-Slice 2 (publisher death) is scoped here and untouched.
+Status: slices 1 and 2 are delivered. All three in-process arms —
+`fail-before-write`, `drop-ack-after-write` and `timeout` — run green in
+`HostedAutomationFaultGatesIT`, and both `publisher-death` arms
+(`after-write` reconciliation and `before-write` refusal) run green in
+`HostedAutomationSpringCrashIT` against the packaged stack.
 
 Issue: #14446, the FG11 tracker. The tracker's gate table names FG11f as one
 of the two slices the round owes. FG11c is delivered; this is the remainder.
@@ -80,9 +82,31 @@ caller's resubmission reconciles by reading it, and the gate pins the final
 that only injected one shape would leave the other half of the reconcile path
 unpinned.
 
-`publisher-death` needs the process to die mid-capture, so it uses the
-child-JVM fixture (`HostedAutomationCrashFixtureMain`) rather than the
-in-process class. Slice 1 covers the first three arms.
+`publisher-death` needs the publisher process to die mid-capture without
+tearing down the Harness or Runtime Broker, so it runs in
+`HostedAutomationSpringCrashIT` using a dedicated killable publisher child JVM
+(`HostedAutomationCrashFixtureMain` with `FG11F_ROLE=publisher`) targeted by
+the primary control plane's `tool-publication.service-base-url`, sharing a
+file-backed OSS store across the SIGKILL and restart. Both arms park the
+first `OBJECT_PUT` while its SQL row is `IN_FLIGHT`, SIGKILL the publisher
+JVM, and boot a fresh publisher JVM on the same port and OSS directory:
+
+- `after-write` (`fg11f2PublisherDeathAfterWriteReconcilesOnMySql`): the
+  object is written atomically to the durable OSS directory before parking;
+  after restart the worker retries the segment upload,
+  `ToolPublicationRetentionStore.put` reconciles the `IN_FLIGHT` `OBJECT_PUT`
+  by reading the original object (`proof: "original_object"`) without a second
+  physical `putObject`, the 2 MiB payload lands once, the run completes once
+  from the journal (`turn.settled` + `settleRun`), the Shell executes once,
+  and the wake turn's Workspace lease is released.
+- `before-write` (`fg11f2PublisherDeathBeforeWriteRefusesOnMySql`): the
+  publisher parks before writing the object; after restart reconciliation
+  finds no object and refuses with `409 tool_output_put_unresolved`, leaving
+  the parked `segment:stdout:0` `OBJECT_PUT` row `IN_FLIGHT` with no rewrite
+  and no captured segment payload stored, while the healthy restarted
+  publisher still records the honest failure `terminal`/`admission` envelopes,
+  the run settles once from the journal, the Shell executes once, and the
+  wake turn's Workspace lease is released.
 
 ## Assertions
 
@@ -148,6 +172,8 @@ are recorded here instead of being rediscovered:
 - Each slice green on JDK 21 with a real MySQL 8, selected with
   `-Phosted-automation-gates`.
 - Every arm red at the site it names when its fault arm is removed.
-- Budgets in `scripts/tests/hosted-process-ci.test.js` recomposed if the
-  class's runtime moves; the class list is unchanged for slice 1.
+- Budgets in `packages/managed-agent-server/verification/pom.xml`,
+  `.github/workflows/sdk-java.yml`, and `scripts/tests/hosted-process-ci.test.js`
+  recomposed as the class runtime moves (slice 2 adds 240 s at 2x its
+  measured 119.7 s; the class list and shard roster remain unchanged).
 - Delivered in both languages with matching structure.

@@ -62,7 +62,7 @@ export default defineConfig({
       ),
       '@qwen-code/acp-bridge/transcriptReplay': path.resolve(
         __dirname,
-        '../acp-bridge/src/transcript-replay.ts',
+        '../acp-bridge/src/replay/transcript-replay.ts',
       ),
     },
   },

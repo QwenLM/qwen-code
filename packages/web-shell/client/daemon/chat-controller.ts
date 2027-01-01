@@ -14,6 +14,7 @@ import type {
   ModelSelectionController,
   PendingApproval,
   PendingQuestion,
+  PlanApprovalSelection,
   QuestionAnswer,
   SessionChatController,
   SessionOpsController,
@@ -94,7 +95,11 @@ export interface DaemonChatControllerDeps {
     onAdmitted: (promptId: string) => void,
   ): Promise<Admission>;
   cancelPrompt(): Promise<Admission>;
-  submitPermission(requestId: string, optionId: string): Promise<Admission>;
+  submitPermission(
+    requestId: string,
+    optionId: string,
+    planSelection?: PlanApprovalSelection,
+  ): Promise<Admission>;
   submitQuestionAnswers(
     requestId: string,
     answers: readonly QuestionAnswer[],
@@ -130,6 +135,11 @@ export interface DaemonChatControllerDeps {
   // populates it from the session's settled state (e.g. a failed session).
   readonly settledPhase?: 'idle' | 'failed';
 
+  // True while the host observes an active streaming/responding turn (for
+  // example when reopening onto an already-admitted turn or submitting via a
+  // host-owned slash/queue pipeline). Prioritized below an active cancel.
+  readonly responding?: boolean;
+
   // When aborted, the evidence subscriptions are released. The binding hook
   // ties this to the controller's mounted lifetime.
   readonly signal?: AbortSignal;
@@ -162,6 +172,7 @@ export function createDaemonChatController(
   deps: DaemonChatControllerDeps,
 ): SessionChatController {
   const intents: DaemonChatIntents = createDaemonChatIntents();
+  let hostCancelInFlight = 0;
 
   // promptId -> the attempts it settles. A turn's terminal event closes both
   // the submit that started it and any cancel that targeted it.
@@ -360,7 +371,11 @@ export function createDaemonChatController(
     },
     loadOlder: deps.loadOlder?.bind(deps),
     get phase(): ChatPhase {
-      return intents.phase(deps.settledPhase ?? 'idle');
+      if (hostCancelInFlight > 0) return 'cancelling';
+      const derived = intents.phase(deps.settledPhase ?? 'idle');
+      if (derived === 'cancelling') return 'cancelling';
+      if (deps.responding) return 'running';
+      return derived;
     },
     get pendingApprovals() {
       return deps.pendingApprovals;
@@ -435,6 +450,25 @@ export function createDaemonChatController(
     async cancel(): Promise<IntentResult> {
       // Resolve the target at dispatch time: the active (FIFO-head) live turn.
       const cancelTarget = livePromptQueue[0];
+      if (cancelTarget === undefined && deps.responding) {
+        // Host-driven responding turn (submitted outside this controller):
+        // surface `'cancelling'` while in flight without fabricating a failed
+        // cancel operation row in `controller.operations`.
+        hostCancelInFlight += 1;
+        let admission: Admission;
+        try {
+          admission = await deps.cancelPrompt();
+        } catch {
+          admission = 'unknown';
+        } finally {
+          hostCancelInFlight -= 1;
+        }
+        return {
+          admission,
+          outcome: admission === 'accepted' ? 'unsettled' : 'failed',
+          target: target(),
+        };
+      }
       if (cancelTarget !== undefined) {
         pendingCancelBinds.set(
           cancelTarget,
@@ -476,7 +510,11 @@ export function createDaemonChatController(
         ? { ...out, target: { ...out.target, turnId: cancelTarget } }
         : out;
     },
-    async respondApproval(id: string, optionId: string): Promise<IntentResult> {
+    async respondApproval(
+      id: string,
+      optionId: string,
+      planSelection?: PlanApprovalSelection,
+    ): Promise<IntentResult> {
       if (hasLiveDecision(id) || inFlightRequestIds.has(id)) {
         return { admission: 'rejected', target: target({ requestId: id }) };
       }
@@ -484,7 +522,7 @@ export function createDaemonChatController(
       const { operationId, result } = await intents.dispatch(
         'approval',
         target({ requestId: id }),
-        () => deps.submitPermission(id, optionId),
+        () => deps.submitPermission(id, optionId, planSelection),
       );
       inFlightRequestIds.delete(id);
       if (result.admission !== 'accepted') {

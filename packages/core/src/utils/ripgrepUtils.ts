@@ -7,10 +7,11 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, ExecFileOptions } from 'node:child_process';
 import fsPromises from 'node:fs/promises';
-import { resolveBundleDir } from './bundlePaths.js';
+import { resolveNativeHelperDir } from './runtime-info.js';
 import { fileExists } from './fileUtils.js';
+import { resolveNativePlatformBinary } from './native-platform-package.js';
 import { execCommand, isCommandAvailable } from './shell-utils.js';
 import { createDebugLogger } from './debugLogger.js';
 
@@ -23,6 +24,7 @@ const RIPGREP_PROBE_TEXT = 'qwen-ripgrep-probe';
 // The options every GrepTool search uses, with only synthetic stdin as input.
 // A wrapper can answer --version without accepting a search invocation.
 const RIPGREP_SEARCH_PROBE_ARGS = [
+  '--no-config',
   '--json',
   '--no-messages',
   '--path-separator',
@@ -54,7 +56,7 @@ export interface RipgrepRecoveryMetadata {
   failureKind?: RipgrepFailureKind;
 }
 
-interface RipgrepSelection {
+export interface RipgrepSelection {
   mode: RipgrepMode;
   command: string;
 }
@@ -63,6 +65,13 @@ interface RipgrepHealth {
   working: boolean;
   lastTested: number;
   selection: RipgrepSelection;
+}
+
+export interface RipgrepRunOptions {
+  readonly timeoutMs?: number;
+  readonly maxBufferBytes?: number;
+  readonly killSignal?: NodeJS.Signals;
+  readonly cwd?: string;
 }
 
 export interface RipgrepRunResult {
@@ -93,6 +102,7 @@ interface RipgrepAttemptResult {
 type RipgrepProcessError = Error & {
   code?: string | number | undefined | null;
   signal?: string | null;
+  killed?: boolean;
 };
 
 const cachedSelections = new Map<boolean, RipgrepSelection>();
@@ -111,11 +121,6 @@ function wslTimeout(): number {
     : RIPGREP_RUN_TIMEOUT_MS;
 }
 
-// Resolved at module load to the directory that should anchor sibling-asset
-// lookups (here: the vendored ripgrep binary copied to `dist/vendor/`). See
-// `resolveBundleDir` for the rationale behind stripping a trailing `chunks/`
-// segment when this module is hoisted into a shared esbuild chunk.
-//
 // `__filename` is needed separately by `getBuiltinRipgrep` to decide whether
 // it's running from source / transpiled / bundled output (each requires a
 // different `..`-traversal count). It is NOT just `path.join(__dirname,
@@ -125,7 +130,7 @@ function wslTimeout(): number {
 // shadow keeps the lookup correct in source/transpiled/dev modes too, where
 // node ESM leaves `__filename` undefined.
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = resolveBundleDir(import.meta.url);
+const __dirname = resolveNativeHelperDir(import.meta.url);
 
 type Platform = 'darwin' | 'linux' | 'win32';
 type Architecture = 'x64' | 'arm64';
@@ -172,10 +177,25 @@ export function getBuiltinRipgrep(): string | null {
   const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';
 
   // Determine levels to traverse up to reach package root where vendor/ lives:
-  // - Bundle (dist/index.js): vendor copied into dist/, 0 levels
+  // - Bundle (dist/index.js): prefer platform optionalDependency, else vendor copied into dist/, 0 levels
   // - Source (src/utils/*.ts): 2 levels up
   // - Transpiled (dist/src/utils/*.js): 3 levels up
-  const inSrcUtils = __filename.includes(path.join('src', 'utils'));
+  const inSrcUtils =
+    ['ripgrepUtils.ts', 'ripgrepUtils.js'].includes(
+      path.basename(__filename),
+    ) && __dirname.endsWith(`${path.sep}src${path.sep}utils`);
+  if (!inSrcUtils) {
+    const nativeBinary = resolveNativePlatformBinary(
+      __dirname,
+      'ripgrep',
+      binaryName,
+      platform,
+      arch,
+    );
+    if (nativeBinary) {
+      return nativeBinary;
+    }
+  }
   const levelsUp = !inSrcUtils ? 0 : __filename.endsWith('.ts') ? 2 : 3;
 
   return path.join(
@@ -289,6 +309,19 @@ export async function resolveRipgrep(
   return null;
 }
 
+export function buildSanitizedRipgrepEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
+      env[key] = value;
+    }
+  }
+  env['RIPGREP_CONFIG_PATH'] = '';
+  return env;
+}
+
 // execFile's abort callback can run before the child has exited.
 function probeRipgrepUntilClosed(
   command: string,
@@ -304,6 +337,7 @@ function probeRipgrepUntilClosed(
       args,
       {
         encoding: 'utf8',
+        env: buildSanitizedRipgrepEnv(),
         timeout: RIPGREP_TEST_TIMEOUT_MS,
         killSignal: 'SIGKILL',
       },
@@ -443,7 +477,7 @@ export async function ensureMacBinarySigned(
  * give way to the vendor copy — and a vendor copy that cannot execute (e.g.
  * arm64 kernels with 64K pages, #2676) still has to give way to PATH `rg`.
  */
-async function resolveHealthyRipgrep(
+export async function resolveHealthyRipgrep(
   useBuiltin: boolean,
   signal?: AbortSignal,
 ): Promise<RipgrepSelection | null> {
@@ -531,7 +565,7 @@ function isCanceledRipgrepExecution(
   );
 }
 
-function isRipgrepThreadEagain(stderr: string): boolean {
+export function isRipgrepThreadEagain(stderr: string): boolean {
   const lower = stderr.toLowerCase();
   // `os error 11` is the stable errno marker from ripgrep's worker creation
   // path; generic resource-unavailable text still needs thread context.
@@ -546,19 +580,30 @@ function isRipgrepThreadEagain(stderr: string): boolean {
   return mentionsThread && mentionsEagain;
 }
 
-function withSingleRipgrepThread(args: string[]): string[] | null {
-  // Only rewrite the exact pair generated by RipGrepTool so retry stays local
-  // to this narrow recovery path and never mutates the caller's argument list.
-  const threadsIndex = args.findIndex(
-    (arg, index) => arg === '--threads' && args[index + 1] === '4',
-  );
-  if (threadsIndex === -1) {
-    return null;
+export function withSingleRipgrepThread(
+  args: readonly string[],
+  expectedThreads?: string,
+): string[] | null {
+  for (let i = 0; i < args.length - 1; i++) {
+    // A pattern or glob can itself be the literal "--".
+    if (args[i] === '--regexp' || args[i] === '--glob') {
+      i++;
+      continue;
+    }
+    if (args[i] === '--') break;
+    if (args[i] !== '--threads') continue;
+    const v = args[i + 1];
+    if (
+      expectedThreads !== undefined
+        ? v === expectedThreads
+        : /^[1-9]\d*$/.test(v) && Number(v) > 1
+    ) {
+      const retryArgs = [...args];
+      retryArgs[i + 1] = '1';
+      return retryArgs;
+    }
   }
-
-  const retryArgs = [...args];
-  retryArgs[threadsIndex + 1] = '1';
-  return retryArgs;
+  return null;
 }
 
 function dropPossiblyIncompleteLastLine(stdout: string): string {
@@ -574,6 +619,7 @@ function classifyRipgrepError(
   error: RipgrepProcessError,
   stderr: string,
   signal?: AbortSignal,
+  killSignal?: NodeJS.Signals,
 ): { failureKind?: RipgrepFailureKind; canceled: boolean } {
   const canceled = isCanceledRipgrepExecution(error, signal);
   if (canceled) {
@@ -589,7 +635,10 @@ function classifyRipgrepError(
   if (errorCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
     return { failureKind: 'max_buffer', canceled: false };
   }
-  if (error.signal === 'SIGTERM') {
+  if (
+    error.signal === 'SIGTERM' ||
+    (killSignal && error.signal === killSignal && error.killed === true)
+  ) {
     return { failureKind: 'timeout', canceled: false };
   }
   if (typeof errorCode === 'string') {
@@ -646,6 +695,7 @@ async function runRipgrepOnce(
   selection: RipgrepSelection,
   args: string[],
   signal?: AbortSignal,
+  options?: RipgrepRunOptions,
 ): Promise<RipgrepAttemptResult> {
   return new Promise<RipgrepAttemptResult>((resolve) => {
     let settled = false;
@@ -663,10 +713,13 @@ async function runRipgrepOnce(
         selection.command,
         args,
         {
-          maxBuffer: RIPGREP_BUFFER_LIMIT,
-          timeout: wslTimeout(),
+          env: buildSanitizedRipgrepEnv(),
+          maxBuffer: options?.maxBufferBytes ?? RIPGREP_BUFFER_LIMIT,
+          timeout: options?.timeoutMs ?? wslTimeout(),
           signal,
-        },
+          ...(options?.killSignal && { killSignal: options.killSignal }),
+          ...(options?.cwd && { cwd: options.cwd }),
+        } as ExecFileOptions,
         (error, stdout = '', stderr = '') => {
           const stdoutText = stdout.toString();
           const stderrText = stderr.toString();
@@ -696,6 +749,7 @@ async function runRipgrepOnce(
             error,
             stderrText,
             signal,
+            options?.killSignal,
           );
           const incomplete =
             (shouldDropLastLine(failureKind, canceled) ||
@@ -762,13 +816,14 @@ export async function runRipgrep(
   args: string[],
   signal?: AbortSignal,
   useBuiltin: boolean = true,
+  options?: RipgrepRunOptions,
 ): Promise<RipgrepRunResult> {
-  const selection = await resolveHealthyRipgrep(useBuiltin);
+  const selection = await resolveHealthyRipgrep(useBuiltin, signal);
   if (!selection) {
     throw new Error('ripgrep not found.');
   }
 
-  const firstAttempt = await runRipgrepOnce(selection, args, signal);
+  const firstAttempt = await runRipgrepOnce(selection, args, signal, options);
   if (
     firstAttempt.failureKind === 'eagain' &&
     !firstAttempt.canceled &&
@@ -778,7 +833,12 @@ export async function runRipgrep(
     if (retryArgs !== null) {
       // A thread creation failure is scoped to this invocation, so retry once
       // without lowering concurrency for later searches.
-      const retryAttempt = await runRipgrepOnce(selection, retryArgs, signal);
+      const retryAttempt = await runRipgrepOnce(
+        selection,
+        retryArgs,
+        signal,
+        options,
+      );
       const retryRecoveryOptions: {
         retryTriggered: boolean;
         retrySucceeded: boolean;

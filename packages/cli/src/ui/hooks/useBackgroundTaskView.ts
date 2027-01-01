@@ -25,25 +25,26 @@
  * live Progress updates.
  */
 
+import type { VideoTaskSnapshot } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import { useState, useEffect } from 'react';
-import {
-  type AgentTask,
-  type Config,
-  type MemoryTaskRecord,
-  type MonitorTask,
-  type ShellTask,
-  type TaskState,
-  type WorkflowTask,
+import type {
+  AgentTask,
+  Config,
+  MemoryTaskRecord,
+  MonitorTask,
+  ShellTask,
+  TaskState,
+  WorkflowTask,
 } from '@qwen-code/qwen-code-core';
 import { reorderChildrenUnderParents } from '../components/background-view/agent-forest.js';
 
-// Cap on retained terminal dream entries surfaced via the dialog.
+// Cap per kind for terminal dreams and videos surfaced via the dialog.
 // `MemoryManager.tasks` has no eviction; without this cap the list
 // grows unboundedly with completed dreams over the project's lifetime.
 // 3 is small enough to stay glanceable yet keeps the most recent
 // outcomes visible across rapid succession (e.g. the user opening the
 // dialog right after two dreams completed).
-const MAX_RETAINED_TERMINAL_DREAMS = 3;
+const MAX_RETAINED_TERMINAL_RESULTS = 3;
 
 /**
  * @deprecated Use {@link AgentTask} from `@qwen-code/qwen-code-core`
@@ -103,7 +104,15 @@ export type DreamDialogEntry = {
  * longer tags it. `dream` remains adapted from `MemoryManager` and is
  * unioned in here while the dream task placement is decided in PR 2.
  */
-export type DialogEntry = TaskState | DreamDialogEntry;
+export type DialogEntry =
+  | TaskState
+  | DreamDialogEntry
+  | (VideoTaskSnapshot & {
+      kind: 'video';
+      status: 'completed' | 'running' | 'paused' | 'failed';
+      startTime: number;
+      endTime?: number;
+    });
 
 export interface UseBackgroundTaskViewResult {
   entries: readonly DialogEntry[];
@@ -158,6 +167,8 @@ export function entryId(entry: DialogEntry): string {
       return entry.monitorId;
     case 'workflow':
       return entry.runId;
+    case 'video':
+      return entry.taskId;
     case 'dream':
       return entry.dreamId;
     default: {
@@ -241,7 +252,7 @@ export function useBackgroundTaskView(
             t.status === 'cancelled',
         )
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .slice(0, MAX_RETAINED_TERMINAL_DREAMS);
+        .slice(0, MAX_RETAINED_TERMINAL_RESULTS);
       const dreamEntries: DialogEntry[] = [
         ...runningDreams,
         ...terminalDreams,
@@ -276,11 +287,38 @@ export function useBackgroundTaskView(
       // are eventually pruned by each registry's terminal-entry cap (see
       // `MAX_RETAINED_TERMINAL_AGENTS` / `MAX_RETAINED_TERMINAL_SHELLS`
       // / `MAX_RETAINED_TERMINAL_MONITORS`).
+      let terminalVideos = 0;
+      const videoEntries: DialogEntry[] = (
+        config.getVideoTaskManager?.().list() ?? []
+      )
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .filter(
+          (task) =>
+            task.active ||
+            task.canRetry ||
+            task.phase === 'paused' ||
+            task.phase === 'submission_unknown' ||
+            ++terminalVideos <= MAX_RETAINED_TERMINAL_RESULTS,
+        )
+        .map((task) => ({
+          ...task,
+          kind: 'video',
+          startTime: task.createdAt,
+          status:
+            task.phase === 'completed' || task.phase === 'partial'
+              ? 'completed'
+              : task.active
+                ? 'running'
+                : task.phase === 'paused' || task.phase === 'submission_unknown'
+                  ? 'paused'
+                  : 'failed',
+        }));
       const merged = [
         ...agentEntries,
         ...shellEntries,
         ...monitorEntries,
         ...workflowEntries,
+        ...videoEntries,
         ...dreamEntries,
       ].sort(compareActiveThenTerminal);
       // Cache the dream signature derived from the freshly-built
@@ -342,11 +380,15 @@ export function useBackgroundTaskView(
       if (sig === lastDreamSig) return;
       refresh(dreams);
     };
+    const unsubscribeVideo = config
+      .getVideoTaskManager?.()
+      .subscribe(refreshFromRegistry);
     const unsubscribeMemory = memoryManager.subscribe(memoryListener, {
       taskType: 'dream',
     });
 
     return () => {
+      unsubscribeVideo?.();
       agentRegistry.setStatusChangeCallback(undefined);
       shellRegistry.setStatusChangeCallback(undefined);
       monitorRegistry.setStatusChangeCallback(undefined);

@@ -142,7 +142,7 @@ export const plugin: ChannelPlugin = {
         required: true,
         description:
           'Must be "Open", "Allowlist", or "Pairing" for notifications to flow',
-        default: 'open',
+        default: 'disabled',
         options: [
           { value: 'open', label: 'Open' },
           { value: 'allowlist', label: 'Allowlist' },
@@ -205,6 +205,13 @@ export const plugin: ChannelPlugin = {
         description:
           'Poll conversation and inline review comments on bound PRs and deliver each new one to every bound session that did not post it (including comments by the same GitHub account used by another session/agent). Requires Deliver To PR-Bound Sessions. Enabled by default; set false to disable.',
         default: 'true',
+      },
+      {
+        key: 'trustedCiBotLogin',
+        label: 'Trusted CI Bot Login',
+        kind: 'string',
+        description:
+          'Optional GitHub login of the trusted CI failure patrol bot. When set alongside Deliver To PR-Bound Sessions, verified CI failure notices share the private pr-ci deduplication receipt with daemon PR watch observations.',
       },
       {
         key: 'prWatchEvents',

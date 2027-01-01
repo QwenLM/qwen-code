@@ -25,14 +25,19 @@ import type {
   ShellPostPromoteSettleInfo,
 } from './shellExecutionService.js';
 import {
+  FORCE_STOP_SHELL,
   getShellAbortReasonKind,
   ShellExecutionService,
 } from './shellExecutionService.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
+import { managedShellEnvironmentContext } from '../managed-runtime/managed-shell-environment.js';
 
 const { Terminal } = pkg;
 
 const mockGetSystemEncoding = vi.hoisted(() =>
+  vi.fn().mockReturnValue('utf-8'),
+);
+const mockGetCachedEncodingForBuffer = vi.hoisted(() =>
   vi.fn().mockReturnValue('utf-8'),
 );
 const mockPtySpawn = vi.hoisted(() => vi.fn());
@@ -113,7 +118,7 @@ vi.mock('../utils/shell-utils.js', () => ({
   getShellConfiguration: mockGetShellConfiguration,
 }));
 vi.mock('../utils/systemEncoding.js', () => ({
-  getCachedEncodingForBuffer: vi.fn().mockReturnValue('utf-8'),
+  getCachedEncodingForBuffer: mockGetCachedEncodingForBuffer,
   getSystemEncoding: mockGetSystemEncoding,
 }));
 
@@ -705,6 +710,17 @@ describe('ShellExecutionService', () => {
       expect(result.signal).toBeNull();
     });
 
+    it('falls back to utf-8 instead of dropping PTY output when detected encoding is unsupported', async () => {
+      mockGetCachedEncodingForBuffer.mockReturnValue('utf-32le');
+      try {
+        const { result } = await runPty('echo hi', ['hello world\n']);
+        expect(result.exitCode).toBe(0);
+        expect(result.output.trim()).toBe('hello world');
+      } finally {
+        mockGetCachedEncodingForBuffer.mockReturnValue('utf-8');
+      }
+    });
+
     it('disposes PTY terminal resources on natural exit', async () => {
       const terminalDisposeSpy = vi.spyOn(Terminal.prototype, 'dispose');
       const removeListenerSpy = vi.spyOn(mockPtyProcess, 'removeListener');
@@ -787,6 +803,10 @@ describe('ShellExecutionService', () => {
         maxBufferedOutputBytes: 10,
       });
 
+      expect(result.capturePreview).toEqual({
+        output: '12345678ab',
+        notice: expect.stringContaining(CAP_NOTICE),
+      });
       expect(result.outputCaptureLimitExceeded).toBe(true);
       expect(result.rawOutput.length).toBe(10);
       expect(result.output).toContain('12345678ab');
@@ -819,6 +839,7 @@ describe('ShellExecutionService', () => {
       });
 
       expect(result.outputCaptureLimitExceeded).toBe(false);
+      expect(result.capturePreview).toBeUndefined();
       expect(result.rawOutput.length).toBe(10);
       expect(result.output).toBe('1234567890');
       expect(result.output).not.toContain(CAP_NOTICE);
@@ -1170,6 +1191,23 @@ describe('ShellExecutionService', () => {
       expect(terminalDisposeSpy).toHaveBeenCalledTimes(2);
 
       terminalDisposeSpy.mockRestore();
+    });
+
+    it('background-promote falls back to utf-8 when detected encoding is unsupported', async () => {
+      mockGetCachedEncodingForBuffer.mockReturnValue('utf-32le');
+      try {
+        const { result } = await simulateExecution(
+          'long-running-utf32',
+          (ac) => {
+            ptyData('hello promoted\n');
+            ac.abort(bg('bg_utf32_fallback'));
+          },
+        );
+        expect(result.promoted).toBe(true);
+        expect(result.output.trim()).toBe('hello promoted');
+      } finally {
+        mockGetCachedEncodingForBuffer.mockReturnValue('utf-8');
+      }
     });
 
     it('post-promotion: PTY data is no longer routed to onOutputEvent (handoff boundary)', async () => {
@@ -2046,6 +2084,20 @@ describe('ShellExecutionService', () => {
       expectNormalizedWindowsPathEnv(mockPtySpawn.mock.calls[0][2].env);
     });
 
+    it('applies the Managed environment of the call below runtime-owned values', async () => {
+      vi.stubEnv('MANAGED_CLEARED', 'worker');
+      await managedShellEnvironmentContext.run(
+        { MANAGED_SET: 'session', MANAGED_CLEARED: null, TERM: 'dumb' },
+        () => runPty('env'),
+      );
+
+      const env = mockPtySpawn.mock.calls[0][2].env;
+      expect(env['MANAGED_SET']).toBe('session');
+      expect(env).not.toHaveProperty('MANAGED_CLEARED');
+      expect(env['TERM']).toBe('xterm-256color');
+      expect(process.env['MANAGED_CLEARED']).toBe('worker');
+    });
+
     it('does not inject Unix pager defaults into Windows pty env when unset', async () => {
       mockPlatform.mockReturnValue('win32');
       useShell(CMD_SHELL);
@@ -2250,6 +2302,17 @@ describe('ShellExecutionService child_process fallback', () => {
       config,
     );
   const groupKill = (signal?: string) => [-mockChildProcess.pid!, signal];
+
+  it('applies the Managed environment of the call', async () => {
+    vi.stubEnv('MANAGED_CLEARED', 'worker');
+    await managedShellEnvironmentContext.run(
+      { MANAGED_SET: 'session', MANAGED_CLEARED: null },
+      () => runChunks('env', []),
+    );
+    const env = mockCpSpawn.mock.calls[0][2].env;
+    expect(env['MANAGED_SET']).toBe('session');
+    expect(env).not.toHaveProperty('MANAGED_CLEARED');
+  });
   const dataChunksOf = (events: Array<{ type: string; chunk?: unknown }>) =>
     events.filter((e) => e.type === 'data').map((e) => e.chunk);
 
@@ -2309,6 +2372,14 @@ describe('ShellExecutionService child_process fallback', () => {
     expect(result.output).toContain('HEAD');
     expect(result.output).toContain('TAIL');
     expect(result.output).toContain('[Recent stderr]\nERR: 42');
+    expect(result.capturePreview?.output).toContain('HEAD');
+    expect(result.capturePreview?.output).toMatch(/TAIL$/);
+    expect(result.capturePreview?.output).not.toContain('ERR: 42');
+    expect(result.capturePreview?.output).not.toContain('[Recent stderr]');
+    expect(result.capturePreview?.output).not.toContain(
+      'Middle output omitted',
+    );
+    expect(result.capturePreview?.notice).toContain('Middle output omitted');
     expect(capture.write).toHaveBeenCalledWith(
       'stderr',
       Buffer.from('ERR: 42\n'),
@@ -2347,6 +2418,170 @@ describe('ShellExecutionService child_process fallback', () => {
     );
     expect(result.output).toBe(stdout.toString());
     expect(capture.write).toHaveBeenCalledWith('stdout', stdout);
+  });
+
+  it('settles without unhandledRejection when an unsupported encoding reaches rawCapture preview decoding', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    mockGetCachedEncodingForBuffer.mockReturnValue('utf-32le');
+    try {
+      const utf32Tail = Buffer.from([
+        0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00,
+      ]);
+      const { result, capture } = await runCaptured('utf32 command', () => {
+        emitOut('HEAD' + 'x'.repeat(80));
+        emitOut(utf32Tail, 'stderr');
+        emitOut(Buffer.concat([Buffer.from('y'.repeat(100)), utf32Tail]));
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(result.exitCode).toBe(0);
+      expect(result.error).toBeNull();
+      expect(result.output).toContain('HEAD');
+      expect(result.output).toContain('[Recent stderr]');
+      expect(capture.write).toHaveBeenCalledWith('stderr', utf32Tail);
+      expect(capture.finish).toHaveBeenCalledWith('stdout', true);
+      expect(capture.finish).toHaveBeenCalledWith('stderr', true);
+    } finally {
+      mockGetCachedEncodingForBuffer.mockReturnValue('utf-8');
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('settles without unhandledRejection if rawCapture.finish or onOutputEvent throws during exit', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      for (const stream of [
+        mockChildProcess.stdout!,
+        mockChildProcess.stderr!,
+      ]) {
+        Object.assign(stream, { pause: vi.fn(), resume: vi.fn() });
+      }
+      const capture = {
+        write: vi.fn(async () => {}),
+        finish: vi.fn(() => {
+          throw new Error('sync finish boom');
+        }),
+        setStarted: vi.fn(),
+        setProcessResult: vi.fn(),
+      };
+      const throwingOnOutput = vi.fn(() => {
+        throw new Error('callback boom');
+      });
+      const handle = await ShellExecutionService.execute(
+        'echo ok',
+        '/test/dir',
+        throwingOnOutput,
+        new AbortController().signal,
+        false,
+        { ...shellExecutionConfig, maxBufferedOutputBytes: 64 },
+        { rawCapture: capture },
+      );
+      emitOut('hello\n');
+      mockChildProcess.stdout!.emit('end');
+      mockChildProcess.stderr!.emit('end');
+      finish(0);
+      const result = await handle.result;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(result.exitCode).toBe(0);
+      expect(result.error).toBeNull();
+      expect(result.output).toBe('hello');
+      expect(capture.finish).toHaveBeenCalledTimes(2);
+      expect(throwingOnOutput).toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('settles and finishes both rawCapture streams when a post-write handleOutput throws', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      for (const stream of [
+        mockChildProcess.stdout!,
+        mockChildProcess.stderr!,
+      ]) {
+        Object.assign(stream, { pause: vi.fn(), resume: vi.fn() });
+      }
+      const capture = {
+        write: vi.fn(async () => {}),
+        finish: vi.fn(async () => {}),
+        setStarted: vi.fn(),
+        setProcessResult: vi.fn(),
+      };
+      const throwingOnOutput = vi.fn(() => {
+        throw new Error('streamBufferedOutput boom');
+      });
+      const handle = await ShellExecutionService.execute(
+        'echo ok',
+        '/test/dir',
+        throwingOnOutput,
+        new AbortController().signal,
+        false,
+        {
+          ...shellExecutionConfig,
+          maxBufferedOutputBytes: 64,
+          streamBufferedOutput: true,
+        },
+        { rawCapture: capture },
+      );
+      emitOut('hello\n');
+      mockChildProcess.stdout!.emit('end');
+      mockChildProcess.stderr!.emit('end');
+      finish(0);
+      const result = await handle.result;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(result.exitCode).toBe(0);
+      expect(result.error).toBeNull();
+      expect(result.output).toBe('hello');
+      expect(capture.finish).toHaveBeenCalledWith('stdout', true);
+      expect(capture.finish).toHaveBeenCalledWith('stderr', true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('flushes both streaming decoders and settles even if onOutputEvent throws during cleanup', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const seenStreams: Array<string | undefined> = [];
+      const throwingOnOutput = vi.fn((event: ShellOutputEvent) => {
+        if (event.type === 'data' && event.chunk) {
+          seenStreams.push(event.stream);
+          throw new Error('flush callback boom');
+        }
+      });
+      const handle = await ShellExecutionService.execute(
+        'printf truncated',
+        '/test/dir',
+        throwingOnOutput,
+        new AbortController().signal,
+        false,
+        shellExecutionConfig,
+        { streamStdout: true },
+      );
+      // Emit a leading byte of a 3-byte UTF-8 sequence on each stream so
+      // TextDecoder holds pending bytes until cleanup() flushes on exit.
+      emitOut(Buffer.from([0xe4]), 'stdout');
+      emitOut(Buffer.from([0xe4]), 'stderr');
+      finish(0);
+      const result = await handle.result;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(result.exitCode).toBe(0);
+      expect(result.error).toBeNull();
+      expect(seenStreams).toEqual(['stdout', 'stderr']);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   describe('child environment sanitization (#6601)', () => {
@@ -2432,6 +2667,7 @@ describe('ShellExecutionService child_process fallback', () => {
       });
 
       expect(result.outputCaptureLimitExceeded).toBe(false);
+      expect(result.capturePreview).toBeUndefined();
       expect(result.rawOutput.length).toBe(10);
       expect(result.output).toBe('1234567890');
       expect(result.output).not.toContain(CAP_NOTICE);
@@ -2585,10 +2821,15 @@ describe('ShellExecutionService child_process fallback', () => {
         });
         const settled = vi.fn();
         void handle.result.then(settled);
+        // Nothing is left in the command's group, so nothing can be stopped.
+        mockProcessKill.mockImplementation(() => {
+          throw new Error('ESRCH');
+        });
         try {
           mockChildProcess.emit('exit', 7, null);
           await vi.advanceTimersByTimeAsync(999);
           expect(settled).not.toHaveBeenCalled();
+          expect(mockProcessKill).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
           expect(settled).toHaveBeenCalledOnce();
           expect(await handle.result).toMatchObject({
@@ -2596,7 +2837,11 @@ describe('ShellExecutionService child_process fallback', () => {
             aborted: false,
             stdoutHeldAfterExit: true,
           });
+          expect(mockProcessKill).toHaveBeenCalledTimes(
+            mode === 'rawCapture' && process.platform !== 'win32' ? 1 : 0,
+          );
         } finally {
+          mockProcessKill.mockImplementation(() => true);
           mockChildProcess.emit('close', 7, null);
           vi.useRealTimers();
         }
@@ -2718,6 +2963,25 @@ describe('ShellExecutionService child_process fallback', () => {
       expect(result.output).toMatch(
         /^\[Output exceeded the maximum captured size/,
       );
+      expect(result.capturePreview).toEqual({
+        output: '',
+        notice: result.output,
+      });
+    });
+
+    it('retains a capture notice printed by the process alongside the runner notice', async () => {
+      const notice =
+        '[Output exceeded the maximum captured size of 0.5 KB; captured the first 0.5 KB of 0.5 KB and discarded the rest to avoid constructing an oversized JavaScript string.]';
+      const { result } = await runChunks(
+        'printed notice',
+        [notice.padEnd(512), 'x'],
+        {
+          ...shellExecutionConfig,
+          maxBufferedOutputBytes: 512,
+        },
+      );
+      expect(result.output).toBe(`${notice}\n\n${notice}`);
+      expect(result.capturePreview).toEqual({ output: notice, notice });
     });
 
     it('should handle commands with no output', async () => {
@@ -2805,6 +3069,17 @@ describe('ShellExecutionService child_process fallback', () => {
           );
         }
       });
+    });
+
+    it('kills the process group directly at a forced stop', async () => {
+      const { result } = await simulateExecution('sleep 10', (_cp, ac) => {
+        ac.abort(FORCE_STOP_SHELL);
+        finish(null, 'SIGKILL');
+      });
+
+      expect(result.aborted).toBe(true);
+      expect(mockProcessKill).toHaveBeenCalledWith(...groupKill('SIGKILL'));
+      expect(mockProcessKill).not.toHaveBeenCalledWith(...groupKill('SIGTERM'));
     });
 
     // Cancel on win32 and check the aborted flag. performCancelKill's taskkill

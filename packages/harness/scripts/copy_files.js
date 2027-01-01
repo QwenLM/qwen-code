@@ -77,6 +77,11 @@ if (packageName === 'cli') {
 
 // Copy Core's test template and built-in skills.
 if (packageName === 'core') {
+  fs.cpSync(
+    path.join(sourceDir, 'utils', 'pdfium'),
+    path.join(targetDir, 'utils', 'pdfium'),
+    { recursive: true },
+  );
   // The shared test rig also runs from dist and loads this ESM template by path.
   fs.copyFileSync(
     path.join(sourceDir, 'test-utils', 'test-mcp-server-template.mjs'),

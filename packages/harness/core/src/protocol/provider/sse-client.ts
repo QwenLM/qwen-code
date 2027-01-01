@@ -89,7 +89,7 @@ export interface StreamSSEOptions {
   /**
    * Receives a bounded raw-body sample only after a clean EOF with no SSE event
    * or unfinished SSE frame. The sample is parser input and must never be
-   * written to logs; callers should surface only allowlisted fields
+   * written to logs or telemetry; callers should surface only allowlisted fields
    * from a validated error envelope.
    */
   onEventlessBodyPreview?: (preview: string) => void;

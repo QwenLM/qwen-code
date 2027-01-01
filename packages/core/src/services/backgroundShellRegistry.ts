@@ -19,8 +19,10 @@
  */
 
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 import type { TaskBase, TaskRegistration } from '../agents/tasks/types.js';
+import type { FORCE_STOP_SHELL } from './shellExecutionService.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
@@ -39,6 +41,7 @@ import { escapeXml } from '../utils/xml.js';
 const debugLogger = createDebugLogger('BACKGROUND_SHELLS');
 const MAX_NOTIFICATION_MODEL_COMMAND_LENGTH = 500;
 export const MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192;
+export const MAX_RUNTIME_OUTPUT_TAIL_BYTES = 64 * 1024;
 
 function stripOutputControlChars(text: string): string {
   let out = '';
@@ -76,17 +79,29 @@ export type BackgroundShellOutputTail =
  */
 export function readBackgroundShellOutputTail(
   outputFile: string,
+  options?: { maxBytes?: number },
 ): BackgroundShellOutputTail {
+  const requestedMaxBytes = options?.maxBytes;
+  const maxBytes =
+    typeof requestedMaxBytes === 'number' &&
+    Number.isFinite(requestedMaxBytes) &&
+    requestedMaxBytes > 0
+      ? Math.min(
+          MAX_RUNTIME_OUTPUT_TAIL_BYTES,
+          Math.max(1, Math.floor(requestedMaxBytes)),
+        )
+      : MAX_NOTIFICATION_OUTPUT_TAIL_BYTES;
   let fd: number | undefined;
   try {
     // O_NOFOLLOW (or the compensating identity check where the flag does
     // not exist, e.g. Windows) refuses a symlink planted over the output
-    // file, so the tail can never be read through it (#8227).
-    fd = openSyncNoFollow(outputFile);
+    // file, so the tail can never be read through it (#8227); nonBlocking
+    // prevents a planted FIFO from blocking the event loop before fstatSync.
+    fd = openSyncNoFollow(outputFile, { nonBlocking: true });
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size <= 0) return undefined;
 
-    const length = Math.min(stat.size, MAX_NOTIFICATION_OUTPUT_TAIL_BYTES);
+    const length = Math.min(stat.size, maxBytes);
     const start = stat.size - length;
     const buffer = Buffer.allocUnsafe(length);
     const bytesRead = fs.readSync(fd, buffer, 0, length, start);
@@ -195,8 +210,10 @@ export interface ShellTask extends TaskBase {
   /** OS pid once spawned; absent if registration happens before spawn. */
   pid?: number;
   status: BackgroundShellStatus;
-  /** Exit code on `completed`. */
+  interruptedBy?: 'daemon_shutdown' | 'session_dispose';
+  /** Process exit code when available, including non-zero exits. */
   exitCode?: number;
+  signal?: string | number;
   /** Error message on `failed`. */
   error?: string;
   /**
@@ -204,6 +221,16 @@ export interface ShellTask extends TaskBase {
    * window; always equals `outputFile`.
    */
   outputPath: string;
+  /** Tool call ID that launched or promoted this background shell. */
+  toolUseId?: string;
+  /** Subagent that launched or promoted this shell; absent for the main session. */
+  ownerAgentId?: string;
+  /** Root user turn that launched the owning subagent. */
+  ownerPromptId?: string;
+  /** Root delegating agent/call id in the main session that launched the owner. */
+  ownerCallId?: string;
+  /** Transcript record uuid of that delegating call's assistant record. */
+  ownerRecordUuid?: string;
 }
 
 /**
@@ -220,13 +247,14 @@ export type BackgroundShellEntry = ShellTask;
  *     `AgentTaskRegistration` / `MonitorTaskRegistration`, which require
  *     callers to pass `outputFile` directly — this is a one-release
  *     transitional concession until `outputPath` is removed)
- *   - synthesizes `description` from `command` (shells have no separate
- *     human label).
+ *   - falls back `description` to `command` when no human label was supplied.
  */
 export type ShellTaskRegistration = Omit<
   TaskRegistration<ShellTask>,
   'description' | 'outputFile'
->;
+> & {
+  description?: string;
+};
 
 /**
  * Derives the status sidecar path from an entry's output path:
@@ -240,6 +268,298 @@ export function statusFilePathFor(outputFile: string): string {
     : `${outputFile}.status`;
 }
 
+export const SIDECAR_IDENTITY_FIELDS = [
+  'ownerCallId',
+  'toolUseId',
+  'ownerPromptId',
+  'ownerAgentId',
+  'ownerRecordUuid',
+] as const;
+
+export type SidecarIdentityField = (typeof SIDECAR_IDENTITY_FIELDS)[number];
+
+export interface PersistedShellTaskSidecar {
+  id: string;
+  status: Exclude<BackgroundShellStatus, 'running'>;
+  interruptedBy?: ShellTask['interruptedBy'];
+  command: string;
+  description: string;
+  cwd: string;
+  startTime: number;
+  endTime?: number;
+  pid?: number;
+  exitCode?: number;
+  signal?: string | number;
+  error?: string;
+  toolUseId?: string;
+  ownerAgentId?: string;
+  ownerPromptId?: string;
+  ownerCallId?: string;
+  ownerRecordUuid?: string;
+  /** Identity fields shortened to keep the sidecar within the 64 KiB cap. */
+  truncatedIds?: SidecarIdentityField[];
+  outputFile: string;
+}
+
+const VALID_SHELL_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
+const MAX_SIDECAR_COMMAND_CHARS = 32 * 1024;
+const MAX_SIDECAR_DESCRIPTION_CHARS = 4 * 1024;
+const SIDECAR_TRUNCATION_SUFFIX = '... [truncated]';
+const SIDECAR_DISPLAY_FIELDS = [
+  'command',
+  'description',
+  'error',
+  'cwd',
+  'signal',
+] as const;
+const SIDECAR_IDENTITY_FIELD_SET = new Set<string>(SIDECAR_IDENTITY_FIELDS);
+
+function truncateSidecarField(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text
+    .slice(0, maxChars)
+    .replace(/[\uD800-\uDBFF]$/, '')}${SIDECAR_TRUNCATION_SUFFIX}`;
+}
+
+function shrinkSidecarKeys(
+  payload: Record<string, unknown>,
+  keys: readonly string[],
+): string | null {
+  const truncatedIds: SidecarIdentityField[] = [];
+  for (const key of keys) {
+    const raw = payload[key];
+    if (typeof raw !== 'string' || raw.length === 0) continue;
+    const isIdKey = SIDECAR_IDENTITY_FIELD_SET.has(key);
+    const beforeBytes = Buffer.byteLength(
+      JSON.stringify(payload, null, 2),
+      'utf8',
+    );
+    const prevTruncatedCount = truncatedIds.length;
+    if (isIdKey) {
+      truncatedIds.push(key as SidecarIdentityField);
+      payload['truncatedIds'] = truncatedIds;
+    }
+    payload[key] = SIDECAR_TRUNCATION_SUFFIX;
+    const minBytes = Buffer.byteLength(
+      JSON.stringify(payload, null, 2),
+      'utf8',
+    );
+    if (minBytes >= beforeBytes) {
+      payload[key] = raw;
+      if (isIdKey) {
+        truncatedIds.length = prevTruncatedCount;
+        if (truncatedIds.length === 0) delete payload['truncatedIds'];
+      }
+      continue;
+    }
+    if (minBytes > MAX_STATUS_SIDECAR_BYTES) {
+      continue;
+    }
+    let lo = 0;
+    let hi = raw.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      payload[key] = truncateSidecarField(raw, mid);
+      if (
+        Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') <=
+        MAX_STATUS_SIDECAR_BYTES
+      ) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    payload[key] = truncateSidecarField(raw, lo);
+    const json = JSON.stringify(payload, null, 2);
+    if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) {
+      return json;
+    }
+  }
+  return null;
+}
+
+function serializeBoundedSidecar(payload: Record<string, unknown>): string {
+  const json = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) return json;
+
+  // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
+  // control chars) can exceed 64 KiB even below the UTF-16 char cap. First try
+  // shrinking display/metadata fields largest-first on a copy so exact
+  // recovery IDs remain intact whenever display trimming suffices. If an
+  // oversized identity field still pushes the payload past 64 KiB, restart
+  // from the original payload and shrink all fields largest-first so ordinary
+  // commands or descriptions are never destroyed before an oversized ID.
+  const encodedLen = (value: unknown): number =>
+    typeof value === 'string'
+      ? Buffer.byteLength(JSON.stringify(value), 'utf8')
+      : 0;
+  const sortByEncodedSize = (keys: readonly string[]): string[] =>
+    [...keys].sort((a, b) => encodedLen(payload[b]) - encodedLen(payload[a]));
+
+  const displayResult = shrinkSidecarKeys(
+    { ...payload },
+    sortByEncodedSize(SIDECAR_DISPLAY_FIELDS),
+  );
+  if (displayResult !== null) return displayResult;
+
+  const combined = { ...payload };
+  const combinedResult = shrinkSidecarKeys(
+    combined,
+    sortByEncodedSize([...SIDECAR_DISPLAY_FIELDS, ...SIDECAR_IDENTITY_FIELDS]),
+  );
+  return combinedResult ?? JSON.stringify(combined, null, 2);
+}
+
+function parseSidecarTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Reads a persisted terminal shell status sidecar (`shell-<id>.status`) from
+ * the session's background-shells directory when the entry has been evicted
+ * from the in-memory registry past {@link MAX_RETAINED_TERMINAL_SHELLS}.
+ *
+ * Refuses symlinks, path traversal, oversized files, and non-terminal
+ * (`running`) sidecars so orphaned files from crashed processes cannot expose
+ * live controls or probe reused PIDs.
+ */
+export function readEvictedShellTaskFromDisk(
+  outputDir: string,
+  shellId: string,
+): PersistedShellTaskSidecar | null {
+  if (!VALID_SHELL_ID_PATTERN.test(shellId)) return null;
+  const resolvedDir = path.resolve(outputDir);
+  const outputFile = path.resolve(resolvedDir, `shell-${shellId}.output`);
+  const statusPath = statusFilePathFor(outputFile);
+  if (path.dirname(statusPath) !== resolvedDir) return null;
+
+  let fd: number | undefined;
+  try {
+    // Reject non-regular files (such as a planted FIFO) before opening, and
+    // open with O_NONBLOCK + O_NOFOLLOW so a TOCTOU swap to a FIFO or symlink
+    // cannot hang the serve process or escape the directory before fstatSync.
+    const pre = fs.lstatSync(statusPath);
+    if (!pre.isFile()) return null;
+    fd = openSyncNoFollow(statusPath, { nonBlocking: true });
+    const stat = fs.fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.size <= 0 ||
+      stat.size > MAX_STATUS_SIDECAR_BYTES
+    ) {
+      return null;
+    }
+    const buf = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    const parsed = JSON.parse(
+      buf.subarray(0, offset).toString('utf8'),
+    ) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const status = parsed['status'];
+    if (
+      parsed['id'] !== shellId ||
+      (status !== 'completed' && status !== 'failed' && status !== 'cancelled')
+    ) {
+      return null;
+    }
+    const command = parsed['command'];
+    const cwd = parsed['cwd'];
+    const startTime = parseSidecarTimestamp(parsed['startTime']);
+    if (
+      typeof command !== 'string' ||
+      typeof cwd !== 'string' ||
+      startTime === undefined
+    ) {
+      return null;
+    }
+    const endTime = parseSidecarTimestamp(parsed['endTime']);
+    const rawDescription =
+      typeof parsed['description'] === 'string'
+        ? parsed['description'].trim()
+        : '';
+    return {
+      id: shellId,
+      status,
+      ...(status === 'cancelled' &&
+      (parsed['interruptedBy'] === 'daemon_shutdown' ||
+        parsed['interruptedBy'] === 'session_dispose')
+        ? { interruptedBy: parsed['interruptedBy'] }
+        : {}),
+      command,
+      description: rawDescription || command,
+      cwd,
+      startTime,
+      ...(endTime !== undefined ? { endTime } : {}),
+      ...(typeof parsed['pid'] === 'number' && Number.isFinite(parsed['pid'])
+        ? { pid: parsed['pid'] }
+        : {}),
+      ...(typeof parsed['exitCode'] === 'number' &&
+      Number.isFinite(parsed['exitCode'])
+        ? { exitCode: parsed['exitCode'] }
+        : {}),
+      ...(typeof parsed['signal'] === 'string' ||
+      (typeof parsed['signal'] === 'number' && parsed['signal'] > 0)
+        ? { signal: parsed['signal'] }
+        : {}),
+      ...(typeof parsed['error'] === 'string'
+        ? { error: parsed['error'] }
+        : {}),
+      ...(typeof parsed['toolUseId'] === 'string' && parsed['toolUseId']
+        ? { toolUseId: parsed['toolUseId'] }
+        : {}),
+      ...(typeof parsed['ownerAgentId'] === 'string' && parsed['ownerAgentId']
+        ? { ownerAgentId: parsed['ownerAgentId'] }
+        : {}),
+      ...(typeof parsed['ownerPromptId'] === 'string' && parsed['ownerPromptId']
+        ? { ownerPromptId: parsed['ownerPromptId'] }
+        : {}),
+      ...(typeof parsed['ownerCallId'] === 'string' && parsed['ownerCallId']
+        ? { ownerCallId: parsed['ownerCallId'] }
+        : {}),
+      ...(typeof parsed['ownerRecordUuid'] === 'string' &&
+      parsed['ownerRecordUuid']
+        ? { ownerRecordUuid: parsed['ownerRecordUuid'] }
+        : {}),
+      ...(() => {
+        const rawTruncated = parsed['truncatedIds'];
+        if (!Array.isArray(rawTruncated)) return {};
+        const valid = Array.from(
+          new Set(
+            rawTruncated.filter(
+              (item): item is SidecarIdentityField =>
+                typeof item === 'string' &&
+                SIDECAR_IDENTITY_FIELD_SET.has(item),
+            ),
+          ),
+        );
+        return valid.length > 0 ? { truncatedIds: valid } : {};
+      })(),
+      outputFile,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors on read-only fd.
+      }
+    }
+  }
+}
+
 /** Fires when a new entry is registered. */
 export type BackgroundShellRegisterCallback = (entry: ShellTask) => void;
 
@@ -249,6 +569,7 @@ export interface ShellNotificationMeta {
   exitCode?: number;
   todoWorkChainId?: string;
   sourceTurnId?: string;
+  toolUseId?: string;
 }
 
 export type BackgroundShellNotificationCallback = (
@@ -266,6 +587,9 @@ export type BackgroundShellStatusChangeCallback = (entry?: ShellTask) => void;
 
 export class BackgroundShellRegistry {
   private readonly entries = new Map<string, ShellTask>();
+  private readonly pendingExitSettlers = new WeakMap<ShellTask, () => void>();
+  /** The run that owns the shells waits for them before it ends. */
+  waitsForExit = false;
 
   private registerCallback: BackgroundShellRegisterCallback | undefined;
   private notificationCallback: BackgroundShellNotificationCallback | undefined;
@@ -279,6 +603,10 @@ export class BackgroundShellRegistry {
    */
   setRegisterCallback(cb: BackgroundShellRegisterCallback | undefined): void {
     this.registerCallback = cb;
+  }
+
+  get hasNotificationCallback(): boolean {
+    return this.notificationCallback !== undefined;
   }
 
   setNotificationCallback(
@@ -333,9 +661,8 @@ export class BackgroundShellRegistry {
     const entry = registration as ShellTask;
     entry.id = registration.shellId;
     entry.kind = 'shell';
-    // Shells have no separate description field; the command serves as
-    // the human label rendered in the dialog/pill.
-    entry.description = registration.command;
+    const trimmedDescription = registration.description?.trim();
+    entry.description = trimmedDescription || registration.command;
     entry.outputFile = registration.outputPath;
     entry.outputOffset = 0;
     entry.notified = false;
@@ -358,6 +685,19 @@ export class BackgroundShellRegistry {
     return entry;
   }
 
+  setOwnerIdentity(
+    shellId: string,
+    owner: Pick<
+      ShellTask,
+      'ownerAgentId' | 'ownerPromptId' | 'ownerCallId' | 'ownerRecordUuid'
+    >,
+  ): void {
+    const entry = this.entries.get(shellId);
+    if (!entry) return;
+    Object.assign(entry, owner);
+    this.writeStatusFile(entry);
+  }
+
   get(shellId: string): ShellTask | undefined {
     return this.entries.get(shellId);
   }
@@ -376,6 +716,7 @@ export class BackgroundShellRegistry {
   complete(shellId: string, exitCode: number, endTime: number): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'completed';
     entry.exitCode = exitCode;
     entry.endTime = endTime;
@@ -385,11 +726,22 @@ export class BackgroundShellRegistry {
     this.fireStatusChange(entry);
   }
 
-  fail(shellId: string, error: string, endTime: number): void {
+  fail(
+    shellId: string,
+    error: string,
+    endTime: number,
+    outcome?: {
+      exitCode: number | null;
+      signal: number | NodeJS.Signals | null;
+    },
+  ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'failed';
     entry.error = error;
+    if (outcome?.exitCode != null) entry.exitCode = outcome.exitCode;
+    if (outcome?.signal) entry.signal = outcome.signal;
     entry.endTime = endTime;
     this.writeStatusFile(entry);
     this.emitNotification(entry);
@@ -420,14 +772,19 @@ export class BackgroundShellRegistry {
   private settleAsCancelled(
     entry: BackgroundShellEntry,
     endTime: number,
-  ): void {
+  ): boolean {
+    this.pendingExitSettlers.delete(entry);
     entry.status = 'cancelled';
     entry.endTime = endTime;
     // Written here rather than in `cancel()` so the `abortAll()` batch
     // path settles sidecars too — CLI exit is exactly when a stale
     // `running` sidecar would otherwise mislead the next reader.
-    this.writeStatusFile(entry);
+    const written = this.writeStatusFile(entry);
     entry.abortController.abort();
+    if (entry.interruptedBy && !written) {
+      entry.notified = false;
+    }
+    return written;
   }
 
   /**
@@ -469,39 +826,62 @@ export class BackgroundShellRegistry {
    * output-stream error handling in shell.ts. Temp-file + rename keeps
    * readers from ever seeing a half-written JSON document.
    */
-  private writeStatusFile(entry: ShellTask): void {
+  private writeStatusFile(entry: ShellTask): boolean {
     const statusPath = statusFilePathFor(entry.outputFile);
+    const cappedCommand = truncateSidecarField(
+      entry.command,
+      MAX_SIDECAR_COMMAND_CHARS,
+    );
     const payload: Record<string, unknown> = {
       id: entry.id,
       status: entry.status,
-      command: entry.command,
+      command: cappedCommand,
       cwd: entry.cwd,
       startTime: new Date(entry.startTime).toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    if (entry.description && entry.description !== entry.command) {
+      payload['description'] = truncateSidecarField(
+        entry.description,
+        MAX_SIDECAR_DESCRIPTION_CHARS,
+      );
+    }
+    if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
+    if (entry.ownerAgentId !== undefined)
+      payload['ownerAgentId'] = entry.ownerAgentId;
+    if (entry.ownerPromptId !== undefined)
+      payload['ownerPromptId'] = entry.ownerPromptId;
+    if (entry.ownerCallId !== undefined)
+      payload['ownerCallId'] = entry.ownerCallId;
+    if (entry.ownerRecordUuid !== undefined)
+      payload['ownerRecordUuid'] = entry.ownerRecordUuid;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();
     }
     if (entry.exitCode !== undefined) payload['exitCode'] = entry.exitCode;
+    if (entry.signal !== undefined) payload['signal'] = entry.signal;
+    if (entry.interruptedBy) payload['interruptedBy'] = entry.interruptedBy;
     if (entry.error !== undefined) payload['error'] = entry.error;
     try {
       // 0o600 + forceMode + noFollow: the sidecar embeds the full
       // `command`, so it matches the credential write sites' posture.
       // forceMode heals a looser pre-existing file back to 0o600;
       // noFollow refuses to write through a pre-placed symlink.
-      atomicWriteFileSync(statusPath, JSON.stringify(payload, null, 2), {
+      atomicWriteFileSync(statusPath, serializeBoundedSidecar(payload), {
         flush: false,
         mode: 0o600,
         forceMode: true,
         noFollow: true,
       });
+      return true;
     } catch (error) {
       debugLogger.warn(
         `status sidecar write failed for shell ${entry.shellId}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+      return false;
     }
   }
 
@@ -544,7 +924,9 @@ export class BackgroundShellRegistry {
         : entry.status === 'failed'
           ? 'failed'
           : 'was cancelled';
-    const commandLabel = truncateNotificationLabel(entry.command);
+    const commandLabel = truncateNotificationLabel(
+      entry.description || entry.command,
+    );
     const commandForModel = truncateCommandForModel(entry.command);
     const displayText = `Background shell "${commandLabel}" ${statusText}.`;
 
@@ -564,6 +946,14 @@ export class BackgroundShellRegistry {
     }
     if (entry.exitCode !== undefined) {
       xmlParts.push(`<exit-code>${entry.exitCode}</exit-code>`);
+    }
+    if (entry.signal !== undefined) {
+      xmlParts.push(`<signal>${escapeXml(String(entry.signal))}</signal>`);
+    }
+    if (entry.endTime !== undefined) {
+      xmlParts.push(
+        `<completed-at>${new Date(entry.endTime).toISOString()}</completed-at>`,
+      );
     }
     if (entry.error) {
       xmlParts.push(
@@ -591,6 +981,7 @@ export class BackgroundShellRegistry {
       exitCode: entry.exitCode,
       todoWorkChainId: entry.todoWorkChainId,
       sourceTurnId: entry.sourceTurnId,
+      toolUseId: entry.toolUseId,
     };
 
     try {
@@ -620,10 +1011,46 @@ export class BackgroundShellRegistry {
    *
    * Idempotent: no-op on entries that aren't `running`.
    */
-  requestCancel(shellId: string): void {
+  requestCancel(
+    shellId: string,
+    interruptedBy?: ShellTask['interruptedBy'],
+    abortReason?: typeof FORCE_STOP_SHELL,
+  ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
-    entry.abortController.abort();
+    if (this.pendingExitSettlers.has(entry)) {
+      // The child already exited and only stream flush remains. Keep the
+      // observed outcome instead of aborting into a cancelled status.
+      return;
+    }
+    if (interruptedBy && !entry.abortController.signal.aborted) {
+      entry.interruptedBy = interruptedBy;
+      // The recovery notice replaces the generic cancellation notification.
+      entry.notified = true;
+    }
+    entry.abortController.abort(abortReason);
+  }
+
+  /**
+   * Register a one-shot exit settler while a finished child's output stream is
+   * still flushing. Kept outside `ShellTask` so public task records stay pure
+   * data.
+   */
+  registerPendingExitSettler(shellId: string, settle: () => void): () => void {
+    const entry = this.entries.get(shellId);
+    let settled = false;
+    const runOnce = () => {
+      if (settled) return;
+      settled = true;
+      if (entry && this.pendingExitSettlers.get(entry) === runOnce) {
+        this.pendingExitSettlers.delete(entry);
+      }
+      settle();
+    };
+    if (entry && entry.status === 'running') {
+      this.pendingExitSettlers.set(entry, runOnce);
+    }
+    return runOnce;
   }
 
   /**
@@ -642,6 +1069,16 @@ export class BackgroundShellRegistry {
   }
 
   /**
+   * Settle entries whose child already exited while only output flush is
+   * pending, leaving still-running shells untouched.
+   */
+  settlePendingExits(): void {
+    for (const entry of Array.from(this.entries.values())) {
+      this.pendingExitSettlers.get(entry)?.();
+    }
+  }
+
+  /**
    * Cancel every still-running entry. Called on session/Config shutdown so
    * background shells don't outlive the CLI process and leak orphaned
    * children. Symmetric with `BackgroundTaskRegistry.abortAll()` for the
@@ -654,16 +1091,28 @@ export class BackgroundShellRegistry {
    * current subscriber just re-pulls the registry regardless of the entry
    * argument.
    */
-  abortAll(): void {
+  abortAll(reason?: ShellTask['interruptedBy']): void {
     const endTime = Date.now();
     let lastCancelled: BackgroundShellEntry | undefined;
     for (const entry of Array.from(this.entries.values())) {
       if (entry.status !== 'running') continue;
-      this.settleAsCancelled(entry, endTime);
+      const settlePendingExit = this.pendingExitSettlers.get(entry);
+      if (settlePendingExit) {
+        settlePendingExit();
+        continue;
+      }
+      if (reason && !entry.abortController.signal.aborted) {
+        entry.interruptedBy = reason;
+      }
+      const written = this.settleAsCancelled(entry, endTime);
       // Suppressed, not deferred: marking the entry notified is what keeps a
       // later rebind from replaying a shutdown cancellation, and matches the
       // sibling registries' `abortAll({ notify: false })` handling.
-      entry.notified = true;
+      if (written || !entry.interruptedBy) {
+        entry.notified = true;
+      } else {
+        this.emitNotification(entry);
+      }
       lastCancelled = entry;
     }
     if (!lastCancelled) return;

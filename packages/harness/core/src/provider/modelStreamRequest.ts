@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RetryDelay } from '../utils/delay.js';
 import type {
   ModelRedactedThinkingBlock,
   ModelTextBlock,
@@ -32,6 +33,8 @@ export interface ModelImageBlock {
         readonly type: 'base64';
         readonly mediaType: string;
         readonly data: string;
+        /** Internal path relative to the current session's image directory. */
+        readonly sourcePath?: string;
       }
     | {
         readonly type: 'url';
@@ -68,6 +71,8 @@ export type ModelStreamToolResultContent =
  */
 export interface ModelStreamToolCall {
   readonly id: string;
+  /** 上游调用关联键可与消息项 id 不同，历史回放需原样保留。 */
+  readonly callId?: string;
   readonly name: string;
   readonly arguments: string;
   /** Opaque provider data (Gemini thought signature) replayed with the call. */
@@ -135,6 +140,8 @@ export interface ModelPrompt {
 
 export interface ModelExecutionControl {
   readonly signal?: AbortSignal;
+  /** Provider 决定是否重试及等待时长。调用方可接管等待，让用户提前结束倒计时。 */
+  readonly retryDelay?: RetryDelay;
 }
 
 /**

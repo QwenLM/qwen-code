@@ -4,15 +4,47 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { holdTurnResourcesFor } from '../skills/turn-skill-snapshot.js';
+import { holdTurnResourcesFor } from '../extension/turn-resource-work.js';
+import {
+  isPortableHook,
+  portableInvocation,
+} from '../extension/agent-plugins-v1/hooks.js';
+import {
+  portableInput,
+  portableResult,
+} from '../extension/agent-plugins-v1/hook-protocol.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { HookEventName, HookType } from './types.js';
+import { join, win32 } from 'node:path';
+import {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  HookEventName,
+  HookPhase,
+  HooksConfigSource,
+  HookType,
+} from './types.js';
+import {
+  getCircuitBreakerKey,
+  HookCircuitBreaker,
+} from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
+import {
+  canonicalizeLazyWorktreePath,
+  lazyWorktreePendingPath,
+} from '../services/lazy-worktree-paths.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
+import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
   HookInput,
@@ -61,27 +93,55 @@ const SURVIVING_HOOK_TIMEOUT_EXIT_CODE = 124;
 const SURVIVING_HOOK_SUPERVISOR_GRACE_MS =
   HOOK_TERMINATE_GRACE_MS + HOOK_PROCESS_GROUP_POLL_MS * 2;
 
+function resolveWindowsHookExecutable(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): string {
+  if (/[\\/:]/.test(command)) return command;
+
+  // Node's Windows spawn searches the hook's cwd before PATH for bare names.
+  // Resolve to an explicit path so workspace contents do not take precedence.
+  const pathKey = Object.keys(env)
+    .sort()
+    .find((key) => key.toUpperCase() === 'PATH');
+  const searchPath = env[pathKey ?? 'PATH'] ?? process.env['PATH'] ?? '';
+  // Only a quote at the start of a PATH entry can enclose a semicolon.
+  const directories = searchPath.matchAll(
+    /(?:^|;)((?:"[^"]*"|'[^']*')[^;]*|[^;]+)/g,
+  );
+  const base = command.endsWith('.') ? command : command + '.';
+  const suffixed = [base + 'com', base + 'exe'];
+  const names = /\..+/.test(command) ? [command, ...suffixed] : suffixed;
+  for (const [, entry] of directories) {
+    const directory = entry.replace(/^(['"])(.*)\1$/, '$2');
+    if (!directory) continue;
+    for (const name of names) {
+      const candidate = win32.resolve(cwd, directory, name);
+      try {
+        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Continue searching if a PATH entry is inaccessible.
+      }
+    }
+  }
+  throw new Error(`Hook executable "${command}" was not found on PATH.`);
+}
+
 // An eval source works in both TypeScript development and the single-file CLI
 // bundle without shipping a second executable asset beside the entry point.
 const SURVIVING_HOOK_SUPERVISOR_SOURCE = String.raw`
 'use strict';
 
 const { execFile, spawn } = require('node:child_process');
-const { closeSync, openSync, rmSync, writeSync } = require('node:fs');
+const { closeSync, openSync, readFileSync, rmSync, writeSync } = require('node:fs');
 
-const [
-  inputPath,
-  timeoutValue,
-  graceValue,
-  executable,
-  argsValue,
-  nodeOptionsValue,
-] =
+const [inputPath, invocationPath, timeoutValue, graceValue] =
   process.argv.slice(1);
 const timeout = Number(timeoutValue);
 const grace = Number(graceValue);
-const args = JSON.parse(argsValue);
-const originalNodeOptions = JSON.parse(nodeOptionsValue);
 const pollInterval = ${HOOK_PROCESS_GROUP_POLL_MS};
 const timeoutExitCode = ${SURVIVING_HOOK_TIMEOUT_EXIT_CODE};
 const signalExitCode = 143;
@@ -104,6 +164,12 @@ const sendStatus = (status) => {
 const removeInput = () => {
   try {
     rmSync(inputPath, { force: true });
+  } catch {}
+};
+
+const removeInvocation = () => {
+  try {
+    rmSync(invocationPath, { force: true });
   } catch {}
 };
 
@@ -180,6 +246,7 @@ const exit = (code, outcome) => {
   clearTimeout(timeoutHandle);
   clearInterval(pollHandle);
   removeInput();
+  removeInvocation();
   sendStatus('outcome:' + outcome);
   process.exit(code);
 };
@@ -195,6 +262,10 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']) {
 
 let inputFd;
 try {
+  const { executable, args, originalNodeOptions } = JSON.parse(
+    readFileSync(invocationPath, 'utf8'),
+  );
+  removeInvocation();
   inputFd = openSync(inputPath, 'r');
   const hookEnv = { ...process.env };
   if (originalNodeOptions === null) {
@@ -255,6 +326,52 @@ let parentExitCleanupRegistered = false;
  */
 const EXIT_CODE_SUCCESS = 0;
 const EXIT_CODE_NON_BLOCKING_ERROR = 1;
+const EXIT_CODE_COMMAND_NOT_FOUND_POSIX = 127;
+const EXIT_CODE_COMMAND_NOT_FOUND_WINDOWS_CMD = 9009;
+const MAX_REPORTED_MISSING_COMMANDS = 256;
+const MAX_MISSING_COMMAND_DETAIL_LENGTH = 300;
+const MAX_MISSING_COMMAND_NAME_LENGTH = 100;
+const MAX_ASYNC_FAILURE_DETAIL_LENGTH = 500;
+
+const MISSING_COMMAND_SOURCE_LABELS: Record<HooksConfigSource, string> = {
+  [HooksConfigSource.Project]: 'project settings',
+  [HooksConfigSource.User]: 'user settings',
+  [HooksConfigSource.System]: 'system settings',
+  [HooksConfigSource.Extensions]: 'extension hooks',
+  [HooksConfigSource.Session]: 'session hooks',
+};
+
+function isCommandNotFoundExitCode(
+  exitCode: number | null,
+  shellType: ShellType | undefined,
+): exitCode is number {
+  return (
+    exitCode === EXIT_CODE_COMMAND_NOT_FOUND_POSIX ||
+    (shellType === 'cmd' &&
+      exitCode === EXIT_CODE_COMMAND_NOT_FOUND_WINDOWS_CMD)
+  );
+}
+
+function cleanSingleLine(text: string): string {
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((line) => stripAnsiAndControl(line.replace(/\t+/g, ' ')).trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function truncateDetail(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  return `${text.slice(0, maxLength - 3)}...`;
+}
+
+function sanitizeSingleLineDetail(text: string, maxLength: number): string {
+  return truncateDetail(cleanSingleLine(text), maxLength);
+}
 
 /**
  * Events whose plain-text stdout on a successful exit is handed to the model
@@ -268,7 +385,16 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
   HookEventName.SessionStart,
   HookEventName.UserPromptSubmit,
   HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
 ]);
+
+function canOutliveParent(event: HookEventName): boolean {
+  return (
+    event === HookEventName.MessageDisplay ||
+    event === HookEventName.StopFailure ||
+    event === HookEventName.SessionDelete
+  );
+}
 
 function isNoSuchProcessError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
@@ -634,17 +760,32 @@ function isolatedHookInput(
     : input;
 }
 
-function createSurvivingHookInputFile(input: HookInput): string {
+function createSurvivingHookFile(kind: 'input' | 'invocation', data: unknown) {
   const path = join(
     tmpdir(),
-    `qwen-hook-input-${process.pid}-${randomUUID()}.json`,
+    `qwen-hook-${kind}-${process.pid}-${randomUUID()}.json`,
   );
-  writeFileSync(path, JSON.stringify(input), {
-    encoding: 'utf8',
-    flag: 'wx',
-    mode: 0o600,
-  });
+  const json = JSON.stringify(data);
+  const fd = openSync(path, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, json, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    rmSync(path, { force: true });
+    throw error;
+  }
   return path;
+}
+
+interface HookExecutionOptions {
+  waitForProcessTree?: true;
+  cgroupRoot?: string;
+  environment?: NodeJS.ProcessEnv;
+  trackHttpRequest?: true;
+  httpRequestSignal?: AbortSignal;
 }
 
 /**
@@ -655,15 +796,34 @@ export class HookRunner {
   private readonly functionRunner: FunctionHookRunner;
   private readonly promptRunner: PromptHookRunner | null;
   private readonly asyncRegistry: AsyncHookRegistry;
+  private readonly circuitBreaker = new HookCircuitBreaker();
+  private readonly reportedMissingCommands = new Set<string>();
+  private readonly config?: Config;
+  private missingCommandWarningEpoch = 0;
 
-  constructor(allowedHttpUrls?: string[], config?: Config) {
+  constructor(
+    allowedHttpUrls?: string[],
+    config?: Config,
+    allowPrivateNetworkHooks = config?.getAllowPrivateNetworkHooks(),
+  ) {
+    this.config = config;
     this.httpRunner = new HttpHookRunner(
       allowedHttpUrls,
-      config?.getAllowPrivateNetworkHooks(),
+      allowPrivateNetworkHooks,
     );
     this.functionRunner = new FunctionHookRunner();
     this.promptRunner = config ? new PromptHookRunner(config) : null;
-    this.asyncRegistry = new AsyncHookRegistry();
+    this.asyncRegistry = new AsyncHookRegistry({
+      getSessionId: config ? () => config.getSessionId() : undefined,
+    });
+  }
+
+  /**
+   * Clear deduplicated missing-command warnings (e.g., after hook config reload).
+   */
+  resetMissingCommandWarnings(): void {
+    this.reportedMissingCommands.clear();
+    this.missingCommandWarningEpoch += 1;
   }
 
   /**
@@ -673,11 +833,27 @@ export class HookRunner {
     return this.asyncRegistry;
   }
 
+  /** Session-scoped auto-mute state for non-blocking command/http hooks. */
+  getCircuitBreaker(): HookCircuitBreaker {
+    return this.circuitBreaker;
+  }
+
   /**
    * Update allowed HTTP URLs
    */
   updateAllowedHttpUrls(allowedUrls: string[]): void {
     this.httpRunner.updateAllowedUrls(allowedUrls);
+  }
+
+  hasExecutedOnce(hookConfig: HookConfig, eventName: HookEventName): boolean {
+    return (
+      hookConfig.type === HookType.Http &&
+      this.httpRunner.hasExecutedOnce(hookConfig, eventName)
+    );
+  }
+
+  resetOnceHooks(): void {
+    this.httpRunner.resetOnceHooks();
   }
 
   /**
@@ -692,13 +868,53 @@ export class HookRunner {
     eventName: HookEventName,
     input: HookInput,
     contextOrSignal?: FunctionHookContext | AbortSignal,
-    options?: {
-      waitForProcessTree?: true;
-      cgroupRoot?: string;
-      environment?: NodeJS.ProcessEnv;
-      trackHttpRequest?: true;
-      httpRequestSignal?: AbortSignal;
-    },
+    options?: HookExecutionOptions,
+  ): Promise<HookExecutionResult> {
+    const phase =
+      'phase' in input && input.phase === HookPhase.PostWrite
+        ? HookPhase.PostWrite
+        : undefined;
+    const breakerKey = getCircuitBreakerKey(hookConfig, eventName);
+    if (this.circuitBreaker.isMuted(breakerKey, hookConfig, eventName)) {
+      const label =
+        hookConfig.type === HookType.Command
+          ? this.getMissingCommandLabel(hookConfig)
+          : hookConfig.name || hookConfig.type;
+      debugLogger.debug(
+        `Hook ${label} is auto-muted for this session; skipping execution for ${eventName}`,
+      );
+      return {
+        hookConfig,
+        eventName,
+        success: true,
+        outcome: 'success',
+        duration: 0,
+      };
+    }
+    const result = blockOnFailure(
+      await this.runHook(
+        hookConfig,
+        eventName,
+        input,
+        contextOrSignal,
+        options,
+      ),
+      phase,
+    );
+    // An async launch reports success at spawn time; its real outcome is
+    // recorded when the background execution completes.
+    if (!result.isAsync) {
+      this.circuitBreaker.recordOutcome(breakerKey, hookConfig, result);
+    }
+    return result;
+  }
+
+  private async runHook(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+    input: HookInput,
+    contextOrSignal?: FunctionHookContext | AbortSignal,
+    options?: HookExecutionOptions,
   ): Promise<HookExecutionResult> {
     const startTime = Date.now();
 
@@ -710,18 +926,55 @@ export class HookRunner {
 
     // Check if already aborted before starting
     if (signal?.aborted) {
-      const hookId = this.getHookId(hookConfig);
-      return {
-        hookConfig,
-        eventName,
-        success: false,
-        outcome: 'cancelled',
-        error: new Error(`Hook execution cancelled (aborted): ${hookId}`),
-        duration: 0,
-      };
+      return this.cancelledResult(hookConfig, eventName);
     }
 
     try {
+      const checkoutExempt =
+        hookConfig.type !== HookType.Command ||
+        hookConfig.requiresCheckout === false;
+      if (!checkoutExempt) {
+        let canonicalCwd: string | undefined;
+        if (canOutliveParent(eventName)) {
+          // The parent may exit immediately after dispatch. Hand off a ready
+          // checkout to the supervisor before yielding to the event loop.
+          try {
+            canonicalCwd = realpathSync.native(input.cwd);
+          } catch {
+            // A deferred directory may only have an existing ancestor.
+          }
+        }
+        canonicalCwd ??= await canonicalizeLazyWorktreePath(input.cwd);
+        const pending = canonicalCwd
+          ? lazyWorktreePendingPath(canonicalCwd)
+          : undefined;
+        if (
+          canonicalCwd &&
+          pending &&
+          existsSync(pending) &&
+          (!this.config ||
+            isLazyMaterializationPathTrusted(this.config, canonicalCwd))
+        ) {
+          const { materializeLazyWorktree } = await import(
+            '../services/lazy-worktree.js'
+          );
+          if (signal?.aborted) {
+            return this.cancelledResult(hookConfig, eventName);
+          }
+          try {
+            await materializeLazyWorktree(canonicalCwd, signal);
+          } catch (error) {
+            if (signal?.aborted) {
+              return this.cancelledResult(hookConfig, eventName);
+            }
+            throw error;
+          }
+        }
+        // Resolving the cwd also yields for ordinary, fully checked out projects.
+        if (signal?.aborted) {
+          return this.cancelledResult(hookConfig, eventName);
+        }
+      }
       // Check if this is an async command hook
       if (this.isAsyncHook(hookConfig)) {
         // Awaited so a rejection lands in the catch below: executeHook never
@@ -806,6 +1059,22 @@ export class HookRunner {
   /**
    * Check if a hook should be executed asynchronously
    */
+  private cancelledResult(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+  ): HookExecutionResult {
+    return {
+      hookConfig,
+      eventName,
+      success: false,
+      outcome: 'cancelled',
+      error: new Error(
+        `Hook execution cancelled (aborted): ${this.getHookId(hookConfig)}`,
+      ),
+      duration: 0,
+    };
+  }
+
   private isAsyncHook(hookConfig: HookConfig): boolean {
     return hookConfig.type === HookType.Command && hookConfig.async === true;
   }
@@ -866,6 +1135,82 @@ export class HookRunner {
     return globalConfig;
   }
 
+  private getMissingCommandDedupKey(
+    hookConfig: CommandHookConfig,
+    eventName: HookEventName,
+    input: HookInput,
+    shellType: ShellType,
+    mode: 'sync' | 'async',
+  ): string {
+    const envEntries = hookConfig.env
+      ? Object.entries(hookConfig.env)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v ?? ''}`)
+          .join('\0')
+      : '';
+    return [
+      input.session_id,
+      eventName,
+      mode,
+      hookConfig.source ?? '',
+      hookConfig.onFailure ?? '',
+      shellType,
+      input.cwd,
+      hookConfig.name ?? '',
+      hookConfig.command,
+      envEntries,
+    ].join('\0');
+  }
+
+  private recordReportedMissingCommand(key: string): boolean {
+    const alreadyReported = this.reportedMissingCommands.has(key);
+    if (
+      !alreadyReported &&
+      this.reportedMissingCommands.size >= MAX_REPORTED_MISSING_COMMANDS
+    ) {
+      const oldestKey = this.reportedMissingCommands.values().next().value;
+      if (oldestKey !== undefined) {
+        this.reportedMissingCommands.delete(oldestKey);
+      }
+    }
+    this.reportedMissingCommands.add(key);
+    return alreadyReported;
+  }
+
+  private getMissingCommandLabel(hookConfig: CommandHookConfig): string {
+    const safeName = hookConfig.name
+      ? sanitizeSingleLineDetail(
+          hookConfig.name,
+          MAX_MISSING_COMMAND_NAME_LENGTH,
+        )
+      : '';
+    return safeName ? `Hook "${safeName}"` : 'Command hook';
+  }
+
+  private buildMissingCommandOutput(
+    eventName: HookEventName,
+    hookConfig: CommandHookConfig,
+    stderrText: string,
+  ): HookOutput {
+    const sourceText = hookConfig.source
+      ? MISSING_COMMAND_SOURCE_LABELS[hookConfig.source]
+      : undefined;
+    const sourceLabel = sourceText ? `, ${sourceText}` : '';
+    const sanitizedStderr = sanitizeSingleLineDetail(
+      stderrText,
+      MAX_MISSING_COMMAND_DETAIL_LENGTH,
+    );
+    // Avoid quoting hookConfig.command directly when stderr is empty because
+    // settings may resolve inline secrets into the command string.
+    const label = this.getMissingCommandLabel(hookConfig);
+    const detail = sanitizedStderr || `${label} exited with command-not-found`;
+    return {
+      decision: 'allow',
+      reason: `Non-blocking error: ${sanitizedStderr || label}`,
+      systemMessage: `Warning: Hook command not found (${eventName}${sourceLabel}): ${detail} — check or remove this hook in your hooks configuration.`,
+    };
+  }
+
   /**
    * Execute a command hook asynchronously (non-blocking)
    */
@@ -901,6 +1246,7 @@ export class HookRunner {
     const registeredId = this.asyncRegistry.register({
       hookId,
       hookName,
+      dedupKey: getCircuitBreakerKey(hookConfig, eventName),
       hookEvent: eventName,
       sessionId: input.session_id,
       startTime: Date.now(),
@@ -986,23 +1332,71 @@ export class HookRunner {
     try {
       debugLogger.debug(`Executing async hook in background: ${hookId}`);
 
+      let suppressedDuplicateMissingCommand = false;
       const result = await this.executeCommandHook(
         hookConfig,
         eventName,
         input,
         Date.now(),
         signal,
+        {
+          asyncMode: true,
+          onSuppressedMissingCommand: () => {
+            suppressedDuplicateMissingCommand = true;
+          },
+        },
       );
 
       // Update registry with result
+      const breakerKey = getCircuitBreakerKey(hookConfig, eventName);
       if (result.success) {
         this.asyncRegistry.updateOutput(hookId, result.stdout, result.stderr);
         this.asyncRegistry.complete(hookId, result.output);
+        this.circuitBreaker.recordSuccess(breakerKey);
         debugLogger.debug(
           `Async hook completed successfully: ${hookId} (${hookName})`,
         );
+      } else if (suppressedDuplicateMissingCommand) {
+        this.circuitBreaker.recordOutcome(breakerKey, hookConfig, result);
+        this.asyncRegistry.discard(hookId);
+        debugLogger.debug(
+          `Suppressed repeated missing-command async hook failure: ${hookId} (${this.getMissingCommandLabel(hookConfig)})`,
+        );
       } else {
-        const error = result.error || new Error('Unknown error');
+        const systemMessage =
+          typeof result.output?.systemMessage === 'string'
+            ? truncateDetail(
+                cleanSingleLine(result.output.systemMessage).replace(
+                  /^Warning:\s*/,
+                  '',
+                ),
+                MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+              )
+            : '';
+        const sanitizedStderr = result.stderr
+          ? sanitizeSingleLineDetail(
+              result.stderr,
+              MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+            )
+          : '';
+        const sanitizedStdout = result.stdout
+          ? sanitizeSingleLineDetail(
+              result.stdout,
+              MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+            )
+          : '';
+        const failureDetail =
+          systemMessage ||
+          sanitizedStderr ||
+          sanitizedStdout ||
+          (result.exitCode !== undefined && result.exitCode >= 0
+            ? `Hook exited with code ${result.exitCode}`
+            : 'Unknown error');
+        const error = result.error || new Error(failureDetail);
+        this.circuitBreaker.recordOutcome(breakerKey, hookConfig, {
+          ...result,
+          error,
+        });
         this.asyncRegistry.fail(hookId, error);
         debugLogger.warn(
           `Async hook failed: ${hookId} (${hookName}): ${error.message}`,
@@ -1011,6 +1405,18 @@ export class HookRunner {
     } catch (error) {
       const errorObj =
         error instanceof Error ? error : new Error(String(error));
+      this.circuitBreaker.recordFailure(
+        getCircuitBreakerKey(hookConfig, eventName),
+        hookConfig,
+        {
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: errorObj,
+          duration: 0,
+        },
+      );
       this.asyncRegistry.fail(hookId, errorObj);
       debugLogger.error(
         `Async hook threw exception: ${hookId} (${hookName}): ${errorObj.message}`,
@@ -1068,6 +1474,10 @@ export class HookRunner {
     ) => void,
     signal?: AbortSignal,
     context?: FunctionHookContext,
+    shouldRun?: (
+      config: HookConfig,
+      input: HookInput,
+    ) => boolean | Promise<boolean>,
   ): Promise<HookExecutionResult[]> {
     const results: HookExecutionResult[] = [];
     let currentInput = input;
@@ -1078,6 +1488,11 @@ export class HookRunner {
         break;
       }
       const config = hookConfigs[i];
+      if (shouldRun) {
+        const matches = await shouldRun(config, currentInput);
+        if (signal?.aborted) break;
+        if (!matches) continue;
+      }
       onHookStart?.(config, i);
       const result = await this.executeHook(
         config,
@@ -1120,6 +1535,8 @@ export class HookRunner {
       cgroupRoot?: string;
       environment?: NodeJS.ProcessEnv;
       trackHttpRequest?: true;
+      asyncMode?: boolean;
+      onSuppressedMissingCommand?: () => void;
     },
   ): Promise<HookExecutionResult> {
     const timeout = resolveCommandHookTimeoutMs(
@@ -1207,11 +1624,30 @@ export class HookRunner {
         }
       };
 
-      const { shellConfig, command, env } = this.commandInvocation(
-        hookConfig,
-        input,
-        options?.environment,
-      );
+      const shellType =
+        hookConfig.args === undefined
+          ? this.getShellConfigForHook(hookConfig).shell
+          : undefined;
+      const warningEpoch = this.missingCommandWarningEpoch;
+      const missingCommandDedupKey =
+        shellType !== undefined
+          ? this.getMissingCommandDedupKey(
+              hookConfig,
+              eventName,
+              input,
+              shellType,
+              options?.asyncMode ? 'async' : 'sync',
+            )
+          : undefined;
+      const {
+        executable,
+        args,
+        env,
+        cwd = input.cwd,
+      } = this.commandInvocation(hookConfig, input, options?.environment);
+      const portable = isPortableHook(hookConfig);
+      let chunks: Buffer[] | undefined = portable ? [] : undefined;
+      let bytes = 0;
 
       let processUnit: HookCommandCgroup | undefined;
       if (options?.waitForProcessTree) {
@@ -1233,17 +1669,33 @@ export class HookRunner {
       let isolationUnavailable = false;
 
       const survivesParentExit =
-        !options?.waitForProcessTree &&
-        (eventName === HookEventName.MessageDisplay ||
-          eventName === HookEventName.StopFailure ||
-          eventName === HookEventName.SessionDelete);
+        !options?.waitForProcessTree && canOutliveParent(eventName);
       let parentIndependentInputPath: string | undefined;
+      let parentIndependentInvocationPath: string | undefined;
+      const removeParentIndependentFiles = () => {
+        if (parentIndependentInputPath) {
+          rmSync(parentIndependentInputPath, { force: true });
+          parentIndependentInputPath = undefined;
+        }
+        if (parentIndependentInvocationPath) {
+          rmSync(parentIndependentInvocationPath, { force: true });
+          parentIndependentInvocationPath = undefined;
+        }
+      };
       let child: ChildProcess;
       if (survivesParentExit) {
-        parentIndependentInputPath = createSurvivingHookInputFile(input);
         const supervisorEnv = { ...env };
         delete supervisorEnv['NODE_OPTIONS'];
         try {
+          parentIndependentInputPath = createSurvivingHookFile('input', input);
+          parentIndependentInvocationPath = createSurvivingHookFile(
+            'invocation',
+            {
+              executable,
+              args,
+              originalNodeOptions: env['NODE_OPTIONS'] ?? null,
+            },
+          );
           child = spawn(
             getJsInterpreterCommand(import.meta.url).command,
             [
@@ -1251,11 +1703,9 @@ export class HookRunner {
               '--eval',
               SURVIVING_HOOK_SUPERVISOR_SOURCE,
               parentIndependentInputPath,
+              parentIndependentInvocationPath,
               String(timeout),
               String(HOOK_TERMINATE_GRACE_MS),
-              shellConfig.executable,
-              JSON.stringify([...shellConfig.argsPrefix, command]),
-              JSON.stringify(env['NODE_OPTIONS'] ?? null),
             ],
             {
               env: supervisorEnv,
@@ -1278,34 +1728,27 @@ export class HookRunner {
           }
           child.unref();
         } catch (error) {
-          rmSync(parentIndependentInputPath, { force: true });
+          removeParentIndependentFiles();
           throw error;
         }
       } else {
         resolveSupervisorStarted();
-        const launch = processUnit?.launch(
-          shellConfig.executable,
-          [...shellConfig.argsPrefix, command],
-          env,
-          { reapOnParentExit: true },
-        );
-        child = spawn(
-          launch?.executable ?? shellConfig.executable,
-          launch?.args ?? [...shellConfig.argsPrefix, command],
-          {
-            env: launch?.env ?? env,
-            cwd: input.cwd,
-            stdio: processUnit
-              ? ['pipe', 'pipe', 'pipe', 'pipe']
-              : ['pipe', 'pipe', 'pipe'],
-            shell: false,
-            // Own a process group for legacy cancellation.
-            detached: process.platform !== 'win32',
-            // Give the child a windowless console, so a hook command that hides
-            // its own window cannot minimize the terminal hosting the session.
-            windowsHide: process.platform === 'win32',
-          },
-        );
+        const launch = processUnit?.launch(executable, args, env, {
+          reapOnParentExit: true,
+        });
+        child = spawn(launch?.executable ?? executable, launch?.args ?? args, {
+          env: launch?.env ?? env,
+          cwd,
+          stdio: processUnit
+            ? ['pipe', 'pipe', 'pipe', 'pipe']
+            : ['pipe', 'pipe', 'pipe'],
+          shell: false,
+          // Own a process group for legacy cancellation.
+          detached: process.platform !== 'win32',
+          // Give the child a windowless console, so a hook command that hides
+          // its own window cannot minimize the terminal hosting the session.
+          windowsHide: process.platform === 'win32',
+        });
         if (processUnit) {
           let status = '';
           child.stdio[3]?.on('data', (data: Buffer) => {
@@ -1326,10 +1769,7 @@ export class HookRunner {
         if (timeoutHandle) {
           clearTimeout(timeoutHandle);
         }
-        if (parentIndependentInputPath) {
-          rmSync(parentIndependentInputPath, { force: true });
-          parentIndependentInputPath = undefined;
-        }
+        removeParentIndependentFiles();
         if (
           !survivesParentExit &&
           (!options?.waitForProcessTree || processTreeDrained)
@@ -1496,7 +1936,9 @@ export class HookRunner {
         // Wrap write operations in try-catch to handle synchronous EPIPE errors
         // that occur when the child process exits before we finish writing
         try {
-          child.stdin.write(JSON.stringify(input));
+          child.stdin.write(
+            JSON.stringify(portable ? portableInput(input) : input),
+          );
           child.stdin.end();
         } catch (err) {
           // Ignore EPIPE errors which happen when the child process closes stdin early
@@ -1508,6 +1950,12 @@ export class HookRunner {
 
       // Collect stdout
       child.stdout?.on('data', (data: Buffer) => {
+        if (portable) {
+          bytes += data.length;
+          if (bytes > MAX_OUTPUT_LENGTH) chunks = undefined;
+          else chunks?.push(data);
+          return;
+        }
         if (stdout.length < MAX_OUTPUT_LENGTH) {
           const remaining = MAX_OUTPUT_LENGTH - stdout.length;
           stdout += data.slice(0, remaining).toString();
@@ -1581,16 +2029,41 @@ export class HookRunner {
           return;
         }
 
-        finish(
-          this.commandResult(
-            hookConfig,
-            eventName,
-            stdout,
-            stderr,
-            exitCode,
-            duration,
-          ),
+        if (portable) {
+          finish(
+            portableResult(hookConfig, eventName, exitCode, duration, chunks),
+          );
+          return;
+        }
+        const { result, isMissingCommand } = this.buildCommandResult(
+          hookConfig,
+          eventName,
+          stdout,
+          stderr,
+          exitCode,
+          duration,
+          { shellType, stdioIgnored: survivesParentExit },
         );
+        if (
+          missingCommandDedupKey !== undefined &&
+          this.missingCommandWarningEpoch === warningEpoch
+        ) {
+          if (exitCode === EXIT_CODE_SUCCESS) {
+            this.reportedMissingCommands.delete(missingCommandDedupKey);
+          } else if (isMissingCommand) {
+            const alreadyReported = this.recordReportedMissingCommand(
+              missingCommandDedupKey,
+            );
+            if (alreadyReported) {
+              // Keep an empty HookOutput object (not undefined) so downstream
+              // tool hook triggers do not treat suppressed repeats as a runner
+              // contract violation with no output.
+              result.output = {};
+              options?.onSuppressedMissingCommand?.();
+            }
+          }
+        }
+        finish(result);
       });
 
       // Handle process errors
@@ -1616,26 +2089,56 @@ export class HookRunner {
     });
   }
 
+  /**
+   * The process a command hook runs. In exec form (`args` set) `command` is
+   * spawned directly with `args`, and `shell` is ignored; otherwise the
+   * command line runs through the hook's shell.
+   */
   commandInvocation(
     hookConfig: CommandHookConfig,
     input: HookInput,
     environment?: NodeJS.ProcessEnv,
   ) {
-    const shellConfig = this.getShellConfigForHook(hookConfig);
-    return {
-      shellConfig,
-      command: this.expandCommand(hookConfig.command, input, shellConfig.shell),
-      env: {
-        // Hook commands are child processes launched on the agent's behalf,
-        // so they must not inherit Qwen-internal daemon secrets.
-        ...sanitizeChildEnv(environment ?? process.env),
-        GEMINI_PROJECT_DIR: input.cwd,
-        CLAUDE_PROJECT_DIR: input.cwd,
-        QWEN_PROJECT_DIR: input.cwd,
-        ...getShellContextEnvVars(),
-        ...hookConfig.env,
-      } as NodeJS.ProcessEnv,
+    const env: NodeJS.ProcessEnv = {
+      // Hook commands must not inherit Qwen-internal daemon secrets.
+      ...sanitizeChildEnv(environment ?? process.env),
+      GEMINI_PROJECT_DIR: input.cwd,
+      CLAUDE_PROJECT_DIR: input.cwd,
+      QWEN_PROJECT_DIR: input.cwd,
+      ...getShellContextEnvVars(),
+      ...hookConfig.env,
     };
+    let executable: string;
+    let args: string[];
+    const portable = isPortableHook(hookConfig)
+      ? portableInvocation(hookConfig, env)
+      : undefined;
+    if (hookConfig.args !== undefined) {
+      const substitute = (value: string) =>
+        value.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, () => input.cwd);
+      executable = portable?.command ?? substitute(hookConfig.command);
+      args = portable?.args ?? hookConfig.args.map(substitute);
+      if (process.platform === 'win32') {
+        if (/\.(cmd|bat)$/i.test(executable)) {
+          throw new Error(
+            `"${executable}" is a .cmd or .bat file, which cannot run without a shell. Remove "args" to run it through the shell, or run the script it wraps with its interpreter, such as node.`,
+          );
+        }
+        executable = resolveWindowsHookExecutable(
+          executable,
+          portable?.cwd ?? input.cwd,
+          env,
+        );
+      }
+    } else {
+      const shellConfig = this.getShellConfigForHook(hookConfig);
+      executable = shellConfig.executable;
+      args = [
+        ...shellConfig.argsPrefix,
+        this.expandCommand(hookConfig.command, input, shellConfig.shell),
+      ];
+    }
+    return { executable, args, env, ...(portable && { cwd: portable.cwd }) };
   }
 
   commandResult(
@@ -1646,16 +2149,47 @@ export class HookRunner {
     exitCode: number | null,
     duration: number,
   ): HookExecutionResult {
+    return this.buildCommandResult(
+      hookConfig,
+      eventName,
+      stdout,
+      stderr,
+      exitCode,
+      duration,
+    ).result;
+  }
+
+  private buildCommandResult(
+    hookConfig: CommandHookConfig,
+    eventName: HookEventName,
+    stdout: string,
+    stderr: string,
+    exitCode: number | null,
+    duration: number,
+    options?: {
+      shellType?: ShellType;
+      stdioIgnored?: boolean;
+    },
+  ): { result: HookExecutionResult; isMissingCommand: boolean } {
     // Parse output
     // Exit code 2 is a blocking error - ignore stdout, use stderr only
     let output: HookOutput | undefined;
+    let isMissingCommand = false;
     const isBlockingError = exitCode === 2;
 
     // For exit code 2, only use stderr (ignore stdout)
     const stdoutText = stdout.trim();
-    const textToParse = isBlockingError
-      ? stderr.trim()
-      : stdoutText || stderr.trim();
+    const stderrText = stderr.trim();
+    const shellType =
+      hookConfig.args === undefined
+        ? (options?.shellType ?? this.getShellConfigForHook(hookConfig).shell)
+        : undefined;
+    const isMissingCommandCandidate =
+      !options?.stdioIgnored &&
+      hookConfig.args === undefined &&
+      !stdoutText &&
+      isCommandNotFoundExitCode(exitCode, shellType);
+    const textToParse = isBlockingError ? stderrText : stdoutText || stderrText;
     // Only stdout is promoted as plain-text context; the stderr fallback
     // stays a system message. JSON on stderr is still parsed as structured
     // output when stdout is empty, as it was before.
@@ -1682,6 +2216,15 @@ export class HookRunner {
         !Array.isArray(parsed)
       ) {
         output = parsed as HookOutput;
+        if (
+          isBlockingError &&
+          eventName === HookEventName.PreCompact &&
+          ![output.stopReason, output.reason].some(
+            (reason) => typeof reason === 'string' && reason.trim(),
+          )
+        ) {
+          output.reason = textToParse;
+        }
       } else if (
         parseFailed &&
         !isBlockingError &&
@@ -1695,16 +2238,26 @@ export class HookRunner {
           `Hook "${hookConfig.name || hookConfig.command}" printed output that starts like a JSON object but is not valid JSON; it is ignored`,
         );
         return {
-          hookConfig,
-          eventName,
-          success: false,
-          outcome: 'non_blocking_error',
-          error: new Error('Hook output is not valid JSON'),
-          stdout,
-          stderr,
-          exitCode: exitCode ?? -1,
-          duration,
+          result: {
+            hookConfig,
+            eventName,
+            success: false,
+            outcome: 'non_blocking_error',
+            error: new Error('Hook output is not valid JSON'),
+            stdout,
+            stderr,
+            exitCode: exitCode ?? -1,
+            duration,
+          },
+          isMissingCommand: false,
         };
+      } else if (isMissingCommandCandidate) {
+        isMissingCommand = true;
+        output = this.buildMissingCommandOutput(
+          eventName,
+          hookConfig,
+          stderrText,
+        );
       } else {
         output = this.convertPlainTextToHookOutput(
           textToParse,
@@ -1716,13 +2269,19 @@ export class HookRunner {
           parsedFromStdout ? eventName : undefined,
         );
       }
+    } else if (isMissingCommandCandidate) {
+      isMissingCommand = true;
+      output = this.buildMissingCommandOutput(eventName, hookConfig, '');
     }
 
-    // Stop consumers receive the output decision without the process result.
+    // Stop, PreCompact and UserPromptSubmit consumers receive the output
+    // decision without the process result.
     if (
       isBlockingError &&
       (eventName === HookEventName.Stop ||
-        eventName === HookEventName.SubagentStop) &&
+        eventName === HookEventName.SubagentStop ||
+        eventName === HookEventName.PreCompact ||
+        eventName === HookEventName.UserPromptSubmit) &&
       output?.decision !== 'block' &&
       output?.decision !== 'deny'
     ) {
@@ -1731,25 +2290,28 @@ export class HookRunner {
 
     const killedBySignal = exitCode === null;
     return {
-      hookConfig,
-      eventName,
-      success: exitCode === EXIT_CODE_SUCCESS,
-      // A signal this runner did not send (it returned above for its own
-      // abort and timeout) leaves exitCode null: a failure, not a cancel.
-      outcome:
-        exitCode === EXIT_CODE_SUCCESS
-          ? 'success'
-          : exitCode === 2
-            ? 'blocking'
-            : 'non_blocking_error',
-      output,
-      stdout,
-      stderr,
-      exitCode: exitCode ?? -1,
-      duration,
-      ...(killedBySignal && {
-        error: new Error('Hook killed by signal'),
-      }),
+      result: {
+        hookConfig,
+        eventName,
+        success: exitCode === EXIT_CODE_SUCCESS,
+        // A signal this runner did not send (it returned above for its own
+        // abort and timeout) leaves exitCode null: a failure, not a cancel.
+        outcome:
+          exitCode === EXIT_CODE_SUCCESS
+            ? 'success'
+            : exitCode === 2
+              ? 'blocking'
+              : 'non_blocking_error',
+        output,
+        stdout,
+        stderr,
+        exitCode: exitCode ?? -1,
+        duration,
+        ...(killedBySignal && {
+          error: new Error('Hook killed by signal'),
+        }),
+      },
+      isMissingCommand,
     };
   }
 

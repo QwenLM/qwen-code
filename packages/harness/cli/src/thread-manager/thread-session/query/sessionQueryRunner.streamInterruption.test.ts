@@ -125,7 +125,6 @@ function createRunnerConfig(
     hookCoordinator: {
       fireBefore: vi.fn().mockResolvedValue(null),
       fireAfter: vi.fn().mockResolvedValue(null),
-      drainPendingAsyncContext: vi.fn().mockReturnValue(undefined),
       fireStopFailure: vi.fn().mockResolvedValue(undefined),
       dispose: vi.fn(),
     },
@@ -192,6 +191,90 @@ async function collectEvents(
   }
   return events;
 }
+
+describe('SessionQueryRunner 流式上下文占比', () => {
+  it('完整回复去重后仍交付新占比，正文只出现一次', async () => {
+    const { streamProviderRequest } = await import(
+      '../../../../../core/src/core/model-request-execution.js'
+    );
+    const { createModelStreamResponse } = await import(
+      '../../../../../core/src/provider/modelStreamResponseFactory.js'
+    );
+    const { annotateContextUsageRatio } = await import(
+      '../../../../../core/src/protocol/provider/usage-converter.js'
+    );
+    const provider = {
+      inference: async () =>
+        createModelStreamResponse(
+          (async function* () {
+            yield {
+              type: 'message_start' as const,
+              message: {
+                id: 'after-compact',
+                role: 'assistant' as const,
+                model: MODEL_KEY,
+                usage: { inputTokens: 10000, cacheReadInputTokens: 9000 },
+              },
+            };
+            yield {
+              type: 'content_block_start' as const,
+              index: 0,
+              contentBlock: { type: 'text' as const, text: '' as const },
+            };
+            yield {
+              type: 'content_block_delta' as const,
+              index: 0,
+              delta: { type: 'text_delta' as const, text: 'New answer' },
+            };
+            yield { type: 'content_block_stop' as const, index: 0 };
+            yield {
+              type: 'message_delta' as const,
+              delta: { stopReason: 'end_turn' as const },
+              usage: { outputTokens: 100 },
+            };
+            yield { type: 'message_stop' as const };
+          })(),
+        ),
+    };
+    const config = createRunnerConfig({ includePartialMessages: true });
+    const executionConfig = {
+      ...config.config,
+      hasModelProviderManager: () => true,
+      getModelProviderManager: () => provider,
+    } as unknown as SessionQueryRunnerConfig['config'];
+    mockQuery.mockImplementation(async function* () {
+      yield* streamProviderRequest(
+        executionConfig,
+        {
+          resolution: modelResolution.testModelResolution(MODEL_KEY, {
+            contextWindow: 400000,
+          }),
+          prompt: { messages: [] },
+          qoder: { identity: { requestId: 'request-after-compact' } },
+        },
+        {},
+      );
+      const complete = makeAssistant('after-compact', 'New answer');
+      complete.message.usage = { ...cloneUsage(), input_tokens: 10000 };
+      annotateContextUsageRatio(complete.message.usage, 400000);
+      yield complete;
+      return makeTerminal();
+    });
+    const events = await collectEvents(config);
+    expect(
+      events
+        .filter((event) => event.type === 'assistant')
+        .flatMap((event) => event.message.content),
+    ).toMatchObject([{ type: 'text', text: 'New answer' }]);
+    expect(
+      events.find(
+        (event) =>
+          event.type === 'stream_event' && event.event.type === 'message_delta',
+      ),
+    ).toMatchObject({ event: { usage: { context_usage_ratio: 0.025 } } });
+    expect(events.at(-1)).toMatchObject({ type: 'result', subtype: 'success' });
+  });
+});
 
 describe('SessionQueryRunner input persistence receipt', () => {
   it('does not report a dispatched peer input as an unpersisted host input when cancelled', async () => {
@@ -399,7 +482,7 @@ describe('SessionQueryRunner input persistence receipt', () => {
 
 describe('SessionQueryRunner stream interruption', () => {
   it.each([false, true])(
-    'keeps complete output and durable history when compaction replay is ignored (partials=%s)',
+    'keeps output unique when compaction installs history before queued events are delivered (partials=%s)',
     async (includePartialMessages) => {
       const blocks: ModelContentBlock[] = [
         { type: 'thinking', thinking: 'Inspecting', signature: '' },
@@ -433,12 +516,13 @@ describe('SessionQueryRunner stream interruption', () => {
       const history = [boundary, kept, toolResult, user];
       mockQuery.mockImplementation(async function* () {
         for (const [index, block] of blocks.entries()) {
-          yield { type: 'assistant_block', index, message: makeModelMessage('kept', [block]) };
+          yield { type: 'assistant_block', uuid: `kept-block-${index}`, index, message: makeModelMessage('kept', [block]) };
         }
+        await runner.applyPostCompact([kept, toolResult, user], history);
         yield kept;
         yield toolResult;
         yield user;
-        yield* core.getCompactionReplayMessages(history);
+        yield * core.getPostCompactMessages([kept, toolResult, user], history);
         yield makeAssistant('fresh', 'New answer');
         return makeTerminal();
       });
@@ -456,8 +540,17 @@ describe('SessionQueryRunner stream interruption', () => {
         expect(originals.flatMap((event) => event.type === 'assistant' ? event.message.content : []))
           .toMatchObject(blocks);
         const replays = events.filter((event) => event.type === 'assistant' && event.isVisibleInTranscriptOnly === true);
-        expect(replays.flatMap((event) => event.type === 'assistant' ? event.message.content : []))
-          .toMatchObject(blocks);
+        expect(replays).toEqual([]);
+        expect(
+          events.filter(
+            (event) => event.type === 'user' && event.uuid === toolResult.uuid,
+          ),
+        ).toHaveLength(1);
+        expect(
+          events.filter(
+            (event) => event.type === 'user' && event.uuid === user.uuid,
+          ),
+        ).toHaveLength(1);
         expect(runner.getMessages().filter((message) => message.uuid === kept.uuid)).toEqual([kept]);
         expect(runner.getMessages().filter((message) => message.uuid === toolResult.uuid)).toEqual([toolResult]);
         expect(runner.getMessages().filter((message) => message.uuid === user.uuid)).toEqual([user]);
@@ -531,6 +624,7 @@ describe('SessionQueryRunner stream interruption', () => {
       mockQuery.mockImplementation(async function* () {
         yield {
           type: 'assistant_block',
+          uuid: text.uuid,
           index: 0,
           message: makeModelMessage('interrupted', [
             { type: 'text', text: 'partial answer' },
@@ -579,7 +673,7 @@ describe('SessionQueryRunner stream interruption', () => {
     },
   );
 
-  it.each([false, true])('keeps interrupted thinking and text complete when compaction replay is ignored (partials=%s)', async (includePartialMessages) => {
+  it.each([false, true])('keeps interrupted thinking and text complete without compaction replay (partials=%s)', async (includePartialMessages) => {
     const thinking = makeAssistant('interrupted', 'thinking');
     thinking.message.content = [
       { type: 'thinking', thinking: 'let me see', signature: '' },
@@ -590,6 +684,7 @@ describe('SessionQueryRunner stream interruption', () => {
     mockQuery.mockImplementation(async function* () {
       yield {
         type: 'assistant_block',
+        uuid: thinking.uuid,
         index: 0,
         message: makeModelMessage('interrupted', [
           { type: 'thinking', thinking: 'let me see', signature: '' },
@@ -607,7 +702,11 @@ describe('SessionQueryRunner stream interruption', () => {
           messageUuids: [thinking.uuid, text.uuid],
         },
       });
-      yield* core.getCompactionReplayMessages([boundary, thinking, text]);
+      yield *
+        core.getPostCompactMessages(
+          [thinking, text],
+          [boundary, thinking, text],
+        );
       yield makeAssistant('continued', 'done');
       return makeTerminal();
     });
@@ -626,7 +725,7 @@ describe('SessionQueryRunner stream interruption', () => {
     );
     expect(texts).toEqual(['partial answer', 'done']);
     const replays = events.flatMap((event) => event.type === 'assistant' && event.isVisibleInTranscriptOnly === true ? event.message.content : []);
-    expect(replays).toMatchObject([...thinking.message.content, ...text.message.content]);
+    expect(replays).toEqual([]);
     expect(
       visible.filter(
         (event) =>

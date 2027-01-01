@@ -1,10 +1,11 @@
+import { openSidebarSettings } from './utils/sidebar';
 import {
   expect,
   test,
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -205,11 +206,7 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
   );
 
   const sourceUrl = await gotoSourceShell(page);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page
-    .getByRole('button', { name: 'Settings', exact: true })
-    .first()
-    .click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: /^Connections/ })
@@ -237,7 +234,7 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
       // Verification and return each reload the shell before the marker clears.
       { timeout: 30_000 },
     )
-    .toBe(new URL('/settings', sourceUrl).href);
+    .toBe(new URL('/settings?category=Connections', sourceUrl).href);
   await expect(
     page
       .getByRole('navigation', { name: 'Settings' })
@@ -266,7 +263,7 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
   ).toBeVisible();
 });
 
-test('the resumed browser lists the chosen computer directories @smoke', async ({
+test('the resumed browser lists the chosen computer directories', async ({
   page,
 }, testInfo) => {
   const local = await installHost(
@@ -341,7 +338,7 @@ test('the resumed browser lists the chosen computer directories @smoke', async (
     .toBe(REMOTE_ORIGIN);
 });
 
-test('cancelling returns to the exact source tab @smoke', async ({
+test('cancelling returns to the exact source tab', async ({
   page,
 }, testInfo) => {
   await installHost(
@@ -385,7 +382,7 @@ test('cancelling returns to the exact source tab @smoke', async ({
   ).toEqual([]);
 });
 
-test('the folder source selector can return to this computer @smoke', async ({
+test('the folder source selector can return to this computer', async ({
   page,
 }, testInfo) => {
   await installHost(
@@ -426,7 +423,7 @@ test('the folder source selector can return to this computer @smoke', async ({
   expect(new URL(page.url()).origin).toBe(sourceOrigin);
 });
 
-test('the default source browses local folders without reloading the shell @smoke', async ({
+test('the default source browses local folders without reloading the shell', async ({
   page,
 }, testInfo) => {
   const local = await installHost(
@@ -471,7 +468,7 @@ test('the default source browses local folders without reloading the shell @smok
   );
 });
 
-test('with no connected computer the folder browser opens directly @smoke', async ({
+test('with no connected computer the folder browser opens directly', async ({
   page,
 }, testInfo) => {
   const local = await installHost(

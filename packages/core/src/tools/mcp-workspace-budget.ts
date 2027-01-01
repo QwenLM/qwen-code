@@ -33,7 +33,11 @@ const debugLogger = createDebugLogger('McpPool:Budget');
  *     budget as "configured server slots" not "subprocess count").
  *     Subprocess accounting is exposed separately via
  *     `pool.getSnapshot().subprocessCount`.
- *   - **Hysteresis triggers on `reservedSlots.size / clientBudget`**
+ *   - **A slot belongs to its holders.** Each pool entry, from the
+ *     start of its spawn until it closes, and each direct client a
+ *     session registered under the name, holds the slot. The last
+ *     holder to drop it frees it.
+ *   - **Hysteresis triggers on reserved names / `clientBudget`**
  *     rather than live (CONNECTED) count, mirroring the manager
  *     because reservation is the bound that prevents over-spawn,
  *     and reservations include in-flight connects + survive
@@ -58,12 +62,11 @@ export class WorkspaceMcpBudget {
   private readonly onEvent?: (event: McpBudgetEvent) => void;
 
   /**
-   * Server names currently holding a budget slot. Used as the
-   * authoritative count for hysteresis evaluation and snapshot
-   * accounting. Pre-`acquire` the pool calls `tryReserve(name)` and
-   * gates the subsequent `spawnEntry` on the result.
+   * Who needs each reserved slot, by server name. A slot is reserved while
+   * its holder set is non-empty, so no caller can free a slot that another
+   * connection of the same name still needs.
    */
-  private readonly reservedSlots = new Set<string>();
+  private readonly holders = new Map<string, Set<object>>();
 
   /**
    * Server names refused during the most recent
@@ -124,12 +127,9 @@ export class WorkspaceMcpBudget {
     return this.clientBudget;
   }
 
-  /**
-   * Snapshot `reservedSlots` for the snapshot route. Returns a fresh
-   * array so callers can mutate without affecting internal state.
-   */
+  /** The reserved server names, as a fresh array. */
   getReservedSlots(): string[] {
-    return Array.from(this.reservedSlots);
+    return Array.from(this.holders.keys());
   }
 
   /**
@@ -141,51 +141,67 @@ export class WorkspaceMcpBudget {
     return this.lastRefusedServerNames;
   }
 
-  /** Live count of reserved server names (== `reservedSlots.size`). */
+  /** Number of reserved server names. */
   getReservedCount(): number {
-    return this.reservedSlots.size;
+    return this.holders.size;
+  }
+
+  getHolderCount(serverName: string): number {
+    return this.holders.get(serverName)?.size ?? 0;
   }
 
   /**
-   * Atomic budget check + reservation. Synchronous so concurrent
-   * `pool.acquire` calls under `Promise.all` can't interleave a
-   * second reservation past the cap at any `await` boundary.
+   * Reserve the slot of `serverName` for `holder`. Synchronous, so concurrent
+   * acquires cannot pass the cap at an `await` boundary.
    *
-   * Mirrors `McpClientManager.tryReserveSlot` semantics:
-   *   - `reserved` — slot newly held (or `off`-mode no-op)
-   *   - `already_held` — slot was already reserved (reconnect / dup
-   *     fingerprint for same name)
+   *   - `reserved` — slot newly reserved (or nothing to track: no budget, `off`)
+   *   - `already_held` — another holder had reserved it; `holder` joins
    *   - `refused` — `enforce` mode and the cap is full
    */
-  tryReserve(serverName: string): 'reserved' | 'already_held' | 'refused' {
-    if (this.reservedSlots.has(serverName)) return 'already_held';
+  hold(
+    serverName: string,
+    holder: object,
+  ): 'reserved' | 'already_held' | 'refused' {
+    const current = this.holders.get(serverName);
+    if (current) {
+      current.add(holder);
+      return 'already_held';
+    }
     if (this.clientBudget === undefined || this.mode === 'off') {
       return 'reserved';
     }
-    if (
-      this.mode === 'enforce' &&
-      this.reservedSlots.size >= this.clientBudget
-    ) {
+    if (this.mode === 'enforce' && this.holders.size >= this.clientBudget) {
       return 'refused';
     }
-    this.reservedSlots.add(serverName);
-    // Mirror manager's fix #4: drive hysteresis on every
-    // upward mutation so a 75% crossing during bulk discovery fires
-    // inline, not at end-of-pass.
+    this.holders.set(serverName, new Set([holder]));
+    // A server that got its slot is no longer a refused one.
+    this.pendingRefusalNames.delete(serverName);
+    this.pendingRefusalTransports.delete(serverName);
+    if (this.lastRefusedServerNames.includes(serverName)) {
+      this.lastRefusedServerNames = this.lastRefusedServerNames.filter(
+        (name) => name !== serverName,
+      );
+    }
     this.evaluateState();
     return 'reserved';
   }
 
-  /**
-   * Release a server's slot. Idempotent — returns `true` if the slot
-   * was actually held (parity with `Set.delete`'s return). Called by
-   * the pool when an entry transitions to `closed` / `failed` AND
-   * no other entry shares the same name.
-   */
-  release(serverName: string): boolean {
-    const had = this.reservedSlots.delete(serverName);
-    if (had) this.evaluateState();
-    return had;
+  /** Give up `holder`'s need for the slot; the last holder frees it. */
+  drop(serverName: string, holder: object): void {
+    const current = this.holders.get(serverName);
+    if (!current?.delete(holder) || current.size > 0) return;
+    this.holders.delete(serverName);
+    this.evaluateState();
+  }
+
+  /** Whether reserving `serverName` now would go past the budget. */
+  wouldExceed(serverName: string): boolean {
+    return (
+      this.clientBudget !== undefined &&
+      this.mode !== 'off' &&
+      !this.holders.has(serverName) &&
+      this.holders.size >= this.clientBudget
+    );
   }
 
   /**
@@ -292,8 +308,8 @@ export class WorkspaceMcpBudget {
           kind: 'refused_batch',
           refusedServers,
           budget: this.clientBudget,
-          liveCount: this.reservedSlots.size,
-          reservedCount: this.reservedSlots.size,
+          liveCount: this.holders.size,
+          reservedCount: this.holders.size,
           mode: 'enforce',
         });
       } catch (err) {
@@ -310,16 +326,16 @@ export class WorkspaceMcpBudget {
    * Hysteresis state machine for `budget_warning`. Mirrors
    * `McpClientManager.evaluateBudgetState` exactly: one fire per
    * upward 75% crossing; re-arms only on dropping below 37.5%.
-   * Called on every `tryReserve` / `release` mutation.
+   * Called on every `hold` / `drop` that reserves or frees a slot.
    */
   private evaluateState(): void {
     if (this.mode === 'off' || this.clientBudget === undefined) return;
-    const ratio = this.reservedSlots.size / this.clientBudget;
+    const ratio = this.holders.size / this.clientBudget;
     if (this.warnArmed && ratio >= MCP_BUDGET_WARN_FRACTION) {
       this.warnArmed = false;
       debugLogger.info(
         `MCP workspace budget warning fired (ratio=${ratio.toFixed(2)}, ` +
-          `reservedCount=${this.reservedSlots.size}, ` +
+          `reservedCount=${this.holders.size}, ` +
           `budget=${this.clientBudget}, mode=${this.mode})`,
       );
       if (this.onEvent) {
@@ -330,8 +346,8 @@ export class WorkspaceMcpBudget {
             // workspace scope — the pool's CONNECTED count is queried
             // separately via `pool.getSnapshot().total` so consumers
             // that want the strict "live" lens still have it.
-            liveCount: this.reservedSlots.size,
-            reservedCount: this.reservedSlots.size,
+            liveCount: this.holders.size,
+            reservedCount: this.holders.size,
             budget: this.clientBudget,
             thresholdRatio: MCP_BUDGET_WARN_FRACTION,
             mode: this.mode,

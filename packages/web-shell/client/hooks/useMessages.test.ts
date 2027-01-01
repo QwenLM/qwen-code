@@ -15,7 +15,7 @@ import {
   type BackgroundAgentResolution,
   getBackgroundAgentNotificationKey,
   getPendingBackgroundAgentKey,
-  projectStreamingTailMessages,
+  projectStreamingTailResult,
   reconcileBackgroundAgentResolutions,
   transcriptBlocksToLocalizedMessages,
   useMessagesFromBlocks,
@@ -153,14 +153,14 @@ describe('transcriptBlocksToLocalizedMessages', () => {
       loopText(
         {
           loopType: 'turn_tool_call_cap',
-          loopReason: 'stuck_repetition',
+          loopReason: 'explicit_cap',
           toolCallCount: 101,
           toolCallLimit: 100,
         },
         'zh-CN',
       ),
     ).toBe(
-      '工具调用超过 100 次后，模型仍在重复同一个调用，因此系统停止了本轮操作。会话并未结束，你可以换一种方式或给出更明确的指令。',
+      '本轮工具调用达到了 model.maxToolCallsPerTurn 设定的上限（100 次），因此系统停止了本轮操作。会话并未结束，你可以在设置中调高上限，或发送新的指令继续。',
     );
     expect(
       loopText({
@@ -168,9 +168,6 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         loopReason: 'provider_duplicate_id',
       }),
     ).toContain('The model service sent a tool call that had already run');
-    expect(loopText({ loopType: 'invalid_tool_params_stagnation' })).toContain(
-      'kept sending invalid arguments to the same tool',
-    );
   });
 
   it('keeps the generic loop text when the cause is missing or unknown', () => {
@@ -185,6 +182,53 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     expect(loopText({ loopType: 'consecutive_identical_tool_calls' })).toBe(
       generic,
     );
+    // Causes an older session recorded before those detectors were removed.
+    for (const loop of [
+      {
+        loopType: 'turn_tool_call_cap',
+        loopReason: 'backstop',
+        toolCallLimit: 1000,
+      },
+      {
+        loopType: 'turn_tool_call_cap',
+        loopReason: 'stuck_repetition',
+        toolCallLimit: 100,
+      },
+      { loopType: 'global_tool_call_duplicate', loopReason: 'repeated_call' },
+      { loopType: 'invalid_tool_params_stagnation' },
+      { loopType: 'repeated_tool_execution_failure' },
+    ]) {
+      expect(loopText(loop)).toBe(generic);
+    }
+  });
+
+  it('shows generic text for a live backstop from an older daemon', () => {
+    const loop = {
+      loopType: 'turn_tool_call_cap',
+      loopReason: 'backstop',
+      toolCallCount: 1001,
+      toolCallLimit: 1000,
+    };
+    const store = createDaemonTranscriptStore();
+    store.dispatch(
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'turn_error',
+        data: {
+          sessionId: 'session-1',
+          message: 'Tool-call loop protection stopped this turn.',
+          errorKind: 'loop_detected',
+          ...loop,
+        },
+      }),
+    );
+
+    const { blocks } = store.getSnapshot();
+    const t = getTranslator('en');
+    expect(blocks).toMatchObject([{ kind: 'error', loop }]);
+    expect(transcriptBlocksToLocalizedMessages(blocks, t)).toMatchObject([
+      { content: t('error.loopDetected') },
+    ]);
   });
 
   it.each(['assistant', 'thought'] as const)(
@@ -360,7 +404,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     const messages = transcriptBlocksToLocalizedMessages([thought], t);
 
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         {
           blocks: [thought],
           messages,
@@ -379,7 +423,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
           tailAppendBarrierRevision: 1,
           tailBlockId: thought.id,
         },
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 
@@ -394,31 +438,31 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     });
     const messages = transcriptBlocksToLocalizedMessages([user, assistant], t);
 
-    const projected = projectStreamingTailMessages(
+    const projected = projectStreamingTailResult(
       { blocks: [user, assistant], messages, t },
       [user, { ...assistant, text: 'ab' }],
       t,
-    );
+    )?.messages;
 
     expect(projected?.[0]).toBe(messages[0]);
     expect(projected?.[1]).not.toBe(messages[1]);
     expect(projected?.[1]).toMatchObject({ content: 'ab' });
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         { blocks: [user, assistant], messages, t },
         [
           { ...user, text: 'changed' },
           { ...assistant, text: 'ab' },
         ],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         { blocks: [user, assistant], messages, t },
         [user, { ...assistant, text: 'replacement' }],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 
@@ -438,7 +482,8 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     store.dispatch({ type: 'assistant.text.delta', text: 'Model reply' });
     const nextBlocks = store.getSnapshot().blocks;
     expect(
-      projectStreamingTailMessages({ blocks, messages, t }, nextBlocks, t),
+      projectStreamingTailResult({ blocks, messages, t }, nextBlocks, t)
+        ?.messages,
     ).toBeUndefined();
     expect(transcriptBlocksToLocalizedMessages(nextBlocks, t)).toMatchObject([
       { content: 'Subagent output', parentToolCallId: 'missing-call' },
@@ -469,12 +514,12 @@ describe('transcriptBlocksToLocalizedMessages', () => {
 
       store.dispatch({ type, text: ' two' });
       const nextBlocks = store.getSnapshot().blocks;
-      const projected = projectStreamingTailMessages(
+      const projected = projectStreamingTailResult(
         { blocks, messages, t, blockChangeSummary },
         nextBlocks,
         t,
         store.getBlockChangeSummary?.(),
-      );
+      )?.messages;
 
       expect(projected).toEqual(
         transcriptBlocksToLocalizedMessages(nextBlocks, t),
@@ -559,7 +604,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     const messages = transcriptBlocksToLocalizedMessages([user, assistant], t);
     const source = {};
 
-    const projected = projectStreamingTailMessages(
+    const projected = projectStreamingTailResult(
       {
         blocks: [user, assistant],
         messages,
@@ -578,7 +623,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         tailAppendBarrierRevision: 1,
         tailBlockId: assistant.id,
       },
-    );
+    )?.messages;
 
     expect(projected?.[0]).toBe(messages[0]);
     expect(projected).toMatchObject([
@@ -586,18 +631,18 @@ describe('transcriptBlocksToLocalizedMessages', () => {
       { role: 'insight_progress' },
     ]);
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         { blocks: [user, assistant], messages, t },
         [user, completedAssistant],
         t,
-      ),
+      )?.messages,
     ).toMatchObject([{ role: 'user' }, { role: 'insight_progress' }]);
 
     const partialReady = {
       ...completedAssistant,
       text: `${completedAssistant.text}\n{"insight_ready":{"path":"/tmp/report.md"`,
     };
-    const partialReadyMessages = projectStreamingTailMessages(
+    const partialReadyMessages = projectStreamingTailResult(
       {
         blocks: [user, completedAssistant],
         messages: projected!,
@@ -616,12 +661,12 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         tailAppendBarrierRevision: 1,
         tailBlockId: assistant.id,
       },
-    );
+    )?.messages;
     const completedReady = {
       ...partialReady,
       text: `${partialReady.text}}}`,
     };
-    const readyMessages = projectStreamingTailMessages(
+    const readyMessages = projectStreamingTailResult(
       {
         blocks: [user, partialReady],
         messages: partialReadyMessages!,
@@ -640,7 +685,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         tailAppendBarrierRevision: 1,
         tailBlockId: assistant.id,
       },
-    );
+    )?.messages;
 
     expect(readyMessages?.[0]).toBe(messages[0]);
     expect(readyMessages).toMatchObject([
@@ -659,7 +704,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     });
 
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         {
           blocks: [thought],
           messages: [
@@ -674,7 +719,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         },
         [{ ...thought, text: 'prefix "insight_progress":{}' }],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 

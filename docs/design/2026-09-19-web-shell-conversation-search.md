@@ -49,3 +49,9 @@ A persisted user record can resolve through its verified live prompt alias. Assi
 IME confirmation keys do not select a result. Incomplete scans cannot replace an established visibility count, and reconnecting retries the count probe and active query. A search keeps the currently viewed historical page pinned until it succeeds, so cancellation or failure cannot evict the page being read.
 
 Progressive history results preserve selection by message identity rather than list position. Incomplete scans expose the same retry action as failed scans. The search input and results use combobox/listbox semantics so the active option is available to assistive technology.
+
+## Locate the matched text within a message
+
+Search selection carries the match and its snippet context through live and historical navigation. After the target row mounts, resolve the text against the rendered message body, including text split across inline code spans. Use the nearby snippet text to distinguish repeated phrases within that message. Center the start of the match in the transcript and briefly highlight the range in browsers that support custom highlights. Expand a long user message so its matched text stays visible. When rendered content has no matching text, use the existing row position and highlight.
+
+Verify that a sentence below two tall tables enters the viewport after selecting its result in a loaded virtualized transcript and in archived history. Verify that a match below the collapsed height of a user message expands the message and enters the viewport. Host navigation by record ID continues to locate messages by identity.

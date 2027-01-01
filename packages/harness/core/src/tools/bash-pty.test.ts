@@ -7,7 +7,10 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mockOpen = vi.hoisted(() => vi.fn());
+const { mockOpen, findByPid, onExitByPid, closeByPid, snapshotByPid } = vi.hoisted(() => ({
+  mockOpen: vi.fn(), findByPid: vi.fn(), onExitByPid: vi.fn(),
+  closeByPid: vi.fn(async () => ({})), snapshotByPid: vi.fn(),
+}));
 
 vi.mock('../services/pty/ptySessionService.js', async (importOriginal) => {
   const actual =
@@ -19,11 +22,13 @@ vi.mock('../services/pty/ptySessionService.js', async (importOriginal) => {
     PtySessionService: {
       getInstance: () => ({
         open: mockOpen,
-        findByPid: vi.fn(() => undefined),
+        findByPid,
+        snapshotByPid,
         onDataByPid: vi.fn(),
-        onExitByPid: vi.fn(),
+        setIdleTimeoutHandler: vi.fn(),
+        onExitByPid,
         writeByPid: vi.fn(async () => ({})),
-        closeByPid: vi.fn(async () => ({})),
+        closeByPid,
       }),
     },
   };
@@ -38,6 +43,7 @@ import {
 } from '../permissions/manager/decision/index.js';
 import type { PtySnapshotResult } from '../services/pty/ptySessionService.js';
 import { ExecutionLifecycleService } from '../services/executionLifecycleService.js';
+import { getCommandQueueSnapshot, _resetQueueForTest } from '../services/messageQueueManager.js';
 import { executeBashPtyCommand } from './bash-pty.js';
 import { createBashInputToolChecker } from './tool-checkers/checkers/bash-pty-checkers.js';
 import {
@@ -74,6 +80,7 @@ describe('executeBashPtyCommand exit status', () => {
   const context = {
     config: {
       getTargetDir: () => '/tmp',
+      getSessionId: () => 'pty-session',
       getPtyLastOutputs: () => ptyLastOutputs,
     },
   } as unknown as AgentLoopContext;
@@ -146,6 +153,31 @@ describe('executeBashPtyCommand exit status', () => {
       attachSpy.mockRestore();
       backgroundSpy.mockRestore();
     }
+  });
+
+  it.each(['stop', 'natural'] as const)('settles the registered background PTY on %s', async (mode) => {
+    _resetQueueForTest();
+    mockOpen.mockResolvedValue(snapshot({ alive: true }));
+    findByPid.mockReturnValue({ alive: true });
+    await executeBashPtyCommand(context, { command: 'sleep 30' }, new AbortController().signal);
+    expect(ExecutionLifecycleService.backgroundShellIdsForSession('pty-session')).toEqual([123]);
+    expect(ExecutionLifecycleService.backgroundShellIdsForSession('other')).toEqual([]);
+    if (mode === 'natural') {
+      findByPid.mockReturnValue({ alive: false });
+      snapshotByPid.mockResolvedValue(snapshot({ exit_code: 0 }));
+      onExitByPid.mock.lastCall![2](0);
+    }
+    await ExecutionLifecycleService.stopShellForUser(123);
+    expect(ExecutionLifecycleService.backgroundShellIdsForSession('pty-session')).toEqual([]);
+    if (mode === 'stop') {
+      expect(closeByPid).toHaveBeenCalledExactlyOnceWith({ pid: 123, force: true }, context.config);
+      expect(getCommandQueueSnapshot()).toHaveLength(0);
+    } else {
+      expect(closeByPid).not.toHaveBeenCalled();
+      expect(getCommandQueueSnapshot()[0]?.prompt).toContain('<status>completed</status>');
+    }
+    findByPid.mockReset();
+    _resetQueueForTest();
   });
 
   it('releases a live PTY when its subagent exits', async () => {

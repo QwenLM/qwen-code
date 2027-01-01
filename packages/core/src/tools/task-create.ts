@@ -8,6 +8,7 @@
  * task_create tool — create a new task in the team task list.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolCallConfirmationDetails,
   ToolInfoConfirmationDetails,
@@ -18,18 +19,25 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
-import { resolveActiveTeamName } from '../agents/team/identity.js';
+import { resolveTaskScope } from '../agents/team/goal-stages.js';
 import {
   getPlanRequiredTeammatePreApprovalMessage,
   isPlanRequiredTeammateAwaitingApproval,
 } from '../agents/runtime/subagent-plan-tool-policy.js';
-import { createTask } from '../agents/team/tasks.js';
+import {
+  assertValidTaskId,
+  createTask,
+  getTask,
+  RECIPROCAL_CALLER,
+  updateTask,
+} from '../agents/team/tasks.js';
 
 export interface TaskCreateParams {
   subject: string;
   description: string;
   activeForm?: string;
   metadata?: Record<string, unknown>;
+  blockedBy?: string[];
 }
 
 /** Cap on how much of a task description the confirmation dialog shows. */
@@ -72,6 +80,9 @@ class TaskCreateInvocation extends BaseToolInvocation<
    * the classifier / human-in-the-loop.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
+    if (resolveTaskScope(this.config)?.kind === 'goal-stages') {
+      return 'allow';
+    }
     return 'ask';
   }
 
@@ -84,11 +95,15 @@ class TaskCreateInvocation extends BaseToolInvocation<
   override getConfirmationDetails(
     _abortSignal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
+    const header = [`Create task: ${this.params.subject}`];
+    if (this.params.blockedBy?.length) {
+      header.push(`blocked by: ${this.params.blockedBy.join(', ')}`);
+    }
     const details: ToolInfoConfirmationDetails = {
       type: 'info',
       title: 'Confirm TaskCreate',
       prompt:
-        `Create task: ${this.params.subject}\n\n` +
+        `${header.join('\n')}\n\n` +
         truncateForConfirmation(this.params.description),
       onConfirm: async () => {
         // No-op: persistence is handled by coreToolScheduler via PM rules
@@ -109,10 +124,8 @@ class TaskCreateInvocation extends BaseToolInvocation<
       };
     }
 
-    const teamName = resolveActiveTeamName(
-      this.config.getTeamContext()?.teamName,
-    );
-    if (!teamName) {
+    const scope = resolveTaskScope(this.config);
+    if (!scope) {
       const msg = 'No active team. Create a team first.';
       return {
         llmContent: msg,
@@ -121,15 +134,63 @@ class TaskCreateInvocation extends BaseToolInvocation<
       };
     }
 
-    const task = await createTask(teamName, {
+    const requestedBlockedBy = Array.from(new Set(this.params.blockedBy ?? []));
+    try {
+      for (const id of requestedBlockedBy) {
+        assertValidTaskId(id);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        llmContent: msg,
+        returnDisplay: msg,
+        error: { message: msg },
+      };
+    }
+
+    const existingBlockedBy: string[] = [];
+    if (requestedBlockedBy.length > 0) {
+      const resolved = await Promise.all(
+        requestedBlockedBy.map(async (id) =>
+          (await getTask(scope.listName, id)) ? id : undefined,
+        ),
+      );
+      for (const id of resolved) {
+        if (id !== undefined) {
+          existingBlockedBy.push(id);
+        }
+      }
+    }
+
+    const task = await createTask(scope.listName, {
       subject: this.params.subject,
       description: this.params.description,
       activeForm: this.params.activeForm,
       metadata: this.params.metadata,
+      blockedBy: existingBlockedBy.length > 0 ? existingBlockedBy : undefined,
     });
 
+    if (existingBlockedBy.length > 0) {
+      await Promise.all(
+        existingBlockedBy
+          .filter((blockerId) => blockerId !== task.id)
+          .map((blockerId) =>
+            updateTask(
+              scope.listName,
+              blockerId,
+              { addBlocks: [task.id] },
+              { callerName: RECIPROCAL_CALLER },
+            ),
+          ),
+      );
+    }
+
     const llmContent = `Task #${task.id} created: "${task.subject}"`;
-    return { llmContent, returnDisplay: llmContent };
+    return {
+      ...codeModeFields(() => ({ task_id: task.id })),
+      llmContent,
+      returnDisplay: llmContent,
+    };
   }
 }
 
@@ -137,6 +198,8 @@ export class TaskCreateTool extends BaseDeclarativeTool<
   TaskCreateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'task_id?: string; truncated?: boolean';
   static readonly Name = ToolNames.TASK_CREATE;
 
   constructor(private config: Config) {
@@ -169,6 +232,11 @@ export class TaskCreateTool extends BaseDeclarativeTool<
             type: 'object',
             description: 'Optional arbitrary metadata.',
           },
+          blockedBy: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Task IDs that block this task.',
+          },
         },
         required: ['subject', 'description'],
         additionalProperties: false,
@@ -195,6 +263,9 @@ export class TaskCreateTool extends BaseDeclarativeTool<
     return {
       subject: params.subject,
       description: params.description,
+      ...(params.blockedBy !== undefined
+        ? { blockedBy: params.blockedBy }
+        : {}),
     };
   }
 }

@@ -5,14 +5,14 @@
  */
 
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
-import {
-  GoalPersistenceUnavailableError,
-  type ChatRecord,
-  type GoalRecord,
-  type GoalRuntime,
-  type GoalSnapshotV2,
-  type GoalStateCause,
+import type {
+  ChatRecord,
+  GoalRecord,
+  GoalRuntime,
+  GoalSnapshotV2,
+  GoalStateCause,
 } from '@qwen-code/qwen-code-core';
+import { GoalPersistenceUnavailableError } from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
 import { findRunningLegacyGoalCard } from '@qwen-code/qwen-code-core/goals/goal-legacy-cards.js';
 import type { HistoryItemGoalStatus } from '../../ui/types.js';
 import type { HistoryReplayGoalBootstrap } from './history-replayer.js';

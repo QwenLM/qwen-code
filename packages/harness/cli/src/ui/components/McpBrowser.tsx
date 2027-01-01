@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ProjectMcpConfigValidator } from '../../config/mcp/projectMcpJson.js';
+import type { ProjectMcpConfigValidator } from '@qwen-code/core';
 import type React from 'react';
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { Box, Text } from 'ink';
@@ -38,6 +38,7 @@ import {
 } from '@qwen-code/core';
 import type { CommandSettings } from '../../config/createCliSettingsService.js';
 import type { LoadedSettings } from '../../config/settings.js';
+import { refreshMcpServersFromDisk } from '../../config/config.js';
 import {
   findMcpServerScopes,
   getScopeSettingsPath,
@@ -47,10 +48,6 @@ import {
   removeMcpServer,
   type McpScope,
 } from '../../config/localSettings.js';
-import {
-  McpServerEnablementManager,
-  normalizeServerId,
-} from '../../config/mcp/mcpServerEnablement.js';
 import {
   SettingsListPanel,
   type SettingsDialogItem,
@@ -288,7 +285,7 @@ function loadServerDisplayInfo(
   cwd: string,
   settings: CommandSettings,
 ): McpServerDisplayInfo[] {
-  const manager = config.getMcpClientManager();
+  const manager = config.getSessionMcpManager();
   if (!manager) return [];
   const servers = manager.getMcpServers();
   // Browse the discovered catalog independently of model schema registration
@@ -302,14 +299,6 @@ function loadServerDisplayInfo(
     );
   const allTools =
     config.getToolRegistry()?.getVisibleMcpTools(discoveredTools) ?? [];
-
-  // The dialog's "enabled" badge tracks effective state — both the
-  // settings.json `disabled` field and any in-memory session disable.
-  const enablementManager = McpServerEnablementManager.getInstance();
-  const displayStates = enablementManager.getAllDisplayStates(
-    Object.keys(servers),
-    config.getLoadedSettings(),
-  );
 
   const strictMcpConfigPaths = getStrictMcpConfigPaths();
 
@@ -328,14 +317,9 @@ function loadServerDisplayInfo(
             config.getProcessMcpManager(),
           );
       const status = manager.getServerStatus(name);
-      const displayState = displayStates[normalizeServerId(name)];
-      // Dynamic-source servers don't participate in the on-disk disable
-      // list — they are host-owned. Only the session-disable flag applies.
-      const enabled = managed
-        ? manager.isServerEnabled(name)
-        : origin === 'dynamic'
-          ? !enablementManager.isSessionDisabled(name)
-          : (displayState?.enabled ?? true);
+      // The session manager composes persistent `disabled` (except for
+      // host-owned dynamic servers) with its own session-disable set.
+      const enabled = manager.isServerEnabled(name);
       const tools = allTools.filter((tool) => tool.serverName === name);
       // The gate records why a server was blocked; the wording belongs to the
       // host policy that produced it, not to this UI.
@@ -567,12 +551,13 @@ export function McpBrowser({
     };
   }, [debouncedRefresh]);
 
-  // Subscribe to session enablement changes (e.g. structuredIOMcpControl
-  // toggling a server, or `/mcp enable --session` from another code path).
-  useEffect(() => {
-    const manager = McpServerEnablementManager.getInstance();
-    return manager.subscribe(debouncedRefresh);
-  }, [debouncedRefresh]);
+  // Session enablement changes (e.g. structuredIOMcpControl toggling a
+  // server) republish the session catalog; refresh on those updates too.
+  useEffect(() => 
+    config
+      .getSessionMcpManager()
+      ?.onToolListChange?.(debouncedRefresh)
+  , [config, debouncedRefresh]);
 
   const originTabs: TabItem[] = useMemo(() => {
     const counts: Record<ServerOrigin, number> = {
@@ -679,7 +664,18 @@ export function McpBrowser({
   // ─── Hot reload of mcp client manager ──────────────────────────────────────
 
   const reloadMcp = useCallback(async () => {
-    const manager = config.getMcpClientManager();
+    try {
+      // Persistent toggles update settings, not Config's disk-backed snapshot.
+      // Reuse the reload command's source/approval rules before restarting.
+      refreshMcpServersFromDisk(config, cwd);
+    } catch (err) {
+      setStatusMessage(
+        `Failed to re-read MCP server config from disk: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      setRefreshNonce((n) => n + 1);
+      return;
+    }
+    const manager = config.getSessionMcpManager();
     if (manager) {
       try {
         await manager.restart();
@@ -693,7 +689,7 @@ export function McpBrowser({
       // ignore
     }
     setRefreshNonce((n) => n + 1);
-  }, [config]);
+  }, [config, cwd]);
 
   // ─── List Operations ────────────────────────────────────────────────────────
 
@@ -843,19 +839,30 @@ export function McpBrowser({
         ? isOAuthCapable(
             detailServer.name,
             detailServer.config,
-            config.getMcpClientManager(),
+            config.getSessionMcpManager(),
           )
         : false,
     [detailServer, config],
   );
 
   // `authSessionNonce` is read so this re-evaluates when the singleton fires.
-  const authSession: McpAuthSessionState = useMemo(
+  const storedAuthSession: McpAuthSessionState = useMemo(
     () =>
       detailServer ? getMcpAuthSession(detailServer.name) : { state: 'idle' },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nonce is the trigger
     [detailServer, authSessionNonce],
   );
+  const needsAuthentication =
+    detailServer && serverNeedsAuthentication(detailServer);
+  // A completed UI task describes the previous login, not current validity.
+  // Keep an in-flight task intact so another login cannot start alongside it.
+  const authSession: McpAuthSessionState =
+    needsAuthentication && storedAuthSession.state === 'success'
+      ? { state: 'idle' }
+      : storedAuthSession;
+  const currentCredentialState = needsAuthentication
+    ? 'unauthenticated'
+    : credentialState;
 
   // Async credential lookup, refreshed when the server changes, when an
   // auth session finishes, or when the user toggles the server.
@@ -872,7 +879,7 @@ export function McpBrowser({
     void getMcpCredentialState(
       detailServer.name,
       detailServer.config,
-      config.getMcpClientManager(),
+      config.getSessionMcpManager(),
     ).then((state) => {
       if (!cancelled) setCredentialState(state);
     });
@@ -922,7 +929,7 @@ export function McpBrowser({
     }
     const cfg = detailServer.config;
     const presentation = config
-      .getMcpClientManager()
+      .getSessionMcpManager()
       ?.getMcpServerPresentation?.(cfg);
     if (cfg.command) {
       fields.push({ kind: 'info', label: 'Command', value: cfg.command });
@@ -1084,7 +1091,7 @@ export function McpBrowser({
     oauthCapable &&
     authSession.state !== 'running' &&
     authSession.state !== 'success' &&
-    !(authSession.state === 'idle' && credentialState === 'authenticated');
+    !(authSession.state === 'idle' && currentCredentialState === 'authenticated');
 
   const handleAuthenticate = useCallback(async () => {
     if (!detailServer) return;
@@ -1472,7 +1479,7 @@ export function McpBrowser({
                 <DetailRow
                   key="auth"
                   label="Authenticate"
-                  value={renderAuthRowValue(credentialState, authSession)}
+                  value={renderAuthRowValue(currentCredentialState, authSession)}
                   isActive={isActive}
                   isAction={canAuthenticate}
                 />

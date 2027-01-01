@@ -113,8 +113,9 @@ describe('RowMouseController', () => {
 
   it('selects the row under the pointer on left-press', () => {
     const handler = mountAndGetHandler();
-    handler(makeEvent({ name: 'left-press', row: 1 })); // layout row 0 → item 0
-    expect(onSelectIndex).toHaveBeenCalledWith(0);
+    const press = makeEvent({ name: 'left-press', row: 1 });
+    handler(press);
+    expect(onSelectIndex).toHaveBeenCalledWith(0, press);
     expect(onHoverIndex).not.toHaveBeenCalled();
   });
 
@@ -162,12 +163,35 @@ describe('RowMouseController', () => {
     expect(onSelectIndex).not.toHaveBeenCalled();
   });
 
-  it('ignores scroll and release events', () => {
+  it('ignores scroll and release events when onWheel is absent', () => {
     const handler = mountAndGetHandler();
     handler(makeEvent({ name: 'scroll-down', row: 1 }));
     handler(makeEvent({ name: 'left-release', row: 1 }));
     expect(onHoverIndex).not.toHaveBeenCalled();
     expect(onSelectIndex).not.toHaveBeenCalled();
+  });
+
+  it('invokes onWheel only for scroll events inside container bounds', () => {
+    const onWheel = vi.fn();
+    render(
+      <RowMouseController
+        containerRef={ref(containerNode)}
+        itemRefs={ref(itemNodes)}
+        scrollOffset={0}
+        onHoverIndex={onHoverIndex}
+        onSelectIndex={onSelectIndex}
+        onWheel={onWheel}
+      />,
+    );
+    const handler = vi.mocked(useMouseEvents).mock.calls.at(-1)![0];
+    handler(makeEvent({ name: 'scroll-down', row: 1, col: 5 }));
+    handler(makeEvent({ name: 'scroll-up', row: 2, col: 5 }));
+    // Outside columns (col0=29 >= width 20) and outside rows (row0=9 >= height 3)
+    handler(makeEvent({ name: 'scroll-down', row: 1, col: 30 }));
+    handler(makeEvent({ name: 'scroll-up', row: 10, col: 5 }));
+    expect(onWheel).toHaveBeenCalledTimes(2);
+    expect(onWheel).toHaveBeenNthCalledWith(1, 'down');
+    expect(onWheel).toHaveBeenNthCalledWith(2, 'up');
   });
 
   it('quiets while the context menu is open and resumes after it closes', () => {
@@ -204,5 +228,64 @@ describe('RowMouseController', () => {
     expect(vi.mocked(useMouseEvents).mock.calls.at(-1)![1]).toMatchObject({
       isActive: true,
     });
+  });
+
+  it('supports rect hitMode and button-only tracking when hover callbacks are omitted', () => {
+    vi.mocked(measureElementPosition).mockImplementation((node) => {
+      if (node === containerNode) {
+        return { x: 0, y: 0, width: 30, height: 1 };
+      }
+      const index = itemNodes.indexOf(node);
+      return { x: index * 10, y: 0, width: 8, height: 1 };
+    });
+
+    render(
+      <RowMouseController
+        containerRef={ref(containerNode)}
+        itemRefs={ref(itemNodes)}
+        scrollOffset={0}
+        hitMode="rect"
+        onSelectIndex={onSelectIndex}
+      />,
+    );
+
+    const call = vi.mocked(useMouseEvents).mock.calls.at(-1)!;
+    expect(call[1]).toMatchObject({ isActive: true, tracking: 'button' });
+    const handler = call[0];
+
+    const press = makeEvent({ name: 'left-press', row: 1, col: 12 });
+    handler(press); // x=11 -> chip 1 (x=10..17)
+    expect(onSelectIndex).toHaveBeenCalledWith(1, press);
+
+    // Gap between chip 0 (x=0..7) and chip 1 (x=10..17)
+    onSelectIndex.mockClear();
+    handler(makeEvent({ name: 'left-press', row: 1, col: 9 })); // x=8
+    expect(onSelectIndex).not.toHaveBeenCalled();
+  });
+
+  it('fires onHoverLeave when pointer moves off interactive items', () => {
+    const onHoverLeave = vi.fn();
+    render(
+      <RowMouseController
+        containerRef={ref(containerNode)}
+        itemRefs={ref(itemNodes)}
+        scrollOffset={0}
+        isDisabled={(i) => i === 1}
+        onHoverIndex={onHoverIndex}
+        onHoverLeave={onHoverLeave}
+        onSelectIndex={onSelectIndex}
+      />,
+    );
+
+    const handler = vi.mocked(useMouseEvents).mock.calls.at(-1)![0];
+    handler(makeEvent({ name: 'move', row: 1 })); // item 0
+    expect(onHoverIndex).toHaveBeenCalledWith(0);
+    expect(onHoverLeave).not.toHaveBeenCalled();
+
+    handler(makeEvent({ name: 'move', row: 2 })); // disabled item 1
+    expect(onHoverLeave).toHaveBeenCalledTimes(1);
+
+    handler(makeEvent({ name: 'move', row: 10 })); // outside items
+    expect(onHoverLeave).toHaveBeenCalledTimes(2);
   });
 });

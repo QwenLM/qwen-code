@@ -157,9 +157,9 @@ describe('loadResumedSubagentHistory', () => {
         type: 'tool_call',
         content: 'Read',
         displayName: 'Read',
-        description: 'package.json · lines 11-15',
+        description: 'package.json · lines 10-14',
         args: JSON.stringify({
-          description: 'package.json · lines 11-15',
+          description: 'package.json · lines 10-14',
         }),
         status: 'completed',
       },

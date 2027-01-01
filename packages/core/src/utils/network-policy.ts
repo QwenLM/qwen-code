@@ -16,18 +16,18 @@ export interface ResolvedNetworkTarget {
 
 export async function resolveNetworkTarget(
   value: string | URL,
-  policy?: ExtensionNetworkPolicy,
+  policy?: ExtensionNetworkPolicy | 'allow-private',
   signal?: AbortSignal,
 ): Promise<ResolvedNetworkTarget> {
   signal?.throwIfAborted();
   const url = value instanceof URL ? value : new URL(value);
-  if (policy !== 'public') return { url };
+  if (policy !== 'public' && policy !== 'allow-private') return { url };
   const { resolveNetworkTarget: resolveCheckedTarget } = await import(
     '@qwen-code/network-policy'
   );
   const { lookup, curlResolve } = await resolveCheckedTarget(
     url,
-    'public',
+    policy,
     signal,
   );
   return { url, lookup, curlResolve };

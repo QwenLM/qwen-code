@@ -4,10 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
+
 export const commandMetadata = {
   mcp: {
     command: 'mcp',
     describe: 'Manage MCP servers',
+  },
+  backup: {
+    command: 'backup',
+    describe:
+      'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
   },
   memory: {
     command: 'memory',
@@ -22,31 +29,18 @@ export const commandMetadata = {
     describe: 'Configure authentication (removed)',
   },
   hooks: {
-    command: 'hooks',
+    command: 'hooks <command>',
     aliases: ['hook'],
-    describe: 'Manage Qwen Code hooks (use /hooks in interactive mode).',
+    describe: 'List, diagnose, disable, enable and remove hooks.',
   },
-  channel: {
-    command: 'channel',
-    describe: 'Manage messaging channels (Telegram, Discord, etc.)',
-  },
+  channel: serveCommandMetadata.channel,
   board: {
     command: 'board',
     describe: 'Share work with other agents through a board',
   },
-  serve: {
-    command: 'serve',
-    describe:
-      'Run Qwen Code as a local HTTP daemon (Stage 1 experimental: --http-bridge)',
-  },
-  daemon: {
-    command: 'daemon',
-    describe: 'Inspect and control local qwen serve daemons',
-  },
-  attach: {
-    command: 'attach',
-    describe: 'Attach a terminal to a running daemon session',
-  },
+  serve: serveCommandMetadata.serve,
+  daemon: serveCommandMetadata.daemon,
+  attach: serveCommandMetadata.attach,
   sessions: {
     command: 'sessions',
     describe: 'Manage Qwen Code sessions',
@@ -67,5 +61,9 @@ export const commandMetadata = {
     command: 'sandbox [cmd...]',
     describe:
       'Inspect tool confinement, verify it, or run one confined command',
+  },
+  worker: {
+    command: 'worker <command>',
+    describe: 'Connect this machine as a Personal NAT Worker',
   },
 } as const;

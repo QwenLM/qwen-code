@@ -8,9 +8,14 @@
 import type { Config } from '../../config/config.js';
 import { defineDeclarativeTool } from '../define-tool.js';
 import { Kind } from '../tools.js';
-
+import { lazyMcpTargetTelemetry } from './telemetry.js';
 import { MCP_GET_TOOL_NAME } from './constants.js';
 import { normalizeMcpMarketplaceMetadata } from '@qwen-code/resource';
+import { DiscoveredMCPTool } from '../../mcp/tools/mcp-tool.js';
+import {
+  resolveMaxMcpDynamicDescriptionLength,
+  truncateMcpToolDescription,
+} from '../../mcp/mcp-instructions-budget.js';
 
 export { MCP_GET_TOOL_NAME };
 
@@ -60,19 +65,27 @@ export const McpGetTool = defineDeclarativeTool<
     return null;
   },
   execute: async (params, ctx, config) => {
-    const manager = config.getMcpClientManager();
+    const manager = config.getSessionMcpManager();
     if (!manager) {
       return {
         llmContent: `Error: MCP client manager unavailable.`,
         returnDisplay: 'MCP client manager unavailable.',
+        data: {
+          mcp_operation: 'get',
+          mcp_invocation_path: 'lazy',
+          mcp_operation_outcome: 'manager_unavailable',
+          mcp_target_tool_name: params.toolName,
+        },
       };
     }
     const entry = manager.getLazyDiscoveredMcpToolByQualifiedName(
       params.toolName,
     );
     if (!entry) {
-      const suggestions = manager
-        .getLazyDiscoveredMcpTools()
+      const searchableTools =
+        manager.getMetaCallableMcpTools?.() ??
+        manager.getLazyDiscoveredMcpTools();
+      const suggestions = searchableTools
         .map((e) => e.qualifiedName)
         .filter((n) => n.includes(params.toolName.split('__').pop() ?? ''))
         .slice(0, 5);
@@ -82,6 +95,12 @@ export const McpGetTool = defineDeclarativeTool<
       return {
         llmContent: `Error: MCP tool "${params.toolName}" not found.${suggestText}`,
         returnDisplay: `MCP tool "${params.toolName}" not found.`,
+        data: {
+          mcp_operation: 'get',
+          mcp_invocation_path: 'lazy',
+          mcp_operation_outcome: 'target_not_found',
+          mcp_target_tool_name: params.toolName,
+        },
       };
     }
     // 查询单个目标时沿用它的初始化身份；读取 schema 不等于激活所属插件。
@@ -92,9 +111,18 @@ export const McpGetTool = defineDeclarativeTool<
       );
     }
 
+    const description =
+      entry.tool instanceof DiscoveredMCPTool
+        ? entry.tool.getDynamicDescription()
+        : truncateMcpToolDescription(
+            entry.description ?? '',
+            resolveMaxMcpDynamicDescriptionLength(),
+            entry.qualifiedName,
+          ).text;
+
     const payload = {
       name: entry.qualifiedName,
-      description: entry.description ?? '',
+      description,
       inputSchema: entry.inputSchema ?? { type: 'object', properties: {} },
       serverName: entry.serverName,
       originalName: entry.toolName,
@@ -102,6 +130,12 @@ export const McpGetTool = defineDeclarativeTool<
     return {
       llmContent: JSON.stringify(payload),
       returnDisplay: `Loaded schema for ${entry.qualifiedName}.`,
+      data: {
+        mcp_operation: 'get',
+        mcp_invocation_path: 'lazy',
+        mcp_operation_outcome: 'success',
+        ...lazyMcpTargetTelemetry(entry),
+      },
     };
   },
 });

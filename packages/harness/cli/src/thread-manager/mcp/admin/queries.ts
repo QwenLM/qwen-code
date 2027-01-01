@@ -19,7 +19,7 @@
 
 import {
   getErrorMessage,
-  inferMcpTransportType,
+  inferMcpTransportTelemetryType,
   isMcpAppToolVisible,
   isRecord,
   MCPServerStatus,
@@ -29,12 +29,18 @@ import {
   type MCPServerConfig,
   type McpServerKey,
 } from '@qwen-code/core';
+import { configIssues } from '../../../config/mcpServerValidation.js';
 import { userMcpServerKey } from '../../../mcp/framework.js';
 import { defaultMcpAuthMethod, requireManager, type DaemonMcpContext } from './context.js';
 import { DaemonMcpError } from './errors.js';
-import { parseServerId, serverIdOf, userMcpServerId } from './serverIds.js';
 import {
-  configIssues,
+  isProjectMcpServerId,
+  parseServerId,
+  serverIdOf,
+  userMcpServerId,
+  type ProjectMcpSource,
+} from './serverIds.js';
+import {
   mcpConfigVersion,
   rawUserMcpServers,
   requireReadable,
@@ -52,14 +58,18 @@ export interface McpServerSummary {
   readonly serverId: string;
   /** The `mcpServers` key for user-level servers; the server name otherwise. */
   readonly configKey: string;
-  readonly source: 'user' | 'plugin' | 'enterprise';
+  readonly source: 'user' | 'plugin' | 'enterprise' | ProjectMcpSource;
   /** Plugin that declares the server; plugin servers only. */
   readonly pluginId?: string;
   readonly pluginName?: string;
   readonly displayName?: string;
   readonly originalName?: string;
+  readonly projectDirectory?: string;
+  readonly configPath?: string;
+  readonly shadowed?: boolean;
+  readonly shadowedBy?: ProjectMcpSource;
   readonly canDisable?: boolean;
-  /** Only user-level entries can be changed through the write methods. */
+  /** Whether the configuration source is writable. */
   readonly writable: boolean;
   readonly transport: McpTransport;
   readonly authMethod: McpAuthMethod;
@@ -70,24 +80,35 @@ export interface McpServerSummary {
   /** Last connection error while not connected. */
   readonly error?: string;
   readonly hasCredentials: boolean;
+  /** Discovered while connected; absent otherwise. */
+  readonly toolCount?: number;
+  readonly resourceCount?: number;
+  readonly promptCount?: number;
 }
 
 /**
- * A user-level entry that does not load. A host can open `config` in its form,
+ * A settings entry that does not load. A host can open `config` in its form,
  * show `issues`, and fix it in place by `configKey`.
  */
 export interface McpInvalidEntry {
   readonly configKey: string;
   readonly message: string;
+  readonly projectDirectory?: string;
   /** The entry as written; absent when it is not an object. */
   readonly config?: Record<string, unknown>;
   readonly issues: readonly string[];
 }
 
 export interface McpServerList {
-  readonly configPath: string;
-  readonly configVersion: string;
-  /** User-level servers in settings order, then plugin servers by id. */
+  /** Mirror the single scope's default path and version for older clients. */
+  readonly configPath?: string;
+  readonly configVersion?: string;
+  /** One per scope. Existing servers carry their own source file in configPath. */
+  readonly configs: ReadonlyArray<{
+    readonly projectDirectory?: string;
+    readonly configPath: string;
+    readonly configVersion: string;
+  }>;
   readonly servers: readonly McpServerSummary[];
   readonly invalidEntries: readonly McpInvalidEntry[];
 }
@@ -124,12 +145,18 @@ export interface McpServerResourceResult {
  */
 export interface ResolvedMcpServer {
   readonly key: McpServerKey;
+  /** Stable flow map key across config edits when `key` carries a config fingerprint (e.g. project 16-hex `serverId`). Defaults to `mcpServerKeyId(key)`. */
+  readonly flowKey?: string;
   readonly name: string;
-  readonly source: 'user' | 'plugin' | 'enterprise';
+  readonly source: 'user' | 'plugin' | 'enterprise' | ProjectMcpSource;
   assertCurrent?(): void;
-  /** The config the connection uses (user: variables expanded). */
+  /** Post-token-exchange existence/currency check (returns true on transient settings read failure so a valid token is never dropped on read error). */
+  stillExists?(): boolean;
+  /** Optional post-auth reconnect hook (for loaded projects whose background registration may still be in flight). */
+  reconnect?(): Promise<void>;
+  /** The config the connection uses (user/project: variables expanded). */
   readonly config: MCPServerConfig;
-  /** False for a user server disabled in settings; a clear still applies. */
+  /** False for a disabled/blocked server; a clear still applies without reconnecting. */
   readonly enabled: boolean;
   describe(): Promise<McpServerSummary>;
 }
@@ -149,9 +176,13 @@ export async function listMcpServers(
     ),
   );
   pluginServers.sort((a, b) => a.serverId.localeCompare(b.serverId));
-  return {
+  const config = {
     configPath: Storage.getGlobalSettingsPath(),
     configVersion: view.configVersion,
+  };
+  return {
+    ...config,
+    configs: [config],
     servers: [...userServers, ...pluginServers],
     invalidEntries: view.invalidEntries,
   };
@@ -211,7 +242,22 @@ export async function callMcpServerTool(
   serverId: string,
   toolName: string,
   args: Record<string, unknown>,
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly _meta?: Record<string, unknown>;
+  },
 ): Promise<McpServerToolCall> {
+  if (
+    options?._meta !== undefined &&
+    (typeof options._meta !== 'object' ||
+      options._meta === null ||
+      Array.isArray(options._meta))
+  ) {
+    throw new DaemonMcpError(
+      'INVALID_CONFIG',
+      '_meta must be an object when provided.',
+    );
+  }
   if (parseServerId(serverId)?.kind === 'enterprise')
     throw new DaemonMcpError(
       'UNSUPPORTED',
@@ -243,10 +289,14 @@ export async function callMcpServerTool(
       `Tool "${toolName}" is not available to apps.`,
     );
   }
-  const result = await client.callMcpTool({
+  const params = {
     name: tool.serverToolName,
     arguments: args,
-  });
+    ...(options?._meta !== undefined ? { _meta: options._meta } : {}),
+  };
+  const result = options?.signal
+    ? await client.callMcpTool(params, { signal: options.signal })
+    : await client.callMcpTool(params);
   return { serverId, result: result as Record<string, unknown> };
 }
 
@@ -255,6 +305,7 @@ export async function listMcpServerResources(
   context: DaemonMcpContext,
   serverId: string,
   cursor?: string,
+  options?: { readonly signal?: AbortSignal },
 ): Promise<McpServerResourceResult> {
   if (parseServerId(serverId)?.kind === 'enterprise')
     throw new DaemonMcpError(
@@ -269,7 +320,9 @@ export async function listMcpServerResources(
       `MCP server "${target.name}" is not connected.`,
     );
   }
-  const result = await client.listResourcesPage(cursor);
+  const result = options?.signal
+    ? await client.listResourcesPage(cursor, { signal: options.signal })
+    : await client.listResourcesPage(cursor);
   return { serverId, result: result as unknown as Record<string, unknown> };
 }
 
@@ -278,6 +331,7 @@ export async function readMcpServerResource(
   context: DaemonMcpContext,
   serverId: string,
   uri: string,
+  options?: { readonly signal?: AbortSignal },
 ): Promise<McpServerResourceResult> {
   if (parseServerId(serverId)?.kind === 'enterprise')
     throw new DaemonMcpError(
@@ -292,8 +346,85 @@ export async function readMcpServerResource(
       `MCP server "${target.name}" is not connected.`,
     );
   }
-  const result = await client.readResource(uri);
+  const result = options?.signal
+    ? await client.readResource(uri, { signal: options.signal })
+    : await client.readResource(uri);
   return { serverId, result: result as unknown as Record<string, unknown> };
+}
+
+export interface McpServerResourceSubscriptionResult {
+  readonly serverId: string;
+  readonly uri: string;
+}
+
+/** Subscribes to resource change notifications on a pooled server, without a Session. */
+export async function subscribeMcpServerResource(
+  context: DaemonMcpContext,
+  serverId: string,
+  uri: string,
+  options?: { readonly signal?: AbortSignal },
+): Promise<McpServerResourceSubscriptionResult> {
+  if (parseServerId(serverId)?.kind === 'enterprise')
+    throw new DaemonMcpError(
+      'UNSUPPORTED',
+      'Use a session to execute enterprise MCP tools and resources.',
+    );
+  const target = resolveServer(context, serverId);
+  const manager = requireManager(context);
+  const client = manager.getClient(target.key);
+  if (!client || !client.isConnected()) {
+    throw new DaemonMcpError(
+      'NOT_CONNECTED',
+      `MCP server "${target.name}" is not connected.`,
+    );
+  }
+  if (typeof manager.subscribeResource === 'function') {
+    await (options?.signal
+      ? manager.subscribeResource(target.key, uri, 'daemon', {
+          signal: options.signal,
+        })
+      : manager.subscribeResource(target.key, uri, 'daemon'));
+  } else {
+    await (options?.signal
+      ? client.subscribeResource(uri, { signal: options.signal })
+      : client.subscribeResource(uri));
+  }
+  return { serverId, uri };
+}
+
+/** Unsubscribes from resource change notifications on a pooled server, without a Session. */
+export async function unsubscribeMcpServerResource(
+  context: DaemonMcpContext,
+  serverId: string,
+  uri: string,
+  options?: { readonly signal?: AbortSignal },
+): Promise<McpServerResourceSubscriptionResult> {
+  if (parseServerId(serverId)?.kind === 'enterprise')
+    throw new DaemonMcpError(
+      'UNSUPPORTED',
+      'Use a session to execute enterprise MCP tools and resources.',
+    );
+  const target = resolveServer(context, serverId);
+  const manager = requireManager(context);
+  const client = manager.getClient(target.key);
+  if (!client || !client.isConnected()) {
+    throw new DaemonMcpError(
+      'NOT_CONNECTED',
+      `MCP server "${target.name}" is not connected.`,
+    );
+  }
+  if (typeof manager.unsubscribeResource === 'function') {
+    await (options?.signal
+      ? manager.unsubscribeResource(target.key, uri, 'daemon', {
+          signal: options.signal,
+        })
+      : manager.unsubscribeResource(target.key, uri, 'daemon'));
+  } else {
+    await (options?.signal
+      ? client.unsubscribeResource(uri, { signal: options.signal })
+      : client.unsubscribeResource(uri));
+  }
+  return { serverId, uri };
 }
 
 /**
@@ -319,8 +450,17 @@ export async function reconnectMcpServer(
 export function resolveServer(
   context: DaemonMcpContext,
   serverId: string,
-  options: { readonly allowDisabled?: boolean } = {},
+  options: {
+    readonly allowDisabled?: boolean;
+    readonly allowShadowed?: boolean;
+  } = {},
 ): ResolvedMcpServer {
+  if (isProjectMcpServerId(serverId)) {
+    if (context.resolveProject) {
+      return context.resolveProject(serverId, options);
+    }
+    throw new DaemonMcpError('NOT_FOUND', `Unknown MCP server "${serverId}".`);
+  }
   const parsed = parseServerId(serverId);
   if (parsed?.kind === 'enterprise') {
     if (context.resolveEnterprise)
@@ -468,6 +608,7 @@ async function describeUserServer(
     enabled,
     status,
     ...connectError(client, status),
+    ...discoveredCounts(client, status),
     hasCredentials: await context.hasCredentials(configKey, entry.resolved),
   };
 }
@@ -494,11 +635,12 @@ async function describePluginServer(
     enabled: true,
     status,
     ...connectError(client, status),
+    ...discoveredCounts(client, status),
     hasCredentials: await context.hasCredentials(name, config),
   };
 }
 
-function connectError(
+export function connectError(
   client: McpClient | undefined,
   status: MCPServerStatus,
 ): { error?: string } {
@@ -506,6 +648,18 @@ function connectError(
   const error = client.getLastConnectError();
   if (error === undefined || error === null) return {};
   return { error: getErrorMessage(error) };
+}
+
+export function discoveredCounts(
+  client: McpClient | undefined,
+  status: MCPServerStatus | 'unknown',
+): { toolCount?: number; resourceCount?: number; promptCount?: number } {
+  if (!client || status !== MCPServerStatus.CONNECTED) return {};
+  return {
+    toolCount: client.getDiscoveredTools().length,
+    resourceCount: client.getDiscoveredResources().length,
+    promptCount: client.getDiscoveredPrompts().length,
+  };
 }
 
 /**
@@ -529,8 +683,8 @@ function serverIdOfClient(client: McpClient): string {
   });
 }
 
-function transportOf(config: MCPServerConfig): McpTransport {
-  switch (inferMcpTransportType(config)) {
+export function transportOf(config: MCPServerConfig): McpTransport {
+  switch (inferMcpTransportTelemetryType(config)) {
     case 'stdio':
       return 'stdio';
     case 'sse':

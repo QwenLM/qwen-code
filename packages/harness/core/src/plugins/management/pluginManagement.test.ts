@@ -221,9 +221,15 @@ describe('plugin command adapter', () => {
     expect(reloadPlugins).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    'applies builtin enabled=%s without a marketplace installation',
-    async (enabled) => {
+  it.each(
+    [false, true].flatMap((enabled) => [
+      { enabled, rules: {} },
+      { enabled, rules: { rulesPath: '/plugins/demo-builtin/rules' } },
+      { enabled, rules: { rulesPaths: ['/plugins/demo-builtin/instructions'] } },
+    ]),
+  )(
+    'applies builtin enabled=$enabled with rules $rules without a marketplace installation',
+    async ({ enabled, rules }) => {
       const plugin = {
         name: 'demo-builtin',
         source: 'builtin',
@@ -233,6 +239,7 @@ describe('plugin command adapter', () => {
         path: '/plugins/demo-builtin',
         manifest: { name: 'demo-builtin', version: '1' },
         mcpServers: { 'demo-builtin': { command: 'runtime' } },
+        ...rules,
       } as LoadedPlugin;
       const settings = createSettings({
         merged: { enabledPlugins: { 'demo-builtin@builtin': !enabled } },
@@ -241,20 +248,24 @@ describe('plugin command adapter', () => {
       const stopPlugin = vi.fn(async () => {
         events.push('stop');
       });
-      const startPlugin = vi.fn(async () => {
+      const startPlugins = vi.fn(async () => {
         events.push('start');
       });
       const reloadSkills = vi.fn(async () => {
         events.push('skills');
       });
+      const refreshMemory = vi.fn(async () => {
+        events.push('memory');
+      });
       const config = {
         getPlugins: () => [plugin],
-        getMcpClientManager: () => ({ stopPlugin, startPlugin }),
+        getSessionMcpManager: () => ({ stopPlugin, startPlugins }),
         reloadPlugins: vi.fn(async () => {
           events.push('reload');
           return { enabled: [{ ...plugin, enabled }], errors: [] };
         }),
         reloadSkills,
+        getMemoryContextManager: () => ({ refresh: refreshMemory }),
       } as unknown as Config;
       const installedToggle = vi.spyOn(PluginManager.prototype, 'setEnabled');
       await expect(
@@ -271,17 +282,68 @@ describe('plugin command adapter', () => {
         ['enabledPlugins', 'demo-builtin@builtin'],
         enabled,
       );
-      expect(events).toEqual(
-        enabled ? ['reload', 'skills', 'start'] : ['stop', 'reload', 'skills'],
-      );
-      expect(enabled ? startPlugin : stopPlugin).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: 'demo-builtin',
-          id: 'demo-builtin@builtin',
-        }),
-      );
+      const hasRules = 'rulesPath' in rules || 'rulesPaths' in rules;
+      const middle = ['reload', 'skills', ...(hasRules ? ['memory'] : [])];
+      expect(events).toEqual(enabled ? [...middle, 'start'] : ['stop', ...middle]);
+      expect(refreshMemory).toHaveBeenCalledTimes(hasRules ? 1 : 0);
+      if (enabled) {
+        expect(startPlugins).toHaveBeenCalledWith([
+          expect.objectContaining({
+            name: 'demo-builtin',
+            id: 'demo-builtin@builtin',
+          }),
+        ]);
+      } else {
+        expect(stopPlugin).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'demo-builtin',
+            id: 'demo-builtin@builtin',
+          }),
+        );
+      }
     },
   );
+
+  it('reports a builtin rule refresh failure without reporting runtime success', async () => {
+    const plugin = {
+      name: 'demo-builtin',
+      source: 'builtin',
+      repository: 'builtin',
+      isBuiltin: true,
+      enabled: false,
+      path: '/plugins/demo-builtin',
+      rulesPath: '/plugins/demo-builtin/rules',
+      manifest: { name: 'demo-builtin' },
+      mcpServers: { runtime: { command: 'runtime' } },
+    } as LoadedPlugin;
+    const settings = createSettings({
+      merged: { enabledPlugins: { 'demo-builtin@builtin': false } },
+    });
+    const startPlugins = vi.fn();
+    const config = {
+      getPlugins: () => [plugin],
+      getSessionMcpManager: () => ({ startPlugins }),
+      reloadPlugins: async () => ({
+        enabled: [{ ...plugin, enabled: true }],
+        errors: [],
+      }),
+      reloadSkills: async () => {},
+      getMemoryContextManager: () => ({
+        refresh: async () => {
+          throw new Error('memory failed');
+        },
+      }),
+    } as unknown as Config;
+    await expect(
+      setPluginEnabledForCommand({
+        plugin: 'demo-builtin', enabled: true, settings, config,
+      }),
+    ).rejects.toThrow(
+      'Plugin setting saved, but runtime update failed: memory failed',
+    );
+    expect(settings.setValue).toHaveBeenCalled();
+    expect(startPlugins).not.toHaveBeenCalled();
+  });
 
   it('reports a builtin MCP stop failure and keeps runtime state available for retry', async () => {
     const plugin = {
@@ -298,7 +360,7 @@ describe('plugin command adapter', () => {
     const config = {
       getPlugins: () => [plugin],
       reloadPlugins,
-      getMcpClientManager: () => ({
+      getSessionMcpManager: () => ({
         stopPlugin: vi.fn().mockRejectedValue(new Error('stop failed')),
       }),
     } as unknown as Config;

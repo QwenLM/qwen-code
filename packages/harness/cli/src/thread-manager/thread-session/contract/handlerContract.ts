@@ -18,7 +18,7 @@ import type { Config, TaskRegistry } from '@qwen-code/core';
 import type { SessionQueryRunner } from '../query/sessionQueryRunner.js';
 import type { LoadedSettings, SettingSource } from '../../../config/settings.js';
 import type { CliArgs } from '../../../config/config.js';
-import type { SessionPhaseLog } from '../phase-log/sessionPhaseLog.js';
+import type { SessionPhaseLog } from '../telemetry/sessionPhaseLog.js';
 import type { ThreadHost, ThreadSessionSnapshot } from './hostContext.js';
 import type {
   ThreadInitializeDeclarationProducts,
@@ -89,7 +89,7 @@ export interface ThreadSessionInternals {
   /** 本会话设置加载的来源过滤；undefined = argv 未声明（全来源）。 */
   getSettingSources(): readonly SettingSource[] | undefined;
   getPromptSuggestionsEnabled(): boolean;
-  setPromptSuggestionsEnabled(value: boolean): void;
+  setPromptSuggestionsEnabled(value: boolean, append?: string): void;
   /**
    * 宿主是否用「plan mode 与 permission mode 各自独立」的控制面；影响能力快照里
    * permissionMode 取哪个视图。
@@ -106,6 +106,11 @@ export interface ThreadSessionInternals {
    * handler 不需要也不允许设置它；返回后队列会继续派发。
    */
   runInlineTurn(message: unknown): Promise<void>;
+  runSettingsWhenIdle<T>(
+    operation: () => Promise<T>,
+    interrupt: boolean,
+  ): Promise<T | undefined>;
+  runFileRewindWhenIdle<T>(operation: () => Promise<T>): Promise<T | undefined>;
   /**
    * goal 的 idle 续跑：空闲立即 kickoff，result 已出但 turn 仍在收尾时登记 pending，
    * 由会话在真正空闲后补启动一次。handler 不判断 turnRunning。
@@ -113,6 +118,11 @@ export interface ThreadSessionInternals {
   continueGoalIfIdle(): void;
   /** 请求结束会话。等价于宿主调 `close()`，但由会话内部触发。 */
   endSession(): void;
+  /**
+   * Records the workspace directory list in the transcript, assembling the runner
+   * first so the writer exists. Resolves false when session persistence is off.
+   */
+  recordWorkspaceDirectories(directories: readonly string[]): Promise<boolean>;
 
   // ── 进程级副作用的会话内包装 ──
   /** 把带外调用产生的后台任务事件立即刷出去。 */
@@ -154,6 +164,8 @@ export interface ThreadSessionInternals {
   ensureSessionStartHooks(): Promise<void>;
   /** 产出能力快照并作为事件交出去。握手回包之前、以及每轮提交之前各一次。 */
   emitInitSnapshot(): Promise<void>;
+  /** Wait until current command changes have entered the host notice queue. */
+  flushCommandCatalog(signal: AbortSignal): Promise<void>;
   /** 当前能力快照的数据（不产生事件），供回包合并字段用。 */
   sessionSnapshot(): Promise<ThreadSessionSnapshot>;
   /** `side_question` 的按调用 id 取消控制器；同 id 并发要拒绝。 */

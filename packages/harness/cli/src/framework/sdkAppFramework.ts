@@ -219,7 +219,7 @@ export class SdkAppFramework extends AppFramework {
       create: async () => {
         const registry = new AppPluginRegistry(this.createAppPlugins(), {
           signal: this.signal,
-          mode: 'headless',
+          mode: 'sdk',
           localSession: this.isLocalSession(),
           getLaunchSetting: (section) =>
             (
@@ -278,7 +278,10 @@ export class SdkAppFramework extends AppFramework {
         this.assertStarting();
         const manager = this.createMcpManager();
         return initializeMcp(manager, {
-          userServers: collectUserMcpRegistrations(this.input.settings),
+          userServers: collectUserMcpRegistrations(
+            this.input.settings,
+            this.input.argv,
+          ),
           signal: this.signal,
         });
       },

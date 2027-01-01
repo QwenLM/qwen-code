@@ -282,13 +282,15 @@ close without the Harness while the budget lasts: section 10 of
 the [contract][contract] keeps close and delete behind the existing Hooks and
 resource settlement, and only the Harness can report that its Session settled.
 
-Both steps are idempotent, so a repeated attempt is safe. Leases use each
-server's clock, as Turn leases do, rather than the database time that section 1
-of the [contract closure][closure] asks for, and they are not renewed. With the
-default lease (60 s) and Harness request timeout (30 s), attempts on one server
-overlap only after a worker is lost, but clock skew, a shorter lease or a slow
-first connection can also let them overlap. The claim generation keeps a stale
-attempt from completing, and a repeated close is harmless.
+Both steps are idempotent, so a repeated attempt is safe. As first built,
+claims used each server's clock and were not renewed. They now use database
+time, as section 1 of the [contract closure][closure] asks, and the worker
+renews its claim while it delivers. Turn dispatch leases moved to database time
+later, in
+[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md).
+Attempts therefore overlap only after a worker is lost and its claim lapses.
+The claim generation keeps a stale attempt from completing, and a repeated
+close is harmless.
 
 A delete leaves the shared Workspace alone: the worker only closes the
 Session and drains its own Runtime binding.
@@ -378,19 +380,22 @@ on `main`. The O2 publication migrations follow as V18 and V19. An open pull
 request that takes V17 or a later version must renumber past it; a gap left
 instead would make Flyway refuse to start a database that already applied the
 later version. Upgrade tests apply the ordered sequence before service
-startup. Uniqueness across both migration locations is enforced without a
-database by `scripts/check-flyway-migrations.js`, which runs in the SDK Java
-workflow on every pull request and push (#12940). That check sees a pull
-request against the `main` of the moment it ran, so every push to `main` that
-changes a migration, and a schedule every 30 minutes, re-check the open pull
-requests against `main` and set the
+startup. Uniqueness across the single runtime scan path
+`classpath:db/managed-schema`, present either at the module root or under the
+`persistence/` submodule, is enforced without a database by
+`scripts/check-flyway-migrations.js`, which runs in the SDK Java workflow on
+every pull request and push (#12940). That check sees a pull request against
+the `main` of the moment it ran, so every push to `main` that changes a
+migration, and a schedule every 30 minutes, re-check the open pull requests
+against `main` and set the
 `Flyway migration version uniqueness (latest main)` status on each one that
 adds a migration: failure when a version it adds is taken in its merge result
-with `main`, and success otherwise, naming the other open pull requests that
-claim the same version. A pull request whose file list cannot be read in full
-gets error instead, unless the files read already collide. A head that already
-carries the status is re-evaluated even after it stops adding a migration, so
-a stale failure is cleared (#13742).
+with `main`, or when it adds a migration outside that location, which Flyway
+ignores at runtime, and success otherwise, naming the other open pull requests
+that claim the same version. A pull request whose file list cannot be read in
+full gets error instead, unless the files read already fail. A head that
+already carries the status is re-evaluated even after it stops adding a
+migration, so a stale failure is cleared (#13742).
 
 ## 5. Tests
 
@@ -494,7 +499,7 @@ a stale failure is cleared (#13742).
 - Letting a Harness whose journal writes stopped after a failure still seal its
   writer and release the Session, so that a close can settle it (4.5).
 - Leases on database time with renewal, as section 1 of the contract closure
-  asks for durable delivery.
+  asks for durable delivery. Since done (4.5).
 - The WebShell `sessionLifecycle` capability once the WebShell capability
   object is implemented.
 

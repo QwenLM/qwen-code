@@ -12,7 +12,7 @@ import type {
   McpToolProgressData,
   ShellProgressData,
 } from '@qwen-code/qwen-code-core';
-import { LlmEventType } from '@qwen-code/qwen-code-core';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   CLIAssistantMessage,
   CLIMessage,

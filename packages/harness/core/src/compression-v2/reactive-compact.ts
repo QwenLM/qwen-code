@@ -4,6 +4,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { EVENT_NAMES } from '../telemetry/eventNames.js';
+
+import { publishQueryFact } from '../core/query-facts.js';
 
 /**
  * Reactive compact — triggered by a real API prompt-too-long error.
@@ -17,18 +20,16 @@
  *  - Single-shot per query iteration: the agent-loop guards the call site
  *    with `!state.hasAttemptedReactiveCompact` to prevent infinite retry loops.
  *  - Delegates to `CompressionPipeline.compress({ force: true, trigger: 'reactive' })`
- *    so the same fork-compact path are reused.
- *  - Does NOT fire the PreCompact hook (the hook was not designed for
- *    error-recovery scenarios; it is already fired by the pipeline internally).
+ *    to reuse the summary fork and automatic PreCompact/PostCompact hooks.
  */
 
 import type { CompressionPipeline, CompressOptions } from './pipeline.js';
 import type { Message } from './message-types.js';
+
 import type { CompressionPipelineResult } from './types.js';
 import { CompressionStatus } from '../core/turn-events.js';
 import { isCancellationError } from '../utils/errors.js';
 import { runLogger } from '../utils/runLogger.js';
-
 
 export interface ReactiveCompactParams {
   /** Current message history (full, including boundary markers). */
@@ -42,20 +43,23 @@ export interface ReactiveCompactParams {
 /**
  * Attempt reactive compaction after a prompt-too-long API error.
  *
- * Returns the pipeline result when compaction succeeded, or `null` when
- * the pipeline produced no new history (NOOP or failure).
+ * Returns the pipeline result on success and `'blocked'` when a PreCompact
+ * hook vetoed, which must stop recovery. Other failures return null so the
+ * caller can fall back to bounded truncation of the original request.
  *
  * Callers are responsible for ensuring this is only called once per query
  * iteration (guard with `!state.hasAttemptedReactiveCompact`).
  */
 export async function tryReactiveCompact(
   params: ReactiveCompactParams,
-): Promise<CompressionPipelineResult | null> {
+): Promise<CompressionPipelineResult | 'blocked' | null> {
   const { history, compressionPipeline, compressOptions } = params;
 
   runLogger.debug(
     '[reactive-compact] API returned prompt-too-long — triggering forced compaction',
   );
+
+  publishQueryFact(EVENT_NAMES.CONTEXT_WINDOW_EXCEEDED, {});
 
   let result: CompressionPipelineResult;
   try {
@@ -72,6 +76,12 @@ export async function tryReactiveCompact(
     return null;
   }
 
+  if (
+    result.info.compressionStatus ===
+    CompressionStatus.COMPRESSION_FAILED_PRECOMPACT_BLOCKED
+  ) {
+    return 'blocked';
+  }
   if (
     result.newHistory === null ||
     result.info.compressionStatus !== CompressionStatus.COMPRESSED

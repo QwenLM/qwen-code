@@ -1,0 +1,41 @@
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.row .search {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+@media (max-width: 600px) {
+  .row .search {
+    flex-basis: 100%;
+  }
+
+  .row :is(input, button) {
+    min-height: 40px;
+  }
+
+  .menu [data-slot='dropdown-menu-radio-item'] {
+    min-height: 40px;
+  }
+}
+
+@media (pointer: coarse) {
+  .row :is(input, button) {
+    min-height: 44px;
+  }
+
+  .menu [data-slot='dropdown-menu-radio-item'] {
+    min-height: 44px;
+  }
+}

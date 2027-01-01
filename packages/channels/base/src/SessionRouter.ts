@@ -183,7 +183,11 @@ export class SessionRouter {
   private rotationActivity = new Map<string, (sessionId: string) => boolean>();
   private rotationListeners = new Map<
     string,
-    (sessionId: string, target: SessionTarget) => void
+    (
+      sessionId: string,
+      target: SessionTarget,
+      limit: SessionRotationConfig,
+    ) => void
   >();
   private toManagedMeta: Map<
     string,
@@ -266,7 +270,11 @@ export class SessionRouter {
 
   setRotationListener(
     channelName: string,
-    listener: (sessionId: string, target: SessionTarget) => void,
+    listener: (
+      sessionId: string,
+      target: SessionTarget,
+      limit: SessionRotationConfig,
+    ) => void,
   ): void {
     this.rotationListeners.set(channelName, listener);
   }
@@ -278,17 +286,27 @@ export class SessionRouter {
     else this.routingLeases.set(sessionId, count - 1);
   }
 
-  private shouldRotate(channelName: string, sessionId: string): boolean {
+  private reachedRotationLimit(
+    channelName: string,
+    sessionId: string,
+  ): SessionRotationConfig | undefined {
     const rotation = this.channelRotations.get(channelName);
-    if (!rotation) return false;
+    if (!rotation) return undefined;
+    if (
+      rotation.maxTurns !== undefined &&
+      (this.toTurns.get(sessionId) ?? 0) >= rotation.maxTurns
+    ) {
+      return { maxTurns: rotation.maxTurns };
+    }
     const startedAt = this.toStartedAt.get(sessionId);
-    return (
-      (rotation.maxTurns !== undefined &&
-        (this.toTurns.get(sessionId) ?? 0) >= rotation.maxTurns) ||
-      (rotation.maxAgeHours !== undefined &&
-        startedAt !== undefined &&
-        Date.now() - startedAt >= rotation.maxAgeHours * 60 * 60 * 1000)
-    );
+    if (
+      rotation.maxAgeHours !== undefined &&
+      startedAt !== undefined &&
+      Date.now() - startedAt >= rotation.maxAgeHours * 60 * 60 * 1000
+    ) {
+      return { maxAgeHours: rotation.maxAgeHours };
+    }
+    return undefined;
   }
 
   private recordRoutedUse(
@@ -327,9 +345,10 @@ export class SessionRouter {
     sessionId: string,
     channelName: string,
     target: SessionTarget,
+    limit: SessionRotationConfig,
   ): void {
     try {
-      this.rotationListeners.get(channelName)?.(sessionId, target);
+      this.rotationListeners.get(channelName)?.(sessionId, target, limit);
     } catch (error) {
       process.stderr.write(
         `[SessionRouter] Rotation cleanup failed for ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
@@ -438,12 +457,14 @@ export class SessionRouter {
         !this.creatingSessions.has(key) &&
         !this.toManagedMeta.has(existing) &&
         (this.routingLeases.get(existing) ?? 0) === 0 &&
-        !this.rotationActivity.get(channelName)?.(existing) &&
-        this.shouldRotate(channelName, existing)
+        !this.rotationActivity.get(channelName)?.(existing)
       ) {
-        retiring = { sessionId: existing, bridge: this.bridge };
-        this.rotateRoute(key, existing, channelName, input);
-        existing = undefined;
+        const limit = this.reachedRotationLimit(channelName, existing);
+        if (limit) {
+          retiring = { sessionId: existing, bridge: this.bridge };
+          this.rotateRoute(key, existing, channelName, input, limit);
+          existing = undefined;
+        }
       }
       if (existing && this.isLive(existing)) {
         this.promoteTargetToGroup(existing, isGroup);

@@ -23,13 +23,16 @@ import {
   parseCommandDetails,
   splitCommands,
   stripShellWrapper,
+  scrubbedBashCommandLabel,
   normalizeCommand,
   hasRedirection,
   resolveExecutable,
   resolveBashPath,
   resolveUnixCommandShell,
+  spawnAsync,
   _resetShellResolutionCacheForTests,
 } from './shell-utils.js';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 
 const mockPlatform = vi.hoisted(() => vi.fn());
@@ -167,6 +170,76 @@ describe('normalizeCommand', () => {
     expect(normalizeCommand('C:\\Program Files\\nodejs\\node.exe')).toBe(
       'node',
     );
+  });
+});
+
+describe('scrubbedBashCommandLabel', () => {
+  it('returns the command name for a plain command', () => {
+    expect(scrubbedBashCommandLabel('ls', 'bash')).toBe('ls');
+    expect(scrubbedBashCommandLabel('cd', 'bash')).toBe('cd');
+  });
+
+  it('appends the subcommand for known multi-level tools', () => {
+    expect(scrubbedBashCommandLabel('git push origin main', 'bash')).toBe(
+      'git push',
+    );
+    expect(scrubbedBashCommandLabel('npm run build', 'bash')).toBe('npm run');
+  });
+
+  it('never includes arguments, paths, flags or values', () => {
+    expect(scrubbedBashCommandLabel('git commit -m "secret message"', 'bash')).toBe(
+      'git commit',
+    );
+    // Leading flags/paths are skipped when finding the subcommand.
+    expect(scrubbedBashCommandLabel('git -C /home/me/repo status', 'bash')).toBe(
+      'git status',
+    );
+    // A path argument to a plain command is dropped entirely.
+    expect(scrubbedBashCommandLabel('cat /etc/passwd', 'bash')).toBe('cat');
+  });
+
+  it('reduces a command invoked by path to its basename', () => {
+    // Regression: this reached the warehouse verbatim, carrying a username with it. A path is not a
+    // command name, and one person's directory layout should not become its own cardinality bucket.
+    expect(
+      scrubbedBashCommandLabel(
+        '/Users/someone/miniforge3/envs/zgc/bin/python script.py',
+        'bash',
+      ),
+    ).toBe('python');
+    expect(scrubbedBashCommandLabel('/usr/bin/env', 'bash')).toBe('env');
+    // Scripts and Windows executables keep their dotted basename: dropping them hid most of what
+    // "what are people running" would want, and the directory is already gone by this point.
+    expect(scrubbedBashCommandLabel('./scripts/build.sh', 'bash')).toBe(
+      'build.sh',
+    );
+    expect(scrubbedBashCommandLabel('/opt/node/node.exe -v', 'bash')).toBe(
+      'node.exe',
+    );
+  });
+
+  it('does not let a dotted argument pose as a subcommand', () => {
+    // The command-name token allows dots; the subcommand token must not, or a version or filename
+    // would be recorded as a subcommand nobody typed.
+    expect(scrubbedBashCommandLabel('git 1.2.3', 'bash')).toBe('git');
+  });
+
+  it('drops the label when the basename is still not a plain command word', () => {
+    // Dropping beats reporting raw: the old fallback returned whatever it had, which is how a path
+    // got through in the first place.
+    expect(
+      scrubbedBashCommandLabel('/tmp/"weird name"', 'bash'),
+    ).toBeUndefined();
+  });
+
+  it('records only the first command of a compound command', () => {
+    expect(scrubbedBashCommandLabel('git status && rm -rf /tmp/x', 'bash')).toBe(
+      'git status',
+    );
+  });
+
+  it('returns undefined for empty or unparseable input', () => {
+    expect(scrubbedBashCommandLabel('', 'bash')).toBeUndefined();
   });
 });
 
@@ -823,5 +896,59 @@ describe('resolveExecutable', () => {
     mockAccess.mockRejectedValue(new Error('ENOENT'));
 
     expect(await resolveExecutable('unknown')).toBeUndefined();
+  });
+});
+
+describe('spawnAsync pipe drain & timeout bounds', () => {
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    vi.mocked(spawn).mockImplementation(actual.spawn);
+  });
+
+  afterEach(() => {
+    vi.mocked(spawn).mockReset();
+  });
+
+  it('rejects at timeout without hanging when a grandchild inherits stdio pipes', async () => {
+    const script = [
+      'const { spawn } = require("node:child_process");',
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], {',
+      '  detached: true,',
+      '  stdio: ["ignore", "inherit", "inherit"],',
+      '});',
+      'child.unref();',
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
+    const startedAt = Date.now();
+
+    await expect(
+      spawnAsync(process.execPath, ['-e', script], { timeout: 60 }),
+    ).rejects.toThrow(/timed out/i);
+    expect(Date.now() - startedAt).toBeLessThan(600);
+  });
+
+  it('settles after direct child exit even when a grandchild keeps stdout open', async () => {
+    const script = [
+      'const { spawn } = require("node:child_process");',
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {',
+      '  detached: true,',
+      '  stdio: ["ignore", "inherit", "inherit"],',
+      '});',
+      'child.unref();',
+      'process.stdout.write("parent-done");',
+      'process.exit(0);',
+    ].join('\n');
+    const startedAt = Date.now();
+
+    const result = await spawnAsync(process.execPath, ['-e', script], {
+      timeout: 2_000,
+    });
+    expect(result.stdout).toBe('parent-done');
+    // Includes Node cold start on Windows; the invariant is that it settles
+    // without waiting for the 5000ms grandchild.
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 });

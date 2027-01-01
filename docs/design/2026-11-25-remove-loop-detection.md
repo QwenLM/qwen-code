@@ -4,6 +4,9 @@
 
 - **Status**: implemented (step 3 of Delivery)
 - **Date**: 2026-11-25
+- **Amended**: 2026-12-28. `model.maxToolCallsPerTurn` now defaults to 1000
+  instead of no cap; see "No default cap" under Decisions and rationale. This
+  replaces every statement below that there is no default cap.
 - **Supersedes**: [loop protection setting](2026-10-21-loop-protection-setting.md),
   [loop stop reasons](2026-10-20-loop-stop-reason.md) (except the two stops
   kept below), [adaptive tool-call cap](2026-07-17-adaptive-tool-call-cap.md),
@@ -220,7 +223,11 @@ identical calls in a row and ends the turn at six.
   sets `maxToolCallsPerTurn` or another existing limit applies. A default cap
   is itself a loop judgment (a number chosen to mean "stuck"), and the callers
   that need a bound already have turn, time or deadline limits. (Maintainer
-  decision.)
+  decision.) **Reversed on 2026-12-28:** an unset `maxToolCallsPerTurn` is a
+  hard cap of 1000 on every surface, so that a runaway turn without any other
+  limit ends. It is a budget, not a judgment of call patterns: it reminds
+  nobody and looks at the count only. `0` or a negative value turns it off.
+  (Maintainer decision.)
 - **Keep the `loop_detected` channel for the two remaining stops.** Renaming it
   would change the SDK's `DAEMON_ERROR_KINDS`, the `StopFailure` hook enum, Web
   Shell, acp-bridge and telemetry consumers at once, for a name. The cost is

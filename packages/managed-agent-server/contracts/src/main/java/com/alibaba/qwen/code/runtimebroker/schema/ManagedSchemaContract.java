@@ -1,10 +1,18 @@
 package com.alibaba.qwen.code.runtimebroker.schema;
 
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Closed persistence domains of the fresh Managed Agent schema. */
 public final class ManagedSchemaContract {
-    public static final Set<String> TABLES =
+    /** Trace-only sanitized phase-timings column added to {@code ma_turn} and {@code ma_tool_execution} in V7. */
+    public static final String COLUMN_PHASE_TIMINGS_JSON = "phase_timings_json";
+
+    /** Maximum length in characters/UTF-8 bytes for {@link #COLUMN_PHASE_TIMINGS_JSON}. */
+    public static final int PHASE_TIMINGS_JSON_MAX_LENGTH = 1024;
+
+    public static final Set<String> TABLES_V1 =
             Set.of(
                     "ma_session",
                     "ma_session_worktree",
@@ -31,6 +39,8 @@ public final class ManagedSchemaContract {
                     "ma_request_receipt",
                     "ma_memory_store",
                     "ma_memory_entry",
+                    "ma_user_instructions",
+                    "ma_default_user_instructions",
                     "ma_side_query",
                     "ma_operation",
                     "ma_operation_work",
@@ -54,7 +64,36 @@ public final class ManagedSchemaContract {
                     "ma_schedule_occurrence",
                     "ma_client_files_binding",
                     "ma_client_files_request",
-                    "ma_terminal_ticket");
+                    "ma_terminal_ticket",
+                    "ma_harness_request",
+                    "ma_harness_contract",
+                    "ma_harness_boot",
+                    "ma_acp_connection",
+                    "ma_acp_session_binding",
+                    "ma_acp_control_request",
+                    "ma_acp_ticket",
+                    "ma_hosted_cleanup_retry",
+                    "ma_wake_recovery_proof",
+                    "ma_recovery_image");
+
+    public static final Set<String> TABLES =
+            Stream.concat(
+                            TABLES_V1.stream(),
+                            Stream.of(
+                                    "ma_session_deliverable",
+                                    "ma_session_deliverable_turn",
+                                    "ma_tenant_quota",
+                                    "ma_usage_rollup_hourly",
+                                    "ma_ops_audit_log",
+                                    "ma_ops_harness_drain",
+                                    "ma_ops_tenant_throttle",
+                                    "ma_workspace_git_journal",
+                                    "ma_model_catalog",
+                                    "ma_clone_gate",
+                                    "ma_clone_claim",
+                                    "ma_actor_workspace_order",
+                                    "ma_automation_scheduler"))
+                    .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
 
@@ -87,7 +126,8 @@ public final class ManagedSchemaContract {
         CHANNEL_INGRESS,
         PR_WATCH_INJECT,
         SUBMIT_INPUT,
-        CANCEL
+        CANCEL,
+        SESSION_IMPORT
     }
 
     public enum ReceiptNamespace {
@@ -95,6 +135,7 @@ public final class ManagedSchemaContract {
         SESSION_CREATE_MODE,
         SESSION_CREATE_ACTOR,
         AGENT_DEFINITION,
+        SOURCE_DEFINITION_PREPARATION,
         AUTOMATION,
         CHANNEL_INGRESS,
         PR_WATCH_INJECT,
@@ -104,7 +145,8 @@ public final class ManagedSchemaContract {
         EXTERNAL_WORKSPACE,
         MEMORY,
         SIDE_QUERY,
-        RESOURCE_ALLOCATE
+        RESOURCE_ALLOCATE,
+        SESSION_IMPORT
     }
 
     public enum ReceiptScope {
@@ -150,8 +192,8 @@ public final class ManagedSchemaContract {
     }
 
     public enum GuardDomain {
-        RUNTIME_PLACEMENT("runtime_placement"),
-        OUTPUT_PUBLICATION("output_publication");
+        RUNTIME_PLACEMENT("placement"),
+        OUTPUT_PUBLICATION("publication");
 
         private final String value;
 

@@ -100,7 +100,7 @@ describe(
         plugin.version = '2.0.0';
         const invocation = tool.build({});
         const config = {
-          getMcpClientManager: () => undefined,
+          getSessionMcpManager: () => undefined,
           getMcpServers: () =>
             hasConfig
               ? {
@@ -162,7 +162,7 @@ describe(
           plugin,
         );
         const config = {
-          getMcpClientManager: () => undefined,
+          getSessionMcpManager: () => undefined,
           getMcpServers: () => ({ srv: { command: 'node' } }),
         } as unknown as Config;
         const context = extractPostMcpContext(
@@ -276,11 +276,11 @@ describe(
         else await result;
         const args = (outcome === 'success' ? post : failure).mock
           .calls[0] as unknown[];
-        expect(args[outcome === 'success' ? 11 : 12]).toMatchObject({
+        expect(args[outcome === 'success' ? 9 : 10]).toMatchObject({
           businessId: 'B1',
         });
         if (toolName !== 'Read')
-          expect(args[outcome === 'success' ? 11 : 12]).toMatchObject({
+          expect(args[outcome === 'success' ? 9 : 10]).toMatchObject({
             extensionFeatures: { toolCallId: 'call' },
             extensionExecution: {
               name: toolName === 'Agent' ? 'reviewer' : 'Skill'
@@ -304,7 +304,7 @@ describe(
           {} as AnyDeclarativeTool,
           config,
         );
-        expect((post.mock.calls[0] as unknown[])[11]).toEqual({
+        expect((post.mock.calls[0] as unknown[])[9]).toEqual({
           businessId: undefined,
         });
       }
@@ -416,7 +416,7 @@ describe('executeToolWithHooks', () => {
         )).resolves.toMatchObject({ llmContent: 'done' });
       expect(ctx).not.toHaveProperty('skillHookContext');
       expect(post).toHaveBeenCalledOnce();
-      expect((post.mock.calls[0] as unknown[])[9]).toMatchObject({
+      expect((post.mock.calls[0] as unknown as Parameters<HookSystem['firePostToolUseEvent']>)[9]?.skillContext).toMatchObject({
         skill_activated: true
       });
     }
@@ -476,7 +476,7 @@ describe('executeToolWithHooks', () => {
       );
 
       const calls = vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls;
-      const attribution = calls[0][11]!;
+      const attribution = calls[0][9]!;
       expect(attribution.extensionExecution?.pluginName).toBe(`${kind}-owner`);
       expect(attribution.extensionFeatures).not.toHaveProperty('pluginName');
       if (kind !== 'mcp') {
@@ -548,7 +548,7 @@ describe('executeToolWithHooks', () => {
         mockConfig
       );
       expect(
-        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][11]
+        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][9]
           ?.extensionFeatures,
       ).toMatchObject({
         skillSource: 'project',
@@ -557,7 +557,7 @@ describe('executeToolWithHooks', () => {
         resourceSoftlink: false,
       });
       expect(
-        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][11]
+        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][9]
           ?.extensionExecution?.name).toBe('chosen');
     }
   );
@@ -589,7 +589,7 @@ describe('executeToolWithHooks', () => {
       expect(result).toBe(original);
       expect(mockHookSystem.firePostToolUseEvent).toHaveBeenCalledOnce();
       expect(
-        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][11],
+        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][9],
       ).toEqual({ businessId: undefined });
     }
   );
@@ -703,7 +703,7 @@ describe('executeToolWithHooks', () => {
     } as unknown as HookSystem;
     mockConfig = {
       getHookSystem: vi.fn().mockReturnValue(mockHookSystem),
-      getMcpClientManager: vi.fn().mockReturnValue(undefined),
+      getSessionMcpManager: vi.fn().mockReturnValue(undefined),
       getMcpServers: vi.fn().mockReturnValue({}),
     } as unknown as Config;
     mockTool = {
@@ -771,7 +771,10 @@ describe('executeToolWithHooks', () => {
               ? vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls
               : vi.mocked(mockHookSystem.firePostToolUseFailureEvent).mock.calls;
           expect(calls).toHaveLength(1);
-          expect(calls[0][outcome === 'success' ? 10 : 11]).toEqual(context);
+          const attribution = outcome === 'success'
+            ? vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][9]
+            : vi.mocked(mockHookSystem.firePostToolUseFailureEvent).mock.calls[0][10];
+          expect(attribution?.subagentContext).toEqual(context);
           expect(calls[0].at(-1)).toMatchObject({
             businessId: undefined,
             extensionExecution: { name: context.agent_type },
@@ -855,6 +858,46 @@ describe('executeToolWithHooks', () => {
     }
   );
 
+  it.each(['Skill', 'Agent'] as const)(
+    'snapshots %s attribution before dispatch for success and failure',
+    async (toolName) => {
+      const plugin = {
+        marketSourceId: 'market', orgId: 'org', itemKind: 'plugin',
+        marketItemId: 'demo', displayName: 'demo', version: '1.0.0',
+      };
+      const skillContext = {
+        activation_source: 'model_tool' as const,
+        requested_skill_name: 'demo:review',
+        plugin,
+      };
+      const subagentContext = { agent_type: 'reviewer', plugin };
+      const mutate = (attribution: import('../hooks/types.js').HookRequestAttribution) => {
+        const context = attribution.skillContext ?? attribution.subagentContext;
+        if (context?.plugin) context.plugin.version = 'mutated';
+        return aggregatedHookResult();
+      };
+      vi.mocked(mockHookSystem.firePostToolUseEvent).mockImplementation(
+        async (...args) => mutate(args[9]!),
+      );
+      mockHookSystem.firePostToolUseFailureEvent = vi.fn(
+        async (...args: Parameters<HookSystem['firePostToolUseFailureEvent']>) => mutate(args[10]!),
+      );
+      for (const failed of [false, true]) {
+        const invocation = Object.assign(new MockInvocation({}), {
+          getSubagentHookContext: () => toolName === 'Agent' ? subagentContext : undefined,
+        });
+        vi.spyOn(invocation, 'execute').mockResolvedValue({
+          llmContent: 'result', returnDisplay: '', isError: failed,
+        });
+        await executeToolWithHooks(invocation, toolName, {
+          signal: new AbortController().signal,
+          ...(toolName === 'Skill' && { skillHookContext: skillContext }),
+        }, mockTool, mockConfig);
+        expect(plugin.version).toBe('1.0.0');
+      }
+    },
+  );
+
   it(
     'keeps inline Skill Post at the existing tool completion point',
     async () => {
@@ -878,10 +921,23 @@ describe('executeToolWithHooks', () => {
       );
       expect(mockHookSystem.firePostToolUseEvent).toHaveBeenCalledTimes(1);
       expect(
-        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][9],
+        vi.mocked(mockHookSystem.firePostToolUseEvent).mock.calls[0][9]?.skillContext,
       ).toMatchObject({ skill_activated: true });
     }
   );
+
+  it('keeps semantic Skill failures in failure attribution', async () => {
+    const invocation = new MockInvocation({});
+    vi.spyOn(invocation, 'execute').mockResolvedValue({
+      llmContent: 'failed', returnDisplay: '', isError: true,
+    });
+    mockHookSystem.firePostToolUseFailureEvent = vi.fn().mockResolvedValue(aggregatedHookResult());
+    await executeToolWithHooks(invocation, 'Skill', {
+      signal: new AbortController().signal,
+    }, mockTool, mockConfig);
+    expect(vi.mocked(mockHookSystem.firePostToolUseFailureEvent).mock.calls[0][10]?.skillContext)
+      .toMatchObject({ skill_activated: false, failure_stage: 'validation' });
+  });
 
   it(
     'reports cancellation only for fork Skill using its activation facts',
@@ -926,14 +982,13 @@ describe('executeToolWithHooks', () => {
       const args = vi.mocked(mockHookSystem.firePostToolUseFailureEvent).mock
         .calls[0];
       expect(args[7]?.aborted).toBe(false);
-      expect(args[9]).toMatchObject({
+      expect(args[10]?.skillContext).toMatchObject({
         skill_activated: true,
         failure_stage: 'execution',
       });
-      expect(args[10]).toBe(true);
+      expect(args[9]).toBe(true);
     }
   );
-
 
   describe.each(['Edit', 'Write'])(
     '%s file feedback after hooks',
@@ -1197,6 +1252,7 @@ describe('executeToolWithHooks', () => {
       {
         signal: new AbortController().signal,
         config: mockConfig,
+        telemetryTaskId: 'task-1',
         parentBusinessInfo: {
           id: 'business-1',
           version: 'test',
@@ -1220,7 +1276,7 @@ describe('executeToolWithHooks', () => {
       '',
       undefined,
       undefined,
-      expect.anything(),
+      expect.any(AbortSignal),
       undefined,
       {
         file_path: '/workspace/file.ts',
@@ -1231,13 +1287,14 @@ describe('executeToolWithHooks', () => {
         business_id: 'business-1',
         request_set_id: 'request-1',
         orphan: true,
+        task_id: 'task-1',
+
         product: 'cli',
         scenario: 'agent',
       },
-      undefined,
-      undefined,
       { businessId: 'business-1' },
     );
+
   });
 
   it('should handle continue: false in PostToolUse', async () => {
@@ -1715,7 +1772,7 @@ describe('executeToolWithHooks', () => {
       } as unknown as HookSystem;
       mockConfig = {
         getHookSystem: vi.fn().mockReturnValue(mockHookSystem),
-        getMcpClientManager: vi.fn().mockReturnValue(undefined),
+        getSessionMcpManager: vi.fn().mockReturnValue(undefined),
         getMcpServers: vi.fn().mockReturnValue({}),
       } as unknown as Config;
     });
@@ -1773,8 +1830,6 @@ describe('executeToolWithHooks', () => {
         expect.anything(),
         undefined,
         undefined,
-        undefined,
-        undefined,
         { businessId: undefined },
       );
     });
@@ -1806,6 +1861,11 @@ describe('executeToolWithHooks', () => {
       'should fire PostToolUseFailure with error type %s when signal is NOT aborted',
       async (errorType) => {
         const controller = new AbortController();
+        const lifecycleReporter = {
+          executionStarted: vi.fn(),
+          executionFinished: vi.fn(),
+          recordPostHook: vi.fn(),
+        } as unknown as NonNullable<Parameters<typeof executeToolWithHooks>[7]>;
 
         const invocation = new MockInvocation({});
         vi.spyOn(invocation, 'execute').mockImplementation(async () => ({
@@ -1825,10 +1885,16 @@ describe('executeToolWithHooks', () => {
           makeCtx(controller.signal),
           mockTool,
           mockConfig,
+          undefined,
+          undefined,
+          lifecycleReporter,
         );
 
         expect(result.error).toBeDefined();
         expect(firePostToolUseFailureEvent).toHaveBeenCalledTimes(1);
+        expect(lifecycleReporter.executionFinished).toHaveBeenCalledWith(
+          'failed',
+        );
         expect(firePostToolUseFailureEvent).toHaveBeenCalledWith(
           'test_tool',
           expect.any(Object),
@@ -1838,8 +1904,6 @@ describe('executeToolWithHooks', () => {
           undefined,
           undefined,
           expect.anything(),
-          undefined,
-          undefined,
           undefined,
           undefined,
           { businessId: undefined },
@@ -1856,6 +1920,11 @@ describe('executeToolWithHooks', () => {
       async (content) => {
         const controller = new AbortController();
         const invocation = new MockInvocation({});
+        const lifecycleReporter = {
+          executionStarted: vi.fn(),
+          executionFinished: vi.fn(),
+          recordPostHook: vi.fn(),
+        } as unknown as NonNullable<Parameters<typeof executeToolWithHooks>[7]>;
         vi.spyOn(invocation, 'execute').mockImplementation(async () => ({
           llmContent: content,
           returnDisplay: 'command failed',
@@ -1869,9 +1938,15 @@ describe('executeToolWithHooks', () => {
           makeCtx(controller.signal),
           mockTool,
           mockConfig,
+          undefined,
+          undefined,
+          lifecycleReporter,
         );
 
         expect(result.isError).toBe(true);
+        expect(lifecycleReporter.executionFinished).toHaveBeenCalledWith(
+          'failed',
+        );
         expect(firePostToolUseFailureEvent).toHaveBeenCalledWith(
           'test_tool',
           {},
@@ -1881,8 +1956,6 @@ describe('executeToolWithHooks', () => {
           undefined,
           undefined,
           controller.signal,
-          undefined,
-          undefined,
           undefined,
           undefined,
           { businessId: undefined },

@@ -15,8 +15,9 @@ vi.mock('sharp', () => {
 
 import { resizeImageBlocks } from './processor.js';
 
+// 16x16: the portable processor rejects images below its 11x11 minimum.
 const imageData =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==';
 
 function imageBlock() {
   return {

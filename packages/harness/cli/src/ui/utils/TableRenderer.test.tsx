@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { describe, it, expect } from 'vitest';
-import { TableRenderer } from './TableRenderer.js';
+import { MAX_TABLE_ROWS, TableRenderer } from './TableRenderer.js';
 import { renderWithProviders } from '../../test-utils/render.js';
 
 describe('TableRenderer', () => {
@@ -246,9 +246,9 @@ describe('TableRenderer', () => {
     ];
     const rows = [
       [
-        'The primary architecture utilizes a decoupled microservices approach, leveraging container orchestration for scalability and fault tolerance in high-load scenarios.\n\nThis layer provides the fundamental building blocks for service discovery, load balancing, and inter-service communication via highly efficient protocol buffers.\n\nAdvanced tracing and logging integrations allow for real-time monitoring of system health and rapid identification of bottlenecks within the service mesh.',
+        'The primary architecture utilizes a decoupled microservices approach, leveraging container orchestration for scalability and fault tolerance in high-load scenarios.\n\nThis layer provides the fundamental building blocks for service discovery, load balancing, and inter-service communication via highly efficient protocol buffers.\n\nAdvanced telemetry and logging integrations allow for real-time monitoring of system health and rapid identification of bottlenecks within the service mesh.',
         'Each message is processed through a series of specialized workers that handle data transformation, validation, and persistent storage using a persistent queue.\n\nThe pipeline features built-in retry mechanisms with exponential backoff to ensure message delivery integrity even during transient network or service failures.\n\nHorizontal autoscaling is triggered automatically based on the depth of the processing queue, ensuring consistent performance during unexpected traffic spikes.',
-        'Historical data indicates a significant reduction in tail latency when utilizing edge computing nodes closer to the geographic location of the end-user base.\n\nMonitoring tools have captured a steady increase in throughput efficiency since the introduction of the vectorized query engine in the primary data warehouse.\n\nResource utilization stats demonstrate that the transition to serverless compute for intermittent tasks has resulted in a thirty percent cost optimization.',
+        'Historical data indicates a significant reduction in tail latency when utilizing edge computing nodes closer to the geographic location of the end-user base.\n\nMonitoring tools have captured a steady increase in throughput efficiency since the introduction of the vectorized query engine in the primary data warehouse.\n\nResource utilization metrics demonstrate that the transition to serverless compute for intermittent tasks has resulted in a thirty percent cost optimization.',
         'A multi-layered defense strategy incorporates content security policies, input sanitization libraries, and regular automated penetration testing routines.\n\nDevelopers are required to undergo mandatory security training focusing on the OWASP Top Ten to ensure that security is integrated into the initial design phase.\n\nThe implementation of a robust Identity and Access Management system ensures that the principle of least privilege is strictly enforced across all environments.',
         'INF',
         'Active',
@@ -504,4 +504,47 @@ describe('TableRenderer', () => {
       unmount();
     },
   );
+
+  it('renders exactly MAX_TABLE_ROWS without a truncation notice', async () => {
+    const headers = ['Index', 'Value'];
+    const rows = Array.from({ length: MAX_TABLE_ROWS }, (_, i) => [
+      `row-${i}`,
+      `val-${i}`,
+    ]);
+
+    const renderResult = await renderWithProviders(
+      <TableRenderer headers={headers} rows={rows} terminalWidth={80} />,
+      { width: 80 },
+    );
+    const { lastFrame, unmount } = renderResult;
+    const output = lastFrame();
+
+    expect(output).toContain('row-0');
+    expect(output).toContain(`row-${MAX_TABLE_ROWS - 1}`);
+    expect(output).not.toContain('more row');
+    unmount();
+  });
+
+  it('caps large tables at MAX_TABLE_ROWS before styling/layout and shows omitted count', async () => {
+    const totalRows = 1000;
+    const headers = ['Index', 'Payload'];
+    const rows = Array.from({ length: totalRows }, (_, i) => [
+      `row-${i}`,
+      // Excess rows carry heavy markdown to confirm they are sliced before parsing
+      i < MAX_TABLE_ROWS ? `val-${i}` : `**heavy_${i}_** ${'*a'.repeat(200)}`,
+    ]);
+
+    const renderResult = await renderWithProviders(
+      <TableRenderer headers={headers} rows={rows} terminalWidth={80} />,
+      { width: 80 },
+    );
+    const { lastFrame, unmount } = renderResult;
+    const output = lastFrame();
+
+    expect(output).toContain('row-0');
+    expect(output).toContain(`row-${MAX_TABLE_ROWS - 1}`);
+    expect(output).not.toContain(`row-${MAX_TABLE_ROWS}`);
+    expect(output).toContain(`… ${totalRows - MAX_TABLE_ROWS} more rows`);
+    unmount();
+  });
 });

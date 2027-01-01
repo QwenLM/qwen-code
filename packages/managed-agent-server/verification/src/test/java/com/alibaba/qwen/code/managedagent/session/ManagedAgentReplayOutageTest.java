@@ -85,7 +85,7 @@ class ManagedAgentReplayOutageTest {
                 turn.turnId()).orElseThrow();
         assertThat(row.status()).isEqualTo("ACCEPTED");
         assertThat(row.retryCount()).isZero();
-        assertThat(store.findDispatchable(System.currentTimeMillis(), 10))
+        assertThat(store.findDispatchable(10))
                 .extracting(DispatchTarget::turnId)
                 .contains(turn.turnId());
     }

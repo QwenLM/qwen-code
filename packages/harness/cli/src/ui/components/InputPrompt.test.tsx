@@ -19,7 +19,10 @@ import {
   type InputPromptProps,
 } from './InputPrompt.js';
 import type { PromptStashState } from '../hooks/usePromptStash.js';
-import { emptySnapshotSource } from '../../../../core/src/test-utils/listed-model.js';
+import {
+  emptySnapshotSource,
+  testListedModel,
+} from '../../../../core/src/test-utils/listed-model.js';
 import { InputContext } from '../contexts/InputContext.js';
 import {
   calculateTransformationsForLine,
@@ -28,6 +31,7 @@ import {
 } from './shared/text-buffer.js';
 import {
   runLogger,
+  ExecutionLifecycleService,
   coreEvents,
   preparePastedImage,
   type Config,
@@ -39,6 +43,7 @@ import {
   type SlashCommand,
 } from '../commands/types.js';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { Text } from 'ink';
 import {
   useShellHistory,
@@ -248,7 +253,7 @@ describe('InputPrompt', () => {
   let mockReverseSearchCompletion: UseReverseSearchCompletionReturn;
   let mockBuffer: TextBuffer;
   let mockCommandContext: CommandContext;
-  let mockVimHandleInput: ReturnType<typeof vi.fn>;
+  let mockVimHandleInput: ReturnType<typeof vi.fn<Procedure>>;
 
   const GlobalEscapeHandler = ({ onEscape }: { onEscape: () => void }) => {
     useKeypress(
@@ -1569,15 +1574,24 @@ describe('InputPrompt', () => {
       mockBuffer.addImagePaste = vi.fn();
     });
 
-    it('should handle Alt+V as image-only paste', async () => {
+    it.each(['', 'fallback-model'])('handles Alt+V as image-only paste with model %j', async (currentModel) => {
       vi.mocked(clipboardUtils.clipboardHasImage).mockResolvedValue(true);
       vi.mocked(clipboardUtils.saveClipboardImage).mockResolvedValue(
         '/test/.gemini-clipboard/clipboard-123.png',
       );
+      if (currentModel) {
+        Object.assign(props.config, {
+          getModel: () => currentModel,
+          getModelProviderManager: () => ({
+            getModel: async () => testListedModel(currentModel, { is_vl: false }),
+            isVisionSupportedWithFallback: async () => true,
+          }),
+        });
+      }
 
       const { stdin, unmount } = await renderWithProviders(
         <TestInputPrompt {...props} />,
-        { uiState: { currentModel: '' } },
+        { uiState: { currentModel } },
       );
 
       await act(async () => {
@@ -2208,7 +2222,7 @@ describe('InputPrompt', () => {
   describe('send-now (Ctrl+Enter)', () => {
     // Kitty / CSI u encoding of Ctrl+Enter.
     const CTRL_ENTER = '\x1b[13;5u';
-    let sendQueuedNow: ReturnType<typeof vi.fn>;
+    let sendQueuedNow: ReturnType<typeof vi.fn<Procedure>>;
 
     const renderSendNow = async (
       uiState: Record<string, unknown> = {},
@@ -3718,8 +3732,9 @@ describe('InputPrompt', () => {
       acceptEditsRender.unmount();
     });
 
-    it('should keep the two-line frame in low-color mode', async () => {
+    it('should keep the two-line frame and use inverse cursor in low-color mode', async () => {
       vi.mocked(isLowColorDepth).mockReturnValue(true);
+      vi.mocked(Text).mockClear();
 
       const { stdout, unmount } = await renderWithProviders(
         <TestInputPrompt {...props} />,
@@ -3731,6 +3746,21 @@ describe('InputPrompt', () => {
         expect(frame).not.toContain('▄');
         expect(frame).toContain('─');
         expect(frame).not.toContain('│');
+        const textChildren = vi
+          .mocked(Text)
+          .mock.calls.flatMap(([callProps]) =>
+            Array.isArray(callProps.children)
+              ? callProps.children
+              : [callProps.children],
+          )
+          .filter((child): child is string => typeof child === 'string');
+        const cursorText = textChildren.find((child) =>
+          child.includes('\x1b[7m'),
+        );
+        expect(cursorText).toBeDefined();
+        expect(cursorText).toContain('\x1b[27m');
+        expect(cursorText).not.toContain('\x1b[48;2;');
+        expect(cursorText).not.toContain('\x1b[38;2;');
       });
       unmount();
     });
@@ -3980,6 +4010,54 @@ describe('InputPrompt', () => {
   });
 
   describe('dragged image path paste', () => {
+    it.each([true, false])('checks vision fallback before inserting a dragged image (supported=%s)', async (supported) => {
+      const currentModel = 'fallback-model';
+      const imagePath = '/pictures/example.png';
+      let resolveCapability!: (value: boolean) => void;
+      const capability = new Promise<boolean>((resolve) => { resolveCapability = resolve; });
+      const lookup = vi.fn(() => capability);
+      Object.assign(props.config, {
+        getModel: () => currentModel,
+        getModelProviderManager: () => ({
+          getModel: async () => testListedModel(currentModel, { is_vl: false }),
+          isVisionSupportedWithFallback: lookup,
+        }),
+      });
+      vi.mocked(clipboardUtils.mayContainPastedFilePaths).mockReturnValue(true);
+      vi.mocked(clipboardUtils.extractPastedImagePaths).mockReturnValue({
+        imagePaths: [imagePath],
+        otherPaths: [],
+      });
+      const { stdin, unmount } = await renderWithProviders(
+        <TestInputPrompt {...props} />,
+        { uiState: { currentModel } },
+      );
+      try {
+        await act(async () => {
+          stdin.write(`\x1B[200~${imagePath}\x1B[201~`);
+        });
+        await waitFor(() => expect(lookup).toHaveBeenCalled());
+        expect(mockBuffer.addImagePaste).not.toHaveBeenCalled();
+        expect(mockBuffer.handleInput).not.toHaveBeenCalled();
+
+        await act(async () => { resolveCapability(supported); });
+        if (supported) {
+          expect(mockBuffer.addImagePaste).toHaveBeenCalledWith(
+            0,
+            expect.objectContaining({ type: 'image', sourcePath: imagePath }),
+          );
+          expect(mockBuffer.handleInput).not.toHaveBeenCalled();
+        } else {
+          expect(mockBuffer.handleInput).toHaveBeenCalledWith(
+            expect.objectContaining({ sequence: imagePath }),
+          );
+          expect(mockBuffer.addImagePaste).not.toHaveBeenCalled();
+        }
+      } finally {
+        unmount();
+      }
+    });
+
     it('inserts a stable placeholder without waiting for filesystem access', async () => {
       vi.mocked(clipboardUtils.mayContainPastedFilePaths).mockReturnValue(true);
       vi.mocked(clipboardUtils.extractPastedImagePaths).mockReturnValue({
@@ -4574,6 +4652,75 @@ describe('InputPrompt', () => {
         expect(props.setShellModeActive).toHaveBeenCalledWith(false);
       });
       unmount();
+    });
+
+    it('rewinds on double Escape when the only registered shell is already inactive', async () => {
+      props.streamingState = StreamingState.Idle;
+      props.shellModeActive = false;
+      props.onDoubleEscapeEmpty = vi.fn();
+      const pid = 715030;
+      const kill = vi.fn();
+      ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process',
+        taskKind: 'bash',
+        sessionId: props.config.getSessionId(),
+        isActive: () => false,
+        kill,
+        completionBehavior: 'silent',
+      });
+      ExecutionLifecycleService.background(pid);
+      const globalEscape = vi.fn();
+      const { stdin, unmount } = await renderWithProviders(
+        <>
+          <GlobalEscapeHandler onEscape={globalEscape} />
+          <TestInputPrompt {...props} />
+        </>,
+      );
+      try {
+        await act(async () => {
+          stdin.write('\x1B\x1B');
+          vi.advanceTimersByTime(100);
+        });
+        expect(props.onDoubleEscapeEmpty).toHaveBeenCalledOnce();
+        expect(globalEscape).not.toHaveBeenCalled();
+        expect(kill).not.toHaveBeenCalled();
+      } finally {
+        unmount();
+        await ExecutionLifecycleService.kill(pid);
+      }
+    });
+
+    it('routes a focused idle Escape to stop the current session background shell', async () => {
+      props.shellModeActive = false;
+      props.streamingState = StreamingState.Idle;
+      const kill = vi.fn();
+      const pid = 715031;
+      ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process', taskKind: 'bash',
+        sessionId: props.config.getSessionId(), kill, completionBehavior: 'silent',
+      });
+      ExecutionLifecycleService.background(pid);
+      const stop = () => {
+        for (const id of ExecutionLifecycleService.backgroundShellIdsForSession(props.config.getSessionId())) {
+          void ExecutionLifecycleService.stopShellForUser(id);
+        }
+      };
+      const { stdin, unmount } = await renderWithProviders(
+        <>
+          <GlobalEscapeHandler onEscape={stop} />
+          <TestInputPrompt {...props} />
+        </>,
+      );
+      try {
+        await act(async () => {
+          stdin.write('\x1B');
+          vi.advanceTimersByTime(100);
+        });
+        await waitFor(() => expect(kill).toHaveBeenCalledExactlyOnceWith('user_shell_stop'));
+      } finally {
+        unmount();
+        await ExecutionLifecycleService.kill(pid);
+      }
     });
 
     it('should still propagate ESC to global cancellation when ghost text is showing (responding)', async () => {

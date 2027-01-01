@@ -2,7 +2,7 @@
 
 [English](generated-ui-copy-download.md) | [简体中文](generated-ui-copy-download.zh-CN.md)
 
-状态：进行中。第 1 步（卡片运行时和宿主）由加入本文档的 PR 实现。第 2 步（skill 和评测）尚未实现。
+状态：已实现。第 1 步（卡片运行时和宿主）已在 #18158 合入。第 2 步（skill 和评测）由更新本文档的 PR 实现。
 
 ## 问题
 
@@ -89,7 +89,7 @@ Web Shell 自己校验每个请求，不依赖 App 的检查。以下情况宿�
 
 **下载。** 宿主用文本构造一个 `Blob`，以清理后的文件名点击一个临时链接，随后释放 object URL。浏览器仍可能询问或拦截，所以结果只说明下载已开始，而不说明文件已保存。
 
-**结果。** 宿主栏在一个 `role="status"` 元素里显示每次结果。它的 `data-generated-ui-effect` 属性取值为 `copied`、`copy-pending`（等待点击宿主栏的 Copy 按钮）、`downloaded` 和 `refused`。`data-generated-ui-effect-count` 属性随每次结果递增（包括宿主栏 Copy 按钮带来的结果），所以重复的结果（例如连续两次 `copied`）也是一次新的观测。保存状态仍使用自己的 `data-generated-ui-save` 属性。只要卡片有动作结果，宿主栏就会显示，而不再只在卡片被保留或保存状态时显示；宿主也会为内置卡片安装请求处理函数，无论它有没有卡片 id。
+**结果。** 视图下方的宿主栏在一个 `role="status"` 元素里显示每次结果。它的 `data-generated-ui-effect` 属性取值为 `copied`、`copy-pending`（等待点击宿主栏的 Copy 按钮）、`downloaded` 和 `refused`。`data-generated-ui-effect-count` 属性随每次结果递增（包括宿主栏 Copy 按钮带来的结果），所以重复的结果（例如连续两次 `copied`）也是一次新的观测。保存状态仍使用自己的 `data-generated-ui-save` 属性。只要卡片有动作结果或保存失败，宿主栏就会显示；宿主也会为内置卡片安装请求处理函数，无论它有没有卡片 id。
 
 ## 限制
 
@@ -104,8 +104,8 @@ Web Shell 自己校验每个请求，不依赖 App 的检查。以下情况宿�
 
 ## 推进步骤
 
-1. **运行时和宿主**（本 PR）：guest 中的 `ui.copy` 和 `ui.download`、轮次结果的 `effect` 字段、App 的轮次规则、提示和请求，以及 Web Shell 的校验、复制、下载、后备按钮和结果属性，覆盖所有语言。
-2. **Skill 和评测：** 在 Generated UI skill 和工具描述里教这两个调用，让参考账单拆分和比价器用它们实现复制和导出，并把 `bill.copies-current` 和 `comparator.exports-current-csv` 翻转为通过。
+1. **运行时和宿主**（#18158）：guest 中的 `ui.copy` 和 `ui.download`、轮次结果的 `effect` 字段、App 的轮次规则、提示和请求，以及 Web Shell 的校验、复制、下载、后备按钮和结果属性，覆盖所有语言。
+2. **Skill 和评测**（本 PR）：在 Generated UI skill 和工具描述里教这两个调用，让参考账单拆分和比价器用它们实现复制和导出，并把 `bill.copies-current` 和 `comparator.exports-current-csv` 翻转为通过。
 
 ## 风险
 
@@ -127,7 +127,7 @@ Web Shell 自己校验每个请求，不依赖 App 的检查。以下情况宿�
 第 2 步：
 
 - Replay：`bill.copies-current` 和 `comparator.exports-current-csv` 通过，其余固定项不变。
-- 用 gating 模型对账单拆分和比价器用例做一次 live 运行，结果写在 PR 里。
+- 用 gating 模型对四个用例做一次 live 运行，结果写在 PR 里。账单拆分和比价器检查翻转的两项固定项；清单和活动表单检查变大的 skill 没有改变其他结果。
 
 ## 验收标准
 

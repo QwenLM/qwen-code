@@ -5,6 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { PrepareModelSelection } from '../provider/model/modelSelector.js';
+import type { ContextMemoryEntry } from '../context-usage/types.js';
+import { ContextUsageService } from '../context-usage/service.js';
+import type {
+  ModelApplyResult,
+  ModelSelectionTicket,
+  ModelSwitchContext,
+} from './modelSwitch.js';
 import { parseMcpToolName } from '../mcp/tools/mcp-names.js';
 import { buildMcpToolName } from '../mcp/tools/mcp-tool.js';
 import { createModelSelectionPolicy } from '../core/model-policy.js';
@@ -48,6 +55,7 @@ import { PermissionModeUnavailableError } from '../permissions/manager/policy.js
 import { createToolFileStateCache } from '../utils/fileStateCache.js';
 import * as path from 'node:path';
 import process from 'node:process';
+import { isDeepStrictEqual } from 'node:util';
 import type { FileHistoryManager } from '../file-history/file-history.js';
 import type {
   WorktreeCreationSettings,
@@ -74,8 +82,8 @@ import {
   SettingsService,
   type LoadedSettings,
 } from '@qwen-code/resource';
+import { getClientMetadata } from './clientIdentity.js';
 import {
-  getClientMetadata,
   ENV_MCP_INIT_BUDGET_MS,
   ENV_PLAN_MODE_INTERVIEW_PHASE,
   ENV_PLAN_PHASE4_VARIANT,
@@ -100,6 +108,7 @@ import {
 } from '../provider/custom/index.js';
 import {
   resolveTasksEnabled,
+  resolveWorkflowsEnabled,
   resolveWorktreeEnabled,
 } from './feature-flags.js';
 import { tagScope } from './mcpServerScope.js';
@@ -120,7 +129,10 @@ import { ToolRegistry } from '../tools/tool-registry.js';
 import { StreamingToolExecutor } from '../tool-executor/index.js';
 import type { ToolExecutor } from '../tool-executor/index.js';
 import { ensureConfigReadyForRequest } from '../config-service/index.js';
+import { raceWithAbortSignal } from '../utils/abort-race.js';
+import type { ConfigReadiness } from '../config-service/config-service.js';
 import {
+  getCodeModeEnvironmentOverride,
   getCodeModeFeatureConfig,
   type CodeModeFeatureConfig,
 } from '../config-service/features/codeMode.js';
@@ -141,6 +153,7 @@ import { ShellTool } from '../tools/shell.js';
 import { PowerShellTool } from '../tools/powerShell.js';
 import {
   resolveShellCapabilitySnapshot,
+  usesPowerShellToolQcs,
   type ShellCapabilitySnapshot,
 } from '../tools/powerShellFeatureGate.js';
 import { getPowerShellRuntime } from '../utils/shell/powerShell.js';
@@ -153,6 +166,7 @@ import {
 } from '../tools/bash-pty.js';
 import { isBashPtyToolsEnabled } from '../tools/bash-pty-feature-gate.js';
 import { WriteFileTool } from '../tools/write-file.js';
+import { DeleteFileTool } from '../tools/delete-file.js';
 import { WebFetchTool } from '../tools/web-fetch.js';
 import {
   deriveLocalContextFilenames,
@@ -172,8 +186,7 @@ import type { HookDefinition, HookEventName } from '../hooks/types.js';
 /** Hook definitions keyed by event name — used for per-source hook storage. */
 type HookDefinitionsByEvent = { [K in HookEventName]?: HookDefinition[] };
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
-import { sessionStatsService } from '../services/session-stats.js';
-import { startupProfiler } from '../utils/startupProfiler.js';
+import { uiTelemetryService } from '../services/uiTelemetry.js';
 import { coreEvents, CoreEvent } from '../utils/events.js';
 import {
   DEFAULT_COMPRESSION_CONFIG,
@@ -223,8 +236,20 @@ import {
   UpdateGoalTool,
 } from '../tools/goalTools.js';
 import { GoalManager } from '../goal/GoalManager.js';
+import type { GoalCheckinRuntime } from '../goal/goalCheckin.js';
+import {
+  enqueuePendingNotification,
+  peek,
+  someInFlightDrainCommand,
+} from '../services/messageQueueManager.js';
+import type { QueuedCommand } from '../input/types.js';
 import { GoalStorage } from '../goal/GoalStorage.js';
 import { WriteTodosTool } from '../tools/write-todos.js';
+import { EVENT_NAMES } from '../telemetry/eventNames.js';
+
+import { type PlanModeChangeTrigger } from '../core/plan-event.js';
+
+import { publishQueryFact } from '../core/query-facts.js';
 import type { FallbackModelHandler } from '../fallback/types.js';
 import { ModelAvailabilityService } from '../availability/modelAvailabilityService.js';
 import { OutputFormat } from '../output/types.js';
@@ -287,10 +312,19 @@ import { isContextWindowSelectionEnabled } from '../config-service/features/cont
 /**
  * What a caller knows about a permission mode change that the setter cannot see.
  *
- * `trigger` answers where the change came from; the rest describes the entry point
- * that made it. Used for diagnostics only.
+ * `trigger` already answers where the change came from; its enum covers the startup flag,
+ * config resolution, the Shift+Tab shortcut, a slash command, remote control and a tool.
+ *
+ * The rest describes the moment the change landed in, which matters because a mode switch
+ * made while a prompt is open behaves differently from one made between turns: it can settle
+ * that prompt without the user answering, and it can force pending calls to be judged again.
+ * None of that is reachable from Config, so the caller passes it or it goes unreported.
+ *
+ * What the caller does not pass is the effect on the prompt queue. That is derived from the
+ * target mode, because it is the same for every entry point and asking each caller to state it
+ * would invite six copies of one rule.
  */
-export interface PermissionModeChangeContext {
+export interface PermissionModeChangeTelemetryContext {
   trigger?:
     | 'slash'
     | 'shortcut'
@@ -302,6 +336,12 @@ export interface PermissionModeChangeContext {
     | 'unknown';
   persisted?: boolean;
   settingScope?: string;
+  /** Conversation turn the change happened on. */
+  turn?: number;
+  /** ISO timestamp the session started, so a change can be placed within it. */
+  sessionStartedAt?: string;
+  /** Whether a permission prompt was open when the change was made. */
+  inPermissionPrompt?: boolean;
 }
 
 // Re-export OAuth config type
@@ -358,6 +398,7 @@ import { createEagerMcpToolChecker } from '../permissions/config-checker-deps.js
 import { resolveStartupPermissionMode } from '../permissions/settings/startup-mode.js';
 import { createClassifierInputsForConfig } from '../permissions/config-checker-deps.js';
 import type { PermissionManager } from '../permissions/manager/permission-manager.js';
+
 import {
   AUTO_MODE_UNSUPPORTED_MESSAGE,
   BYPASS_PERMISSIONS_DISABLED_MESSAGE,
@@ -367,7 +408,7 @@ import {
   isYoloMode,
   PLAN_MODE_FORCE_EXITED_MESSAGE,
 } from '../permissions/permission-modes/index.js';
-import { PermissionAskChannel } from '../permissions/permission-ask-channel.js';
+import { PermissionTelemetry } from '../permissions/permission-telemetry.js';
 import { createSettingsAccessor } from '../permissions/settings/settingsAccessorFactory.js';
 import {
   permissionRuleValueFromString,
@@ -400,25 +441,36 @@ import {
 } from '../agents/teams/agent-team-runtime.js';
 import { WorkflowTool } from '../workflows/index.js';
 import { runLogger } from '../utils/runLogger.js';
+import { sessionLogger } from '../utils/sessionLogger.js';
 import { SkillManager } from '../skills/skillManager.js';
+import {
+  usesSkillOverrides,
+  type SkillOverrideLayers,
+} from '../skills/skillState.js';
+import { clearFrontmatterHooks } from '../hooks/sessionHooks.js';
+import { SkillStateRefresh } from './skillStateRefresh.js';
 import { loadOutputStylesFromDir } from '../prompts/outputStyles/loader.js';
 import type {
   OutputStyleConfig,
   ResolvedOutputStyle,
 } from '../prompts/outputStyles/types.js';
 import { OutputStyleManager } from '../prompts/outputStyles/outputStyleManager.js';
+import { startupProfiler } from '../startup/startupProfiler.js';
 import {
   StartupDiagnostics,
   type StartupPhaseObserver,
 } from '../startup/startupDiagnostics.js';
 import { traceStartupStep } from '../utils/startupTrace.js';
-import type { AgentDefinition, AgentSource } from '../agents/types.js';
+import type { AgentDefinition, AgentSource, LocalAgentDefinition } from '../agents/types.js';
 import { isSubpath, resolveToRealPath } from '../utils/paths.js';
 import { isAgentMemoryPath } from '../agents/agentMemory.js';
 import { toAgentDefinitionLike } from '../agents/agent-setup.js';
 import type { AgentDefinitionLike } from '../prompts/types.js';
 import { InjectionService } from './injectionService.js';
-import { setTaskOutputDir } from '../utils/task/diskOutput.js';
+import {
+  clearTaskOutputDir,
+  setTaskOutputDir,
+} from '../utils/task/diskOutput.js';
 import type { AgentLoopContext } from './agent-loop-context.js';
 import type { TaskRegistry } from '../tasks/task-registry.js';
 import { TranscriptStore } from '../services/transcript/store.js';
@@ -482,6 +534,9 @@ export interface SessionRuntimeBinding {
   synchronizeWorktreeRuntimeState?(
     state: TranscriptWorktreeSession | null,
   ): void;
+  recordSilentBackgroundTaskStatus?(
+    attachment: import('../attachments/models/task-attachments.js').BackgroundTaskStatusAttachment,
+  ): void | Promise<void>;
   activeConversation?: ActiveConversation;
 }
 
@@ -616,12 +671,15 @@ import {
 } from '../context/toolOutputMaskingDefaults.js';
 
 import type { LoadedPlugin, PluginError } from '../plugins/types.js';
-import { getLoadedPluginId } from '../plugins/management/pluginDependencies.js';
+import { toMcpPluginOwner } from '../plugins/management/pluginMcpOwner.js';
 import type { SessionMcpManager } from '../mcp/sessionMcpManager/index.js';
 import type { SessionMcpStartupSnapshot } from '../mcp/sessionMcpManager/index.js';
 import { McpManager } from '../mcp/mcpManager.js';
 import { createDefaultMcpConnectorMap } from '../mcp/connector/defaultConnectorMap.js';
-import { registerLazyMcpMetaTools } from '../tools/mcp-lazy/index.js';
+import {
+  MCP_CALL_TOOL_NAME,
+  registerLazyMcpMetaTools,
+} from '../tools/mcp-lazy/index.js';
 import { McpElicitationHost } from '../mcp/elicitation.js';
 import { normalizeProxyUrlIfSupported } from '../utils/proxy.js';
 import type { EnvironmentSanitizationConfig } from '../services/environmentSanitization.js';
@@ -635,6 +693,9 @@ import {
   parseAgentToolExpression,
   AGENT_TOOL_NAME,
   WORKFLOW_TOOL_NAME,
+  SHELL_TOOL_NAME,
+  MONITOR_TOOL_NAME,
+  BASH_PTY_TOOL_NAMES,
 } from '../tools/tool-names.js';
 import type { SystemPromptAssembler } from '../prompts/system-prompt-assembler.js';
 
@@ -728,18 +789,6 @@ const EMPTY_MCP_STARTUP_SNAPSHOT: SessionMcpStartupSnapshot = {
   tools: 0,
 };
 
-/**
- * Callbacks for checking MCP server enablement status.
- * These callbacks are provided by the CLI package to bridge
- * the enablement state to the core package.
- */
-export interface McpEnablementCallbacks {
-  /** Check if a server is disabled for the current session only */
-  isSessionDisabled: (serverId: string) => boolean;
-  /** Check if a server is enabled in the file-based configuration */
-  isFileEnabled: (serverId: string) => Promise<boolean>;
-}
-
 export interface DreamSettings {
   enabled?: boolean;
   minHours?: number;
@@ -828,9 +877,11 @@ export interface ConfigParameters {
     selection: Pick<
       ModelProviderManager,
       'listModels' | 'setSelectionPreparation' | 'setModelAccessCheck'
-    >,
+    > & { readonly modelScene?: string },
     accessMode?: CustomProviderAccessMode,
   ) => readonly ModelProvider[];
+  /** 会话级模型目录分组（例如 `'quest'`）；缺省沿用进程级 `QODER_SCENE` 默认分组。 */
+  modelScene?: string;
   pluginManagerFactory?: PluginManagerFactory;
   managedResourcesProvider?: ManagedResourcesProvider;
   /** 优先借用传入的注册表；未传入时构造支持三种通用协议的注册表。 */
@@ -845,22 +896,24 @@ export interface ConfigParameters {
   question?: string;
 
   coreTools?: string[];
+  /** Derived from the explicit startup tool list only. */
+  deleteToolEnabled?: boolean;
   mainAgentTools?: string[];
   excludeTools?: string[];
+  extraExcludes?: readonly string[];
   mcpServerCommand?: string;
   mcpServers?: Record<string, MCPServerConfig>;
   /** Whether settings.json / .mcp.json may contribute MCP servers. */
   mcpSettingsSourcesEnabled?: boolean;
   /** Whether enabled plugins may contribute MCP servers. */
   pluginMcpServersEnabled?: boolean;
-  mcpEnablementCallbacks?: McpEnablementCallbacks;
   /**
    * Process-level MCP pool owned by the application framework. Sessions share
    * this instance; embedded/test callers may omit it and get a local pool.
    */
   mcpManager?: McpManager;
   mcpInitializationWaitStrategy?: McpInitializationWaitStrategy;
-  /** Optional sink for existing per-session config startup phases. */
+  /** Optional telemetry sink for existing per-session config startup phases. */
   startupPhaseObserver?: StartupPhaseObserver;
   userMemory?: string | HierarchicalMemory;
   memoryMdFileCount?: number;
@@ -876,7 +929,6 @@ export interface ConfigParameters {
   disallowedTools?: string[];
   contextFileName?: string | string[];
   accessibility?: AccessibilitySettings;
-  usageStatisticsEnabled?: boolean;
   /** Caller-owned settings instance; Config does not load or copy it. */
   loadedSettings: LoadedSettings;
   /**
@@ -898,6 +950,7 @@ export interface ConfigParameters {
    * Unlike getSetting, this excludes persisted user/project/local values.
    */
   getLaunchSetting?: (section: string) => unknown;
+  usageStatisticsEnabled?: boolean;
   fileFiltering?: {
     respectGitIgnore?: boolean;
     respectBrandIgnore?: boolean;
@@ -937,6 +990,7 @@ export interface ConfigParameters {
   /** Emits results as available; otherwise finalizes in submission order. */
   parallelToolStreaming?: boolean;
   canConsumeAsyncRewake?: boolean;
+  singleShotPrint?: boolean;
   enableExtensionReloading?: boolean;
   /** Pre-loaded plugins (from PluginLoader or built-in plugin system). */
   plugins?: LoadedPlugin[];
@@ -950,6 +1004,7 @@ export interface ConfigParameters {
   summarizeToolOutput?: Record<string, SummarizeToolOutputSettings>;
   folderTrust?: boolean;
   loadMemoryFromIncludeDirectories?: boolean;
+  loadRulesFromIncludeDirectories?: boolean;
   importFormat?: 'tree' | 'flat';
   discoveryMaxDirs?: number;
   compressionConfig?: Partial<CompressionConfig>;
@@ -1005,7 +1060,8 @@ export interface ConfigParameters {
   enableEventDrivenScheduler?: boolean;
   skillsSupport?: boolean;
   loadSkillsFromAgentsDirectory?: boolean;
-  disabledSkills?: string[];
+  skillOverrideLayers?: SkillOverrideLayers;
+  readSkillOverrideLayers?: () => SkillOverrideLayers;
   adminSkillsEnabled?: boolean;
   /**
    * When true, skip the built-in/bundled skills shipped with the CLI binary
@@ -1058,7 +1114,7 @@ export interface ConfigParameters {
   extensionsEnabled?: boolean;
   agents?: AgentSettings;
   onReload?: () => Promise<{
-    disabledSkills?: string[];
+    skillOverrideLayers?: SkillOverrideLayers;
     adminSkillsEnabled?: boolean;
     agents?: AgentSettings;
     hooks?: HookDefinitionsByEvent;
@@ -1070,7 +1126,7 @@ export interface ConfigParameters {
   /** Legacy cache invalidation before explicit hook reloads. */
   onSettingsCacheInvalidate?: () => void;
   /** Explicit hook reloads re-read this session's persisted Settings scopes. */
-  onManualSettingsReload?: () => void;
+  onManualSettingsReload?: (options?: { rejectInvalid?: boolean }) => void;
   /** Called when the settings watcher accepts an external file change. */
   onExternalSettingsChange?: () => void | Promise<void>;
   /** Session-owned projection; SettingsService owns file reads and watches. */
@@ -1105,6 +1161,14 @@ function hasOwnField<T extends object>(
   key: keyof T,
 ): boolean {
   return value !== undefined && Object.hasOwn(value, key);
+}
+
+// A timed-out initial fetch may still replace defaults before the first request.
+function hasToolConfig(readiness: ConfigReadiness): boolean {
+  return (
+    readiness.status === 'ready' ||
+    (readiness.status === 'degraded' && readiness.source === 'cache')
+  );
 }
 
 function isContextWindowConfigEnabled(): boolean {
@@ -1267,6 +1331,15 @@ class SessionResourceViews {
   }
 }
 
+/**
+ * Strip control characters and surrounding whitespace before using the reply
+ * language in a model reminder. Treat empty values as unset.
+ */
+function normalizeLanguage(language: string | undefined): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  return language?.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim() || undefined;
+}
+
 export class Config implements AgentLoopContext {
   private builtinPluginsEnabled = false;
   private builtinPluginsDisposed = false;
@@ -1302,7 +1375,13 @@ export class Config implements AgentLoopContext {
   private _toolRegistry!: ToolRegistry;
   // Keep rollout stable for this session's registered tools and MCP exposure.
   private codeModeFeatureConfig?: CodeModeFeatureConfig;
-  private mcpClientManager?: SessionMcpManager;
+  /** Set when startup used provisional tools because QCS was unavailable. */
+  preparePendingSessionTools?: (
+    signal: AbortSignal | undefined,
+    phase: 'initialize' | 'authenticated' | 'request',
+    readiness?: ConfigReadiness,
+  ) => Promise<void>;
+  private sessionMcpManager?: SessionMcpManager;
   private registeredMcpTools = new Map<string, Set<string>>();
   private readonly mcpManager?: McpManager;
   private resolvedMcpManager?: McpManager;
@@ -1316,6 +1395,7 @@ export class Config implements AgentLoopContext {
   private agentRegistry!: AgentRegistry;
   private skillManager!: SkillManager;
   private goalManager?: GoalManager;
+  private goalCheckinRuntime?: GoalCheckinRuntime;
   private outputStyleResourceInitialization: Promise<void> | undefined;
   private outputStyleResourceWorkingDir: string | undefined;
   private sessionOutputStyles: OutputStyleConfig[] | undefined;
@@ -1331,8 +1411,15 @@ export class Config implements AgentLoopContext {
   private initialSkillsInitializationPromise?: Promise<void>;
   private reloadHooksInFlight: Promise<void> | null = null;
   private reloadHooksPendingAfter = false;
-  private reloadSkillsInFlight: Promise<void> | null = null;
-  private reloadSkillsPendingAfter = false;
+  private readonly skillStateRefresh = new SkillStateRefresh(() =>
+    this.buildSkillState(),
+  );
+  private readonly skillInputRefreshes = new Set<Promise<void>>();
+  private skillInputRefreshGeneration = 0;
+  private skillInputRefreshError: Error | undefined;
+  private skillSettingsUnsubscribe?: () => void;
+  private skillSettingsFingerprint = '';
+  private skillStateDisposed = false;
   private reloadAgentsInFlight: Promise<void> | null = null;
   private reloadAgentsPendingAfter = false;
   private _sessionId: string;
@@ -1351,8 +1438,10 @@ export class Config implements AgentLoopContext {
   private worktreeSettings: WorktreeSettings | undefined;
 
   private readonly coreTools: string[] | undefined;
+  private readonly deleteToolEnabled: boolean;
   private readonly mainAgentTools: string[] | undefined;
-  private readonly excludeTools: string[] | undefined;
+  private excludeTools: string[] | undefined;
+  private readonly extraExcludes: readonly string[];
   private readonly mcpServerCommand: string | undefined;
   private readonly mcpEnabled: boolean;
   private readonly mcpSettingsSourcesEnabled: boolean;
@@ -1360,11 +1449,12 @@ export class Config implements AgentLoopContext {
   private mcpLazyLoad: boolean;
   private readonly managedResourcesProvider?: ManagedResourcesProvider;
   private managedSkills: readonly ManagedSkillResource[] = [];
+  private managedSkillIdentityGeneration: string | undefined;
   private managedMcpServers: readonly ManagedMcpResource[] = [];
   private managedMcpIdentityGeneration: string | undefined;
   private diskMcpServers: Record<string, MCPServerConfig> | undefined;
+  private explicitMcpServers: Record<string, MCPServerConfig> = {};
   private dynamicMcpServers: Record<string, MCPServerConfig> = {};
-  private readonly mcpEnablementCallbacks?: McpEnablementCallbacks;
   private userMemory: string | HierarchicalMemory;
   private memoryMdFileCount: number;
   private memoryMdFilePaths: string[];
@@ -1380,11 +1470,11 @@ export class Config implements AgentLoopContext {
    */
   private readonly contextFilenames: string[];
   private readonly accessibility: AccessibilitySettings;
-  private readonly usageStatisticsEnabled: boolean;
   private readonly loadedSettings: LoadedSettings;
   private readonly settingsReader: (section: string) => unknown;
   private readonly allSettingsReader: () => unknown;
   private readonly launchSettingsReader: (section: string) => unknown;
+  private readonly usageStatisticsEnabled: boolean;
   private sessionRuntimeBinding?: SessionRuntimeBinding;
   private readonly modelAvailabilityService: ModelAvailabilityService;
   private readonly fileFiltering: {
@@ -1449,6 +1539,7 @@ export class Config implements AgentLoopContext {
   private readonly enableExtensionReloading: boolean;
   /** Loaded plugins from the plugin system (replacing extensions). */
   private _plugins: LoadedPlugin[];
+  private additionalMcpPlugins: LoadedPlugin[] = [];
   /** Errors from the local disk/plugin loading pass. */
   private _pluginErrors: PluginError[] = [];
   /** Late errors from the managed plugin download/update sync. */
@@ -1480,19 +1571,20 @@ export class Config implements AgentLoopContext {
     | Record<string, SummarizeToolOutputSettings>
     | undefined;
   private readonly acpMode: boolean = false;
-  private shellCapabilities?: Promise<ShellCapabilitySnapshot>;
-  private shellCapabilitySnapshot?: ShellCapabilitySnapshot;
-  private powerShellRuntime: Awaited<ReturnType<typeof getPowerShellRuntime>> =
-    null;
+  private initialToolPolicy?: Promise<void>;
+  private shellCapabilitySnapshot!: ShellCapabilitySnapshot;
+  private powerShellRuntime: Awaited<ReturnType<typeof getPowerShellRuntime>> = null;
   private readonly parallelReadOnlyShell: boolean;
   private readonly parallelToolStreaming: boolean;
   private readonly canConsumeAsyncRewake: boolean = false;
   private readonly loadMemoryFromIncludeDirectories: boolean = false;
+  private readonly loadRulesFromIncludeDirectories: boolean;
   private readonly importFormat: 'tree' | 'flat';
   private readonly discoveryMaxDirs: number;
   private readonly compressionConfig: CompressionConfig;
   /** Public for testing only */
   readonly interactive: boolean;
+  readonly singleShotPrint: boolean;
   private hideInteractiveTools = false;
   private trustedFolder: boolean | undefined;
   private readonly useRipgrep: boolean;
@@ -1557,7 +1649,7 @@ export class Config implements AgentLoopContext {
     | undefined;
   private readonly onReload:
     | (() => Promise<{
-        disabledSkills?: string[];
+        skillOverrideLayers?: SkillOverrideLayers;
         adminSkillsEnabled?: boolean;
         agents?: AgentSettings;
         hooks?: HookDefinitionsByEvent;
@@ -1569,7 +1661,9 @@ export class Config implements AgentLoopContext {
     | undefined;
 
   private readonly onSettingsCacheInvalidate: (() => void) | undefined;
-  private readonly onManualSettingsReload: (() => void) | undefined;
+  private readonly onManualSettingsReload:
+    | ConfigParameters['onManualSettingsReload']
+    | undefined;
   private readonly onExternalSettingsChange:
     | (() => void | Promise<void>)
     | undefined;
@@ -1583,7 +1677,8 @@ export class Config implements AgentLoopContext {
   private readonly appendSystemPrompt: string | undefined;
   private outputStyleManager!: OutputStyleManager;
   private initialResourceProjectConfigDir: string | undefined;
-  private readonly language: string | undefined;
+  private language: string | undefined;
+  private readonly unsubscribeLanguageSettings: () => void;
   /**
    * When `--agent <name>` or settings.agent is set, this holds the resolved
    * definition so that the system prompt, model, and tool configuration can
@@ -1596,7 +1691,8 @@ export class Config implements AgentLoopContext {
   private readonly skillsSupport: boolean;
   /** The current workspace's effective setting for both compatibility sources. */
   private readonly loadSkillsFromAgentsDirectory: boolean;
-  private disabledSkills: string[];
+  private skillOverrideLayers: SkillOverrideLayers;
+  private readonly readSkillOverrideLayers?: ConfigParameters['readSkillOverrideLayers'];
   private readonly adminSkillsEnabled: boolean;
   private readonly disableBuiltinSkills: boolean;
   private readonly enableBuiltinSkills: string[] | undefined;
@@ -1632,6 +1728,7 @@ export class Config implements AgentLoopContext {
   private readonly tasksEnabled: boolean;
   private readonly modelSteering: boolean;
   private memoryContextManager?: MemoryContextManager;
+  private contextUsageService?: ContextUsageService;
   private sdkMemoryRequestActive = false;
   private sdkMemoryGenerationEnabled = false;
   private sdkMemoryConsumptionEnabled = false;
@@ -1640,6 +1737,7 @@ export class Config implements AgentLoopContext {
   private sdkMemorySuppressNativeAutoMemory = false;
   private sdkSkillEvolutionRequestActive = false;
   private sdkMemoryContext?: Record<string, string>;
+  private sdkMemoryContextUsageEntries: readonly ContextMemoryEntry[] = [];
   private sdkMemoryFileStates: ReadonlyArray<{
     filePath: string;
     content: string;
@@ -1657,6 +1755,7 @@ export class Config implements AgentLoopContext {
   private readonly allowedTools: string[] | undefined;
   private readonly disallowedTools: string[] | undefined;
   private sessionPermissionManager?: import('../permissions/manager/session-permission-manager.js').SessionPermissionManager;
+  private lastModeSwitchTime: number = performance.now();
   /** Debounce timer for heavy side-effects after mode switch. */
   private _modeSwitchSideEffectTimer: ReturnType<typeof setTimeout> | null =
     null;
@@ -1665,7 +1764,7 @@ export class Config implements AgentLoopContext {
   /** Pre-approved Bash prompt categories from exit_plan_mode.allowedPrompts. */
   private _preApprovedPrompts: Array<{ tool: 'Bash'; prompt: string }> = [];
   /** Session-scoped plan mode lifecycle state manager. */
-  readonly planStateManager: PlanStateManager;
+  private _planStateManager: PlanStateManager;
   /**
    * 本会话的 cron 调度器、一次性唤醒定时器与非持久任务存储。
    *
@@ -1680,9 +1779,9 @@ export class Config implements AgentLoopContext {
     () => new CronTurn(() => this.getCronManager()).turnHookModule,
   ]);
   /**
-   * Per-session permission bookkeeping: the check sequence that tells a recheck
+   * Per-session permission telemetry: the check sequence that tells a recheck
    * from the original check, and the ask-settlement facts the presenter records
-   * and the gate consumes.
+   * and telemetry consumes.
    *
    * One per session, like the permission-owned AutoClassifier. These used to be
    * module-level maps keyed by `sessionId\u241f toolCallId`; a process serving
@@ -1690,7 +1789,9 @@ export class Config implements AgentLoopContext {
    * another's entry, and a tool call id collision across sessions would let one
    * read or consume the other's recorded answer.
    */
-  readonly permissionAskChannel: PermissionAskChannel;
+  readonly permissionTelemetry: PermissionTelemetry;
+  /** Last Plan state announced to telemetry; used to suppress duplicate notifications. */
+  private lastNotifiedPlanState = false;
 
   /** 借用应用的文件资源，不接管其生命周期。 */
   readonly resourceService: ResourceService;
@@ -1710,7 +1811,11 @@ export class Config implements AgentLoopContext {
    * 会话级状态；Config 平替的「会话」一半。在 Config 构造过程中创建，随会话释放。
    * 会话级对象逐步从 Config 迁移到此。
    */
-  readonly sessionState: SessionState;
+  private _sessionState: SessionState;
+
+  get sessionState(): SessionState {
+    return this._sessionState;
+  }
 
   constructor(params: ConfigParameters) {
     this._sessionId = params.sessionId;
@@ -1722,7 +1827,7 @@ export class Config implements AgentLoopContext {
       new ModelTransportManager([
         new ChatCompletionsTransport(),
         new MessagesTransport(),
-        new ResponsesTransport(),
+        new ResponsesTransport('developer'),
         new GeminiTransport(),
       ]);
     this.modelProviderFactory = params.modelProviderFactory;
@@ -1743,6 +1848,7 @@ export class Config implements AgentLoopContext {
             setModelAccessCheck: (check) => {
               modelAccessCheck = check;
             },
+            modelScene: params.modelScene,
           },
           params.customProviderAccessMode ?? 'local',
         ) ?? [],
@@ -1755,6 +1861,7 @@ export class Config implements AgentLoopContext {
         createModelRequestGuard(this, signal),
       userProviders: this.modelProviders,
       modelTransportManager: this.modelTransportManager,
+      proxyInstance: params.customProviderManager?.proxyInstance,
       projectPath: params.cwd,
       settingsService: this.settingsService,
       onModelConfigChange: (model, next, previous) =>
@@ -1766,20 +1873,18 @@ export class Config implements AgentLoopContext {
     this.builtinPlugins = params.builtinPlugins;
     this.builtinPluginsInitialization = params.builtinPluginsInitialization;
     this.builtinPluginsEnabled = params.builtinPlugins !== undefined;
-    // 会话级状态在 Config 构造过程中创建：一个 Config 对应一个 SessionState。
-    this.sessionState = createSessionState({ sessionId: this._sessionId });
     this.sessionPersistence = params.sessionPersistence ?? true;
     this.transcriptStore = params.transcriptStore ?? new TranscriptStore();
     this.clientName = params.clientName;
     this.clientVersion = params.clientVersion ?? 'unknown';
     this.approvedPlanPath = undefined;
-    this.planStateManager = new PlanStateManager();
+    this._planStateManager = this.createPlanStateManager();
     this.cronManager = new CronManager({
       // 每次读都走 getSessionId()，/resume、/clear、fork 之后归属门禁自动跟着换，
       // 不需要重启调度器，也不需要外部再注册一个 sessionId provider。
       getSessionId: () => this.getSessionId(),
     });
-    this.permissionAskChannel = new PermissionAskChannel();
+    this.permissionTelemetry = new PermissionTelemetry();
     this.embeddingModel = params.embeddingModel ?? DEFAULT_EMBEDDING_MODEL;
 
     this.targetDir = path.resolve(params.targetDir);
@@ -1813,6 +1918,11 @@ export class Config implements AgentLoopContext {
     });
     this.permissionMode = startupMode.mode;
     this.requestedPermissionMode = startupMode.requestedMode;
+    // 会话级状态在 Config 构造过程中创建：一个 Config 对应一个 SessionState。
+    this._sessionState = createSessionState({
+      sessionId: this._sessionId,
+      startedInYolo: isYoloMode(startupMode.mode),
+    });
     this.permissionManager = params.permissionManager;
     this.allowedTools = params.allowedTools;
     this.disallowedTools = params.disallowedTools;
@@ -1820,12 +1930,13 @@ export class Config implements AgentLoopContext {
     this.fileSystemService = new StandardFileSystemService();
 
     this.coreTools = params.coreTools;
+    this.deleteToolEnabled = params.deleteToolEnabled === true;
     this.mainAgentTools = params.mainAgentTools;
     this.excludeTools = params.excludeTools;
+    this.extraExcludes = params.extraExcludes ?? [];
     this.mcpServerCommand = params.mcpServerCommand;
     this.diskMcpServers = params.mcpServers;
     this.managedResourcesProvider = params.managedResourcesProvider;
-    this.mcpEnablementCallbacks = params.mcpEnablementCallbacks;
     this.mcpManager = params.mcpManager;
     this.mcpEnabled = params.mcpEnabled ?? true;
     this.mcpSettingsSourcesEnabled = params.mcpSettingsSourcesEnabled ?? true;
@@ -1908,7 +2019,19 @@ export class Config implements AgentLoopContext {
       name: params.outputStyle?.name ?? params.outputStyleName,
       preResolved: params.outputStyle,
     });
-    this.language = params.language || undefined;
+    this.language = normalizeLanguage(params.language);
+    let settingsLanguage = normalizeLanguage(
+      this.loadedSettings.merged.language,
+    );
+    this.unsubscribeLanguageSettings = this.loadedSettings.subscribe(() => {
+      const nextLanguage = normalizeLanguage(
+        this.loadedSettings.merged.language,
+      );
+      // An unrelated settings update must preserve a session language change.
+      if (nextLanguage === settingsLanguage) return;
+      settingsLanguage = nextLanguage;
+      this.language = nextLanguage;
+    });
     this.agents = params.agents ?? {};
     this.planEnabled = params.plan ?? true;
     this.tasksEnabled = resolveTasksEnabled();
@@ -1916,7 +2039,10 @@ export class Config implements AgentLoopContext {
     this.skillsSupport = params.skillsSupport ?? true;
     this.loadSkillsFromAgentsDirectory =
       params.loadSkillsFromAgentsDirectory ?? false;
-    this.disabledSkills = params.disabledSkills ?? [];
+    this.skillOverrideLayers = params.skillOverrideLayers ?? {
+      user: params.skillVisibilityOverrides ?? {},
+    };
+    this.readSkillOverrideLayers = params.readSkillOverrideLayers;
     this.adminSkillsEnabled = params.adminSkillsEnabled ?? true;
     this.disableBuiltinSkills = params.disableBuiltinSkills ?? false;
     this.enableBuiltinSkills = params.enableBuiltinSkills
@@ -1963,14 +2089,17 @@ export class Config implements AgentLoopContext {
     );
     this.acpMode = params.acpMode ?? false;
     this.canConsumeAsyncRewake = params.canConsumeAsyncRewake ?? false;
+    this.singleShotPrint = params.singleShotPrint ?? false;
     const sessionPlugins = params.sessionPlugins;
     this._plugins = sessionPlugins?.plugins ?? params.plugins ?? [];
     if (sessionPlugins) {
       this._pluginErrors = sessionPlugins.errors;
+      this.additionalMcpPlugins = sessionPlugins.additionalMcpPlugins ?? [];
       const reload = sessionPlugins.reload;
       this.reloadPlugins = async () => {
-        const { plugins, errors } = await reload();
+        const { plugins, errors, additionalMcpPlugins } = await reload();
         this.setPlugins(plugins);
+        this.additionalMcpPlugins = additionalMcpPlugins ?? [];
         this.setPluginErrors(errors);
         return { enabled: plugins, errors };
       };
@@ -1980,6 +2109,8 @@ export class Config implements AgentLoopContext {
     this.folderTrust = params.folderTrust ?? false;
     this.loadMemoryFromIncludeDirectories =
       params.loadMemoryFromIncludeDirectories ?? false;
+    this.loadRulesFromIncludeDirectories =
+      params.loadRulesFromIncludeDirectories ?? false;
     this.importFormat = params.importFormat ?? 'tree';
     this.discoveryMaxDirs = params.discoveryMaxDirs ?? 200;
     this.compressionConfig = {
@@ -2061,6 +2192,10 @@ export class Config implements AgentLoopContext {
     this.onExternalSettingsChange = params.onExternalSettingsChange;
     this.sessionSettingsManager = params.sessionSettingsManager;
 
+    // Created on the Config itself: an object that inherits from it and asked
+    // first would otherwise create a second owner identity for the session.
+    this.getBuiltinSessionContext();
+
     // Initialize HookSystem eagerly during construction.
     // HookSystem only depends on already-available config params (hooks definitions,
     // extensions, trusted folder state, disabled hooks list) — no async I/O needed.
@@ -2071,26 +2206,14 @@ export class Config implements AgentLoopContext {
       initializeShellSession(this, this.getWorkingDir());
     }
     runWithShellSession(this, () => this.initializeHookSystemSync());
-
-    // Enable iterative interview-phase planning workflow when requested.
-    if (process.env[ENV_PLAN_MODE_INTERVIEW_PHASE] === 'true') {
-      this.planStateManager.enableInterviewPhase();
-    }
-
-    // Apply Phase 4 plan instruction variant when requested.
-    const phase4Variant = process.env[ENV_PLAN_PHASE4_VARIANT];
-    if (
-      phase4Variant &&
-      ['control', 'trim', 'cut', 'cap'].includes(phase4Variant)
-    ) {
-      this.planStateManager.setPhase4Variant(
-        phase4Variant as import('../plan/planStateManager.js').PlanPhase4Variant,
-      );
-    }
   }
 
   get config(): Config {
     return this;
+  }
+
+  get planStateManager(): PlanStateManager {
+    return this._planStateManager;
   }
 
   /** 进程级状态由调用方持有，在所有会话关闭后负责销毁。 */
@@ -2194,7 +2317,7 @@ export class Config implements AgentLoopContext {
 
   /** 会话级状态（Config 平替的「会话」一半）。 */
   getSessionState(): SessionState {
-    return this.sessionState;
+    return this._sessionState;
   }
 
   /**
@@ -2228,29 +2351,30 @@ export class Config implements AgentLoopContext {
     }
   }
 
-  /** Starts MCP servers declared by loaded plugins. */
+  /**
+   * Hands the enabled plugins' MCP servers to the session manager. Which
+   * plugins are enabled and trusted is Config's decision; starting the batch,
+   * its concurrency and per-plugin isolation belong to the session manager.
+   */
   private async startPluginMcpServers(): Promise<void> {
     if (!this.getPluginMcpServersEnabled()) return;
 
-    const mcpManager = this.getMcpClientManager();
-    if (!mcpManager) return;
+    const sessionMcpManager = this.getSessionMcpManager();
+    if (!sessionMcpManager) return;
 
-    for (const plugin of this.getEnabledPlugins()) {
+    const owners: McpPluginOwner[] = [];
+    for (const plugin of this.getEnabledMcpPlugins()) {
       if (!plugin.mcpServers || Object.keys(plugin.mcpServers).length === 0) {
         continue;
       }
+      owners.push(toMcpPluginOwner(plugin));
+    }
+    if (owners.length === 0) return;
 
-      const owner: McpPluginOwner = {
-        name: plugin.name,
-        path: plugin.path,
-        mcpServers: plugin.mcpServers,
-        id: getLoadedPluginId(plugin),
-        ...(plugin.manifest.version !== undefined && {
-          version: plugin.manifest.version,
-        }),
-      };
-
-      await mcpManager.startPlugin(owner);
+    try {
+      await sessionMcpManager.startPlugins(owners);
+    } catch (error) {
+      runLogger.warn('[Config] Failed to start plugin MCP servers', error);
     }
   }
 
@@ -2359,7 +2483,7 @@ export class Config implements AgentLoopContext {
     );
     runLogger.log('[Config] Initializing storage');
     await diagnostics.phase('config.storage', () => this.storage.initialize());
-    setTaskOutputDir(this.storage.getIsolatedTasksDir());
+    setTaskOutputDir(this.storage.getIsolatedTasksDir(), this.getSessionId());
     // 会话级 provider 组合面的生命周期：start 幂等，提前触发过则是空操作。
     // 只做本地装载，不拉远端模型目录：初始化早于认证，目录读取与启动参数
     // 偏好写入统一由认证后的 reconcileModelWithListedModels 承担。
@@ -2390,7 +2514,7 @@ export class Config implements AgentLoopContext {
     // the session shell first to let Windows fallback agents name the actual
     // shell tool instead of assuming Git Bash.
     await diagnostics.phase('config.shell', () =>
-      this.resolveShellCapabilities(),
+      this.initializeSessionToolPolicy(),
     );
     // AgentRegistry consumes the initial user/project snapshot from resources.
     // Skills reuse the same manager later during background hydration.
@@ -2427,20 +2551,20 @@ export class Config implements AgentLoopContext {
     if (!this.mcpManager) await mcpManager.init();
     else await mcpManager.ready();
     this.resolvedMcpManager = mcpManager;
-    this.mcpClientManager = mcpManager.createSessionMcpManager(this, {
+    this.sessionMcpManager = mcpManager.createSessionMcpManager(this, {
       cwd: this.getTargetDir(),
       eventEmitter: this.eventEmitter,
       lazyMode: this.getMcpLazyLoad(),
       elicitationHost: this.getElicitationHost(),
       hostDrivenAuth: this.getOutputFormat() === OutputFormat.STREAM_JSON,
     });
-    this.permission?.setSessionMcpManager(this.mcpClientManager);
+    this.permission?.setSessionMcpManager(this.sessionMcpManager);
     this.applyMcpToolRegistration();
     // We do not await this promise so that the CLI can start up even if
     // MCP servers are slow to connect.
     this.mcpInitializationStartedAt = performance.now();
     this.mcpInitializationPromise = Promise.allSettled([
-      this.mcpClientManager.initialize(),
+      this.sessionMcpManager.initialize(),
       this.startPluginMcpServers(),
     ]).then((results) => {
       const failures: StartupDegradation[] = [];
@@ -2544,16 +2668,20 @@ export class Config implements AgentLoopContext {
     // accidental serialization that delayed the memory-file count (and the TUI
     // header's tips) by seconds on repos with MCP servers configured.
     this.startupRuntime.markStarted('memory');
+    const memoryHandle = startupProfiler.start('refresh_memory_context');
     try {
       this.memoryContextManager = new MemoryContextManager(
         this,
         this.isExternalImportApproved,
+        this.loadRulesFromIncludeDirectories,
       );
       // The first measurement notifies even if an internal refresh wins the
       // startup race; hydration itself must not replay that notification.
       await diagnostics.phase('memory.refresh', () =>
         this.memoryContextManager!.refresh('session_start', {
           notifyAgentsMdSizeWarning: false,
+          observeOperation: (name, action) =>
+            diagnostics.operation(name, action),
         }),
       );
       this.startupRuntime.markReady('memory');
@@ -2566,6 +2694,8 @@ export class Config implements AgentLoopContext {
         message,
         error: err,
       });
+    } finally {
+      memoryHandle?.end();
     }
 
     try {
@@ -2629,7 +2759,7 @@ export class Config implements AgentLoopContext {
   private mcpStartupSnapshot(): SessionMcpStartupSnapshot {
     try {
       return (
-        this.mcpClientManager?.getStartupSnapshot() ??
+        this.sessionMcpManager?.getStartupSnapshot() ??
         EMPTY_MCP_STARTUP_SNAPSHOT
       );
     } catch {
@@ -2728,34 +2858,40 @@ export class Config implements AgentLoopContext {
     diagnostics: StartupDiagnostics,
   ): Promise<void> {
     if (this.skillsSupport) {
-        this.getSkillManager().setAdminSettings(this.adminSkillsEnabled);
-        this.getSkillManager().setDisableBuiltinSkills(
-          this.disableBuiltinSkills,
-        );
-        this.getSkillManager().setEnabledBuiltinSkills(
-          this.enableBuiltinSkills,
-        );
-        if (this.adminSkillsEnabled) {
-          await diagnostics.operation('skills.discover', () =>
-            this.getSkillManager().discoverSkills({
-              allowedSources: this.allowedAgentSources,
-              plugins: this.getEnabledPlugins(),
-              resourceSkills: this.skillResourceSnapshot?.skills ?? [],
-              managedSkills: this.managedSkills,
-              resourceSkillLoadErrors:
-                this.skillResourceSnapshot?.loadErrors ?? [],
-              config: this,
-            }),
-          );
-          this.getSkillManager().setDisabledSkills(this.disabledSkills);
-          this.getSkillManager().setSkillVisibilityOverrides(
-            this.skillVisibilityOverrides,
-          );
-
-          // ActivateSkillTool has a static schema. The discovered skill list is
-          // delivered separately, so rebuilding the tool here would only change
-          // Map insertion order and destabilize the request prefix.
+      const skillsHandle = startupProfiler.start('discover_skills');
+      try {
+        if (!this.skillSettingsUnsubscribe && this.readSkillOverrideLayers) {
+          this.skillSettingsFingerprint = JSON.stringify(this.skillOverrideLayers);
+          this.skillSettingsUnsubscribe = this.loadedSettings.subscribe(() => {
+            if (this.skillStateDisposed) return;
+            try {
+              const fingerprint = JSON.stringify(
+                this.readSkillOverrideLayers?.(),
+              );
+              if (fingerprint === this.skillSettingsFingerprint) return;
+              this.skillSettingsFingerprint = fingerprint;
+            } catch {
+              // The source has already been accepted. A parsing failure must
+              // enter the same failed-refresh barrier as an async build error.
+              // Invalidate the fingerprint so restoring the preceding valid
+              // value still requests a fresh publication and clears the error.
+              this.skillSettingsFingerprint = '';
+            }
+            // Establish the barrier synchronously with accepting the settings.
+            void this.reloadSkillsFromResourceSnapshot().catch((error) => {
+              runLogger.error(
+                `[Config] Skill settings update failed: ${getErrorMessage(error)}`,
+              );
+            });
+          });
         }
+        await diagnostics.operation('skills.discover', () =>
+          this.reloadSkillsFromResourceSnapshot(),
+        );
+        this.skillManager.emitDiscoveryFeedback();
+      } finally {
+        skillsHandle?.end();
+      }
     }
   }
 
@@ -2766,16 +2902,83 @@ export class Config implements AgentLoopContext {
     await Promise.all([this.readManagedSkills(), this.readManagedMcpServers()]);
   }
 
+  private async readManagedSkillsSnapshot(options: {
+    isRefresh: boolean;
+  }): Promise<{
+    readonly skills: readonly ManagedSkillResource[];
+    readonly generation: string | undefined;
+  }> {
+    const provider = this.managedResourcesProvider;
+    if (!provider) {
+      return { skills: [], generation: undefined };
+    }
+    const generation = provider.getIdentityGeneration?.();
+    const identityChanged = this.managedSkillIdentityGeneration !== generation;
+    let skills: readonly ManagedSkillResource[] = [];
+    try {
+      skills = await provider.readSkills();
+    } catch (error) {
+      const errorCode = (error as { code?: unknown } | null)?.code;
+      if (
+        errorCode === 'IDENTITY_CHANGED' ||
+        generation !== provider.getIdentityGeneration?.()
+      ) {
+        throw errorCode === 'IDENTITY_CHANGED'
+          ? error
+          : Object.assign(new Error('Enterprise identity changed.'), {
+              code: 'IDENTITY_CHANGED',
+            });
+      }
+      if (
+        options.isRefresh &&
+        !identityChanged &&
+        errorCode !== 'CORRUPT_ENTERPRISE_JSON'
+      ) {
+        throw error;
+      }
+      runLogger.warn(
+        `[Config] Failed to ${options.isRefresh ? 'reload' : 'load'} managed Skills; continuing with managed Skills disabled: ${getErrorMessage(error)}`,
+      );
+    }
+    if (generation !== provider.getIdentityGeneration?.()) {
+      throw Object.assign(new Error('Enterprise identity changed.'), {
+        code: 'IDENTITY_CHANGED',
+      });
+    }
+    return { skills, generation };
+  }
+
   private async readManagedSkills(): Promise<void> {
-    this.managedSkills =
-      (await this.managedResourcesProvider?.readSkills()) ?? [];
+    const snapshot = await this.readManagedSkillsSnapshot({
+      isRefresh: false,
+    });
+    this.managedSkills = snapshot.skills;
+    this.managedSkillIdentityGeneration = snapshot.generation;
   }
 
   private async readManagedMcpServers(): Promise<void> {
     const generation = this.managedResourcesProvider?.getIdentityGeneration?.();
-    const resources = this.mcpSettingsSourcesEnabled
-      ? ((await this.managedResourcesProvider?.readMcpServers()) ?? [])
-      : [];
+    let resources: readonly ManagedMcpResource[] = [];
+    if (this.mcpSettingsSourcesEnabled && this.managedResourcesProvider) {
+      try {
+        resources = await this.managedResourcesProvider.readMcpServers();
+      } catch (error) {
+        if (
+          (error as { code?: unknown } | null)?.code === 'IDENTITY_CHANGED' ||
+          generation !== this.managedResourcesProvider.getIdentityGeneration?.()
+        ) {
+          throw (error as { code?: unknown } | null)?.code ===
+            'IDENTITY_CHANGED'
+            ? error
+            : Object.assign(new Error('Enterprise identity changed.'), {
+                code: 'IDENTITY_CHANGED',
+              });
+        }
+        runLogger.warn(
+          `[Config] Failed to load managed MCP servers; continuing with managed MCP servers disabled: ${getErrorMessage(error)}`,
+        );
+      }
+    }
     if (generation !== this.managedResourcesProvider?.getIdentityGeneration?.())
       throw Object.assign(new Error('Enterprise identity changed.'), {
         code: 'IDENTITY_CHANGED',
@@ -2848,11 +3051,28 @@ export class Config implements AgentLoopContext {
     const prepare = async () => {
       assertCurrent();
       const before = this.managedMcpServers;
-      const candidate = this.mcpSettingsSourcesEnabled
-        ? ((await provider?.readMcpServers()) ?? [])
-        : [];
-      assertCurrent();
       const identityChanged = this.managedMcpIdentityGeneration !== generation;
+      let candidate: readonly ManagedMcpResource[] = [];
+      let readFailed = false;
+      if (this.mcpSettingsSourcesEnabled && provider) {
+        try {
+          candidate = await provider.readMcpServers();
+        } catch (error) {
+          assertCurrent();
+          const errorCode = (error as { code?: unknown } | null)?.code;
+          if (errorCode === 'IDENTITY_CHANGED') {
+            throw error;
+          }
+          if (!identityChanged && errorCode !== 'CORRUPT_ENTERPRISE_JSON') {
+            throw error;
+          }
+          readFailed = true;
+          runLogger.warn(
+            `[Config] Failed to reload managed MCP servers; disabling managed MCP servers: ${getErrorMessage(error)}`,
+          );
+        }
+      }
+      assertCurrent();
       let names = options?.serverNames?.length
         ? [...options.serverNames]
         : undefined;
@@ -2867,13 +3087,13 @@ export class Config implements AgentLoopContext {
           ...(names ?? []),
           ...applicable.flatMap((target) => [target.name, target.originalName]),
         ];
-        if (!names.length && !identityChanged) {
+        if (!names.length && !identityChanged && !readFailed) {
           scope = [];
           return scope;
         }
       }
-      // A targeted reload can preserve old entries only within the same identity.
-      if (identityChanged && names) {
+      // A targeted reload can preserve old entries only within the same healthy identity.
+      if ((identityChanged || readFailed) && names) {
         names.push(
           ...[...before, ...candidate].flatMap((entry) => [
             entry.name,
@@ -2901,8 +3121,8 @@ export class Config implements AgentLoopContext {
       scope = affected ? [...affected] : undefined;
       return scope;
     };
-    if (this.mcpClientManager) {
-      return this.mcpClientManager
+    if (this.sessionMcpManager) {
+      return this.sessionMcpManager
         .reloadMcpServers({ assertCurrent, prepare })
         .then(() => scope);
     }
@@ -2986,8 +3206,8 @@ export class Config implements AgentLoopContext {
           skills: snapshot.discoveredSkills,
           loadErrors: snapshot.loadErrors,
         }).catch((error) => {
-          // Explicit reloads propagate failures; file events only log.
-          if (!events?.length) throw error;
+          // This session's refresh barrier retains the error. The shared
+          // resource notification must still complete for other sessions.
           runLogger.error(
             `[Config] Failed to apply changed Skill resource snapshot: ${getErrorMessage(error)}`,
           );
@@ -3122,70 +3342,80 @@ export class Config implements AgentLoopContext {
         runLogger.debug(`Session agent model override: ${agentModel}`);
       }
 
-      // Apply tool allow/deny lists to the main tool registry.
-      const agentTool = this._toolRegistry.getTool(AGENT_TOOL_NAME);
-      const typedAgentTool =
-        agentTool instanceof AgentTool ? agentTool : undefined;
-
-      if (definition.disallowedTools && definition.disallowedTools.length > 0) {
-        applyDisallowedTools(
-          definition.disallowedTools,
-          (name) => this._toolRegistry.unregisterTool(name),
-          typedAgentTool
-            ? (name) => typedAgentTool.disableAgentType(name)
-            : undefined,
-        );
-        runLogger.debug(
-          `Session agent disallowed tools: ${definition.disallowedTools.join(', ')}`,
-        );
-      }
-
-      if (
-        definition.toolConfig?.tools &&
-        definition.toolConfig.tools.length > 0
-      ) {
-        // Build the allowed set and collect Agent(name) types in a single pass.
-        const allowed = new Set<string>();
-        const agentTypeNames = new Set<string>();
-
-        for (const toolRef of definition.toolConfig.tools) {
-          if (typeof toolRef !== 'string') continue;
-          const trimmed = toolRef.trim();
-          const agentNames = parseAgentToolExpression(trimmed);
-          if (agentNames) {
-            allowed.add(AGENT_TOOL_NAME);
-            for (const n of agentNames) {
-              allowed.add(n);
-              agentTypeNames.add(n);
-            }
-          } else {
-            allowed.add(trimmed);
-          }
-        }
-
-        // A wildcard means "all tools" — skip filtering.
-        if (!allowed.has('*')) {
-          const allNames = this._toolRegistry.getAllToolNames();
-          for (const name of allNames) {
-            const tool = this._toolRegistry.getKnownTool(name);
-            if (tool ? !isKeptByAllowList(tool, allowed) : !allowed.has(name)) {
-              this._toolRegistry.unregisterTool(name);
-            }
-          }
-          runLogger.debug(
-            `Session agent allowed tools: ${[...allowed].join(', ')}`,
-          );
-        }
-
-        if (agentTypeNames.size > 0 && typedAgentTool) {
-          typedAgentTool.setAllowedAgentTypes(agentTypeNames);
-        }
-      }
+      this.applySessionAgentToolRestrictions(definition);
     }
     this.sessionAgentDefinition = definition;
     runLogger.debug(
       `Session agent "${this.sessionAgent}" resolved (kind: ${definition.kind}).`,
     );
+  }
+
+  private applySessionAgentToolRestrictions(
+    definition: LocalAgentDefinition,
+    newTools?: readonly string[],
+  ): void {
+    // Apply tool allow/deny lists to the main tool registry.
+    const agentTool = this._toolRegistry.getTool(AGENT_TOOL_NAME);
+    const typedAgentTool =
+      agentTool instanceof AgentTool ? agentTool : undefined;
+
+    if (definition.disallowedTools && definition.disallowedTools.length > 0) {
+      applyDisallowedTools(
+        definition.disallowedTools,
+        (name) => {
+          if (!newTools || newTools.includes(name))
+            this._toolRegistry.unregisterTool(name);
+        },
+        typedAgentTool
+          ? (name) => typedAgentTool.disableAgentType(name)
+          : undefined,
+      );
+      runLogger.debug(
+        `Session agent disallowed tools: ${definition.disallowedTools.join(', ')}`,
+      );
+    }
+
+    if (
+      definition.toolConfig?.tools &&
+      definition.toolConfig.tools.length > 0
+    ) {
+      // Build the allowed set and collect Agent(name) types in a single pass.
+      const allowed = new Set<string>();
+      const agentTypeNames = new Set<string>();
+
+      for (const toolRef of definition.toolConfig.tools) {
+        if (typeof toolRef !== 'string') continue;
+        const trimmed = toolRef.trim();
+        const agentNames = parseAgentToolExpression(trimmed);
+        if (agentNames) {
+          allowed.add(AGENT_TOOL_NAME);
+          for (const n of agentNames) {
+            allowed.add(n);
+            agentTypeNames.add(n);
+          }
+        } else {
+          allowed.add(trimmed);
+        }
+      }
+
+      // A wildcard means "all tools" — skip filtering.
+      if (!allowed.has('*')) {
+        const allNames = newTools ?? this._toolRegistry.getAllToolNames();
+        for (const name of allNames) {
+          const tool = this._toolRegistry.getKnownTool(name);
+          if (tool ? !isKeptByAllowList(tool, allowed) : !allowed.has(name)) {
+            this._toolRegistry.unregisterTool(name);
+          }
+        }
+        runLogger.debug(
+          `Session agent allowed tools: ${[...allowed].join(', ')}`,
+        );
+      }
+
+      if (agentTypeNames.size > 0 && typedAgentTool) {
+        typedAgentTool.setAllowedAgentTypes(agentTypeNames);
+      }
+    }
   }
 
   async refreshAuth(
@@ -3197,36 +3427,43 @@ export class Config implements AgentLoopContext {
   ) {
     const previousAuthType = this.contentGeneratorConfig?.authType;
 
-    // Reset availability service when switching auth
-    this.modelAvailabilityService.reset();
+    try {
+      // Reset availability service when switching auth
+      this.modelAvailabilityService.reset();
 
-    // Clear stale authType during the transition.
-    if (this.contentGeneratorConfig) {
-      this.contentGeneratorConfig.authType = undefined;
-    }
+      // Clear stale authType during the transition.
+      if (this.contentGeneratorConfig) {
+        this.contentGeneratorConfig.authType = undefined;
+      }
 
-    const newContentGeneratorConfig = createContentGeneratorConfig(
-      this,
-      authMethod,
-      baseUrl,
-      customHeaders,
-    );
-    // Only assign to instance properties after successful initialization
-    this.contentGeneratorConfig = newContentGeneratorConfig;
+      const newContentGeneratorConfig = createContentGeneratorConfig(
+        this,
+        authMethod,
+        baseUrl,
+        customHeaders,
+      );
+      // Only assign to instance properties after successful initialization
+      this.contentGeneratorConfig = newContentGeneratorConfig;
 
-    if (
-      previousAuthType === AuthType.QODER_BROWSER &&
-      this.sessionRuntimeBinding
-    ) {
-      this.stripThoughtsFromConversationHistory();
-    }
+      if (
+        previousAuthType === AuthType.QODER_BROWSER &&
+        this.sessionRuntimeBinding
+      ) {
+        this.stripThoughtsFromConversationHistory();
+      }
 
-    const authType = this.contentGeneratorConfig.authType;
-    if (
-      !this.fakeResponses &&
-      (authType === AuthType.QODER_BROWSER || authType === AuthType.QODER_PAT)
-    ) {
-      this.setHasAccessToPreviewModel(true);
+      const authType = this.contentGeneratorConfig.authType;
+      if (
+        !this.fakeResponses &&
+        (authType === AuthType.QODER_BROWSER ||
+          authType === AuthType.QODER_PAT ||
+          authType === AuthType.QODER_SERVICE_ACCOUNT_KEY)
+      ) {
+        this.setHasAccessToPreviewModel(true);
+      }
+    } catch (error) {
+
+      throw error;
     }
   }
 
@@ -3435,7 +3672,8 @@ export class Config implements AgentLoopContext {
         const authType = this.contentGeneratorConfig?.authType;
         const canPreserveForFirstPartyBackend =
           (authType === AuthType.QODER_BROWSER ||
-            authType === AuthType.QODER_PAT) &&
+            authType === AuthType.QODER_PAT ||
+            authType === AuthType.QODER_SERVICE_ACCOUNT_KEY) &&
           this.hasAccessToPreviewModel === true;
 
         if (canPreserveForFirstPartyBackend) {
@@ -3482,6 +3720,25 @@ export class Config implements AgentLoopContext {
     // 校正后的主模型同步启动参数；已存偏好若与新目录不符，由 select 按能力修正。
     const listed = models.find((model) => model.key === this.getModel());
     if (listed) this.anchorMainModel(listed);
+  }
+
+  getTelemetryIdentityContext(): {
+    authState: 'anonymous' | 'authenticated';
+    principalType?: 'user' | 'service_account';
+    principalId?: string;
+    userId?: string;
+    accountId?: string;
+    organizationId?: string;
+    organizationTags?: string[];
+    loginMethod?: string;
+    userType?: string;
+    userTag?: string;
+    dataPolicyAgreed?: boolean;
+    isDataPolicyModifiable?: boolean;
+    plan?: string;
+  } {
+    // core 不持有认证实例；身份事实由产品侧在事件 attributes 里给出。
+    return { authState: 'anonymous' };
   }
 
   get promptId(): string {
@@ -3607,6 +3864,14 @@ export class Config implements AgentLoopContext {
     state: TranscriptWorktreeSession | null,
   ): void {
     this.sessionRuntimeBinding?.synchronizeWorktreeRuntimeState?.(state);
+  }
+
+  async recordSilentBackgroundTaskStatus(
+    attachment: import('../attachments/models/task-attachments.js').BackgroundTaskStatusAttachment,
+  ): Promise<void> {
+    await this.sessionRuntimeBinding?.recordSilentBackgroundTaskStatus?.(
+      attachment,
+    );
   }
 
   getActiveConversation(): ActiveConversation | undefined {
@@ -3785,7 +4050,18 @@ export class Config implements AgentLoopContext {
   }
 
   setSessionId(sessionId: string): void {
-    if (sessionId !== this._sessionId) void resetCodeModeSession(this);
+    if (sessionId !== this._sessionId) {
+      // TUI /clear and /resume switch ids on a live Config without a ThreadSession retire.
+      sessionLogger.closeSession(this._sessionId);
+      this.goalManager?.dispose();
+      this.goalManager = undefined;
+      this._sessionState = createSessionState({
+        sessionId,
+        startedInYolo: isYoloMode(this.getPermissionMode()),
+      });
+      this.sessionMcpManager?.resetDeclaredMcpToolsLatch();
+      void resetCodeModeSession(this);
+    }
     this._sessionId = sessionId;
     if (this.initialized && isInProcessTeammateFeatureEnabled()) {
       void this.initializeAgentTeamSession().catch((error) => {
@@ -3983,6 +4259,11 @@ export class Config implements AgentLoopContext {
     return this.cliReasoningEffort;
   }
 
+  // Read the launch source: merged model preferences no longer distinguish CLI limits.
+  getCliMaxOutputTokens(): number | undefined {
+    return this.launchModelConfig?.context?.maxOutputTokens;
+  }
+
   getCliContextWindow(): string | undefined {
     return this.cliContextWindow;
   }
@@ -4004,6 +4285,7 @@ export class Config implements AgentLoopContext {
   }
 
   isWorkflowToolAvailable(): boolean {
+    if (!resolveWorkflowsEnabled()) return false;
     const registry = this._toolRegistry as ToolRegistry | undefined;
     return registry ? registry.hasToolEnabled(WORKFLOW_TOOL_NAME) : true;
   }
@@ -4065,14 +4347,56 @@ export class Config implements AgentLoopContext {
 
   /** 0 表示输入尚未应用；首次应用或会话切模后不再重放原始输入。 */
   private modelSelectionRevision = 0;
+  private modelSelectionController?: AbortController;
+
+  /**
+   * Start a model selection and invalidate the previous one. The returned
+   * ticket stays valid until a newer selection starts, the caller signal
+   * aborts, the request identity/session changes, or this Config is disposed.
+   * Callers must re-check `isCurrent()` after every await.
+   */
+  beginModelSelection(context: ModelSwitchContext = {}): ModelSelectionTicket {
+    const revision = ++this.modelSelectionRevision;
+    this.modelSelectionController?.abort();
+    const controller = new AbortController();
+    this.modelSelectionController = controller;
+    const signal = context.signal
+      ? AbortSignal.any([context.signal, controller.signal])
+      : controller.signal;
+    const identity = this.getModelRequestIdentity();
+    const sessionId = this.getSessionId();
+    const anchorRevision = this.modelProviderManager.getMainModelRevision();
+    return {
+      signal,
+      fromModel: this.getModel(),
+      isCurrent: () =>
+        !signal.aborted &&
+        revision === this.modelSelectionRevision &&
+        identity === this.getModelRequestIdentity() &&
+        sessionId === this.getSessionId() &&
+        anchorRevision === this.modelProviderManager.getMainModelRevision() &&
+        (context.isCurrent?.() ?? true),
+    };
+  }
 
   async setModel(
     newModel: string,
     isTemporary: boolean = true,
   ): Promise<boolean> {
-    const revision = ++this.modelSelectionRevision;
+    const result = await this.setModelWithResult(
+      newModel,
+      isTemporary,
+      this.beginModelSelection(),
+    );
+    return result.status !== 'cancelled' && result.persistence !== 'failed';
+  }
+
+  async setModelWithResult(
+    newModel: string,
+    isTemporary = true,
+    ticket = this.beginModelSelection(),
+  ): Promise<ModelApplyResult> {
     const identity = this.getModelRequestIdentity();
-    const sessionId = this.getSessionId();
     // 锚点写入前先取旧 key：切换事件的门闩按「切换前后是否同一模型」判定。
     const previousKey = this.getModel();
     const [listed, previousModel] = await Promise.all([
@@ -4086,12 +4410,12 @@ export class Config implements AgentLoopContext {
     ) {
       await this.waitForCustomProviderAccess({ identity });
     }
-    if (
-      revision !== this.modelSelectionRevision ||
-      identity !== this.getModelRequestIdentity() ||
-      sessionId !== this.getSessionId()
-    )
-      return false;
+    if (!ticket.isCurrent()) {
+      return {
+        status: 'cancelled',
+        reason: 'Session target changed; model update cancelled.',
+      };
+    }
     const previous = previousModel
       ? this.modelProviderManager.getModelConfig(previousModel)
       : undefined;
@@ -4109,12 +4433,24 @@ export class Config implements AgentLoopContext {
         previous,
       );
     }
-    const saved = isTemporary || this.onModelChange?.(newModel) !== false;
+    let saved = true;
+    try {
+      saved = isTemporary || this.onModelChange?.(newModel) !== false;
+    } catch (error) {
+      saved = false;
+      runLogger.warn('Model changed but saving the default model failed:', error);
+    }
     if (!isTemporary && saved) {
       this.lastAppliedSavedModel = this.loadedSettings.merged.model?.name;
     }
     this.modelAvailabilityService.reset();
-    return saved;
+    const toModel = this.getModel();
+    return {
+      status: previousKey === toModel ? 'unchanged' : 'applied',
+      fromModel: previousKey,
+      toModel,
+      persistence: isTemporary ? 'not_requested' : saved ? 'saved' : 'failed',
+    };
   }
 
   /** 第一轮桥接：偏好变化沿用既有会话事件通知 UI / transcript / remote。 */
@@ -4200,6 +4536,9 @@ export class Config implements AgentLoopContext {
     signal: AbortSignal,
   ) => Promise<void>;
 
+  /** Host hook of this session; subagents share it through this Config. */
+  beforeInterTurnDrain?: import('../core/query-params.js').BeforeInterTurnDrain;
+
   // ── Pull-mode model policy（SDK headless 会话） ──
   // 独立辅助请求仍读取回调；query 通过 manager 内绑定的策略执行。
   private _getModelPolicy?: import('@qwen-code/core').GetModelPolicyCallback;
@@ -4267,7 +4606,9 @@ export class Config implements AgentLoopContext {
   ): number | string | undefined {
     if (
       this.getContentGeneratorConfig()?.authType === AuthType.QODER_BROWSER ||
-      this.getContentGeneratorConfig()?.authType === AuthType.QODER_PAT
+      this.getContentGeneratorConfig()?.authType === AuthType.QODER_PAT ||
+      this.getContentGeneratorConfig()?.authType ===
+        AuthType.QODER_SERVICE_ACCOUNT_KEY
     ) {
       return undefined;
     }
@@ -4376,18 +4717,92 @@ export class Config implements AgentLoopContext {
     return this.skillManager;
   }
 
+  getSkillStateRevision(): number {
+    return this.skillStateRefresh.revision;
+  }
+
+  /** Await every accepted input and its publication, never just an older build. */
+  async waitForSkillState(skillName?: string): Promise<void> {
+    if (this.skillStateDisposed)
+      throw new Error('Skill settings session has closed.');
+    const skill = skillName ? this.skillManager.getSkill(skillName) : undefined;
+    if (skill && !usesSkillOverrides(skill)) return;
+    do {
+      while (this.skillInputRefreshes.size) {
+        await Promise.all([...this.skillInputRefreshes]);
+      }
+      await this.skillStateRefresh.wait();
+    } while (this.skillInputRefreshes.size);
+    this.assertSkillStateCurrent(skillName);
+  }
+
+  /** Synchronous check immediately before a Skill-owned side effect starts. */
+  assertSkillStateCurrent(skillName?: string): void {
+    if (this.skillStateDisposed)
+      throw new Error('Skill settings session has closed.');
+    const skill = skillName ? this.skillManager.getSkill(skillName) : undefined;
+    if (skill && !usesSkillOverrides(skill)) return;
+    if (this.skillInputRefreshError) throw this.skillInputRefreshError;
+    if (this.skillInputRefreshes.size) {
+      throw new Error(
+        'Skill settings are still refreshing. Retry after reload_skills completes.',
+      );
+    }
+    this.skillStateRefresh.assertCurrent();
+  }
+
   /**
    * Lazily create the manager; rebuild after a session switch (e.g. /clear)
    * so persistence follows the new session id.
    */
   getGoalManager(): GoalManager {
     if (!this.goalManager || this.goalManager.sessionId !== this._sessionId) {
+      this.goalManager?.dispose();
       this.goalManager = GoalManager.create(
         new GoalStorage(Storage.getProjectStateDir(), this._sessionId),
         this._sessionId,
       );
+      this.goalManager.bindCheckinRuntime(this.goalCheckinRuntime);
     }
     return this.goalManager;
+  }
+
+  bindGoalCheckinRuntime(isBusy: (() => boolean) | undefined): void {
+    this.goalCheckinRuntime =
+      isBusy && this.canRunAsyncRewakeHooks()
+        ? {
+            getTasks: () => this.taskRegistry?.all() ?? [],
+            isBusy,
+            hasPendingInput: (sessionId) =>
+              this.hasGoalCheckinCommand(sessionId, false),
+            hasPendingNotification: (sessionId) =>
+              this.hasGoalCheckinCommand(sessionId, true),
+            enqueue: (sessionId, text) =>
+              enqueuePendingNotification({
+                sessionId,
+                prompt: text,
+                commandMode: 'task-notification',
+                isMeta: true,
+                origin: { kind: 'task-notification' },
+              }),
+          }
+        : undefined;
+    this.goalManager?.bindCheckinRuntime(this.goalCheckinRuntime);
+  }
+
+  noteGoalHumanInput(): void {
+    this.goalManager?.noteHumanInput();
+  }
+
+  private hasGoalCheckinCommand(
+    sessionId: string,
+    notification: boolean,
+  ): boolean {
+    const matches = (cmd: QueuedCommand) =>
+      cmd.targetAgentId === undefined &&
+      (cmd.sessionId === undefined || cmd.sessionId === sessionId) &&
+      (cmd.commandMode === 'task-notification') === notification;
+    return peek(matches) !== undefined || someInFlightDrainCommand(matches);
   }
 
   getSkillVisibilityOverrides(): Record<
@@ -4449,6 +4864,27 @@ export class Config implements AgentLoopContext {
   }
 
   /**
+   * Returns the statically configured tool exclusions (without permission deny rules).
+   */
+  getConfiguredExcludeTools(): readonly string[] | undefined {
+    return this.excludeTools;
+  }
+
+  /**
+   * Replaces the statically configured tool exclusions mid-session.
+   * Only invalidates the tool schema cache when the excluded set changes.
+   */
+  setExcludeTools(tools: readonly string[] | undefined): void {
+    const prev = new Set(this.excludeTools ?? []);
+    const nextList = tools ? [...tools] : undefined;
+    const next = new Set(nextList ?? []);
+    this.excludeTools = nextList;
+    if (prev.size !== next.size || [...next].some((name) => !prev.has(name))) {
+      this.toolRegistry?.invalidateSchemaCache();
+    }
+  }
+
+  /**
    * All the excluded tools from static configuration, loaded extensions, or
    * other sources (like the Policy Engine).
    *
@@ -4459,7 +4895,10 @@ export class Config implements AgentLoopContext {
     allToolNames?: Set<string>,
   ): Set<string> | undefined {
     // Right now this is present for backward compatibility with settings.json exclude
-    const excludeToolsSet = new Set([...(this.excludeTools ?? [])]);
+    const excludeToolsSet = new Set([
+      ...(this.excludeTools ?? []),
+      ...this.extraExcludes,
+    ]);
     // Tool-wide deny rules hide the tool entirely, whichever source wrote them.
     const denyRules = this.permission?.getRules().deny;
     if (denyRules) {
@@ -4541,6 +4980,10 @@ export class Config implements AgentLoopContext {
     return this.diskMcpServers;
   }
 
+  getExplicitMcpServers(): Record<string, MCPServerConfig> {
+    return this.explicitMcpServers;
+  }
+
   /**
    * Runtime-injected MCP servers only (ACP session/new, mcp_set_servers
    * control command). Always returns a (possibly empty) object.
@@ -4594,18 +5037,58 @@ export class Config implements AgentLoopContext {
       : undefined;
   }
 
+  private deferSessionToolsUntilRequest(
+    codeMode: boolean,
+    powerShell: boolean,
+  ): void {
+    let refresh: Promise<void> | undefined;
+    this.preparePendingSessionTools = async (signal, phase, readiness) => {
+      signal?.throwIfAborted();
+      if (!refresh) {
+        try {
+          readiness ??= await ensureConfigReadyForRequest({ signal });
+        } catch (error) {
+          signal?.throwIfAborted();
+          runLogger.warn('[Config] Failed to resolve pending tool policy', {
+            error: getErrorMessage(error),
+          });
+        }
+        const qcsAvailable =
+          readiness !== undefined && hasToolConfig(readiness);
+        const noQcsIdentityAfterAuth =
+          phase === 'authenticated' && readiness?.status === 'skipped';
+        if (
+          this.preparePendingSessionTools &&
+          (qcsAvailable || noQcsIdentityAfterAuth || phase === 'request')
+        ) {
+          // Once authenticated without a QCS identity or at the first request, fall back to local overrides.
+          refresh ??= this.refreshAuthenticatedTools(
+            codeMode ? getCodeModeFeatureConfig(qcsAvailable) : undefined,
+            powerShell && qcsAvailable,
+          ).then(
+            () => {
+              this.preparePendingSessionTools = undefined;
+            },
+            (error: unknown) => {
+              refresh = undefined;
+              throw error;
+            },
+          );
+        }
+      }
+      // The session owns the refresh. Cancelling one waiter must not cancel another.
+      if (refresh) await raceWithAbortSignal(refresh, signal);
+    };
+  }
+
   /** Visible for testing / runtime override. */
   setMcpLazyLoad(value: boolean): void {
     this.mcpLazyLoad = value;
-    this.mcpClientManager?.setLazyMode(value);
+    this.sessionMcpManager?.setLazyMode(value);
   }
 
-  getMcpEnablementCallbacks(): McpEnablementCallbacks | undefined {
-    return this.mcpEnablementCallbacks;
-  }
-
-  getMcpClientManager(): SessionMcpManager | undefined {
-    return this.mcpClientManager;
+  getSessionMcpManager(): SessionMcpManager | undefined {
+    return this.sessionMcpManager;
   }
 
   /** Session-level elicitation service; only session-owned servers receive it. */
@@ -4614,8 +5097,8 @@ export class Config implements AgentLoopContext {
       this.elicitationHost = new McpElicitationHost({
         getHookSystem: () => this.getHookSystem(),
         emitDiagnostic: (severity, message, error, serverName) => {
-          if (this.mcpClientManager) {
-            this.mcpClientManager.emitDiagnostic(
+          if (this.sessionMcpManager) {
+            this.sessionMcpManager.emitDiagnostic(
               severity,
               message,
               error,
@@ -4628,11 +5111,6 @@ export class Config implements AgentLoopContext {
       });
     }
     return this.elicitationHost;
-  }
-
-  /** Alias for the session MCP manager (new-architecture naming). */
-  getSessionMcpManager(): SessionMcpManager | undefined {
-    return this.mcpClientManager;
   }
 
   /** Process-level pool borrowed by nested session configs (ACP). */
@@ -4656,9 +5134,17 @@ export class Config implements AgentLoopContext {
 
   // ── McpSessionContext (consumed by SessionMcpManager) ────────────────────
 
-  mcpToolListChange(): void {
-    this.applyMcpToolRegistration();
-    void this.refreshMcpContext();
+  mcpToolListChange(declaredToolsChanged?: boolean): void {
+    const registrationChanged = this.applyMcpToolRegistration();
+    const isProtectedByLatch =
+      this.sessionMcpManager?.hasDeclaredMcpLatch?.() ??
+      this.sessionMcpManager?.isDeclaredMcpToolsLatched();
+    const shouldRefreshContext = isProtectedByLatch
+      ? Boolean(declaredToolsChanged)
+      : registrationChanged || Boolean(declaredToolsChanged);
+    if (shouldRefreshContext) {
+      void this.refreshMcpContext();
+    }
   }
 
   registerLazyMetaTools(registry: ToolRegistry): void {
@@ -4668,22 +5154,21 @@ export class Config implements AgentLoopContext {
   isServerEnabled(name: string): boolean {
     const managed = this.getManagedMcpServer(name);
     if (managed) return isManagedMcpEnabled(managed);
-    const callbacks = this.getMcpEnablementCallbacks();
-    if (callbacks?.isSessionDisabled?.(name)) return false;
     const config = this.getMcpServers()?.[name];
     if (config?.disabled && config.scope !== 'dynamic') return false;
     return true;
   }
 
   getMcpServerDenyMessage(serverName: string): string | undefined {
-    return this.mcpClientManager?.getMcpServerDenyMessage(serverName);
+    return this.sessionMcpManager?.getMcpServerDenyMessage(serverName);
   }
 
   /** Registers exactly the set the session manager says is injectable. */
-  private applyMcpToolRegistration(): void {
-    const plan = this.mcpClientManager?.getInjectedMcpTools();
-    if (!plan) return;
+  private applyMcpToolRegistration(): boolean {
+    const plan = this.sessionMcpManager?.getInjectedMcpTools();
+    if (!plan) return false;
 
+    let changed = false;
     const nextByServer = new Map<string, Set<string>>();
     for (const entry of plan.tools) {
       let set = nextByServer.get(entry.serverName);
@@ -4695,20 +5180,33 @@ export class Config implements AgentLoopContext {
       // A rediscovered tool can keep its name but carry a new definition.
       if (this._toolRegistry.getKnownTool(entry.qualifiedName) !== entry.tool) {
         this._toolRegistry.registerTool(entry.tool);
+        changed = true;
       }
     }
     for (const [serverName, previous] of this.registeredMcpTools) {
       const next = nextByServer.get(serverName) ?? new Set<string>();
       for (const name of previous) {
-        if (!next.has(name)) this._toolRegistry.unregisterTool(name);
+        if (!next.has(name)) {
+          this._toolRegistry.unregisterTool(name);
+          changed = true;
+        }
       }
     }
     this.registeredMcpTools = nextByServer;
 
     if (plan.includeMetaTools) {
+      const hadMetaTools = Boolean(
+        this._toolRegistry.getKnownTool(MCP_CALL_TOOL_NAME),
+      );
       this.registerLazyMetaTools(this._toolRegistry);
+      if (!hadMetaTools && this._toolRegistry.getKnownTool(MCP_CALL_TOOL_NAME)) {
+        changed = true;
+      }
     }
-    this._toolRegistry.sortTools();
+    if (changed) {
+      this._toolRegistry.sortTools();
+    }
+    return changed;
   }
 
   getAllowedMcpServers(): string[] | undefined {
@@ -4735,6 +5233,10 @@ export class Config implements AgentLoopContext {
    */
   setDiskMcpServers(mcpServers: Record<string, MCPServerConfig>): void {
     this.diskMcpServers = mcpServers;
+  }
+
+  setExplicitMcpServers(mcpServers: Record<string, MCPServerConfig>): void {
+    this.explicitMcpServers = mcpServers;
   }
 
   /**
@@ -4767,7 +5269,7 @@ export class Config implements AgentLoopContext {
   }
 
   /**
-   * Refreshes the MCP context, including memory, tools, and system instructions.
+   * Refreshes tools and system instructions after an MCP change.
    */
   async refreshMcpContext(): Promise<void> {
     const sessionId = this.getSessionId();
@@ -4777,11 +5279,6 @@ export class Config implements AgentLoopContext {
       phase: 'mcp_context.refresh',
     });
     try {
-      if (this.memoryContextManager) {
-        await this.memoryContextManager.refresh('session_start', {
-          notifyAgentsMdSizeWarning: false,
-        });
-      }
       await this.refreshSessionToolsAndPromptIfInitialized();
       emitSessionPhaseFinished({
         sessionId,
@@ -4846,6 +5343,10 @@ export class Config implements AgentLoopContext {
     return this.memoryContextManager;
   }
 
+  getContextUsageService(): ContextUsageService {
+    return (this.contextUsageService ??= new ContextUsageService());
+  }
+
   configureSdkMemory(params: {
     active: boolean;
     generationEnabled: boolean;
@@ -4885,10 +5386,21 @@ export class Config implements AgentLoopContext {
 
   setSdkMemoryContext(context: Record<string, string> | undefined): void {
     this.sdkMemoryContext = context;
+    this.sdkMemoryContextUsageEntries = [];
   }
 
   getSdkMemoryContext(): Record<string, string> | undefined {
     return this.sdkMemoryContext;
+  }
+
+  setSdkMemoryContextUsageEntries(entries: readonly ContextMemoryEntry[]): void {
+    this.sdkMemoryContextUsageEntries = Object.freeze(
+      entries.map((entry) => Object.freeze({ ...entry })),
+    );
+  }
+
+  getSdkMemoryContextUsageEntries(): readonly ContextMemoryEntry[] {
+    return this.sdkMemoryContextUsageEntries;
   }
 
   shouldSuppressNativeAutoMemoryForSdk(): boolean {
@@ -5144,7 +5656,18 @@ export class Config implements AgentLoopContext {
    * - Rebuilds session tools (plan mode has a different tool set)
    * - Rebuilds system instructions (plan mode uses specialized prompts)
    */
-  notifyPlanStateChanged(): void {
+  notifyPlanStateChanged(trigger: PlanModeChangeTrigger = 'unknown'): void {
+    const isActive = this.planStateManager.isActive;
+    if (isActive !== this.lastNotifiedPlanState) {
+      publishQueryFact(
+        EVENT_NAMES.PLAN_MODE_CHANGED,
+        { direction: isActive ? 'enter' : 'exit' },
+        this,
+      );
+
+      this.lastNotifiedPlanState = isActive;
+    }
+
     // Persist plan state into the active goal (for resume after restart)
     this.getGoalManager().syncPlanState(this.planStateManager.isActive);
     // Emit event so subscribers (query-engine, TUI) can react
@@ -5196,7 +5719,7 @@ export class Config implements AgentLoopContext {
 
   setPermissionMode(
     mode: PermissionMode,
-    changeContext: PermissionModeChangeContext = {},
+    telemetryContext: PermissionModeChangeTelemetryContext = {},
   ): void {
     const restriction = this.getLocalPermissionModeRestriction(mode);
     if (restriction !== undefined) {
@@ -5206,10 +5729,11 @@ export class Config implements AgentLoopContext {
     if (currentMode !== mode) {
       runLogger.log(
         `[permission-mode] ${currentMode} → ${mode}` +
-          (changeContext.trigger
-            ? ` trigger=${changeContext.trigger}`
+          (telemetryContext.trigger
+            ? ` trigger=${telemetryContext.trigger}`
             : ''),
       );
+      this.logCurrentModeDuration(currentMode);
     }
 
     // Plan lifecycle is managed by planStateManager + notifyPlanStateChanged().
@@ -5219,7 +5743,7 @@ export class Config implements AgentLoopContext {
     // (Shift+Tab, SDK/RC control_request, goal orchestration) is covered.
     if (isPlanStateBlockedByMode(mode) && this.planStateManager.isActive) {
       this.planStateManager.exit();
-      this.notifyPlanStateChanged();
+      this.notifyPlanStateChanged('permission_mode_conflict');
       coreEvents.emitFeedback('warning', PLAN_MODE_FORCE_EXITED_MESSAGE);
     }
 
@@ -5261,11 +5785,23 @@ export class Config implements AgentLoopContext {
         mode,
         currentMode,
       );
+
     }
   }
 
-  getUsageStatisticsEnabled(): boolean {
-    return this.usageStatisticsEnabled;
+  /**
+   * Logs the duration of the current permission mode.
+   */
+  logCurrentModeDuration(mode: PermissionMode): void {
+    const now = performance.now();
+    const duration = now - this.lastModeSwitchTime;
+    if (duration > 0) {
+      runLogger.debug('[permission-mode] duration', {
+        mode,
+        duration_ms: duration,
+      });
+    }
+    this.lastModeSwitchTime = now;
   }
 
   isYoloModeDisabled(): boolean {
@@ -5427,6 +5963,10 @@ export class Config implements AgentLoopContext {
     return this.fileCheckpointing;
   }
 
+  isDeleteToolEnabled(): boolean {
+    return this.deleteToolEnabled;
+  }
+
   private businessType?: string;
 
   setBusinessType(type: string | undefined): void {
@@ -5548,6 +6088,11 @@ export class Config implements AgentLoopContext {
       if (!(await this.setModel(entry.key, true))) return;
     }
     this.lastAppliedSavedModel = nextSavedModel;
+  }
+
+  /** Returns the live custom provider settings record, if configured. */
+  getCustomProviderSettings(): Record<string, unknown> | undefined {
+    return this.getCustomProviderSettingsRecord();
   }
 
   private getCustomProviderSettingsRecord():
@@ -5866,6 +6411,10 @@ export class Config implements AgentLoopContext {
     return this.fileDiscoveryService;
   }
 
+  getUsageStatisticsEnabled(): boolean {
+    return this.usageStatisticsEnabled;
+  }
+
   getAcpMode(): boolean {
     return this.acpMode;
   }
@@ -5911,11 +6460,17 @@ export class Config implements AgentLoopContext {
     return this._plugins.filter((p) => p.enabled !== false);
   }
 
+  /** MCP-only contributions must not enable duplicate commands, agents or hooks. */
+  getEnabledMcpPlugins(): LoadedPlugin[] {
+    return [...this.getEnabledPlugins(), ...this.additionalMcpPlugins];
+  }
+
   /**
    * Replace the loaded plugins array at runtime (used by reload).
    */
   setPlugins(plugins: LoadedPlugin[]): void {
     this._plugins = plugins;
+    this.additionalMcpPlugins = [];
   }
 
   getPluginErrors(): PluginError[] {
@@ -6141,7 +6696,7 @@ export class Config implements AgentLoopContext {
     // its own TrustChanged listener; MCP, hooks, and skills are
     // reloaded directly here since Config owns them.
     if (isTrusted) {
-      this.mcpClientManager?.initialize()?.catch((e) => {
+      this.sessionMcpManager?.initialize()?.catch((e) => {
         runLogger.error(
           '[Config] Failed to start MCP servers after trust change:',
           e,
@@ -6434,6 +6989,7 @@ export class Config implements AgentLoopContext {
         },
         onChange: (source) => {
           if (this.settingsWatchDisposed) return;
+
           void this.reloadAfterExternalSettingsChange(source);
         },
       })
@@ -6479,7 +7035,7 @@ export class Config implements AgentLoopContext {
 
     const results = await Promise.allSettled([
       this.reloadHooks('settings-event'),
-      this.reloadSkills(),
+      this.reloadSkills('settings-event'),
     ]);
     const labels = ['hooks', 'skills'];
     for (const [index, result] of results.entries()) {
@@ -6495,30 +7051,47 @@ export class Config implements AgentLoopContext {
     }
   }
 
-  /**
-   * Reloads skills by re-discovering them from extensions and local directories.
-   * Uses a coalescing guard: at most one reload runs at a time, and concurrent
-   * requests are coalesced into a single follow-up reload.
-   */
-  async reloadSkills(): Promise<void> {
-    if (!this.skillsSupport) {
-      return;
-    }
-
-    if (this.resourceProject) {
-      const views = this.getOrCreateResourceViews();
-      await views.ready;
-      // Refresh the project scope silently first, then reload user with
-      // notify: the user resource is process-shared, so its notification
-      // reaches every workspace's session exactly once and each listener
-      // already reads the freshest project view.
-      await views.project.project.reloadSkills({ notify: false });
-      await views.user.reloadSkills({ notify: true });
-      // Notify every sharing session; a subscriber failure rejects this reload.
-      return;
-    }
-
-    await this.reloadSkillsFromResourceSnapshot();
+  /** Re-read inputs, then wait for a publication that includes this request. */
+  reloadSkills(source: 'manual' | 'settings-event' = 'manual'): Promise<void> {
+    if (!this.skillsSupport) return Promise.resolve();
+    const generation = ++this.skillInputRefreshGeneration;
+    const input = Promise.resolve()
+      .then(async () => {
+        if (this.skillStateDisposed)
+          throw new Error('Skill settings session has closed.');
+        if (source === 'manual') {
+          this.onSettingsCacheInvalidate?.();
+          if (this.onManualSettingsReload)
+            this.onManualSettingsReload({ rejectInvalid: true });
+          else this.loadedSettings.reload({ rejectInvalid: true });
+        }
+        if (this.resourceProject) {
+          const views = this.getOrCreateResourceViews();
+          await views.ready;
+          await views.project.project.reloadSkills({ notify: false });
+          // The shared user notification also refreshes other subscribed sessions.
+          await views.user.reloadSkills({ notify: true });
+        } else {
+          await this.reloadSkillsFromResourceSnapshot();
+        }
+        await this.skillStateRefresh.wait();
+        if (generation === this.skillInputRefreshGeneration)
+          this.skillInputRefreshError = undefined;
+      })
+      .catch((error) => {
+        if (generation === this.skillInputRefreshGeneration) {
+          this.skillInputRefreshError =
+            error instanceof Error ? error : new Error(String(error));
+        }
+        throw error;
+      });
+    this.skillInputRefreshes.add(input);
+    // Cleanup handlers must not create an unobserved rejected promise.
+    void input.then(
+      () => this.skillInputRefreshes.delete(input),
+      () => this.skillInputRefreshes.delete(input),
+    );
+    return input;
   }
 
   /**
@@ -6526,68 +7099,107 @@ export class Config implements AgentLoopContext {
    * resource Skill snapshot. Resource-owned file changes enter here after the
    * scoped resources have already refreshed their snapshots.
    */
-  private async reloadSkillsFromResourceSnapshot(): Promise<void> {
-    if (!this.skillsSupport) {
-      return;
-    }
-
-    // If a reload is already in flight, mark that we need another round and wait
-    if (this.reloadSkillsInFlight) {
-      this.reloadSkillsPendingAfter = true;
-      await this.reloadSkillsInFlight;
-      return;
-    }
-
-    do {
-      this.reloadSkillsPendingAfter = false;
-      this.reloadSkillsInFlight = this.doReloadSkills();
-      try {
-        await this.reloadSkillsInFlight;
-      } finally {
-        this.reloadSkillsInFlight = null;
-      }
-    } while (this.reloadSkillsPendingAfter);
+  private reloadSkillsFromResourceSnapshot(): Promise<void> {
+    if (!this.skillsSupport) return Promise.resolve();
+    return this.skillStateRefresh.request();
   }
 
-  /**
-   * Actual reload implementation, extracted for the coalescing guard.
-   */
-  private async doReloadSkills(): Promise<void> {
-    await this.readManagedSkills();
-    if (this.onReload) {
-      const refreshed = await this.onReload();
-      this.disabledSkills = refreshed.disabledSkills ?? [];
-      this.getSkillManager().setAdminSettings(
-        refreshed.adminSkillsEnabled ?? this.adminSkillsEnabled,
-      );
-    }
-
-    this.getSkillManager().setDisableBuiltinSkills(this.disableBuiltinSkills);
-    this.getSkillManager().setEnabledBuiltinSkills(this.enableBuiltinSkills);
-
-    if (this.getSkillManager().isAdminEnabled()) {
-      await this.getSkillManager().discoverSkills({
+  /** Build in isolation; publication cannot yield or expose a partial manager. */
+  private async buildSkillState(): Promise<() => void> {
+    const refreshed = await this.onReload?.();
+    const layers = structuredClone(
+      this.readSkillOverrideLayers?.() ??
+        refreshed?.skillOverrideLayers ??
+        this.skillOverrideLayers,
+    );
+    const resource = this.skillResourceSnapshot;
+    const managedSnapshot = this.managedResourcesProvider
+      ? await this.readManagedSkillsSnapshot({
+          isRefresh: this.skillStateRefresh.revision > 0,
+        })
+      : {
+          skills: this.managedSkills,
+          generation: this.managedSkillIdentityGeneration,
+        };
+    const managed = managedSnapshot.skills;
+    const candidate = this.skillManager.forkForReload();
+    candidate.setAdminSettings(
+      refreshed?.adminSkillsEnabled ?? this.adminSkillsEnabled,
+    );
+    candidate.setDisableBuiltinSkills(this.disableBuiltinSkills);
+    candidate.setEnabledBuiltinSkills(this.enableBuiltinSkills);
+    candidate.setSkillOverrideLayers(layers);
+    if (candidate.isAdminEnabled()) {
+      await candidate.discoverSkills({
         allowedSources: this.allowedAgentSources,
         plugins: this.getEnabledPlugins(),
         emitToFeed: false,
-        resourceSkills: this.skillResourceSnapshot?.skills ?? [],
-        managedSkills: this.managedSkills,
-        resourceSkillLoadErrors: this.skillResourceSnapshot?.loadErrors ?? [],
+        resourceSkills: resource?.skills ?? [],
+        managedSkills: managed,
+        resourceSkillLoadErrors: resource?.loadErrors ?? [],
         config: this,
       });
-      this.getSkillManager().setDisabledSkills(this.disabledSkills);
-      this.getSkillManager().setSkillVisibilityOverrides(
-        this.skillVisibilityOverrides,
-      );
-
-      // ActivateSkillTool is intentionally kept registered with its static
-      // schema. Skill availability is refreshed through SkillManager and the
-      // skill-list attachment, without mutating the request tool table.
     } else {
-      this.getSkillManager().clearSkills();
+      candidate.clearSkills();
     }
-
-    this.notifySkillsChanged();
+    if (
+      this.managedResourcesProvider &&
+      managedSnapshot.generation !==
+        this.managedResourcesProvider.getIdentityGeneration?.()
+    ) {
+      throw Object.assign(new Error('Enterprise identity changed.'), {
+        code: 'IDENTITY_CHANGED',
+      });
+    }
+    return () => {
+      if (
+        this.managedResourcesProvider &&
+        managedSnapshot.generation !==
+          this.managedResourcesProvider.getIdentityGeneration?.()
+      ) {
+        throw Object.assign(new Error('Enterprise identity changed.'), {
+          code: 'IDENTITY_CHANGED',
+        });
+      }
+      const previous = this.skillManager.getAllSkills();
+      this.skillManager.adoptSnapshot(candidate);
+      this.managedSkills = [...managed];
+      this.managedSkillIdentityGeneration = managedSnapshot.generation;
+      this.skillOverrideLayers = layers;
+      this.skillVisibilityOverrides = Object.assign(
+        {},
+        layers.user,
+        layers.project,
+        layers.local,
+        layers.flag,
+        layers.policy,
+      );
+      if (this.hookSystem) {
+        for (const skill of previous) {
+          if (!usesSkillOverrides(skill)) continue;
+          const current = this.skillManager.getSkill(skill.name);
+          if (
+            !candidate.isAdminEnabled() ||
+            !current ||
+            current.source !== skill.source ||
+            current.location !== skill.location ||
+            !isDeepStrictEqual(current.hooks, skill.hooks) ||
+            this.skillManager.getSkillState(current).state === 'off'
+          ) {
+            clearFrontmatterHooks(this.hookSystem, `skill:${skill.name}`);
+            clearFrontmatterHooks(this.hookSystem, `skill:${skill.name}:fork`);
+          }
+        }
+      }
+      // Listener failures must not roll an accepted snapshot back to old on.
+      try {
+        this.notifySkillsChanged();
+      } catch (error) {
+        runLogger.error(
+          `[Config] Skill publication notification failed: ${getErrorMessage(error)}`,
+        );
+      }
+    };
   }
 
   /**
@@ -6748,6 +7360,11 @@ export class Config implements AgentLoopContext {
 
   getLanguage(): string | undefined {
     return this.language;
+  }
+
+  /** Changes the reply language mid-session, effective from the next request. */
+  setLanguage(language: string | undefined): void {
+    this.language = normalizeLanguage(language);
   }
 
   /**
@@ -6971,7 +7588,7 @@ export class Config implements AgentLoopContext {
   ): number {
     return Math.min(
       // Estimate remaining context window in characters (1 token ~= 4 chars).
-      4 * (contextWindow - sessionStatsService.getLastPromptTokenCount()),
+      4 * (contextWindow - uiTelemetryService.getLastPromptTokenCount()),
       this.truncateToolOutputThreshold,
     );
   }
@@ -6998,24 +7615,115 @@ export class Config implements AgentLoopContext {
     return this.agentSessionNoninteractiveEnabled;
   }
 
-  private resolveShellCapabilities(): Promise<ShellCapabilitySnapshot> {
-    return (this.shellCapabilities ??= resolveShellCapabilitySnapshot().then(
-      async (snapshot) => {
-        this.powerShellRuntime = snapshot.exposePowerShell
-          ? await getPowerShellRuntime()
-          : null;
-        if (snapshot.exposePowerShell && !this.powerShellRuntime) {
-          snapshot.exposePowerShell = false;
-          snapshot.exposeBash = true;
-          snapshot.defaultShell = 'bash';
-          runLogger.warn(
-            '[PowerShellTool] PowerShell runtime unavailable; keeping the existing Bash preparation and execution path.',
-          );
+  private initializeSessionToolPolicy(): Promise<void> {
+    return (this.initialToolPolicy ??= this.resolveInitialToolPolicy());
+  }
+
+  private async resolveInitialToolPolicy(): Promise<void> {
+    const mode = this.getSetting('codeMode');
+    const supported = isCodeModeSupported();
+    if (!supported && resolveCodeModeExposure(mode)) {
+      runLogger.warn(
+        `CodeMode is unsupported on this runtime (${process.platform}-${process.arch}); registration skipped`,
+      );
+    }
+    const envOverride = getCodeModeEnvironmentOverride();
+    const localCodeMode =
+      supported &&
+      envOverride === true &&
+      Boolean(resolveCodeModeExposure(mode));
+    const codeMode =
+      supported &&
+      !localCodeMode &&
+      envOverride !== false &&
+      Boolean(resolveCodeModeExposure(mode, 'on'));
+    const powerShell = usesPowerShellToolQcs();
+    this.codeModeFeatureConfig = localCodeMode
+      ? getCodeModeFeatureConfig(false)
+      : { enabled: false, defaultMode: 'off' };
+    let qcsAvailable = true;
+    if (codeMode || powerShell) {
+      try {
+        const readiness = await ensureConfigReadyForRequest();
+        qcsAvailable = hasToolConfig(readiness);
+      } catch (error) {
+        qcsAvailable = false;
+        runLogger.warn('[Config] Failed to load initial tool policy', {
+          error: getErrorMessage(error),
+        });
+      }
+      if (!qcsAvailable) {
+        this.deferSessionToolsUntilRequest(codeMode, powerShell);
+      } else if (codeMode) {
+        this.codeModeFeatureConfig = getCodeModeFeatureConfig();
+      }
+    }
+    await this.resolveShellCapabilities(qcsAvailable);
+  }
+
+  private async resolveShellCapabilities(qcsAvailable: boolean): Promise<void> {
+    const snapshot = await resolveShellCapabilitySnapshot(qcsAvailable);
+    this.powerShellRuntime = snapshot.exposePowerShell
+      ? await getPowerShellRuntime()
+      : null;
+    if (snapshot.exposePowerShell && !this.powerShellRuntime) {
+      snapshot.exposePowerShell = false;
+      snapshot.exposeBash = true;
+      snapshot.defaultShell = 'bash';
+      runLogger.warn(
+        '[PowerShellTool] PowerShell runtime unavailable; using Bash.',
+      );
+    }
+    this.shellCapabilitySnapshot = snapshot;
+  }
+
+  private async createCodeModeTools(): Promise<AnyDeclarativeTool[]> {
+    if (!this.getCodeModeExposure()) return [];
+    // oxlint-disable-next-line no-restricted-imports -- the one lazy entry point to CodeMode
+    const { CodeModeTool, CodeModeWaitTool } = await import(
+      '../tools/code-mode.js'
+    );
+    return [new CodeModeTool(this), new CodeModeWaitTool(this)];
+  }
+
+  private async refreshAuthenticatedTools(
+    codeMode: CodeModeFeatureConfig | undefined,
+    powerShell: boolean,
+  ): Promise<void> {
+    if (codeMode) this.codeModeFeatureConfig = codeMode;
+    const added = codeMode ? await this.createCodeModeTools() : [];
+    const enableCodeMode = added.length > 0;
+    if (powerShell) await this.resolveShellCapabilities(true);
+    if (!this.preparePendingSessionTools) return; // disposed during the probes
+    if (powerShell && this.powerShellRuntime) {
+      added.push(new PowerShellTool(this, this.powerShellRuntime.edition));
+      // Before login Windows exposes Bash as its fallback, even without Git Bash.
+      if (!this.shellCapabilitySnapshot.exposeBash) {
+        for (const name of [
+          SHELL_TOOL_NAME,
+          MONITOR_TOOL_NAME,
+          ...BASH_PTY_TOOL_NAMES,
+        ]) {
+          this._toolRegistry.unregisterTool(name);
         }
-        this.shellCapabilitySnapshot = snapshot;
-        return snapshot;
-      },
-    ));
+      }
+    }
+    if (!added.length) return;
+    for (const tool of added) this._toolRegistry.registerTool(tool);
+    if (this.sessionAgentDefinition?.kind === 'local') {
+      this.applySessionAgentToolRestrictions(
+        this.sessionAgentDefinition,
+        added.map((tool) => tool.name),
+      );
+    }
+    if (enableCodeMode) this.sessionMcpManager?.syncLazyMode();
+    if (powerShell && this.getDefaultShellToolName() === 'PowerShell') {
+      // Bundled skills captured the provisional Bash default during discovery.
+      await this.initialSkillsInitializationPromise;
+      if (!this.preparePendingSessionTools) return;
+      await this.reloadSkillsFromResourceSnapshot();
+    }
+    await this.refreshSessionToolsAndPromptIfInitialized();
   }
 
   getDefaultShellToolName(): 'Bash' | 'PowerShell' {
@@ -7026,7 +7734,8 @@ export class Config implements AgentLoopContext {
 
   async createToolRegistry(): Promise<ToolRegistry> {
     const registry = new ToolRegistry(this, /* isMainRegistry= */ true);
-    const shellCapabilities = await this.resolveShellCapabilities();
+    await this.initializeSessionToolPolicy();
+    const shellCapabilities = this.shellCapabilitySnapshot;
     const powerShellRuntime = this.powerShellRuntime;
 
     // Register all tools unconditionally — the previous `maybeRegister`
@@ -7041,40 +7750,11 @@ export class Config implements AgentLoopContext {
     registry.registerTool(new EditTool(this));
     registry.registerTool(new NotebookEditTool(this));
     registry.registerTool(new WriteFileTool(this));
-    const codeModeSettings = this.getSetting('codeMode');
-    if (!isCodeModeSupported()) {
-      if (resolveCodeModeExposure(codeModeSettings))
-        runLogger.warn(
-          `CodeMode is unsupported on this runtime (${process.platform}-${process.arch}); registration skipped`,
-        );
-    } else {
-      if (this.codeModeFeatureConfig === undefined) {
-        this.codeModeFeatureConfig = { enabled: false, defaultMode: 'off' };
-        // An omitted local mode may be enabled by the remote default. Only an
-        // explicit local off (or invalid mode) can skip waiting for that default.
-        if (resolveCodeModeExposure(codeModeSettings, 'on')) {
-          try {
-            // Interactive startup prewarms QCS without awaiting it. Resolve the
-            // current identity's initial configuration before fixing tool exposure.
-            await ensureConfigReadyForRequest();
-            this.codeModeFeatureConfig = getCodeModeFeatureConfig();
-          } catch (error) {
-            runLogger.warn(
-              '[CodeMode] Failed to load feature gate; registration skipped',
-              { error: getErrorMessage(error) },
-            );
-          }
-        }
-      }
-      if (this.getCodeModeExposure()) {
-        // oxlint-disable-next-line no-restricted-imports -- the one lazy entry point to CodeMode
-        const { CodeModeTool, CodeModeWaitTool } = await import(
-          '../tools/code-mode.js'
-        );
-        registry.registerTool(new CodeModeTool(this));
-        registry.registerTool(new CodeModeWaitTool(this));
-      }
+    if (this.isDeleteToolEnabled()) {
+      registry.registerTool(new DeleteFileTool(this));
     }
+    for (const tool of await this.createCodeModeTools())
+      registry.registerTool(tool);
     registry.registerTool(new WebFetchTool(this));
     if (shellCapabilities.exposeBash) {
       registry.registerTool(new ShellTool(this));
@@ -7140,7 +7820,9 @@ export class Config implements AgentLoopContext {
     registry.registerTool(new CreateGoalTool(this));
     registry.registerTool(new UpdateGoalTool(this));
 
-    registry.registerTool(new WorkflowTool(this));
+    if (resolveWorkflowsEnabled()) {
+      registry.registerTool(new WorkflowTool(this));
+    }
     // Register Subagents as Tools
     this.registerSubAgentTools(registry);
 
@@ -7273,6 +7955,42 @@ export class Config implements AgentLoopContext {
   }
 
   /**
+   * 会话切换（/clear、/new）时重建会话级 Plan 状态。
+   *
+   * Config 会跨会话复用；已批准计划路径和 PlanStateManager 里的会话标记都属于
+   * 旧会话，不清空的话新会话的自动压缩会把旧计划重新注入。整实例重建而不是
+   * 逐字段清零，避免 PlanStateManager 新增会话字段时漏重置；环境级配置由
+   * createPlanStateManager 重新应用。
+   *
+   * 这里不广播 PlanStateChanged：新会话没有“退出计划”这件事，广播会让首轮
+   * 附件上下文误带 plan_mode_exit。
+   */
+  resetPlanSession(): void {
+    this._planStateManager = this.createPlanStateManager();
+    this.approvedPlanPath = undefined;
+    // 通知去重状态必须同步，否则新会话首次 enter() 会因状态未变化而丢事件。
+    this.lastNotifiedPlanState = false;
+  }
+
+  /** PlanStateManager 的进程级配置（env 开关）在每次重建时重放。 */
+  private createPlanStateManager(): PlanStateManager {
+    const manager = new PlanStateManager();
+    if (process.env[ENV_PLAN_MODE_INTERVIEW_PHASE] === 'true') {
+      manager.enableInterviewPhase();
+    }
+    const phase4Variant = process.env[ENV_PLAN_PHASE4_VARIANT];
+    if (
+      phase4Variant &&
+      ['control', 'trim', 'cut', 'cap'].includes(phase4Variant)
+    ) {
+      manager.setPhase4Variant(
+        phase4Variant as import('../plan/planStateManager.js').PlanPhase4Variant,
+      );
+    }
+    return manager;
+  }
+
+  /**
    * 会话权限对象在会话装配提供 manager 时存在。启动规则、目录、模式全部来自
    * 本对象自己的状态；initialize 时创建一次，重建会话时再创建。
    */
@@ -7343,8 +8061,8 @@ export class Config implements AgentLoopContext {
         ],
       },
       skill: this.getSkillManager(),
-      // /new、/clear 会重建会话权限对象；首个构造早于 mcpClientManager 创建，由 initialize 补注入。
-      sessionMcpManager: this.mcpClientManager,
+      // /new、/clear 会重建会话权限对象；首个构造早于 sessionMcpManager 创建，由 initialize 补注入。
+      sessionMcpManager: this.sessionMcpManager,
       getMcpServerPermissionAliases: (name) =>
         this.getMcpServerPermissionAliases(name),
       permissionSettings: {
@@ -7614,7 +8332,17 @@ export class Config implements AgentLoopContext {
    * Disposes of resources and removes event listeners.
    */
   async dispose(): Promise<void> {
+    this.unsubscribeLanguageSettings();
+    this.bindGoalCheckinRuntime(undefined);
+    this.goalManager?.dispose();
+    this.skillStateDisposed = true;
+    this.skillStateRefresh.dispose();
+    this.skillSettingsUnsubscribe?.();
+    this.skillSettingsUnsubscribe = undefined;
+    this.modelSelectionController?.abort();
     this.prepareMainModelRequest = undefined;
+    this.beforeInterTurnDrain = undefined;
+    this.preparePendingSessionTools = undefined;
     this.disposeToolExecution();
     try {
       await releaseConfigWorktreeOwnership(this);
@@ -7656,6 +8384,7 @@ export class Config implements AgentLoopContext {
     this.hookSystem?.dispose();
     this.customProvidersDisposed = true;
     this.customProviderAccess.invalidate();
+    this.logCurrentModeDuration(this.getPermissionMode());
     // 只释放 manager 自建的项目实例与锚点，外部 provider 的生命周期由 framework 管理。
     await this.modelProviderManager.stop();
     // Provider API keys live only in the per-Config in-memory registry. Clear
@@ -7668,6 +8397,7 @@ export class Config implements AgentLoopContext {
     for (const unsubscribe of this.skillResourceUnsubscribes.splice(0)) {
       unsubscribe();
     }
+    clearTaskOutputDir(this.getSessionId());
     const resourceViews = this.resourceViews;
     this.resourceViews = undefined;
     if (resourceViews) await resourceViews.release();
@@ -7682,11 +8412,12 @@ export class Config implements AgentLoopContext {
     }
     this.settingsUnwatch?.();
     this.settingsUnwatch = undefined;
-    if (this.mcpClientManager) {
-      await this.mcpClientManager.dispose();
+    if (this.sessionMcpManager) {
+      await this.sessionMcpManager.dispose();
     }
     await this.transcriptStore.close();
     // Release per-session section cache to prevent long-running process memory leaks.
     this._promptAssembler?.clearCache();
+    sessionLogger.closeSession(this.getSessionId());
   }
 }

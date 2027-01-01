@@ -11,7 +11,7 @@ import { useConfig, useModel } from '../contexts/ConfigContext.js';
 import { Text, Box } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { BaseTabDialog } from './shared/BaseTabDialog.js';
-import type { SessionStats } from '@qwen-code/core';
+import type { SessionMetrics } from '@qwen-code/core';
 import {
   BRAND_CLI_NAME,
   boundPeerIdentity,
@@ -30,8 +30,8 @@ interface UsageStatusPanelProps {
   sessionStartTime?: Date;
   /** Session ID (UUID) */
   sessionId?: string;
-  /** Session stats for duration/code change stats */
-  sessionStats?: SessionStats;
+  /** Session metrics for duration/code change stats */
+  sessionMetrics?: SessionMetrics;
   /** CLI version string */
   cliVersion?: string;
   /** Callback to close this panel */
@@ -46,19 +46,19 @@ function formatSecondsFixed(ms: number): string {
 /** Session rows of the Usage tab: API time, wall time and code changes. */
 export function buildSessionUsageRows({
   sessionStartTime,
-  sessionStats,
+  sessionMetrics,
 }: {
   sessionStartTime?: Date;
-  sessionStats?: SessionStats;
+  sessionMetrics?: SessionMetrics;
 }): UsageStatusRow[] {
   // Total Duration (API) — sum of all model API latency
-  const totalApiDurationMs = sessionStats
-    ? Object.values(sessionStats.models).reduce(
+  const totalApiDurationMs = sessionMetrics
+    ? Object.values(sessionMetrics.models).reduce(
         (sum, m) => sum + m.api.totalLatencyMs,
         0,
       )
     : 0;
-  const totalApiDuration = sessionStats
+  const totalApiDuration = sessionMetrics
     ? formatSecondsFixed(totalApiDurationMs)
     : '0.0s';
 
@@ -68,8 +68,8 @@ export function buildSessionUsageRows({
     : '0.0s';
 
   // Total Code Changes
-  const linesAdded = sessionStats?.files?.totalLinesAdded ?? 0;
-  const linesRemoved = sessionStats?.files?.totalLinesRemoved ?? 0;
+  const linesAdded = sessionMetrics?.files?.totalLinesAdded ?? 0;
+  const linesRemoved = sessionMetrics?.files?.totalLinesRemoved ?? 0;
   const codeChanges = `${linesAdded} lines added, ${linesRemoved} lines removed`;
 
   return [
@@ -135,7 +135,7 @@ export function UsageStatusPanel({
   currentModel,
   sessionStartTime,
   sessionId,
-  sessionStats,
+  sessionMetrics,
   cliVersion,
   onClose,
 }: UsageStatusPanelProps): React.JSX.Element {
@@ -168,7 +168,7 @@ export function UsageStatusPanel({
             </Box>
             <UsageStatusRows
               labelWidth={26}
-              rows={buildSessionUsageRows({ sessionStartTime, sessionStats })}
+              rows={buildSessionUsageRows({ sessionStartTime, sessionMetrics })}
             />
           </Box>
         ),

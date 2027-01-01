@@ -13,6 +13,7 @@ import {
   INCOMPLETE_STREAM_CODE,
 } from '../../client/clientError.js';
 import { PREDICTION_FORK_REQUEST } from '../../model-request/request-scope.js';
+import { getServerErrorMessage } from '../../utils/serverErrorMessage.js';
 import { CustomApiImpl } from '../../client/impl/custom.js';
 import { CustomOutboundPipeline } from '../../client/pipeline/customOutboundPipeline.js';
 import { CustomResponse } from '../../client/response/customResponse.js';
@@ -30,6 +31,9 @@ import { OPENAI_CHAT_COMPLETIONS } from '../transport/modelProtocol.js';
 import { ChatCompletionsTransport } from '../transport/impl/chatCompletionsTransport.js';
 import { ResponsesTransport } from '../transport/impl/responsesTransport.js';
 import { MessagesTransport } from '../transport/impl/messagesTransport.js';
+import { GeminiTransport } from '../transport/impl/geminiTransport.js';
+import { buildModelPrompt } from '../../core/model-request-execution.js';
+import { MISSING_TOOL_NAME } from '../../protocol/provider/request-converter.js';
 import { CustomModelProvider } from './customModelProvider.js';
 import { createRetryingCustomInference } from './customModelInference.js';
 import { CustomProviderConfig } from './customProviderConfig.js';
@@ -437,9 +441,9 @@ describe('CustomModelProvider inference retries', () => {
   it.each([
     { statusCode: 400, code: '200001' },
     { statusCode: 401, code: undefined },
-    { statusCode: 403, code: '200002' },
-    { statusCode: 404, code: '200003' },
-    { statusCode: 405, code: '200004' },
+    { statusCode: 403, code: '200001' },
+    { statusCode: 404, code: '200001' },
+    { statusCode: 405, code: '200001' },
     { statusCode: 413, code: undefined },
   ])(
     'assigns $code to terminal HTTP $statusCode and redacts the API key',
@@ -458,6 +462,9 @@ describe('CustomModelProvider inference retries', () => {
         message: 'upstream rejected [REDACTED]',
       });
       expect((error as ModelInferenceError).code).toBe(code);
+      expect(getServerErrorMessage(error)).toBe(
+        code ? 'upstream rejected [REDACTED]' : undefined,
+      );
       expect(h.stream).toHaveBeenCalledTimes(1);
     },
   );
@@ -507,7 +514,7 @@ describe('CustomModelProvider inference retries', () => {
     },
   );
 
-  it('reports 200005 after exhausting the existing HTTP 502 retry budget', async () => {
+  it('reports 200001 after exhausting the existing HTTP 502 retry budget', async () => {
     const h = setup(async function* () {
       yield* [];
       throw new ClientError('Bad Gateway', { statusCode: 502 });
@@ -517,7 +524,7 @@ describe('CustomModelProvider inference retries', () => {
     const [error, streamed] = await failed;
     expect(error).toBe(streamed);
     expect(error).toMatchObject({
-      code: '200005',
+      code: '200001',
       status: 502,
       kind: 'server',
     });
@@ -531,7 +538,7 @@ describe('CustomModelProvider inference retries', () => {
       responseBody: '{"error":{"code":"permission_error","message":"denied"}}',
     },
     {
-      code: '200002',
+      code: '200001',
       responseBody: '{"error":{"code":"  ","message":"denied"}}',
     },
   ])(
@@ -572,7 +579,7 @@ describe('CustomModelProvider inference retries', () => {
       await vi.runAllTimersAsync();
       const [failure] = await failed;
       if (kind === 'protocol') {
-        expect(failure).toMatchObject({ code: '200006', kind: 'protocol' });
+        expect(failure).toMatchObject({ code: '200001', kind: 'protocol' });
       }
       expect(h.stream).toHaveBeenCalledTimes(1);
     },
@@ -701,7 +708,7 @@ describe('CustomModelProvider inference retries', () => {
     await vi.runAllTimersAsync();
     expect((await failed)[0]).toMatchObject({
       kind: 'protocol',
-      code: '200006',
+      code: '200001',
     });
     expect(h.stream).toHaveBeenCalledTimes(1);
   });
@@ -900,6 +907,170 @@ describe('CustomModelProvider premature EOF through real transports', () => {
       expect(
         (await collected).filter((event) => event.type === 'message_complete'),
       ).toHaveLength(1);
+    },
+  );
+});
+
+describe('CustomModelProvider nameless historical tool call', () => {
+  type Wire = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const pairedById = {
+    calls: [
+      ['call_bad', MISSING_TOOL_NAME],
+      ['call_ok', 'Bash'],
+    ],
+    results: ['call_bad', 'call_ok'],
+  };
+  const messagesBlocks = (body: Wire) =>
+    body.messages.flatMap((m: Wire) =>
+      Array.isArray(m.content) ? m.content : [],
+    );
+  const geminiParts = (body: Wire) =>
+    body.contents.flatMap((c: Wire) => c.parts);
+  it.each([
+    {
+      transport: new ChatCompletionsTransport(),
+      api: 'chatCompletions',
+      success: [
+        {
+          id: 'm',
+          model: 'm',
+          choices: [
+            { index: 0, delta: { content: 'answer' }, finish_reason: 'stop' },
+          ],
+        },
+      ],
+      calls: (body: Wire) =>
+        body.messages
+          .flatMap((m: Wire) => m.tool_calls ?? [])
+          .map((c: Wire) => [c.id, c.function.name]),
+      results: (body: Wire) =>
+        body.messages
+          .filter((m: Wire) => m.role === 'tool')
+          .map((m: Wire) => m.tool_call_id),
+      expected: pairedById,
+    },
+    {
+      transport: new ResponsesTransport(),
+      api: 'responses',
+      success: [
+        { type: 'response.created', response: { id: 'm', model: 'm' } },
+        {
+          type: 'response.output_text.delta',
+          output_index: 0,
+          delta: 'answer',
+        },
+        { type: 'response.completed', response: {} },
+      ],
+      calls: (body: Wire) =>
+        body.input
+          .filter((i: Wire) => i.type === 'function_call')
+          .map((i: Wire) => [i.call_id, i.name]),
+      results: (body: Wire) =>
+        body.input
+          .filter((i: Wire) => i.type === 'function_call_output')
+          .map((i: Wire) => i.call_id),
+      expected: pairedById,
+    },
+    {
+      transport: new MessagesTransport(),
+      api: 'messages',
+      success: [
+        { type: 'message_start', message: { id: 'm', model: 'm' } },
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'text', text: 'answer' },
+        },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+        { type: 'message_stop' },
+      ],
+      calls: (body: Wire) =>
+        messagesBlocks(body)
+          .filter((b: Wire) => b.type === 'tool_use')
+          .map((b: Wire) => [b.id, b.name]),
+      results: (body: Wire) =>
+        messagesBlocks(body)
+          .filter((b: Wire) => b.type === 'tool_result')
+          .map((b: Wire) => b.tool_use_id),
+      expected: pairedById,
+    },
+    {
+      transport: new GeminiTransport(),
+      api: 'gemini',
+      success: [
+        {
+          candidates: [
+            {
+              content: { role: 'model', parts: [{ text: 'answer' }] },
+              finishReason: 'STOP',
+            },
+          ],
+        },
+      ],
+      // Gemini 没有调用 id，调用与结果只靠名称配对。
+      calls: (body: Wire) =>
+        geminiParts(body)
+          .filter((p: Wire) => p.functionCall)
+          .map((p: Wire) => p.functionCall.name),
+      results: (body: Wire) =>
+        geminiParts(body)
+          .filter((p: Wire) => p.functionResponse)
+          .map((p: Wire) => p.functionResponse.name),
+      expected: {
+        calls: [MISSING_TOOL_NAME, 'Bash'],
+        results: [MISSING_TOOL_NAME, 'Bash'],
+      },
+    },
+  ])(
+    'sends a placeholder name with its paired result over $api',
+    async ({ transport, api, success, calls, results, expected }) => {
+      const wire = vi.fn(async function* (_body: Wire) {
+        yield* success;
+      });
+      const client = {
+        api: { inference: { [api]: { stream: wire } } },
+      } as unknown as CustomClient;
+      const h = setup(
+        async function* () {
+          yield* [];
+        },
+        transport,
+        client,
+      );
+      const response = await h.provider.inference({
+        ...h.input,
+        prompt: buildModelPrompt(h.input.resolution, {
+          messages: [
+            { role: 'user', content: 'run' },
+            {
+              role: 'assistant',
+              content: [],
+              toolCalls: [
+                { id: 'call_bad', name: '', arguments: '{}' },
+                { id: 'call_ok', name: 'Bash', arguments: '{"command":"ls"}' },
+              ],
+            },
+            {
+              role: 'tool',
+              toolCallId: 'call_bad',
+              content: 'Tool "" not found.',
+              isError: true,
+            },
+            { role: 'tool', toolCallId: 'call_ok', content: 'done' },
+          ],
+          tools: [],
+        }),
+      });
+      const collected = events(response);
+      await vi.runAllTimersAsync();
+      await response.completed;
+      await collected;
+
+      expect(wire).toHaveBeenCalledTimes(1);
+      const body = wire.mock.calls[0][0];
+      expect(calls(body)).toEqual(expected.calls);
+      expect(results(body)).toEqual(expected.results);
     },
   );
 });

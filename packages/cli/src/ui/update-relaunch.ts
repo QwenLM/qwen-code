@@ -54,10 +54,16 @@ export async function updateBeforeRelaunch(
       writeStderrLine(result.info.message);
       const installationInfo = getInstallationInfo(projectRoot, true);
       if (installationInfo.isStandalone && installationInfo.standaloneDir) {
-        const standaloneResult = await performStandaloneUpdate(
-          installationInfo.standaloneDir,
-          result.info.update.latest,
-        );
+        const standaloneResult = result.info.update.releaseTag
+          ? await performStandaloneUpdate(
+              installationInfo.standaloneDir,
+              result.info.update.latest,
+              { releaseTag: result.info.update.releaseTag },
+            )
+          : await performStandaloneUpdate(
+              installationInfo.standaloneDir,
+              result.info.update.latest,
+            );
         writeStderrLine(
           t(
             standaloneResult === 'deferred'
@@ -95,6 +101,18 @@ export async function updateBeforeRelaunch(
       );
     }
   } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'QWEN_UPDATE_IN_PROGRESS'
+    ) {
+      writeStderrLine(
+        translate(
+          'An update is already in progress. Restart Qwen Code when it finishes.',
+        ),
+      );
+      return false;
+    }
     writeStderrLine(
       translate(UPDATE_FAILED_WITH_ERROR_MESSAGE, {
         error: error instanceof Error ? error.message : String(error),

@@ -16,6 +16,7 @@ import type { SDKSystemMessage } from '@qwen-code/core';
 import { randomUUID } from 'node:crypto';
 import {
   ndjsonSafeStringify,
+  REFERENCE_CONTENT_START,
   type InboundUserMessage,
   type SDKMessage,
 } from '@qwen-code/core';
@@ -28,10 +29,26 @@ import {
   type SessionInitSnapshot,
 } from '../thread-manager/thread-session/initialize/sessionInitFrame.js';
 
-function isToolResultUserMessage(message: SDKMessage): boolean {
-  if (message.type !== 'user') return false;
-  const content = (message as { message?: { content?: unknown } }).message
-    ?.content;
+function getSdkUserMessageContent(message: SDKMessage): unknown {
+  return (message as { message?: { content?: unknown } }).message?.content;
+}
+
+function contentContainsText(content: unknown, needle: string): boolean {
+  if (typeof content === 'string') return content.includes(needle);
+  return (
+    Array.isArray(content) &&
+    content.some(
+      (block) =>
+        typeof block === 'object' &&
+        block !== null &&
+        (block as { type?: unknown }).type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string' &&
+        (block as { text: string }).text.includes(needle),
+    )
+  );
+}
+
+function hasToolResultBlocks(content: unknown): boolean {
   return (
     Array.isArray(content) &&
     content.some(
@@ -41,6 +58,35 @@ function isToolResultUserMessage(message: SDKMessage): boolean {
         (block as { type?: unknown }).type === 'tool_result',
     )
   );
+}
+
+/**
+ * 与旧 headless 的 `shouldEmitStructuredUserMessage` 同语义。这里不能只放行
+ * tool_result：压缩摘要、task-notification、子 Agent 帧等都是 isSynthetic /
+ * parent_tool_use_id 的合成 user 帧，属于 1.1.80 的既有 wire 输出。
+ */
+function shouldEmitUserMessage(
+  message: SDKMessage,
+  emitReferenceContent: boolean,
+): boolean {
+  if (message.type !== 'user') return true;
+  if (
+    'parent_tool_use_id' in message &&
+    typeof message.parent_tool_use_id === 'string' &&
+    message.parent_tool_use_id.length > 0
+  ) {
+    return true;
+  }
+  if ('isReplay' in message && message.isReplay === true) return true;
+  if ('isSynthetic' in message && message.isSynthetic === true) return true;
+  const content = getSdkUserMessageContent(message);
+  if (
+    emitReferenceContent &&
+    contentContainsText(content, REFERENCE_CONTENT_START)
+  ) {
+    return true;
+  }
+  return hasToolResultBlocks(content);
 }
 
 export interface StreamJsonOutputOptions {
@@ -53,6 +99,7 @@ export interface StreamJsonOutputOptions {
   readonly includeHookEvents?: boolean;
   /** `--replay-user-messages`：把入站用户消息以 isReplay 帧回显。 */
   readonly replayUserMessages?: boolean;
+  readonly emitReferenceContent?: boolean;
 }
 
 export class StreamJsonOutput {
@@ -102,10 +149,13 @@ export class StreamJsonOutput {
         return;
       }
       case 'threadMessage': {
-        // 普通用户输入默认不回显；只有工具结果这类 user 帧属于进度信息。
+        // 普通用户输入默认不回显；合成帧（压缩摘要、task-notification、子 Agent）、
+        // 回放帧、引用内容与工具结果属于协议进度，必须保留。
         if (
-          event.message.type === 'user' &&
-          !isToolResultUserMessage(event.message)
+          !shouldEmitUserMessage(
+            event.message,
+            this.options.emitReferenceContent === true,
+          )
         ) {
           return;
         }
@@ -126,8 +176,9 @@ export class StreamJsonOutput {
   }
 
   writeMessage(message: SDKMessage): void {
-    // init / artifacts 之外的帧都先放行待发的 hook_diagnostics，保持旧帧序。
-    if (message.type !== 'system') {
+    // 非 system 帧之前放行待发的 hook_diagnostics；压缩边界也提前放行，
+    // 否则它会插在边界与摘要正文之间。
+    if (message.type !== 'system' || message.subtype === 'compact_boundary') {
       this.flushHookDiagnostics();
     }
     this.writeLine(`${ndjsonSafeStringify(message)}\n`);

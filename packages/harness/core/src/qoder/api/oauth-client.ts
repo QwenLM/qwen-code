@@ -10,6 +10,7 @@ import { composeAbortSignals, proxiedFetch } from '../../utils/fetch.js';
 import {
   resolveQoderClientId,
   resolveQoderRegionEndpoints,
+  resolveQoderRegionHeaders,
   type QoderAccountRegion,
 } from './regions.js';
 
@@ -130,7 +131,12 @@ export class QoderOAuthClient {
     });
     const response = await this.request(
       `${endpoints.openApiBaseUrl}/api/v1/deviceToken/poll?${query.toString()}`,
-      { headers: { Accept: 'application/json' } },
+      {
+        headers: {
+          ...resolveQoderRegionHeaders(this.region, endpoints.openApiBaseUrl),
+          Accept: 'application/json',
+        },
+      },
       options,
     );
 
@@ -198,6 +204,7 @@ export class QoderOAuthClient {
       `${endpoints.openApiBaseUrl}/api/v1/userinfo`,
       {
         headers: {
+          ...resolveQoderRegionHeaders(this.region, endpoints.openApiBaseUrl),
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',
         },
@@ -224,6 +231,7 @@ export class QoderOAuthClient {
       {
         method: 'POST',
         headers: {
+          ...resolveQoderRegionHeaders(this.region, endpoints.openApiBaseUrl),
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   constants as fsConstants,
@@ -23,6 +24,8 @@ import {
   BackgroundShellRegistry,
   MAX_NOTIFICATION_OUTPUT_TAIL_BYTES,
   MAX_RETAINED_TERMINAL_SHELLS,
+  readBackgroundShellOutputTail,
+  readEvictedShellTaskFromDisk,
   statusFilePathFor,
   type ShellTaskRegistration,
 } from './backgroundShellRegistry.js';
@@ -126,6 +129,36 @@ describe('BackgroundShellRegistry', () => {
       expect(reg.get('missing')).toBeUndefined();
     });
 
+    it('enriches owner identity after registration and rewrites the status sidecar', () => {
+      const entry = makeEntry({ shellId: 'a' });
+      reg.register(entry);
+      reg.setOwnerIdentity('a', {
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+      expect(reg.get('a')).toMatchObject({
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+      const sidecar = JSON.parse(
+        readFileSync(statusFilePathFor(entry.outputPath), 'utf8'),
+      );
+      expect(sidecar).toMatchObject({
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+    });
+    it('ignores owner enrichment for an unknown shell id', () => {
+      expect(() =>
+        reg.setOwnerIdentity('missing', { ownerAgentId: 'agent-a' }),
+      ).not.toThrow();
+    });
     it('lists all entries via getAll', () => {
       const a = makeEntry({ shellId: 'a' });
       const b = makeEntry({ shellId: 'b' });
@@ -762,6 +795,69 @@ describe('BackgroundShellRegistry', () => {
       expect(reg.hasRunningEntries()).toBe(false);
     });
 
+    it('records an interruption reason when requested', () => {
+      const ac = addWithController('a');
+      reg.requestCancel('a', 'session_dispose');
+      const e = reg.get('a')!;
+      expect(ac.signal.aborted).toBe(true);
+      expect(e.status).toBe('running');
+      expect(e.interruptedBy).toBe('session_dispose');
+      reg.cancel('a', 2000);
+      expect(reg.get('a')!.interruptedBy).toBe('session_dispose');
+    });
+    it('suppresses the generic cancellation notification when an interruption reason is recorded', () => {
+      const callback = vi.fn();
+      reg.setNotificationCallback(callback);
+      addWithController('a');
+      reg.requestCancel('a', 'session_dispose');
+      reg.cancel('a', 2000);
+      expect(callback).not.toHaveBeenCalled();
+    });
+    it('does not overwrite an earlier abort with an interruption reason', () => {
+      const ac = addWithController('a');
+      reg.requestCancel('a');
+      reg.requestCancel('a', 'session_dispose');
+      expect(ac.signal.aborted).toBe(true);
+      expect(reg.get('a')!.interruptedBy).toBeUndefined();
+    });
+    it('keeps the observed outcome when the child already exited and output is flushing', () => {
+      const callback = vi.fn();
+      reg.setNotificationCallback(callback);
+      const ac = addWithController('a');
+      const running = addWithController('b');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.registerPendingExitSettler('a', settle);
+      expect('settlePendingExit' in reg.get('a')!).toBe(false);
+      reg.requestCancel('a', 'session_dispose');
+      const e = reg.get('a')!;
+      expect(ac.signal.aborted).toBe(false);
+      expect(e.status).toBe('running');
+      expect(e.notified).toBe(false);
+      expect(e.interruptedBy).toBeUndefined();
+      expect(settle).not.toHaveBeenCalled();
+      reg.settlePendingExits();
+      expect(reg.get('a')!.status).toBe('completed');
+      expect(callback.mock.calls[0]?.[2].status).toBe('completed');
+      expect(reg.get('b')!.status).toBe('running');
+      expect(running.signal.aborted).toBe(false);
+    });
+    it('lets a plain stop leave a pending exit to settle with its real outcome', () => {
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      const runOnce = reg.registerPendingExitSettler('a', settle);
+      reg.requestCancel('a');
+      expect(ac.signal.aborted).toBe(false);
+      expect(reg.get('a')!.notified).toBe(false);
+      expect(settle).not.toHaveBeenCalled();
+      runOnce();
+      runOnce();
+      expect(settle).toHaveBeenCalledOnce();
+      expect(reg.get('a')!.status).toBe('completed');
+    });
     it('is a no-op on a terminal entry', () => {
       const ac = addWithController('a');
       reg.complete('a', 0, 1500);
@@ -833,6 +929,21 @@ describe('BackgroundShellRegistry', () => {
       reg.abortAll();
 
       expect(cb).not.toHaveBeenCalled();
+    });
+
+    it('settles a pending-exit entry via its settler instead of cancelling it', () => {
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.registerPendingExitSettler('a', settle);
+
+      reg.abortAll('daemon_shutdown');
+
+      expect(settle).toHaveBeenCalledOnce();
+      expect(ac.signal.aborted).toBe(false);
+      expect(reg.get('a')!.status).toBe('completed');
+      expect(reg.get('a')!.interruptedBy).toBeUndefined();
     });
   });
 
@@ -997,6 +1108,69 @@ describe('BackgroundShellRegistry', () => {
       }
     });
 
+    it.each([
+      [
+        { exitCode: 3, signal: null },
+        { exitCode: 3 },
+        '<exit-code>3</exit-code>',
+      ],
+      [{ exitCode: null, signal: 15 }, { signal: 15 }, '<signal>15</signal>'],
+      [
+        { exitCode: null, signal: 'SIGTERM' },
+        { signal: 'SIGTERM' },
+        '<signal>SIGTERM</signal>',
+      ],
+    ] as const)(
+      'preserves the observed failure outcome %j',
+      (outcome, fields, xml) => {
+        const notify = vi.fn();
+        reg.setNotificationCallback(notify);
+        const e = addDir('a');
+        reg.fail('a', 'failure', 2000, outcome);
+        expect(reg.get('a')).toMatchObject({ status: 'failed', ...fields });
+        const persisted = readEvictedShellTaskFromDisk(
+          dirname(e.statusPath),
+          'a',
+        );
+        expect(persisted).toMatchObject({ status: 'failed', ...fields });
+        const message = notify.mock.calls[0][1];
+        expect(message).toContain(xml);
+        expect(message).toContain(
+          '<completed-at>1970-01-01T00:00:02.000Z</completed-at>',
+        );
+        expect(message).not.toContain(
+          outcome.signal ? '<exit-code>' : '<signal>',
+        );
+      },
+    );
+    it('marks only interruptions before abort and preserves the first cause', () => {
+      const e = addDir('a');
+      const failed = addDir('b');
+      const stopping = addDir('c');
+      reg.requestCancel('c');
+      reg.fail('b', 'terminated by signal 15', 1500);
+      let reason: unknown;
+      e.abortController.signal.addEventListener('abort', () => {
+        reason = readStatus(e.statusPath)['interruptedBy'];
+      });
+      reg.abortAll('daemon_shutdown');
+      reg.abortAll('session_dispose');
+      reg.fail('a', 'late exit', 2000);
+      expect(reason).toBe('daemon_shutdown');
+      expect(
+        readEvictedShellTaskFromDisk(dirname(e.statusPath), 'a'),
+      ).toMatchObject({
+        status: 'cancelled',
+        interruptedBy: 'daemon_shutdown',
+      });
+      expect(readStatus(failed.statusPath)).not.toHaveProperty('interruptedBy');
+      expect(readStatus(stopping.statusPath)).toMatchObject({
+        status: 'cancelled',
+      });
+      expect(readStatus(stopping.statusPath)).not.toHaveProperty(
+        'interruptedBy',
+      );
+    });
     it('writes cancelled for every running entry on abortAll', () => {
       const a = addDir('a');
       const b = addDir('b');
@@ -1051,6 +1225,290 @@ describe('BackgroundShellRegistry', () => {
       expect(() => reg.register(e)).not.toThrow();
       expect(() => reg.complete('a', 0, 2000)).not.toThrow();
     });
+
+    it('preserves human description and toolUseId on entries, notifications, and sidecars', () => {
+      const cb = vi.fn();
+      reg.setNotificationCallback(cb);
+      const e = makeDirEntry({
+        shellId: 'bg_stage20',
+        command: 'sleep 590\ngh run view 123',
+        description: '  Capture review-pr completion (stage 20)  ',
+        toolUseId: 'call_stage20',
+      });
+      reg.register(e);
+      const registered = reg.get('bg_stage20');
+      expect(registered?.description).toBe(
+        'Capture review-pr completion (stage 20)',
+      );
+      expect(registered?.toolUseId).toBe('call_stage20');
+
+      reg.complete('bg_stage20', 0, 2000);
+      expect(cb).toHaveBeenCalledTimes(1);
+      const [displayText, modelText, meta] = cb.mock.calls[0]!;
+      expect(displayText).toContain('Capture review-pr completion (stage 20)');
+      expect(modelText).toContain('Capture review-pr completion (stage 20)');
+      expect(meta.toolUseId).toBe('call_stage20');
+
+      const status = readStatus(e.statusPath);
+      expect(status['description']).toBe(
+        'Capture review-pr completion (stage 20)',
+      );
+      expect(status['toolUseId']).toBe('call_stage20');
+    });
+
+    it('falls back description to command when description is blank', () => {
+      const e = makeDirEntry({
+        shellId: 'bg_blank',
+        command: 'echo hi',
+        description: '   ',
+      });
+      reg.register(e);
+      expect(reg.get('bg_blank')?.description).toBe('echo hi');
+      expect(readStatus(e.statusPath)).not.toHaveProperty('description');
+    });
+  });
+});
+
+describe('readEvictedShellTaskFromDisk', () => {
+  let tmpDirs: string[] = [];
+  const makeTempDir = (): string => {
+    const d = mkdtempSync(join(tmpdir(), 'bg-shell-evict-test-'));
+    tmpDirs.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+    tmpDirs = [];
+  });
+
+  it('reads a terminal status sidecar with description and toolUseId', () => {
+    const dir = makeTempDir();
+    const outputFile = join(dir, 'shell-bg_old1.output');
+    writeFileSync(
+      statusFilePathFor(outputFile),
+      JSON.stringify({
+        id: 'bg_old1',
+        status: 'completed',
+        command: 'sleep 590 && gh run view',
+        description: 'Capture review-pr completion (stage 1)',
+        toolUseId: 'call_stage1',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+        endTime: '2026-11-29T05:30:00.000Z',
+        pid: 12345,
+        exitCode: 0,
+      }),
+    );
+    const parsed = readEvictedShellTaskFromDisk(dir, 'bg_old1');
+    expect(parsed).toEqual({
+      id: 'bg_old1',
+      status: 'completed',
+      command: 'sleep 590 && gh run view',
+      description: 'Capture review-pr completion (stage 1)',
+      toolUseId: 'call_stage1',
+      cwd: '/repo',
+      startTime: Date.parse('2026-11-29T05:20:00.000Z'),
+      endTime: Date.parse('2026-11-29T05:30:00.000Z'),
+      pid: 12345,
+      exitCode: 0,
+      outputFile,
+    });
+  });
+
+  it('refuses non-terminal (running), traversal, mismatched-id, and oversized sidecars', () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, 'shell-bg_run.status'),
+      JSON.stringify({
+        id: 'bg_run',
+        status: 'running',
+        command: 'sleep 10',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_run')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, '../escape')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, 'a/b')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, '')).toBeNull();
+
+    writeFileSync(
+      join(dir, 'shell-bg_mismatch.status'),
+      JSON.stringify({
+        id: 'bg_other',
+        status: 'completed',
+        command: 'echo hi',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_mismatch')).toBeNull();
+
+    // Valid parseable JSON exceeding MAX_STATUS_SIDECAR_BYTES (64 KiB) must be
+    // rejected by the size cap, not by JSON.parse.
+    const overCapJson = JSON.stringify({
+      id: 'bg_huge',
+      status: 'completed',
+      command: 'x'.repeat(66 * 1024),
+      cwd: '/repo',
+      startTime: '2026-11-29T05:20:00.000Z',
+    });
+    expect(Buffer.byteLength(overCapJson, 'utf8')).toBeGreaterThan(64 * 1024);
+    writeFileSync(join(dir, 'shell-bg_huge.status'), overCapJson);
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_huge')).toBeNull();
+
+    // Valid parseable JSON just under the 64 KiB cap is accepted.
+    const underCapJson = JSON.stringify({
+      id: 'bg_nearcap',
+      status: 'completed',
+      command: 'x'.repeat(60 * 1024),
+      cwd: '/repo',
+      startTime: '2026-11-29T05:20:00.000Z',
+    });
+    expect(Buffer.byteLength(underCapJson, 'utf8')).toBeLessThan(64 * 1024);
+    writeFileSync(join(dir, 'shell-bg_nearcap.status'), underCapJson);
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_nearcap')?.id).toBe(
+      'bg_nearcap',
+    );
+  });
+
+  it('round-trips a >64 KiB command written by BackgroundShellRegistry via capped sidecar fields', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const outputPath = join(dir, 'shell-bg_largecmd.output');
+    const largeCommand = `cat <<'EOF'\n${'a'.repeat(70 * 1024)}\nEOF`;
+    reg.register({
+      shellId: 'bg_largecmd',
+      command: largeCommand,
+      description: 'Run large heredoc script',
+      toolUseId: 'call_largecmd',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 1_000,
+      outputPath,
+      abortController: new AbortController(),
+    });
+    reg.complete('bg_largecmd', 0, 2_000);
+
+    const recovered = readEvictedShellTaskFromDisk(dir, 'bg_largecmd');
+    expect(recovered).not.toBeNull();
+    expect(recovered?.id).toBe('bg_largecmd');
+    expect(recovered?.description).toBe('Run large heredoc script');
+    expect(recovered?.toolUseId).toBe('call_largecmd');
+    expect(recovered?.command.endsWith('... [truncated]')).toBe(true);
+  });
+
+  it('bounds multibyte UTF-8 and heavily JSON-escaped commands under the 64 KiB sidecar cap', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const cases: Array<{ id: string; command: string }> = [
+      { id: 'bg_cjk', command: '中'.repeat(30 * 1024) },
+      { id: 'bg_quotes', command: '"'.repeat(40 * 1024) },
+      { id: 'bg_ctrl', command: '\x01'.repeat(20 * 1024) },
+      { id: 'bg_emoji', command: '🚀'.repeat(20 * 1024) },
+    ];
+    for (const c of cases) {
+      const outputPath = join(dir, `shell-${c.id}.output`);
+      reg.register({
+        shellId: c.id,
+        command: c.command,
+        description: `Case ${c.id}`,
+        cwd: '/repo',
+        status: 'running',
+        startTime: 1_000,
+        outputPath,
+        abortController: new AbortController(),
+      });
+      reg.complete(c.id, 0, 2_000);
+
+      const recovered = readEvictedShellTaskFromDisk(dir, c.id);
+      expect(recovered, `expected ${c.id} to round-trip`).not.toBeNull();
+      expect(recovered?.description).toBe(`Case ${c.id}`);
+      expect(recovered?.command.endsWith('... [truncated]')).toBe(true);
+      expect(recovered?.command).not.toMatch(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
+      );
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a symlinked status sidecar',
+    () => {
+      const dir = makeTempDir();
+      const target = join(dir, 'real.json');
+      writeFileSync(
+        target,
+        JSON.stringify({
+          id: 'bg_link',
+          status: 'completed',
+          command: 'echo hi',
+          cwd: '/repo',
+          startTime: '2026-11-29T05:20:00.000Z',
+        }),
+      );
+      symlinkSync(target, join(dir, 'shell-bg_link.status'));
+      expect(readEvictedShellTaskFromDisk(dir, 'bg_link')).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO planted at the status sidecar path without blocking',
+    () => {
+      const dir = makeTempDir();
+      execFileSync('mkfifo', [join(dir, 'shell-bg_fifo.status')]);
+      expect(readEvictedShellTaskFromDisk(dir, 'bg_fifo')).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO planted at the output file path without blocking',
+    () => {
+      const dir = makeTempDir();
+      const fifoOutput = join(dir, 'shell-bg_fifo_out.output');
+      execFileSync('mkfifo', [fifoOutput]);
+      expect(readBackgroundShellOutputTail(fifoOutput)).toBeUndefined();
+    },
+  );
+
+  it('passes { nonBlocking: true } to openSyncNoFollow in both sidecar and output tail readers', async () => {
+    const dir = makeTempDir();
+    const outputFile = join(dir, 'shell-bg_nb.output');
+    writeFileSync(outputFile, 'tail line\n');
+    writeFileSync(
+      statusFilePathFor(outputFile),
+      JSON.stringify({
+        id: 'bg_nb',
+        status: 'completed',
+        command: 'echo ok',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+
+    vi.resetModules();
+    const actualNoFollow = await vi.importActual<
+      typeof import('../utils/no-follow-open.js')
+    >('../utils/no-follow-open.js');
+    const openSpy = vi.fn(actualNoFollow.openSyncNoFollow);
+    vi.doMock('../utils/no-follow-open.js', () => ({
+      ...actualNoFollow,
+      openSyncNoFollow: openSpy,
+    }));
+    try {
+      const mod = await import('./backgroundShellRegistry.js');
+      expect(mod.readEvictedShellTaskFromDisk(dir, 'bg_nb')?.id).toBe('bg_nb');
+      expect(mod.readBackgroundShellOutputTail(outputFile)).toEqual({
+        text: 'tail line',
+        truncated: false,
+      });
+      expect(openSpy).toHaveBeenCalledWith(statusFilePathFor(outputFile), {
+        nonBlocking: true,
+      });
+      expect(openSpy).toHaveBeenCalledWith(outputFile, { nonBlocking: true });
+    } finally {
+      vi.doUnmock('../utils/no-follow-open.js');
+      vi.resetModules();
+    }
   });
 });
 

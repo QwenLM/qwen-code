@@ -10,11 +10,11 @@ import {
   HookEventName,
   HookType,
   HooksConfigSource,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HooksListStep } from './HooksListStep.js';
 import type { HookEventDisplayInfo } from './types.js';
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string, options?: { count?: string }) => {
     if (key === '{{count}} hook configured' && options?.count) {
       return `${options.count} hook configured`;
@@ -129,7 +129,7 @@ describe('HooksListStep', () => {
     expect(output).toContain('1 hook configured');
   });
 
-  it('should show read-only message', () => {
+  it('should point at settings.json for adding or modifying hooks', () => {
     const hooks: HookEventDisplayInfo[] = [
       createMockHookInfo(HookEventName.PreToolUse),
     ];
@@ -139,7 +139,7 @@ describe('HooksListStep', () => {
     );
 
     const output = lastFrame();
-    expect(output).toContain('read-only');
+    expect(output).toContain('To add or modify hooks');
     expect(output).toContain('settings.json');
   });
 
@@ -165,7 +165,7 @@ describe('HooksListStep', () => {
       <HooksListStep hooks={hooks} selectedIndex={0} hooksReloadable={false} />,
     );
 
-    expect(lastFrame()).toContain('read-only');
+    expect(lastFrame()).toContain('To add or modify hooks');
     expect(lastFrame()).not.toContain('Reopen this menu');
   });
 

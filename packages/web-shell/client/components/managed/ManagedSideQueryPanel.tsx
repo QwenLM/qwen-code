@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { followupRecapMessages } from '../../followup-recap-messages';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Textarea } from '../ui/textarea';
@@ -109,6 +110,68 @@ const messages = {
   ],
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 
+const AR_MESSAGES: Record<keyof typeof messages, string> = {
+  btw: 'سؤال جانبي',
+  recap: 'ملخص الجلسة',
+  private: 'يُحفظ بشكل خاص لحسابك. وتستمر المهمة الرئيسية في التشغيل.',
+  empty: 'لا توجد إجابات محفوظة بعد.',
+  older: 'إجابات أقدم',
+  question: 'اطرح سؤال متابعة',
+  send: 'اسأل',
+  generate: 'توليد ملخص',
+  stop: 'إيقاف',
+  retry: 'إعادة المحاولة',
+  confirm: 'تأكيد الإرسال الأصلي',
+  unconfirmed: 'لم يتم تأكيد الإرسال. أكّده باستخدام الطلب الأصلي.',
+  preparing: 'جارٍ التحضير',
+  running: 'جارٍ الإجابة',
+  completed: 'مكتمل',
+  failed: 'فشل',
+  cancelled: 'متوقف',
+  interrupted: 'تمت المقاطعة',
+  insufficient: 'لا توجد محادثة مكتملة كافية لتلخيصها.',
+  partial: 'هذه الإجابة غير مكتملة.',
+  unavailable: 'التوليد غير متاح لهذه الجلسة.',
+  storage: 'تخزين المتصفح غير متاح. لم يتم إرسال السؤال.',
+  automatic: 'تلخيص تلقائي بعد غيابي خمس دقائق',
+  automaticHint:
+    'معطّل افتراضياً. يعمل بعد خمول المهمة الرئيسية وقائمة الانتظار.',
+  source: 'أدوار المستخدم المكتملة',
+  boundary: 'حد رسالة المصدر',
+};
+
+const JA_MESSAGES: Record<keyof typeof messages, string> = {
+  btw: 'BTW',
+  recap: 'セッションの要約',
+  private:
+    'あなたのアカウントに非公開で保存されました。メインタスクは実行を継続します。',
+  empty: '保存された回答はまだありません。',
+  older: '以前の回答',
+  question: '追加の質問をする',
+  send: '質問',
+  generate: '要約を生成',
+  stop: '停止',
+  retry: '再試行',
+  confirm: '元の送信内容を確認',
+  unconfirmed:
+    '送信が確認されていません。元のリクエストを使用して確認してください。',
+  preparing: '準備中',
+  running: '回答中',
+  completed: '完了済み',
+  failed: '失敗',
+  cancelled: '停止済み',
+  interrupted: '中断',
+  insufficient: '要約できる完了済みの会話が十分にありません。',
+  partial: 'この回答は不完全です。',
+  unavailable: 'このセッションでは生成を利用できません。',
+  storage: 'ブラウザストレージを利用できません。質問は送信されませんでした。',
+  automatic: '5分間離席したら要約する',
+  automaticHint:
+    'デフォルトではオフです。メインタスクとキューがアイドルになった後に実行されます。',
+  source: '完了したユーザーターン',
+  boundary: 'ソースメッセージの境界',
+};
+
 export function ManagedSideQueryPanel({
   sideQueries,
   interactive,
@@ -118,15 +181,19 @@ export function ManagedSideQueryPanel({
 }) {
   const { language } = useI18n();
   const t = (key: keyof typeof messages) =>
-    messages[key][
-      language === 'zh-TW'
-        ? 2
-        : language === 'zh-CN'
-          ? 1
-          : language === 'ru'
-            ? 3
-            : 0
-    ];
+    language === 'ar'
+      ? AR_MESSAGES[key]
+      : language === 'ja'
+        ? JA_MESSAGES[key]
+        : messages[key][
+            language === 'zh-TW'
+              ? 2
+              : language === 'zh-CN'
+                ? 1
+                : language === 'ru'
+                  ? 3
+                  : 0
+          ];
   const kind = sideQueries.open;
   const [question, setQuestion] = useState('');
   useEffect(() => setQuestion(''), [sideQueries.identity]);
@@ -152,7 +219,7 @@ export function ManagedSideQueryPanel({
       }}
     >
       <DialogContent
-        className="flex max-h-[85vh] flex-col sm:max-w-2xl"
+        className="flex max-h-[calc(85vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] flex-col sm:max-w-2xl"
         data-managed-side-query-panel={kind}
       >
         <DialogHeader>
@@ -271,6 +338,9 @@ export function ManagedSideQueryPanel({
             </label>
             <p className="text-xs text-muted-foreground">
               {t('automaticHint')}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {followupRecapMessages[language].managed}
             </p>
           </div>
         )}

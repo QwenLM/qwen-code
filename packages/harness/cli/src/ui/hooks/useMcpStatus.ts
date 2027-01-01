@@ -16,21 +16,21 @@ import {
 export function useMcpStatus(config: Config) {
   const [discoveryState, setDiscoveryState] = useState<MCPDiscoveryState>(
     () =>
-      config.getMcpClientManager()?.getDiscoveryState() ??
+      config.getSessionMcpManager()?.getDiscoveryState() ??
       MCPDiscoveryState.NOT_STARTED,
   );
 
   const [mcpServerCount, setMcpServerCount] = useState<number>(
-    () => config.getMcpClientManager()?.getMcpServerCount() ?? 0,
+    () => config.getSessionMcpManager()?.getMcpServerCount() ?? 0,
   );
 
   const [needsAuthServerCount, setNeedsAuthServerCount] = useState<number>(
-    () => config.getMcpClientManager()?.getNeedsAuthServerCount() ?? 0,
+    () => config.getSessionMcpManager()?.getNeedsAuthServerCount() ?? 0,
   );
 
   useEffect(() => {
     const onChange = () => {
-      const manager = config.getMcpClientManager();
+      const manager = config.getSessionMcpManager();
       if (manager) {
         setDiscoveryState(manager.getDiscoveryState());
         setMcpServerCount(manager.getMcpServerCount());

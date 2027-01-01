@@ -178,9 +178,7 @@ describe('ask_user_question through CoreToolScheduler', () => {
     async (approvalMode) => {
       // Direct mode (first stdin frame is a plain user message): the control
       // system is never built, so nothing would ever answer `awaiting_approval`
-      // and the process could not exit. The scheduler's non-interactive
-      // auto-deny does not cover it either -- `isNonInteractiveDeny` carries
-      // `getInputFormat() !== STREAM_JSON` as a required conjunct.
+      // and the process could not exit.
       const h = makeHarness({
         pmDecision: 'allow',
         approvalMode,

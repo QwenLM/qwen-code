@@ -33,12 +33,26 @@ on:
         default: false
 
 concurrency:
-  group: '${{ github.workflow }}'
+  # Every real publish mutates the single Chrome Web Store item (upload then
+  # publish, strictly increasing version, review lock). Keep real publishes
+  # serialized while isolating skipped release events (per tag) and dry runs
+  # (per run) so unrelated releases cannot cancel a waiting publish.
+  group: >-
+    ${{
+      github.event_name == 'release' && (
+        github.repository != 'QwenLM/qwen-code' ||
+        vars.RELEASE_CHROME_SYNC_PUBLISH == 'false' ||
+        !startsWith(github.event.release.tag_name, 'v') ||
+        github.event.release.prerelease != false
+      ) && format('release-chrome-extension-skip-{0}', github.event.release.tag_name) ||
+      inputs.dry_run && format('release-chrome-extension-dry-{0}', github.run_id) ||
+      'release-chrome-extension-publish'
+    }}
   cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: 'ubuntu-latest'
     # The release-event path can be paused by setting the repository variable
     # RELEASE_CHROME_SYNC_PUBLISH=false; manual dispatch keeps working.
     if: |-
@@ -56,38 +70,13 @@ jobs:
     permissions:
       contents: 'read'
     outputs:
+      release_sha: '${{ steps.source.outputs.sha }}'
+      artifact_sha256: '${{ steps.artifact_digest.outputs.sha256 }}'
       release_version: '${{ steps.version.outputs.release_version }}'
       manifest_version: '${{ steps.version.outputs.manifest_version }}'
       is_dry_run: '${{ steps.vars.outputs.is_dry_run }}'
       should_publish: '${{ steps.vars.outputs.should_publish }}'
     steps:
-      - &prepare_release_runner
-        name: 'Prepare isolated release runner'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        working-directory: '${{ runner.temp }}'
-        env:
-          GH_TOKEN: '${{ github.token }}'
-          WORKFLOW_SHA: '${{ github.workflow_sha }}'
-        shell: 'bash'
-        run: |-
-          set -euo pipefail
-          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
-          trap 'rm -rf -- "$bootstrap"' EXIT
-          export GH_CONFIG_DIR="$bootstrap/gh"
-          mkdir -p "$GH_CONFIG_DIR"
-          for script in prepare-release-runner.sh check-disk-floor.sh; do
-            for attempt in 1 2 3; do
-              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
-                break
-              fi
-              [ "$attempt" -lt 3 ] || exit 1
-              sleep 2
-            done
-          done
-          bash "$bootstrap/prepare-release-runner.sh"
-          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
-          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
@@ -95,6 +84,11 @@ jobs:
           # The manifest's build number falls back to the commit count, which
           # a shallow checkout cannot compute.
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: 'Pin release commit'
+        id: 'source'
+        run: 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"'
 
       - name: 'Set booleans for simplified logic'
         id: 'vars'
@@ -115,7 +109,6 @@ jobs:
           echo "should_publish=${should_publish}" >> "${GITHUB_OUTPUT}"
 
       - name: 'Setup Node.js'
-        if: "${{ runner.environment != 'self-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version-file: '.nvmrc'
@@ -175,29 +168,64 @@ jobs:
             echo "release_version=${release_version}"
           } >> "${GITHUB_OUTPUT}"
 
+      - name: 'Record artifact SHA-256 manifest'
+        id: 'artifact_digest'
+        run: |-
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/chrome-extension-release"
+          rm -rf "${stage_dir}"
+          mkdir -p "${stage_dir}"
+          cp packages/chrome-extension/chrome-extension-store.zip "${stage_dir}/chrome-extension-store.zip"
+          cd "${stage_dir}"
+          LC_ALL=C sha256sum chrome-extension-store.zip > SHA256SUMS
+          echo "sha256=$(sha256sum SHA256SUMS | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+
       - name: 'Upload the package'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'chrome-extension-${{ steps.version.outputs.release_version }}'
-          path: 'packages/chrome-extension/chrome-extension-store.zip'
+          path: '${{ runner.temp }}/chrome-extension-release'
           if-no-files-found: 'error'
+          overwrite: true
 
   publish:
     needs: 'build'
     if: "${{ needs.build.outputs.is_dry_run == 'false' }}"
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: 'ubuntu-latest'
     environment:
       name: 'production-release'
       url: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
     permissions:
       contents: 'read'
     steps:
-      - *prepare_release_runner
+      - name: 'Validate candidate SHA and artifact metadata'
+        env:
+          RELEASE_SHA: '${{ needs.build.outputs.release_sha }}'
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+        run: |-
+          set -euo pipefail
+          [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_sha: ${RELEASE_SHA}"; exit 1; }
+          [[ "${ARTIFACT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid artifact_sha256: ${ARTIFACT_SHA256}"; exit 1; }
 
       - name: 'Download the package'
         uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
         with:
           name: 'chrome-extension-${{ needs.build.outputs.release_version }}'
+
+      - name: 'Verify artifact SHA-256 digests'
+        id: 'verify_artifact'
+        env:
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+        run: |-
+          set -euo pipefail
+          actual_files="$(find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          expected_files=$'SHA256SUMS\nchrome-extension-store.zip'
+          [[ "${actual_files}" == "${expected_files}" ]] || { echo "::error::Unexpected files in chrome-extension artifact: ${actual_files}"; exit 1; }
+          for f in SHA256SUMS chrome-extension-store.zip; do
+            [[ -f "${f}" && ! -L "${f}" && -s "${f}" ]] || { echo "::error::Invalid chrome-extension artifact file: ${f}"; exit 1; }
+          done
+          printf '%s  SHA256SUMS\n' "${ARTIFACT_SHA256}" | sha256sum -c -
+          sha256sum -c SHA256SUMS
 
       - name: 'Upload to the Chrome Web Store'
         env:
@@ -376,6 +404,7 @@ jobs:
       ${{
         always() &&
         needs.build.result == 'success' &&
+        needs.build.outputs.should_publish == 'true' &&
         needs.publish.result == 'success'
       }}
     runs-on: 'ubuntu-latest'
@@ -383,6 +412,7 @@ jobs:
     permissions:
       contents: 'read'
       issues: 'write'
+      pull-requests: 'read'
     steps:
       - name: 'Checkout release workflow scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3

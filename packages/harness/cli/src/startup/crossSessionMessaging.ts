@@ -93,6 +93,7 @@ export async function startCrossSessionMessaging(
   if (!isCrossSessionMessagingEnabled()) return undefined;
   if (!shouldBind(config, explicitSocketPath)) {
     runLogger.debug('[uds-messaging] Skipped: session is not long-lived');
+
     return undefined;
   }
 
@@ -113,8 +114,8 @@ export async function startCrossSessionMessaging(
   // The gate is wired before the bind so a message arriving during startup is
   // judged against real settings — which makes every path out of here, including
   // the ones that never bind, responsible for putting it back. Without this a
-  // failed bind left three process globals holding a closure over this session's
-  // config, with no way for them to answer anything they went on to judge.
+  // failed bind left four process globals holding a closure over this session's
+  // config, with no receipt sink to answer anything they went on to judge.
   const unwireInboundGate = () => {
     setCrossSessionInboundResolver(undefined);
     setPermissionModeGetter(undefined);
@@ -128,6 +129,7 @@ export async function startCrossSessionMessaging(
     runLogger.error(
       `[uds-messaging] --messaging-socket-path points at a live socket: ${socketPath}`,
     );
+
     unwireInboundGate();
     return undefined;
   }

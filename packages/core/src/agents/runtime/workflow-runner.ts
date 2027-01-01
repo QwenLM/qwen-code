@@ -54,7 +54,10 @@ import {
   type WorkflowOrchestratorEmitter,
   type WorkflowRunOutcome,
 } from './workflow-orchestrator.js';
-import { WorkflowBudgetImpl } from './workflow-budget.js';
+import {
+  WorkflowBudgetImpl,
+  type WorkflowRunLimits,
+} from './workflow-budget.js';
 import {
   evaluateWorkflowSize,
   resolveWorkflowSizeCaps,
@@ -78,6 +81,7 @@ import {
 } from './review-workflow.js';
 
 export interface WorkflowRunnerOptions {
+  limits?: WorkflowRunLimits;
   config: Config;
   signal: AbortSignal;
   toolUseId?: string;
@@ -356,7 +360,12 @@ export class WorkflowRunner {
   ): Promise<WorkflowRunHandle> {
     const config = options.config;
     const runInBackground = options.runInBackground === true;
-    const budget = WorkflowBudgetImpl.fromConfig(config);
+    const { limits } = options;
+    const budget = WorkflowBudgetImpl.fromConfig(
+      config,
+      undefined,
+      limits?.maxOutputTokens,
+    );
     // Read once per run: a guideline the user changes mid-run applies from the
     // next run, the same way the tool description does.
     const sizeCaps = resolveWorkflowSizeCaps(
@@ -773,11 +782,11 @@ export class WorkflowRunner {
         );
         emitUpdate();
       },
-      // The registry records this without firing a status update, avoiding a
-      // TUI redraw per line while retaining the real replay timestamp.
-      logAppended: (line) => {
+      // Ordinary script logs avoid a status refresh per line.
+      logAppended: (line, refresh) => {
         if (!isCurrentEntry()) return;
-        registry?.onLogAppended(runId, line);
+        registry?.onLogAppended(runId, line, undefined, refresh);
+        if (refresh) emitUpdate();
       },
       budgetUpdated: (spent, total) => {
         if (!isCurrentEntry()) return;
@@ -793,7 +802,10 @@ export class WorkflowRunner {
     };
 
     const scheduler = new WorkflowDispatchScheduler(
-      reviewLimits?.concurrency ?? resolveConcurrencyLimit(),
+      Math.min(
+        reviewLimits?.concurrency ?? resolveConcurrencyLimit(),
+        limits?.concurrency ?? Infinity,
+      ),
       controller.signal,
       ({ state }) => {
         if (!isCurrentEntry()) return;
@@ -813,6 +825,8 @@ export class WorkflowRunner {
             script,
             args: options.args,
             maxWallClockMs: reviewLimits?.maxWallClockMs,
+            maxAgents: limits?.maxAgents,
+            defaultModel: limits?.defaultModel,
             abortOnTimeout: controller,
             runId,
             emitter,

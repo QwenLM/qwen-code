@@ -40,6 +40,8 @@ export interface MCPServerDisplayInfo {
   configPath?: string;
   /** 服务器配置 */
   config: MCPServerConfig;
+  /** 未水合的展示用配置（避免在 UI 暴露 Keychain 密钥） */
+  displayConfig?: MCPServerConfig;
   /** 工具数量 */
   toolCount: number;
   /** 无效工具数量（缺少name或description） */

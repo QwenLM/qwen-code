@@ -58,35 +58,24 @@ export function renderSkillActionFeedback(
     return `Skill "${skillName}" is already ${action === 'enable' ? 'enabled' : 'disabled'}.`;
   }
 
-  const isEnable = action === 'enable';
-  const actionVerb = isEnable ? 'enabled' : 'disabled';
-  const preposition = isEnable
-    ? 'by removing it from the disabled list in'
-    : 'by adding it to the disabled list in';
-
   const formatScopeItem = (s: { scope: SettingScope; path: string }) => {
     const label = s.scope.toLowerCase();
     return formatScope(label, s.path);
   };
 
-  const totalAffectedScopes = [
-    ...result.modifiedScopes,
-    ...result.alreadyInStateScopes,
-  ];
-
-  if (totalAffectedScopes.length === 2) {
-    const s1 = formatScopeItem(totalAffectedScopes[0]);
-    const s2 = formatScopeItem(totalAffectedScopes[1]);
-
-    if (isEnable) {
-      return `Skill "${skillName}" ${actionVerb} ${preposition} ${s1} and ${s2} settings.`;
-    } else {
-      return `Skill "${skillName}" is now disabled in both ${s1} and ${s2} settings.`;
-    }
-  }
-
-  const s = formatScopeItem(totalAffectedScopes[0]);
-  return `Skill "${skillName}" ${actionVerb} ${preposition} ${s} settings.`;
+  const saved = result.modifiedScopes[0] ?? result.alreadyInStateScopes[0];
+  const written = result.writtenState ?? (action === 'enable' ? 'on' : 'off');
+  const effective = result.effectiveState ?? written;
+  const authorRestricted = result.authorRestricted === true;
+  const sourceNote =
+    effective !== written && !authorRestricted
+      ? ` The ${result.effectiveSource ?? 'higher-priority'} setting still applies.`
+      : '';
+  const authorNote =
+    action === 'enable' && authorRestricted
+      ? ' Model invocation is restricted by the skill author.'
+      : '';
+  return `Skill "${skillName}": saved ${written}${saved ? ` in ${formatScopeItem(saved)} settings` : ''}. Effective state: ${effective}.${sourceNote}${authorNote}`;
 }
 
 /** Hard cap for remote skill zip downloads (100 MB). */

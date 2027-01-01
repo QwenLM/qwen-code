@@ -89,8 +89,8 @@ export type AppTerminalCommandResult =
 export interface AppTerminalCommandContribution {
   readonly command: CommandUnknownOpts;
   readonly hidden?: boolean;
-  /** Use the ordinary host's local startup instead of a product-owned action. */
-  readonly startup?: 'local';
+  /** local 使用普通本地启动；remoteWorker 用于持续承载远程会话的命令。 */
+  readonly startup?: 'local' | 'remoteWorker';
 }
 
 export interface AppTerminalCommandResolutionContext {

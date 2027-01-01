@@ -58,8 +58,15 @@ export function parseAskUserQuestionParams(
       if (!option || typeof option !== 'object' || Array.isArray(option)) {
         return undefined;
       }
-      const o = option as { label?: unknown; description?: unknown };
+      const o = option as {
+        label?: unknown;
+        description?: unknown;
+        recommended?: unknown;
+      };
       if (!isNonEmptyString(o.label) || !isNonEmptyString(o.description)) {
+        return undefined;
+      }
+      if (o.recommended !== undefined && typeof o.recommended !== 'boolean') {
         return undefined;
       }
     }

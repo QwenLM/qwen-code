@@ -65,8 +65,11 @@ the persistent npm cache, and the disk-floor gate. On a probe run of the change
 (40935790797), the build scheduled onto the pool 4 seconds after creation and
 finished in 6m02s.
 
-The OpenTUI interactive leg remains hosted-pinned, so a run can still end on
-a hosted wait for that leg; rerouting it is a separate decision.
+The OpenTUI interactive leg (`e2e-interactive-opentui`) now also shares the
+same pool-first `ecs-qwen` routing and self-hosted contract as `build` and
+`e2e-test-linux` (falling back to `ubuntu-latest` only when the pool is
+disabled); only macOS and nightly hosted-only legs still depend on hosted
+runners.
 
 ## Measured locally
 

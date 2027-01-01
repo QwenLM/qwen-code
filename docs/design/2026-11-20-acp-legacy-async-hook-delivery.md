@@ -2,7 +2,7 @@
 
 [English](2026-11-20-acp-legacy-async-hook-delivery.md) | [简体中文](2026-11-20-acp-legacy-async-hook-delivery.zh-CN.md)
 
-- **Status**: implemented in this change. Closes the ACP default legacy surface gap on capability ledger row L11 — the last model-round surface that still dropped pending async hook output now drains it like the `LlmClient` path. The row stays `differs` while resume provenance and display projection remain follow-ups.
+- **Status**: removed. #21302 (merged 2026-12-19) removed ACP's legacy round and this delivery with it; ACP's model rounds now send through `LlmClient`, whose request assembly delivers pending async hook output (#17477). When it was implemented (#17890), this change closed the ACP default legacy surface gap on capability ledger row L11: the last model-round surface that still dropped pending async hook output then drained it like the `LlmClient` path. The row stays `differs` while resume provenance and display projection remain follow-ups.
 - **Date**: 2026-11-20, against `main` `e8cdbe441fad`.
 - **Related**: [async hook output delivery](2026-11-16-async-hook-output-delivery.md) (#17477, the `LlmClient` path); [async hook context size cap](2026-11-16-async-hook-output-delivery.md) (#17736); follow-up tracker #17284 (the "Deliver on the ACP default legacy round (R2-1)" item); the helper `hooks/async-hook-context.ts`.
 

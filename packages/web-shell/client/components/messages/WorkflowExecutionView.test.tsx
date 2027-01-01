@@ -404,6 +404,10 @@ describe('WorkflowExecutionView', () => {
     const architecture = container.querySelector<HTMLButtonElement>(
       '[data-workflow-dispatch="dispatch-3"]',
     )!;
+    expect(
+      correctness.querySelector('svg.animate-spin[aria-hidden="true"]'),
+    ).not.toBeNull();
+    expect(architecture.querySelector('.animate-spin')).toBeNull();
     const correctnessEdge = container.querySelector(
       '[data-workflow-edge="dispatch-1:dispatch-2"]',
     )!;
@@ -538,6 +542,9 @@ describe('WorkflowExecutionView', () => {
     expect(
       container.querySelector('[data-workflow-approval="wfap-1"]'),
     ).not.toBeNull();
+    expect(
+      container.querySelector('[data-workflow-approval] .animate-spin'),
+    ).toBeNull();
     expect(container.textContent).toContain('Approval needed');
     expect(container.textContent).toContain('Update the implementation');
     expect(container.textContent).toContain('Respond in chat');
@@ -985,5 +992,28 @@ describe('workflow agent details', () => {
     const { onOpen, node } = mount(workflowTask(), true);
     act(() => node('dispatch-2').click());
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('renders the token metric unit cleanly in zh-CN without duplicating "数" after the numeral', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <WorkflowExecutionView
+            task={workflowTask({
+              tokensSpent: 1_200,
+              tokenBudgetTotal: undefined,
+            })}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('1.2k Token');
+    expect(container.textContent).not.toContain('Token 数');
   });
 });

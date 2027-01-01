@@ -3,11 +3,19 @@ import {
   backgroundShellTaskId,
   isBackgroundSubAgentToolCall,
 } from '../adapters/toolClassification';
-import { isWorkflowToolName } from '../components/messages/toolFormatting';
+import {
+  getTimedWait,
+  getWaitReason,
+  isActiveToolStatus,
+  isWorkflowToolName,
+  truncateText,
+} from '../components/messages/toolFormatting';
+import { isAutomaticTriggerSource } from './automatic-trigger.js';
 
 function isBackgroundTaskToolCall(tool: ACPToolCall): boolean {
   const name = tool.toolName.toLowerCase();
-  if (name === 'monitor' || name === 'workflow') return true;
+  if (name === 'monitor' || name === 'workflow' || name === 'video_gen')
+    return true;
   if (backgroundShellTaskId(tool) !== undefined) return true;
   if (tool.args?.is_background !== true) return false;
   return (
@@ -50,6 +58,9 @@ export function getTaskActivityKey(messages: readonly Message[]): string {
   forEachBackgroundTaskToolCall(messages, (tool) => {
     parts.push(`${tool.callId}:${tool.status}`);
   });
+  // A restored wait can outlive a shell whose launch is outside the loaded
+  // history. Request a snapshot without treating the wait as a running task.
+  if (!parts.length && hasActiveTimedWait(messages)) return 'wait';
   return parts.join('|');
 }
 
@@ -79,4 +90,78 @@ export function hasActiveTaskActivity(
     active = true;
   });
   return active;
+}
+
+/**
+ * Whether an active foreground timed wait is on screen. Waiting does not
+ * create a task, but the wait row may need a fresh task snapshot to resolve
+ * a background shell on cold-restored transcripts.
+ */
+export function hasActiveTimedWait(messages: readonly Message[]): boolean {
+  const isActiveWaitTool = (tool: ACPToolCall) => {
+    if (
+      !isActiveToolStatus(tool.status) ||
+      tool.status === 'pending' ||
+      isBackgroundSubAgentToolCall(tool) ||
+      tool.wasCancelled ||
+      tool.endTime != null ||
+      !getTimedWait(tool)
+    )
+      return false;
+    const description = getWaitReason(tool);
+    return (
+      description === undefined ||
+      truncateText(description, 120) === description
+    );
+  };
+  const checkGroup = (tools: readonly ACPToolCall[]): boolean => {
+    const active = tools.filter(
+      (tool) =>
+        isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
+    );
+    if (active.length === 1 && isActiveWaitTool(active[0])) return true;
+    return tools.some(
+      (tool) => tool.subTools !== undefined && checkGroup(tool.subTools),
+    );
+  };
+  return messages.some(
+    (message) => message.role === 'tool_group' && checkGroup(message.tools),
+  );
+}
+
+function isScheduledTaskToolCall(tool: ACPToolCall): boolean {
+  const name = tool.toolName.toLowerCase();
+  return (
+    name === 'cron_create' || name === 'cron_delete' || name === 'loop_wakeup'
+  );
+}
+
+/**
+ * Change-detection key for cron/loop activity in a session's transcript.
+ * Covers tool invocations and cron/loop-triggered user turns so live session
+ * scheduled task views re-sync after creates, deletes, wakeups, and fires.
+ */
+export function getScheduledTaskActivityKey(
+  messages: readonly Message[],
+): string {
+  const parts: string[] = [];
+  const visit = (tools: readonly ACPToolCall[]) => {
+    for (const tool of tools) {
+      if (isScheduledTaskToolCall(tool)) {
+        parts.push(`${tool.callId}:${tool.status}`);
+      }
+      if (tool.subTools) visit(tool.subTools);
+    }
+  };
+  for (const message of messages) {
+    if (message.role === 'tool_group') {
+      visit(message.tools);
+    } else if (
+      message.role === 'user' &&
+      isAutomaticTriggerSource(message.source)
+    ) {
+      parts.push(`turn:${message.id}:${message.source}`);
+    }
+  }
+  return parts.join('|');
 }

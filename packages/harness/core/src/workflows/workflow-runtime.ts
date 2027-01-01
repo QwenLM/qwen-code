@@ -9,7 +9,8 @@ import os from 'node:os';
 import { normalizeAgentToolConstraints } from '../tools/agent-tool-constraints.js';
 import type { Config } from '../config/config.js';
 import type { QueryEvent } from '../core/query-event.js';
-
+import type { WorkflowErrorTelemetry } from './workflow-event.js';
+import { getErrorType } from '../utils/errors.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
 import type {
   WorkflowAgentRequest,
@@ -90,6 +91,7 @@ export interface WorkflowRuntimeResult {
   totalToolCalls: number;
   durationMs: number;
   error?: string;
+  errorTelemetry?: WorkflowErrorTelemetry;
 }
 
 const MAX_WORKFLOW_LOGS = 1000;
@@ -208,11 +210,9 @@ export async function runWorkflowScript(
         let current: unknown = item;
         for (const stage of stages) {
           if (current === null) break;
-          current = await (stage as (prev: unknown, item: unknown, index: number) => unknown)(
-            current,
-            item,
-            index,
-          );
+          current = await (
+            stage as (prev: unknown, item: unknown, index: number) => unknown
+          )(current, item, index);
         }
         return current;
       }),
@@ -258,9 +258,7 @@ export async function runWorkflowScript(
         ? currentPhaseTitle
         : String(request.phase);
     const agentPhaseIndex =
-      agentPhaseTitle === undefined
-        ? undefined
-        : resolvePhase(agentPhaseTitle);
+      agentPhaseTitle === undefined ? undefined : resolvePhase(agentPhaseTitle);
     const startedAt = Date.now();
     const retryPolicy = resolveAgentRetryPolicy(request);
     const maxAttempts = retryPolicy.maxAttempts;
@@ -367,7 +365,9 @@ export async function runWorkflowScript(
       const attemptController = new AbortController();
       const onWorkflowAbort = () =>
         attemptController.abort(options.signal?.reason ?? 'unknown');
-      options.signal?.addEventListener('abort', onWorkflowAbort, { once: true });
+      options.signal?.addEventListener('abort', onWorkflowAbort, {
+        once: true,
+      });
       try {
         const result = await semaphore.run(async () => {
           if (options.signal?.aborted) {
@@ -429,10 +429,7 @@ export async function runWorkflowScript(
                 : undefined,
             durationMs: Date.now() - startedAt,
             attempt,
-            maxAttempts: workflowAgentDisplayMaxAttempts(
-              retryPolicy,
-              attempt,
-            ),
+            maxAttempts: workflowAgentDisplayMaxAttempts(retryPolicy, attempt),
           });
           return null;
         }
@@ -546,7 +543,9 @@ export async function runWorkflowScript(
         options.signal?.removeEventListener('abort', onWorkflowAbort);
       }
     }
-    throw lastError instanceof Error ? lastError : new Error(formatError(lastError));
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(formatError(lastError));
   };
 
   const executeScript = async (
@@ -669,6 +668,7 @@ export async function runWorkflowScript(
       totalToolCalls,
       durationMs: Date.now() - start,
       error: formatError(error),
+      errorTelemetry: buildWorkflowErrorTelemetry(error),
     };
   }
 }
@@ -726,9 +726,7 @@ function normalizeAgentRequest(
   return { ...(input as WorkflowAgentRequest) };
 }
 
-function workflowAgentType(
-  request: WorkflowAgentRequest,
-): string | undefined {
+function workflowAgentType(request: WorkflowAgentRequest): string | undefined {
   return request.agentType ?? request.type ?? request.subagent_type;
 }
 
@@ -826,9 +824,7 @@ class WorkflowNestedInvalidError extends Error {
 
 class WorkflowStructuredOutputInvalidError extends Error {
   constructor(validationError: string) {
-    super(
-      `agent structured output does not match schema: ${validationError}`,
-    );
+    super(`agent structured output does not match schema: ${validationError}`);
     this.name = 'WorkflowStructuredOutputInvalidError';
   }
 }
@@ -919,9 +915,7 @@ function workflowAgentRetryReason(
   return 'error';
 }
 
-function normalizeStallMs(
-  request: WorkflowAgentRequest,
-): number | undefined {
+function normalizeStallMs(request: WorkflowAgentRequest): number | undefined {
   const value = request.stallMs;
   if (value === undefined || value === null) {
     return DEFAULT_WORKFLOW_AGENT_STALL_MS;
@@ -1094,6 +1088,69 @@ function agentScriptReturnValue(
 
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function buildWorkflowErrorTelemetry(
+  error: unknown,
+  originOverride?: WorkflowErrorTelemetry['errorOrigin'],
+): WorkflowErrorTelemetry {
+  const agentError =
+    isWorkflowAgentApiError(error) ||
+    isWorkflowAgentStallError(error) ||
+    isWorkflowAgentUserRetryError(error) ||
+    error instanceof WorkflowStructuredOutputInvalidError;
+  return {
+    errorClass: workflowErrorClass(error),
+    errorCode: workflowErrorCode(error, originOverride),
+    errorOrigin:
+      originOverride ?? (agentError ? 'workflow_agent' : 'workflow_runtime'),
+  };
+}
+
+function workflowErrorClass(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const name = (error as { name?: unknown }).name;
+    if (typeof name === 'string' && name.length > 0) return name;
+  }
+  return getErrorType(error);
+}
+
+function workflowErrorCode(
+  error: unknown,
+  originOverride?: WorkflowErrorTelemetry['errorOrigin'],
+): string {
+  if (isWorkflowAgentApiError(error)) return 'agent_api';
+  if (isWorkflowAgentStallError(error)) return 'agent_stalled';
+  if (isWorkflowAgentUserRetryError(error)) return 'agent_retry_exhausted';
+  if (error instanceof WorkflowStructuredOutputInvalidError) {
+    return 'structured_output_invalid';
+  }
+  if (error instanceof WorkflowBudgetExceededError) return 'budget_exceeded';
+  if (error instanceof WorkflowAgentLimitExceededError) {
+    return 'agent_limit_exceeded';
+  }
+  if (error instanceof WorkflowNestedInvalidError) {
+    return 'nested_workflow_invalid';
+  }
+  if (
+    error instanceof SyntaxError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { name?: unknown }).name === 'SyntaxError')
+  ) {
+    return 'script_compile';
+  }
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (
+      typeof code === 'string' &&
+      ['EACCES', 'ENOSPC', 'EMFILE'].includes(code)
+    ) {
+      return code;
+    }
+  }
+  if (originOverride === 'workflow_storage') return 'journal_io';
+  return 'script_runtime';
 }
 
 function appendUnique(values: string[], value: string): void {

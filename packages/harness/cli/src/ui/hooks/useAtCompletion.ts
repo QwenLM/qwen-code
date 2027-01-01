@@ -144,7 +144,7 @@ function buildResourceCandidates(
   config?: Config,
 ): ResourceSuggestionCandidate[] {
   const resources =
-    config?.getMcpClientManager?.()?.getResources() ?? [];
+    config?.getSessionMcpManager?.()?.getResources() ?? [];
   if (resources.length === 0) {
     return [];
   }

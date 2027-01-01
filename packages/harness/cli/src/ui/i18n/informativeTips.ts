@@ -287,6 +287,21 @@ export const INFORMATIVE_TIP_CATALOG = [
     zhCN: '在 settings.json 中配置提交 bug 报告的自定义命令…',
   },
   {
+    id: 'settings.enable-or-disable-telemetry-collection-settings',
+    en: 'Enable or disable telemetry collection (/settings)…',
+    zhCN: '在 /settings 中启用或禁用遥测数据收集…',
+  },
+  {
+    id: 'settings.send-telemetry-data-to-a-local-file',
+    en: 'Send telemetry data to a local file or GCP (settings.json)…',
+    zhCN: '在 settings.json 中将遥测数据发送到本地文件或 GCP…',
+  },
+  {
+    id: 'settings.configure-the-otlp-endpoint-for-telemetry-settings',
+    en: 'Configure the OTLP endpoint for telemetry (settings.json)…',
+    zhCN: '在 settings.json 中配置遥测的 OTLP 端点…',
+  },
+  {
     id: 'settings.choose-whether-to-log-prompt-content-settings',
     en: 'Choose whether to log prompt content (settings.json)…',
     zhCN: '在 settings.json 中选择是否记录 prompt 内容…',

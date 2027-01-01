@@ -12,6 +12,7 @@ import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -74,7 +75,7 @@ public class SessionEventHub {
     public final class Subscription implements AutoCloseable {
         private final SessionKey key;
         private final SessionBuffer buffer;
-        private boolean closed;
+        private final AtomicBoolean closed = new AtomicBoolean();
         // Guarded by the buffer's lock.
         private long noticesSeen;
 
@@ -84,9 +85,13 @@ public class SessionEventHub {
             this.noticesSeen = buffer.notices();
         }
 
+        boolean isClosed() {
+            return closed.get();
+        }
+
         public Delivery await(long afterSequence, Duration timeout)
                 throws InterruptedException {
-            if (closed) {
+            if (closed.get()) {
                 return new Delivery(List.of(), false);
             }
             return buffer.await(this, afterSequence, timeout);
@@ -94,10 +99,10 @@ public class SessionEventHub {
 
         @Override
         public void close() {
-            if (closed) {
+            if (!closed.compareAndSet(false, true)) {
                 return;
             }
-            closed = true;
+            buffer.signalClosed();
             buffers.computeIfPresent(key, (ignored, current) ->
                     current == buffer && current.release() ? null : current);
         }
@@ -115,24 +120,19 @@ public class SessionEventHub {
         // Counts store notices, so one arriving while a subscriber is not
         // waiting is still seen by its next await.
         private long notices;
+        // Highest sequence announced by notifyCommitted, so stale or
+        // already-buffered notices do not force a spurious store re-read.
+        private long notifiedThrough;
 
+        // Called exclusively inside buffers.compute / computeIfPresent, which
+        // already serializes per key without nesting lock inside the CHM bin monitor.
         void retain() {
-            lock.lock();
-            try {
-                references++;
-            } finally {
-                lock.unlock();
-            }
+            references++;
         }
 
         boolean release() {
-            lock.lock();
-            try {
-                references--;
-                return references == 0;
-            } finally {
-                lock.unlock();
-            }
+            references--;
+            return references == 0;
         }
 
         long notices() {
@@ -160,6 +160,10 @@ public class SessionEventHub {
                 if (!events.isEmpty() && events.lastKey() >= lastSequence) {
                     return;
                 }
+                if (lastSequence <= notifiedThrough) {
+                    return;
+                }
+                notifiedThrough = lastSequence;
                 notices++;
                 changed.signalAll();
             } finally {
@@ -176,22 +180,46 @@ public class SessionEventHub {
             }
         }
 
-        Delivery await(Subscription subscription, long afterSequence,
-                Duration timeout) throws InterruptedException {
+        void signalClosed() {
             lock.lock();
             try {
-                if (!hasAfter(afterSequence)
-                        && subscription.noticesSeen == notices) {
-                    changed.awaitNanos(Math.max(1, timeout.toNanos()));
-                }
-                if (subscription.noticesSeen != notices) {
-                    subscription.noticesSeen = notices;
-                    return new Delivery(List.of(), true);
-                }
-                return deliver(afterSequence);
+                changed.signalAll();
             } finally {
                 lock.unlock();
             }
+        }
+
+        Delivery await(Subscription subscription, long afterSequence,
+                Duration timeout) throws InterruptedException {
+            long remainingNanos = Math.max(1, timeout.toNanos());
+            lock.lock();
+            try {
+                while (true) {
+                    if (subscription.isClosed()) {
+                        return new Delivery(List.of(), false);
+                    }
+                    if (subscription.noticesSeen != notices) {
+                        subscription.noticesSeen = notices;
+                        if (hasUnheldNotice(afterSequence)) {
+                            return new Delivery(List.of(), true);
+                        }
+                    }
+                    if (hasAfter(afterSequence)) {
+                        return deliver(afterSequence);
+                    }
+                    if (remainingNanos <= 0) {
+                        return deliver(afterSequence);
+                    }
+                    remainingNanos = changed.awaitNanos(remainingNanos);
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private boolean hasUnheldNotice(long afterSequence) {
+            return notifiedThrough > afterSequence
+                    && (events.isEmpty() || events.lastKey() < notifiedThrough);
         }
 
         private Delivery deliver(long afterSequence) {

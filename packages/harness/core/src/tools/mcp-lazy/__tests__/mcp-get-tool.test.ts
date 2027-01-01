@@ -19,7 +19,7 @@ describe('mcp_get marketplace identity', () => {
           }
         : undefined;
       const config = {
-        getMcpClientManager: () => ({
+        getSessionMcpManager: () => ({
           getLazyDiscoveredMcpToolByQualifiedName: () => ({
             qualifiedName: 'mcp__server__search',
             serverName: 'server',

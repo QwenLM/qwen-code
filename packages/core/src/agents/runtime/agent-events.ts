@@ -158,6 +158,8 @@ export interface AgentToolResponsesFinalizedEvent {
   responses: Array<{
     callId: string;
     responseParts: Part[];
+    ruleReminderDigest?: string;
+    success?: boolean;
     durationMs?: number;
   }>;
   timestamp: number;
@@ -170,6 +172,8 @@ export interface AgentToolOutputUpdateEvent {
   callId: string;
   /** Latest accumulated output for this tool call (replaces previous). */
   outputChunk: ToolResultDisplay;
+  /** The tool timed out and the owner is still waiting for it to stop. */
+  pendingTimeout?: { toolName: string; message: string };
   /** PTY process PID — present when the tool runs in an interactive shell. */
   pid?: number;
   /**
@@ -196,6 +200,8 @@ export interface AgentApprovalRequestEvent {
    */
   args: Record<string, unknown>;
   confirmationDetails: AgentConfirmationDetails;
+  /** Aborted when this approval is no longer awaiting an answer. */
+  approvalSignal?: AbortSignal;
   respond: (
     outcome: ToolConfirmationOutcome,
     payload?: Parameters<ToolCallConfirmationDetails['onConfirm']>[1],

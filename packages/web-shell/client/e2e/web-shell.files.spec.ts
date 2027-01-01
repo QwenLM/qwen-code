@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import ExcelJS from 'exceljs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -280,6 +280,14 @@ async function openFiles(
   };
 }
 
+async function clickVirtualFileTreeRow(row: Locator) {
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport({ ratio: 1 });
+  // Pierre disables pointer events on virtual rows while scrolling.
+  await expect(row).toHaveCSS('pointer-events', 'auto');
+  await row.click();
+}
+
 test('@smoke reads a secondary workspace through qualified content endpoints', async ({
   page,
 }, testInfo) => {
@@ -311,7 +319,7 @@ test('@smoke reads a secondary workspace through qualified content endpoints', a
   ).toBe(true);
 });
 
-test('@smoke opens an Excel preview in a separate workspace file tab', async ({
+test('opens an Excel preview in a separate workspace file tab', async ({
   page,
 }, testInfo) => {
   const { browser, contentReads } = await openFiles(
@@ -363,16 +371,20 @@ test('@smoke opens an Excel preview in a separate workspace file tab', async ({
 });
 
 for (const module of ['WorkspaceFileBrowser', 'PierreFilePreview']) {
-  test(`@smoke contains ${module} import failures and reloads successfully`, async ({
+  test(`contains ${module} import failures and reloads successfully`, async ({
     page,
   }, testInfo) => {
     let blocked = true;
     let attempts = 0;
-    await page.route(`**/${module}.tsx*`, async (route) => {
-      attempts++;
-      if (blocked) await route.abort('failed');
-      else await route.continue();
-    });
+    const moduleChunkRe = new RegExp(`/${module}(?:\\.tsx|-[^/]+\\.js)$`);
+    await page.route(
+      (url) => moduleChunkRe.test(url.pathname),
+      async (route) => {
+        attempts++;
+        if (blocked) await route.abort('failed');
+        else await route.continue();
+      },
+    );
     const recover = async () => {
       const panel = page.locator('aside[aria-label="Right panel"]');
       await expect(panel.getByRole('alert')).toBeVisible();
@@ -421,7 +433,7 @@ for (const module of ['WorkspaceFileBrowser', 'PierreFilePreview']) {
 }
 
 for (const fullscreen of [false, true]) {
-  test(`@smoke tabs through the file tree in a ${fullscreen ? 'fullscreen ' : ''}drawer`, async ({
+  test(`tabs through the file tree in a ${fullscreen ? 'fullscreen ' : ''}drawer`, async ({
     page,
   }, testInfo) => {
     const { browser } = await openFiles(
@@ -455,7 +467,7 @@ for (const fullscreen of [false, true]) {
   });
 }
 
-test('@smoke filters loaded paths without changing input or fetching directories', async ({
+test('filters loaded paths without changing input or fetching directories', async ({
   page,
 }, testInfo) => {
   const { browser, directoryReads } = await openFiles(
@@ -570,7 +582,8 @@ test('@smoke browses files with Pierre, previews Markdown and source, and restor
     content.getByRole('heading', { name: 'Workspace guide' }),
   ).toBeVisible();
   await tree.getByRole('treeitem', { name: 'src', exact: true }).click();
-  await tree.getByRole('treeitem', { name: 'app.ts', exact: true }).click();
+  const appRow = tree.getByRole('treeitem', { name: 'app.ts', exact: true });
+  await clickVirtualFileTreeRow(appRow);
   await expect(content.getByTestId('pierre-file-preview')).toContainText(
     'Hello, files',
   );
@@ -711,7 +724,7 @@ test('retains the expanded tree, selected source and scroll position across tab 
   ).toBeVisible();
 });
 
-test('@smoke handles empty folders, directory errors, truncation, refresh, and narrow panels', async ({
+test('handles empty folders, directory errors, truncation, refresh, and narrow panels', async ({
   page,
 }, testInfo) => {
   const { browser, directoryReads, addRootFile } = await openFiles(
@@ -719,9 +732,7 @@ test('@smoke handles empty folders, directory errors, truncation, refresh, and n
     String(testInfo.project.use.baseURL),
   );
   const tree = browser.getByTestId('workspace-file-sidebar');
-  await expect(
-    tree.getByText('Only the first 2,000 entries are shown'),
-  ).toBeVisible();
+  await expect(tree.getByText('Folder listing is incomplete')).toBeVisible();
   await tree.getByRole('treeitem', { name: 'empty', exact: true }).click();
   await expect(tree.getByText('Empty folder', { exact: true })).toBeVisible();
   await tree.getByRole('treeitem', { name: 'broken', exact: true }).click();
@@ -803,9 +814,11 @@ test('virtualizes a long source file and keeps its final lines reachable', async
   expect(await source.evaluate((node) => node.scrollTop)).toBe(scrollTop);
 });
 
-test('@smoke keeps large source files readable without tokenizing the entire text', async ({
+test('keeps large source files readable without tokenizing the entire text', async ({
   page,
 }, testInfo) => {
+  // The 60 s poll allows for a slow first chunk on a busy runner. The 180 s
+  // budget also covers reading the remaining chunks and rendering the 1.1 MB file.
   test.setTimeout(180_000);
   const { browser, byteReads } = await openFiles(
     page,
@@ -815,6 +828,10 @@ test('@smoke keeps large source files readable without tokenizing the entire tex
   await browser
     .getByRole('textbox', { name: 'Filter files…', exact: true })
     .fill('src/large.ts');
+  // The filter keeps large.ts and its parent directory, src.
+  await expect(
+    browser.getByRole('tree', { name: 'Files' }).getByRole('treeitem'),
+  ).toHaveCount(2);
   await browser
     .getByRole('treeitem', { name: 'large.ts', exact: true })
     .click();
@@ -1000,7 +1017,7 @@ test('offers file context actions, previews images and HTML, and references a fi
 });
 
 for (const fullscreen of [false, true]) {
-  test(`returns to the composer after referencing a file from a ${fullscreen ? 'fullscreen ' : ''}drawer @smoke`, async ({
+  test(`returns to the composer after referencing a file from a ${fullscreen ? 'fullscreen ' : ''}drawer`, async ({
     page,
   }, testInfo) => {
     const { browser } = await openFiles(
@@ -1095,7 +1112,7 @@ test('scrolls the entire deep tree horizontally without squeezing names', async 
   await expect(leaf).toBeFocused();
 });
 
-test('@smoke cleans tree labels while keeping distinct raw file and directory paths', async ({
+test('cleans tree labels while keeping distinct raw file and directory paths', async ({
   page,
 }, testInfo) => {
   await page.addInitScript(() => {
@@ -1195,7 +1212,7 @@ test('@smoke cleans tree labels while keeping distinct raw file and directory pa
   ).toBe(true);
 });
 
-test('@smoke closes inline content to a full-width tree and reopens the same file', async ({
+test('closes inline content to a full-width tree and reopens the same file', async ({
   page,
 }, testInfo) => {
   const { browser, directoryReads } = await openFiles(
@@ -1237,7 +1254,7 @@ test('@smoke closes inline content to a full-width tree and reopens the same fil
   );
 });
 
-test('@smoke renders unsupported source as plain text on a cold load', async ({
+test('renders unsupported source as plain text on a cold load', async ({
   page,
 }, testInfo) => {
   const errors: string[] = [];
@@ -1256,7 +1273,7 @@ test('@smoke renders unsupported source as plain text on a cold load', async ({
   expect(errors).toEqual([]);
 });
 
-test('@smoke creates root files and folders with toolbar actions', async ({
+test('creates root files and folders with toolbar actions', async ({
   page,
   baseURL,
 }) => {
@@ -1325,7 +1342,7 @@ test('@smoke creates root files and folders with toolbar actions', async ({
   });
 });
 
-test('@smoke folder trailing menu creates inside that folder', async ({
+test('folder trailing menu creates inside that folder', async ({
   page,
   baseURL,
 }) => {
@@ -1386,7 +1403,7 @@ test('@smoke folder trailing menu creates inside that folder', async ({
   ).toBeVisible();
 });
 
-test('@smoke validates names, cancels and keeps creation errors retryable', async ({
+test('validates names, cancels and keeps creation errors retryable', async ({
   page,
   baseURL,
 }) => {
@@ -1464,7 +1481,7 @@ test('@smoke validates names, cancels and keeps creation errors retryable', asyn
   ).toBeVisible();
 });
 
-test('@smoke does not offer creation without capabilities', async ({
+test('does not offer creation without capabilities', async ({
   page,
   baseURL,
 }) => {
@@ -1486,7 +1503,7 @@ test('@smoke does not offer creation without capabilities', async ({
   ).toHaveCount(0);
 });
 
-test('@smoke merges a late empty listing after creating in a folder', async ({
+test('merges a late empty listing after creating in a folder', async ({
   page,
   baseURL,
 }) => {
@@ -1540,7 +1557,7 @@ test('@smoke merges a late empty listing after creating in a folder', async ({
   ).toHaveCount(0);
 });
 
-test('@smoke restores folder focus after cancelling or completing creation', async ({
+test('restores folder focus after cancelling or completing creation', async ({
   page,
   baseURL,
 }) => {
@@ -1591,7 +1608,7 @@ async function openFolderDelete(
   return page.getByRole('alertdialog', { name: 'Delete folder?', exact: true });
 }
 
-test('@smoke confirms recursive folder deletion and preserves other expansion', async ({
+test('confirms recursive folder deletion and preserves other expansion', async ({
   page,
   baseURL,
 }) => {
@@ -1660,7 +1677,7 @@ test('@smoke confirms recursive folder deletion and preserves other expansion', 
   });
 });
 
-test('@smoke keeps folder deletion busy and failures retryable', async ({
+test('keeps folder deletion busy and failures retryable', async ({
   page,
   baseURL,
 }) => {
@@ -1717,7 +1734,7 @@ test('@smoke keeps folder deletion busy and failures retryable', async ({
   expect(calls).toBe(2);
 });
 
-test('@smoke drops a late descendant listing after folder deletion', async ({
+test('drops a late descendant listing after folder deletion', async ({
   page,
   baseURL,
 }) => {
@@ -1771,7 +1788,7 @@ test('@smoke drops a late descendant listing after folder deletion', async ({
   ).toHaveCount(0);
 });
 
-test('@smoke only offers folder deletion with its capability', async ({
+test('only offers folder deletion with its capability', async ({
   page,
   baseURL,
 }) => {
@@ -1797,17 +1814,20 @@ test('@smoke only offers folder deletion with its capability', async ({
   ).toHaveCount(0);
 });
 
-test('@smoke centers the initial Files loading label horizontally', async ({
+test('centers the initial Files loading label horizontally', async ({
   page,
   baseURL,
 }) => {
   let release!: () => void;
-  await page.route('**/WorkspaceFileBrowser.tsx*', async (route) => {
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await route.continue();
-  });
+  await page.route(
+    (url) => /\/WorkspaceFileBrowser(?:\.tsx|-[^/]+\.js)$/.test(url.pathname),
+    async (route) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await route.continue();
+    },
+  );
   await openFiles(page, baseURL!, undefined, async () => {
     const loading = page
       .getByRole('status')
@@ -1823,7 +1843,7 @@ test('@smoke centers the initial Files loading label horizontally', async ({
   });
 });
 
-test('@smoke closes the preview of a deleted folder descendant', async ({
+test('closes the preview of a deleted folder descendant', async ({
   page,
   baseURL,
 }) => {
@@ -1857,7 +1877,7 @@ test('@smoke closes the preview of a deleted folder descendant', async ({
   await expect(browser.getByRole('separator')).toBeHidden();
 });
 
-test('@smoke preserves an unrelated preview after folder deletion', async ({
+test('preserves an unrelated preview after folder deletion', async ({
   page,
   baseURL,
 }) => {
@@ -1891,7 +1911,7 @@ test('@smoke preserves an unrelated preview after folder deletion', async ({
   await expect(browser.getByRole('separator')).toBeVisible();
 });
 
-test('@smoke loads a newly created folder on its first expansion', async ({
+test('loads a newly created folder on its first expansion', async ({
   page,
   baseURL,
 }) => {
@@ -1935,7 +1955,7 @@ test('@smoke loads a newly created folder on its first expansion', async ({
   expect(reads).toBe(1);
 });
 
-test('@smoke filters a deleted child out of a late ancestor listing', async ({
+test('filters a deleted child out of a late ancestor listing', async ({
   page,
   baseURL,
 }) => {
@@ -2004,7 +2024,7 @@ test('@smoke filters a deleted child out of a late ancestor listing', async ({
   await expect(parent).toHaveAttribute('aria-expanded', 'true');
 });
 
-test('@smoke discards a stale subtree after exclusive folder recreation', async ({
+test('discards a stale subtree after exclusive folder recreation', async ({
   page,
   baseURL,
 }) => {
@@ -2101,7 +2121,7 @@ async function dropLocalFiles(
   return canceled;
 }
 
-test('@smoke uploads dropped files into root and directory rows with bottom progress', async ({
+test('uploads dropped files into root and directory rows with bottom progress', async ({
   page,
   baseURL,
 }) => {
@@ -2199,7 +2219,7 @@ test('@smoke uploads dropped files into root and directory rows with bottom prog
   await browser.screenshot({ path: test.info().outputPath('completed.png') });
 });
 
-test('@smoke file-row drops preserve preview and use server-confirmed collision names', async ({
+test('file-row drops preserve preview and use server-confirmed collision names', async ({
   page,
   baseURL,
 }) => {
@@ -2216,10 +2236,7 @@ test('@smoke file-row drops preserve preview and use server-confirmed collision 
   const sidebar = browser.getByTestId('workspace-file-sidebar');
   await sidebar.getByRole('treeitem', { name: 'src', exact: true }).click();
   const row = sidebar.getByRole('treeitem', { name: 'guide.md', exact: true });
-  // Scrolling recycles virtual rows; resolve the target again before clicking.
-  await row.scrollIntoViewIfNeeded();
-  await expect(row).toBeInViewport({ ratio: 1 });
-  await row.click();
+  await clickVirtualFileTreeRow(row);
   await expect(browser.getByTestId('workspace-file-content')).toContainText(
     'Nested guide',
   );
@@ -2246,7 +2263,7 @@ test('@smoke file-row drops preserve preview and use server-confirmed collision 
   await expect(sidebar.getByRole('progressbar')).toBeHidden();
 });
 
-test('@smoke retains upload errors and ignores folders and text drags', async ({
+test('retains upload errors and ignores folders and text drags', async ({
   page,
   baseURL,
 }) => {
@@ -2309,7 +2326,7 @@ test('@smoke retains upload errors and ignores folders and text drags', async ({
   ).not.toContainText('Upload denied');
 });
 
-test('@smoke prevents navigation and upload when tree upload capability is unavailable', async ({
+test('prevents navigation and upload when tree upload capability is unavailable', async ({
   page,
   baseURL,
 }) => {
@@ -2331,7 +2348,7 @@ test('@smoke prevents navigation and upload when tree upload capability is unava
   await expect(browser.getByRole('progressbar')).toBeHidden();
 });
 
-test('@smoke targets restored directories while refresh and upload overlap', async ({
+test('targets restored directories while refresh and upload overlap', async ({
   page,
   baseURL,
 }) => {
@@ -2405,7 +2422,7 @@ test('@smoke targets restored directories while refresh and upload overlap', asy
   await expect(sidebar).not.toContainText('empty: Empty folder');
 });
 
-test('@smoke guards preview drops and keeps progress and errors visible with the tree collapsed', async ({
+test('guards preview drops and keeps progress and errors visible with the tree collapsed', async ({
   page,
   baseURL,
 }) => {
@@ -2468,7 +2485,7 @@ test('@smoke guards preview drops and keeps progress and errors visible with the
   ).not.toContainText('denied.bin');
 });
 
-test('@smoke shows readable root, directory and file-parent drop hints and clears on leave', async ({
+test('shows readable root, directory and file-parent drop hints and clears on leave', async ({
   page,
   baseURL,
 }) => {
@@ -2511,7 +2528,7 @@ test('@smoke shows readable root, directory and file-parent drop hints and clear
   await transfer.dispose();
 });
 
-test('@smoke coordinates new-folder uploads with folder deletion', async ({
+test('coordinates new-folder uploads with folder deletion', async ({
   page,
   baseURL,
 }) => {
@@ -2617,7 +2634,7 @@ async function openDeleteMenu(
   ).toBeVisible();
 }
 
-test('@smoke confirms irreversible file deletion and preserves other tree state', async ({
+test('confirms irreversible file deletion and preserves other tree state', async ({
   page,
   baseURL,
 }) => {
@@ -2755,10 +2772,7 @@ test('@smoke confirms irreversible file deletion and preserves other tree state'
   ).toBeVisible();
 });
 
-test('@smoke keeps failed deletions visible for retry', async ({
-  page,
-  baseURL,
-}) => {
+test('keeps failed deletions visible for retry', async ({ page, baseURL }) => {
   const { browser } = await openFiles(
     page,
     baseURL!,
@@ -2799,7 +2813,7 @@ test('@smoke keeps failed deletions visible for retry', async ({
   ).toBeHidden();
 });
 
-test('@smoke hides file deletion without capability and for symlinks', async ({
+test('hides file deletion without capability and for symlinks', async ({
   page,
   baseURL,
 }) => {
@@ -2825,7 +2839,7 @@ test('@smoke hides file deletion without capability and for symlinks', async ({
   ).toHaveCount(0);
 });
 
-test('@smoke never offers deletion for a symlink even with capability', async ({
+test('never offers deletion for a symlink even with capability', async ({
   page,
   baseURL,
 }) => {

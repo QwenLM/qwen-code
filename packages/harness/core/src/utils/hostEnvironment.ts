@@ -16,7 +16,7 @@ const CONTAINER_RUNTIME_NAMES = ['docker', 'containerd', 'kubepods'];
 /**
  * Whether this process runs inside a container.
  *
- * Total by construction — callers evaluate this outside their
+ * Total by construction — callers evaluate this outside the telemetry
  * try/catch, so it must never throw.
  */
 export function detectContainer(): boolean {
@@ -45,7 +45,7 @@ export function detectContainer(): boolean {
  * must be translated. Substring checks, not regexes: this runs once per
  * process, where a regex compile costs as much as the whole probe.
  *
- * Total by construction — callers evaluate this outside their
+ * Total by construction — callers evaluate this outside the telemetry
  * try/catch, so it must never throw.
  */
 export function detectRosetta(): boolean {

@@ -19,6 +19,7 @@ export {
   AUTO_MODE_UNSUPPORTED_MESSAGE,
   permissionModeQueueEffect,
   getNextPermissionMode,
+  permissionModeTelemetryName,
   isAcceptEditsMode,
   isAutoMode,
   isDefaultMode,

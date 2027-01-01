@@ -49,15 +49,57 @@ describe('Provider error result projection', () => {
       else expect(result).toHaveProperty('error_code', code);
     },
   );
+
+  it('uses the existing 100400 code and message fields for host presentation', () => {
+    const error = new ModelInferenceError('HTTP 400', {
+      code: '100400',
+      kind: 'invalid_request',
+      status: 400,
+      phase: 'before_output',
+      qoderApiError: {
+        source: 'qoder_api',
+        code: '100400',
+        message: 'Upstream model service rejected the request',
+      },
+    });
+    const result = buildResultError(
+      'error_during_execution',
+      { error, errors: [error.message], durationMs: 0, numTurns: 0 },
+      'provider-error-session',
+    );
+    expect(JSON.parse(JSON.stringify(result))).toMatchObject({
+      error_code: '100400',
+      error_message: 'Upstream model service rejected the request',
+    });
+  });
 });
 
 describe('Custom Provider CLI codes through the SDK result chain', () => {
   it.each([
-    { status: 403, body: 'Forbidden', code: '200002' },
-    { status: 200, body: 'data: not-json\n\n', code: '200006' },
+    {
+      status: 403,
+      body: 'Forbidden',
+      message: expect.stringContaining('HTTP 403: Forbidden'),
+    },
+    {
+      status: 400,
+      body: '{"error":{"message":"Unsupported tool schema"}}',
+      message: 'Unsupported tool schema',
+    },
+    {
+      status: 403,
+      body: '{"message":"Access denied for secret-key"}',
+      apiKey: 'secret-key',
+      message: 'Access denied for [REDACTED]',
+    },
+    {
+      status: 200,
+      body: 'data: not-json\n\n',
+      message: expect.stringContaining('invalid SSE event'),
+    },
   ])(
-    'forwards $code from an HTTP response to the host result',
-    async ({ status, body, code }) => {
+    'forwards 200001 and the message from HTTP $status: $body',
+    async ({ status, body, message, apiKey }) => {
       const model: Model = {
         source: 'custom',
         key: 'custom/test-model',
@@ -74,6 +116,7 @@ describe('Custom Provider CLI codes through the SDK result chain', () => {
         config: new CustomProviderConfig({
           providerId: 'custom',
           baseUrl: 'https://unused.invalid',
+          apiKey,
           protocol: OPENAI_CHAT_COMPLETIONS,
           models: [model],
         }),
@@ -115,8 +158,10 @@ describe('Custom Provider CLI codes through the SDK result chain', () => {
           type: 'result',
           subtype: 'error_during_execution',
           is_error: true,
-          error_code: code,
+          error_code: '200001',
+          error_message: message,
         });
+        if (apiKey) expect(JSON.stringify(result)).not.toContain(apiKey);
       } finally {
         await provider.stop();
       }

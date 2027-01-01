@@ -2,6 +2,7 @@
  * cron_create tool — creates a new cron job (in-session or durable).
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationOutcome,
@@ -23,7 +24,10 @@ import {
   CRON_GATE_TIMEOUT_MS,
   gateCommandError,
 } from '../services/cron-gate.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  todoWorkChainContext,
+} from '../utils/promptIdContext.js';
 import { getErrorMessage } from '../utils/errors.js';
 import {
   buildShellExecWarnings,
@@ -260,7 +264,10 @@ class CronCreateInvocation extends BaseToolInvocation<
         // gate: left alone it would run the prompt at every slot.
         if (gate && created.gate !== gate) {
           try {
-            await scheduler.removeDurable(created.id);
+            await scheduler.removeDurable(
+              created.id,
+              this.config.getSessionId(),
+            );
           } catch (error) {
             throw new Error(
               `current_session_gate_unsupported: The daemon stored task ${created.id} without its gate, and removing it failed (${getErrorMessage(error)}): it runs the prompt at every slot until deleted with cron_delete.`,
@@ -272,7 +279,9 @@ class CronCreateInvocation extends BaseToolInvocation<
         }
         // The daemon writes the task and this session's scheduler installs
         // it on its next reload; carry the confirmation over to that job.
-        if (gate) scheduler.approveGate(created.id, gate);
+        if (gate) {
+          scheduler.approveGate(created.id, gate, this.config.getSessionId());
+        }
         job = { id: created.id, cronExpr: created.cron };
       } else {
         const created = durable
@@ -287,6 +296,10 @@ class CronCreateInvocation extends BaseToolInvocation<
         // permissive mode); the runner trusts that until a restart, where a
         // saved rule or the approval mode decides instead.
         if (gate) created.gateApproved = true;
+        // A durable job outlives the run that creates it.
+        if (!durable) {
+          created.createdByWorkChainId = todoWorkChainContext.getStore();
+        }
         job = created;
       }
 
@@ -310,7 +323,11 @@ class CronCreateInvocation extends BaseToolInvocation<
           : `Scheduled one-shot task ${job.id} (${job.cronExpr}). ${where}. ` +
             'It will fire once then auto-delete.') + gateNote;
 
-      return { llmContent, returnDisplay };
+      return {
+        ...codeModeFields(() => ({ id: job.id })),
+        llmContent,
+        returnDisplay,
+      };
     } catch (error) {
       const message = getErrorMessage(error);
       return {
@@ -326,6 +343,8 @@ export class CronCreateTool extends BaseDeclarativeTool<
   CronCreateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'id?: string; truncated?: boolean';
   static readonly Name = ToolNames.CRON_CREATE;
 
   constructor(private config: Config) {

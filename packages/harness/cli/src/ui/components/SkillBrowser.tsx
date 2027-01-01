@@ -6,15 +6,21 @@
  */
 
 import type React from 'react';
-import { useState, useCallback, useMemo, useEffect } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { Box, Text } from 'ink';
 import { Colors } from '../colors.js';
 import { theme } from '../semantic-colors.js';
-import type { Config, ConfigLoadError } from '@qwen-code/core';
+import type {
+  Config,
+  ConfigLoadError,
+  ResolvedSkillState,
+  SkillOverrideState,
+  SkillStateLock,
+} from '@qwen-code/core';
 import { Storage, CONFIG_DIR, getUserConfigDisplayPath } from '@qwen-code/core';
 import type { LoadedSettings } from '../../config/settings.js';
-import { enableSkill, disableSkill } from '../../utils/skillSettings.js';
-import { getScopeForAgentSource } from '../../utils/scopeUtils.js';
+import { SettingScope } from '@qwen-code/resource';
+import { disableSkill, enableSkill } from '../../utils/skillSettings.js';
 import { SKILL_SOURCE_LABELS } from '../../utils/skillUtils.js';
 import { figures } from '../utils/figures.js';
 import {
@@ -51,6 +57,9 @@ export interface SkillDisplayInfo {
   displayName?: string;
   description: string;
   enabled: boolean;
+  state?: SkillOverrideState;
+  stateSource?: ResolvedSkillState['configuredBy'];
+  lockedBy?: SkillStateLock;
   isBuiltin?: boolean;
   pluginName?: string;
   location: string;
@@ -124,16 +133,12 @@ function inferSkillSource(skill: {
 }
 
 function loadSkillDisplayInfo(config: Config): SkillDisplayInfo[] {
+  config.assertSkillStateCurrent();
   const skillManager = config.getSkillManager();
   if (!skillManager) return [];
 
-  // Use getAllDiscoveredSkills() to include shadowed duplicates,
-  // but filter out unactivated conditional skills (those with `paths`
-  // that haven't been triggered yet). Aligns with upstream: conditional
-  // skills are invisible until a matching file is touched.
-  const allDiscovered = skillManager
-    .getAllDiscoveredSkills()
-    .filter((s) => skillManager.isConditionallyVisible(s));
+  // Users can manage disabled, shadowed, and not-yet-activated skills.
+  const allDiscovered = skillManager.getAllDiscoveredSkills();
 
   // Build a map of active skills (the winning skill for each name)
   const activeSkills = new Map<
@@ -147,6 +152,7 @@ function loadSkillDisplayInfo(config: Config): SkillDisplayInfo[] {
     });
   }
 
+  const locks = skillManager.getSkillManagementLocks();
   return allDiscovered.map((skill) => {
     const source = inferSkillSource(skill);
     const active =
@@ -154,12 +160,16 @@ function loadSkillDisplayInfo(config: Config): SkillDisplayInfo[] {
       activeSkills.get(skill.name.toLowerCase());
     // Shadowed if there's an active skill with a different location
     const isShadowed = active != null && active.location !== skill.location;
+    const state = skillManager.getSkillState(skill);
 
     return {
       name: skill.name,
       displayName: skill.displayName,
       description: skill.description,
-      enabled: isShadowed ? false : !skill.disabled,
+      enabled: !isShadowed && state.state !== 'off',
+      state: state.state,
+      stateSource: state.configuredBy,
+      lockedBy: locks.get(skill.name),
       isBuiltin: skill.isBuiltin,
       pluginName: skill.pluginName,
       location: skill.location,
@@ -184,11 +194,15 @@ export function SkillBrowser({
   const { columns: terminalWidth } = useTerminalSize();
   const { openConfigErrorDetail } = useUIActions();
 
-  const [skills, setSkills] = useState<SkillDisplayInfo[]>([]);
+  const [{ skills, loadError }, setSkillList] = useState<{
+    skills: SkillDisplayInfo[];
+    loadError?: string;
+  }>({ skills: [] });
   const [settingsNonce, setSettingsNonce] = useState(0);
   const [activeSourceTab, setActiveSourceTab] =
     useState<SkillSourceTabKey>('project');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const editing = useRef(false);
 
   // Create skill input mode
   const [isCreateMode, setIsCreateMode] = useState(false);
@@ -199,9 +213,32 @@ export function SkillBrowser({
   });
 
   useEffect(() => {
-    const data = loadSkillDisplayInfo(config);
-    setSkills(data);
+    let cancelled = false;
+    void config
+      .waitForSkillState()
+      .then(() => {
+        if (!cancelled) setSkillList({ skills: loadSkillDisplayInfo(config) });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSkillList({
+            skills: [],
+            loadError: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [config, settingsNonce]);
+
+  useEffect(
+    () =>
+      config.getStartupRuntime().onChange('commands', () => {
+        setSettingsNonce((nonce) => nonce + 1);
+      }),
+    [config],
+  );
 
   // Collect skill load errors from the manager (must be above sourceTabs so counts include errors)
   /* eslint-disable react-hooks/exhaustive-deps -- settingsNonce intentionally triggers re-read */
@@ -269,9 +306,8 @@ export function SkillBrowser({
         : '';
       const statusStr = skill.shadowedBy
         ? '◌ shadowed'
-        : skill.enabled
-          ? `${figures.bullet} enabled`
-          : `${figures.circle} disabled`;
+        : `${skill.enabled ? figures.bullet : figures.circle} ${skill.state ?? (skill.enabled ? 'on' : 'off')}`;
+      const lockLabel = skill.lockedBy ? ` [${skill.lockedBy}]` : '';
       const hasWarning = warningsByName.has(skill.name);
       const warningTag = hasWarning ? ' ⚠' : '';
       const displayBase = skill.displayName || skill.name;
@@ -284,7 +320,7 @@ export function SkillBrowser({
         label,
         description: skill.description || undefined,
         type: 'boolean' as const,
-        displayValue: `${statusStr}${tagStr}${warningTag}`,
+        displayValue: `${statusStr}${lockLabel}${tagStr}${warningTag}`,
         isGreyedOut: !skill.enabled || !!skill.shadowedBy,
         isWarning: hasWarning,
         rawValue: skill.enabled && !skill.shadowedBy,
@@ -332,7 +368,7 @@ export function SkillBrowser({
 
   const handleItemToggle = useCallback(
     async (key: string, _item: SettingsDialogItem) => {
-      if (key === CREATE_SKILL_KEY) return;
+      if (key === CREATE_SKILL_KEY || editing.current) return;
       // Plugin skills are read-only — toggle disabled
       if (activeSourceTab === 'plugin') {
         setStatusMessage('Plugin skills cannot be toggled individually.');
@@ -340,6 +376,14 @@ export function SkillBrowser({
       }
       const skill = findSkillByKey(key);
       if (!skill || skill.shadowedBy) return;
+      if (
+        skill.lockedBy &&
+        skill.lockedBy !== 'author' &&
+        skill.source !== 'managed'
+      ) {
+        setStatusMessage(`Skill state is locked by ${skill.lockedBy}.`);
+        return;
+      }
       const managed = config.getManagedSkillResource(skill.name);
       if (managed) {
         try {
@@ -353,13 +397,32 @@ export function SkillBrowser({
         return;
       }
       if (skill.source === 'managed') return;
-      const scope = getScopeForAgentSource(skill.source);
-      const result = skill.enabled
-        ? disableSkill(settings, skill.name, scope)
-        : enableSkill(settings, skill.name, scope);
-      if (result.status === 'error') return;
-      await config.reloadSkills();
-      setSettingsNonce((n) => n + 1);
+      editing.current = true;
+      let saved = false;
+      try {
+        await config.waitForSkillState();
+        const toggle = skill.enabled ? disableSkill : enableSkill;
+        const result = toggle(
+          settings,
+          skill.name,
+          SettingScope.Local,
+          config.getSkillManager().getAllDiscoveredSkills(),
+        );
+        if (result.status === 'error') throw new Error(result.error);
+        saved = true;
+        await config.reloadSkills();
+        setStatusMessage(null);
+        setSettingsNonce((n) => n + 1);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setStatusMessage(
+          saved
+            ? `Configuration saved; session refresh failed: ${message}`
+            : message,
+        );
+      } finally {
+        editing.current = false;
+      }
     },
     [findSkillByKey, config, settings, activeSourceTab],
   );
@@ -428,7 +491,11 @@ export function SkillBrowser({
   if (skills.length === 0) {
     return (
       <BaseTabDialog title="Skills" onClose={onExit}>
-        <Text color={Colors.Gray}>No skills available.</Text>
+        {loadError === undefined ? (
+          <Text color={Colors.Gray}>No skills available.</Text>
+        ) : (
+          <Text color={theme.status.error}>{loadError}</Text>
+        )}
       </BaseTabDialog>
     );
   }

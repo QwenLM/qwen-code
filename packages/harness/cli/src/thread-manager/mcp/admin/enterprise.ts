@@ -10,6 +10,7 @@ import {
   expandMcpEnvVars,
   Storage,
   mcpServerKeyId,
+  runLogger,
   type McpServerRegistration,
   type McpServerKey,
   type McpServerGate,
@@ -21,10 +22,13 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import stableStringify from 'json-stable-stringify';
-import type { ResolvedMcpServer } from './queries.js';
+import {
+  discoveredCounts,
+  type McpServerSummary,
+  type ResolvedMcpServer,
+} from './queries.js';
 import { requireManager, type DaemonMcpContext } from './context.js';
 import { DaemonMcpError } from './errors.js';
-import type { McpServerSummary } from './queries.js';
 import type { McpPoolDiff } from './poolSync.js';
 
 export function enterpriseServerId(resource: ManagedMcpResource): string {
@@ -55,7 +59,7 @@ export class EnterpriseMcpAdmin {
   async initialize(
     context: DaemonMcpContext,
     identity: EnterpriseIdentity,
-    onChanged: () => void,
+    onChanged: () => Promise<void>,
   ): Promise<void> {
     if (!identity.provider) return;
     if (!this.gateReady) {
@@ -82,7 +86,14 @@ export class EnterpriseMcpAdmin {
     identity.assertCurrent();
     if (identity.provider !== this.identity?.provider) {
       this.unsubscribe?.();
-      this.unsubscribe = identity.provider?.subscribeMcpChanges?.(onChanged);
+      this.unsubscribe = identity.provider?.subscribeMcpChanges?.(() => {
+        void onChanged().catch((error) =>
+          runLogger.warn(
+            '[daemon-mcp] enterprise refresh failed',
+            enterpriseMcpError(error),
+          ),
+        );
+      });
     }
   }
 
@@ -356,6 +367,7 @@ export class EnterpriseMcpAdmin {
       ...(error
         ? { error: blocked ? String(error) : enterpriseMcpError(error) }
         : {}),
+      ...discoveredCounts(client, status),
       hasCredentials: await context.hasCredentials(
         resource.name,
         registration.config,

@@ -9,9 +9,20 @@ import { execSync } from 'node:child_process';
 import * as os from 'node:os';
 import { detect as chardetDetect } from 'chardet';
 
+const mockDebugLoggerWarn = vi.hoisted(() => vi.fn());
+
 vi.mock('child_process');
 vi.mock('os');
 vi.mock('chardet');
+vi.mock('./debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    warn: mockDebugLoggerWarn,
+    debug: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    isEnabled: () => true,
+  }),
+}));
 
 import {
   getCachedEncodingForBuffer,
@@ -55,6 +66,7 @@ describe('Shell Command Processor - Encoding Functions', () => {
     mockedExecSync = vi.mocked(execSync);
     mockedOsPlatform = vi.mocked(os.platform);
     mockedChardetDetect = vi.mocked(chardetDetect);
+    mockDebugLoggerWarn.mockClear();
 
     resetEncodingCache();
 
@@ -331,8 +343,8 @@ describe('Shell Command Processor - Encoding Functions', () => {
       expect(result2).toBe('utf-16');
 
       // A third call shows chardet runs every time (not cached)
-      mockedChardetDetect.mockReturnValueOnce('UTF-32');
-      expect(getCachedEncodingForBuffer(notUtf8(0x84, 0x85))).toBe('utf-32');
+      mockedChardetDetect.mockReturnValueOnce('GB18030');
+      expect(getCachedEncodingForBuffer(notUtf8(0x84, 0x85))).toBe('gb18030');
     });
   });
 
@@ -401,6 +413,30 @@ describe('Shell Command Processor - Encoding Functions', () => {
       const bytes = Buffer.from([0x8e, 0xe9, 0xa8, 0xa1, 0xaa, 0xa0]);
       expect(new TextDecoder(label!).decode(bytes)).toBe('Ощибка');
     });
+
+    it.each(['UTF-32LE', 'UTF-32BE', 'UTF-32', 'ISO-2022-KR', 'ISO-2022-CN'])(
+      'should fall back to utf-8 when chardet returns undecodable label %s',
+      (unsupportedLabel) => {
+        mockedOsPlatform.mockReturnValue('linux');
+        process.env['LANG'] = 'en_US.UTF-8';
+        mockedChardetDetect.mockReturnValue(unsupportedLabel);
+
+        const buffer = Buffer.from([
+          0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00,
+        ]);
+        const encoding = getCachedEncodingForBuffer(buffer);
+
+        expect(encoding).toBe('utf-8');
+        expect(() => new TextDecoder(encoding)).not.toThrow();
+        expect(mockDebugLoggerWarn).toHaveBeenCalledWith(
+          expect.stringContaining(unsupportedLabel.toLowerCase()),
+        );
+        // detectEncodingFromBuffer remains unfiltered for iconv-lite callers.
+        expect(detectEncodingFromBuffer(buffer)).toBe(
+          unsupportedLabel.toLowerCase(),
+        );
+      },
+    );
   });
 
   describe('Cross-platform behavior', () => {

@@ -68,6 +68,27 @@ const ERASE_TO_END_OF_LINE = {
   content: eraseToEndOfLine(),
 } as const;
 
+export type LogUpdateRenderOptions = {
+  /**
+   * Rows that should be redrawn cleanly from column 0 through EOL whenever any
+   * cell on the row changes (used on Apple_Terminal for active input rows so
+   * IME markedText erasure gaps are immediately healed).
+   */
+  fullRedrawRows?: ReadonlySet<number>;
+  /**
+   * Steady-state main-screen cursor bypass: when no growth, shrink, or
+   * viewport reset occurs, start diffing from `startY` (treating column as
+   * unknown to force absolute CHA) and park directly at `end` instead of
+   * bouncing down to `frame.cursor` and back up.
+   * `LogUpdate.render` sets `used = true` iff the bypass was actually applied.
+   */
+  cursorBypass?: {
+    startY: number;
+    end: Point;
+    used: boolean;
+  };
+};
+
 export class LogUpdate {
   private state: State;
   private pendingReset: PendingReset | null = null;
@@ -169,8 +190,15 @@ export class LogUpdate {
     next: Frame,
     altScreen = false,
     decstbmSafe = true,
+    renderOptions?: LogUpdateRenderOptions,
   ): Diff {
-    const diff = this.renderFrame(prev, next, altScreen, decstbmSafe);
+    const diff = this.renderFrame(
+      prev,
+      next,
+      altScreen,
+      decstbmSafe,
+      renderOptions,
+    );
     const naturalStart = Math.max(
       0,
       next.screen.height - next.viewport.height +
@@ -190,7 +218,12 @@ export class LogUpdate {
     next: Frame,
     altScreen: boolean,
     decstbmSafe: boolean,
+    renderOptions?: LogUpdateRenderOptions,
   ): Diff {
+    const cursorBypass = renderOptions?.cursorBypass;
+    if (cursorBypass) {
+      cursorBypass.used = false;
+    }
     if (!this.options.isTTY) {
       return this.renderFullFrame(next);
     }
@@ -315,7 +348,21 @@ export class LogUpdate {
       );
     }
 
-    const screen = new VirtualScreen(prev.cursor, next.viewport.width);
+    const canUseCursorBypass =
+      cursorBypass !== undefined &&
+      !altScreen &&
+      !shrinking &&
+      !growing &&
+      prevHeight > 0 &&
+      cursorBypass.startY >= visibleStart &&
+      cursorBypass.startY < prevHeight &&
+      cursorBypass.end.y >= visibleStart &&
+      cursorBypass.end.y < nextHeight;
+
+    const screen = new VirtualScreen(
+      canUseCursorBypass ? { x: -1, y: cursorBypass.startY } : prev.cursor,
+      next.viewport.width,
+    );
 
     // Handle a reachable tail shrink before applying cell diffs.
     if (shrinking) {
@@ -334,6 +381,7 @@ export class LogUpdate {
     let currentStyleId = stylePool.none;
     let currentHyperlink: Hyperlink = undefined;
     let currentRow = -1;
+    let redrawnRow = -1;
     let lastNonEmptyColumn = -1;
     let tailScanned = false;
     let tailErased = false;
@@ -395,6 +443,10 @@ export class LogUpdate {
       }
       visibleRowsChanged = true;
 
+      if (y === redrawnRow) {
+        return false;
+      }
+
       if (y !== currentRow) {
         currentHyperlink = transitionHyperlink(
           screen.diff,
@@ -405,6 +457,24 @@ export class LogUpdate {
         lastNonEmptyColumn = -1;
         tailScanned = false;
         tailErased = false;
+      }
+
+      if (
+        renderOptions?.fullRedrawRows?.has(y) &&
+        y < next.screen.height
+      ) {
+        redrawnRow = y;
+        const redrawState = redrawRowFromStart(
+          screen,
+          next,
+          y,
+          stylePool,
+          currentStyleId,
+          currentHyperlink,
+        );
+        currentStyleId = redrawState.styleId;
+        currentHyperlink = redrawState.hyperlink;
+        return false;
       }
 
       // A run of removed cells at the end of a row must clear the whole
@@ -446,11 +516,15 @@ export class LogUpdate {
         }
       }
 
-      // Reset active SGR before cursor movement. When moving to a
-      // non-adjacent cell, the terminal emits CSI C (cursor forward).
-      // Some terminals (Terminal.app) paint skipped positions with
-      // whatever SGR state is active, causing color bleed artifacts.
-      if (currentStyleId !== stylePool.none) {
+      // Reset active SGR only when cursor movement will actually be emitted.
+      // Avoiding resets on contiguous cells prevents splitting CJK/styled runs
+      // into per-character SGR toggle sequences, while still preventing
+      // Terminal.app color bleed across cursor jumps.
+      const willMoveCursor =
+        x !== screen.cursor.x ||
+        y !== screen.cursor.y ||
+        screen.cursor.x >= screen.viewportWidth;
+      if (willMoveCursor && currentStyleId !== stylePool.none) {
         currentStyleId = transitionStyle(
           screen.diff,
           stylePool,
@@ -532,7 +606,18 @@ export class LogUpdate {
       );
     }
 
-    restoreCursor(screen, next, altScreen);
+    if (canUseCursorBypass) {
+      if (screen.diff.length > 0) {
+        const targetCol = Math.min(
+          Math.max(cursorBypass.end.x, 0),
+          Math.max(0, next.viewport.width - 1),
+        );
+        moveCursorAbsoluteX(screen, targetCol, cursorBypass.end.y);
+        cursorBypass.used = true;
+      }
+    } else {
+      restoreCursor(screen, next, altScreen);
+    }
 
     const elapsed = performance.now() - startTime;
     if (elapsed > 50) {
@@ -716,6 +801,15 @@ function restoreCursor(
   moveCursorTo(screen, frame.cursor.x, frame.cursor.y);
 }
 
+// Emitting 1–4 literal spaces on a fresh row is both shorter than CHA
+// (`\x1b[<col>G`, 4–6 bytes) and avoids cursor-forward CSI sequences between
+// words in styled prose.
+const SHORT_SPACE_GAP_MAX = 4;
+
+function isAppleTerminal(): boolean {
+  return process.env['TERM_PROGRAM'] === 'Apple_Terminal';
+}
+
 /**
  * Render a slice of rows from the frame's screen.
  * Each row is rendered followed by a newline. Cursor ends at (0, endY).
@@ -770,12 +864,42 @@ function renderFrameSlice(
         lastRenderedStyleId,
       );
       if (!cell) {
-        // Reset active SGR before skipping. When the next visible cell
-        // triggers moveCursorTo → CSI C (cursor forward), some terminals
-        // (notably Terminal.app) paint the skipped positions with whatever
-        // SGR state is active. Resetting here ensures cursor-forward
-        // traverses only default-styled cells, preventing color bleed.
-        if (currentStyleId !== stylePool.none) {
+        continue;
+      }
+
+      const inPendingWrap = screen.cursor.x >= screen.viewportWidth;
+      const dx = x - screen.cursor.x;
+      const dy = y - screen.cursor.y;
+      if (
+        !inPendingWrap &&
+        dy === 0 &&
+        dx > 0 &&
+        dx <= SHORT_SPACE_GAP_MAX &&
+        (currentStyleId & 1) === 0 &&
+        currentHyperlink === undefined
+      ) {
+        // Every skipped column in [screen.cursor.x, x) on this freshly cleared
+        // row is an unstyled or fg-only space, and the active style has no
+        // visible effect on spaces. Emit literal spaces directly instead of a
+        // longer CHA sequence (`\x1b[<col>G`), keeping styled prose in one run.
+        screen.diff.push({
+          type: 'stdout',
+          content: dx === 1 ? ' ' : ' '.repeat(dx),
+        });
+        screen.cursor.x = x;
+      } else if (inPendingWrap || dy !== 0 || dx !== 0) {
+        // Close any open hyperlink before jumping over skipped blank cells,
+        // and reset SGR when a space-visible attribute is active or on
+        // Terminal.app to prevent color bleed across cursor-forward jumps.
+        currentHyperlink = transitionHyperlink(
+          screen.diff,
+          currentHyperlink,
+          undefined,
+        );
+        if (
+          currentStyleId !== stylePool.none &&
+          ((currentStyleId & 1) !== 0 || isAppleTerminal())
+        ) {
           currentStyleId = transitionStyle(
             screen.diff,
             stylePool,
@@ -783,10 +907,8 @@ function renderFrameSlice(
             stylePool.none,
           );
         }
-        continue;
+        moveCursorTo(screen, x, y);
       }
-
-      moveCursorTo(screen, x, y);
 
       // Handle hyperlink
       const targetHyperlink = cell.hyperlink;
@@ -898,6 +1020,130 @@ function writeCellWithStyleStr(
     screen.cursor.x = px + cellWidth;
   }
   return true;
+}
+
+function redrawRowFromStart(
+  screen: VirtualScreen,
+  next: Frame,
+  y: number,
+  stylePool: StylePool,
+  currentStyleId: number,
+  currentHyperlink: Hyperlink,
+): { styleId: number; hyperlink: Hyperlink } {
+  currentStyleId = transitionStyle(
+    screen.diff,
+    stylePool,
+    currentStyleId,
+    stylePool.none,
+  );
+  currentHyperlink = transitionHyperlink(
+    screen.diff,
+    currentHyperlink,
+    undefined,
+  );
+  moveCursorTo(screen, 0, y);
+
+  const maxCol = Math.min(next.screen.width, next.viewport.width) - 1;
+  let rowLastNonEmpty = -1;
+  for (let col = maxCol; col >= 0; col--) {
+    if (!isEmptyCellAt(next.screen, col, y)) {
+      rowLastNonEmpty = col;
+      break;
+    }
+  }
+
+  for (let col = 0; col <= rowLastNonEmpty; col++) {
+    if (isEmptyCellAt(next.screen, col, y)) {
+      currentStyleId = transitionStyle(
+        screen.diff,
+        stylePool,
+        currentStyleId,
+        stylePool.none,
+      );
+      currentHyperlink = transitionHyperlink(
+        screen.diff,
+        currentHyperlink,
+        undefined,
+      );
+      if (screen.cursor.x !== col) {
+        moveCursorTo(screen, col, y);
+      }
+      screen.txn(() => [[{ type: 'stdout', content: ' ' }], { dx: 1, dy: 0 }]);
+      continue;
+    }
+    const cell = cellAt(next.screen, col, y);
+    if (
+      !cell ||
+      cell.width === CellWidth.SpacerTail ||
+      cell.width === CellWidth.SpacerHead
+    ) {
+      continue;
+    }
+    if (screen.cursor.x !== col) {
+      currentStyleId = transitionStyle(
+        screen.diff,
+        stylePool,
+        currentStyleId,
+        stylePool.none,
+      );
+      moveCursorTo(screen, col, y);
+    }
+    currentHyperlink = transitionHyperlink(
+      screen.diff,
+      currentHyperlink,
+      cell.hyperlink,
+    );
+    const styleStr = stylePool.transition(currentStyleId, cell.styleId);
+    if (writeCellWithStyleStr(screen, cell, styleStr)) {
+      currentStyleId = cell.styleId;
+    }
+  }
+
+  currentStyleId = transitionStyle(
+    screen.diff,
+    stylePool,
+    currentStyleId,
+    stylePool.none,
+  );
+  currentHyperlink = transitionHyperlink(
+    screen.diff,
+    currentHyperlink,
+    undefined,
+  );
+  // Only emit EL (CSI K) when not in pending wrap at the right edge;
+  // on VT100/Terminal.app EL at pending wrap erases the final column.
+  if (screen.cursor.x < next.viewport.width) {
+    screen.diff.push(ERASE_TO_END_OF_LINE);
+  }
+  return { styleId: currentStyleId, hyperlink: currentHyperlink };
+}
+
+function moveCursorAbsoluteX(
+  screen: VirtualScreen,
+  targetX: number,
+  targetY: number,
+) {
+  screen.txn((prev) => {
+    const dy = targetY - prev.y;
+    const inPendingWrap = prev.x >= screen.viewportWidth;
+    const patches: Diff = [];
+
+    if (dy !== 0) {
+      patches.push(CARRIAGE_RETURN, { type: 'cursorMove', x: 0, y: dy });
+      if (targetX > 0) {
+        patches.push({ type: 'cursorTo', col: targetX + 1 });
+      }
+    } else {
+      if (inPendingWrap || targetX === 0) {
+        patches.push(CARRIAGE_RETURN);
+      }
+      if (targetX > 0) {
+        patches.push({ type: 'cursorTo', col: targetX + 1 });
+      }
+    }
+
+    return [patches, { dx: targetX - prev.x, dy }];
+  });
 }
 
 function moveCursorTo(screen: VirtualScreen, targetX: number, targetY: number) {

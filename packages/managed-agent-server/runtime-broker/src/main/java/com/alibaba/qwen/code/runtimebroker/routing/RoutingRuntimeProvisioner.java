@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.routing;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
@@ -10,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -79,6 +81,12 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        var request = binding.getRequest();
+        return supportsKind(request.getProvisionerKind()) && provider(request).drainProvisioner(binding) != null ? this : null;
+    }
+
+    @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
         return provider(request).provision(request).thenApply(lease -> remember(request, lease));
     }
@@ -86,6 +94,15 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         return provider(request).provision(request, seed).thenApply(lease -> remember(request, lease));
+    }
+
+    @Override
+    public CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        return provider(request).provisionAttested(request, seed).thenApply(provisioned ->
+                provisioned == null ? null
+                        : new ProvisionedRuntime(remember(request, provisioned.lease()),
+                                provisioned.attestation()));
     }
 
     @Override
@@ -134,6 +151,22 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public Long registeredLocalPid(String requestId, String handleJson) {
+        var local = delegates.get(RuntimeProviderKinds.LOCAL_PROCESS);
+        return local == null ? null : local.registeredLocalPid(requestId, handleJson);
+    }
+
+    @Override
+    public void trimIdleWorker(RuntimeBindingRecord released) {
+        provider(released.getRequest()).trimIdleWorker(released);
+    }
+
+    @Override
+    public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        return provider(binding.getRequest()).recoverDrainReceipt(binding);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         return provider(binding.getRequest()).stopDrained(binding).thenApply(receipt -> {
             if (receipt != null && receipt.matches(binding) && binding.getLease() != null) {
@@ -145,13 +178,18 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
+        return provider(binding.getRequest()).isTerminated(binding);
+    }
+
+    @Override
     public CompletionStage<Void> recoverResources(RuntimeBindingRecord binding) {
         return provider(binding.getRequest()).recoverResources(binding);
     }
 
     @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
-        return provider(request).confirm(request, lease);
+        return provider(request).confirm(request, lease).thenRun(() -> remember(request, lease));
     }
 
     @Override
@@ -175,6 +213,31 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
                 leaseReleaser.accept(lease);
             }
         });
+    }
+
+    @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        if (binding == null || binding.isActive()) {
+            return;
+        }
+        String kind = binding.getRequest().getProvisionerKind();
+        if (!supportsKind(kind)) {
+            return;
+        }
+        RuntimeProvisioner delegate = provider(kind);
+        delegate.forgetPlacement(binding);
+        RuntimeLease lease = binding.getLease();
+        if (lease != null && !delegate.isUsable(lease)) {
+            issued.remove(leaseKey(lease), kind);
+            leaseReleaser.accept(lease);
+        }
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer tracer) {
+        for (RuntimeProvisioner delegate : new LinkedHashSet<>(delegates.values())) {
+            delegate.configureTracer(tracer);
+        }
     }
 
     @Override

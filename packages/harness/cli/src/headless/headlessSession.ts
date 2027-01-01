@@ -16,7 +16,6 @@ import { parseSdkInputBlock } from '@qwen-code/core';
  */
 
 import { randomUUID } from 'node:crypto';
-import { open } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import {
@@ -37,6 +36,7 @@ import {
   type BackgroundWindDownPolicy,
   type Config,
   type SDKMessage,
+  type SDKResultMessage,
   type SessionResumeData,
 } from '@qwen-code/core';
 import type { CliArgs } from '../config/config.js';
@@ -72,7 +72,6 @@ import type {
   ThreadReverseRequestOptions,
 } from '../thread-manager/thread-session/contract/hostContext.js';
 import type { ThreadUserMessage } from '../thread-manager/thread-session/contract/threadSessionTypes.js';
-import { SessionPhaseLog } from '../thread-manager/thread-session/phase-log/sessionPhaseLog.js';
 import type { ThreadManager } from '../thread-manager/threadManager.js';
 import {
   applyUpdatedPermissions,
@@ -80,7 +79,11 @@ import {
 } from './permission.js';
 import { StdioPermissionChannel } from './controlStream.js';
 import { StreamJsonOutput } from './streamJsonOutput.js';
-import { resolveHeadlessResume } from './sessionResume.js';
+import {
+  assertResumeTranscriptWritable,
+  buildHeadlessOpenRequest,
+  resolveHeadlessResume,
+} from './sessionResume.js';
 import { prepareHeadlessSession } from './startup.js';
 import { createStartupModelApplier } from '../startup/applyStartupModel.js';
 import { ToolFailureLog } from './toolFailureLog.js';
@@ -144,6 +147,8 @@ export class HeadlessSession {
   private openedSessionId: string | undefined;
   private host: ThreadHost | undefined;
   private turnWaiter: TurnWaiter | undefined;
+  // Keep the first error, or the latest success for single-object JSON output.
+  private finalResult?: SDKResultMessage;
   private stdinText: string | undefined;
   private stdoutErrorHandler: ((error: Error) => void) | undefined;
   private finished = false;
@@ -175,6 +180,8 @@ export class HeadlessSession {
                 this.decorateInitMessage(message, version),
               includeHookEvents: params.cliArgs.includeHookEvents === true,
               replayUserMessages: params.cliArgs.replayUserMessages === true,
+              emitReferenceContent:
+                params.cliArgs.emitReferenceContent === true,
             },
           )
         : undefined;
@@ -203,7 +210,7 @@ export class HeadlessSession {
       }
     } catch (error) {
       if (error instanceof HeadlessStartupAbort) {
-        this.renderStartupFailure(error.failure);
+        this.renderFailureResult(error.failure);
       } else if (
         this.streamJsonOutput &&
         this.openedSessionId &&
@@ -241,6 +248,12 @@ export class HeadlessSession {
     if (this.params.cliArgs.includePartialMessages && !streamJsonOutput) {
       throw new FatalError(
         'Error: --include-partial-messages requires --print and --output-format=stream-json.',
+        1,
+      );
+    }
+    if (this.params.cliArgs.forwardSubagentText && !streamJsonOutput) {
+      throw new FatalError(
+        'Error: --forward-subagent-text requires --print and --output-format=stream-json.',
         1,
       );
     }
@@ -344,55 +357,24 @@ export class HeadlessSession {
         sessionPath: resumedSessionData.forkTranscriptPath,
       };
     }
-    // 恢复/续接沿用源会话身份；fork 沿用 builder 生成的 fork id（与旧入口一致）。
-    const declaredSessionId =
-      this.params.cliArgs.sessionId ?? resumedSessionData?.sessionId;
     try {
-      this.openedSessionId = await this.manager.open({
-        ...(declaredSessionId === undefined
-          ? {}
-          : { sessionId: declaredSessionId }),
-        cwd: this.params.workspaceRoot,
-        cliArgs:
-          resumedSessionData && this.params.cliArgs.resume !== undefined
-            ? { ...this.params.cliArgs, resume: resumedSessionData.sessionId }
-            : this.params.cliArgs,
-        ...(resumedSessionData?.sessionPath
-          ? { resumeTranscriptPath: resumedSessionData.sessionPath }
-          : {}),
-        ...(resumedSessionData?.resumeCandidate
-          ? { resumeCandidate: resumedSessionData.resumeCandidate }
-          : {}),
-        ...(resumedSessionData?.forkTranscriptPath &&
-        resumedSessionData.transcriptReadState
-          ? {
-              resumeData: {
-                ...resumedSessionData,
-                resumeState: resumedSessionData.transcriptReadState,
-                sourceSessionId:
-                  resumedSessionData.sourceSessionId ??
-                  resumedSessionData.sessionId,
-                fileHistorySnapshots:
-                  resumedSessionData.fileHistorySnapshots ?? [],
-              },
-            }
-          : {}),
-        // headless 的 resume/fork 前置链（buildResumedSessionData）已把 fork 副本落盘；
-        // Manager 只接收「已是 fork 产物」的事实，不重复 fork。
-        forked: this.params.cliArgs.forkSession === true,
-        startupMode: 'headless',
-        backgroundWindDownPolicy: this.backgroundWindDownPolicy(),
-        ...(declaredSessionId === undefined
-          ? {}
-          : { phaseLog: new SessionPhaseLog(declaredSessionId) }),
-      });
+      this.openedSessionId = await this.manager.open(
+        buildHeadlessOpenRequest(
+          this.params,
+          resumedSessionData,
+          this.backgroundWindDownPolicy(),
+        ),
+      );
     } finally {
       resumedSessionData?.resumeAttempt?.finish();
     }
     this.host = this.createThreadHost();
-    // 在首个 append 前打开 resume transcript；不可写时在会话 init 之前失败。
-    // 这里用一次 append 打开复刻该时序。
-    await this.assertResumeTranscriptWritable(resumedSessionData?.sessionPath);
+    if (
+      resumedSessionData?.sessionPath &&
+      this.currentConfig().getSessionPersistence()
+    ) {
+      await assertResumeTranscriptWritable(resumedSessionData.sessionPath);
+    }
     await this.applyResumeAndWorktreeState(
       resumedSessionData,
       this.resolveWorktreeStartupRequest(),
@@ -432,18 +414,6 @@ export class HeadlessSession {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  /**
-   * 恢复会话的 transcript 是否可追加；不可写时在 init 帧与任何 turn 之前抛出。
-   */
-  private async assertResumeTranscriptWritable(
-    filePath: string | undefined,
-  ): Promise<void> {
-    if (filePath === undefined) return;
-    if (!this.currentConfig().getSessionPersistence()) return;
-    const handle = await open(filePath, 'a');
-    await handle.close();
   }
 
   private resolveWorktreeStartupRequest(): WorktreeStartupRequest | undefined {
@@ -625,7 +595,7 @@ export class HeadlessSession {
           const failure = buildTurnFailureResult(
             this.sessionId,
             event.error,
-          ) as unknown as SDKMessage;
+          ) as unknown as SDKResultMessage;
           this.streamJsonOutput?.writeMessage(failure);
           this.resolveTurn(failure);
         }
@@ -712,7 +682,10 @@ export class HeadlessSession {
       return;
     }
     const result = await this.submitTurn(prompt);
-    this.renderResult(result);
+    await this.manager.requireSession(this.sessionId).waitForPrintTasks();
+    if (this.outputFormat === OutputFormat.JSON) {
+      this.renderResult(this.finalResult ?? result);
+    }
   }
 
   private emitPlanRejection(): void {
@@ -720,11 +693,7 @@ export class HeadlessSession {
       errors: [PLAN_MODE_UNAVAILABLE_MESSAGE],
       errorCode: 500,
     }) as unknown as SDKMessage;
-    if (this.streamJsonOutput) {
-      this.streamJsonOutput.writeMessage(failure);
-      setStreamJsonResultExitCode(failure);
-      return;
-    }
+    this.streamJsonOutput?.writeMessage(failure);
     this.renderResult(failure);
   }
 
@@ -762,6 +731,9 @@ export class HeadlessSession {
         }
         await this.submitTurn(prompt);
       }
+      if (initialized) {
+        await this.manager.requireSession(this.sessionId).waitForPrintTasks();
+      }
     } finally {
       reader.close();
     }
@@ -794,11 +766,7 @@ export class HeadlessSession {
       error,
       errors: [formatResultErrorMessage(error)],
     }) as unknown as SDKMessage;
-    if (this.streamJsonOutput) {
-      this.streamJsonOutput.writeMessage(failure);
-      setStreamJsonResultExitCode(failure);
-      return;
-    }
+    this.streamJsonOutput?.writeMessage(failure);
     this.renderResult(failure);
   }
 
@@ -840,8 +808,14 @@ export class HeadlessSession {
     return waiter;
   }
 
-  private resolveTurn(message: SDKMessage): void {
+  private resolveTurn(message: SDKResultMessage): void {
     this.toolFailureLog.clearTurn();
+    if (!this.finished) {
+      if (!this.finalResult?.is_error && (message.is_error || this.outputFormat === OutputFormat.JSON)) {
+        this.finalResult = message;
+      }
+      if (this.outputFormat !== OutputFormat.JSON) this.renderResult(message);
+    }
     const waiter = this.turnWaiter;
     this.turnWaiter = undefined;
     waiter?.resolve(message);
@@ -878,37 +852,30 @@ export class HeadlessSession {
   }
 
   private renderResult(result: SDKMessage): void {
-    if (this.streamJsonOutput) {
-      setStreamJsonResultExitCode(result);
-      return;
-    }
+    setStreamJsonResultExitCode(this.finalResult?.is_error ? this.finalResult : result);
+    if (this.streamJsonOutput) return;
     const output = createWorkingStdio().stdout;
     if (this.resultMode === 'json') {
       output.write(ndjsonSafeStringify(result) + '\n');
-      setStreamJsonResultExitCode(result);
       return;
     }
     writeHeadlessTextResult(
-      result as Extract<SDKMessage, { type: 'result' }>,
+      result as SDKResultMessage,
       output,
     );
   }
 
   /**
-   * 启动失败（如非法 -m）的终态结果：三种输出格式都要让消费者拿到 result 帧与
+   * 启动或后台收尾失败的终态结果：三种输出格式都要让消费者拿到 result 帧与
    * rc=1，不能只留 stderr / 空 stdout。stream-json 的帧出口不经 renderResult，
    * 这里显式写一帧。
    */
-  private renderStartupFailure(error: unknown): void {
+  private renderFailureResult(error: unknown): void {
     const failure = buildTurnFailureResult(
       this.sessionId,
       error,
     ) as unknown as SDKMessage;
-    if (this.streamJsonOutput) {
-      this.streamJsonOutput.writeMessage(failure);
-      setStreamJsonResultExitCode(failure);
-      return;
-    }
+    this.streamJsonOutput?.writeMessage(failure);
     this.renderResult(failure);
   }
 

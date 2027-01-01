@@ -1,6 +1,6 @@
 ---
 name: simplify
-description: Review recent code changes for reuse, code quality, and efficiency, then directly apply straightforward cleanup improvements. Use when the user wants a post-implementation cleanup pass, pre-PR polish, or asks to simplify/refine recent changes. Invoke with `/simplify` or `/simplify <focus>`.
+description: Simplify recent changes by applying cleanup, reuse and efficiency improvements.
 allowedTools:
   - agent
   - run_shell_command

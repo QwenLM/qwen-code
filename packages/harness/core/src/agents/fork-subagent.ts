@@ -25,7 +25,15 @@ import type { LocalAgentDefinition } from './types.js';
 import type { Message } from '../protocol/transcript/message.js';
 import type { ModelStreamTool } from '../provider/modelStreamRequest.js';
 import type { Config } from '../config/config.js';
+import { DiscoveredMCPTool, isMcpToolName } from '../mcp/tools/mcp-tool.js';
+import {
+  MCP_CALL_TOOL_NAME,
+  MCP_GET_TOOL_NAME,
+  MCP_LIST_TOOL_NAME,
+} from '../tools/mcp-lazy/constants.js';
+import { resolveToolName } from '../tools/tool-names.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
+import { getOriginalToolName } from '../utils/tool-name-utils.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -216,6 +224,28 @@ export const FORK_QUERY_SOURCE = 'agent:builtin:fork';
 // ---------------------------------------------------------------------------
 // Schema override — useExactTools for prompt cache sharing
 // ---------------------------------------------------------------------------
+
+/** Model-facing refusals for inherited tools outside the execution allowlist. */
+export function getForkToolDenialMessages(
+  parentToolSchemas: readonly ModelStreamTool[] | undefined,
+  parentRegistry: ToolRegistry,
+  allowedToolNames: readonly string[],
+  messages: { mcp: string; other: string },
+): ReadonlyMap<string, string> {
+  const denials = new Map<string, string>();
+  for (const { name } of parentToolSchemas ?? []) {
+    const toolName = resolveToolName(getOriginalToolName(name));
+    if (allowedToolNames.includes(toolName)) continue;
+    const isMcp =
+      isMcpToolName(toolName) ||
+      toolName === MCP_CALL_TOOL_NAME ||
+      toolName === MCP_GET_TOOL_NAME ||
+      toolName === MCP_LIST_TOOL_NAME ||
+      parentRegistry.getTool(toolName) instanceof DiscoveredMCPTool;
+    denials.set(toolName, isMcp ? messages.mcp : messages.other);
+  }
+  return denials;
+}
 
 export function wrapWithParentToolSchemas(
   parentToolSchemas: readonly ModelStreamTool[] | undefined,

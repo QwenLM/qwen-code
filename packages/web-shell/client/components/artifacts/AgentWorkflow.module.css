@@ -52,7 +52,7 @@
   box-shadow: 0 4px 12px color-mix(in srgb, #000 8%, transparent);
   color: var(--foreground);
   font: inherit;
-  text-align: left;
+  text-align: start;
 }
 
 button.node {
@@ -133,12 +133,8 @@ button.node:focus-visible {
   color: var(--error-color);
 }
 
-.statusRunning {
-  animation: workflow-status-spin 1s linear infinite;
-}
-
 .duration {
-  margin-left: auto;
+  margin-inline-start: auto;
   color: var(--muted-foreground);
   font-size: 11px;
 }
@@ -160,15 +156,8 @@ button.node:focus-visible {
   }
 }
 
-@keyframes workflow-status-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .edges .edgeRunning,
-  .statusRunning {
+  .edges .edgeRunning {
     animation: none;
   }
 }

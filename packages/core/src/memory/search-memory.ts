@@ -5,6 +5,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { ProjectMemoryOwner } from './paths.js';
 import {
   AUTO_MEMORY_SCOPES,
   AUTO_MEMORY_TREE_CATEGORIES,
@@ -162,6 +163,7 @@ export type SearchMemoryToolResult =
 
 export interface ExecuteSearchMemoryOptions {
   projectRoot: string;
+  projectMemoryOwner?: ProjectMemoryOwner;
   abortSignal?: AbortSignal;
   teamMemoryEnabled?: boolean;
   trustedProject?: boolean;
@@ -169,6 +171,7 @@ export interface ExecuteSearchMemoryOptions {
   bodyCoverage?: Map<string, MemoryBodyCoverage>;
   exhaustedBodyRefs?: Set<string>;
   snapshot?: AutoMemoryScanSnapshot;
+  onBodyRead?: (filePath: string) => void;
   onComplete?: (observation: {
     mode: SearchMemoryToolParams['mode'];
     docsScanned: number;
@@ -468,6 +471,7 @@ async function getSnapshot(
         : undefined),
     teamMemoryEnabled: options.teamMemoryEnabled,
     trustedProject: options.trustedProject,
+    projectMemoryOwner: options.projectMemoryOwner,
     // Recall scans the corpus uncapped, so every ref the model can see in a
     // tree or search result must resolve here. The file cap slices results
     // after the full read, so dropping it adds no I/O — it only stops
@@ -761,6 +765,7 @@ function selectBodyWindowOffset(
 
 async function readContentResult(
   doc: ScannedAutoMemoryDocument,
+  owner: ProjectMemoryOwner | undefined,
   bodyPresentVersions: Map<string, number>,
   bodyCoverage: Map<string, MemoryBodyCoverage>,
   exhaustedBodyRefs: Set<string>,
@@ -769,7 +774,7 @@ async function readContentResult(
   maxChars = FETCH_BODY_WINDOW_CHARS,
   maxTotalChars = FETCH_TOTAL_BODY_CHARS,
 ): Promise<(MemoryBodyResult & { title: string }) | null> {
-  const freshDoc = await rereadAutoMemoryDocument(doc);
+  const freshDoc = await rereadAutoMemoryDocument(doc, owner);
   if (!freshDoc) return null;
   const ref = memoryRef(freshDoc);
   if (bodyPresentVersions.get(ref) === freshDoc.mtimeMs) {
@@ -987,6 +992,7 @@ export async function executeSearchMemory(
       }
       const result = await readContentResult(
         doc,
+        options.projectMemoryOwner,
         bodyPresentVersions,
         bodyCoverage,
         exhaustedBodyRefs,
@@ -998,6 +1004,8 @@ export async function executeSearchMemory(
       if (result) {
         const { title: _title, ...fetchResult } = result;
         remaining -= fetchResult.content?.length ?? 0;
+        if (doc.scope !== 'team' && (result.content || result.alreadyAvailable))
+          options.onBodyRead?.(doc.filePath);
         results.push(fetchResult);
       } else {
         missingRefs.push(ref);
@@ -1071,6 +1079,7 @@ export async function executeSearchMemory(
       const window = selectBodyWindowOffset(item.doc.body, keywords);
       const result = await readContentResult(
         item.doc,
+        options.projectMemoryOwner,
         bodyPresentVersions,
         bodyCoverage,
         exhaustedBodyRefs,
@@ -1082,6 +1091,8 @@ export async function executeSearchMemory(
       options.abortSignal?.throwIfAborted();
       if (result) {
         remaining -= result.content?.length ?? 0;
+        if (item.doc.scope !== 'team' && result.content)
+          options.onBodyRead?.(item.doc.filePath);
         results.push({ ...result, matches: item.score.matches });
       }
     }

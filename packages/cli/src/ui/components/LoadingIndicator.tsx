@@ -11,6 +11,7 @@ import { theme } from '../semantic-colors.js';
 import { useStreamingContext } from '../contexts/StreamingContext.js';
 import { StreamingState } from '../types.js';
 import { RespondingSpinner } from './RespondingSpinner.js';
+import { ShimmerText } from './shared/ShimmerText.js';
 import { WAITING_SPINNER_FRAME } from '../constants.js';
 import { formatDuration, formatTokenCount } from '../utils/formatters.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
@@ -119,6 +120,36 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
     streamingState !== StreamingState.WaitingForConfirmation
       ? timerContent
       : null;
+  const stackCancelAndTimer = isNarrow && Boolean(primaryText);
+
+  const renderTimerText = (leadingSpace: boolean) => {
+    if (!cancelAndTimerContent) return null;
+    if (!showTokens) {
+      return (
+        <Text color={theme.text.secondary}>
+          {leadingSpace ? ` ${cancelAndTimerContent}` : cancelAndTimerContent}
+        </Text>
+      );
+    }
+    const arrowIdx = cancelAndTimerContent.indexOf(tokenArrow);
+    if (arrowIdx < 0) {
+      return (
+        <Text color={theme.text.secondary}>
+          {leadingSpace ? ` ${cancelAndTimerContent}` : cancelAndTimerContent}
+        </Text>
+      );
+    }
+    const before = cancelAndTimerContent.slice(0, arrowIdx);
+    const after = cancelAndTimerContent.slice(arrowIdx + tokenArrow.length);
+    const arrowColor = isReceivingContent ? theme.text.code : theme.text.accent;
+    return (
+      <Text color={theme.text.secondary}>
+        {leadingSpace ? ` ${before}` : before}
+        <Text color={arrowColor}>{tokenArrow}</Text>
+        {after}
+      </Text>
+    );
+  };
 
   return (
     <Box paddingLeft={2} flexDirection="column">
@@ -131,6 +162,13 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
         <Box>
           <Box marginRight={1}>
             <RespondingSpinner
+              phase={
+                streamingState === StreamingState.WaitingForConfirmation
+                  ? 'waiting'
+                  : isReceivingContent
+                    ? 'streaming'
+                    : 'thinking'
+              }
               nonRespondingDisplay={
                 streamingState === StreamingState.WaitingForConfirmation
                   ? WAITING_SPINNER_FRAME
@@ -139,21 +177,20 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
             />
           </Box>
           {primaryText && (
-            <Text color={theme.text.accent} wrap="truncate-end">
-              {primaryText}
-            </Text>
+            <ShimmerText
+              text={primaryText}
+              active={streamingState === StreamingState.Responding}
+              color={theme.text.secondary}
+              wrap="truncate-end"
+            />
           )}
-          {!isNarrow && cancelAndTimerContent && (
-            <Text color={theme.text.secondary}> {cancelAndTimerContent}</Text>
-          )}
+          {!stackCancelAndTimer && renderTimerText(Boolean(primaryText))}
         </Box>
         {!isNarrow && <Box flexGrow={1}>{/* Spacer */}</Box>}
         {!isNarrow && rightContent && <Box>{rightContent}</Box>}
       </Box>
-      {isNarrow && cancelAndTimerContent && (
-        <Box>
-          <Text color={theme.text.secondary}>{cancelAndTimerContent}</Text>
-        </Box>
+      {stackCancelAndTimer && cancelAndTimerContent && (
+        <Box>{renderTimerText(false)}</Box>
       )}
       {isNarrow && rightContent && <Box>{rightContent}</Box>}
     </Box>

@@ -13,12 +13,13 @@ import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as os from 'node:os';
 import {
-  deriveApprovalModeConfig,
+  createAgentRulesGetter,
   deriveConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  type Config,
-} from '../../config/config.js';
+} from '../../config/config-derive.js';
+import { deriveApprovalModeConfig } from '../../config/config-approval-mode.js';
+import type { Config } from '../../config/config.js';
 import {
   createWorkflowSandbox,
   debugLogger,
@@ -34,6 +35,11 @@ import type {
   WorkflowOrchestratorEmitter,
 } from './workflow-sandbox.js';
 import { WorkflowBudgetExceededError } from './workflow-budget.js';
+import {
+  DEFAULT_WORKTREE_ROOT,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+} from '../../utils/worktree-root.js';
 import {
   isWorkflowAgentFailedError,
   isWorkflowRunLevelError,
@@ -70,6 +76,7 @@ import {
 import { AgentEventEmitter, AgentEventType } from './agent-events.js';
 import type {
   AgentToolCallEvent,
+  AgentToolOutputUpdateEvent,
   AgentToolResultEvent,
 } from './agent-events.js';
 import { resolveBuiltinToolName, ToolNames } from '../../tools/tool-names.js';
@@ -97,7 +104,13 @@ import {
   backgroundFixHolding,
   settleBackgroundFix,
 } from '../../tools/autofix-pr-grants.js';
-import { getCurrentAgentId, runWithAgentContext } from './agent-context.js';
+import {
+  getAgentLaunchPromptId,
+  getCurrentAgentId,
+  runWithAgentContext,
+  runWithAgentLaunchPromptId,
+} from './agent-context.js';
+import { getToolApiOwnerPromptId } from '../../telemetry/tool-duration.js';
 import { WorkflowDispatchScheduler } from './workflow-dispatch-scheduler.js';
 import {
   canonicalAgentToolName,
@@ -360,6 +373,8 @@ export class WorkflowExecutionError extends Error {
 export type { WorkflowAgentResult, WorkflowMeta, WorkflowOrchestratorEmitter };
 
 export interface WorkflowRunRequest {
+  maxAgents?: number;
+  defaultModel?: string;
   script: string;
   args: unknown;
   maxWallClockMs?: number;
@@ -468,6 +483,7 @@ export type WorkflowAgentDispatch = (
   prompt: string,
   opts: WorkflowAgentOpts,
   dispatchId?: string,
+  reportPendingToolTimeout?: (line: string) => void,
 ) => Promise<WorkflowAgentResult>;
 
 /**
@@ -582,7 +598,12 @@ export function createProductionDispatch(
    */
   parentToolCallId?: string,
 ): WorkflowAgentDispatch {
-  return async (prompt, opts, dispatchId) => {
+  const launchSessionId = config.getSessionId?.();
+  const rootPromptId = launchSessionId
+    ? (getAgentLaunchPromptId(launchSessionId) ??
+      (parentToolCallId ? getToolApiOwnerPromptId(launchSessionId) : undefined))
+    : undefined;
+  return async (prompt, opts, dispatchId, reportPendingToolTimeout) => {
     // An empty or non-string prompt seeds no `user` record, so the
     // transcript would carry no evidence of what the agent was asked —
     // and a stall retry on top would open the file with an orphaned
@@ -663,22 +684,39 @@ export function createProductionDispatch(
             agentIdentity.name,
             emitter,
             attempt,
+            parentToolCallId,
+            rootPromptId,
           );
           finishTranscript = cleanupTranscript;
-          try {
-            return await runSingleDispatch(
-              config,
-              prompt,
-              opts,
-              attemptSignal,
-              emitter,
-              workflowAgentId,
-              agentIdentity,
-              onTokens,
-              subagentBounds,
-              refuseSubagentTools,
+          const onToolOutput = (event: AgentToolOutputUpdateEvent) => {
+            if (!event.pendingTimeout || attemptSignal.aborted) return;
+            const label = sanitizeForErrorMessage(agentIdentity.name);
+            reportPendingToolTimeout?.(
+              `[${label}] ${event.pendingTimeout.message}`,
             );
+          };
+          try {
+            if (reportPendingToolTimeout) {
+              emitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, onToolOutput);
+            }
+            const run = () =>
+              runSingleDispatch(
+                config,
+                prompt,
+                opts,
+                attemptSignal,
+                emitter,
+                workflowAgentId,
+                agentIdentity,
+                onTokens,
+                subagentBounds,
+                refuseSubagentTools,
+              );
+            return await (launchSessionId && rootPromptId
+              ? runWithAgentLaunchPromptId(launchSessionId, rootPromptId, run)
+              : run());
           } finally {
+            emitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onToolOutput);
             cleanupTranscript('running');
             cleanupApprovalBridge?.();
           }
@@ -778,6 +816,8 @@ function attachDispatchTranscript(
   emitter: AgentEventEmitter,
   /** 1-based attempt; retries append to the transcript attempt 1 opened. */
   attempt: number,
+  toolUseId: string | undefined,
+  rootPromptId: string | undefined,
 ): (status: AgentMeta['status']) => void {
   const append = attempt > 1;
   try {
@@ -806,6 +846,8 @@ function attachDispatchTranscript(
       description: stripAnsiAndControl(prompt).slice(0, 4_096),
       parentSessionId: options.sessionId,
       parentAgentId: getCurrentAgentId() ?? null,
+      toolUseId,
+      rootPromptId,
       createdAt:
         (append ? readAgentMeta(metaPath)?.createdAt : undefined) ?? now,
       lastUpdatedAt: now,
@@ -938,7 +980,11 @@ async function runSingleDispatch(
       // deliver its answer via user message instead of the script's read.
       refuseSubagentTools === true
         ? { tools: [], disallowedTools: [] }
-        : { tools: ['*'], disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS },
+        : {
+            tools: ['*'],
+            disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS,
+            getConditionalRulesRegistry: createAgentRulesGetter(config),
+          },
       // P-stall: the stall-watchdog emitter observes reasoning-loop events
       // (round/tool/usage) to detect a hang and abort `attemptSignal`.
       emitter,
@@ -1755,6 +1801,7 @@ interface WorkflowWorktreeIsolation {
   path: string;
   branch: string;
   repoRoot: string;
+  worktreeRoot: string;
 }
 
 /**
@@ -1771,14 +1818,15 @@ async function provisionWorkflowWorktree(
   config: Config,
 ): Promise<WorkflowWorktreeIsolation> {
   const cwd = config.getTargetDir();
-  if (/\.qwen[\\/]worktrees[\\/]/.test(cwd)) {
+  const worktreeRoot = parseWorktreeRoot(config.getWorktreeRoot?.()).normalized;
+  if (isPathInsideWorktreeRoot(cwd, DEFAULT_WORKTREE_ROOT)) {
     throw new Error(
       `agent({isolation:'worktree'}): parent is already inside a worktree ` +
         `(${cwd}). Nested isolation worktrees are not supported — the ` +
         `subagent's inherited paths would still reference the outer worktree.`,
     );
   }
-  const probe = new GitWorktreeService(cwd);
+  const probe = new GitWorktreeService(cwd, { worktreeRoot });
   const gitCheck = await probe.checkGitAvailable();
   if (!gitCheck.available) {
     throw new Error(
@@ -1791,8 +1839,20 @@ async function provisionWorkflowWorktree(
     );
   }
   const projectRoot = (await probe.getRepoTopLevel()) ?? cwd;
+  if (
+    (await probe.isLinkedWorktree?.()) ||
+    isPathInsideWorktreeRoot(cwd, worktreeRoot, projectRoot)
+  ) {
+    throw new Error(
+      `agent({isolation:'worktree'}): parent is already inside a worktree ` +
+        `(${cwd}). Nested isolation worktrees are not supported — the ` +
+        `subagent's inherited paths would still reference the outer worktree.`,
+    );
+  }
   const wtService =
-    projectRoot === cwd ? probe : new GitWorktreeService(projectRoot);
+    projectRoot === cwd
+      ? probe
+      : new GitWorktreeService(projectRoot, { worktreeRoot });
 
   let parentDirty = false;
   try {
@@ -1845,6 +1905,7 @@ async function provisionWorkflowWorktree(
     path: created.worktree.path,
     branch: created.worktree.branch,
     repoRoot: projectRoot,
+    worktreeRoot,
   };
 }
 
@@ -1862,7 +1923,9 @@ async function provisionWorkflowWorktree(
 async function cleanupWorkflowWorktree(
   isolation: WorkflowWorktreeIsolation,
 ): Promise<WorktreePreservedInfo | null> {
-  const wtService = new GitWorktreeService(isolation.repoRoot);
+  const wtService = new GitWorktreeService(isolation.repoRoot, {
+    worktreeRoot: isolation.worktreeRoot,
+  });
   const [hasChanges, hasUnmerged] = await Promise.all([
     wtService.hasWorktreeChanges(isolation.path).catch((error) => {
       debugLogger.warn(
@@ -2140,16 +2203,23 @@ async function createSchemaConfigOverride(
   schema: Record<string, unknown>,
   validate: WorkflowSchemaValidate,
 ): Promise<Config> {
-  const override = deriveConfig(base);
+  const override = deriveConfig(base, {
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
+  });
   // Same session-global revision contract as the dir-scoped dispatch
   // wrappers — the schema wrapper is the outermost layer when both
   // apply, so its write-through must also reach the wrapped Config
   // (which may itself be a wrapper; the chain bottoms out at the
   // root Config).
   installSessionWorkflowRevisionWriteThrough(override, base);
+  // The subagent may rebuild again for its own skills or MCP servers.
+  // Keep that config as the receiver and bind this dispatch's schema each time.
+  override.createToolRegistry = async function (this: Config, ...args) {
+    const registry = await base.createToolRegistry.call(this, ...args);
+    registry.registerTool(new SyntheticOutputTool(schema, validate));
+    return registry;
+  };
   await rebuildToolRegistryOnOverride(override, base);
-  const registry = override.getToolRegistry();
-  registry.registerTool(new SyntheticOutputTool(schema, validate));
   return override;
 }
 
@@ -2174,7 +2244,10 @@ export class WorkflowOrchestrator {
     // as before.
     const runId = req.runId ?? generateRunId();
 
-    const maxAgents = resolveMaxAgentsPerRun();
+    const maxAgents = Math.min(
+      resolveMaxAgentsPerRun(),
+      req.maxAgents ?? Infinity,
+    );
     const signal = req.abortOnTimeout?.signal;
 
     // P2: the concurrency window throttles AGENT DISPATCHES, not orchestration
@@ -2213,6 +2286,17 @@ export class WorkflowOrchestrator {
     let dispatchTraceCount = 0;
     const emitter = req.emitter;
     const budget = req.budget;
+    const budgetError = (stage: string) => {
+      if (!budget || budget.total === null || budget.remaining() > 0) return;
+      const [runSpent, runCap] = runBudgetFigures(budget);
+      const runExceeded = runCap !== null && runSpent >= runCap;
+      const spent = runExceeded ? runSpent : budget.spent();
+      const total = runExceeded ? runCap : budget.total;
+      debugLogger.warn(
+        `[Workflow] budget gate refused dispatch at ${stage}: runId=${runId} spent=${spent} total=${total}`,
+      );
+      return new WorkflowBudgetExceededError(runId, total, spent);
+    };
     const dependencyContext = new AsyncLocalStorage<{ tails: string[] }>();
     const issueDispatchTrace = (
       prompt: string,
@@ -2450,15 +2534,8 @@ export class WorkflowOrchestrator {
       // `(concurrency_window-1) × per_dispatch_tokens`. The in-scheduler
       // re-check observes budget mutations from already-completed in-flight
       // dispatches, restoring the documented overshoot bound.
-      if (budget && budget.total !== null && budget.remaining() <= 0) {
-        debugLogger.warn(
-          `[Workflow] budget gate refused dispatch at entry: ` +
-            `runId=${runId} spent=${budget.spent()} total=${budget.total}`,
-        );
-        return rejectThroughPauseGate(
-          new WorkflowBudgetExceededError(runId, budget.total, budget.spent()),
-        );
-      }
+      const denied = budgetError('entry');
+      if (denied) return rejectThroughPauseGate(denied);
       // P5 R3 (wenshao #7): agent-count cap runs AFTER the budget gate.
       // See the reordering rationale at the top of countedDispatch.
       if (agentCount >= maxAgents) {
@@ -2522,17 +2599,8 @@ export class WorkflowOrchestrator {
             // flight dispatches. Without this, the entry gate above is
             // bypassed by `parallel()` (all N thunks fire-check-queue in one
             // microtask burst with spent=0).
-            if (budget && budget.total !== null && budget.remaining() <= 0) {
-              debugLogger.warn(
-                `[Workflow] budget gate refused dispatch at slot-acquire: ` +
-                  `runId=${runId} spent=${budget.spent()} total=${budget.total}`,
-              );
-              throw new WorkflowBudgetExceededError(
-                runId,
-                budget.total,
-                budget.spent(),
-              );
-            }
+            const slotError = budgetError('slot-acquire');
+            if (slotError) throw slotError;
             if (
               journal &&
               journalKey !== undefined &&
@@ -2559,7 +2627,21 @@ export class WorkflowOrchestrator {
             if (schemaError !== undefined) {
               throw new Error(schemaError);
             }
-            const result = await this.dispatch(prompt, opts, dispatchId);
+            // Retry keys describe the script call, not this start's default.
+            const result = await this.dispatch(
+              prompt,
+              req.defaultModel &&
+                opts.model === undefined &&
+                opts.agentType === undefined
+                ? { ...opts, model: req.defaultModel }
+                : opts,
+              dispatchId,
+              (line) => {
+                if (executionClosed || signal?.aborted) return;
+                parentSandboxRef.current?.appendLog(line);
+                emitter?.logAppended?.(line, true);
+              },
+            );
             emitCompletion();
             // P6: append the live result to the journal so a later resume
             // serves it from cache. Only JSON-serializable results are

@@ -11,9 +11,13 @@ import {
   extractToolLifecycle,
   reduceExecutionLifecycle,
   reduceToolLifecycle,
-  type DaemonEvent,
-  type ExecutionLifecycleEntry,
-  type ToolLifecycleEntry,
+} from '@qwen-code/sdk-protocol';
+import type {
+  DaemonEvent,
+  ExecutionLifecycleEntry,
+  ExecutionLifecycleState,
+  ToolLifecycleEntry,
+  ToolLifecycleState,
 } from '@qwen-code/sdk/daemon';
 import type { Trajectory } from './types';
 import type { TrajectoryLiveSnapshot } from './trajectory-live-store';
@@ -21,6 +25,12 @@ import type { TrajectoryLiveSnapshot } from './trajectory-live-store';
 export type TrajectoryLifecycleEntry =
   | ExecutionLifecycleEntry
   | ToolLifecycleEntry;
+export interface HistoricalTrajectoryLifecycle {
+  requests: ExecutionLifecycleState;
+  tools: ToolLifecycleState;
+  truncated: boolean;
+  incomplete: boolean;
+}
 export interface TrajectoryLifecycleProjection {
   byRowKey: ReadonlyMap<string, TrajectoryLifecycleEntry>;
   byExecution: ReadonlyMap<string, TrajectoryLifecycleEntry>;
@@ -30,7 +40,9 @@ export interface TrajectoryLifecycleProjection {
   truncated: boolean;
 }
 
-export function projectHistoricalLifecycle(events: readonly DaemonEvent[]) {
+export function projectHistoricalLifecycle(
+  events: readonly DaemonEvent[],
+): HistoricalTrajectoryLifecycle {
   let requests = createExecutionLifecycleState();
   let tools = createToolLifecycleState();
   let truncated = false;

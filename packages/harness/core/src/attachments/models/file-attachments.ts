@@ -6,14 +6,16 @@
  */
 
 import { BaseAttachment } from './base-attachment.js';
-import type { ModelImageBlock, ModelInputContentBlock, ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
-import { restoreReadFileState } from '../restore-context-helpers.js';
 import type {
-  AttachmentData,
-  AttachmentToolUseContext,
-} from '../types.js';
+  ModelImageBlock,
+  ModelInputContentBlock,
+  ModelStreamUserMessage,
+} from '../../provider/modelStreamRequest.js';
+import { restoreReadFileState } from '../restore-context-helpers.js';
+import type { AttachmentData, AttachmentToolUseContext } from '../types.js';
 import { createImageMetadataText } from '../../utils/imageReader.js';
 import { READ_FILE_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
+import type { PDFTextMetadata } from '../../utils/pdfTypes.js';
 import { SHELL_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { systemReminder } from '../message-helpers.js';
 import { userMessage } from '../message-helpers.js';
@@ -35,6 +37,8 @@ export class FileAttachment extends BaseAttachment {
   /** One-based starting line and requested line count for an explicit range. */
   declare offset?: number;
   declare limit?: number;
+  declare pdf?: PDFTextMetadata;
+  declare pdfError?: string;
 
   constructor(data: AttachmentData<FileAttachment>) {
     super(data);
@@ -44,13 +48,14 @@ export class FileAttachment extends BaseAttachment {
     ctx: AttachmentToolUseContext,
     cwd?: string,
   ): void {
+    if (this.pdfError) return;
     restoreReadFileState(ctx, this, this.content, cwd ?? ctx.cwd);
   }
 
   override toUserMessages(): ModelStreamUserMessage[] {
     const pair = syntheticFileReadPair(this);
     const messages = [systemReminder(pair)];
-    if (this.truncated) {
+    if (this.truncated && !this.pdf) {
       messages.push(truncatedFileNote(this));
     }
     return messages;
@@ -216,6 +221,7 @@ export class PDFReferenceAttachment extends BaseAttachment {
   readonly type = 'pdf_reference' as const;
   declare filename: string;
   declare pageCount: number;
+  declare estimatedPageCount?: boolean;
   declare fileSize: number;
   // bytes
   declare displayPath: string;
@@ -227,7 +233,7 @@ export class PDFReferenceAttachment extends BaseAttachment {
   override toUserMessages(): ModelStreamUserMessage[] {
     return [
       userMessage(
-        `Note: \`${this.filename}\` is a PDF file with ${this.pageCount} pages ` +
+        `Note: \`${this.filename}\` is a PDF file with ${this.estimatedPageCount ? 'an estimated ' : ''}${this.pageCount} pages ` +
           `(${(this.fileSize / 1024).toFixed(1)} KB). ` +
           `Please use the FileRead tool with page range parameters to read specific sections.`,
       ),
@@ -297,7 +303,16 @@ export class EditedTextFileAttachment extends BaseAttachment {
   declare filename: string;
   /** Diff snippet or modified content fragment. */
   declare snippet: string;
-  declare truncationReason?: 'file' | 'budget' | 'read_limit';
+  declare truncationReason?:
+    | 'file'
+    | 'budget'
+    | 'read_limit'
+    | 'project_instructions';
+  declare projectInstruction?: true;
+  declare rule?: true;
+  declare ruleGlobs?: string[];
+  declare ruleGlobBaseDir?: string;
+  declare autoInjectedPluginRule?: true;
   /** Full content retained in the transcript for resume change detection. */
   declare content?: string;
   /** File modification time captured after detecting the edit. */
@@ -318,6 +333,11 @@ export class EditedTextFileAttachment extends BaseAttachment {
     // Also covers auto-memory MEMORY.md updates. Those files are seeded into
     // readFileState at startup, so mid-session index writes flow through the
     // ordinary changed-file attachment path instead of a memory-specific type.
+    const limits = {
+      file: 'single-file injection limit',
+      budget: 'total changed-file injection budget',
+      project_instructions: 'automatic instruction budget',
+    };
     return [
       userMessage(
         `Note: The file \`${this.filename}\` was modified since it was last read.\n` +
@@ -325,7 +345,7 @@ export class EditedTextFileAttachment extends BaseAttachment {
             ? 'Changed content was not included because it exceeded the Read size or token limit. Use Read with offset and limit to inspect the file.'
             : `Modified content:\n${this.snippet}` +
               (this.truncationReason
-                ? `\nNote: Changes were ${this.snippet ? 'truncated' : 'omitted'} because the ${this.truncationReason === 'budget' ? 'total changed-file injection budget' : 'single-file injection limit'} was reached. This is not the complete file. Use Read with offset and limit to inspect more.`
+                ? `\nNote: Changes were ${this.snippet ? 'truncated' : 'omitted'} because the ${limits[this.truncationReason]} was reached. This is not the complete file. Use Read with offset and limit to inspect more.`
                 : '')),
       ),
     ];

@@ -5,6 +5,7 @@ import type {
 import {
   buildQuestionCard,
   buildQuestionTerminalCard,
+  formatFeishuOptionLabel,
   parseQuestionAction,
   parseQuestionAnswers,
   terminalLabels,
@@ -391,7 +392,9 @@ export class FeishuQuestionCardController {
       .map(
         (question) =>
           `- ${question.question}: ${question.options
-            .map((option) => option.label)
+            .map((option) =>
+              formatFeishuOptionLabel(option.label, option.recommended),
+            )
             .join(', ')}`,
       )
       .join('\n');

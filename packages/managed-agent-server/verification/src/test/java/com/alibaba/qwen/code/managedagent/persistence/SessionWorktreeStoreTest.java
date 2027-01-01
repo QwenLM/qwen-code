@@ -77,7 +77,7 @@ class SessionWorktreeStoreTest {
                 .withBean(WorkspaceStorageGuard.class, () -> org.mockito.Mockito.mock(WorkspaceStorageGuard.class))
                 .withBean(JdbcSshWorkspaceStore.class, () -> org.mockito.Mockito.mock(JdbcSshWorkspaceStore.class))
                 .withBean(ManagedAgentProperties.class, ManagedAgentProperties::new)
-                .withBean(WorktreeFiles.class, LocalWorktreeFiles::new)
+                .withBean(WorktreeFiles.class, () -> new LocalWorktreeFiles())
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(JdbcSessionWorktreeStore.class).describe("tenant", "missing")).isNull();
@@ -132,6 +132,13 @@ class SessionWorktreeStoreTest {
                 claim = claims.stream().filter(java.util.Objects::nonNull).findFirst().orElseThrow();
             }
             assertThat(claim).isNotNull();
+            assertThat(store.renew(claim, claim.claimedBy(), 120000)).isTrue();
+            assertThat(store.due()).isEmpty();
+            // Lapsed on the database clock: the holder is refused and the row is due again.
+            jdbc.update("UPDATE ma_operation SET claim_until = claim_until - 120001 WHERE operation_kind = 'SESSION_WORKTREE'");
+            assertThat(store.renew(claim, claim.claimedBy(), 120000)).isFalse();
+            assertThat(store.due()).hasSize(1);
+            claim = store.claim(claim, "third", 120000);
             String physical = JdbcWorkspaceExecutionStore.storageKey(jdbc, SessionWorktreeStore.storageBinding(plan));
             jdbc.update("UPDATE ma_storage_owner SET holder_id = ?, maintenance_id = ?, maintenance_generation = ? WHERE physical_id = ?",
                     "live-step", claim.operationId(), claim.generation(), physical);
@@ -257,8 +264,7 @@ class SessionWorktreeStoreTest {
             assertThat(store.cleanup("tenant", "actor", workspace, id, "remove").operationId()).isEqualTo(removal.operationId());
             var execution = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new JdbcWorkspaceExecutionStore(jdbc, new DataSourceTransactionManager(jdbc.getDataSource())));
             var service = VerificationFixtures.configure(new com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService(store, execution,
-                    new ManagedAgentProperties(), org.mockito.Mockito.mock(ManagedAgentStore.class),
-                    org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.session.HarnessCoordinator.class)));
+                    new ManagedAgentProperties(), org.mockito.Mockito.mock(ManagedAgentStore.class)));
             try {
                 service.drive(removal);
             } finally {
@@ -279,7 +285,7 @@ class SessionWorktreeStoreTest {
         assertThat(store.list("tenant", "actor", workspace)).isEmpty();
     }
 
-    private static void git(Path directory, String... arguments) throws Exception {
+    static void git(Path directory, String... arguments) throws Exception {
         var command = new java.util.ArrayList<>(List.of("git", "-C", directory.toString(), "-c", "user.name=Test",
                 "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"));
         command.addAll(List.of(arguments));

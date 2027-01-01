@@ -92,10 +92,15 @@ vi.mock('node:child_process', async (importOriginal) => {
 // displacement or a skipped mirror is asserted LOUD, not merely non-fatal.
 const stdioSpy = vi.hoisted(() => ({ writeStderrLineSafe: vi.fn() }));
 
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/stdioHelpers.js')>()),
-  writeStderrLineSafe: stdioSpy.writeStderrLineSafe,
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLineSafe: stdioSpy.writeStderrLineSafe,
+  }),
+);
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();

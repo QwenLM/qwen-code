@@ -279,6 +279,32 @@ describe('qwen-session:// links', () => {
     c.remove();
   });
 
+  it('asks the app shell to look up the daemon of a remote session link', () => {
+    const seen: unknown[] = [];
+    const handler = (e: Event) => seen.push((e as CustomEvent).detail);
+    window.addEventListener('qwen:open-remote-session', handler);
+    const c = renderMd(
+      '[child-1](qwen-remote-session://devbox/child-1?workspace=ws-b&generation=gen-b)',
+    );
+    act(() => {
+      c.querySelector('a')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    window.removeEventListener('qwen:open-remote-session', handler);
+    expect(seen).toEqual([
+      {
+        daemonLink: 'devbox',
+        sessionId: 'child-1',
+        workspaceId: 'ws-b',
+        workspaceGeneration: 'gen-b',
+      },
+    ]);
+    expect(c.querySelector('a')!.getAttribute('href')).toBe('#');
+    (c as HTMLDivElement & { __unmount: () => void }).__unmount();
+    c.remove();
+  });
+
   it('renders qwen session references as inert text in readonly mode', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -586,8 +612,10 @@ describe('markdown image fallback', () => {
     expect(container.querySelector('img')).toBeNull();
 
     render('![chart](https://example.invalid/b.png)');
+    // Live chat relays remote images same-origin; the retry must surface the
+    // new src through the proxy, not the old failed one.
     expect(container.querySelector('img')?.getAttribute('src')).toBe(
-      'https://example.invalid/b.png',
+      `/image-proxy?url=${encodeURIComponent('https://example.invalid/b.png')}`,
     );
 
     act(() => root.unmount());

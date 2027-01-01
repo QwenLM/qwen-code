@@ -57,6 +57,7 @@ public class LocalProcessRuntimeProvisionerTest {
                 "QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY", "qwen_managed_agent_runtime_broker_token",
                 "QWEN_MANAGEDAGENT_AUTH_SIGNING_KEY", "OSS_ACCESS_KEY_SECRET",
                 "QWEN_MANAGED_RUNTIME_BROKER_TOKEN", "qwen_managed_runtime_broker_url",
+                "OTEL_EXPORTER_OTLP_HEADERS", "otel_exporter_otlp_traces_headers",
                 // Worker inputs and the ordinary environment pass through.
                 "QWEN_MANAGED_MCP_CONFIG", "QWEN_MANAGED_HOOK_CONFIG", "PATH", "HOME",
                 "QWEN_HOME", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS")) {
@@ -65,6 +66,40 @@ public class LocalProcessRuntimeProvisionerTest {
         LocalProcessRuntimeProvisioner.removeControlPlaneEnvironment(environment);
         assertEquals(Set.of("QWEN_MANAGED_MCP_CONFIG", "QWEN_MANAGED_HOOK_CONFIG", "PATH", "HOME",
                 "QWEN_HOME", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS"), environment.keySet());
+    }
+
+    @Test
+    void buildsWorkerCommandWithNodeMemoryFlagsWithoutMutatingNodeOptions() {
+        List<String> base = List.of("/usr/bin/node", "/opt/qwen/cli.js", "managed-runtime-worker");
+        Map<String, String> emptyEnv = new HashMap<>();
+        assertEquals(
+                List.of("/usr/bin/node", LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG,
+                        "/opt/qwen/cli.js", "managed-runtime-worker"),
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, emptyEnv, true));
+        assertFalse(emptyEnv.containsKey("NODE_OPTIONS"));
+
+        Map<String, String> existingOther = new HashMap<>();
+        existingOther.put("NODE_OPTIONS", "--dns-result-order=ipv4first");
+        assertEquals(
+                List.of("/usr/bin/node", LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG,
+                        "/opt/qwen/cli.js", "managed-runtime-worker"),
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, existingOther, true));
+        assertEquals("--dns-result-order=ipv4first", existingOther.get("NODE_OPTIONS"));
+
+        Map<String, String> explicitLimit = new HashMap<>();
+        explicitLimit.put("NODE_OPTIONS", "--max-old-space-size=1024");
+        assertEquals(base,
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, explicitLimit, true));
+
+        Map<String, String> explicitUnderscoreLimit = new HashMap<>();
+        explicitUnderscoreLimit.put("NODE_OPTIONS", "--max_old_space_size=1024");
+        assertEquals(base,
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, explicitUnderscoreLimit, true));
+
+        List<String> explicitCommandLimit = List.of("/usr/bin/node", "--max-old-space-size=2048",
+                "/opt/qwen/cli.js", "managed-runtime-worker");
+        assertEquals(explicitCommandLimit,
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(explicitCommandLimit, emptyEnv, true));
     }
 
     @Test

@@ -26,7 +26,10 @@ import type {
   ContentGeneratorConfig,
 } from '../../core/contentGenerator.js';
 import { isTeammate } from '../team/identity.js';
-import { isInForkExecution } from '../../tools/agent/fork-subagent.js';
+import {
+  isInForkExecution,
+  runOutsideForkContext,
+} from '../../tools/agent/fork-subagent.js';
 
 export interface RuntimeContentGeneratorView {
   readonly contentGenerator: ContentGenerator;
@@ -36,6 +39,7 @@ export interface RuntimeContentGeneratorView {
 interface AgentContext {
   readonly chat?: LlmChat;
   readonly agentId?: string;
+  readonly launch?: { sessionId: string; promptId: string };
   readonly runtimeView?: RuntimeContentGeneratorView;
   /**
    * The owning agent's effective positive `toolConfig.tools` allowlist.
@@ -68,6 +72,25 @@ interface AgentContext {
 }
 
 const storage = new AsyncLocalStorage<AgentContext>();
+
+export function getAgentLaunchPromptId(sessionId: string): string | undefined {
+  const launch = storage.getStore()?.launch;
+  return launch?.sessionId === sessionId ? launch.promptId : undefined;
+}
+
+export function runWithAgentLaunchPromptId<T>(
+  sessionId: string,
+  promptId: string | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return storage.run(
+    {
+      ...storage.getStore(),
+      launch: promptId ? { sessionId, promptId } : undefined,
+    },
+    fn,
+  );
+}
 
 export function runWithAgentContext<T>(
   agentId: string,
@@ -174,7 +197,8 @@ export function getRuntimeContentGenerator():
 /**
  * Runs `fn` with NO agent frame on the async-local stack, so
  * `Config.getModel()` / `getContentGeneratorConfig()` resolve to the main
- * session's configuration and `getCurrentAgentId()` returns null.
+ * session's configuration and `getCurrentAgentId()` returns null. It also
+ * leaves a fork, whose limits (no agents, no images) are not the session's.
  *
  * AsyncLocalStorage context propagates through every async continuation
  * started inside `fn` — React state updates, queued microtasks, timers —
@@ -185,7 +209,9 @@ export function getRuntimeContentGenerator():
  * with this helper.
  */
 export function runOutsideAgentContext<T>(fn: () => T): T {
-  return storage.exit(() => runOutsideHookExecutionOwner(fn));
+  return storage.exit(() =>
+    runOutsideForkContext(() => runOutsideHookExecutionOwner(fn)),
+  );
 }
 
 /**

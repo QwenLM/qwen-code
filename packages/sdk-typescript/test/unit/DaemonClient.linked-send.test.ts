@@ -1,0 +1,95 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+
+describe('sendToSubSession on a linked daemon', () => {
+  const baseUrl = 'http://daemon';
+  const feature = 'session_sub_session_send_daemon';
+
+  it.each([undefined, 'kid'])(
+    'checks support and returns the binding for targetSessionId %s',
+    async (targetSessionId) => {
+      const binding = {
+        sessionId: 'kid',
+        taskId: targetSessionId ? 'kid:next' : 'kid',
+        daemonLink: 'peer',
+        workspaceCwd: '/work/b',
+        workspaceId: 'backend',
+        workspaceGeneration: 'generation-b',
+      };
+      const fetch = vi.fn(
+        async (url: RequestInfo | URL, _init?: RequestInit) =>
+          String(url).endsWith('/capabilities')
+            ? Response.json({ features: [feature] })
+            : Response.json(binding, { status: 202 }),
+      );
+      const client = new DaemonClient({ baseUrl, fetch });
+      expect(client.supportsLinkedSubSessionSend).toBe(true);
+      const request = {
+        daemon: 'peer',
+        workspace: 'backend',
+        prompt: 'look',
+        ...(targetSessionId ? { targetSessionId } : {}),
+      };
+      await expect(client.sendToSubSession('main-1', request)).resolves.toEqual(
+        binding,
+      );
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        'http://daemon/capabilities',
+        'http://daemon/session/main-1/sub-sessions',
+      ]);
+      expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body))).toEqual(
+        request,
+      );
+    },
+  );
+
+  it('refuses a linked send when only a cached snapshot supports it', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({ features: ['session_sub_session_send'] }),
+    );
+    const client = new DaemonClient({
+      baseUrl,
+      fetch,
+      initialCapabilities: {
+        v: 1,
+        mode: 'http-bridge',
+        features: [feature],
+        modelServices: [],
+      },
+    });
+    await expect(
+      client.sendToSubSession('main-1', {
+        daemon: 'peer',
+        workspace: '/work/b',
+        prompt: 'look',
+      }),
+    ).rejects.toMatchObject({
+      name: 'DaemonCapabilityMissingError',
+      capability: feature,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith(
+      'http://daemon/capabilities',
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    { daemon: ' ', workspace: '/work/b' },
+    { daemon: 'peer' },
+    { daemon: 'peer', workspace: ' ' },
+  ])('rejects an incomplete target %o before sending', async (target) => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const client = new DaemonClient({ baseUrl, fetch });
+    await expect(
+      client.sendToSubSession('main-1', { ...target, prompt: 'look' }),
+    ).rejects.toThrow(TypeError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

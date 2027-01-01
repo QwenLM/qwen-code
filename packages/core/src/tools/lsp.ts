@@ -5,6 +5,7 @@
  */
 
 import path from 'node:path';
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
@@ -113,6 +114,26 @@ const ITEM_REQUIRED_OPERATIONS = new Set<LspOperation>([
 /** Operations that require filePath and range for code actions. */
 const RANGE_REQUIRED_OPERATIONS = new Set<LspOperation>(['codeActions']);
 
+function toolPosition(location: LspLocation, serverName?: string) {
+  return {
+    filePath: location.uri.startsWith('file://')
+      ? fileURLToPath(location.uri)
+      : location.uri,
+    line: (location.range.start.line ?? 0) + 1,
+    character: (location.range.start.character ?? 0) + 1,
+    ...(serverName && { serverName }),
+  };
+}
+
+function toolSymbol(symbol: LspSymbolInformation) {
+  return {
+    name: symbol.name,
+    ...(symbol.kind && { kind: symbol.kind }),
+    ...(symbol.containerName && { containerName: symbol.containerName }),
+    ...toolPosition(symbol.location, symbol.serverName),
+  };
+}
+
 class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   constructor(
     private readonly config: Config,
@@ -213,20 +234,27 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     if (!definitions.length) {
       const message = `No definitions found for ${target.description}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ locations: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
-    const lines = definitions
-      .slice(0, limit)
-      .map(
-        (definition, index) =>
-          `${index + 1}. ${this.formatLocationWithServer(definition, workspaceRoot)}`,
-      );
+    const shown = definitions.slice(0, limit);
+    const lines = shown.map(
+      (definition, index) =>
+        `${index + 1}. ${this.formatLocationWithServer(definition, workspaceRoot)}`,
+    );
 
     const heading = `Definitions for ${target.description}:`;
     return {
       llmContent: [heading, ...lines].join('\n'),
+      ...codeModeFields(() => ({
+        locations: shown.map((loc) => toolPosition(loc, loc.serverName)),
+        ...(definitions.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -254,20 +282,27 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     if (!implementations.length) {
       const message = `No implementations found for ${target.description}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ locations: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
-    const lines = implementations
-      .slice(0, limit)
-      .map(
-        (implementation, index) =>
-          `${index + 1}. ${this.formatLocationWithServer(implementation, workspaceRoot)}`,
-      );
+    const shown = implementations.slice(0, limit);
+    const lines = shown.map(
+      (implementation, index) =>
+        `${index + 1}. ${this.formatLocationWithServer(implementation, workspaceRoot)}`,
+    );
 
     const heading = `Implementations for ${target.description}:`;
     return {
       llmContent: [heading, ...lines].join('\n'),
+      ...codeModeFields(() => ({
+        locations: shown.map((loc) => toolPosition(loc, loc.serverName)),
+        ...(implementations.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -296,20 +331,27 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     if (!references.length) {
       const message = `No references found for ${target.description}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ locations: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
-    const lines = references
-      .slice(0, limit)
-      .map(
-        (reference, index) =>
-          `${index + 1}. ${this.formatLocationWithServer(reference, workspaceRoot)}`,
-      );
+    const shown = references.slice(0, limit);
+    const lines = shown.map(
+      (reference, index) =>
+        `${index + 1}. ${this.formatLocationWithServer(reference, workspaceRoot)}`,
+    );
 
     const heading = `References for ${target.description}:`;
     return {
       llmContent: [heading, ...lines].join('\n'),
+      ...codeModeFields(() => ({
+        locations: shown.map((loc) => toolPosition(loc, loc.serverName)),
+        ...(references.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -345,6 +387,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     const content = hoverText.trim();
     return {
       llmContent: `${heading}\n${content}`,
+      ...codeModeFields(() => ({ hover: content })),
       returnDisplay: content,
     };
   }
@@ -376,10 +419,15 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     if (!symbols.length) {
       const fileLabel = this.formatUriForDisplay(uri, workspaceRoot);
       const message = `No document symbols found for ${fileLabel}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ symbols: [] })),
+      };
     }
 
-    const lines = symbols.slice(0, limit).map((symbol, index) => {
+    const shown = symbols.slice(0, limit);
+    const lines = shown.map((symbol, index) => {
       const location = this.formatLocationWithoutServer(
         symbol.location,
         workspaceRoot,
@@ -396,6 +444,10 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     const heading = `Document symbols for ${fileLabel}:`;
     return {
       llmContent: [heading, ...lines].join('\n'),
+      ...codeModeFields(() => ({
+        symbols: shown.map(toolSymbol),
+        ...(symbols.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -417,11 +469,16 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     if (!symbols.length) {
       const message = `No symbols found for query "${query}".`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ symbols: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
-    const lines = symbols.slice(0, limit).map((symbol, index) => {
+    const shown = symbols.slice(0, limit);
+    const lines = shown.map((symbol, index) => {
       const location = this.formatLocationWithoutServer(
         symbol.location,
         workspaceRoot,
@@ -440,10 +497,11 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     // Also fetch references for the top match to provide additional context.
     let referenceSection = '';
+    const referenceLimit = Math.min(20, Math.max(limit, 5));
+    let topReferences: LspReference[] | undefined;
     const topSymbol = symbols[0];
     if (topSymbol) {
       try {
-        const referenceLimit = Math.min(20, Math.max(limit, 5));
         const references = await client.references(
           topSymbol.location,
           topSymbol.serverName,
@@ -465,6 +523,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
             ...refLines,
           ].join('\n');
         }
+        topReferences = references;
       } catch (error) {
         referenceSection = `\nReferences lookup failed: ${
           (error as Error)?.message || String(error)
@@ -481,6 +540,18 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     return {
       llmContent: llmParts.join('\n'),
+      ...codeModeFields(() => ({
+        symbols: shown.map(toolSymbol),
+        ...(topReferences && {
+          locations: topReferences.map((ref) =>
+            toolPosition(ref, ref.serverName),
+          ),
+        }),
+        ...((symbols.length >= limit ||
+          (topReferences && topReferences.length >= referenceLimit)) && {
+          truncated: true,
+        }),
+      })),
       returnDisplay: displayParts.join('\n'),
     };
   }
@@ -510,7 +581,11 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     if (!items.length) {
       const message = `No call hierarchy items found for ${target.description}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ callHierarchyItems: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
@@ -526,6 +601,10 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     );
     return {
       llmContent: [heading, ...lines].join('\n') + jsonSection,
+      ...codeModeFields(() => ({
+        callHierarchyItems: slicedItems,
+        ...(items.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -553,7 +632,11 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
       const message = `No incoming calls found for ${this.describeCallHierarchyItemFull(
         item,
       )}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ incomingCalls: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
@@ -583,6 +666,10 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     );
     return {
       llmContent: [heading, ...lines].join('\n') + jsonSection,
+      ...codeModeFields(() => ({
+        incomingCalls: slicedCalls,
+        ...(calls.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -610,7 +697,11 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
       const message = `No outgoing calls found for ${this.describeCallHierarchyItemFull(
         item,
       )}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ outgoingCalls: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
@@ -640,6 +731,10 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     );
     return {
       llmContent: [heading, ...lines].join('\n') + jsonSection,
+      ...codeModeFields(() => ({
+        outgoingCalls: slicedCalls,
+        ...(calls.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -670,7 +765,11 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     if (!diagnostics.length) {
       const fileLabel = this.formatUriForDisplay(uri, workspaceRoot);
       const message = `No diagnostics found for ${fileLabel}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ diagnostics: [] })),
+      };
     }
 
     const lines = diagnostics.map((diag, index) => {
@@ -685,6 +784,17 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     const heading = `Diagnostics for ${fileLabel} (${diagnostics.length} issues):`;
     return {
       llmContent: [heading, ...lines].join('\n'),
+      ...codeModeFields(() => ({
+        diagnostics: diagnostics.map(
+          ({ range, message, severity, source, code }) => ({
+            ...toolPosition({ uri, range }, this.params.serverName),
+            message,
+            ...(severity && { severity }),
+            ...(source && { source }),
+            ...(code && { code }),
+          }),
+        ),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -712,7 +822,11 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     if (!fileDiagnostics.length) {
       const message = 'No diagnostics found in the workspace.';
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ diagnostics: [] })),
+      };
     }
 
     const workspaceRoot = this.config.getProjectRoot();
@@ -740,6 +854,18 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     const heading = `Workspace diagnostics (${totalIssues} issues in ${fileDiagnostics.length} files):`;
     return {
       llmContent: [heading, ...lines].join('\n'),
+      ...codeModeFields(() => ({
+        ...(fileDiagnostics.length >= limit && { truncated: true }),
+        diagnostics: fileDiagnostics.flatMap(
+          ({ uri, serverName, diagnostics }) =>
+            diagnostics.map(({ range, message, severity, code }) => ({
+              ...toolPosition({ uri, range }, serverName),
+              message,
+              ...(severity && { severity }),
+              ...(code && { code }),
+            })),
+        ),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -797,10 +923,15 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     if (!actions.length) {
       const fileLabel = this.formatUriForDisplay(uri, workspaceRoot);
       const message = `No code actions available at ${fileLabel}:${startLine + 1}:${startChar + 1}.`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ codeActions: [] })),
+      };
     }
 
-    const lines = actions.slice(0, limit).map((action, index) => {
+    const shown = actions.slice(0, limit);
+    const lines = shown.map((action, index) => {
       const kind = action.kind ? ` [${action.kind}]` : '';
       const preferred = action.isPreferred ? ' ★' : '';
       const hasEdit = action.edit ? ' (has edit)' : '';
@@ -811,12 +942,13 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
 
     const fileLabel = this.formatUriForDisplay(uri, workspaceRoot);
     const heading = `Code actions at ${fileLabel}:${startLine + 1}:${startChar + 1}:`;
-    const jsonSection = this.formatJsonSection(
-      'Code actions (JSON)',
-      actions.slice(0, limit),
-    );
+    const jsonSection = this.formatJsonSection('Code actions (JSON)', shown);
     return {
       llmContent: [heading, ...lines].join('\n') + jsonSection,
+      ...codeModeFields(() => ({
+        codeActions: shown,
+        ...(actions.length >= limit && { truncated: true }),
+      })),
       returnDisplay: lines.join('\n'),
     };
   }
@@ -1028,6 +1160,10 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
  * - codeActions: Get available code actions (quick fixes, refactorings) at a location
  */
 export class LspTool extends BaseDeclarativeTool<LspToolParams, ToolResult> {
+  override readonly alwaysListsWhenToUse = true;
+  override readonly codeModeResultSignature =
+    'locations?: Array<{filePath: string; line: number; character: number; serverName?: string}>; symbols?: Array<{name: string; kind?: string; containerName?: string; filePath: string; line: number; character: number; serverName?: string}>; hover?: string; diagnostics?: Array<{filePath: string; line: number; character: number; message: string; severity?: string; code?: number | string; source?: string; serverName?: string}>; callHierarchyItems?: Array<{name: string; uri: string; [key: string]: unknown}>; incomingCalls?: Array<{from: {name: string; uri: string; [key: string]: unknown}; fromRanges: unknown[]}>; outgoingCalls?: Array<{to: {name: string; uri: string; [key: string]: unknown}; fromRanges: unknown[]}>; codeActions?: Array<{title: string; kind?: string; [key: string]: unknown}>; truncated?: boolean';
+
   static readonly Name = ToolNames.LSP;
 
   constructor(private readonly config: Config) {

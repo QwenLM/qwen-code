@@ -216,6 +216,7 @@ export interface WorkflowMeta {
 export function extractAndStripMeta(source: string): {
   stripped: string;
   meta: WorkflowMeta | null;
+  inputs?: unknown;
 } {
   const bounds = findMetaBlockBounds(source);
   if (!bounds) return { stripped: source, meta: null };
@@ -233,7 +234,8 @@ export function extractAndStripMeta(source: string): {
   }
 
   const meta = validateMeta(raw);
-  return { stripped, meta };
+  const inputs = (raw as Record<string, unknown>)['inputs'];
+  return { stripped, meta, ...(inputs !== undefined ? { inputs } : {}) };
 }
 
 /** Filename V8 attributes the compiled workflow body to, in errors and stacks. */
@@ -268,6 +270,7 @@ function wrapWorkflowBody(strippedSource: string): string {
 export function compileWorkflowScript(scriptSource: string): {
   script: vm.Script;
   meta: WorkflowMeta | null;
+  ast: ReturnType<typeof assertNoDynamicImport>;
 } {
   const { stripped, meta } = extractAndStripMeta(scriptSource);
   const bounds = findMetaBlockBounds(scriptSource);
@@ -282,8 +285,8 @@ export function compileWorkflowScript(scriptSource: string): {
   const script = new vm.Script(wrapped, {
     filename: WORKFLOW_SCRIPT_FILENAME,
   });
-  assertNoDynamicImport(wrapped);
-  return { script, meta };
+  const ast = assertNoDynamicImport(wrapped);
+  return { script, meta, ast };
 }
 
 /**
@@ -700,8 +703,8 @@ export interface WorkflowOrchestratorEmitter {
   workflowCallsTruncated?(): void;
   /** Sandbox `phase(title)` was called. */
   phaseStarted?(title: string): void;
-  /** Sandbox `log(...)` produced one line of output (or `console.log`). */
-  logAppended?(line: string): void;
+  /** Append a log line. A tool timeout also refreshes the live status. */
+  logAppended?(line: string, refresh?: boolean): void;
   /** Orchestrator's `countedDispatch` is about to invoke `dispatch(...)`. */
   agentDispatched?(label?: string): void;
   /** `dispatch(...)` settled (success or thrown). `error` set on rejection. */

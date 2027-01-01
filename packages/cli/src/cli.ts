@@ -13,9 +13,11 @@ import {
   statSync,
 } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import semver from 'semver';
+import nodeModule from 'node:module';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { resolveWorkerRole } from '@qwen-code/serve/worker-roles.js';
 import {
   DEFAULT_COMMAND,
   DEFAULT_COMMAND_DESC,
@@ -24,12 +26,18 @@ import {
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
+import { configureAotServePool } from './startup/aot-serve-pool.js';
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
-import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
+import {
+  isServeFastPathArgv,
+  normalizeServeFastPathArgv,
+} from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
+import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
   isExpectedPtyRaceError,
@@ -44,8 +52,7 @@ type BootstrapRoute =
   | 'serve'
   | 'mcp'
   | 'memory'
-  | 'managed-runtime-worker'
-  | 'session-send-mcp'
+  | 'worker'
   | 'help'
   | 'version'
   | 'default';
@@ -62,13 +69,17 @@ export const TOP_LEVEL_COMMANDS = [
   ],
   ['auth', 'Configure authentication (removed)'],
   [
+    'backup',
+    'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
+  ],
+  [
     'batch <command>',
     'Run many independent requests through the DashScope Batch API',
   ],
   ['board <command>', 'Share work with other agents through a board'],
   ['channel <command>', 'Manage messaging channels (Telegram, Discord, etc.)'],
   ['extensions <command>', 'Manage Qwen Code extensions.'],
-  ['hooks', 'Manage Qwen Code hooks (use /hooks in interactive mode).'],
+  ['hooks <command>', 'List, diagnose, disable, enable and remove hooks.'],
   ['mcp', 'Manage MCP servers'],
   ['memory', 'Preview and import external memories'],
   [
@@ -86,6 +97,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['daemon <command>', 'Inspect and control local qwen serve daemons'],
   ['sessions <command>', 'Manage Qwen Code sessions'],
   ['update', 'Check for Qwen Code updates and install if available'],
+  ['worker <command>', 'Connect this machine as a Personal NAT Worker'],
 ] as const;
 
 export const MCP_COMMANDS = [
@@ -123,9 +135,10 @@ const VALUE_FLAGS = new Set(
   ),
 );
 // Value-taking options registered outside TOP_LEVEL_HELP_OPTIONS: hidden options
-// are inline-registered in config.ts and never appear in the help-display
-// list. The scanner must still consume their values, otherwise the value
-// becomes the first positional and defeats a later --help/--version fast path.
+// are inline-registered in parse-arguments.ts and never appear in the
+// help-display list. The scanner must still consume their values, otherwise the
+// value becomes the first positional and defeats a later --help/--version fast
+// path.
 VALUE_FLAGS.add('--sandbox-session-id');
 
 // The exact value-taking-flag spellings the pre-PR hasFlag scan hardcoded.
@@ -154,8 +167,8 @@ const BASE_VALUE_FLAGS = new Set([
 // full option/alias surface from the shared top-level definitions (same
 // derivation pattern as VALUE_FLAGS) plus the help/version flags registered
 // inline in the parser builder and the hidden options registered inline in
-// config.ts. Anything outside this set can carry flag state the scanner
-// cannot model.
+// parse-arguments.ts. Anything outside this set can carry flag state the
+// scanner cannot model.
 const KNOWN_FAST_PATH_FLAGS = new Set(
   TOP_LEVEL_HELP_OPTIONS.flatMap(([option, config]) =>
     optionFlagNames(option, config),
@@ -165,8 +178,8 @@ for (const flag of ['--help', '-h', '--version', '-v']) {
   KNOWN_FAST_PATH_FLAGS.add(flag);
 }
 KNOWN_FAST_PATH_FLAGS.add('--sandbox-session-id');
-// Hidden boolean options registered inline in config.ts; like the sandbox
-// option above they are valid top-level flags the scanner should admit
+// Hidden boolean options registered inline in parse-arguments.ts; like the
+// sandbox option above they are valid top-level flags the scanner should admit
 // instead of demoting (e.g. `qwen --experimental-acp --help`).
 KNOWN_FAST_PATH_FLAGS.add('--experimental-acp');
 KNOWN_FAST_PATH_FLAGS.add('--experimental-skills');
@@ -317,8 +330,8 @@ async function buildTopLevelHelpParser() {
     parser.command(command, description);
   }
 
-  // Mirror config.ts, which wraps the rendered help at the terminal width;
-  // without it yargs falls back to 80 columns.
+  // Mirror parse-arguments.ts, which wraps the rendered help at the terminal
+  // width; without it yargs falls back to 80 columns.
   parser.wrap(parser.terminalWidth());
 
   return parser;
@@ -408,13 +421,10 @@ export function resolveBootstrapRoute(
   if (firstArg === 'mcp') {
     return 'mcp';
   }
-  if (firstArg === 'managed-runtime-worker') {
-    return 'managed-runtime-worker';
-  }
-  // The daemon spawns `agents session-send-mcp --url <endpoint>` per agent
-  // run; its stdout is an MCP stream, so it skips normal startup entirely.
-  if (firstArg === 'agents' && argv[1] === 'session-send-mcp') {
-    return 'session-send-mcp';
+  // Checked after the version intercept above, which owns every exact version
+  // token before `--`.
+  if (resolveWorkerRole(argv)) {
+    return 'worker';
   }
 
   return 'default';
@@ -591,36 +601,45 @@ export async function runCliEntry(
   rawArgv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
   if (
-    rawArgv[0] === 'managed-runtime-bootstrap' &&
-    (rawArgv.length === 1 ||
-      (rawArgv.length === 2 &&
-        ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
+    rawArgv.length === 1 &&
+    rawArgv[0] === '--internal-icu-probe' &&
+    isCompiledBun()
   ) {
-    const { runManagedRuntimeBootstrap } = await import(
-      './serve/managed-runtime-bootstrap.js'
-    );
-    await runManagedRuntimeBootstrap(
-      rawArgv[1] === '--help',
-      rawArgv[1] === '--workspace-file-upload',
-    );
+    const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    if ([...segmenter.segment('q')].length !== 1) {
+      throw new Error('Intl.Segmenter failed to segment text.');
+    }
     return;
   }
-  if (
-    rawArgv.length === 2 &&
-    rawArgv[0] === 'managed-runtime-bootstrap-worker'
-  ) {
-    const { runManagedRuntimeBootstrapWorker } = await import(
-      './serve/managed-runtime-ssh-worker.js'
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
     );
-    await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
-    return;
+    return runRestrictedWorker();
   }
-  // Bundles enter here directly; the npm wrapper dispatches before loading CLI.
-  if (rawArgv.length === 1 && rawArgv[0] === '--workspace-recovery-worker') {
-    const { runWorkspaceRecoveryWorker } = await import(
-      './serve/workspace-recovery-worker.js'
+
+  async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
+    const result = nodeModule.enableCompileCache?.();
+    if (!publishToEnv) return;
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
     );
-    await runWorkspaceRecoveryWorker();
+    publishEntryCompileCache(
+      result,
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
+  }
+  const workerRole = resolveWorkerRole(normalizeServeFastPathArgv(rawArgv));
+  if (workerRole?.skipsStartup) {
+    if (
+      normalizeServeFastPathArgv(rawArgv)[0] ===
+      'managed-runtime-bootstrap-worker'
+    ) {
+      await enableEntryCompileCache(false);
+      delete process.env['NODE_COMPILE_CACHE'];
+    }
+    await workerRole.run();
     return;
   }
 
@@ -640,6 +659,7 @@ export async function runCliEntry(
   if (managedUpdateVersion) {
     delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'];
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
     const { installManagedNpmUpdate } = await import(
       './utils/managed-npm-update.js'
     );
@@ -655,6 +675,7 @@ export async function runCliEntry(
     // serve route keeps it until either the fast path or full serve handler
     // has captured it into daemon-local options.
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
   }
 
   if (route === 'version') {
@@ -662,9 +683,45 @@ export async function runCliEntry(
     return;
   }
 
+  // Publish this process's managed-version lease. Only `qwen serve` acquired one
+  // before, so a live interactive session running an older version had no lease
+  // and the daemon pruner could delete the tree its next lazy import() reads.
+  // The npm wrapper re-stamps the pin before this entry runs; a null version
+  // (plain npm install) must not pay for loading the update module.
+  const managedNpmPin = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (managedNpmPin) {
+    let pinnedVersion: unknown;
+    try {
+      pinnedVersion = JSON.parse(managedNpmPin).version;
+    } catch {
+      pinnedVersion = undefined;
+    }
+    if (typeof pinnedVersion === 'string' && pinnedVersion.length > 0) {
+      void import('./utils/managed-npm-update.js')
+        .then((m) => m.ensureProcessManagedNpmVersionLease())
+        .catch(() => {});
+    }
+  }
+
+  const isRuntimeWorker =
+    route === 'worker' &&
+    normalizeServeFastPathArgv(argv)[0] === 'managed-runtime-worker';
+  if (route === 'serve' || route === 'default' || isRuntimeWorker) {
+    // The bin launcher only enables the cache for its in-process fast paths;
+    // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
+    // launches pay for compiling every loaded chunk on each start without it.
+    // Only `serve`/`default` publish the directory to env for ACP/tool
+    // children; worker launches keep `process.env` clean for workspace shells,
+    // including an inherited NODE_COMPILE_CACHE from the launching host.
+    await enableEntryCompileCache(!isRuntimeWorker);
+    if (isRuntimeWorker) delete process.env['NODE_COMPILE_CACHE'];
+  }
+
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const { tryRunServeFastPath } = await import('./serve/fast-path.js');
+    const { tryRunServeFastPath } = await import(
+      '@qwen-code/serve/fast-path.js'
+    );
     if (await tryRunServeFastPath(argv)) {
       return;
     }
@@ -674,56 +731,29 @@ export async function runCliEntry(
   } else if (route === 'mcp') {
     await runMcpFastPath(argv);
     return;
-  } else if (route === 'managed-runtime-worker') {
-    const containerBoot =
-      argv.length === 3 && argv[1] === '--container-boot' ? argv[2] : undefined;
-    if (argv.length !== 1 && !containerBoot) {
-      writeStderrLine('Managed Runtime worker arguments are invalid.');
-      process.exitCode = 1;
-      return;
-    }
-    const { runManagedRuntimeAttestationWorker } = await import(
-      './serve/managed-runtime-attestation-worker.js'
-    );
-    await runManagedRuntimeAttestationWorker(containerBoot);
-    return;
-  } else if (route === 'session-send-mcp') {
-    // Nothing on this path may write to stdout (the MCP stream) or read
-    // settings: Codex starts MCP servers with a minimal environment.
-    const { readSessionSendMcpUrl } = await import(
-      './commands/agents/session-send-mcp.js'
-    );
-    const url = readSessionSendMcpUrl(argv.slice(2));
-    if (!url) {
-      writeStderrLine('Usage: qwen agents session-send-mcp --url <endpoint>');
-      process.exitCode = 1;
-      return;
-    }
-    const { runSessionSendMcp } = await import(
-      './commands/agents/session-send-mcp-server.js'
-    );
-    await runSessionSendMcp(url);
+  } else if (route === 'worker') {
+    // Normalized again, as resolveBootstrapRoute does, so that this matches the
+    // role it matched.
+    await resolveWorkerRole(normalizeServeFastPathArgv(argv))!.run();
     return;
   } else if (route === 'help') {
     await printTopLevelHelp();
     return;
   }
 
+  // Install the bundled chunk resolver before importing the full CLI entry
+  // graph (`llm.js` and its 500+ split chunks), unless `serve` already did.
+  if (route !== 'serve') {
+    installBundledChunkResolver(import.meta.url);
+  }
   const isAcpStartup = rawArgv.some(
     (arg) => arg === '--acp' || arg === '--experimental-acp',
   );
-  if (isAcpStartup && route !== 'serve') {
-    installBundledChunkResolver(import.meta.url);
-  }
   const acpStartupProfiler = isAcpStartup
     ? await import('./utils/acp-startup-profiler.js')
     : undefined;
   acpStartupProfiler?.initializeAcpStartupProfiler();
   acpStartupProfiler?.markAcpStartup('geminiImportStart');
-  // The bin launcher only enables the cache for its in-process fast paths;
-  // this route pays for compiling the whole CLI on every launch without it.
-  const { default: nodeModule } = await import('node:module');
-  nodeModule.enableCompileCache?.();
   const { main } = await import('./llm.js');
   acpStartupProfiler?.markAcpStartup('geminiImportEnd');
   await main();
@@ -734,17 +764,16 @@ export async function handleCriticalError(error: unknown): Promise<void> {
     import('./utils/deferred-core-runtime.js'),
     import('./utils/errors.js'),
   ]);
-
   if (error instanceof FatalError) {
     let errorMessage = error.message;
     if (!process.env['NO_COLOR']) {
       errorMessage = `\x1b[31m${errorMessage}\x1b[0m`;
     }
     writeStderrLine(errorMessage);
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   if (error instanceof AlreadyReportedError) {
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   writeStderrLine('An unexpected critical error occurred:');
   if (error instanceof Error) {
@@ -752,7 +781,7 @@ export async function handleCriticalError(error: unknown): Promise<void> {
   } else {
     writeStderrLine(String(error));
   }
-  process.exit(1);
+  return exitAfterStdout(1);
 }
 
 function writeStderrLine(line: string): void {
@@ -844,11 +873,23 @@ export function stampCliEntryEnv(entryPath?: string): void {
 // disables the bootstrap guard at the bottom.
 export { handleUncaughtException, isExpectedPtyRaceError };
 
+function isAffectedNodeVersion(version: string): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major === 24) return minor < 22 || (minor === 22 && patch <= 1);
+  if (major === 25) return minor < 9 || (minor === 9 && patch === 0);
+  return false;
+}
+
 export async function runCliEntryPoint(
   run: () => Promise<void> = runCliEntry,
   handleError: (error: unknown) => Promise<void> = handleCriticalError,
 ): Promise<void> {
   stampCliEntryEnv();
+  installCliServeHost();
 
   // Consume the relaunch marker so later tool subprocesses get their own check.
   const checkedNodeVersion = process.env[CHECKED_NODE_VERSION_ENV];
@@ -857,10 +898,7 @@ export async function runCliEntryPoint(
   if (
     !process.versions['bun'] &&
     checkedNodeVersion !== process.versions.node &&
-    semver.satisfies(
-      process.versions.node,
-      '>=24.0.0 <=24.22.1 || >=25.0.0 <=25.9.0',
-    )
+    isAffectedNodeVersion(process.versions.node)
   ) {
     writeStderrLine(
       `Warning: Node.js ${process.versions.node} can cause high temporary memory usage during shell safety checks. ` +
@@ -907,5 +945,13 @@ if (process.argv[1] !== undefined) {
 }
 
 if (isMain) {
+  const args = process.argv.slice(2);
+  if (
+    isServeFastPathArgv(args) &&
+    !hasVersionToken(args) &&
+    !hasFlag(args, '--help', '-h')
+  ) {
+    configureAotServePool();
+  }
   void runCliEntryPoint();
 }

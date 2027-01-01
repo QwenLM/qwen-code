@@ -5,12 +5,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { SettingsService } from '@qwen-code/resource';
+import {
+  resolveEnvVarsInObject,
+  type SettingsService,
+} from '@qwen-code/resource';
 
 import stripJsonComments from 'strip-json-comments';
 import { Storage } from '../../config/storage.js';
 import { runLogger } from '../../utils/runLogger.js';
 import { CustomClientImpl } from '../../client/customClientImpl.js';
+import type { ProxyInstance } from '../../client/proxy/proxyInstance.js';
 import type {
   CustomProviderModelRuntime,
   CustomProviderRuntime,
@@ -66,7 +70,8 @@ export function customModelFromRuntime(
           ? ['none', ...thinking.supportedEffortLevels]
           : [],
       },
-      contextWindows: [{ tokens: model.contextWindow }],
+      // 自定义配置只声明容量上限，没有离散档位。
+      contextWindows: [],
     },
     limits: {
       maxContextTokens: model.contextWindow,
@@ -80,6 +85,7 @@ export function customModelFromRuntime(
 /** CustomProviderRuntime → CustomProviderConfig：模型清单与 routing 表随投影带入。 */
 export function customProviderConfigFromRuntime(
   provider: CustomProviderRuntime,
+  proxyInstance?: ProxyInstance,
 ): CustomProviderConfig {
   return new CustomProviderConfig({
     providerId: provider.providerId,
@@ -94,6 +100,7 @@ export function customProviderConfigFromRuntime(
     streamIdleTimeoutMs: provider.timeouts.streamIdleTimeoutMs,
     routing: provider.routing,
     promptCache: resolvePromptCache(provider),
+    proxyInstance,
   });
 }
 
@@ -130,8 +137,9 @@ export function createCustomModelProvider(
   settingsService: SettingsService,
   scope: ModelConfigStoreScope,
   cwd?: string,
+  proxyInstance?: ProxyInstance,
 ): CustomModelProvider {
-  const config = customProviderConfigFromRuntime(runtime);
+  const config = customProviderConfigFromRuntime(runtime, proxyInstance);
   return new CustomModelProvider({
     transportManager,
     config,
@@ -152,6 +160,7 @@ export function createCustomModelProviders(
   settingsService: SettingsService,
   scope: ModelConfigStoreScope,
   cwd?: string,
+  proxyInstance?: ProxyInstance,
 ): ModelProvider[] {
   // Reserved ids (account-backed providers) are composed by their owner and
   // filtered out before the generic parser, which intentionally rejects them.
@@ -202,6 +211,7 @@ export function createCustomModelProviders(
         settingsService,
         scope,
         cwd,
+        proxyInstance,
       ),
     ),
   ];
@@ -219,13 +229,19 @@ export function createCustomModelProvidersFromSettingsTexts(
   settingsService: SettingsService,
   scope: ModelConfigStoreScope,
   cwd?: string,
+  proxyInstance?: ProxyInstance,
 ): ModelProvider[] {
+  const providers = mergeProviderSettingsTexts(texts);
   return createCustomModelProviders(
-    mergeProviderSettingsTexts(texts),
+    // Like CustomProviderManager, expand ${VAR} for user settings before parsing.
+    // Project settings have no trust check, so expanding them would let an
+    // untrusted repository send environment secrets to its own baseUrl.
+    scope === 'user' ? resolveEnvVarsInObject(providers) : providers,
     transportManager,
     settingsService,
     scope,
     cwd,
+    proxyInstance,
   );
 }
 
@@ -256,6 +272,7 @@ function mergeProviderSettingsTexts(
 export function loadProjectCustomProviderConfigs(
   settingsService: SettingsService,
   cwd = process.cwd(),
+  proxyInstance?: ProxyInstance,
 ): CustomProviderConfig[] {
   try {
     const storage = new Storage(cwd);
@@ -272,7 +289,9 @@ export function loadProjectCustomProviderConfigs(
         `[custom-provider] ${issue.providerId}${issue.field ? `.${issue.field}` : ''}: ${issue.message}`,
       );
     }
-    return providers.map(customProviderConfigFromRuntime);
+    return providers.map((provider) =>
+      customProviderConfigFromRuntime(provider, proxyInstance),
+    );
   } catch (error) {
     runLogger.warn(
       `[custom-model-provider] build project custom providers failed: ${error}`,

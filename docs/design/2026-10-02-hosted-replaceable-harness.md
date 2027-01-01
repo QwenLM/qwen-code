@@ -659,16 +659,18 @@ against the packaged stack and use the existing fake model.
    - the count of older-generation transactions, renewals included.
 
    It waits until two snapshots six seconds apart agree, so the
-   replacement has gone quiet. Then it turns the MySQL general log on and
-   sends SIGCONT. Before comparing, it waits until the general log shows an
-   `UPDATE ma_turn` sent after the wake that carries the former owner id.
-   That proves the woken Spring tried its stale claim. It also waits for the
-   woken Harness to log the store's stale-writer refusal ("The Managed
-   Session writer grant is stale or unavailable"), which must not appear
-   before the wake. That proves the woken Harness presented its stale writer
-   grant (for a write, a renewal or a read) and the store refused it. An unchanged snapshot therefore means both were
-   fenced, not that nothing ran. Six seconds later every snapshot value must
-   be unchanged. Only then are the former
+   replacement has gone quiet. It asserts the Turn's dispatch owner is the
+   frozen Harness (`harness:<boot id>`), then verifies the former Spring is
+   silent on its health endpoint and the former Harness's health heartbeat
+   has stopped, and that the Harness home still exists. It then sends
+   SIGCONT and waits for both the former Spring to answer and the former
+   Harness to refresh its health heartbeat. Before comparing, it waits for
+   the woken Harness to log the store's writer refusal ("The writer
+   credential is not valid for this Session"), which must not appear before
+   the wake. That proves the woken Harness presented its stale placement
+   credential and the store refused it. An unchanged snapshot therefore
+   means both were fenced, not that nothing ran. Six seconds later every
+   snapshot value must be unchanged. Only then are the former
    owners killed and a next Turn run through the second Spring. Two live
    control planes would race for a new Turn's claim, and routing between
    them is out of scope.

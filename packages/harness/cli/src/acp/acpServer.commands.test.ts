@@ -34,7 +34,7 @@ vi.mock(
 
 const mocks = vi.hoisted(() => ({ notify: vi.fn(), replay: vi.fn() }));
 vi.mock('../core/startupLifecycle.js', () => ({
-  runAfterAuthAttemptStartup: vi.fn(),
+  flushStartupMetrics: vi.fn(),
 }));
 vi.mock('./acpSupport.js', () => ({
   createDefaultAcpModelAdapter: vi.fn(() => ({})),

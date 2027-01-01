@@ -179,6 +179,13 @@ Description mentions (no `#note_` anchor) do not receive an award emoji because 
 - Requires `read_api` + `api` PAT scopes. Group-level or project-level tokens work if they have these scopes.
 - Todos for Epics, Designs, and Alerts are skipped (only Issues and MRs are processed).
 
+### Managed Adapter: Large Pending Backlogs (>10,000 Todos) and Skipped Todos
+
+When running GitLab on the managed channel path (`qwen channel managed <name>`):
+
+- **Bounded skipped-todo ledger (`skippedTodos`).** Policy-skipped todos (disallowed project/sender, unconfigured action, or unsupported target type) are intentionally left pending on GitLab so user-visible unread state is preserved. The durable cursor retains at most `2,000` newest pending skipped todo IDs and prunes IDs that no longer appear in the pending listing. If more than `2,000` policy-skipped todos remain pending at the same time, the oldest overflow entries beyond the cap are deterministically re-classified and re-skipped on subsequent polls without affecting dispatched todos. Clear stale pending todos in GitLab or use a dedicated bot account to keep the backlog small.
+- **>10,000 pending todos (`X-Total` absent) scan budget and churn starvation.** GitLab omits the `X-Total` response header when an account has more than 10,000 pending todos. On multi-page polls without `X-Total`, the adapter verifies every page boundary (~`2N` GET requests for `N` pages) and persists a digest (`lastScanSignature`) of the last committed pending set. In steady state — when the first scan matches `lastScanSignature` with clean boundary rechecks — the confirmation scan is skipped (~`2N` GETs per poll). Whenever the pending list changes (new todos, external completions, or the first uncounted scan), the adapter runs a second confirmation scan (~`4N` GETs total) and requires identical results before committing so shifted or truncated pages are never admitted. Under sustained concurrent churn across multi-page polls without `X-Total`, confirmation scans abort fail-safe without advancing the cursor, which can starve admission while spending the full ~`4N` request budget against the PAT rate limit. To avoid this mode, use a dedicated bot account, keep pending todos under 10,000 so GitLab emits `X-Total`, and size `pollInterval` to fit your PAT rate limit.
+
 ## Starting the Channel
 
 ```bash

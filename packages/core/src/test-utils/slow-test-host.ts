@@ -14,7 +14,7 @@ import * as os from 'node:os';
  * the gate clamps vitest to 25% of the cores, so its own workers never
  * lift the load average to the core count.
  *
- * Mirrors packages/cli/src/test-utils/slow-test-host.ts; keep both in sync.
+ * Mirrors packages/serve/src/support/test-utils/slow-test-host.ts; keep both in sync.
  */
 export function isSlowTestHost(): boolean {
   if (process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')) {

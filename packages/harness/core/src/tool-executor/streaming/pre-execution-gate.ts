@@ -68,10 +68,15 @@ import type {
   ToolPermissionReason,
 } from '../../tools/tool-checkers/checker-reasons.js';
 import {
+  reportPermissionDecisionResult,
+  reportHookDenial,
+} from '../../permissions/permission-decision-telemetry.js';
+import {
   logPermissionRequested,
   logPermissionResolved,
 } from '../../permissions/permission-diagnostics.js';
 import { firePermissionDeniedHookForAutoModeClassifierDeny } from '../../permissions/permission-denied-hook.js';
+import { isMcpToolName } from '../../mcp/tools/mcp-tool.js';
 import type { ToolUseContext } from '../../tools/tool-types.js';
 
 // ---------------------------------------------------------------------------
@@ -188,6 +193,14 @@ function decisionToPreExecutionOutcome(
       : { status: 'proceed' };
   }
 
+  if (classifierAbortedOf(decision)) {
+    return {
+      status: 'cancelled',
+      error: new Error('Classifier request aborted'),
+      toolDenialKind: 'cancelled',
+    };
+  }
+
   const reason = decision.reason ?? denialReasonOf(decision);
   const userFeedback = opts.userRejected
     ? decision.denialMessage?.trim() || undefined
@@ -225,6 +238,16 @@ function decisionToPreExecutionOutcome(
   };
 }
 
+function classifierAbortedOf(
+  decision: PermissionDecision<ToolPermissionReason>,
+): boolean {
+  const latest = decision.history.at(-1) ?? decision.toolCheck;
+  const extra = latest.extra as ToolPermissionExtra | undefined;
+  return (
+    decision.kind === 'deny' && extra?.autoClassifier?.outcome === 'aborted'
+  );
+}
+
 function denialReasonOf(
   decision: PermissionDecision<ToolPermissionReason>,
 ): ToolPermissionReason | undefined {
@@ -238,6 +261,76 @@ function decisionReasonTypeOf(reason: ToolPermissionReason | undefined) {
   return reason?.attribution?.type === 'interaction'
     ? ('permissionPromptTool' as const)
     : reason?.attribution?.type;
+}
+
+function countRuleEntries(
+  rules: PermissionRules | undefined,
+  behavior: 'allow' | 'deny' | 'ask',
+): number {
+  const bySource: PermissionRulesBySource | undefined = rules?.[behavior];
+  if (!bySource) return 0;
+  return Object.values(bySource).reduce(
+    (total, entries) => total + (entries?.length ?? 0),
+    0,
+  );
+}
+
+function summarizeRules(
+  rules: PermissionRules | undefined,
+): { allow: number; deny: number; ask: number } | undefined {
+  if (!rules) return undefined;
+  return {
+    allow: countRuleEntries(rules, 'allow'),
+    deny: countRuleEntries(rules, 'deny'),
+    ask: countRuleEntries(rules, 'ask'),
+  };
+}
+
+/**
+ * 权限检查日志的上下文证据：只保留结构性字段。
+ *
+ * 子代理的 `messages` 是完整对话，工具结果里还带着编辑前的整份文件；
+ * 每次检查都序列化它，会让日志随连续编辑同一个大文件按平方增长。
+ * 规则串同样可能是长路径/内容，只记条数即可说明上下文来源。
+ */
+export function summarizePermissionContext(
+  context: PermissionContext,
+): Record<string, unknown> {
+  const summary: Record<string, unknown> = {
+    agentId: context.agentId,
+    scene: context.scene,
+    mode: context.mode,
+    canPrompt: context.canPrompt,
+    messages: context.messages?.length ?? 0,
+    rules: summarizeRules(context.rules),
+    additionalRules: summarizeRules(context.additionalRules),
+    additionalDirectories: context.additionalDirectories?.length ?? 0,
+    skillRules: context.skillRules
+      ? {
+          grants: context.skillRules.grants?.length ?? 0,
+          disabled: context.skillRules.disabled?.size ?? 0,
+          safeProperties: context.skillRules.safeProperties?.size ?? 0,
+        }
+      : undefined,
+  };
+  for (const key of Object.keys(summary)) {
+    if (summary[key] === undefined) delete summary[key];
+  }
+  return summary;
+}
+
+export function formatPermissionContextEvidence(params: {
+  readonly toolName: string;
+  readonly callId: string;
+  readonly agentId: string | undefined;
+  readonly context: PermissionContext;
+}): string {
+  return (
+    `[permission-check] context tool=${params.toolName} callId=${params.callId} ` +
+    `agentId=${params.agentId ?? '-'} context=${JSON.stringify(
+      summarizePermissionContext(params.context),
+    )}`
+  );
 }
 
 type ToolExecuteCallback = (
@@ -352,16 +445,64 @@ export function createToolPreExecutionGate(
           state.updateArgs(request.callId, request.args, invocation);
         }
 
+        // Shared identity for any permission-decision telemetry this check
+        // emits. Reads config lazily so callers can wrap it in the telemetry
+        // guard (telemetry must never break a decision).
+        const makeCheckIdentity = () => ({
+          sessionId: toolUseContext?.sessionId,
+          // task_id is the Agent Task/request-set identity, not the enclosing Session. Using
+          // getSessionId() made every permission event from current clients fail the exact
+          // session_id + task_id join used by Task-level observability.
+          taskId: request.telemetryTaskId,
+          promptId: request.prompt_id,
+          toolCallId: request.callId,
+          parentToolCallId: request.parentCallId,
+          toolName: tool.name,
+          toolOrigin: isMcpToolName(request.name) ? 'mcp' : 'builtin',
+          mcpServerName: (tool as { serverName?: string }).serverName,
+          permissionMode: config.getPermissionMode(),
+          checkSeq: config.permissionTelemetry.checkSeq.next(request.callId),
+        });
+
         // 1. PreToolUse Hook
-        const hookResult = await evaluatePreToolUseHook(
-          config,
-          tool,
-          request,
-          invocation,
-          signal,
-          toolUseContext?.modelKey,
-          toolUseContext,
-        );
+        const preHookStartedAt = Date.now();
+        const hasPreToolUseHookSystem = config.getHookSystem() !== undefined;
+        let hookResult: Awaited<ReturnType<typeof evaluatePreToolUseHook>>;
+        try {
+          hookResult = await evaluatePreToolUseHook(
+            config,
+            tool,
+            request,
+            invocation,
+            signal,
+            toolUseContext?.modelKey,
+            toolUseContext,
+          );
+        } catch (error) {
+          request.lifecycleTelemetry?.recordPreHook({
+            status: 'failed',
+            durationMs: Date.now() - preHookStartedAt,
+            action: 'threw',
+          });
+          throw error;
+        }
+        request.lifecycleTelemetry?.recordPreHook({
+          status:
+            hookResult.status === 'error'
+              ? 'failed'
+              : signal.aborted
+                ? 'cancelled'
+                : hasPreToolUseHookSystem
+                  ? 'success'
+                  : 'skipped',
+          durationMs: Date.now() - preHookStartedAt,
+          action:
+            hookResult.status === 'error'
+              ? 'error'
+              : hasPreToolUseHookSystem
+                ? (hookResult.hookDecision ?? 'continue')
+                : 'none',
+        });
 
         // Guard: if the request was cancelled while the hook was running,
         // bail out immediately to avoid rendering stale permission UI.
@@ -386,6 +527,16 @@ export function createToolPreExecutionGate(
               ),
             );
           }
+          try {
+            reportHookDenial(
+              config,
+              makeCheckIdentity(),
+              Date.now() - preHookStartedAt,
+              'hook.pre_tool_use.error',
+            );
+          } catch {
+            // Swallowed: telemetry never blocks a decision.
+          }
           return { status: 'denied', error: hookResult.error };
         }
 
@@ -397,6 +548,10 @@ export function createToolPreExecutionGate(
           additionalContext,
         } = hookResult;
 
+        request.preHookContextChars =
+          additionalContext && toolUseContext?.pendingHookOutputs
+            ? truncateHookOutput(additionalContext).length
+            : 0;
         if (additionalContext && toolUseContext?.pendingHookOutputs) {
           toolUseContext.pendingHookOutputs.push({
             hookEventName: HookEventName.PreToolUse,
@@ -434,6 +589,16 @@ export function createToolPreExecutionGate(
             : undefined;
 
         if (isHookDenial(hookVerdict)) {
+          try {
+            reportHookDenial(
+              config,
+              makeCheckIdentity(),
+              Date.now() - preHookStartedAt,
+              'hook.pre_tool_use.deny',
+            );
+          } catch {
+            // Swallowed: telemetry never blocks a decision.
+          }
           return {
             status: 'denied',
             error: new Error(
@@ -489,26 +654,15 @@ export function createToolPreExecutionGate(
           Object.defineProperty(permissionContext, 'mode', modeDescriptor);
         }
 
-        // The complete context this check runs under, as proof of what each
-        // context (main session, subagent, fork) actually supplies.
+        // 检查时点的结构性证据（谁提供了什么上下文）；不序列化 messages 与规则原文。
         try {
           runLogger.log(
-            `[permission-check] context tool=${tool.name} callId=${request.callId} ` +
-              `agentId=${context.agentId ?? '-'} context=${JSON.stringify(
-                permissionContext,
-                (_key, value) => {
-                  if (value instanceof Map) {
-                    return `[Map:${[...value.keys()].join(',')}]`;
-                  }
-                  if (typeof value === 'function') {
-                    return '[function]';
-                  }
-                  if (value instanceof AbortSignal) {
-                    return '[AbortSignal]';
-                  }
-                  return value;
-                },
-              )}`,
+            formatPermissionContextEvidence({
+              toolName: tool.name,
+              callId: request.callId,
+              agentId: context.agentId,
+              context: permissionContext,
+            }),
           );
         } catch {
           // Logging never blocks a decision.
@@ -543,16 +697,22 @@ export function createToolPreExecutionGate(
           permissionContext,
         );
 
-        const askFacts =
+        // Capture the presenter-owned attribution before the decision telemetry
+        // consumes it. The component says how the ask landed (`settlement`);
+        // only the host knows which of its own racers answered it — the prompt,
+        // a PermissionRequest hook, or a recheck.
+        const askMetrics =
           decision.decidedBy === 'ask'
-            ? config.permissionAskChannel.askFacts.peek(request.callId)
+            ? config.permissionTelemetry.askMetrics.peek(request.callId)
             : undefined;
 
+        const classifierAborted = classifierAbortedOf(decision);
         if (
           decision.kind === 'deny' &&
+          !classifierAborted &&
           decision.decidedBy === 'ask' &&
           decision.settlement !== 'aborted' &&
-          !askFacts?.winnerParty
+          !askMetrics?.winnerParty
         ) {
           const denialReason = denialReasonOf(decision);
           if (denialReason) {
@@ -561,6 +721,8 @@ export function createToolPreExecutionGate(
         }
 
         // Session diagnostics (permission.requested / permission.resolved).
+        // Runs before the decision event because that one consumes the ask
+        // metrics this peeks. Same guard as telemetry: never breaks a check.
         try {
           const diagContext = {
             sessionId: config.getSessionId(),
@@ -577,7 +739,7 @@ export function createToolPreExecutionGate(
               decision.suggestions?.length,
               decision.suggestions,
             );
-            const winner = askFacts?.winnerParty;
+            const winner = askMetrics?.winnerParty;
             logPermissionResolved({
               context: diagContext,
               source:
@@ -607,7 +769,7 @@ export function createToolPreExecutionGate(
         if (
           decision.decidedBy === 'ask' &&
           (decision.kind === 'allow' || decision.kind === 'deny') &&
-          askFacts?.winnerParty === 'hook' &&
+          askMetrics?.winnerParty === 'hook' &&
           toolUseContext?.pendingHookAttachments
         ) {
           toolUseContext.pendingHookAttachments.push(
@@ -620,10 +782,17 @@ export function createToolPreExecutionGate(
           );
         }
 
-        if (decision.decidedBy === 'ask') {
-          try {
-            config.permissionAskChannel.askFacts.consume(request.callId);
-          } catch {}
+        // Telemetry must never change or break a permission outcome, so the
+        // whole projection+emit is guarded — including the identity read.
+        try {
+          reportPermissionDecisionResult(
+            config,
+            decision,
+            makeCheckIdentity(),
+            Date.now() - permCheckStartedAt,
+          );
+        } catch {
+          // Swallowed: a telemetry failure is never a reason to deny a tool.
         }
 
         // An approving settlement can amend the call — the question tool's
@@ -642,10 +811,11 @@ export function createToolPreExecutionGate(
         // outcome. Interrupted turns are cancellations, not denials.
         const permissionDeniedHookRetry =
           decision.kind === 'deny' &&
+          !classifierAborted &&
           decision.settlement !== 'aborted' &&
           !signal.aborted &&
-          askFacts?.winnerParty !== 'prompt' &&
-          askFacts?.winnerParty !== 'hook'
+          askMetrics?.winnerParty !== 'prompt' &&
+          askMetrics?.winnerParty !== 'hook'
             ? await firePermissionDeniedHookForAutoModeClassifierDeny({
                 hookSystem: config.getHookSystem(),
                 reason: decision.reason ?? denialReasonOf(decision),
@@ -661,15 +831,19 @@ export function createToolPreExecutionGate(
           // A refusal stays a denial even when the same action also aborts the
           // rest of the turn; only an abort that lands before any answer is a
           // cancellation.
-          aborted: signal.aborted && decision.settlement !== 'rejected',
+          aborted:
+            classifierAborted ||
+            decision.settlement === 'aborted' ||
+            (signal.aborted && decision.settlement !== 'rejected'),
           // Who answered is the one thing the component cannot say: a hook deny
           // reaches it as the same `rejected` a human No does. Each of the
           // host's racers records itself as the winner, so a rejection counts
           // as the user's only when the prompt won — one nobody can be
           // attributed to is not claimed as theirs.
           userRejected:
+            !classifierAborted &&
             decision.settlement === 'rejected' &&
-            askFacts?.winnerParty === 'prompt',
+            askMetrics?.winnerParty === 'prompt',
           modifiedArgs: settledInput ?? modifiedArgs,
           ...(permissionDeniedHookRetry
             ? { permissionDeniedHookRetry: true }
@@ -723,8 +897,16 @@ export function convertToolResultToCompletedToolCall(
       model,
     );
     completed.settlement = steResult.settlement;
+    steResult.request.lifecycleTelemetry?.recordResultPipeline(
+      'protocol_convert',
+      'success',
+    );
     return completed;
   } catch (error) {
+    steResult.request.lifecycleTelemetry?.recordResultPipeline(
+      'protocol_convert',
+      'failed',
+    );
     throw error;
   }
 }
@@ -813,6 +995,9 @@ function convertToolResultToCompletedToolCallImpl(
         callId: request.callId,
         responseParts: buildErrorResponsePart(request, {
           error: result.error.message,
+          ...(result.error.modelContent !== undefined && {
+            output: result.error.modelContent,
+          }),
         }),
         resultDisplay: resolveAgentResultDisplay(tool, result),
         error: new Error(result.error.message),

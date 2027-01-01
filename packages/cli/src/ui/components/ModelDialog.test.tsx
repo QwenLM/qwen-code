@@ -5,7 +5,7 @@
  */
 // @vitest-environment jsdom
 
-import { render, cleanup, act } from '@testing-library/react';
+import { render, cleanup, act, waitFor } from '@testing-library/react';
 import process from 'node:process';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ModelDialog, encodeAuxModelSelector } from './ModelDialog.js';
@@ -15,7 +15,8 @@ import { ConfigContext } from '../contexts/ConfigContext.js';
 import { SettingsContext } from '../contexts/SettingsContext.js';
 import { UIStateContext, type UIState } from '../contexts/UIStateContext.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { AuthType, DEFAULT_QWEN_MODEL } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { DEFAULT_QWEN_MODEL } from '@qwen-code/qwen-code-core/utils/default-qwen-model.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { SettingScope } from '../../config/settings.js';
 import { getFilteredQwenModels } from '../models/availableModels.js';
@@ -69,9 +70,23 @@ const renderComponent = (
   const combinedProps = { ...defaultProps, ...props };
 
   const mockSettings = {
+    merged: {},
     isTrusted: true,
-    user: { settings: {} },
-    workspace: { settings: {} },
+    user: { settings: {}, originalSettings: {} },
+    workspace: { settings: {}, originalSettings: {} },
+    forScope: (scope: SettingScope) => {
+      const file =
+        scope === SettingScope.User
+          ? mockSettings.user
+          : scope === SettingScope.Workspace
+            ? mockSettings.workspace
+            : { settings: {}, originalSettings: {} };
+      return {
+        ...file,
+        originalSettings: file.originalSettings ?? file.settings,
+      };
+    },
+    recomputeMerged: vi.fn(),
     setValue: vi.fn(),
     ...(settingsValue ?? {}),
   } as unknown as LoadedSettings;
@@ -79,6 +94,8 @@ const renderComponent = (
   const recordSlashCommand = vi.fn();
 
   const mockConfig = {
+    refreshSubscriptionModels: vi.fn().mockResolvedValue({ cached: false }),
+    refreshSubscriptionScenes: vi.fn().mockResolvedValue({ cached: false }),
     // --- Functions used by ModelDialog ---
     getModel: vi.fn(() => DEFAULT_QWEN_MODEL),
     setModel: vi.fn().mockResolvedValue(undefined),
@@ -157,10 +174,163 @@ describe('<ModelDialog />', () => {
     cleanup();
   });
 
+  it.each(['org/jk2', 'NDIG', 'OPENAI'])(
+    'filters by %s and resets on Esc',
+    (query) => {
+      const models = [
+        { id: 'alpha', label: 'First', authType: AuthType.USE_ANTHROPIC },
+        { id: 'org/jk2', label: 'Indigo', authType: AuthType.USE_OPENAI },
+      ];
+      const config = {
+        getAuthType: () => AuthType.USE_OPENAI,
+        getAllConfiguredModels: () => models,
+      };
+      const { props } = renderComponent({}, config);
+      const key = { ctrl: false, meta: false, shift: false, paste: false };
+      const press = (name: string, sequence = name) =>
+        act(() => {
+          const handle = mockedUseKeypress.mock.calls.at(-1)![0];
+          handle({ name, sequence, ...key });
+        });
+      const list = () => mockedSelect.mock.calls.at(-1)![0];
+      for (const char of '/' + query) press(char);
+      expect(list().items).toHaveLength(1);
+      expect(list().items[0].value).toBe('openai::org/jk2');
+      press('x');
+      expect(list().items).toHaveLength(0);
+      press('escape', '');
+      expect(list().items).toHaveLength(2);
+      expect(props.onClose).not.toHaveBeenCalled();
+    },
+  );
+
   it('renders the title', () => {
     const { getByText } = renderComponent();
     expect(getByText('Select Model')).toBeDefined();
   });
+
+  it.each([
+    [{}, 'refreshSubscriptionModels'],
+    [{ isImageModelMode: true }, 'refreshSubscriptionScenes'],
+    [{ isVoiceModelMode: true }, 'refreshSubscriptionScenes'],
+  ] as const)(
+    'refreshes the catalog on every picker opening: %j',
+    async (props, method) => {
+      const refresh = vi.fn().mockResolvedValue({ cached: false });
+      const overrides = { [method]: refresh };
+      const first = renderComponent(props, overrides);
+      await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(first.queryByText('Loading models from provider…')).toBeNull(),
+      );
+      first.unmount();
+      const second = renderComponent(props, overrides);
+      await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(second.queryByText('Loading models from provider…')).toBeNull(),
+      );
+    },
+  );
+
+  it('keeps the existing list interactive without loading during the first directory request', async () => {
+    let finish!: (value: { models: string[]; cached: boolean }) => void;
+    const refresh = vi.fn(
+      () =>
+        new Promise<{ models: string[]; cached: boolean }>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const dialog = renderComponent(
+      {},
+      {
+        refreshSubscriptionModels: refresh,
+      },
+    );
+    expect(dialog.queryByText('Loading models from provider…')).toBeNull();
+    expect(mockedSelect).toHaveBeenCalled();
+    expect(mockedSelect.mock.calls.at(-1)![0].isFocused).toBe(true);
+    await act(async () => finish({ models: [], cached: false }));
+    expect(dialog.queryByText('Loading models from provider…')).toBeNull();
+    expect(mockedSelect).toHaveBeenCalled();
+  });
+
+  it.each(['unchanged', 'changed', 'removed-highlight'] as const)(
+    'keeps a cached directory interactive and reconciles the highlighted route during refresh (%s)',
+    async (scenario) => {
+      const changed = scenario !== 'unchanged';
+      const api = {
+        id: 'api',
+        label: 'API',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://api.example/v1',
+      };
+      const subscription = {
+        id: 'cached',
+        label: 'Cached',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        baseUrl: 'https://subscription.example/v1',
+      };
+      let models = [subscription, api];
+      let finish!: (value: { models: string[]; cached: boolean }) => void;
+      const refresh = vi.fn(
+        () =>
+          new Promise<{ models: string[]; cached: boolean }>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const dialog = renderComponent(
+        {},
+        {
+          getAllConfiguredModels: () => models,
+          getSubscriptionModelIds: () =>
+            models
+              .filter((model) => model.authType === AuthType.QWEN_SUBSCRIPTION)
+              .map(({ id }) => id),
+          getAuthType: () => AuthType.USE_OPENAI,
+          getModel: () => 'api',
+          getModelsConfig: vi.fn().mockReturnValue({
+            getGenerationConfig: () => ({ baseUrl: api.baseUrl }),
+          }),
+          refreshSubscriptionModels: refresh,
+        },
+      );
+      const current = () => mockedSelect.mock.calls.at(-1)![0];
+      expect(dialog.queryByText('Loading models from provider…')).toBeNull();
+      expect(current().isFocused).toBe(true);
+      const before = current().items.map(({ value }) => value);
+      const apiValue = before.find((value) =>
+        String(value).startsWith('openai:'),
+      )!;
+      const highlighted =
+        scenario === 'removed-highlight' ? before[0]! : apiValue;
+      act(() => current().onHighlight?.(highlighted));
+      if (changed) models = [{ ...subscription, id: 'new', label: 'New' }, api];
+      await act(async () =>
+        finish({
+          models: models
+            .filter((model) => model.authType === AuthType.QWEN_SUBSCRIPTION)
+            .map(({ id }) => id),
+          cached: false,
+        }),
+      );
+      expect(dialog.queryByText('Loading models from provider…')).toBeNull();
+      expect(current().isFocused).toBe(true);
+      expect(current().items[current().initialIndex!]?.value).toBe(
+        scenario === 'removed-highlight' ? apiValue : highlighted,
+      );
+      expect(dialog.getByText(/api\.example\/v1/)).toBeDefined();
+      if (changed) {
+        expect(current().items.map(({ value }) => value)).not.toContain(
+          before[0],
+        );
+        expect(
+          current().items.some(({ value }) => String(value).includes(':new')),
+        ).toBe(true);
+      } else expect(current().items.map(({ value }) => value)).toEqual(before);
+      expect(dialog.mockSettings.setValue).not.toHaveBeenCalled();
+      expect(dialog.mockConfig.switchModel).not.toHaveBeenCalled();
+    },
+  );
 
   it('hides subscription entries on external logout without changing the selected model and restores them after login', () => {
     const { mockConfig, mockSettings, props } = renderComponent(
@@ -643,7 +813,7 @@ describe('<ModelDialog />', () => {
 
     const props = mockedSelect.mock.calls[0][0];
     expect(props.items).toHaveLength(12);
-    expect(props.maxItemsToShow).toBe(6);
+    expect(props.maxItemsToShow).toBe(8);
     // The picker deliberately leaves the ▲/▼ scroll indicators off: they are
     // two always-rendered chrome rows better spent on two more entries.
     expect(props.showScrollArrows).toBeUndefined();
@@ -670,6 +840,51 @@ describe('<ModelDialog />', () => {
     expect(props.maxItemsToShow).toBe(1);
   });
 
+  it('PR17541 R1-7 keeps model details at the standard terminal dialog budget', () => {
+    const { queryByText } = renderComponent(
+      { availableTerminalHeight: 19 },
+      {
+        getModel: vi.fn(() => 'model-1'),
+        getAuthType: vi.fn(() => AuthType.USE_OPENAI),
+        getAllConfiguredModels: vi.fn(() => [
+          {
+            id: 'model-1',
+            label: 'Model 1',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://example.test/v1',
+          },
+        ]),
+      },
+    );
+    const select = mockedSelect.mock.calls.at(-1)![0];
+    act(() => select.onHighlight?.(select.items[0].value));
+    expect(queryByText(/example\.test\/v1/)).not.toBeNull();
+  });
+
+  it('keeps model selection and shortcuts while omitting details on short screens', () => {
+    const { queryByText, getByText } = renderComponent(
+      { availableTerminalHeight: 11 },
+      {
+        getModel: vi.fn(() => 'model-1'),
+        getAuthType: vi.fn(() => AuthType.USE_OPENAI),
+        getAllConfiguredModels: vi.fn(() => [
+          {
+            id: 'model-1',
+            label: 'Model 1',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://example.test/v1',
+          },
+        ]),
+      },
+    );
+    expect(getByText('Select Model')).toBeDefined();
+    expect(
+      getByText('Enter to select, ↑↓ to navigate, Esc to close'),
+    ).toBeDefined();
+    expect(queryByText(/example\.test\/v1/)).toBeNull();
+    expect(mockedSelect.mock.calls[0][0].maxItemsToShow).toBe(6);
+  });
+
   it('accounts for the taller two-row option height when descriptions are present', () => {
     renderComponent(
       { availableTerminalHeight: 20 },
@@ -688,7 +903,7 @@ describe('<ModelDialog />', () => {
     );
 
     const props = mockedSelect.mock.calls[0][0];
-    expect(props.maxItemsToShow).toBe(3);
+    expect(props.maxItemsToShow).toBe(4);
   });
 
   it('falls back to the default max item count when no terminal height is given', () => {
@@ -709,7 +924,7 @@ describe('<ModelDialog />', () => {
     );
 
     const props = mockedSelect.mock.calls[0][0];
-    expect(props.maxItemsToShow).toBe(10);
+    expect(props.maxItemsToShow).toBe(18);
   });
 
   it('clamps visible model options to the default max when the terminal is tall', () => {
@@ -729,9 +944,9 @@ describe('<ModelDialog />', () => {
       },
     );
 
-    // floor((100 - 14) / 1) = 86 rows of budget, clamped to the 10-item max.
+    // floor((100 - 13) / 1) = 87 rows of budget, clamped to the 18-item max.
     const props = mockedSelect.mock.calls[0][0];
-    expect(props.maxItemsToShow).toBe(10);
+    expect(props.maxItemsToShow).toBe(18);
   });
 
   it('shrinks visible model options to leave room for a displayed error message', async () => {
@@ -755,7 +970,7 @@ describe('<ModelDialog />', () => {
     );
 
     const initialProps = mockedSelect.mock.calls[0][0];
-    expect(initialProps.maxItemsToShow).toBe(6);
+    expect(initialProps.maxItemsToShow).toBe(8);
 
     await act(async () => {
       await initialProps.onSelect(initialProps.items[0].value);
@@ -765,8 +980,37 @@ describe('<ModelDialog />', () => {
       mockedSelect.mock.calls[mockedSelect.mock.calls.length - 1][0];
     // errorMessage = "Failed to switch model to 'model-1'.\n\nnetwork down"
     // (3 lines) -> errorMessageRows = 2 + 3 = 5 ->
-    // max(1, floor((20 - 14 - 5) / 1)) = 1.
-    expect(propsAfterError.maxItemsToShow).toBe(1);
+    // max(1, floor((20 - 12 - 5) / 1)) = 3.
+    expect(propsAfterError.maxItemsToShow).toBe(3);
+  });
+
+  it('compacts a standard-height model picker when a failed switch needs error rows', async () => {
+    const { getByText, queryByText } = renderComponent(
+      { availableTerminalHeight: 17 },
+      {
+        getModel: vi.fn(() => 'model-1'),
+        getAuthType: vi.fn(() => AuthType.USE_OPENAI),
+        switchModel: vi.fn().mockRejectedValue(new Error('network down')),
+        getAllConfiguredModels: vi.fn(() => [
+          {
+            id: 'model-1',
+            label: 'Model 1',
+            description: '',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://example.test/v1',
+          },
+        ]),
+      },
+    );
+    const select = mockedSelect.mock.calls.at(-1)![0];
+    act(() => select.onHighlight?.(select.items[0].value));
+    expect(queryByText(/example\.test\/v1/)).not.toBeNull();
+    await act(async () => select.onSelect(select.items[0].value));
+    expect(getByText(/network down/)).toBeDefined();
+    expect(queryByText(/example\.test\/v1/)).toBeNull();
+    expect(
+      getByText('Enter to select, ↑↓ to navigate, Esc to close'),
+    ).toBeDefined();
   });
 
   it('shows every discovered subscription model in the selector', async () => {
@@ -1124,10 +1368,10 @@ describe('<ModelDialog />', () => {
       })),
     } as unknown as Partial<Config>);
 
-    expect(getByText('Modality:')).toBeDefined();
-    expect(getByText('text · image · video')).toBeDefined();
-    expect(getByText('Context Window:')).toBeDefined();
-    expect(getByText('1,000,000 tokens')).toBeDefined();
+    expect(getByText('1M context · text · image · video')).toBeDefined();
+    expect(
+      getByText('https://api.minimaxi.com/v1 · MINIMAX_API_KEY'),
+    ).toBeDefined();
   });
 
   it('hydrates provider API key env from settings.env before switching', async () => {
@@ -1720,7 +1964,7 @@ describe('<ModelDialog />', () => {
     );
   });
 
-  it('stores the plain model id in voice model mode without switching models', async () => {
+  it('stores the voice route without switching models', async () => {
     const switchModel = vi.fn();
     const setFastModel = vi.fn();
     const { props, mockSettings, recordSlashCommand } = renderComponent(
@@ -1756,7 +2000,7 @@ describe('<ModelDialog />', () => {
     expect(mockSettings.setValue).toHaveBeenCalledWith(
       SettingScope.User,
       'voiceModel',
-      'qwen3-asr-flash',
+      'openai:qwen3-asr-flash\0https://dashscope.example/v1',
     );
     expect(switchModel).not.toHaveBeenCalled();
     expect(setFastModel).not.toHaveBeenCalled();
@@ -1764,7 +2008,10 @@ describe('<ModelDialog />', () => {
       phase: 'result',
       rawCommand: '/model',
       outputHistoryItems: [
-        { type: 'success', text: 'Voice Model: qwen3-asr-flash' },
+        {
+          type: 'success',
+          text: 'Voice Model: openai:qwen3-asr-flash (https://dashscope.example/v1)',
+        },
       ],
     });
     expect(mockSettings.setValue).not.toHaveBeenCalledWith(
@@ -1806,6 +2053,7 @@ describe('<ModelDialog />', () => {
   });
 
   it('highlights the cross-auth row for a bare fast-model setting', () => {
+    account.signedIn = false;
     // `/model --fast deepseek-v4-flash` validates across all providers and
     // persists the bare model id. When the dialog re-opens, it must locate
     // the right row even though the setting carries no authType prefix —
@@ -1872,6 +2120,7 @@ describe('<ModelDialog />', () => {
   });
 
   it('highlights the cross-auth row for a bare vision-model setting', () => {
+    account.signedIn = false;
     // `/model --vision qwen-vl-max` validates across all providers and persists
     // the bare model id. When the dialog re-opens in vision mode, the
     // preferred-entry resolution must locate that row even though the setting
@@ -1938,6 +2187,7 @@ describe('<ModelDialog />', () => {
   });
 
   it('highlights the matching baseUrl for duplicate vision-model settings', () => {
+    account.signedIn = false;
     const selectedBaseUrl = 'https://token-plan.example.com/v1';
     const mockSettings = {
       isTrusted: true,
@@ -2124,6 +2374,7 @@ describe('<ModelDialog />', () => {
   it.each(['fast', 'compaction', 'vision', 'image'] as const)(
     'falls back to the same-id row when the pinned endpoint matches none (%s, #12760)',
     (mode) => {
+      account.signedIn = false;
       // A project that declares its own `modelProviders` replaces the user's, so
       // a globally pinned endpoint can match no row here. Without a same-id
       // fallback the dialog highlights the current auth's first row and Enter
@@ -2232,7 +2483,7 @@ describe('<ModelDialog />', () => {
     expect(typeof childOnHighlight).toBe('function');
   });
 
-  it('reports the unchanged model when "escape" closes the primary picker', () => {
+  it('closes the primary picker silently when "escape" is pressed', () => {
     const { props, mockHistoryManager } = renderComponent();
 
     expect(mockedUseKeypress).toHaveBeenCalled();
@@ -2250,16 +2501,10 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      {
-        type: 'info',
-        text: `Kept model as ${DEFAULT_QWEN_MODEL}`,
-      },
-      expect.any(Number),
-    );
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
 
-    // A second Escape byte in the same stdin chunk must not double-report.
+    // A second Escape byte in the same stdin chunk must not double-close.
     keyPressHandler({
       name: 'escape',
       ctrl: false,
@@ -2268,7 +2513,7 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
 
     keyPressHandler({
@@ -2279,13 +2524,13 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('records dismissal feedback for resumed history', () => {
+  it('does not record dismissal noise in resumed history when closed without selection', () => {
     const recordSlashCommand = vi.fn();
-    const { mockHistoryManager } = renderComponent({}, {
+    const { props, mockHistoryManager } = renderComponent({}, {
       getChatRecordingService: vi.fn(() => ({ recordSlashCommand })),
     } as unknown as Partial<Config>);
 
@@ -2299,14 +2544,9 @@ describe('<ModelDialog />', () => {
       sequence: '',
     });
 
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
-    expect(recordSlashCommand).toHaveBeenCalledWith({
-      phase: 'result',
-      rawCommand: '/model',
-      outputHistoryItems: [
-        { type: 'info', text: `Kept model as ${DEFAULT_QWEN_MODEL}` },
-      ],
-    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
+    expect(recordSlashCommand).not.toHaveBeenCalled();
   });
 
   it('does not close the primary picker on "left"', () => {
@@ -2357,8 +2597,8 @@ describe('<ModelDialog />', () => {
     },
   );
 
-  it('reports the active runtime model when closing the primary picker', () => {
-    const { mockHistoryManager } = renderComponent({}, {
+  it('stays silent when closing the primary picker with an active runtime model', () => {
+    const { props, mockHistoryManager } = renderComponent({}, {
       getModel: vi.fn(() => 'configured-model'),
       getActiveRuntimeModelSnapshot: vi.fn(() => ({
         id: '$runtime|qwen-oauth|runtime-model',
@@ -2377,10 +2617,8 @@ describe('<ModelDialog />', () => {
       sequence: '',
     });
 
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      { type: 'info', text: 'Kept model as runtime-model' },
-      expect.any(Number),
-    );
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
   });
 
   it('does not report the unchanged model when a selection is made', async () => {
@@ -2492,10 +2730,54 @@ describe('<ModelDialog />', () => {
     });
 
     expect(props.onClose).toHaveBeenCalledTimes(1);
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      { type: 'info', text: 'Kept model as gpt-4' },
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('Kept model as'),
+      }),
       expect.any(Number),
     );
+  });
+
+  it('rejects shadowed subscription configuration before changing the primary runtime', async () => {
+    const model = {
+      id: 'selected',
+      label: 'Selected',
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      subscriptionChatModel: true,
+    };
+    const switchModel = vi.fn();
+    const { props, mockSettings } = renderComponent(
+      {},
+      {
+        getAllConfiguredModels: () => [model],
+        getAuthType: () => AuthType.USE_OPENAI,
+        getContentGeneratorConfig: () => ({
+          authType: AuthType.USE_OPENAI,
+          model: 'previous',
+        }),
+        switchModel,
+      },
+      {
+        forScope: (scope) =>
+          scope === SettingScope.System
+            ? ({
+                settings: { modelProviders: { 'qwen-subscription': [] } },
+                originalSettings: {},
+                path: '/mock/settings.json',
+              } as ReturnType<LoadedSettings['forScope']>)
+            : ({ settings: {}, originalSettings: {} } as ReturnType<
+                LoadedSettings['forScope']
+              >),
+      },
+    );
+    await act(async () => {
+      await mockedSelect.mock.calls
+        .at(-1)![0]
+        .onSelect(`${AuthType.QWEN_SUBSCRIPTION}::selected`);
+    });
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(mockSettings.setValue).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 
   it('explains expired subscription selection and still permits another provider', async () => {
@@ -2706,6 +2988,7 @@ describe('<ModelDialog />', () => {
   });
 
   it('updates initialIndex when config context changes', () => {
+    account.signedIn = false;
     const mockGetModel = vi.fn(() => DEFAULT_QWEN_MODEL);
     const mockGetAuthType = vi.fn(() => 'qwen-oauth');
     const mockGetModelsConfig = vi.fn(() => ({

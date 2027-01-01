@@ -50,8 +50,11 @@ export const BRAND_NPM_PACKAGES: readonly string[] = Object.freeze(
 export const BRAND_HOMEBREW_TOKEN =
   process.env['BRAND_HOMEBREW_TOKEN'] || 'qwen-code';
 
+/** Underscore namespace, for telemetry events and internal namespaces. */
+export const BRAND_TELEMETRY_NS = process.env['BRAND_TELEMETRY_NS'] || 'qwen';
+
 /**
- * Namespace for branded event names. Attribute and event
+ * Namespace for active telemetry event names. Telemetry attribute and event
  * name types derive from this constant as literals, so the build value is
  * asserted to the default's literal type: a plain `string` would collapse the
  * discriminated event-name types.
@@ -60,8 +63,11 @@ const DEFAULT_EVENT_NAMESPACE = 'qwen' as const;
 export const BRAND_EVENT_NAMESPACE = (process.env['BRAND_EVENT_NAMESPACE'] ||
   DEFAULT_EVENT_NAMESPACE) as typeof DEFAULT_EVENT_NAMESPACE;
 
-/** Prefix for branded event names */
+/** Prefix for branded active telemetry event names */
 export const BRAND_EVENT_PREFIX = `${BRAND_EVENT_NAMESPACE}_` as const;
+
+export const BUSINESS_ENV_CLI_VERSION_FIELD =
+  `${BRAND_EVENT_NAMESPACE}_version` as const;
 
 // File names
 
@@ -138,6 +144,7 @@ export const ENV_CONFIG_DIR = E('CONFIG_DIR');
 export const ENV_CONFIG_DIR_NAME = E('CONFIG_DIR_NAME');
 
 export const ENV_MAX_MCP_OUTPUT_TOKENS = E('CLI_MAX_MCP_OUTPUT_TOKENS');
+export const ENV_MAX_MCP_DESCRIPTION_LENGTH = E('MAX_MCP_DESCRIPTION_LENGTH');
 
 /**
  * Startup MCP wait budget in milliseconds.
@@ -193,6 +200,7 @@ export const ENV_MAX_CONCURRENT_SUBAGENTS = E(
 );
 /** Maximum images in one vision-model request before older ones are trimmed. */
 export const ENV_MAX_REQUEST_IMAGES = E('MAX_REQUEST_IMAGES');
+export const ENV_REQUEST_IMAGE_HEADROOM_RATIO = E('REQUEST_IMAGE_HEADROOM_RATIO');
 
 /**
  * Independent master switch for the cross-session auto-memory pipeline in
@@ -200,6 +208,11 @@ export const ENV_MAX_REQUEST_IMAGES = E('MAX_REQUEST_IMAGES');
  * query options instead.
  */
 export const ENV_MEMORY_HEADLESS = E('MEMORY_HEADLESS');
+
+/** Extraction cadence override for ordinary headless sessions. */
+export const ENV_MEMORY_HEADLESS_EXTRACTION_EVERY_N_TURNS = E(
+  'MEMORY_HEADLESS_EXTRACTION_EVERY_N_TURNS',
+);
 
 /** Project-scope Auto Memory override for ordinary headless sessions. */
 export const ENV_MEMORY_PROJECT = E('MEMORY_PROJECT');
@@ -209,6 +222,11 @@ export const ENV_MEMORY_USER = E('MEMORY_USER');
 
 /** Dream override for ordinary headless sessions. */
 export const ENV_DREAM = E('DREAM');
+
+/** Enables startup Rules from additional workspaces in SDK sessions. */
+export const ENV_LOAD_RULES_FROM_INCLUDE_DIRECTORIES = E(
+  'LOAD_RULES_FROM_INCLUDE_DIRECTORIES',
+);
 
 function parseOptionalBooleanEnv(name: string): boolean | undefined {
   const raw = process.env[name]?.trim().toLowerCase();
@@ -220,6 +238,12 @@ function parseOptionalBooleanEnv(name: string): boolean | undefined {
     return false;
   }
   return undefined;
+}
+
+export function isIncludeDirectoryRuleLoadingEnabled(): boolean {
+  return (
+    parseOptionalBooleanEnv(ENV_LOAD_RULES_FROM_INCLUDE_DIRECTORIES) === true
+  );
 }
 
 /**
@@ -261,20 +285,16 @@ export const ENV_STARTUP_TRACE = Q('STARTUP_TRACE');
 /** Test-only pacing interval for fake response streams, in milliseconds. */
 export const ENV_FAKE_STREAM_DELAY_MS = Q('FAKE_STREAM_DELAY_MS');
 
+/** Telemetry attribution identifier. */
+export const ENV_INTEGRATION_ID = Q('INTEGRATION_ID');
 export const ENV_AGENT_SDK_ENTRYPOINT = Q('AGENT_SDK_ENTRYPOINT');
+export const ENV_AGENT_SDK_VERSION = Q('AGENT_SDK_VERSION');
+export const ENV_AGENT_SDK_LANGUAGE = Q('AGENT_SDK_LANGUAGE');
 export const ENV_SECURITY_SCAN_SETTINGS_JSON = Q('SECURITY_SCAN_SETTINGS_JSON');
 export const ENV_SECURITY_SCAN_RULES_FILE = Q('SECURITY_SCAN_RULES_FILE');
 export const ENV_BUSINESS_SUB_TASK = Q('BUSINESS_SUB_TASK');
 /** Set by the JetBrains plugin wrapper with IDE name/version. */
 export const ENV_JB_IDE = 'JB_IDE';
-
-// Client identity metadata
-
-export const ENV_CLIENT_TYPE = E('CLIENT_TYPE');
-export const ENV_CLIENT_VERSION = E('CLIENT_VERSION');
-export const ENV_BUSINESS_PRODUCT = E('BUSINESS_PRODUCT');
-export const ENV_BUSINESS_TYPE = E('BUSINESS_TYPE');
-export const ENV_SCENE = E('SCENE');
 
 // Internal environment variables
 export const ENV_SUBAGENT_MODEL = E('SUBAGENT_MODEL');
@@ -302,6 +322,12 @@ export const ENV_PLUGIN_ZIP_CACHE = E('PLUGIN_ZIP_CACHE');
 export const ENV_SESSION_STATE_PLAINTEXT = E('SESSION_STATE_PLAINTEXT');
 export const ENV_EXPOSE_TOKEN_USAGE = E('EXPOSE_TOKEN_USAGE');
 export const ENV_EXPOSE_REQUEST_ID = E('EXPOSE_REQUEST_ID');
+export const ENV_FORWARD_SUBAGENT_TEXT = E('FORWARD_SUBAGENT_TEXT');
+
+/** Truthy: `1` / `true` / `yes` / `on`. */
+export function isForwardSubagentTextEnvEnabled(): boolean {
+  return parseOptionalBooleanEnv(ENV_FORWARD_SUBAGENT_TEXT) === true;
+}
 export const ENV_RUNTIME_ROLE = E('RUNTIME_ROLE');
 export const ENV_PARENT_SURFACE = E('PARENT_SURFACE');
 export const ENV_CLI_PARENT_SURFACE = E('CLI_PARENT_SURFACE');
@@ -348,11 +374,7 @@ export const ENV_MESSAGING_SELF_TOKEN = E('MESSAGING_SELF_TOKEN');
  * or longer wait than the four settings values offer.
  */
 export const ENV_USER_DIALOG_TIMEOUT_MS = E('USER_DIALOG_TIMEOUT_MS');
-
-export const DEFAULT_CLIENT_TYPE = '5';
-export const DEFAULT_BUSINESS_PRODUCT = 'cli';
-export const DEFAULT_BUSINESS_TYPE = 'agent';
-export const DEFAULT_SCENE = 'assistant';
+export const ENV_DISABLE_UMID_REPORT = E('DISABLE_UMID_REPORT');
 
 // Service identifiers
 
@@ -381,7 +403,7 @@ export const BRAND_CLI_IDENTIFICATION_ENV_VAR =
 export const BRAND_WEBSITE_URL =
   process.env['BRAND_WEBSITE_URL'] || 'https://qwen.ai';
 
-// Environment access and client identity
+// Environment access
 
 export function readBrandEnv(name: string): string | undefined {
   return process.env[name];
@@ -392,58 +414,4 @@ export function positiveIntegerFromEnv(name: string, fallback: number): number {
   if (raw === undefined) return fallback;
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-/** Backend client identity. Scene selects the matching model-list entry. */
-export interface ClientIdentify {
-  client_type: string;
-  business_product: string;
-  business_type: string;
-  scene: string;
-}
-
-let configuredBusinessProduct: string | undefined;
-
-/** Daemon 握手后固定归因，Query 不能改写。 */
-export function configureBusinessProduct(product: string): void {
-  if (configuredBusinessProduct !== undefined && configuredBusinessProduct !== product) {
-    throw Object.assign(new Error('Daemon business.product cannot be changed'), {
-      code: 'BUSINESS_PRODUCT_CONFLICT',
-    });
-  }
-  configuredBusinessProduct = product;
-}
-
-export function getConfiguredBusinessProduct(): string | undefined {
-  return configuredBusinessProduct;
-}
-
-let configuredBusinessVersion: string | undefined;
-
-export function configureBusinessVersion(version: string): void {
-  if (
-    configuredBusinessVersion !== undefined &&
-    configuredBusinessVersion !== version
-  ) {
-    throw Object.assign(new Error('Daemon business.version cannot be changed'), {
-      code: 'BUSINESS_VERSION_CONFLICT',
-    });
-  }
-  configuredBusinessVersion = version;
-}
-
-export function getConfiguredBusinessVersion(): string | undefined {
-  return configuredBusinessVersion;
-}
-
-/** 读取客户端身份；推理请求的归因由当次 business 覆盖。 */
-export function getClientMetadata(): ClientIdentify {
-  return {
-    client_type: process.env[ENV_CLIENT_TYPE] ?? DEFAULT_CLIENT_TYPE,
-    business_product:
-      configuredBusinessProduct ??
-      process.env[ENV_BUSINESS_PRODUCT] ?? DEFAULT_BUSINESS_PRODUCT,
-    business_type: process.env[ENV_BUSINESS_TYPE] ?? DEFAULT_BUSINESS_TYPE,
-    scene: process.env[ENV_SCENE] ?? DEFAULT_SCENE,
-  };
 }

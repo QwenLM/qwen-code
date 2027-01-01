@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createDebugLogger, runSideQuery } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { runSideQuery } from '@qwen-code/qwen-code-core/utils/sideQuery.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 

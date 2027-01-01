@@ -23,6 +23,7 @@
 import { expect, it, vi } from 'vitest';import { createTestPermissionManager } from '../../test-utils/permissionManager.js';
 
 import {
+  ENV_FORWARD_SUBAGENT_TEXT,
   ModelTransportManager,
   ResourceService,
 } from '@qwen-code/core';
@@ -84,12 +85,14 @@ function fakeRunner(): Record<string, unknown> & {
   updateSystemPromptSources: ReturnType<typeof vi.fn>;
   updateSdkMemoryPrompt: ReturnType<typeof vi.fn>;
   setIncludePartialMessages: ReturnType<typeof vi.fn>;
+  setForwardSubagentText: ReturnType<typeof vi.fn>;
   setModelRequestPatches: ReturnType<typeof vi.fn>;
 } {
   return {
     updateSystemPromptSources: vi.fn(),
     updateSdkMemoryPrompt: vi.fn(),
     setIncludePartialMessages: vi.fn(),
+    setForwardSubagentText: vi.fn(),
     setModelRequestPatches: vi.fn(),
   };
 }
@@ -180,4 +183,72 @@ it('runner 已存在时声明立即应用，不经暂存回放', async () => {
     overrideSystemPrompt: null,
     appendSystemPrompt: 'APPEND-Z',
   });
+});
+
+it.each([
+  { name: '全部缺席时关闭', outputFormat: 'stream-json', expected: false },
+  {
+    name: '环境变量在 stream-json 下生效',
+    outputFormat: 'stream-json',
+    env: true,
+    expected: true,
+  },
+  {
+    name: 'CLI flag 与环境变量在非 stream-json 下不生效',
+    outputFormat: 'text',
+    cliFlag: true,
+    env: true,
+    expected: false,
+  },
+  {
+    name: 'initialize 声明 false 覆盖 CLI flag 与环境变量',
+    outputFormat: 'stream-json',
+    cliFlag: true,
+    env: true,
+    declaration: false,
+    expected: false,
+  },
+  {
+    name: 'initialize 声明 true 不受输出格式限制',
+    outputFormat: 'text',
+    declaration: true,
+    expected: true,
+  },
+])(
+  'forwardSubagentText 优先级：$name',
+  async ({ outputFormat, cliFlag, env, declaration, expected }) => {
+    vi.stubEnv(ENV_FORWARD_SUBAGENT_TEXT, env ? '1' : '0');
+    const session = new ThreadSession({
+      ...params(),
+      cliArgs: {
+        forwardSubagentText: cliFlag,
+      } as ThreadSessionParams['cliArgs'],
+    });
+    const config = fakeConfig();
+    config['getOutputFormat'] = () => outputFormat;
+    Object.assign(session, { config, settings: {} });
+    if (declaration !== undefined) {
+      await session.applyInitializeDeclarations({
+        forwardSubagentText: declaration,
+      } as never);
+    }
+
+    const runner = (await session.getQueryRunner()) as unknown as {
+      forwardSubagentText?: boolean;
+    };
+    expect(runner.forwardSubagentText).toBe(expected);
+  },
+);
+
+it('runner 已存在时 forwardSubagentText 声明立即生效', async () => {
+  const session = new ThreadSession(params());
+  Object.assign(session, { config: fakeConfig() });
+  const runner = fakeRunner();
+  Object.assign(session, { runner });
+
+  await session.applyInitializeDeclarations({
+    forwardSubagentText: true,
+  } as never);
+
+  expect(runner.setForwardSubagentText).toHaveBeenCalledWith(true);
 });

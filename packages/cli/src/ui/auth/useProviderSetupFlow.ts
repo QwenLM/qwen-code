@@ -5,15 +5,15 @@
  */
 
 import { useState, useCallback } from 'react';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
-  AuthType,
   shouldShowStep,
   resolveBaseUrl,
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
   buildInstallPlan,
   getModelsForProviderProtocol,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import type {
   InputModalities,
   ModelWireApi,

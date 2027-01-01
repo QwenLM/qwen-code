@@ -12,7 +12,7 @@ import { SendMessageType, type LlmClient } from './client.js';
 import { CompressionStatus, LlmEventType, Turn } from './turn.js';
 import type { Config } from '../config/config.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
-import { modelChunk } from '../test-utils/model-fixtures.js';
+import { drain, modelChunk } from '../test-utils/model-fixtures.js';
 
 vi.mock('../services/sleepInhibitor.js', () => ({
   acquireSleepInhibitor: () => ({ release: () => {} }),
@@ -29,10 +29,53 @@ function held() {
   return { promise, resolve };
 }
 
-describe.each([
-  { loop: 'procedural', useEventBus: false },
-  { loop: 'event-bus', useEventBus: true },
-])('$loop model cancellation', ({ useEventBus }) => {
+function makeConfig(generator: { generateContentStream: unknown }): Config {
+  return {
+    getSessionId: () => 'verification-session',
+    getTelemetryLogPromptsEnabled: () => false,
+    getUsageStatisticsEnabled: () => false,
+    getDebugMode: () => false,
+    getContentGeneratorConfig: () => ({
+      authType: 'gemini',
+      model: 'test-model',
+    }),
+    getModel: () => 'test-model',
+    getModelRouteIdentity: () => 'test-model@test',
+    setModel: () => {},
+    getProjectRoot: () => '/tmp/verify-pr-17145',
+    getTargetDir: () => '/tmp/verify-pr-17145',
+    getCliVersion: () => '1.0.0',
+    storage: { getProjectTempDir: () => '/tmp/verify-pr-17145' },
+    getToolRegistry: () => ({ getTool: () => undefined }),
+    getContentGenerator: () => generator,
+    getEffectiveInputModalities: () => ({ image: true }),
+    getBaseLlmClient: () => undefined,
+    getModelFallbacks: () => [],
+    getChatCompression: () => undefined,
+    getClearContextOnIdle: () => ({
+      toolResultsThresholdMinutes: 30,
+      toolResultsNumToKeep: 1,
+    }),
+    getAutoCompactThreshold: () => undefined,
+    getHookSystem: () => undefined,
+    getDebugLogger: () => ({
+      debug: () => {},
+      warn: () => {},
+      info: () => {},
+    }),
+    getApprovalMode: () => 'default',
+    takePendingManualPlanExitNotice: () => undefined,
+    restorePendingManualPlanExitNotice: () => {},
+    getFileReadCache: () => ({
+      clear: () => {},
+      markAllReadsEvictedFromHistory: () => {},
+    }),
+    getRestoreAskUserQuestion: () => false,
+    getChatRecordingService: () => undefined,
+  } as unknown as Config;
+}
+
+describe('model cancellation', () => {
   it.each(['establish', 'establish-error', 'read', 'close'] as const)(
     'releases the next prompt during a stalled provider %s and discards late state',
     async (stage) => {
@@ -80,50 +123,7 @@ describe.each([
             });
           })(),
         );
-      const generator = { generateContentStream };
-      const config = {
-        getSessionId: () => 'verification-session',
-        getTelemetryLogPromptsEnabled: () => false,
-        getUsageStatisticsEnabled: () => false,
-        getDebugMode: () => false,
-        getContentGeneratorConfig: () => ({
-          authType: 'gemini',
-          model: 'test-model',
-        }),
-        getModel: () => 'test-model',
-        getModelRouteIdentity: () => 'test-model@test',
-        setModel: () => {},
-        getProjectRoot: () => '/tmp/verify-pr-17145',
-        getTargetDir: () => '/tmp/verify-pr-17145',
-        getCliVersion: () => '1.0.0',
-        storage: { getProjectTempDir: () => '/tmp/verify-pr-17145' },
-        getToolRegistry: () => ({ getTool: () => undefined }),
-        getContentGenerator: () => generator,
-        getEffectiveInputModalities: () => ({ image: true }),
-        getBaseLlmClient: () => undefined,
-        getModelFallbacks: () => [],
-        getChatCompression: () => undefined,
-        getClearContextOnIdle: () => ({
-          toolResultsThresholdMinutes: 30,
-          toolResultsNumToKeep: 1,
-        }),
-        getAutoCompactThreshold: () => undefined,
-        getHookSystem: () => undefined,
-        getDebugLogger: () => ({
-          debug: () => {},
-          warn: () => {},
-          info: () => {},
-        }),
-        getApprovalMode: () => 'default',
-        takePendingManualPlanExitNotice: () => undefined,
-        restorePendingManualPlanExitNotice: () => {},
-        getFileReadCache: () => ({
-          clear: () => {},
-          markAllReadsEvictedFromHistory: () => {},
-        }),
-        getRestoreAskUserQuestion: () => false,
-        getChatRecordingService: () => undefined,
-      } as unknown as Config;
+      const config = makeConfig({ generateContentStream });
       vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue({
         newHistory: null,
         info: {
@@ -157,7 +157,6 @@ describe.each([
           client,
           config,
           signal,
-          useEventBus,
           first: {
             parts: promptId,
             promptId,
@@ -206,4 +205,47 @@ describe.each([
       if (!establishing) expect(providerClosed).toHaveBeenCalledOnce();
     },
   );
+});
+
+it('keeps abort listener registrations flat as a model stream grows', async () => {
+  const abortListenerRegistrations = async (chunks: number) => {
+    const signal = new AbortController().signal;
+    const addEventListener = vi.spyOn(signal, 'addEventListener');
+    const generateContentStream = vi.fn(async () =>
+      (async function* () {
+        for (let i = 0; i < chunks; i++) {
+          yield modelChunk([{ text: `chunk ${i} ` }]);
+        }
+        yield modelChunk([{ text: 'end' }], 'STOP', {
+          promptTokenCount: 3,
+          candidatesTokenCount: 1,
+          totalTokenCount: 4,
+        });
+      })(),
+    );
+    const recorder = {
+      recordAssistantTurn: vi.fn(),
+      recordChatCompression: vi.fn(),
+      recordMemoryCatalogSnapshot: vi.fn(),
+    } as unknown as ConstructorParameters<typeof LlmChat>[3];
+    const chat = new LlmChat(
+      makeConfig({ generateContentStream }),
+      {},
+      [],
+      recorder,
+    );
+    await drain(
+      await chat.sendMessageStream(
+        'test-model',
+        { message: 'hi', config: { abortSignal: signal } },
+        'prompt',
+      ),
+    );
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    return addEventListener.mock.calls.filter(([type]) => type === 'abort')
+      .length;
+  };
+  const oneChunk = await abortListenerRegistrations(1);
+  expect(oneChunk).toBeGreaterThan(0);
+  expect(await abortListenerRegistrations(50)).toBe(oneChunk);
 });

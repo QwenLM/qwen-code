@@ -50,7 +50,7 @@ vi.mock('./lib/deadline.js', async (orig) => {
 });
 const settingsMock = vi.hoisted(() => vi.fn(() => ({ merged: {} })));
 const visibilityMock = vi.hoisted(() => vi.fn((): string[] | null => []));
-vi.mock('../../config/settings.js', async (orig) => ({
+vi.mock('@qwen-code/settings/config/settings.js', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   loadSettings: settingsMock,
 }));

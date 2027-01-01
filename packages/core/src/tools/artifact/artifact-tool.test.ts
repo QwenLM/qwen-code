@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,6 +43,7 @@ describe('ArtifactTool', () => {
       getFileSystemService: () => new StandardFileSystemService(),
       getTargetDir: () => workdir,
       isArtifactSnapshotsEnabled: () => true,
+      isRecordArtifactEnabled: () => true,
       getSessionId: () => 'artifact-session',
       storage: {
         getRuntimeBaseDir: () => path.join(outDir, 'runtime'),
@@ -261,13 +263,71 @@ describe('ArtifactTool', () => {
     await expect(fs.readdir(outDir)).resolves.toEqual([]);
   });
 
-  it('rejects a full-document fragment', async () => {
+  it('distinguishes download-only HTML and temporary publish files in tool guidance', () => {
+    expect(tool.description).toContain('download-only HTML');
+    expect(tool.description).toContain('record_as_artifact: false');
+    expect(tool.description).toContain('full HTML document');
+  });
+
+  it('publishes a self-contained full HTML document with CSP and preserves its layout', async () => {
+    const fullDoc =
+      '<!DOCTYPE html><html><head><title>Report</title><style>body{background:#111}</style></head><body><h1>Report</h1><p>Units sold: 123</p></body></html>';
+    const res = await publish('report.html', fullDoc);
+
+    expect(res.error).toBeUndefined();
+    expect(res.artifacts).toMatchObject([
+      {
+        kind: 'html',
+        storage: 'published',
+        title: 'report',
+        mimeType: 'text/html',
+      },
+      {
+        kind: 'html',
+        storage: 'published',
+        title: 'report',
+        metadata: { artifactType: 'web_preview_snapshot' },
+      },
+    ]);
+    const published = res.resultFilePaths?.[0];
+    expect(published).toBeTruthy();
+    const html = await fs.readFile(published!, 'utf8');
+    expect(html).toContain('Content-Security-Policy');
+    expect(html).toContain("connect-src 'none'");
+    expect(html).toContain('<title>Report</title>');
+    expect(html).toContain('<style>body{background:#111}</style>');
+    expect(html).not.toContain('box-sizing:border-box');
+    expect(html).toContain('<h1>Report</h1><p>Units sold: 123</p>');
+
+    const snapshotHtml = await readArtifactSnapshot(
+      res.artifacts![1]!,
+      path.join(outDir, 'runtime'),
+    );
+    expect(snapshotHtml).toBe(html);
+  });
+
+  it('rejects a full HTML document with external references and does not publish', async () => {
     const res = await publish(
-      'full.html',
-      '<!doctype html><html><body><p>x</p></body></html>',
+      'full-external.html',
+      '<!doctype html><html><head><base href="https://evil.example/"></head><body><p>x</p></body></html>',
     );
     expect(res.error?.type).toBe(ToolErrorType.EXECUTION_FAILED);
-    expect(res.llmContent).toMatch(/full-document/i);
+    expect(res.llmContent).toMatch(/self-contained/i);
+    expect(openSpy).not.toHaveBeenCalled();
+    await expect(fs.readdir(outDir)).resolves.toEqual([]);
+  });
+
+  it('enforces the published artifact size cap on full HTML documents', async () => {
+    const overhead = '<!doctype html><html><head></head><body></body></html>'
+      .length;
+    const almostTooBig =
+      '<!doctype html><html><head></head><body>' +
+      'a'.repeat(MAX_ARTIFACT_BYTES - overhead - 1) +
+      '</body></html>';
+    const res = await publish('full-big.html', almostTooBig);
+    expect(res.error?.type).toBe(ToolErrorType.FILE_TOO_LARGE);
+    expect(res.error?.message).toContain('Artifact is too large');
+    expect(openSpy).not.toHaveBeenCalled();
   });
 
   it('returns FILE_NOT_FOUND for a missing source file', async () => {
@@ -429,5 +489,77 @@ describe('ArtifactTool', () => {
     expect(res.error).toBeUndefined();
     expect(res.llmContent).toMatch(/cancelled/i);
     expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('stamps explicit workspace source path and byte SHA-256 on saved snapshots', async () => {
+    const htmlDoc =
+      '<!DOCTYPE html><html><head><title>Q4 Report</title></head><body><h1>Q4</h1></body></html>';
+    const bomBytes = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(htmlDoc, 'utf8'),
+    ]);
+    const reportPath = path.join(workdir, 'reports', 'q4.html');
+    await fs.mkdir(path.dirname(reportPath), { recursive: true });
+    await fs.writeFile(reportPath, bomBytes);
+
+    const res = await run(reportPath);
+
+    expect(res.error).toBeUndefined();
+    const snapshot = res.artifacts?.find(
+      (a) => a.metadata?.['artifactType'] === 'web_preview_snapshot',
+    );
+    expect(snapshot?.metadata).toMatchObject({
+      artifactType: 'web_preview_snapshot',
+      'qwen.published.sourceWorkspacePath': 'reports/q4.html',
+      'qwen.published.sourceSha256': createHash('sha256')
+        .update(bomBytes)
+        .digest('hex'),
+    });
+  });
+
+  it('only passes local HTML source identity when recording is enabled', async () => {
+    const file = await writeFragment('report.html', '<p>report</p>');
+    for (const result of [
+      await run(file, makeTool({}, stubPublisher('host'))),
+      await run(file, makeTool({ isRecordArtifactEnabled: () => false })),
+      await publish('notes.md', '<p>notes</p>'),
+    ]) {
+      expect(result.artifacts?.[1]?.metadata?.['artifactType']).toBe(
+        'web_preview_snapshot',
+      );
+      expect(result.artifacts?.[1]?.metadata).not.toHaveProperty(
+        'qwen.published.sourceWorkspacePath',
+      );
+    }
+  });
+
+  it('omits source link metadata for files outside the workspace or under .qwen/tmp', async () => {
+    const outsideDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-artifact-outside-'),
+    );
+    try {
+      const outsidePath = path.join(outsideDir, 'external.html');
+      await fs.writeFile(outsidePath, '<p>outside</p>', 'utf8');
+      const tmpPath = path.join(workdir, '.qwen', 'tmp', 'draft.html');
+      await fs.mkdir(path.dirname(tmpPath), { recursive: true });
+      await fs.writeFile(tmpPath, '<p>draft</p>', 'utf8');
+
+      for (const filePath of [outsidePath, tmpPath]) {
+        const res = await run(filePath);
+        expect(res.error).toBeUndefined();
+        const snapshot = res.artifacts?.find(
+          (a) => a.metadata?.['artifactType'] === 'web_preview_snapshot',
+        );
+        expect(snapshot?.metadata).toBeDefined();
+        expect(snapshot?.metadata).not.toHaveProperty(
+          'qwen.published.sourceWorkspacePath',
+        );
+        expect(snapshot?.metadata).not.toHaveProperty(
+          'qwen.published.sourceSha256',
+        );
+      }
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
   });
 });

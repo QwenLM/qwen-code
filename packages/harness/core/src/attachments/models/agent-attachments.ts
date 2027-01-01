@@ -7,14 +7,14 @@
 
 import { BaseAttachment } from './base-attachment.js';
 import type { ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
-import { applyNameDelta } from '../restore-context-helpers.js';
+import { applyNameDelta, stringArray } from '../restore-context-helpers.js';
 import { sha1 } from '../../utils/paths.js';
 import type {
   AttachmentData,
   AttachmentToolUseContext,
 } from '../types.js';
 import { AGENT_TOOL_NAME } from '../../tools/tool-names.js';
-import { systemReminder } from '../message-helpers.js';
+import { systemReminder, userMessage } from '../message-helpers.js';
 import type { SubagentProgressEntry } from '../types.js';
 
 /**
@@ -123,9 +123,24 @@ export class AgentListingDeltaAttachment extends BaseAttachment {
     super(data);
   }
 
+  static formatLine(name: string, description: string): string {
+    return `- ${name}: ${description}`;
+  }
+
   override restoreAttachmentContext(ctx: AttachmentToolUseContext): void {
-    if (this.isInitial === true) ctx.announcedAgentTypes.clear();
+    const descriptions = (ctx.announcedAgentDescriptions ??= new Map());
+    if (this.isInitial === true) {
+      ctx.announcedAgentTypes.clear();
+      descriptions.clear();
+    }
     applyNameDelta(ctx.announcedAgentTypes, this.addedTypes, this.removedTypes);
+    for (const name of stringArray(this.removedTypes)) descriptions.delete(name);
+    const addedLines = stringArray(this.addedLines);
+    for (const name of stringArray(this.addedTypes)) {
+      const prefix = AgentListingDeltaAttachment.formatLine(name, '');
+      const line = addedLines.find((entry) => entry.startsWith(prefix));
+      if (line !== undefined) descriptions.set(name, line.slice(prefix.length));
+    }
   }
 
   override toUserMessages(): ModelStreamUserMessage[] {
@@ -147,7 +162,10 @@ export class AgentListingDeltaAttachment extends BaseAttachment {
       }
     }
     if (this.showConcurrencyNote) {
-      lines.push('Note: Multiple agents can run concurrently.');
+      lines.push(
+        '',
+        'When you launch multiple agents for independent work, send them in a single message with multiple tool uses so they run concurrently.',
+      );
     }
     return [systemReminder(lines.join('\n'))];
   }
@@ -177,5 +195,24 @@ export class TeamContextAttachment extends BaseAttachment {
       .map((a) => `${a.agentName} [${a.state ?? 'unknown'}]`)
       .join('\n');
     return [systemReminder(`<team_context>\n${agentLines}\n</team_context>`)];
+  }
+}
+
+/**
+ * Unread teammate mailbox messages delivered mid-turn to an AgentTeam member.
+ * Preserves the exact formatted <teammate-message> payload without extra wrapping.
+ */
+export class TeammateMailboxAttachment extends BaseAttachment {
+  readonly type = 'teammate_mailbox' as const;
+  declare content: string;
+
+  constructor(data: AttachmentData<TeammateMailboxAttachment>) {
+    super(data);
+  }
+
+  override toUserMessages(): ModelStreamUserMessage[] {
+    return this.content && this.content.trim()
+      ? [userMessage(this.content)]
+      : [];
   }
 }

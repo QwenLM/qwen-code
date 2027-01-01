@@ -42,6 +42,7 @@ export const KEYBOARD_CONTEXTS = [
 
   // Layer 2: Main view
   'Chat',
+  'Transcript',
 
   // Layer 3: Overlay modes (mutually exclusive with main view keys via isActive)
   'Autocomplete',
@@ -230,17 +231,11 @@ export function useRegisterKeyboardContext(
   const registry = useKeyboardContextRegistry();
 
   useLayoutEffect(() => {
-    if (!registry) return undefined;
+    if (!registry || !isActive) return;
 
-    if (isActive) {
-      registry.registerContext(name);
-      return () => {
-        registry.unregisterContext(name);
-      };
-    }
-    // If not active, ensure it's unregistered (idempotent)
-    registry.unregisterContext(name);
-    return undefined;
+    // Contexts are shared. Only release the registration this effect acquired.
+    registry.registerContext(name);
+    return () => registry.unregisterContext(name);
   }, [registry, name, isActive]);
 }
 

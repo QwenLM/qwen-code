@@ -7,9 +7,9 @@
 
 export * from './types.js';
 export {
-  inferMcpTransportType,
+  inferMcpTransportTelemetryType,
   McpClient,
   MCPServerStatus,
-  type McpClientTransportType,
+  type McpTransportTelemetryType,
 } from './mcpClient.js';
 export * from './progress.js';

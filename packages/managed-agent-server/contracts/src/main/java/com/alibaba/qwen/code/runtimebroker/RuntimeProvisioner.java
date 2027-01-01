@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -43,6 +45,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
     public default void reserveResource(RuntimeBindingRecord binding) {
     }
 
+    /** Returns the startup provider for replay of the saved seed under the Broker's drain fence and claim. */
+    default RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        return null;
+    }
+
     /**
      * Provisions with credentials the Broker created and persisted, so a
      * later Broker process can prove the same identity. The default ignores
@@ -51,6 +58,27 @@ public interface RuntimeProvisioner extends AutoCloseable {
     public default CompletionStage<RuntimeLease> provision(
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         return provision(request);
+    }
+
+    /**
+     * Provisions with Broker-created credentials and optionally returns the
+     * {@link RuntimeAttestation} already fetched during startup verification.
+     * The Broker still validates a returned attestation independently before
+     * recording the binding ready.
+     */
+    public default CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        return provision(request, seed).thenApply(
+                lease -> lease == null ? null : new ProvisionedRuntime(lease, null));
+    }
+
+    /** Lease returned by provisioning together with any startup attestation already obtained. */
+    public record ProvisionedRuntime(RuntimeLease lease, RuntimeAttestation attestation) {
+        public ProvisionedRuntime {
+            if (lease == null) {
+                throw new IllegalArgumentException("lease is required");
+            }
+        }
     }
 
     /**
@@ -91,6 +119,14 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Whether the provider confirms that the Worker of a saved binding is gone for good. It changes nothing:
+     * {@link #reconcile} returns the same fact as evidence.
+     */
+    default CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
+        return CompletableFuture.completedFuture(false);
+    }
+
+    /**
      * Clears only physical holders of the saved generation after durable stop proof.
      * The same backstop as {@link #reconcile} applies: the claim stays
      * renewed for the call, and a never-answering call is retried later.
@@ -115,6 +151,18 @@ public interface RuntimeProvisioner extends AutoCloseable {
     /** Stop eligibility belongs to the saved placement, not another routed provider. */
     public default boolean supportsDrainedStop(RuntimeBindingRecord binding) {
         return binding != null && supportsKind(binding.getRequest().getProvisionerKind()) && supportsDrainedStop();
+    }
+
+    /** Return a PID only for an exact, verified local registration. */
+    public default Long registeredLocalPid(String requestId, String handleJson) {
+        return null;
+    }
+
+    public default void trimIdleWorker(RuntimeBindingRecord released) { }
+
+    /** Read-only recovery. A null receipt still requires the full acknowledgement and stop sequence. */
+    default CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        return CompletableFuture.completedFuture(null);
     }
 
     public default CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
@@ -156,11 +204,25 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Releases process-local placement state for a durably terminal binding;
+     * never stops a worker or modifies durable state.
+     */
+    public default void forgetPlacement(RuntimeBindingRecord binding) {
+    }
+
+    /**
      * Cheap local check whether the resource behind a lease is still
      * usable. The default has no resource that can die.
      */
     public default boolean isUsable(RuntimeLease lease) {
         return true;
+    }
+
+    /**
+     * Configures tracing on provisioner-owned transports and background executors.
+     * Implementations with no outbound worker transport or executor ignore it.
+     */
+    default void configureTracer(ManagedTracer tracer) {
     }
 
     @Override

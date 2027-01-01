@@ -80,7 +80,7 @@ prompt 运行中会话被 close/kill）是可以继续的：打开它会看到
 `loadAllPersistedSummaries`——后者同时服务 organized、metadata 过滤与
 standalone 会话列表）。对每个 active 会话读取 ledger 尾部
 （`sessionService.getPromptLedgerPath(sessionId)`，
-`readPromptLedgerRecords(path, { tailBytes: 4096 })`），当**最后一条记录**是
+`readPromptLedgerRecordsAsync(path, { tailBytes: 4096 })`），当**最后一条记录**是
 以下形状时置 `needsContinuation: true`：
 
 1. `in_flight`——prompt 已准入但从未 terminal（任何 flush 之前的硬崩溃）；或

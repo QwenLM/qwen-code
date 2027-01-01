@@ -247,13 +247,10 @@ describe('startup environment project ownership', () => {
       const [argv] = await run(args);
       expect(argv.model).toBe('project-model');
       expect(process.env['CLI_TEST_ENV_SOURCE']).toBe('project-model');
-      // 精确选择必须传给后续启动，不能按 UUID 再次选中其他 bucket 副本。
-      expect(vi.mocked(handleRootCommand).mock.calls.at(-1)?.[1]).toMatchObject(
-        {
-          resourceRoot: project,
-          resumeSelection: { status: 'fulfilled', value: selected },
-        },
-      );
+      // The headless session re-reads resume data itself; pre-resolution only fixes the resource root.
+      const workspace = vi.mocked(handleRootCommand).mock.calls.at(-1)?.[1];
+      expect(workspace).toMatchObject({ resourceRoot: project });
+      expect(workspace?.resumeSelection).toBeUndefined();
     },
   );
 
@@ -369,10 +366,8 @@ describe('startup environment project ownership', () => {
 
     expect(argv.model).toBe('project-model');
     expect(process.env['CLI_TEST_CHECKOUT_ONLY']).toBeUndefined();
-    expect(workspace).toMatchObject({
-      resourceRoot: project,
-      resumeSelection: { status: 'fulfilled', value: selected },
-    });
+    expect(workspace).toMatchObject({ resourceRoot: project });
+    expect(workspace?.resumeSelection).toBeUndefined();
   });
 
   it.each([false, true])(

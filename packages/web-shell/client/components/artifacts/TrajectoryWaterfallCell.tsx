@@ -12,7 +12,7 @@ import styles from './TrajectoryWaterfallCell.module.css';
 
 function position(start: number, end: number, from: number, length: number) {
   return {
-    left: `${((start - from) / length) * 100}%`,
+    insetInlineStart: `${((start - from) / length) * 100}%`,
     width: `${((end - start) / length) * 100}%`,
   } satisfies CSSProperties;
 }
@@ -67,6 +67,7 @@ export function TrajectoryWaterfallCell({
           data-testid="trajectory-waterfall-span"
           data-row-key={span.rowKey}
           data-lane={span.lane}
+          data-phase={span.row.kind === 'phase' ? 'true' : undefined}
           data-error={span.error || undefined}
           data-zero={zero || undefined}
           data-at-end={(zero && length > 0 && start === to) || undefined}
@@ -74,7 +75,7 @@ export function TrajectoryWaterfallCell({
           style={
             zero
               ? {
-                  left:
+                  insetInlineStart:
                     length > 0 ? `${((start - from) / length) * 100}%` : '0%',
                 }
               : position(start, end, from, length)

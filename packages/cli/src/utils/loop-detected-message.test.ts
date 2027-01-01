@@ -41,6 +41,24 @@ describe('formatLoopDetectedMessage', () => {
     );
   });
 
+  it('explains a stalled tool sequence without recommending a larger cap', () => {
+    const message = formatLoopDetectedMessage({
+      loopType: LoopType.STALLED_TOOL_CALLS,
+    });
+    expect(message).toContain('no progress');
+    expect(message).not.toContain('maxToolCallsPerTurn');
+  });
+
+  it('names the empty task_list polling breaker', () => {
+    expect(
+      formatLoopDetectedMessage({
+        loopType: LoopType.EMPTY_TASK_LIST_LOOP,
+      }),
+    ).toBe(
+      'Loop detection halted the run (empty_task_list_loop: task_list repeatedly returned an empty task list with no other progress).',
+    );
+  });
+
   it('gives no cause for a stop of unknown type', () => {
     expect(formatLoopDetectedMessage(undefined)).toBe(
       'Loop detection halted the run.',

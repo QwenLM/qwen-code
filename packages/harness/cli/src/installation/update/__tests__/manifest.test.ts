@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { detectMusl } from '../../install/systemInfo.js';
 
 import {
   BUN_OPTIMIZED_X64_REQUIRED_CPU_FLAGS,
@@ -37,6 +38,10 @@ import type { ManifestFile, ManifestJSON } from '../updateTypes.js';
 
 vi.mock('@qwen-code/core', () => ({
   BRAND_FIXED_CLI_BIN: 'qwen',
+  // The updater reaches the network through the core fetch wrapper; tests
+  // replace `globalThis.fetch`, so forward to it at call time.
+  proxiedFetch: (input: RequestInfo | URL, init?: RequestInit) =>
+    globalThis.fetch(input, init),
   runLogger: {
     debug: vi.fn(),
     error: vi.fn(),
@@ -44,6 +49,8 @@ vi.mock('@qwen-code/core', () => ({
     info: vi.fn(),
   },
 }));
+
+vi.mock('../../install/systemInfo.js', () => ({ detectMusl: vi.fn(() => false) }));
 
 // ---------------------------------------------------------------------------
 // Test data
@@ -368,6 +375,55 @@ describe('fetchVersionManifest', () => {
 
 describe('pickFile', () => {
   const files: ManifestFile[] = VALID_MANIFEST.files;
+
+  it.each(['arm64', 'x64'])(
+    'rejects glibc artifacts when the Linux %s musl artifact is missing',
+    (arch) => {
+      const variants = [arch, `${arch}-baseline`].map((arch) => ({
+        os: 'linux',
+        arch,
+        url: arch,
+        sha256: '',
+      }));
+      expect(
+        pickFileForPlatform(variants, 'linux', arch, null, false, true),
+      ).toBeNull();
+    },
+  );
+
+  it.each(['arm64', 'aarch64', 'amd64', 'x64', 'x86_64'])(
+    'selects the musl ABI before a glibc baseline for %s',
+    (arch) => {
+      const base = arch === 'arm64' || arch === 'aarch64' ? 'arm64' : 'x64';
+      const variants = [`${base}-baseline`, base, `${arch}-musl`].map(
+        (variant) => ({ os: 'linux', arch: variant, url: variant, sha256: '' }),
+      );
+      expect(
+        pickFileForPlatform(variants, 'linux', base, null, false, true)?.arch,
+      ).toBe(`${arch}-musl`);
+      expect(
+        pickFileForPlatform(variants, 'linux', base, null, true, false)?.arch,
+      ).toBe(base);
+    },
+  );
+
+  it('uses runtime libc detection for install, update and rollback pickFile callers', () => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    vi.mocked(detectMusl).mockReturnValue(true);
+    try {
+      const variants = [process.arch, `${process.arch}-musl`].map((arch) => ({
+        os: 'linux',
+        arch,
+        url: arch,
+        sha256: '',
+      }));
+      expect(pickFile(variants)?.arch).toBe(`${process.arch}-musl`);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+      vi.mocked(detectMusl).mockReturnValue(false);
+    }
+  });
 
   it('should pick darwin-arm64 on macOS ARM', () => {
     const result = pickFileForPlatform(files, 'darwin', 'arm64');

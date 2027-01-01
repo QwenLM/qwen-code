@@ -148,6 +148,8 @@ export interface GoalLoopStopResult extends HookOutput {
     status: `${GoalStatus}`;
     reason:
       | 'active_continue'
+      | 'background_wait'
+      | 'background_checkin'
       | 'completed'
       | 'paused'
       | 'safety_limit'

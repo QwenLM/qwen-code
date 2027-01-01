@@ -6,7 +6,7 @@
 
 /**
  * DashScope qwen-omni realtime client, ported from
- * packages/cli/src/serve/live/qwen-realtime-session.ts.
+ * packages/serve/src/live/qwen-realtime-session.ts.
  *
  * The transport, response-arbitration, and defensive-validation layers are
  * unchanged from the port. What changed for the standalone live daemon is the

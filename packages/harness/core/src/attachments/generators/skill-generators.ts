@@ -5,18 +5,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @fileoverview Skill-related attachment generators.
- *
- * Generates skill_listing attachments for the LLM, using delta logic to
- * avoid re-sending unchanged skill lists.
- */
-
 import {
   type AttachmentToolUseContext,
   SkillListingAttachment,
   InvokedSkillsAttachment,
 } from '../types.js';
+import type { SkillListingFingerprint } from '../models/skill-attachments.js';
 import type { SkillDefinition } from '@qwen-code/resource';
 import stringWidth from 'string-width';
 import { sha1 } from '../../utils/paths.js';
@@ -24,15 +18,17 @@ import { truncateString } from '../../utils/textUtils.js';
 import type { Config } from '../../config/config.js';
 import type { Model } from '../../provider/model/model.js';
 import { getSkillListingColumnsPerToken } from '../../config/models.js';
+import { normalizeSkillMetadataText } from '../../skills/skill-presentation.js';
 
 import {
   DEFAULT_SKILL_LISTING_MAX_DESC_CHARS,
   DEFAULT_SKILL_LISTING_BUDGET_FRACTION,
+  EXTERNAL_SKILL_LISTING_MAX_DESC_CHARS,
 } from '../../skills/skillListingDefaults.js';
 
 /** Options for skill listing generation, sourced from settings and the model. */
 export interface SkillListingConfig {
-  /** 仅控制既有增量发送策略；简介预算始终保留全部名称。 */
+  /** Omit agent hints from the listing. */
   preserveNames?: boolean;
   contextWindowTokens?: number;
   /** 当前模型的显示列估算。 */
@@ -45,7 +41,10 @@ export interface SkillListingConfig {
   /** Per-skill visibility overrides (for 'name-only' handling in listing). */
   visibilityOverrides?: Record<string, string>;
   /** Resolve source-aware visibility through the same manager as discovery. */
-  getVisibilityOverride?: (name: string) => string | undefined;
+  getVisibilityOverride?: (
+    name: string,
+    skill: SkillDefinition,
+  ) => string | undefined;
 }
 
 /** Shared options for all skill-listing entry points. */
@@ -75,54 +74,132 @@ export async function getSkillListingConfig(
       config.getEffectiveContextWindow?.(modelEntry),
     columnsPerToken: getSkillListingColumnsPerToken(modelEntry, model),
     getUsageScore: (name) => manager.getUsageScore(name),
-    getVisibilityOverride: (name) => manager.getSkillVisibilityOverride(name),
+    getVisibilityOverride: (_name, skill) =>
+      manager.getSkillVisibilityOverride(skill),
   };
 }
 
-/**
- * Format a list of skills into a human-readable listing for the LLM.
- * The input is expected to already be the model-visible set
- * (see SkillManager.getModelVisibleSkills), so no further invocation
- * filtering happens here.
- * Skills with 'name-only' visibility override show only their name.
- */
-function formatSkillListing(
-  skills: SkillDefinition[],
+/** Skips the model lookup when there is nothing to list. */
+export async function getSkillListingConfigFor(
+  skills: readonly SkillDefinition[] | null,
+  ...args: Parameters<typeof getSkillListingConfig>
+): Promise<SkillListingConfig | undefined> {
+  return skills?.length ? getSkillListingConfig(...args) : undefined;
+}
+
+interface SkillListingEntry {
+  skill: SkillDefinition;
+  description: string;
+  whenToUse?: string;
+}
+
+function getDirectoryScopeHint(skill: SkillDefinition): string {
+  if (!skill.directoryScope) return '';
+  const normalizedScope = normalizeSkillMetadataText(
+    skill.directoryScope,
+  ).trim();
+  return normalizedScope ? ` (for files under ${normalizedScope}/)` : '';
+}
+
+function getSkillListingEntry(
+  skill: SkillDefinition,
   config?: SkillListingConfig,
+): SkillListingEntry {
+  const visibility = config?.getVisibilityOverride
+    ? config.getVisibilityOverride(skill.name, skill)
+    : config?.visibilityOverrides?.[skill.name];
+  if (visibility === 'name-only') return { skill, description: '' };
+
+  return {
+    skill,
+    description: `${normalizeSkillMetadataText(skill.description)}${getDirectoryScopeHint(skill)}`,
+    whenToUse:
+      normalizeSkillMetadataText(skill.whenToUse ?? '').trim() || undefined,
+  };
+}
+
+function truncateSkillListingDescription(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+
+  const prefix = truncateString(text, Math.max(0, maxChars - 1), '');
+  const entityStart = prefix.lastIndexOf('&');
+  if (entityStart >= 0 && prefix.length - entityStart < 5) {
+    const entity = /^&(?:amp|lt|gt);/.exec(text.slice(entityStart, entityStart + 5));
+    if (entity && prefix.length < entityStart + entity[0].length) {
+      return prefix.slice(0, entityStart) + '\u2026';
+    }
+  }
+  return prefix + '\u2026';
+}
+
+function formatSkillListingDescription(
+  { description, whenToUse }: SkillListingEntry,
+  maxChars: number,
 ): string {
-  if (skills.length === 0) {
-    return 'No skills are currently available.';
+  if (description.length > maxChars) {
+    return truncateSkillListingDescription(description, maxChars);
+  }
+  if (!whenToUse) return description;
+
+  const opening = description ? ' [' : '[';
+  // Reserve the closing bracket before truncating the condition.
+  const conditionBudget = maxChars - description.length - opening.length - 1;
+  if (conditionBudget <= 0) return description;
+
+  const condition = truncateSkillListingDescription(whenToUse, conditionBudget);
+  if (condition === '\u2026' && condition !== whenToUse) return description;
+  return `${description}${opening}${condition}]`;
+}
+
+function renderSkillListingLine(
+  entry: SkillListingEntry,
+  maxDescChars: number,
+  preserveNames?: boolean,
+): string {
+  const { skill } = entry;
+  const name = normalizeSkillMetadataText(skill.name);
+  const sourceLimit = skill.isBuiltin
+    ? DEFAULT_SKILL_LISTING_MAX_DESC_CHARS
+    : EXTERNAL_SKILL_LISTING_MAX_DESC_CHARS;
+  const description = formatSkillListingDescription(
+    entry,
+    Math.min(maxDescChars, sourceLimit),
+  );
+  if (!description) {
+    return `- ${name}`;
   }
 
+  const line = `- ${name}: ${description}`;
+  return skill.agent && !preserveNames
+    ? `${line} (agent: ${normalizeSkillMetadataText(skill.agent)})`
+    : line;
+}
+
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+
+// string-width segments every grapheme; printable ASCII is one column each.
+function lineWidth(line: string): number {
+  return PRINTABLE_ASCII.test(line) ? line.length : stringWidth(line);
+}
+
+function measureListingWidth(lineWidths: number[]): number {
+  return lineWidths.reduce(
+    (sum, width) => sum + width,
+    Math.max(0, lineWidths.length - 1),
+  );
+}
+
+/** Format entries using the model's listing budget. */
+function formatSkillListingLines(
+  entries: SkillListingEntry[],
+  config?: SkillListingConfig,
+): string[] {
   const maxDescChars =
     config?.maxDescChars ?? DEFAULT_SKILL_LISTING_MAX_DESC_CHARS;
-  const visibility = (name: string) =>
-    config?.getVisibilityOverride
-      ? config.getVisibilityOverride(name)
-      : config?.visibilityOverrides?.[name];
+  const lines = entries.map((entry) =>
+    renderSkillListingLine(entry, maxDescChars, config?.preserveNames),
+  );
 
-  const lines = skills.map((s) => {
-    // 'name-only' override: list name without description
-    if (visibility(s.name) === 'name-only') {
-      return `- ${s.name}`;
-    }
-
-    // SK25: combine description + whenToUse, then truncate
-    const desc = s.whenToUse
-      ? `${s.description} - ${s.whenToUse}`
-      : s.description;
-    const shortened =
-      desc.length > maxDescChars
-        ? truncateString(desc, Math.max(0, maxDescChars - 1), '') + '\u2026'
-        : desc;
-    const line = `- ${s.name}: ${shortened}`;
-    // 保留旧入口的子 Agent 提示，不改变现有发送策略。
-    return s.agent && !config?.preserveNames
-      ? `${line} (agent: ${s.agent})`
-      : line;
-  });
-
-  let listing = lines.join('\n');
   const budgetFraction =
     config?.budgetFraction ?? DEFAULT_SKILL_LISTING_BUDGET_FRACTION;
   const estimatedContextTokens = config?.contextWindowTokens ?? 200_000;
@@ -132,146 +209,157 @@ function formatSkillListing(
       estimatedContextTokens * (config?.columnsPerToken ?? 4) * budgetFraction,
     ),
   );
-  const lineWidths = lines.map((line) => stringWidth(line));
-  const listingWidth = lineWidths.reduce(
-    (sum, width) => sum + width,
-    lines.length - 1,
-  );
-  if (listingWidth > maxColumns) {
-    // 所有入口统一使用软预算：保留名称、内置简介和显式 name-only。
-    const minimal = skills.map((skill, i) =>
-      skill.isBuiltin || visibility(skill.name) === 'name-only'
-        ? lines[i]
-        : `- ${skill.name}`,
-    );
-    const minimalWidths = minimal.map((line) => stringWidth(line));
-    let remaining =
-      maxColumns -
-      minimalWidths.reduce((sum, width) => sum + width, lines.length - 1);
-    const candidates = skills
-      .map((skill, index) => ({
-        index,
-        score: config?.getUsageScore?.(skill.name) ?? 0,
-      }))
-      .filter(({ index }) => minimal[index] !== lines[index]);
-    candidates.sort((a, b) => b.score - a.score);
-    for (const { index } of candidates) {
-      const extra = lineWidths[index] - minimalWidths[index];
-      if (extra <= remaining) {
-        remaining -= extra;
-        minimal[index] = lines[index];
-      }
-    }
-    listing = minimal.join('\n');
+  const lineWidths = lines.map(lineWidth);
+  if (measureListingWidth(lineWidths) <= maxColumns) {
+    return lines;
   }
 
-  return listing;
+  // 超预算时保留全部名称和内置简介，按使用分补回能放下的外部简介。
+  const minimal = entries.map(({ skill }, i) =>
+    skill.isBuiltin ? lines[i] : `- ${normalizeSkillMetadataText(skill.name)}`,
+  );
+  const minimalWidths = minimal.map((line, i) =>
+    line === lines[i] ? lineWidths[i] : lineWidth(line),
+  );
+  let remaining = maxColumns - measureListingWidth(minimalWidths);
+  const candidates = entries
+    .map(({ skill }, index) => ({
+      index,
+      score: config?.getUsageScore?.(skill.name) ?? 0,
+    }))
+    .filter(({ index }) => minimal[index] !== lines[index]);
+  candidates.sort((a, b) => b.score - a.score);
+  for (const { index } of candidates) {
+    const extra = lineWidths[index] - minimalWidths[index];
+    if (extra <= remaining) {
+      remaining -= extra;
+      minimal[index] = lines[index];
+    }
+  }
+  return minimal;
 }
 
-/** Key under which an agent's already-sent skill names are tracked. */
+export function formatSkillListingEntries(
+  skills: SkillDefinition[],
+  config?: SkillListingConfig,
+): Array<{ name: string; source: SkillDefinition['source']; renderedLine: string }> {
+  const entries = skills.map((skill) => getSkillListingEntry(skill, config));
+  const lines = formatSkillListingLines(entries, config);
+  return skills.map((skill, index) => ({
+    name: skill.name,
+    source: skill.source,
+    renderedLine: lines[index],
+  }));
+}
+
+/** Format the provided skills using the same rules as the model listing. */
+export function formatSkillListing(
+  skills: SkillDefinition[],
+  config?: SkillListingConfig,
+): string {
+  if (skills.length === 0) return 'No skills are currently available.';
+  return formatSkillListingEntries(skills, config)
+    .map((entry) => entry.renderedLine)
+    .join('\n');
+}
+
+/** Key under which an agent's already-sent skill digests are tracked. */
 export function skillListingScopeKey(ctx: AttachmentToolUseContext): string {
   return ctx.agentId ?? 'main';
 }
 
-/**
- * Reset the skill listing delta tracking state.
- *
- * Should be called after compaction: the previous listing lived in the
- * discarded prefix, so the next generator call must re-emit the full list.
- * The fingerprint is dropped too so an identical listing is not suppressed.
- */
+/** Clear the current agent's baseline when its listing context is discarded. */
 export function resetSkillListingState(ctx: AttachmentToolUseContext): void {
-  const agentId = skillListingScopeKey(ctx);
-  ctx.sentSkillNames.delete(agentId);
-  ctx.sentSkillListingFingerprints?.delete(agentId);
+  ctx.sentSkillFingerprints.delete(skillListingScopeKey(ctx));
 }
 
 /**
- * Generate skill listing attachments for the current agent turn.
- *
- * Interactive discovery sends only names never sent in this agent scope.
- * Legacy entry points also resend on removals.
- *
- * @param ctx - Tool use context (contains sentSkillNames for dedup)
- * @param skills - Current list of enabled skills from SkillManager.getSkills()
- * @param isInitialTurn - True if this is the first turn for this agent
- * @param config - Optional skill listing config from settings
+ * Announce newly visible, updated, and unavailable skills for the agent.
+ * The baseline determines the initial listing, including on resume.
  */
 export async function getSkillListingAttachments(
   ctx: AttachmentToolUseContext,
   skills: SkillDefinition[],
-  isInitialTurn: boolean = false,
+  _isInitialTurn: boolean = false,
   config?: SkillListingConfig,
 ): Promise<SkillListingAttachment[]> {
-  const agentId = skillListingScopeKey(ctx);
-  const sentNames = ctx.sentSkillNames.get(agentId) ?? new Set<string>();
-  let skillsToSend: SkillDefinition[];
-  let isFullResend: boolean;
-
-  if (config?.preserveNames) {
-    ctx.sentSkillNames.set(agentId, sentNames);
-    skillsToSend = skills.filter((skill) => !sentNames.has(skill.name));
-    if (skillsToSend.length === 0) return [];
-    isFullResend = sentNames.size === 0;
-    for (const skill of skillsToSend) sentNames.add(skill.name);
-  } else {
-    const currentNames = new Set(skills.map((s) => s.name));
-
-    // Check if anything changed
-    const hasNew = skills.some((s) => !sentNames.has(s.name));
-    let hasRemoved = false;
-    for (const n of sentNames) {
-      if (!currentNames.has(n)) {
-        hasRemoved = true;
-        break;
-      }
-    }
-
-    // `sentNames` is the source of truth for what the model has already seen —
-    // it survives resume via transcript restore, so an "initial" turn with a
-    // restored listing must not resend.
-    if (!hasNew && !hasRemoved && (!isInitialTurn || sentNames.size > 0)) {
-      // No change — don't resend
-      return [];
-    }
-
-    // Update sent names
-    ctx.sentSkillNames.set(agentId, currentNames);
-
-    // On initial turn or when skills were removed, send the full list.
-    // Otherwise, send only newly added skills (delta) to save context tokens.
-    isFullResend = isInitialTurn || sentNames.size === 0 || hasRemoved;
-    skillsToSend = isFullResend
-      ? skills
-      : skills.filter((s) => !sentNames.has(s.name));
-  }
-
-  const content = formatSkillListing(skillsToSend, config);
-  const names = skillsToSend.map((skill) => skill.name);
-
-  // A hot reload clears the sent names so the next turn can resend. When the
-  // reload left the listing identical, resending it would only repeat context
-  // the model already has, so the fingerprint gate stops it here.
-  const fingerprint = sha1(
-    `${isFullResend ? 'full' : 'delta'}\u0000${content}`,
+  const sent = ctx.sentSkillFingerprints.get(skillListingScopeKey(ctx));
+  const visibleNames = new Set(skills.map(({ name }) => name));
+  const removedNames = [...(sent?.keys() ?? [])].filter(
+    (name) => !visibleNames.has(name),
   );
-  const fingerprints =
-    ctx.sentSkillListingFingerprints ??
-    (ctx.sentSkillListingFingerprints = new Map<string, string>());
-  if (fingerprints.get(agentId) === fingerprint) {
-    return [];
-  }
-  fingerprints.set(agentId, fingerprint);
+  const changed = skills.flatMap((skill) => {
+    const previous = sent?.get(skill.name);
+    const entry = getSkillListingEntry(skill, config);
+    const digestFields: Array<string | boolean> = [
+      skill.name,
+      entry.description,
+    ];
+    // A literal bracketed description and a separate condition truncate differently.
+    if (entry.whenToUse) digestFields.push(entry.whenToUse);
+    // A same-name override can change the cap even when the text is identical.
+    if (skill.isBuiltin) digestFields.push(true);
+    const digest = sha1(JSON.stringify(digestFields));
+    const previousDigest =
+      typeof previous === 'string' ? previous : previous?.digest;
+    return digest === previousDigest
+      ? []
+      : [{ ...entry, digest, previous }];
+  });
+  if (changed.length === 0 && removedNames.length === 0) return [];
 
-  return [
-    new SkillListingAttachment({
-      type: 'skill_listing',
-      content,
-      names,
-      skillCount: names.length,
-      isInitial: isFullResend,
-    }),
-  ];
+  const unchangedDisplays = new Map<string, SkillListingFingerprint>();
+  let candidates = changed;
+  let lines: string[];
+  let displayDigests: string[];
+  while (true) {
+    lines = formatSkillListingLines(candidates, config);
+    displayDigests = lines.map(sha1);
+    const remaining = candidates.filter(
+      ({ skill, digest, previous }, index) => {
+        const displayDigest = displayDigests[index];
+        if (
+          typeof previous !== 'object' ||
+          previous.displayDigest !== displayDigest
+        ) {
+          return true;
+        }
+        unchangedDisplays.set(skill.name, { digest, displayDigest });
+        return false;
+      },
+    );
+    if (remaining.length === candidates.length) break;
+    // Reallocate freed columns. A newly restored description can also match
+    // what the model last saw for that skill.
+    candidates = remaining;
+  }
+
+  // Keep the delivered display baseline while remembering each no-op edit.
+  for (const [name, fingerprint] of unchangedDisplays) {
+    sent?.set(name, fingerprint);
+  }
+  if (candidates.length === 0 && removedNames.length === 0) return [];
+
+  const fingerprints = candidates.map(({ skill, digest }, index) => ({
+    name: skill.name,
+    digest,
+    displayDigest: displayDigests[index],
+  }));
+  const names = fingerprints.map(({ name }) => name);
+  const attachment = new SkillListingAttachment({
+    type: 'skill_listing',
+    content: lines.join('\n'),
+    names,
+    fingerprints,
+    ...(removedNames.length > 0 ? { removedNames } : {}),
+    skillCount: names.length,
+    isInitial: !sent?.size,
+  });
+
+  // Generation advances the baseline speculatively. The delivery pipeline
+  // rolls it back and replays only accepted attachments if a batch is cut short.
+  attachment.restoreAttachmentContext(ctx);
+  return [attachment];
 }
 
 /**

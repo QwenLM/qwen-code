@@ -102,6 +102,19 @@ describe('prepareTranscriptRecords', () => {
     },
   );
 
+  it('preserves valid native prompt IDs independently of daemon IDs', () => {
+    const prepared = prepareTranscriptRecords([
+      record('first', null, { promptId: 'native', daemonPromptId: 'daemon' }),
+      record('second', 'first', { promptId: '  ' }),
+      record('third', 'second', { promptId: 42 }),
+    ]);
+    expect(prepared.records.map((r) => r.promptId)).toEqual([
+      'native',
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('preserves distinct daemon identities for identical user prompts', () => {
     const message = { role: 'user', parts: [{ text: 'same prompt' }] };
     const prepared = prepareTranscriptRecords([
@@ -463,14 +476,18 @@ describe('validateTranscriptRecord', () => {
   // host reads as unprovable ownership and refuses to restore.
   const RECORDED_SUBTYPES: Record<NonNullable<ChatRecord['subtype']>, true> = {
     chat_compression: true,
+    microcompaction: true,
     memory_catalog_snapshot: true,
     permission_context_snapshot: true,
+    input_rejected: true,
     slash_command: true,
+    session_clear: true,
     ui_telemetry: true,
     at_command: true,
     attribution_snapshot: true,
     notification: true,
     background_task_completed: true,
+    background_notification_delivery: true,
     cron: true,
     mid_turn_user_message: true,
     custom_title: true,
@@ -481,6 +498,7 @@ describe('validateTranscriptRecord', () => {
     session_model: true,
     session_approval_mode: true,
     session_workflow_mode: true,
+    session_automatic_memory: true,
     rewind: true,
     agent_bootstrap: true,
     agent_launch_prompt: true,

@@ -21,6 +21,7 @@ import {
   runLogger,
   toAttachedForkWorktreeSession,
   TranscriptStore,
+  type TranscriptRepository,
   type ForkSessionRuntimeSnapshot,
   type TranscriptSessionInfo,
   type TranscriptWorktreeSession,
@@ -98,6 +99,8 @@ async function canonicalCwd(cwd: string | undefined): Promise<string> {
  * 源不可读时抛错，不退化成空会话。
  */
 export async function createForkTranscript(input: {
+  /** Source writer's repository when the parent is hosted by this manager. */
+  readonly sourceRepository?: Pick<TranscriptRepository, 'readForFork'>;
   /** 入口解析出的源 transcript 绝对路径（物化目录或真实配置根均可）。 */
   readonly sourcePath: string;
   /** 源会话 id（`--resume` 的值）。 */
@@ -128,7 +131,9 @@ export async function createForkTranscript(input: {
   readonly resumeSessionAt?: string;
   /** `--resume-drops-turn`：截断丢弃的必须正好是这一轮，否则拒绝（防陈旧视图误删新到达的工作）。 */
   readonly resumeDropsTurn?: string;
+  readonly signal?: AbortSignal;
 }): Promise<CreatedForkTranscript> {
+  input.signal?.throwIfAborted();
   const startedAt = Date.now();
   const log = (
     phase: string,
@@ -150,7 +155,14 @@ export async function createForkTranscript(input: {
   try {
     // 只读解析：historical 视图保留 pre-compact 历史，flush-pending 与 readPersistedSource 同式。
     const resolveStartedAt = Date.now();
-    const resolved = await store.repository().readForFork(input.sourcePath, input.sourceSessionId);
+    const source = input.sourceRepository ?? store.repository();
+    const resolved =
+      input.signal === undefined
+        ? await source.readForFork(input.sourcePath, input.sourceSessionId)
+        : await source.readForFork(input.sourcePath, input.sourceSessionId, {
+            signal: input.signal,
+          });
+    input.signal?.throwIfAborted();
     log('resolve_source', 'finished', {
       durationMs: Date.now() - resolveStartedAt,
       entries: resolved?.chain.length ?? 0,

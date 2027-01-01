@@ -1,15 +1,24 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.managedprobes.PublicationProbeWiring;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -40,7 +49,6 @@ class ManagedSideQueryStoreTest {
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         transactions = new TransactionTemplate(manager);
@@ -52,8 +60,11 @@ class ManagedSideQueryStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:side-query-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000");
+        ManagedSchema.initialize(source);
         return source;
     }
+
+    private final ManagedTracer tracer = new SpanRecorder().tracer;
 
     private void initialize() {
         jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
@@ -67,7 +78,8 @@ class ManagedSideQueryStoreTest {
         when(registry.isSessionOwner(tenant, actor, session)).thenReturn(true);
         var models = mock(ManagedSessionModelConfigs.class);
         when(models.digest(tenant, session)).thenReturn("sha256:" + "a".repeat(64));
-        queries = new ManagedSideQueryStore(jdbc, new ObjectMapper(), mock(HarnessRules.class), registry, models, manager);
+        queries = new ManagedSideQueryStore(jdbc, new ObjectMapper(), mock(HarnessRules.class), registry, models,
+                manager, tracer);
     }
 
     @Test
@@ -75,6 +87,64 @@ class ManagedSideQueryStoreTest {
         String id = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)).query().queryId();
         Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
         assertThat(tx(() -> queries.frozen(tenant, session, id, claim)).workspaceId()).isEqualTo("ws");
+    }
+
+    @Test
+    void aReplayedAdmissionKeepsTheFirstTraceContext() {
+        String first = tracer.spanBuilder("first").call(span -> {
+            var admitted = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true));
+            assertThat(admitted.traceContext()).isEqualTo(span.traceContext().orElseThrow());
+            return admitted.traceContext().traceparent();
+        });
+        var replay = tracer.spanBuilder("second").call(span ->
+                tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)));
+        assertThat(replay.replayed()).isTrue();
+        assertThat(jdbc.queryForList("SELECT traceparent FROM ma_side_query WHERE tenant_id=?", String.class, tenant))
+                .containsExactly(first);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aBindingKeyDerivesTheClaimTokenAndTheTableKeepsOnlyItsKey() {
+        var settings = new ManagedAgentProperties();
+        settings.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        queries.setSessionResources(settings, mock(ObjectProvider.class));
+        String id = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)).query().queryId();
+        Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
+        assertThat(claim.token()).isEqualTo(new WriterCredentialPolicy(settings)
+                .sideQueryClaim(tenant, id, "instance", "boot", claim.generation()));
+        assertThat(jdbc.queryForObject("SELECT claim_token_hash FROM ma_side_query WHERE query_id=?", String.class, id))
+                .isNotEqualTo(claim.token()).hasSize(64);
+        assertThat(tx(() -> queries.frozen(tenant, session, id, claim)).queryId()).isEqualTo(id);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimOfReconstructsBoundClaimAcrossCancellationAndReturnsNullWhenUnboundOrMismatched() {
+        String unboundId = tx(() -> queries.admit(tenant, actor, session, btw("unbound", "q"), true)).query().queryId();
+        tx(() -> queries.claim(tenant, session, unboundId, "instance", "boot"));
+        assertThat(tx(() -> queries.claimOf(tenant, session, unboundId))).isNull();
+        tx(() -> queries.cancel(tenant, actor, session, unboundId));
+
+        var settings = new ManagedAgentProperties();
+        settings.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        queries.setSessionResources(settings, mock(ObjectProvider.class));
+
+        String id = tx(() -> queries.admit(tenant, actor, session, btw("bound", "q"), true)).query().queryId();
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isNull();
+
+        Claim claimed = tx(() -> queries.claim(tenant, session, id, "instance-a", "boot-a"));
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isEqualTo(claimed);
+
+        Query cancelled = tx(() -> queries.cancel(tenant, actor, session, id));
+        assertThat(cancelled.status()).isEqualTo("cancelled");
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isEqualTo(claimed);
+        assertThat(tx(() -> queries.claimOf(tenant, session, "missing"))).isNull();
+
+        var rotated = new ManagedAgentProperties();
+        rotated.getSessionStore().setBindingKey("rotated-key-".repeat(4));
+        queries.setSessionResources(rotated, mock(ObjectProvider.class));
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isNull();
     }
 
     @Test
@@ -113,6 +183,23 @@ class ManagedSideQueryStoreTest {
                 .containsEntry("state", "COLLECTED").containsEntry("inline_bytes", null);
         assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id=? AND session_id=?", String.class, tenant, session))
                 .isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void expiryReconciliationInterruptsOnlyQueriesPastADeadline() {
+        String late = tx(() -> queries.admit(tenant, actor, session, btw("late", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET deadline_at = 1 WHERE query_id = ?", late);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT state, error_code FROM ma_side_query WHERE query_id = ?", late))
+                .containsEntry("state", "interrupted").containsEntry("error_code", "side_query_expired");
+
+        String unread = tx(() -> queries.admit(tenant, actor, session, btw("unread", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET read_deadline_at = 1 WHERE query_id = ?", unread);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_side_query WHERE query_id = ?", String.class, unread))
+                .isEqualTo("interrupted");
     }
 
     @Test
@@ -255,6 +342,42 @@ class ManagedSideQueryStoreTest {
         Query query = tx(() -> queries.get(tenant, actor, session, id));
         assertThat(query.source().completedTurnSequence()).isEqualTo(8);
         assertThat(query.source().committedSequence()).isEqualTo(9);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void readsJournalPinnedOssObjectResourceThroughSessionResourcesWiring() throws Exception {
+        var objects = new PublicationProbeWiring.InMemoryObjectStore();
+        ObjectProvider<ToolPublicationObjectStore> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(objects);
+        queries.setSessionResources(new ManagedAgentProperties(), provider);
+
+        appendDelta(1, 1, "input.accepted", Map.of("turnId", "t-1", "source", "web_shell"), null, "a".repeat(64));
+        byte[] payload = "x".repeat(96 * 1024).getBytes(StandardCharsets.UTF_8);
+        String digest = JournalStoreRows.sha256(payload);
+        String objectKey = "side-query-oss/" + tenant + "/" + session + "/msg-oss-1";
+        objects.putIfAbsent(objectKey, payload);
+        jdbc.update("INSERT INTO ma_resource (tenant_id,workspace_id,session_id,resource_id,kind,schema_version,"
+                        + "byte_length,sha256,storage_kind,object_key,state,gmt_create)"
+                        + " VALUES (?,'ws',?,'msg-oss-1','managed-message',1,?,?,'OSS_OBJECT',?,'REFERENCED',1)",
+                tenant, session, payload.length, digest, objectKey);
+        jdbc.update("INSERT INTO ma_resource_ref (owner_kind,owner_ref,owner_revision,tenant_id,workspace_id,"
+                        + "session_id,journal_revision,resource_id,gmt_create)"
+                        + " VALUES ('JOURNAL',?,1,?,'ws',?,1,'msg-oss-1',1)",
+                ManagedSchemaKeys.identity(ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, tenant, session)),
+                tenant, session);
+
+        String id = tx(() -> queries.admit(tenant, actor, session, btw("key-oss", "question"), true)).query().queryId();
+        Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
+        var stored = queries.resource(tenant, session, id, claim, "msg-oss-1");
+        assertThat(stored.kind()).isEqualTo("managed-message");
+        assertThat(stored.bytes()).isEqualTo(payload);
+
+        objects.deleteIfPresent(objectKey);
+        assertThatThrownBy(() -> queries.resource(tenant, session, id, claim, "msg-oss-1"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode())
+                        .isEqualTo("side_query_resource_unavailable"));
     }
 
     private void appendDelta(long revision, long sequence, String kind, Map<String, String> payload,

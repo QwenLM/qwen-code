@@ -111,7 +111,10 @@ export function useInstalledPluginItems({
         }
       }, 300);
     };
-    const unsubscribe = subscribeToPluginMcpChanges(schedule);
+    const unsubscribe = subscribeToPluginMcpChanges(
+      schedule,
+      config?.getSessionMcpManager(),
+    );
     return () => {
       unsubscribe();
       if (mcpStatusTimerRef.current !== null) {
@@ -119,7 +122,7 @@ export function useInstalledPluginItems({
         mcpStatusTimerRef.current = null;
       }
     };
-  }, []);
+  }, [config]);
 
   const [mcpServerStatuses, setMcpServerStatuses] = useState<
     ReadonlyMap<string, McpServerStatus>

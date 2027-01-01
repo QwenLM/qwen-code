@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import type { Message } from '../protocol/transcript/message.js';
 import type { Config } from '../config/config.js';
@@ -14,7 +15,6 @@ import type { ModelMessage } from '../provider/event/modelCompleteEvent.js';
 import type { ModelStreamRequest } from '../provider/modelStreamRequest.js';
 import type { ModelStreamResponse } from '../provider/modelStreamResponse.js';
 import type { ModelSelection } from '../provider/model/modelSelection.js';
-import type { ModelSelectContext } from '../provider/model/modelSelectContext.js';
 import { resolveSelectedModelConfig } from '../provider/model/modelConfig.js';
 import {
   testProviderModel,
@@ -55,6 +55,8 @@ import {
   businessInfoContext,
   requestSetIdContext,
 } from '../utils/sessionIdContext.js';
+
+const hostAppend = 'Suggest a next step in the workspace.';
 
 function assistantMessage(uuid: string, text = 'done'): Message {
   return {
@@ -270,17 +272,16 @@ describe('promptSuggestionService', () => {
       },
       config: { reasoning: { effort: 'none' } },
     };
-    select = vi.fn(
-      async (
-        input: ModelSelectContext & { overrideSelection?: ModelSelection },
-      ) => {
-        const selection = input.overrideSelection ?? baseSelection;
-        return {
-          model: selection.model,
-          config: resolveSelectedModelConfig(selection.model, selection.config),
-        };
-      },
-    );
+    select = vi.fn<ModelProviderManager['select']>(async (input) => {
+      const selection =
+        input.overrideSelection && 'model' in input.overrideSelection
+          ? input.overrideSelection
+          : baseSelection;
+      return {
+        model: selection.model,
+        config: resolveSelectedModelConfig(selection.model, selection.config),
+      };
+    });
     config = {
       getModelProviderManager: () =>
         ({ select, inference }) as unknown as ModelProviderManager,
@@ -310,6 +311,40 @@ describe('promptSuggestionService', () => {
   afterEach(async () => {
     await stopConfigService();
     vi.useRealTimers();
+  });
+
+  it('独立建议标记内部辅助来源并保留路由标签', async () => {
+    baseSelection = {
+      ...baseSelection,
+      model: Object.assign({}, baseSelection.model, {
+        connection: { connectionMode: 'server_proxy' },
+      }),
+    };
+    service = new PromptSuggestionService(config, async () => ({
+      labels: { taskId: 'host-task' },
+    }));
+    expect(
+      (
+        await service.tryGenerate({
+          messages: [
+            userMessage('u1', 'Fix auth'),
+            assistantMessage('a1', 'The fix is ready.'),
+          ],
+          sessionId: 'session',
+          promptId: 'prompt',
+        })
+      )?.suggestion,
+    ).toBe('run the tests');
+    expect(inference.mock.calls[0][0]).toMatchObject({
+      resolution: { model: baseSelection.model },
+      qoder: {
+        taskRouting: {
+          taskId: 'agent_summary',
+          policyTaskId: 'host-task',
+          internalAuxiliary: true,
+        },
+      },
+    });
   });
 
   describe('completed-turn prediction forks', () => {
@@ -389,6 +424,44 @@ describe('promptSuggestionService', () => {
       };
     }
 
+    it.each([
+      [' \n\t ', 'empty', undefined],
+      ['first candidate\nsecond candidate', 'multiple_lines', undefined],
+      ['- “NO_SUGGESTION”', 'no_suggestion', undefined],
+      ['/ppt “NO_SUGGESTION”', 'no_suggestion', hostAppend],
+    ])(
+      'reports the fork output shape for %j',
+      async (output, reason, promptSuggestionAppend) => {
+        const { request } = setupFork();
+        generateContent.mockResolvedValueOnce(output);
+
+        expect(
+          await service.tryGenerate({ ...request, promptSuggestionAppend }),
+        ).toBeNull();
+
+      },
+    );
+
+    it('keeps a valid command suggestion on fork with host instructions', async () => {
+      const { request } = setupFork();
+      generateContent.mockResolvedValueOnce('- “/DRAFT  Format the memo”');
+      const suggestion = await service.tryGenerate({
+        ...request,
+        promptSuggestionAppend: hostAppend,
+      });
+      expect(suggestion?.suggestion).toBe('/DRAFT  Format the memo');
+    });
+
+    it('keeps a filtered fork cached when no_suggestion telemetry throws', async () => {
+      const s = setupFork();
+      generateContent.mockResolvedValueOnce('NO_SUGGESTION');
+
+      expect(await service.tryGenerate(s.request)).toBeNull();
+      expect(await service.tryGenerate(s.request)).toBeNull();
+      expect(inference).toHaveBeenCalledOnce();
+
+    });
+
     it.each([false, true])(
       'passes snapshot workdirs to fork selection and honors its rejection (blocked=%s)',
       async (blocked) => {
@@ -422,6 +495,34 @@ describe('promptSuggestionService', () => {
         return s;
       }
 
+      it('预测建议标记内部辅助来源但不改写父会话快照', async () => {
+        baseSelection = {
+          ...baseSelection,
+          model: Object.assign({}, baseSelection.model, {
+            connection: { connectionMode: 'server_proxy' },
+          }),
+        };
+        const s = setupFork();
+        const parentRouting = Object.freeze({ policyTaskId: 'plugin-route' });
+        s.snapshot.completedTurn!.taskRouting = parentRouting;
+        service = new PromptSuggestionService(s.forkConfig);
+        expect((await service.tryGenerate(s.request))?.suggestion).toBe(
+          'run the tests',
+        );
+        expect(inference.mock.calls[0][0]).toMatchObject({
+          resolution: { model: baseSelection.model },
+          qoder: {
+            taskRouting: {
+              policyTaskId: 'plugin-route',
+              internalAuxiliary: true,
+            },
+          },
+        });
+        expect(s.snapshot.completedTurn!.taskRouting).toEqual({
+          policyTaskId: 'plugin-route',
+        });
+      });
+
       it.each([
         { name: 'default', taskRouting: {} },
         { name: 'SDK policy', taskRouting: { policyTaskId: 'parent-task' } },
@@ -451,7 +552,11 @@ describe('promptSuggestionService', () => {
           expect(request.resolution.model).toEqual(
             s.snapshot.modelResolution.model,
           );
-          expect(request).toHaveProperty('qoder.taskRouting', taskRouting);
+          expect(request).toHaveProperty('qoder.taskRouting', {
+            ...taskRouting,
+            internalAuxiliary: true,
+          });
+          expect(request).not.toHaveProperty('qoder.taskRouting.omitTaskId');
         },
       );
 
@@ -632,7 +737,7 @@ describe('promptSuggestionService', () => {
         expect(external).not.toHaveBeenCalled();
         expect(s.cron).not.toHaveBeenCalled();
         expect(inference).toHaveBeenCalledOnce();
-        expect(inference.mock.calls[0][0].prompt.toolChoice).toBe('none');
+        expect(inference.mock.calls[0][0].prompt.toolChoice).toBeUndefined();
         expect(PREDICTION_FORK_REQUEST in inference.mock.calls[0][0]).toBe(
           true,
         );
@@ -843,12 +948,12 @@ describe('promptSuggestionService', () => {
       ['agent', 'request'],
       ['code_review', 'request'],
     ])(
-      'uses fixed fork suggestion business type with %s from %s',
+      'keeps parent billing attribution for %s from %s',
       async (type, source) => {
         const s = setupFork();
         const business = {
           version: '1',
-          product: 'app',
+          product: 'app' as const,
           id: 'parent-business',
           type,
           model_key: 'parent-model',
@@ -863,7 +968,10 @@ describe('promptSuggestionService', () => {
 
         const result = await service.tryGenerate({
           ...s.request,
-          businessInfo: business,
+          businessInfo:
+            source === 'turn'
+              ? { ...business, type: 'fallback-business-type' }
+              : business,
         });
 
         expect(result?.suggestion).toBe('run the tests');
@@ -872,10 +980,9 @@ describe('promptSuggestionService', () => {
           qoder: {
             business: {
               ...business,
-              type: 'prompt_suggestion',
               sub_task: 'prompt_suggestion',
             },
-            taskRouting: turn.taskRouting,
+            taskRouting: { ...turn.taskRouting, internalAuxiliary: true },
           },
         });
         expect(s.snapshot).toEqual(snapshot);
@@ -903,8 +1010,9 @@ describe('promptSuggestionService', () => {
       expect(s.snapshot).toEqual(parent);
       const req = inference.mock.calls[0][0];
       expect(PREDICTION_FORK_REQUEST in req).toBe(true);
+      expect(req.prompt.toolChoice).toBeUndefined();
       expect(req).toMatchObject({
-        prompt: { tools: parent.toolSchemas, toolChoice: 'none' },
+        prompt: { tools: parent.toolSchemas },
         qoder: {
           identity: {
             sessionId: s.request.sessionId,
@@ -913,7 +1021,7 @@ describe('promptSuggestionService', () => {
             requestId: expect.any(String),
           },
           business: { id: 'parent-business', sub_task: 'prompt_suggestion' },
-          taskRouting: undefined,
+          taskRouting: { internalAuxiliary: true },
           customContext: { host: 'sdk' },
         },
         resolution: {
@@ -934,6 +1042,9 @@ describe('promptSuggestionService', () => {
           'Predict the single message this user is most likely to type next',
         ),
       });
+      expect(req.prompt.messages.at(-1)?.content).toContain(
+        'Do not call any tools; output plain text only.',
+      );
     });
 
     it.each(['shared', 'legacy'] as const)(
@@ -942,6 +1053,7 @@ describe('promptSuggestionService', () => {
         const { request } = setupFork(mode);
         const question = 'Which regression test covers the adapter?';
         generateContent.mockResolvedValueOnce(question);
+
         const result = await service.tryGenerate(request);
         expect(result?.suggestion).toBe(
           mode === 'shared' ? question : undefined,
@@ -950,14 +1062,36 @@ describe('promptSuggestionService', () => {
         expect(PREDICTION_FORK_REQUEST in inference.mock.calls[0][0]).toBe(
           true,
         );
+
       },
     );
 
-    it('uses the legacy host prompt on fork and does not redeliver it after switching to shared rules', async () => {
+    it.each([
+      ['“1.帮我找一套更好的回归用例”', '帮我找一套更好的回归用例'],
+      [
+        "•'Review why the perfect-square check isn't passing'",
+        "Review why the perfect-square check isn't passing",
+      ],
+      ['‘1.テストを実行’', 'テストを実行'],
+      ['1.테스트 실행', '테스트 실행'],
+      ['1. "- run the tests"', 'run the tests'],
+      ['- “1. 帮我跑测试”', '帮我跑测试'],
+      ['1) “帮我跑测试”', '帮我跑测试'],
+    ])('normalizes single-line fork output: %j', async (output, expected) => {
+      const { request } = setupFork();
+      generateContent.mockResolvedValueOnce(output);
+
+      const result = await service.tryGenerate(request);
+
+      expect(result?.suggestion).toBe(expected);
+    });
+
+    it('includes the legacy host prompt and append on fork and does not redeliver after switching to shared rules', async () => {
       const s = setupFork('legacy');
       const request = {
         ...s.request,
         systemPromptOverride: 'Legacy host rules',
+        promptSuggestionAppend: hostAppend,
       };
       expect((await service.tryGenerate(request))?.suggestion).toBe(
         'run the tests',
@@ -966,8 +1100,13 @@ describe('promptSuggestionService', () => {
       expect(PREDICTION_FORK_REQUEST in req).toBe(true);
       expect(req.prompt.messages.at(-1)).toMatchObject({
         role: 'user',
-        content: 'Legacy host rules',
+        content: expect.stringContaining(
+          'Legacy host rules\n\nSuggest a next step in the workspace.',
+        ),
       });
+      expect(req.prompt.messages.at(-1)?.content).toContain(
+        'Do not call any tools; output plain text only.',
+      );
       expect(req.resolution.config.context?.maxOutputTokens).toBe(64);
       updateGate({ enabled: true, mode: 'shared', forkEnabled: true });
       expect(await service.tryGenerate(request)).toBeNull();
@@ -986,6 +1125,7 @@ describe('promptSuggestionService', () => {
       'discards %s and shares the empty result without a second inference',
       async (kind) => {
         const s = setupFork();
+
         inference.mockImplementationOnce(async () => {
           if (kind === 'transport_error') throw new Error('stream failed');
           const result = response(
@@ -1017,10 +1157,18 @@ describe('promptSuggestionService', () => {
           };
           return { ...result, completed: Promise.resolve<ModelMessage>(final) };
         });
-        expect(await service.tryGenerate(s.request)).toBeNull();
+        expect(
+          await Promise.all([
+            service.tryGenerate(s.request),
+            service.tryGenerate(s.request),
+          ]),
+        ).toEqual([null, null]);
         expect(await service.tryGenerate(s.request)).toBeNull();
         expect(inference).toHaveBeenCalledOnce();
         expect(s.cron).not.toHaveBeenCalled();
+        if (kind === 'NO_SUGGESTION') {
+
+        }
       },
     );
 
@@ -1096,12 +1244,15 @@ describe('promptSuggestionService', () => {
 
     it('attributes provider credits to the parent session exactly once, even for a filtered result', async () => {
       const s = setupFork();
+
       try {
         clearSessionCredits(s.request.sessionId);
+        let requestId: string | undefined;
         inference.mockImplementationOnce(async (request) => {
           const { qoder } = request as ModelStreamRequest & {
             qoder: { identity: { requestId: string; sessionId: string } };
           };
+          requestId = qoder.identity.requestId;
           recordCompletedRequest({
             ...qoder.identity,
             model: request.resolution.model.key,
@@ -1122,17 +1273,25 @@ describe('promptSuggestionService', () => {
           getSessionCreditsSnapshot(s.request.sessionId).totalCredits,
         ).toBe(1.25);
         expect(inference).toHaveBeenCalledOnce();
+        expect(requestId).toEqual(expect.any(String));
       } finally {
         clearSessionCredits(s.request.sessionId);
       }
     });
 
     it.each(['failed', 'cancelled'] as const)(
-      'shares one %s prediction attempt between concurrent callers',
+      'reports one %s prediction attempt with its request ID',
       async (status) => {
         const s = setupFork();
         const controller = new AbortController();
-        inference.mockImplementationOnce(async () => {
+
+        let requestId: string | undefined;
+        inference.mockImplementationOnce(async (request) => {
+          requestId = (
+            request as ModelStreamRequest & {
+              qoder: { identity: { requestId: string } };
+            }
+          ).qoder.identity.requestId;
           if (status === 'cancelled') controller.abort();
           throw new Error('Transport interrupted');
         });
@@ -1147,6 +1306,7 @@ describe('promptSuggestionService', () => {
         await vi.waitFor(() => expect(inference).toHaveBeenCalledOnce());
         expect(await service.tryGenerate(s.request)).toBeNull();
         expect(inference).toHaveBeenCalledOnce();
+        expect(requestId).toEqual(expect.any(String));
       },
     );
 
@@ -1205,6 +1365,7 @@ describe('promptSuggestionService', () => {
 
     it('honors model policy and skips over-budget prompts before inference', async () => {
       const s = setupFork();
+
       const policyService = new PromptSuggestionService(config, async () => ({
         model: 'different',
       }));
@@ -1217,6 +1378,7 @@ describe('promptSuggestionService', () => {
       };
       expect(await service.tryGenerate(other.request)).toBeNull();
       expect(inference).not.toHaveBeenCalled();
+
     });
   });
 
@@ -1861,7 +2023,7 @@ describe('promptSuggestionService', () => {
       const business = {
         version: '1',
         id: 'parent-turn',
-        product: 'app',
+        product: 'app' as const,
         type,
         model_key: 'auto',
       };
@@ -1894,6 +2056,7 @@ describe('promptSuggestionService', () => {
   );
 
   it('cancels a pending provider response when the caller aborts', async () => {
+
     const controller = new AbortController();
     let requestSignal: AbortSignal | undefined;
     inference.mockImplementationOnce(async (request) => {
@@ -1921,6 +2084,7 @@ describe('promptSuggestionService', () => {
     expect(inference).toHaveBeenCalledTimes(1);
     expect(requestSignal?.aborted).toBe(true);
     expect(requestSignal?.reason).toBe(controller.signal.reason);
+
   });
 
   it('skips policy lookup and inference when QCS disables suggestions', async () => {
@@ -2055,6 +2219,7 @@ describe('promptSuggestionService', () => {
   });
 
   it('releases the rollout listener on success and failure', async () => {
+
     const params = {
       messages: [assistantMessage('a1')],
       sessionId: 'session-1',
@@ -2065,6 +2230,7 @@ describe('promptSuggestionService', () => {
     inference.mockRejectedValueOnce(new Error('provider failed'));
     expect(await service.tryGenerate(params)).toBeNull();
     expect(gateListeners.size).toBe(0);
+
   });
 
   describe('shared recommendation rules', () => {
@@ -2078,6 +2244,75 @@ describe('promptSuggestionService', () => {
     };
 
     beforeEach(() => updateGate({ enabled: true, mode: 'shared' }));
+
+    it.each([
+      ['legacy', '/catalog Review'],
+      ['shared', '/workspace/file.md done'],
+    ] as const)(
+      'appends host text to the %s prompt and skips invalid command suggestions',
+      async (mode, output) => {
+        updateGate({ enabled: true, mode });
+        generateContent.mockResolvedValueOnce(
+          [
+            '1. - “/ppt done”',
+            '/ppt done”',
+            '/office-excel:excel NO_SUGGESTION',
+            '/draft looks good',
+            `/draft ${'文'.repeat(234)}`,
+            output,
+          ].join('\n'),
+        );
+
+        expect(
+          await service.tryGenerate({
+            ...params,
+            promptSuggestionAppend: hostAppend,
+          }),
+        ).toMatchObject({ suggestion: output });
+
+        const [instruction] = generateContent.mock.calls[0][0].prompt.messages;
+        expect(instruction.content).toMatch(
+          /\n\nSuggest a next step in the workspace\.$/u,
+        );
+      },
+    );
+
+    it.each([
+      { output: '\n \t\n', reason: 'empty', filterReasons: undefined },
+      {
+        output: 'NO_SUGGESTION\nNO_SUGGESTION',
+        reason: 'no_suggestion',
+        filterReasons: undefined,
+      },
+      {
+        output: 'NO_SUGGESTION\nlooks good\nNO_SUGGESTION\nLet me check the config',
+        reason: 'all_candidates_filtered',
+        filterReasons: ['no_suggestion', 'evaluative', 'assistant_voice'],
+      },
+      {
+        output: '/ppt NO_SUGGESTION',
+        reason: 'no_suggestion',
+        filterReasons: undefined,
+        promptSuggestionAppend: hostAppend,
+      },
+      {
+        output: '/ppt done',
+        reason: 'done',
+        filterReasons: undefined,
+        promptSuggestionAppend: '',
+      },
+    ] as const)(
+      'reports one no_suggestion action for standalone output resolved as $reason',
+      async ({ output, reason, filterReasons, ...requestOptions }) => {
+        generateContent.mockResolvedValueOnce(output);
+
+        expect(
+          await service.tryGenerate({ ...params, ...requestOptions }),
+        ).toBeNull();
+        expect(inference).toHaveBeenCalledOnce();
+
+      },
+    );
 
     it('uses identical shared rules for SDK and TUI without accepting legacy overrides', async () => {
       await service.tryGenerate(params);
@@ -2134,11 +2369,19 @@ describe('promptSuggestionService', () => {
       expect(sdkPrompt.content).not.toContain('- Questions');
     });
 
+    it('keeps an ordinary slash suggestion without host instructions', async () => {
+      const suggestion = '/catalog Organize these files';
+      generateContent.mockResolvedValueOnce(suggestion);
+      await expect(service.tryGenerate(params)).resolves.toMatchObject({
+        suggestion,
+      });
+    });
+
     it('changes only the recommendation output budget, not model, summary or attribution', async () => {
       const business = {
         version: '1',
         id: 'parent-turn',
-        product: 'app',
+        product: 'app' as const,
         type: 'analysis',
         model_key: 'auto',
       };
@@ -2172,32 +2415,20 @@ describe('promptSuggestionService', () => {
       expect(business).not.toHaveProperty('sub_task');
     });
 
-    it('cleans candidates and returns only the first valid message', async () => {
-      generateContent.mockResolvedValueOnce(
-        [
-          'NO_SUGGESTION',
-          '1. "比较两种灰度方案的风险，但先不要修改代码"',
-          '- 比较两种灰度方案的风险，但先不要修改代码',
-          'NO_SUGGESTION',
-          '2. 哪种方案更容易回滚？',
-          '哪种方案更容易回滚？',
-          '3. 列出客户端和云端各自的验证范围',
-          '4. 检查现有配置解析逻辑',
-        ].join('\n'),
-      );
-      expect(await service.tryGenerate(params)).toMatchObject({
-        type: 'prompt_suggestion',
-        session_id: 'session-1',
-        suggestion: '比较两种灰度方案的风险，但先不要修改代码',
-        uuid: expect.any(String),
-      });
-    });
-
-    it.each(['NO_SUGGESTION', '\n  \n', 'looks good\nLet me check the config'])(
-      'returns no candidate for unusable output: %j',
+    it.each([
+      "'yes' or 'no'",
+      '“继续”还是“回滚”',
+      '‘继续’还是‘回滚’',
+      "2.1 release notes: Review the test named 'smoke'",
+      '-O2 flags need regression coverage',
+    ])(
+      'preserves formatting that belongs to the suggestion: %j',
       async (text) => {
         generateContent.mockResolvedValueOnce(text);
-        expect(await service.tryGenerate(params)).toBeNull();
+
+        expect(await service.tryGenerate(params)).toMatchObject({
+          suggestion: text,
+        });
       },
     );
 
@@ -2212,23 +2443,25 @@ describe('promptSuggestionService', () => {
     });
 
     it.each(['legacy', 'shared'] as const)(
-      'returns at most one cleaned suggestion in %s mode even when the model produces alternatives',
+      'returns only the first valid, cleaned candidate in %s mode',
       async (mode) => {
         updateGate({ enabled: true, mode });
+
         generateContent.mockResolvedValueOnce(
           [
-            'looks good',
-            '1. "compare rollout risks without changing code"',
-            '- compare rollout risks without changing code',
+            'NO_SUGGESTION',
+            '- ‘ ’',
+            '1. "- compare rollout risks without changing code"',
             '2. run the tests',
-            '3. check the configuration',
-          ].join('\n'),
+          ].join('\r\n'),
         );
-        const result = await service.tryGenerate(params);
-        expect(result).toMatchObject({
+        expect(await service.tryGenerate(params)).toMatchObject({
+          type: 'prompt_suggestion',
+          session_id: params.sessionId,
           suggestion: 'compare rollout risks without changing code',
+          uuid: expect.any(String),
         });
-        expect(result?.suggestion).not.toContain('\n');
+
       },
     );
 
@@ -2314,6 +2547,9 @@ describe('promptSuggestionService', () => {
       'check a b c d e f g h i j k l m n o p q r s t',
       'what caused the configuration mismatch?',
       '为什么热更新后旧请求仍然返回了推荐？',
+      '回头我该怎么定位这个问题？',
+      'nicegreat',
+      '嗯',
       '检查'.repeat(120),
       '\u{20000}'.repeat(161),
       '\u{20000}'.repeat(240),
@@ -2369,4 +2605,44 @@ describe('promptSuggestionService', () => {
     expect(shouldFilterSuggestion('跑一下 test.py')).toBe(false);
     expect(shouldFilterSuggestion('run test.py')).toBe(false);
   });
+
+  it.each([
+    ['那就先补一组失败用例', false],
+    ['待会帮我跑回归测试', false],
+    ['Thanks, please run the tests', false],
+    ['好的，帮我跑测试', false],
+    ['great, now add tests', false],
+    ['ok run the linter', false],
+    ['ok', false],
+    ['okay', false],
+    ['就这样', false],
+    ['回头我这里的测试也帮我跑一下', false],
+    ['等下我的改动也帮我看一下', false],
+    ['thank you very much', true],
+    ['perfect, thanks', true],
+    ['好的，谢谢', true],
+    ['谢谢你', true],
+    ['挺好的', true],
+    ['可以了，谢谢', true],
+    ['好的，就这样吧', true],
+    ['嗯，好的', true],
+    ['ok, thanks', true],
+    ['thanks, that works', true],
+    ['thank you so much', true],
+    ['nice work', true],
+    ['好的好的。', true],
+    ['很好，就这样', true],
+    ['那就这样', true],
+    ['回头再说', true],
+    ['那就待会儿我先回去', true],
+    ['回头我再看看', true],
+    ['等下我自己试试', true],
+    ['一会儿我看看', true],
+  ])(
+    'distinguishes task requests from pleasantries, sign-offs and self-actions: %j',
+    (text, filtered) => {
+      expect(shouldFilterSuggestion(text, 'legacy')).toBe(filtered);
+      expect(shouldFilterSuggestion(text, 'shared')).toBe(filtered);
+    },
+  );
 });

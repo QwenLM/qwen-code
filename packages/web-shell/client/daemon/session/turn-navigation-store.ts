@@ -8,20 +8,29 @@ import type {
   DaemonEvent,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
+  DaemonSessionTurnChapter,
   DaemonSessionTurnIndexEntry,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import {
-  WEB_SHELL_HISTORY_PAGE_SIZE,
   WEB_SHELL_HISTORICAL_MAX_BYTES,
   WEB_SHELL_HISTORICAL_MAX_PAGES,
+  WEB_SHELL_NAVIGATION_PAGE_SIZE,
   WEB_SHELL_TURN_INDEX_MAX_BYTES,
   WEB_SHELL_TURN_INDEX_MAX_PAGES,
   WEB_SHELL_TURN_INDEX_PAGE_SIZE,
 } from '../../constants/sessions.js';
 import { extractHttpStatus } from './httpErrors.js';
+import {
+  createConversationSearchSnippet,
+  type ConversationSearchMatch,
+} from '../../utils/conversation-search-snippet.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
+import { isTimelineDividerAssistantBlock } from '../../utils/timeline-dividers.js';
 import {
   HistoricalTranscriptPageTooLargeError,
   HistoricalTranscriptWindowFullError,
@@ -40,7 +49,28 @@ class TurnIndexPageTooLargeError extends Error {
   }
 }
 
-export interface ConversationSearchHit {
+const REPLAY_PASSIVE_EVENT_TYPES = new Set([
+  'connected',
+  'heartbeat',
+  'ping',
+  'session_snapshot',
+  // Raw stream spellings: the provider forwards `event.type` straight from
+  // `activeSession.events()`; the `session.*` forms only exist after UI
+  // normalization and never reach this classifier.
+  'artifact_changed',
+  'source_changed',
+  'sub_session_task_changed',
+  'model_switched',
+  'permission_request',
+  'permission_resolved',
+]);
+
+export {
+  createConversationSearchSnippet,
+  type ConversationSearchMatch,
+} from '../../utils/conversation-search-snippet.js';
+
+export interface ConversationSearchHit extends ConversationSearchMatch {
   sessionId: string;
   snapshot: string;
   revision: number;
@@ -49,9 +79,6 @@ export interface ConversationSearchHit {
   turnId: string;
   turnOrdinal: number;
   role: 'user' | 'assistant';
-  snippet: string;
-  matchStart: number;
-  matchEnd: number;
 }
 
 export interface ConversationSearchResult {
@@ -65,21 +92,6 @@ export interface ConversationSearchResult {
 export interface ConversationSearchOptions extends HistoryViewportRequest {
   onProgress?: (result: ConversationSearchResult) => void;
   stopAfterMessages?: number;
-}
-
-export function createConversationSearchSnippet(text: string, query: string) {
-  if (!query) return undefined;
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(escaped, 'iu').exec(text);
-  if (!match) return undefined;
-  const start = Math.max(0, match.index - 60);
-  const prefix = start > 0 ? '…' : '';
-  const end = Math.min(text.length, match.index + match[0].length + 140);
-  return {
-    snippet: prefix + text.slice(start, end) + (end < text.length ? '…' : ''),
-    matchStart: prefix.length + match.index - start,
-    matchEnd: prefix.length + match.index - start + match[0].length,
-  };
 }
 
 export interface DaemonTurnIndexPage {
@@ -120,12 +132,21 @@ export interface DaemonTurnNavigationError {
   ordinal?: number;
 }
 
+export interface DaemonTurnBookmarkFallback {
+  ordinal?: number;
+  label?: string;
+  timestamp?: string;
+}
+
 export interface DaemonTurnNavigationSnapshot {
   sessionId?: string;
   mode: 'legacy' | 'loading' | 'ready' | 'degraded';
   fallbackReason?: 'unsupported' | 'too_large' | 'initial_error';
   totalTurns: number;
   effectiveTurnCount: number;
+  chapters?: readonly DaemonSessionTurnChapter[];
+  bookmarksSupported: boolean;
+  bookmarks: readonly DaemonSessionTurnBookmark[];
   indexPages: ReadonlyMap<number, DaemonTurnIndexPage>;
   provisionalTurns: readonly DaemonProvisionalTurn[];
   historicalPages: ReadonlyMap<string, HistoricalTranscriptPage>;
@@ -137,9 +158,18 @@ export interface DaemonTurnNavigationSnapshot {
 
 export interface DaemonTurnNavigationClient {
   owner: object;
+  chapterTimeZone?: string;
   getTurnIndexPage(
     options: DaemonSessionTurnIndexPageOptions,
   ): Promise<DaemonSessionTurnIndexPage>;
+  getChapterTitle?(
+    firstTurnId: string,
+    lastTurnId: string,
+  ): Promise<string | null>;
+  addTurnBookmark?(turnId: string): Promise<DaemonSessionTurnBookmarksResult>;
+  removeTurnBookmark?(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult>;
   getTranscriptPage(
     options: DaemonSessionTranscriptPageOptions,
   ): Promise<DaemonSessionTranscriptPage>;
@@ -154,6 +184,11 @@ export interface DaemonTurnNavigationSession {
   sessionId?: string;
   supported: boolean;
   client?: DaemonTurnNavigationClient;
+  /**
+   * When true (freshly created empty session), initialize an empty index
+   * locally instead of issuing an initial `GET /session/:id/turn-index`.
+   */
+  skipInitialRefresh?: boolean;
 }
 
 export interface DaemonPromptAdmission {
@@ -169,13 +204,21 @@ export interface DaemonTurnNavigationStore {
   observeLiveBlocks(blocks: readonly DaemonTranscriptBlock[]): void;
   recordPromptAdmitted(admission: DaemonPromptAdmission): void;
   recordPromptRemoved(promptId: string): void;
-  handleSessionEvent(type: string): void;
+  handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void;
   loadOrdinal(ordinal: number): Promise<void>;
   locateOrdinal(ordinal: number): Promise<DaemonTurnLocation>;
   refreshHead(): Promise<void>;
   loadOlder(rangeId: string): Promise<void>;
   loadNewer(rangeId: string): Promise<void>;
   retry(): Promise<void>;
+  toggleBookmark(
+    turnId: string,
+    fallback?: DaemonTurnBookmarkFallback,
+  ): Promise<boolean>;
 }
 
 export interface DaemonHistoryViewportSnapshot {
@@ -211,6 +254,10 @@ export interface DaemonHistoryNavigationStore
     releaseAnchor: () => void,
   ): Promise<DaemonTurnLocation>;
   getViewportSnapshot(): DaemonHistoryViewportSnapshot;
+  getChapterTitle(
+    firstTurnId: string,
+    lastTurnId: string,
+  ): Promise<string | null>;
   captureLiveBoundary(): LiveHistoryBoundary;
   hasLiveOverlap(rangeId: string): boolean;
   openBeforeLive(
@@ -241,11 +288,14 @@ export interface LiveHistoryBoundary extends HistoryViewportRequest {
 }
 
 const EMPTY_MAP = new Map<never, never>();
+const EMPTY_BOOKMARKS: readonly DaemonSessionTurnBookmark[] = Object.freeze([]);
 const EMPTY_SNAPSHOT: DaemonTurnNavigationSnapshot = Object.freeze({
   mode: 'legacy',
   fallbackReason: 'unsupported',
   totalTurns: 0,
   effectiveTurnCount: 0,
+  bookmarksSupported: false,
+  bookmarks: EMPTY_BOOKMARKS,
   indexPages: EMPTY_MAP,
   provisionalTurns: Object.freeze([]),
   historicalPages: EMPTY_MAP,
@@ -269,6 +319,7 @@ export function createDaemonTurnNavigationStore(
   let client: DaemonTurnNavigationClient | undefined;
   let clientOwner: object | undefined;
   let clientWasConnected = false;
+  let skippedInitialRefresh = false;
   let sessionEpoch = 0;
   let chainEpoch = 0;
   let selectionGeneration = 0;
@@ -287,7 +338,17 @@ export function createDaemonTurnNavigationStore(
   let ownerRevision = 0;
   let headDirty = false;
   let headRetryPending = false;
+  let initialHeadCoversReplay = false;
+  const preConfigureReplayOwners = new WeakSet<object>();
   let tooLarge = false;
+  let bookmarksSupported = false;
+  let serverBookmarks: readonly DaemonSessionTurnBookmark[] = EMPTY_BOOKMARKS;
+  let bookmarkMutationEpoch = 0;
+  const pendingBookmarks = new Map<
+    string,
+    { desired: boolean; fallback?: DaemonSessionTurnBookmark }
+  >();
+  const bookmarkFlights = new Map<string, Promise<void>>();
   let pageTable = createPageTable();
   let viewportSnapshot: DaemonHistoryViewportSnapshot = Object.freeze({
     revision: 0,
@@ -315,6 +376,36 @@ export function createDaemonTurnNavigationStore(
 
   function isCurrentClient(candidate: DaemonTurnNavigationClient): boolean {
     return client?.owner === candidate.owner;
+  }
+
+  function clientSupportsBookmarkMutation(
+    candidate: DaemonTurnNavigationClient | undefined,
+  ): boolean {
+    return Boolean(candidate?.addTurnBookmark && candidate?.removeTurnBookmark);
+  }
+
+  function computeBookmarks(): readonly DaemonSessionTurnBookmark[] {
+    if (pendingBookmarks.size === 0) return serverBookmarks;
+    const byTurnId = new Map<string, DaemonSessionTurnBookmark>();
+    for (const item of serverBookmarks) {
+      byTurnId.set(item.turnId, item);
+    }
+    for (const [turnId, pending] of pendingBookmarks) {
+      if (pending.desired) {
+        if (!byTurnId.has(turnId) && pending.fallback) {
+          byTurnId.set(turnId, pending.fallback);
+        }
+      } else {
+        byTurnId.delete(turnId);
+      }
+    }
+    return Object.freeze(
+      [...byTurnId.values()].sort(
+        (left, right) =>
+          left.ordinal - right.ordinal ||
+          left.turnId.localeCompare(right.turnId),
+      ),
+    );
   }
 
   function publish(update: Partial<DaemonTurnNavigationSnapshot> = {}): void {
@@ -414,6 +505,7 @@ export function createDaemonTurnNavigationStore(
     client = undefined;
     clientOwner = undefined;
     clientWasConnected = false;
+    skippedInitialRefresh = false;
     pages = new Map();
     provisionals = [];
     removedPromptIds.clear();
@@ -425,7 +517,12 @@ export function createDaemonTurnNavigationStore(
     headRequest = undefined;
     headDirty = false;
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     tooLarge = false;
+    bookmarksSupported = false;
+    serverBookmarks = EMPTY_BOOKMARKS;
+    pendingBookmarks.clear();
+    bookmarkFlights.clear();
     pageTable = createPageTable();
     snapshot = Object.freeze({
       ...EMPTY_SNAPSHOT,
@@ -441,12 +538,14 @@ export function createDaemonTurnNavigationStore(
     removedPromptIds.clear();
     livePromptAliases = new Map();
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     pageTable.reset();
     syncLiveRecordIds();
     snapshot = Object.freeze({
       ...snapshot,
       totalTurns: 0,
       effectiveTurnCount: 0,
+      chapters: undefined,
       indexPages: new Map(),
       historicalPages: new Map(),
       historicalRanges: Object.freeze([]),
@@ -471,10 +570,13 @@ export function createDaemonTurnNavigationStore(
         selectionGeneration += 1;
         headRequest = undefined;
         headDirty = false;
+        pendingBookmarks.clear();
+        bookmarkFlights.clear();
       }
       client = undefined;
       clientOwner = undefined;
       clientWasConnected = false;
+      initialHeadCoversReplay = false;
       provisionals = [];
       removedPromptIds.clear();
       livePromptAliases = new Map();
@@ -484,12 +586,18 @@ export function createDaemonTurnNavigationStore(
         sessionChanged
       ) {
         pages = new Map();
+        bookmarksSupported = false;
+        serverBookmarks = EMPTY_BOOKMARKS;
+        pendingBookmarks.clear();
+        bookmarkFlights.clear();
         pageTable.reset();
         pageTable.setLiveRecordIds(liveRecordIds);
         publish({
           mode: 'legacy',
           fallbackReason: 'unsupported',
           totalTurns: 0,
+          bookmarksSupported: false,
+          bookmarks: EMPTY_BOOKMARKS,
           selected: undefined,
           error: undefined,
         });
@@ -514,20 +622,25 @@ export function createDaemonTurnNavigationStore(
     if (!next.client) {
       const disconnected = client !== undefined;
       let releasedBoundary = false;
+      const clearedPendingBookmarks = pendingBookmarks.size > 0;
       if (client) {
         sessionEpoch += 1;
         selectionGeneration += 1;
         headRequest = undefined;
         headDirty = false;
         releasedBoundary = pageTable.releaseLoadingBoundaries();
+        pendingBookmarks.clear();
+        bookmarkFlights.clear();
       }
       client = undefined;
       clientWasConnected = false;
+      initialHeadCoversReplay = false;
       if (
         sessionChanged ||
         disconnected ||
         releasedBoundary ||
-        snapshot.selected?.status === 'loading'
+        snapshot.selected?.status === 'loading' ||
+        clearedPendingBookmarks
       ) {
         publish({
           ...(sessionChanged
@@ -537,6 +650,7 @@ export function createDaemonTurnNavigationStore(
                 totalTurns: 0,
               }
             : {}),
+          ...(clearedPendingBookmarks ? { bookmarks: computeBookmarks() } : {}),
           selected: undefined,
           error: undefined,
         });
@@ -550,21 +664,52 @@ export function createDaemonTurnNavigationStore(
       selectionGeneration += 1;
       headRequest = undefined;
       headDirty = false;
-      if (
+      const clearedPendingBookmarks = pendingBookmarks.size > 0;
+      pendingBookmarks.clear();
+      bookmarkFlights.clear();
+      const releaseSelection =
         pageTable.releaseLoadingBoundaries() ||
-        snapshot.selected?.status === 'loading'
-      ) {
-        publish({ selected: undefined, error: undefined });
+        snapshot.selected?.status === 'loading';
+      if (releaseSelection || clearedPendingBookmarks) {
+        publish({
+          ...(releaseSelection
+            ? { selected: undefined, error: undefined }
+            : {}),
+          ...(clearedPendingBookmarks ? { bookmarks: computeBookmarks() } : {}),
+        });
       }
     }
     const shouldRefresh = ownerChanged || !clientWasConnected;
     client = next.client;
     clientOwner = next.client.owner;
     clientWasConnected = true;
+    if (next.skipInitialRefresh === true) {
+      if (shouldRefresh) {
+        skippedInitialRefresh = true;
+        initialHeadCoversReplay = false;
+        publish({
+          mode: 'ready',
+          fallbackReason: undefined,
+          totalTurns: 0,
+          error: undefined,
+        });
+      }
+      return;
+    }
+    const resumeSkippedRefresh = skippedInitialRefresh && pages.size === 0;
+    skippedInitialRefresh = false;
     if (shouldRefresh) publish();
-    if (!shouldRefresh || snapshot.fallbackReason === 'too_large') return;
+    if (
+      (!shouldRefresh && !resumeSkippedRefresh) ||
+      snapshot.fallbackReason === 'too_large'
+    ) {
+      return;
+    }
     if (pages.size === 0)
       publish({ mode: 'loading', fallbackReason: undefined });
+    const replayAlreadySeen = preConfigureReplayOwners.has(next.client.owner);
+    preConfigureReplayOwners.delete(next.client.owner);
+    initialHeadCoversReplay = shouldRefresh && !replayAlreadySeen;
     void refreshHead();
   }
 
@@ -638,6 +783,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function recordPromptAdmitted(admission: DaemonPromptAdmission): void {
+    initialHeadCoversReplay = false;
     if (removedPromptIds.has(admission.promptId)) return;
     const blockId =
       admission.blockId ?? liveBlockIdByPromptId.get(admission.promptId);
@@ -689,6 +835,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function recordPromptRemoved(promptId: string): void {
+    initialHeadCoversReplay = false;
     if (snapshot.mode === 'legacy') return;
     removedPromptIds.add(promptId);
     while (removedPromptIds.size > WEB_SHELL_TURN_INDEX_PAGE_SIZE) {
@@ -700,12 +847,60 @@ export function createDaemonTurnNavigationStore(
     publish();
   }
 
-  function handleSessionEvent(type: string): void {
-    if (
+  function handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void {
+    const isReplaying = options?.replaying === true;
+    if (eventOwner !== undefined && (!client || eventOwner !== clientOwner)) {
+      if (isReplaying) {
+        return;
+      }
+      if (
+        type === 'replay_complete' ||
+        type === 'session.replay_complete' ||
+        !REPLAY_PASSIVE_EVENT_TYPES.has(type)
+      ) {
+        preConfigureReplayOwners.add(eventOwner);
+      }
+      return;
+    }
+    const isDestructive =
       type === 'session_rewound' ||
       type === 'session.rewound' ||
-      type === 'session_messages_deleted'
-    ) {
+      type === 'session_messages_deleted';
+    if (isReplaying) {
+      if (isDestructive) {
+        // Always invalidate — even while the initial head read is still in
+        // flight with no cached pages yet — so a stale response cannot land
+        // after a replayed rewind/delete and replay_complete refreshes once.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+        liveLocations = new Map();
+        livePromptAliases = new Map();
+        liveRecordIds = new Set();
+        liveBlockIdByPromptId = new Map();
+        lastLiveBlocks = undefined;
+        resetChain();
+        if (tooLarge) {
+          publish({ mode: 'legacy', fallbackReason: 'too_large' });
+        } else {
+          publish({ mode: client ? 'loading' : snapshot.mode });
+        }
+        return;
+      }
+      if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+        // SSE replay starts after the snapshot's lastEventId, so index-mutating
+        // frames arriving after the initial head read began can be newer than
+        // that read; clear coverage so replay_complete runs one unified refresh.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+      }
+      return;
+    }
+    if (isDestructive) {
+      initialHeadCoversReplay = false;
       liveLocations = new Map();
       livePromptAliases = new Map();
       liveRecordIds = new Set();
@@ -720,13 +915,24 @@ export function createDaemonTurnNavigationStore(
       void refreshHead();
       return;
     }
-    if (
-      type === 'turn_complete' ||
-      type === 'turn_error' ||
-      type === 'replay_complete' ||
-      type === 'session.replay_complete'
-    ) {
+    if (type === 'turn_complete' || type === 'turn_error') {
+      initialHeadCoversReplay = false;
+      skippedInitialRefresh = false;
       void refreshHead();
+      return;
+    }
+    if (type === 'replay_complete' || type === 'session.replay_complete') {
+      if (skippedInitialRefresh) return;
+      if (initialHeadCoversReplay && !headRetryPending) {
+        initialHeadCoversReplay = false;
+        return;
+      }
+      initialHeadCoversReplay = false;
+      void refreshHead();
+      return;
+    }
+    if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+      initialHeadCoversReplay = false;
     }
   }
 
@@ -743,10 +949,15 @@ export function createDaemonTurnNavigationStore(
         if (!activeClient) return;
         const capturedSession = sessionEpoch;
         const capturedChain = chainEpoch;
+        const capturedBookmarkEpoch = bookmarkMutationEpoch;
         const readGeneration = ++headReadGeneration;
         try {
           const response = await activeClient.getTurnIndexPage({
             limit: indexPageSize,
+            chapterTimeZone: activeClient.chapterTimeZone,
+            ...(clientSupportsBookmarkMutation(activeClient)
+              ? { includeBookmarks: true }
+              : {}),
           });
           if (
             capturedSession !== sessionEpoch ||
@@ -756,7 +967,7 @@ export function createDaemonTurnNavigationStore(
           ) {
             return;
           }
-          admitHead(response);
+          admitHead(response, capturedBookmarkEpoch);
         } catch (error) {
           if (
             capturedSession !== sessionEpoch ||
@@ -871,10 +1082,13 @@ export function createDaemonTurnNavigationStore(
     const activeSessionId = sessionId;
     if (!activeClient || !activeSessionId || snapshot.mode === 'legacy')
       return result;
-    const remainingLive = new Set(
-      (lastLiveBlocks ?? []).filter(
-        (block) => block.kind === 'user' || block.kind === 'assistant',
-      ),
+    const isConversationMessageBlock = (
+      block: DaemonTranscriptBlock,
+    ): block is DaemonTranscriptBlock & { kind: 'user' | 'assistant' } =>
+      block.kind === 'user' ||
+      (block.kind === 'assistant' && !isTimelineDividerAssistantBlock(block));
+    const remainingLive = new Set<DaemonTranscriptBlock>(
+      (lastLiveBlocks ?? []).filter(isConversationMessageBlock),
     );
     const liveByRecord = new Map<string, DaemonTranscriptBlock[]>();
     const liveByBlockId = new Map(
@@ -936,7 +1150,7 @@ export function createDaemonTurnNavigationStore(
     let page = await activeClient.getTranscriptPage({
       atRecordId: nextTurn.turnId,
       snapshot: searchSnapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let lastRecordId: string | undefined;
     let lastMatchedRecordId: string | undefined;
@@ -975,11 +1189,7 @@ export function createDaemonTurnNavigationStore(
         check();
         const ids = block.sourceRecordIds ?? [];
         const messageTurn = ids.map((id) => recordTurns.get(id)).find(Boolean);
-        if (
-          (block.kind !== 'user' && block.kind !== 'assistant') ||
-          !ids.length
-        )
-          continue;
+        if (!isConversationMessageBlock(block) || !ids.length) continue;
         // 同一持久化消息可能投影为相邻块；只计一次，避免跨页重复结果。
         const recordId = ids[0]!;
         const sameMessage = recordId === lastRecordId;
@@ -1034,7 +1244,10 @@ export function createDaemonTurnNavigationStore(
           ? ids.includes(targetRecordId)
             ? { snippet: '', matchStart: 0, matchEnd: 0 }
             : undefined
-          : createConversationSearchSnippet(text, query);
+          : createConversationSearchSnippet(
+              block.kind === 'user' ? stripReplyQuotesForPreview(text) : text,
+              query,
+            );
         if (match && messageTurn && recordId !== lastMatchedRecordId) {
           lastMatchedRecordId = recordId;
           result.matchCount += 1;
@@ -1078,7 +1291,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = page.nextCursor;
       page = await activeClient.getTranscriptPage({
         cursor: page.nextCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
   }
@@ -1108,7 +1321,7 @@ export function createDaemonTurnNavigationStore(
     let response = await activeClient.getTranscriptPage({
       atRecordId: hit.turnId,
       snapshot: entry.page.snapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let previousCursor: string | undefined;
     while (valid()) {
@@ -1198,7 +1411,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = response.nextCursor;
       response = await activeClient.getTranscriptPage({
         cursor: previousCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
     throw new Error('Conversation search result expired');
@@ -1376,7 +1589,7 @@ export function createDaemonTurnNavigationStore(
       const response = await activeClient.getTranscriptPage({
         atRecordId: entryWithSnapshot.entry.turnId,
         snapshot: entryWithSnapshot.page.snapshot,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
       if (
         generation !== selectionGeneration ||
@@ -1525,13 +1738,21 @@ export function createDaemonTurnNavigationStore(
           .ranges.find((range) => range.id === rangeId);
         if (!origin) return;
         const beforeAnchor = 'beforeRecordId' in origin || request.beforeAnchor;
-        response = await activeClient.getTranscriptPage({
-          ...(beforeAnchor
-            ? { beforeRecordId: request.anchorRecordId }
-            : { atRecordId: request.anchorRecordId }),
-          snapshot: request.snapshot,
-          limit: WEB_SHELL_HISTORY_PAGE_SIZE,
-        });
+        const cursor =
+          !beforeAnchor && 'anchorTurnId' in origin
+            ? origin.gapCursor
+            : undefined;
+        response = await activeClient.getTranscriptPage(
+          cursor
+            ? { cursor, limit: WEB_SHELL_NAVIGATION_PAGE_SIZE }
+            : {
+                ...(beforeAnchor
+                  ? { beforeRecordId: request.anchorRecordId }
+                  : { atRecordId: request.anchorRecordId }),
+                snapshot: request.snapshot,
+                limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
+              },
+        );
         let fromAnchor = true;
         let newerCandidate: DaemonSessionTranscriptPage | undefined;
         let candidateFromAnchor = false;
@@ -1542,6 +1763,7 @@ export function createDaemonTurnNavigationStore(
           if (
             fromAnchor &&
             !beforeAnchor &&
+            !cursor &&
             'anchorTurnId' in origin &&
             response.targetRecordId !== request.anchorRecordId
           ) {
@@ -1582,7 +1804,7 @@ export function createDaemonTurnNavigationStore(
           response = await activeClient.getTranscriptPage({
             beforeRecordId: firstRecordId,
             snapshot: request.snapshot,
-            limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+            limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
           });
           fromAnchor = false;
         }
@@ -1592,9 +1814,9 @@ export function createDaemonTurnNavigationStore(
             ? {
                 beforeRecordId: request.beforeRecordId,
                 snapshot: request.snapshot,
-                limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+                limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
               }
-            : { cursor: request.cursor, limit: WEB_SHELL_HISTORY_PAGE_SIZE },
+            : { cursor: request.cursor, limit: WEB_SHELL_NAVIGATION_PAGE_SIZE },
         );
       }
       if (!isCurrentBoundary()) return;
@@ -1674,7 +1896,7 @@ export function createDaemonTurnNavigationStore(
     let response = await activeClient.getTranscriptPage({
       beforeRecordId,
       snapshot: head.snapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let previousCursor: string | undefined;
     while (current()) {
@@ -1698,7 +1920,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = response.nextCursor;
       response = await activeClient.getTranscriptPage({
         cursor: response.nextCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
     throw new Error('History view changed');
@@ -1711,13 +1933,18 @@ export function createDaemonTurnNavigationStore(
     await headRequest;
     if (!current()) throw new Error('History view changed');
     const generation = ++headReadGeneration;
+    const capturedBookmarkEpoch = bookmarkMutationEpoch;
     try {
       const head = await activeClient.getTurnIndexPage({
         limit: indexPageSize,
+        chapterTimeZone: activeClient.chapterTimeZone,
+        ...(clientSupportsBookmarkMutation(activeClient)
+          ? { includeBookmarks: true }
+          : {}),
       });
       if (!current() || generation !== headReadGeneration)
         throw new Error('History view changed');
-      admitHead(head);
+      admitHead(head, capturedBookmarkEpoch);
       if (!current()) throw new Error('History view changed');
       return head;
     } catch (error) {
@@ -1820,7 +2047,10 @@ export function createDaemonTurnNavigationStore(
     }
   }
 
-  function admitHead(response: DaemonSessionTurnIndexPage): void {
+  function admitHead(
+    response: DaemonSessionTurnIndexPage,
+    observedBookmarkEpoch: number,
+  ): void {
     validateIndexResponse(response, sessionId, undefined, indexPageSize);
     if (response.start + response.turns.length !== response.totalTurns) {
       throw new Error('Turn-index head did not contain the newest page');
@@ -1855,10 +2085,27 @@ export function createDaemonTurnNavigationStore(
     reconcileProvisionals(response.turns);
     evictIndexPages(nextHead.start);
     headRetryPending = false;
+    const responseBookmarks = readTurnBookmarks(response);
+    if (
+      responseBookmarks !== undefined &&
+      clientSupportsBookmarkMutation(client)
+    ) {
+      bookmarksSupported = true;
+      if (observedBookmarkEpoch === bookmarkMutationEpoch) {
+        serverBookmarks = responseBookmarks;
+      }
+    } else {
+      bookmarksSupported = false;
+      serverBookmarks = EMPTY_BOOKMARKS;
+      pendingBookmarks.clear();
+    }
     publish({
       mode: 'ready',
       fallbackReason: undefined,
       totalTurns: response.totalTurns,
+      chapters: readChapterDirectory(response),
+      bookmarksSupported,
+      bookmarks: computeBookmarks(),
       ...(snapshot.error?.operation === 'index' ? { error: undefined } : {}),
     });
   }
@@ -1981,6 +2228,7 @@ export function createDaemonTurnNavigationStore(
   }
 
   function handleIndexError(error: unknown): void {
+    initialHeadCoversReplay = false;
     if (
       isTranscriptTooLarge(error) ||
       error instanceof TurnIndexPageTooLargeError
@@ -2001,17 +2249,24 @@ export function createDaemonTurnNavigationStore(
   function enterTooLargeFallback(): void {
     tooLarge = true;
     headRetryPending = false;
+    initialHeadCoversReplay = false;
     chainEpoch += 1;
     selectionGeneration += 1;
     pages = new Map();
     provisionals = [];
     removedPromptIds.clear();
     livePromptAliases = new Map();
+    bookmarksSupported = false;
+    serverBookmarks = EMPTY_BOOKMARKS;
+    pendingBookmarks.clear();
+    bookmarkFlights.clear();
     pageTable.reset();
     publish({
       mode: 'legacy',
       fallbackReason: 'too_large',
       totalTurns: 0,
+      bookmarksSupported: false,
+      bookmarks: EMPTY_BOOKMARKS,
       selected: undefined,
       error: undefined,
     });
@@ -2067,6 +2322,136 @@ export function createDaemonTurnNavigationStore(
     loadOrdinal,
     locateOrdinal,
     locateViewportOrdinal: locateOrdinal,
+    async toggleBookmark(turnId, fallback) {
+      const activeClient = client;
+      if (
+        !activeClient?.addTurnBookmark ||
+        !activeClient?.removeTurnBookmark ||
+        !bookmarksSupported
+      ) {
+        return false;
+      }
+      initialHeadCoversReplay = false;
+      const currentlyBookmarked = snapshot.bookmarks.some(
+        (item) => item.turnId === turnId,
+      );
+      const nextDesired = !currentlyBookmarked;
+      let fallbackEntry: DaemonSessionTurnBookmark | undefined;
+      if (nextDesired) {
+        const existingServer = serverBookmarks.find(
+          (item) => item.turnId === turnId,
+        );
+        const indexedEntry = [...indexedEntries(pages).values()].find(
+          (entry) => entry.turnId === turnId,
+        );
+        const ordinal =
+          existingServer?.ordinal ??
+          indexedEntry?.ordinal ??
+          fallback?.ordinal ??
+          snapshot.totalTurns;
+        const label =
+          existingServer?.label ??
+          indexedEntry?.label ??
+          (fallback?.label ? compactLabel(fallback.label) : 'Prompt');
+        const timestamp =
+          existingServer?.timestamp ??
+          indexedEntry?.timestamp ??
+          fallback?.timestamp;
+        fallbackEntry = Object.freeze({
+          turnId,
+          ordinal,
+          label,
+          ...(timestamp ? { timestamp } : {}),
+          createdAt: existingServer?.createdAt ?? new Date().toISOString(),
+        });
+      }
+      pendingBookmarks.set(turnId, {
+        desired: nextDesired,
+        fallback: fallbackEntry,
+      });
+      publish({ bookmarks: computeBookmarks() });
+
+      const existingFlight = bookmarkFlights.get(turnId);
+      if (existingFlight) {
+        await existingFlight;
+        return snapshot.bookmarks.some((item) => item.turnId === turnId);
+      }
+      const capturedSession = sessionEpoch;
+      let lastError: unknown;
+      const releasePending = (pending: {
+        desired: boolean;
+        fallback?: DaemonSessionTurnBookmark;
+      }): void => {
+        if (pendingBookmarks.get(turnId) === pending) {
+          pendingBookmarks.delete(turnId);
+          publish({ bookmarks: computeBookmarks() });
+        }
+      };
+      const flight = (async () => {
+        while (true) {
+          const pending = pendingBookmarks.get(turnId);
+          if (!pending) return;
+          if (
+            capturedSession !== sessionEpoch ||
+            !isCurrentClient(activeClient)
+          ) {
+            return;
+          }
+          const desired = pending.desired;
+          try {
+            const result = desired
+              ? await activeClient.addTurnBookmark!(turnId)
+              : await activeClient.removeTurnBookmark!(turnId);
+            if (
+              capturedSession !== sessionEpoch ||
+              !isCurrentClient(activeClient)
+            ) {
+              releasePending(pending);
+              return;
+            }
+            bookmarkMutationEpoch += 1;
+            serverBookmarks = normalizeTurnBookmarks(result.bookmarks);
+            const latest = pendingBookmarks.get(turnId);
+            if (!latest || latest.desired === desired) {
+              pendingBookmarks.delete(turnId);
+              publish({ bookmarks: computeBookmarks() });
+              return;
+            }
+            publish({ bookmarks: computeBookmarks() });
+          } catch (error) {
+            if (
+              capturedSession !== sessionEpoch ||
+              !isCurrentClient(activeClient)
+            ) {
+              releasePending(pending);
+              return;
+            }
+            pendingBookmarks.delete(turnId);
+            publish({ bookmarks: computeBookmarks() });
+            lastError = error;
+            return;
+          }
+        }
+      })().finally(() => {
+        if (bookmarkFlights.get(turnId) === flight) {
+          bookmarkFlights.delete(turnId);
+        }
+      });
+      bookmarkFlights.set(turnId, flight);
+      await flight;
+      if (lastError !== undefined) throw lastError;
+      return snapshot.bookmarks.some((item) => item.turnId === turnId);
+    },
+    async getChapterTitle(firstTurnId, lastTurnId) {
+      const activeClient = client;
+      const revision = viewportSnapshot.revision;
+      if (!activeClient?.getChapterTitle) return null;
+      const title = await activeClient.getChapterTitle(firstTurnId, lastTurnId);
+      return isCurrentClient(activeClient) &&
+        viewportSnapshot.revision === revision
+        ? title
+        : null;
+    },
     scanConversation,
     resolveMessageRecord: async (recordId, request) =>
       (await scanConversation('', request, recordId)).hits[0],
@@ -2147,6 +2532,78 @@ function estimateIndexPageBytes(response: DaemonSessionTurnIndexPage): number {
       (turn.detail?.length ?? 0) * 2;
   }
   return bytes;
+}
+
+function readChapterDirectory(
+  response: DaemonSessionTurnIndexPage,
+): readonly DaemonSessionTurnChapter[] | undefined {
+  const chapters = response.chapters;
+  if (!Array.isArray(chapters)) return undefined;
+  let nextStart = 0;
+  for (const chapter of chapters) {
+    if (
+      !chapter ||
+      chapter.start !== nextStart ||
+      !Number.isInteger(chapter.endExclusive) ||
+      chapter.endExclusive <= chapter.start ||
+      chapter.endExclusive - chapter.start > 24 ||
+      typeof chapter.firstTurnId !== 'string' ||
+      typeof chapter.lastTurnId !== 'string' ||
+      typeof chapter.closed !== 'boolean'
+    ) {
+      return undefined;
+    }
+    nextStart = chapter.endExclusive;
+  }
+  return nextStart === response.totalTurns ? chapters : undefined;
+}
+
+function normalizeTurnBookmarks(
+  bookmarks: readonly DaemonSessionTurnBookmark[] | undefined,
+): readonly DaemonSessionTurnBookmark[] {
+  if (!Array.isArray(bookmarks) || bookmarks.length === 0) {
+    return EMPTY_BOOKMARKS;
+  }
+  const seen = new Set<string>();
+  const normalized: DaemonSessionTurnBookmark[] = [];
+  for (const item of bookmarks) {
+    if (
+      !item ||
+      typeof item.turnId !== 'string' ||
+      !item.turnId ||
+      seen.has(item.turnId) ||
+      !Number.isInteger(item.ordinal) ||
+      item.ordinal < 0 ||
+      typeof item.label !== 'string' ||
+      typeof item.createdAt !== 'string'
+    ) {
+      continue;
+    }
+    seen.add(item.turnId);
+    normalized.push(
+      Object.freeze({
+        turnId: item.turnId,
+        ordinal: item.ordinal,
+        label: item.label,
+        ...(typeof item.timestamp === 'string' && item.timestamp
+          ? { timestamp: item.timestamp }
+          : {}),
+        createdAt: item.createdAt,
+      }),
+    );
+  }
+  normalized.sort(
+    (left, right) =>
+      left.ordinal - right.ordinal || left.turnId.localeCompare(right.turnId),
+  );
+  return Object.freeze(normalized);
+}
+
+function readTurnBookmarks(
+  response: DaemonSessionTurnIndexPage,
+): readonly DaemonSessionTurnBookmark[] | undefined {
+  if (!Array.isArray(response.bookmarks)) return undefined;
+  return normalizeTurnBookmarks(response.bookmarks);
 }
 
 function locationsEqual(

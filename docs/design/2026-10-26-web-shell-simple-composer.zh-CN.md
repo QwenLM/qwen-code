@@ -97,6 +97,18 @@ daemon 能力或权限。
 不能仅为切换可见操作而重新挂载编辑器。按钮保留无障碍名称和键盘焦点行为，窄屏上的
 触控目标应保持可用。
 
+### 轻触打字与按住说话
+
+触屏设备轻触闲置的简洁输入框时，聚焦原来的 textarea。操作按钮移到第二行，文字编辑
+区占满上方整行。聚焦或有文字时保持展开，空白失焦后恢复胶囊。整个过程保持简洁模式。
+
+听写可用时，未聚焦的空白编辑区支持按住 300 毫秒开始录音。达到阈值才请求麦克风，
+避免轻触打字触发授权。输入行捕获指针，波形替换编辑区时该行仍保持挂载。松手结束
+听写并将转写放入草稿供用户确认。音频初始化完成前松手会取消本次尝试并释放麦克风。
+等待连接期间已缓冲的音频会保留。手势取消或所属会话、工作区改变时丢弃该手势。
+聚焦后保留原生选字，独立麦克风按钮继续遵循已有的点按或按住设置。桌面和高级模式
+布局保持原样。
+
 ## 次要控制项与加号菜单
 
 复用 `AddMenu`，简洁展示仅包含以下八类操作：
@@ -161,8 +173,25 @@ portal root 集成。
     编辑区、加号、模式和提交控件隐藏时编辑器仍保持挂载，语音活动结束后恢复。
     转写完成后编辑器获得焦点，原生与回退 textarea 高度路径均可正常增高。
     高级／默认模式的录音和转写保持原样。
+12. 轻触展开整行文字编辑区，不触发录音。语音可用时按住空白输入区只录音一次，松手
+    后只回填一次转写，不自动发送。取消手势不留下草稿或录音。
 
 以上是验证要求，不代表验证已经通过。实际结果记录在 E2E 报告和变更说明中。
+
+### 移动端截图
+
+完整截图为 390 × 844 像素，录音控件特写为 350 × 54 像素。录音和转写截图来自模拟状态；验证实际音频输入仍需使用设备麦克风。
+
+| 输入框状态                 | 浅色                                                                           | 深色                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| 空草稿与发送按钮           | [浅色](assets/web-shell-simple-composer/light-empty-send-full.png)             | [深色](assets/web-shell-simple-composer/dark-empty-send-full.png)             |
+| 设备支持麦克风时的空闲状态 | [浅色](assets/web-shell-simple-composer/light-supported-idle-mic-full.png)     | [深色](assets/web-shell-simple-composer/dark-supported-idle-mic-full.png)     |
+| 草稿待发送                 | [浅色](assets/web-shell-simple-composer/light-typing-send-full.png)            | [深色](assets/web-shell-simple-composer/dark-typing-send-full.png)            |
+| 录音中（模拟）             | [浅色](assets/web-shell-simple-composer/light-simulated-recording-full.png)    | [深色](assets/web-shell-simple-composer/dark-simulated-recording-full.png)    |
+| 录音控件特写               | [浅色](assets/web-shell-simple-composer/light-recording-close-up.png)          | [深色](assets/web-shell-simple-composer/dark-recording-close-up.png)          |
+| 转写中（模拟）             | [浅色](assets/web-shell-simple-composer/light-simulated-transcribing-full.png) | [深色](assets/web-shell-simple-composer/dark-simulated-transcribing-full.png) |
+
+浅色模式的其他截图包括[简洁模式的加号菜单](assets/web-shell-simple-composer/light-basic-menu-full.png)、[高级输入框](assets/web-shell-simple-composer/light-advanced-full.png)、[模拟录音中的高级输入框](assets/web-shell-simple-composer/light-advanced-simulated-recording-full.png)。
 
 ## 待决问题
 

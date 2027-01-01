@@ -34,15 +34,17 @@ describe('TUI project replacement', () => {
     const { result, unmount } = await renderHook(() =>
       useInteractiveProject(first, create),
     );
+    const options = { initialSessionTitle: 'restored title' };
     let pending!: Promise<boolean>;
     await act(async () => {
-      pending = result.current.resume(data, {});
+      pending = result.current.resume(data, options);
     });
     await waitFor(() =>
       expect(result.current.runtime?.config).toBe(next.config),
     );
     expect(create).toHaveBeenCalledWith(first.config, data);
     expect(result.current.resumedSessionData).toBe(data);
+    expect(result.current.resumeOptions).toBe(options);
     let settled = false;
     void pending.then(() => {
       settled = true;
@@ -52,6 +54,7 @@ describe('TUI project replacement', () => {
       result.current.onInitialResumeComplete?.(true);
     });
     await expect(pending).resolves.toBe(true);
+    expect(result.current.resumeOptions).toBeUndefined();
     unmount();
   });
 

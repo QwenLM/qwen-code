@@ -23,6 +23,7 @@ describe('ToolActionsContext', () => {
     _approvals: Array<{ remember?: unknown; input?: unknown } | undefined>;
     _rejections: number;
     _aborts: number;
+    _interactions: number;
   };
   const mockItems = new Map<string, RecordingPrompt>();
 
@@ -43,6 +44,7 @@ describe('ToolActionsContext', () => {
       _approvals: [],
       _rejections: 0,
       _aborts: 0,
+      _interactions: 0,
       approve(options) {
         prompt._approvals.push(options);
       },
@@ -51,6 +53,9 @@ describe('ToolActionsContext', () => {
       },
       abort() {
         prompt._aborts += 1;
+      },
+      noteFirstInteraction() {
+        prompt._interactions += 1;
       },
     };
     mockItems.set(correlationId, prompt);
