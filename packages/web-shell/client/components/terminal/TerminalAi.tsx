@@ -41,6 +41,7 @@ export const TerminalTargets = createContext<Targets | undefined>(undefined);
 export interface TerminalBridge {
   composer: TableComposer;
   cwd: string;
+  sessionId?: string;
   command?: string;
   dismiss(): void;
 }
@@ -76,8 +77,9 @@ export function useTerminalAi(
   cwd: string | undefined,
   tabs: ArtifactPanelTab[],
   current: string | undefined,
-  create: () => string,
+  create: () => string | undefined,
   select: (id: string) => void,
+  sessionId?: string,
 ) {
   const [draft, setDraft] = useState<{
     scope: string;
@@ -87,7 +89,10 @@ export function useTerminalAi(
   }>();
   const targets = tabs.filter(
     (tab) =>
-      tab.kind === 'terminal' && tab.workspaceCwd === cwd && !tab.unavailable,
+      tab.kind === 'terminal' &&
+      tab.workspaceCwd === cwd &&
+      !tab.unavailable &&
+      tab.sessionId === sessionId,
   );
   const active = targets.find((tab) => tab.id === current);
   const valid =
@@ -111,12 +116,15 @@ export function useTerminalAi(
       )
         return;
       if (id) select(id);
-      setDraft({ scope: composer.scope, cwd, id: id ?? create(), command });
+      const targetId = id ?? create();
+      if (!targetId) return;
+      setDraft({ scope: composer.scope, cwd, id: targetId, command });
     },
   };
   const panel: TerminalBridge = {
     composer,
     cwd,
+    sessionId,
     command: valid ? draft.command : undefined,
     dismiss: () => setDraft(undefined),
   };

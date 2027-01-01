@@ -31,7 +31,11 @@ function makeSettings(ui: {
 
 function enableTty(
   result: ReturnType<typeof render>,
-): (col: number, row: number, event?: 'click' | 'move') => Promise<void> {
+): (
+  col: number,
+  row: number,
+  event?: 'click' | 'move' | 'wheel-up' | 'wheel-down',
+) => Promise<void> {
   Object.defineProperty(result.stdout, 'isTTY', {
     value: true,
     configurable: true,
@@ -44,11 +48,15 @@ function enableTty(
   return async (
     col: number,
     row: number,
-    event: 'click' | 'move' = 'click',
+    event: 'click' | 'move' | 'wheel-up' | 'wheel-down' = 'click',
   ) => {
     await act(async () => {
       if (event === 'move') {
         result.stdin.write(`\x1b[<35;${col};${row}M`);
+      } else if (event === 'wheel-up') {
+        result.stdin.write(`\x1b[<64;${col};${row}M`);
+      } else if (event === 'wheel-down') {
+        result.stdin.write(`\x1b[<65;${col};${row}M`);
       } else {
         result.stdin.write(`\x1b[<0;${col};${row}M`);
         result.stdin.write(`\x1b[<0;${col};${row}m`);
@@ -260,5 +268,55 @@ describe('MultiSelect mouse interactions', () => {
       expect(onChange).not.toHaveBeenCalled();
       result.unmount();
     }
+  });
+
+  it('scrolls with mouse wheel and clamps at the top and bottom without wrapping', async () => {
+    const onHighlight = vi.fn();
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <MultiSelect
+                items={items}
+                onHighlight={onHighlight}
+                onConfirm={vi.fn()}
+                showActiveMarker
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const alphaRow = findRow(lastRenderedFrame(result), 'Alpha');
+
+    // Wheel up at the top clamps at Alpha (does not wrap to bottom).
+    await sendMouse(5, alphaRow, 'wheel-up');
+    expect(lastRenderedFrame(result)).toContain('› [ ] 1. Alpha');
+
+    // Wheel down moves to Beta; further wheel down clamps at Beta (skips disabled/separator, no wrap).
+    await sendMouse(5, alphaRow, 'wheel-down');
+    expect(lastRenderedFrame(result)).toContain('› [ ] 2. Beta');
+
+    await sendMouse(5, alphaRow, 'wheel-down');
+    await sendMouse(5, alphaRow, 'wheel-down');
+    expect(lastRenderedFrame(result)).toContain('› [ ] 2. Beta');
+
+    // Wheel up returns to Alpha and clamps there.
+    await sendMouse(5, alphaRow, 'wheel-up');
+    await sendMouse(5, alphaRow, 'wheel-up');
+    expect(lastRenderedFrame(result)).toContain('› [ ] 1. Alpha');
+
+    result.unmount();
   });
 });

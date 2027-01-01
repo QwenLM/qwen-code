@@ -22,6 +22,17 @@ import {
 } from './promptContent.js';
 import { takePastedImageAttachment } from '../../hooks/pasted-image-uploads.js';
 
+// Picked files carry bytes. Folded pastes carry text and keep the model's
+// context-budget policy for deciding when to defer the body.
+export function filePromptReference(
+  reference: DaemonSessionAttachmentReference,
+  file: { text?: string },
+): DaemonSessionAttachmentReference {
+  return reference.type === 'resource' && file.text === undefined
+    ? { ...reference, pathOnly: true }
+    : reference;
+}
+
 export class AttachmentUploadError extends Error {
   constructor(readonly reason: unknown) {
     super(reason instanceof Error ? reason.message : String(reason));
@@ -92,14 +103,16 @@ export async function promptContentWithUploadedAttachments(
           signal,
         )),
     ),
-    ...uploadableFiles.map(
-      async (file) =>
+    ...uploadableFiles.map(async (file) =>
+      filePromptReference(
         await session.uploadAttachment(
           file.data,
           file.name,
           file.mimeType,
           signal,
         ),
+        file,
+      ),
     ),
   ]);
   const references = results.flatMap((result) =>

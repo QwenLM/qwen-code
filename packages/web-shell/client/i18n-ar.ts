@@ -142,6 +142,38 @@ export const AR: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'بلغ الخادم الحد الأقصى للجلسات أو العمليات. تحقق مجددًا عند توفر الموارد.',
+        'worktreeRestore.untrusted':
+          'مساحة العمل غير موثوقة. تحقق من المجلد الأصلي وراجع إعدادات الثقة.',
+        'worktreeRestore.runtime':
+          'مساحة العمل غير جاهزة. تحقق من حالتها قبل إعادة المحاولة.',
+        'worktreeRestore.unavailable':
+          'تعذرت استعادة اللقطة. حدّث قائمة الجلسات وتحقق من توفر اللقطة في مساحة العمل الأصلية.',
+        'worktreeRestore.busy':
+          'الجلسة مشغولة. انتظر انتهاء العملية الحالية ثم حدّث قائمة الجلسات.',
+        'worktreeRestore.overloaded':
+          'الحمل على الخادم مرتفع. تحقق من حالة الجلسة لاحقًا.',
+        'worktreeRestore.unsupported':
+          'استعادة اللقطات غير مدعومة هنا. تحقق من الجلسة في مساحة العمل الأصلية.',
+        'worktreeRestore.workspace':
+          'مساحة العمل غير مطابقة. تحقق من مساحة العمل الأصلية ومجلد الجلسة.',
+        'worktreeRestore.session':
+          'تعذر تحديد جلسة فريدة في القائمة النشطة. حدّث القائمة وتحقق من الجلسات المؤرشفة.',
+        'worktreeRestore.superseded':
+          'تم استبدال جلسة شجرة العمل هذه بجلسة أحدث. حدّث قائمة الجلسات وافتح الجلسة البديلة.',
+        'worktreeRestore.checkout':
+          'شجرة العمل مفقودة أو يتعذر الوصول إليها. تحقق من المجلد الأصلي وأذونات الوصول.',
+        'worktreeRestore.integrity':
+          'تعذر التحقق من شجرة العمل. تحقق من ملكيتها وبياناتها الوصفية قبل إجراء أي تغييرات.',
+        'worktreeRestore.unknown':
+          'تعذر تأكيد استعادة اللقطة. تحقق من الاتصال وحدّث قائمة الجلسات قبل إعادة المحاولة.',
+        'worktreeRestore.openFailed':
+          'تمت استعادة اللقطة لكن تعذر فتح الجلسة. حدّث قائمة الجلسات وافتحها مجددًا.',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,

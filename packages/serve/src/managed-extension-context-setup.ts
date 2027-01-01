@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -29,6 +28,7 @@ import {
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
+import { resolveManagedExtensionConfigurationDirectory } from './managed-extension-cache.js';
 import {
   ManagedExtensionCommandRuntime,
   registerManagedExtensionCommandRoute,
@@ -143,13 +143,9 @@ export function setupManagedExtensionContext(
     trackExtensionAssetKey,
   } = params;
 
-  const configurationDirectory = path.join(
+  const configurationDirectory = resolveManagedExtensionConfigurationDirectory(
     extensionConfiguration.cacheDirectory,
-    createHash('sha256')
-      .update(
-        `${boot.tenantId}\0${boot.workspaceId}\0${boot.workspaceGeneration}`,
-      )
-      .digest('hex'),
+    boot,
   );
   const relativeCache = path.relative(
     path.resolve(boot.mountRoot),

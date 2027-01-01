@@ -504,6 +504,45 @@ it('ignores a stale owner and clears a staged command when the active tab change
   render(<Harness current="one" />);
   expect(bridge!.panel?.command).toBeUndefined();
 });
+it('scopes terminal targets and the bridge to the current session', () => {
+  const select = vi.fn();
+  let bridge: ReturnType<typeof useTerminalAi>;
+  function Harness() {
+    bridge = useTerminalAi(
+      composer,
+      '/a',
+      [
+        {
+          id: 'mine',
+          title: 'Mine',
+          kind: 'terminal',
+          workspaceCwd: '/a',
+          sessionId: 'session:one',
+        },
+        {
+          id: 'foreign',
+          title: 'Foreign',
+          kind: 'terminal',
+          workspaceCwd: '/a',
+          sessionId: 'session:two',
+        },
+      ],
+      'mine',
+      () => 'fresh',
+      select,
+      'session:one',
+    );
+    return null;
+  }
+  render(<Harness />);
+  expect(bridge!.menu?.tabs.map((tab) => tab.id)).toEqual(['mine']);
+  expect(bridge!.panel?.sessionId).toBe('session:one');
+  act(() => bridge!.menu!.stage('ls', 'foreign'));
+  expect(select).not.toHaveBeenCalled();
+  expect(bridge!.panel?.command).toBeUndefined();
+  act(() => bridge!.menu!.stage('ls', 'mine'));
+  expect(bridge!.panel?.command).toBe('ls');
+});
 it('gates the terminal bridge on availability, restore, dialog and owner', () => {
   const base = {
     webTerminalAvailable: true,

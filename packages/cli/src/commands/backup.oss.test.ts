@@ -77,6 +77,40 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it('distinguishes repeated key flags from invalid key length before transport', async () => {
+    await expect(
+      run('list', '--from', uri, ...flags(), '--key-file', key),
+    ).rejects.toThrow(/^Backup failed to validate --key-file\.$/);
+    await expect(
+      run(
+        'restore',
+        '0'.repeat(32),
+        '--from',
+        uri,
+        '--to',
+        path.join(root, 'missing-parent', 'restore'),
+        ...flags(),
+        '--key-file',
+        key,
+      ),
+    ).rejects.toThrow(/^Backup failed to validate --key-file\.$/);
+    await fs.writeFile(key, Buffer.alloc(31));
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to validate recovery key length \(expected 32 bytes\)\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects blank STS credentials before transport', async () => {
+    await fs.writeFile(file, JSON.stringify({ ...sts, securityToken: '   ' }), {
+      mode: 0o600,
+    });
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to validate OSS location, --oss-region and private --oss-credentials-file\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   async function fileHandlePrototype() {
     const probe = await fs.open(file, 'r');
     const prototype = Object.getPrototypeOf(probe) as {
@@ -131,6 +165,77 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     });
     return objects;
   }
+
+  it('checks key ancestors before generating a key or initializing OSS', async () => {
+    mockOss();
+    const outer = path.join(root, 'outer');
+    key = path.join(outer, 'private', 'key');
+    await fs.mkdir(path.dirname(key), { recursive: true, mode: 0o700 });
+    const init = () => run('init', '--to', uri, '--generate-key', ...flags());
+
+    await fs.chmod(outer, 0o770);
+    await expect(init()).rejects.toThrow(
+      /^Backup failed to create a new private key file outside data and backup directories\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(fs.lstat(key)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fs.chmod(outer, 0o700);
+    await init();
+    await expect(run('list', '--from', uri, ...flags())).resolves.toEqual([]);
+  });
+
+  it('queries status without fetching blocks or exposing OSS errors', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const { snapshotId } = await run('create', '--to', uri, ...flags());
+    const transport = vi.mocked(fetch);
+    transport.mockClear();
+    const status = () => run('status', '--from', uri, ...flags());
+    expect(await status()).toMatchObject({
+      targets: [{ status: 'available', latest: { snapshotId } }],
+    });
+    for (const [url, init] of transport.mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
+    transport.mockRejectedValue(new Error(sts.securityToken));
+    const previous = process.exitCode;
+    try {
+      expect(await status()).toEqual({
+        verification: 'manifests-only',
+        targets: [{ status: 'unavailable' }],
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
+  it('reports logical bytes using only OSS metadata GETs', async () => {
+    const objects = mockOss();
+    await run('init', '--to', uri, ...flags());
+    await run('create', '--to', uri, ...flags());
+    const stats = () => run('list', '--stats', '--from', uri, ...flags());
+    vi.mocked(fetch).mockClear();
+    expect(await stats()).toMatchObject({
+      snapshotCount: 1,
+      totalLogicalBytes: 14,
+      dataBlocksVerified: false,
+      snapshots: [{ logicalBytes: 14, growthBytes: null }],
+    });
+    for (const [url, init] of vi.mocked(fetch).mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
+    const manifest = [...objects.keys()].find((k) =>
+      k.includes('/snapshots/'),
+    )!;
+    objects.set(manifest, Buffer.alloc(0));
+    await expect(stats()).rejects.toThrow(
+      'Backup failed to compute logical bytes from all listed manifests.',
+    );
+  });
 
   it('checks OSS with GET only and discards a failed listing', async () => {
     mockOss();

@@ -31,10 +31,11 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
 }));
 
 const container = document.createElement('div');
-let root: Root;
+let root: Root | undefined;
 
 afterEach(() => {
-  if (root) act(() => root.unmount());
+  if (root) act(() => root!.unmount());
+  root = undefined;
   container.remove();
   vi.unstubAllGlobals();
   captured.clear();
@@ -70,7 +71,7 @@ function renderPanel(
   );
 }
 
-function bridge(cwd: string): TerminalBridge {
+function bridge(cwd: string, sessionId = 'session-1'): TerminalBridge {
   return {
     composer: {
       scope: 'one',
@@ -79,6 +80,7 @@ function bridge(cwd: string): TerminalBridge {
       editor: { current: null },
     } as unknown as TerminalBridge['composer'],
     cwd,
+    sessionId,
     dismiss: vi.fn(),
   };
 }
@@ -88,6 +90,7 @@ const one = {
   kind: 'terminal' as const,
   title: 'One',
   workspaceCwd: '/a',
+  sessionId: 'session-1',
   initialized: true,
 };
 const two = {
@@ -95,6 +98,7 @@ const two = {
   kind: 'terminal' as const,
   title: 'Two',
   workspaceCwd: '/a',
+  sessionId: 'session-1',
   initialized: true,
 };
 const other = {
@@ -102,6 +106,15 @@ const other = {
   kind: 'terminal' as const,
   title: 'Other',
   workspaceCwd: '/b',
+  sessionId: 'session-1',
+  initialized: true,
+};
+const foreign = {
+  id: 'term-foreign',
+  kind: 'terminal' as const,
+  title: 'Foreign',
+  workspaceCwd: '/a',
+  sessionId: 'session-2',
   initialized: true,
 };
 
@@ -119,4 +132,11 @@ it('passes the terminal bridge only to the active matching workspace pane', () =
   renderPanel([one, other], 'term-other', otherWorkspace);
   expect(captured.get('term-one')?.bridge).toBeUndefined();
   expect(captured.get('term-other')?.bridge).toBe(otherWorkspace);
+});
+
+it('withholds the bridge from an active terminal in another session', () => {
+  const matching = bridge('/a');
+  renderPanel([foreign, one], 'term-foreign', matching);
+  expect(captured.get('term-foreign')?.bridge).toBeUndefined();
+  expect(captured.get('term-one')?.bridge).toBeUndefined();
 });

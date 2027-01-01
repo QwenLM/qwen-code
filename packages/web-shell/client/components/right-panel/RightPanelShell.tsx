@@ -11,7 +11,14 @@ import {
   PlusIcon,
   ShrinkIcon,
 } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { languageDirection, useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import {
@@ -86,6 +93,7 @@ export interface RightPanelShellProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   menuEntries?: readonly RightPanelMenuEntry[];
+  menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   emptyActions?: readonly RightPanelEmptyAction[];
   headerLeading?: ReactNode;
   /** Rendered only in fullscreen or drawer variant, matching the daemon panel. */
@@ -136,6 +144,7 @@ export function RightPanelShell({
   onSelectTab,
   onCloseTab,
   menuEntries = [],
+  menuTriggerRef,
   emptyActions = [],
   headerLeading,
   banner,
@@ -309,6 +318,7 @@ export function RightPanelShell({
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <button
+                  ref={menuTriggerRef}
                   type="button"
                   className={`${styles.iconButton} ${styles.addButton}`}
                   aria-label={t('rightPanel.add')}

@@ -129,6 +129,7 @@ import {
   parseOptionalPositiveInteger,
   parseOptionalSafeIntegerInRange,
 } from './parse-optional-integer.js';
+import { sessionNotFoundErrorData } from './session-error-data.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   MAX_READ_BYTES,
@@ -1218,6 +1219,11 @@ export function toRpcError(err: unknown): {
         data: { errorKind: 'session_busy', httpStatus: 409 },
       };
     case 'SessionNotFoundError':
+      return {
+        code: RPC.INVALID_PARAMS,
+        message: errMsg(err),
+        data: sessionNotFoundErrorData(err),
+      };
     case 'InvalidSessionScopeError':
     case 'WorkspaceMismatchError':
     case 'InvalidClientIdError':

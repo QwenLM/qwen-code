@@ -41,6 +41,9 @@ const debugLogger = createDebugLogger('SHELL_EXECUTION');
 const DEFAULT_MAX_BUFFERED_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_BUFFERED_OUTPUT_BYTES_CEILING = 256 * 1024 * 1024;
 const SIGKILL_TIMEOUT_MS = 200;
+
+/** Stop the owned POSIX process group without a TERM grace period. */
+export const FORCE_STOP_SHELL = Symbol('force-stop-shell');
 /**
  * Post-exit settle fence: trailing stdio flows until 'close', but inherited
  * pipes held by descendants can defer 'close' indefinitely (PR #12067).
@@ -1919,8 +1922,10 @@ export class ShellExecutionService {
             });
           } else {
             try {
-              process.kill(-child.pid, 'SIGTERM');
-              await new Promise((res) => setTimeout(res, SIGKILL_TIMEOUT_MS));
+              if (abortSignal.reason !== FORCE_STOP_SHELL) {
+                process.kill(-child.pid, 'SIGTERM');
+                await new Promise((res) => setTimeout(res, SIGKILL_TIMEOUT_MS));
+              }
               if (!exited) {
                 process.kill(-child.pid, 'SIGKILL');
               }

@@ -113,6 +113,18 @@ export async function managerFixture(t) {
         return '';
       }
       if (listFailure) throw listFailure();
+      if (/\/actions\/runners\/\d+$/.test(path)) {
+        const id = Number(path.split('/').pop());
+        const found = [...runners, ...extraRunners].find(
+          (entry) => entry.id === id,
+        );
+        if (!found) {
+          const error = new Error('gh failed (exit 1, HTTP 404)');
+          error.status = 404;
+          throw error;
+        }
+        return JSON.stringify({ ...found, status: found.status ?? 'online' });
+      }
       const listed = [...runners, ...extraRunners];
       return JSON.stringify({ total_count: listed.length, runners: listed });
     }
@@ -162,7 +174,10 @@ export async function managerFixture(t) {
       const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
         ? containerId.toString(16).padStart(64, '0')
         : `container-${containerId}`;
-      containers.set(id, { labels: labelsFromArgs(args) });
+      containers.set(id, {
+        labels: labelsFromArgs(args),
+        network: args[args.indexOf('--network') + 1],
+      });
       return id;
     }
     if (args[0] === 'logs') {
@@ -202,6 +217,8 @@ export async function managerFixture(t) {
       return id;
     },
     networkIds: () => [...networks.keys()],
+    containerNetworkSlot: (id) =>
+      networks.get(containers.get(id)?.network)?.labels['qwen.slot'],
     setFailRemove: (v) => {
       failRemove = v;
     },

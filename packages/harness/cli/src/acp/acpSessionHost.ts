@@ -142,6 +142,7 @@ export interface CreateAcpSessionHostParams {
   readonly connection: acp.AgentSideConnection;
   readonly ensureAuthReady: () => Promise<void>;
   readonly prepareInference?: ThreadHostRequests['prepareInference'];
+  readonly beforeInterTurnDrain?: ThreadHostRequests['beforeInterTurnDrain'];
   readonly resolveConfig: (sessionId: string) => Config;
   readonly setModeForExitPlan: (
     sessionId: string,
@@ -1245,6 +1246,7 @@ export function createAcpSessionHost(params: CreateAcpSessionHostParams): {
   const requests: ThreadHostRequests = {
     ensureAuthReady: () => params.ensureAuthReady(),
     prepareInference: params.prepareInference,
+    beforeInterTurnDrain: params.beforeInterTurnDrain,
     canUseTool: (request, options) => canUseTool(request, options),
     elicit: (payload, options) => elicit(payload, options),
     runHookCallback: async () => {

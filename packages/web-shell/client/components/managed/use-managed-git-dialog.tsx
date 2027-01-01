@@ -12,10 +12,18 @@ import {
   useState,
   type RefObject,
 } from 'react';
+import { FileDiffIcon } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import {
   sameRelativeCwd,
   useManagedGitCatalogSync,
 } from './managed-git-session';
+import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  formatPersonalWorkerGitUnavailable,
+  PersonalWorkerDiffDialog,
+} from './compute-nodes/PersonalWorkerDiffDialog';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -88,6 +96,38 @@ function sessionScope(
   };
 }
 
+export interface ManagedConversationChangesAction {
+  readonly title: string;
+  readonly open: (trigger: HTMLButtonElement | null) => void;
+}
+
+export function ManagedChangesTrigger({
+  action,
+  className,
+  onOpen,
+}: {
+  action?: ManagedConversationChangesAction;
+  className: string;
+  onOpen?: (trigger: HTMLButtonElement | null) => void;
+}) {
+  const { t } = useI18n();
+  if (!action) return null;
+  const handleOpen = onOpen ?? action.open;
+  return (
+    <button
+      type="button"
+      className={className}
+      data-testid="managed-changes-trigger"
+      aria-label={t('gitDiff.title')}
+      aria-haspopup="dialog"
+      title={action.title}
+      onClick={(event) => handleOpen(event.currentTarget)}
+    >
+      <FileDiffIcon aria-hidden="true" />
+    </button>
+  );
+}
+
 export function useManagedGitDialog({
   provider,
   workspaceId,
@@ -97,8 +137,10 @@ export function useManagedGitDialog({
   catalog,
   summary,
   workspaces,
+  workspaceLabels,
 }: {
   workspaces?: ManagedAgentWorkspace[];
+  workspaceLabels?: ReadonlyMap<string, string>;
   findSession?: (id: string) => ManagedAgentSessionSummary | undefined;
   catalog?: {
     rows: ReadonlyMap<string, ManagedAgentSessionSummary>;
@@ -161,10 +203,20 @@ export function useManagedGitDialog({
       return undefined;
     }
   }, [cwdRelative]);
+  const { t } = useI18n();
+  const workerCopy = useWorkerWorkspaceMessages();
+  const {
+    active: workerCatalogActive,
+    supported: workerSupported,
+    workspaces: workerWorkspaces,
+    getWorkspaceMeta,
+    readWorkspaceGit: readWorkerWorkspaceGit,
+  } = usePersonalWorkerCatalog();
   const key =
     interactive &&
     discovery &&
     id &&
+    !getWorkspaceMeta(id) &&
     normalizedCwd &&
     (!workspaceId || workspaceId === id)
       ? JSON.stringify({
@@ -323,11 +375,20 @@ export function useManagedGitDialog({
       },
     };
   }, [access, discovery, provider, key]);
-  const [gitDialog, setGitDialog] = useState<{
-    provider: ManagedAgentProvider;
-    target: ManagedGitTarget;
-    triggerRef: RefObject<HTMLButtonElement | null>;
-  }>();
+  const [gitDialog, setGitDialog] = useState<
+    | {
+        provider: ManagedAgentProvider;
+        kind: 'managed';
+        target: ManagedGitTarget;
+        triggerRef: RefObject<HTMLButtonElement | null>;
+      }
+    | {
+        provider: ManagedAgentProvider;
+        kind: 'worker';
+        workspaceId: string;
+        triggerRef: RefObject<HTMLButtonElement | null>;
+      }
+  >();
   const openGit =
     interactive && client
       ? (target: ManagedGitTarget, trigger: HTMLButtonElement | null) => {
@@ -344,7 +405,12 @@ export function useManagedGitDialog({
                   )))
           )
             return;
-          setGitDialog({ provider, target, triggerRef: { current: trigger } });
+          setGitDialog({
+            provider,
+            kind: 'managed',
+            target,
+            triggerRef: { current: trigger },
+          });
         }
       : undefined;
 
@@ -353,7 +419,11 @@ export function useManagedGitDialog({
   }
 
   useEffect(() => {
-    if (!client) setGitDialog(undefined);
+    if (!client) {
+      setGitDialog((current) =>
+        current?.kind === 'managed' ? undefined : current,
+      );
+    }
   }, [client]);
 
   useEffect(
@@ -361,10 +431,35 @@ export function useManagedGitDialog({
     [provider, workspaceId, sessionId, interactive],
   );
 
-  const target = gitDialog?.target;
+  const selectedWorkspaceId = selection?.workspaceId;
+  const selectedCwdRelative = selection?.cwdRelative;
+  useEffect(() => {
+    if (sessionId !== undefined || !selectedWorkspaceId) return;
+    setGitDialog((current) => {
+      if (!current) return current;
+      if (current.kind === 'worker') {
+        return current.workspaceId !== selectedWorkspaceId
+          ? undefined
+          : current;
+      }
+      if ('workspaceId' in current.target) {
+        return current.target.workspaceId !== selectedWorkspaceId ||
+          (selectedCwdRelative !== undefined &&
+            !sameRelativeCwd(current.target.cwdRelative, selectedCwdRelative))
+          ? undefined
+          : current;
+      }
+      return current;
+    });
+  }, [sessionId, selectedWorkspaceId, selectedCwdRelative]);
+
+  const managedTarget =
+    gitDialog?.provider === provider && gitDialog.kind === 'managed'
+      ? gitDialog.target
+      : undefined;
   const openId =
-    gitDialog?.provider === provider && target && 'sessionId' in target
-      ? target.sessionId
+    managedTarget && 'sessionId' in managedTarget
+      ? managedTarget.sessionId
       : undefined;
   const session = useManagedGitCatalogSync(
     openId ? findSession?.(openId) : undefined,
@@ -398,44 +493,108 @@ export function useManagedGitDialog({
       : undefined;
   const scope = sessionScope(session);
   const worktree =
-    target &&
-    'sessionId' in target &&
+    managedTarget &&
+    'sessionId' in managedTarget &&
     scope?.worktreeId &&
-    scope.sessionId === target.sessionId &&
+    scope.sessionId === managedTarget.sessionId &&
     (!access || sameGitScope(access.scope, scope))
       ? (tree ?? undefined)
       : undefined;
   const operations =
-    target && 'workspaceId' in target
+    managedTarget && 'workspaceId' in managedTarget
       ? workspaces?.find(
           (row) =>
             row.state === 'active' &&
-            row.workspaceId === target.workspaceId &&
-            sameRelativeCwd(row.defaultCwdRelative ?? '.', target.cwdRelative),
+            row.workspaceId === managedTarget.workspaceId &&
+            sameRelativeCwd(
+              row.defaultCwdRelative ?? '.',
+              managedTarget.cwdRelative,
+            ),
         )?.gitOperations
       : worktree?.gitOperations;
+  function resolveWorkspaceName(wsId: string): string {
+    const mapped = workspaceLabels?.get(wsId)?.trim();
+    if (mapped) return mapped;
+    const managed = workspaces?.find((row) => row.workspaceId === wsId);
+    if (managed?.displayName?.trim()) return managed.displayName.trim();
+    const worker = workerWorkspaces.find((row) => row.workspaceId === wsId);
+    if (worker?.displayName?.trim()) return worker.displayName.trim();
+    return wsId;
+  }
+  function formatTargetLabel(wsId: string, cwd?: string): string {
+    const name = resolveWorkspaceName(wsId);
+    const normalized = cwd ? normalizedGitCwd(cwd) : undefined;
+    return normalized && normalized !== '.' ? `${name} · ${normalized}` : name;
+  }
+  const managedTargetLabel =
+    managedTarget && !('credentialsFor' in managedTarget)
+      ? 'sessionId' in managedTarget
+        ? workspace?.workspaceId
+          ? formatTargetLabel(workspace.workspaceId, workspace.cwdRelative)
+          : undefined
+        : formatTargetLabel(
+            managedTarget.workspaceId,
+            managedTarget.cwdRelative,
+          )
+      : undefined;
+  const workerDialogMeta =
+    gitDialog?.provider === provider && gitDialog.kind === 'worker'
+      ? getWorkspaceMeta(gitDialog.workspaceId)
+      : undefined;
+  useEffect(() => {
+    if (
+      gitDialog?.kind === 'worker' &&
+      (!workerCatalogActive || !workerDialogMeta)
+    ) {
+      setGitDialog(undefined);
+    }
+  }, [gitDialog?.kind, workerCatalogActive, workerDialogMeta]);
+  const workerDialogBinding =
+    gitDialog?.provider === provider && gitDialog.kind === 'worker'
+      ? workerWorkspaces.find(
+          (row) => row.workspaceId === gitDialog.workspaceId,
+        )
+      : undefined;
   const dialog =
-    interactive && client && gitDialog?.provider === provider ? (
-      'credentialsFor' in gitDialog.target ? (
-        provider.workspaceGit && (
-          <ManagedGitCredentialsDialog
-            client={provider.workspaceGit}
-            workspaceId={gitDialog.target.credentialsFor}
+    interactive && gitDialog?.provider === provider ? (
+      gitDialog.kind === 'worker' ? (
+        workerCatalogActive && workerDialogMeta ? (
+          <PersonalWorkerDiffDialog
+            key={gitDialog.workspaceId}
+            meta={workerDialogMeta}
+            label={resolveWorkspaceName(gitDialog.workspaceId)}
+            legacyBinding={Boolean(
+              workerDialogBinding && !workerDialogBinding.markerId,
+            )}
+            supported={workerSupported}
+            readWorkspaceGit={readWorkerWorkspaceGit}
+            modalRestoreFocusRef={gitDialog.triggerRef}
+            onClose={closeGit}
+          />
+        ) : null
+      ) : client ? (
+        'credentialsFor' in gitDialog.target ? (
+          provider.workspaceGit && (
+            <ManagedGitCredentialsDialog
+              client={provider.workspaceGit}
+              workspaceId={gitDialog.target.credentialsFor}
+              modalRestoreFocusRef={gitDialog.triggerRef}
+              onClose={closeGit}
+            />
+          )
+        ) : (
+          <ManagedWorkspaceGitDialog
+            client={client}
+            locator={gitDialog.target}
+            targetLabel={managedTargetLabel}
+            inspectTree={inspectTree}
+            worktree={worktree}
+            gitOperations={operations}
             modalRestoreFocusRef={gitDialog.triggerRef}
             onClose={closeGit}
           />
         )
-      ) : (
-        <ManagedWorkspaceGitDialog
-          client={client}
-          locator={gitDialog.target}
-          inspectTree={inspectTree}
-          worktree={worktree}
-          gitOperations={operations}
-          modalRestoreFocusRef={gitDialog.triggerRef}
-          onClose={closeGit}
-        />
-      )
+      ) : null
     ) : null;
   const publishSelection = useCallback((target?: Workspace) => {
     setSelection((current) =>
@@ -445,29 +604,147 @@ export function useManagedGitDialog({
         : target,
     );
   }, []);
+  function sessionAction(targetSession: ManagedAgentSessionSummary) {
+    if (
+      !openGit ||
+      !targetSession.workspace ||
+      getWorkspaceMeta(targetSession.workspace.workspaceId)
+    )
+      return;
+    if (discovery) {
+      const row = sessionScope(targetSession);
+      if (
+        !row ||
+        !access ||
+        row.sessionId !== sessionId ||
+        !sameGitScope(access.scope, row)
+      )
+        return;
+    }
+    return (trigger: HTMLButtonElement | null) =>
+      openGit({ sessionId: targetSession.sessionId }, trigger);
+  }
+  function buildWorkerChangesAction(wsId: string) {
+    const meta = getWorkspaceMeta(wsId);
+    if (!meta || !workerCatalogActive || workerSupported === null) return;
+    const label = resolveWorkspaceName(wsId);
+    const binding = workerWorkspaces.find((row) => row.workspaceId === wsId);
+    const legacyBinding = Boolean(binding && !binding.markerId);
+    const ready =
+      workerSupported === true &&
+      Boolean(meta.canonicalRoot) &&
+      !legacyBinding &&
+      meta.nodeState === 'ONLINE' &&
+      Boolean(readWorkerWorkspaceGit);
+    const statusHint = legacyBinding
+      ? workerCopy.upgradeWorker
+      : !ready
+        ? formatPersonalWorkerGitUnavailable(
+            meta.nodeState,
+            workerCopy,
+            t('gitDiff.unavailable'),
+          )
+        : undefined;
+    return {
+      title: statusHint
+        ? `${t('gitDiff.title')} · ${label} · ${statusHint}`
+        : `${t('gitDiff.title')} · ${label}`,
+      open(trigger: HTMLButtonElement | null) {
+        setGitDialog({
+          provider,
+          kind: 'worker',
+          workspaceId: wsId,
+          triggerRef: { current: trigger },
+        });
+      },
+    };
+  }
+  let conversationChanges:
+    | {
+        readonly title: string;
+        readonly open: (trigger: HTMLButtonElement | null) => void;
+      }
+    | undefined;
+  if (interactive) {
+    if (sessionId !== undefined) {
+      if (
+        summary?.sessionId === sessionId &&
+        summary.workspace &&
+        (!summary.workspace.state || summary.workspace.state === 'ready')
+      ) {
+        const wsId = summary.workspace.workspaceId;
+        if (getWorkspaceMeta(wsId)) {
+          conversationChanges = buildWorkerChangesAction(wsId);
+        } else {
+          const openSessionGit = sessionAction(summary);
+          if (openSessionGit) {
+            const label = formatTargetLabel(
+              wsId,
+              summary.workspace.cwdRelative,
+            );
+            conversationChanges = {
+              title: `${t('gitDiff.title')} · ${label}`,
+              open: openSessionGit,
+            };
+          }
+        }
+      }
+    } else {
+      const fallbackWorkspace = workspaceId
+        ? (() => {
+            const activeRow = workspaces?.find(
+              (row) =>
+                row.workspaceId === workspaceId && row.state === 'active',
+            );
+            if (activeRow) {
+              return {
+                workspaceId: activeRow.workspaceId,
+                cwdRelative: activeRow.defaultCwdRelative ?? '.',
+              };
+            }
+            return getWorkspaceMeta(workspaceId)
+              ? { workspaceId, cwdRelative: '.' }
+              : undefined;
+          })()
+        : undefined;
+      const activeSelection = selection ?? fallbackWorkspace;
+      if (
+        activeSelection &&
+        (!workspaceId || activeSelection.workspaceId === workspaceId)
+      ) {
+        const wsId = activeSelection.workspaceId;
+        if (getWorkspaceMeta(wsId)) {
+          conversationChanges = buildWorkerChangesAction(wsId);
+        } else {
+          const scopedCwd =
+            access &&
+            access.scope.sessionId === undefined &&
+            access.scope.workspaceId === wsId
+              ? access.scope.cwdRelative
+              : !discovery
+                ? normalizedGitCwd(activeSelection.cwdRelative)
+                : undefined;
+          if (openGit && scopedCwd) {
+            const label = formatTargetLabel(wsId, scopedCwd);
+            conversationChanges = {
+              title: `${t('gitDiff.title')} · ${label}`,
+              open(trigger: HTMLButtonElement | null) {
+                openGit({ workspaceId: wsId, cwdRelative: scopedCwd }, trigger);
+              },
+            };
+          }
+        }
+      }
+    }
+  }
   return {
     openGit,
     gitDialog: dialog,
     access,
+    conversationChanges,
     onGitSelection:
-      discovery && interactive && sessionId === undefined
-        ? publishSelection
-        : undefined,
+      interactive && sessionId === undefined ? publishSelection : undefined,
     gitWorkspace: access && !sessionId ? access.scope : undefined,
-    sessionAction(session: ManagedAgentSessionSummary) {
-      if (!openGit || !session.workspace) return;
-      if (discovery) {
-        const row = sessionScope(session);
-        if (
-          !row ||
-          !access ||
-          row.sessionId !== sessionId ||
-          !sameGitScope(access.scope, row)
-        )
-          return;
-      }
-      return (trigger: HTMLButtonElement | null) =>
-        openGit({ sessionId: session.sessionId }, trigger);
-    },
+    sessionAction,
   };
 }

@@ -32,6 +32,7 @@ export interface TableSelection {
   address?: string;
   uncalculated?: boolean;
   totalRows?: number;
+  totalColumns?: number;
   returnedRows?: number;
   filteredRows?: number;
   previewTruncated?: boolean;
