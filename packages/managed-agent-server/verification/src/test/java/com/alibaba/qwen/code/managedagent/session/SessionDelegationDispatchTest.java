@@ -474,6 +474,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
         grant("ws-b", ASKER, "OPERATOR");
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
+        delegate(session, "after-grant", "ws-b", "sent", promptOf(session));
+        assertThat(dispatches.settle(tenant, session, "after-grant").hasTarget()).isTrue();
     }
 
     DelegationOrigin defaultOrigin(String session, String workspace) {

@@ -222,39 +222,48 @@ describe('managed-local delegation', () => {
     expect(spring[localProperty]).toBe(false);
   });
 
-  it('does not promote a channel setting to operator opt-in on rollback', async () => {
-    vi.stubEnv(key, undefined);
-    vi.stubEnv('QWEN_MANAGED_UPDATE_RECOVERY', 'a'.repeat(64));
-    vi.stubEnv(
-      'QWEN_SERVE_PROCESS_STARTED_AT',
-      `${process.pid}:${new Date().toISOString()}`,
-    );
-    resolveRuntime.mockRejectedValueOnce(new Error('preflight failed'));
-    const execve = vi.fn(
-      (_file: string, _args: string[], env: NodeJS.ProcessEnv) => {
-        expect(env[key]).toBe('false');
-        expect(env[localKey]).toBe('false');
-        throw new Error('captured rollback');
-      },
-    );
-    const original = Object.getOwnPropertyDescriptor(process, 'execve');
-    Object.defineProperty(process, 'execve', {
-      value: execve,
-      configurable: true,
-    });
-    try {
-      await expect(
-        runManagedLocalServe(
-          { port: 0, managedOnly: true, channelSelection: { mode: 'all' } },
-          { updateRestartArgv: ['serve', '--managed', '--managed-only'] },
-        ),
-      ).rejects.toThrow('captured rollback');
-      expect(execve).toHaveBeenCalledOnce();
-    } finally {
-      if (original) Object.defineProperty(process, 'execve', original);
-      else Reflect.deleteProperty(process, 'execve');
-    }
-  });
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    'preserves cross=%s and worktree=%s on rollback despite channel settings',
+    async (cross, worktree) => {
+      vi.stubEnv(key, cross ? 'true' : undefined);
+      vi.stubEnv(localKey, worktree ? 'true' : undefined);
+      vi.stubEnv('QWEN_MANAGED_UPDATE_RECOVERY', 'a'.repeat(64));
+      vi.stubEnv(
+        'QWEN_SERVE_PROCESS_STARTED_AT',
+        `${process.pid}:${new Date().toISOString()}`,
+      );
+      resolveRuntime.mockRejectedValueOnce(new Error('preflight failed'));
+      const execve = vi.fn(
+        (_file: string, _args: string[], env: NodeJS.ProcessEnv) => {
+          expect(env[key]).toBe(String(cross));
+          expect(env[localKey]).toBe(String(worktree));
+          throw new Error('captured rollback');
+        },
+      );
+      const original = Object.getOwnPropertyDescriptor(process, 'execve');
+      Object.defineProperty(process, 'execve', {
+        value: execve,
+        configurable: true,
+      });
+      try {
+        await expect(
+          runManagedLocalServe(
+            { port: 0, managedOnly: true, channelSelection: { mode: 'all' } },
+            { updateRestartArgv: ['serve', '--managed', '--managed-only'] },
+          ),
+        ).rejects.toThrow('captured rollback');
+        expect(execve).toHaveBeenCalledOnce();
+      } finally {
+        if (original) Object.defineProperty(process, 'execve', original);
+        else Reflect.deleteProperty(process, 'execve');
+      }
+    },
+  );
 
   it.each([false, true])(
     'scrubs server aliases and overrides (companion=%s)',

@@ -3,9 +3,13 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.MySqlLockProbe;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -30,6 +34,37 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 })
 class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
     private static final int ROUNDS = 12;
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = 100)
+    void aFollowUpWaitsForTheTenantThrottleBeforeLockingSessions(Integer cap) throws Exception {
+        String source = session("ws-a", "default");
+        String target = session("ws-b", "default");
+        idle(target);
+        followUp(source, RUN, "ws-b", target);
+        jdbc.update("INSERT INTO ma_ops_tenant_throttle (tenant_id, max_active_turns, reason, operator_principal,"
+                + " last_audit_id, gmt_create, gmt_modified) VALUES (?, ?, 'test', 'operator', 'audit', 1, 1)", tenant, cap);
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(jdbc);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            Future<Row> pending = new TransactionTemplate(transactions).execute(status -> {
+                // Pause an ordinary submission after its first lock, before it needs the target Session.
+                jdbc.queryForList("SELECT 1 FROM ma_ops_tenant_throttle WHERE tenant_id = ? FOR UPDATE", tenant);
+                var followUp = waiting(pool, () -> dispatches.settle(tenant, source, RUN));
+                sessions.submitTurn(tenant, OWNER, "ordinary", target, List.of(new InputBlock("input_text", "Go on")));
+                return followUp;
+            });
+            assertThatThrownBy(() -> pending.get(30, TimeUnit.SECONDS)).cause()
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode())
+                            .isEqualTo(SessionDelegationService.UNSETTLED));
+        }
+        assertThat(MySqlLockProbe.innodbDeadlocks(jdbc)).isEqualTo(deadlocks);
+        assertThat(turnsOf(target)).hasSize(2);
+        assertThat(delegations.find(tenant, source, RUN)).isNull();
+        idle(target);
+        Row answer = dispatches.settle(tenant, source, RUN);
+        assertThat(turnsOf(target)).hasSize(3).last().isEqualTo(answer.targetTurnId());
+    }
 
     @Test
     void aDispatchWaitingOnTheSourceSeesTheCommittedPolicyChange() throws Exception {
