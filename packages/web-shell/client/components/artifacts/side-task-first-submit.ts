@@ -18,6 +18,7 @@ import {
   sameComposerTags,
   sameInputAnnotations,
 } from '../../hooks/composer-submission';
+import { parseReplyQuotesFromMessage } from '../../utils/reply-quote';
 import { useI18n } from '../../i18n';
 import type { ChatEditor } from '../ChatEditor';
 
@@ -128,7 +129,74 @@ export function useSideTaskFirstSubmit(options: {
       draft.restoreOwner = undefined;
       if (!sameInstance) {
         draft.preparing = false;
-        restorePayload(restore);
+        const shellCommand = restore.metadata?.shellMode
+          ? restore.text.startsWith('!')
+            ? restore.text.slice(1)
+            : restore.text
+          : undefined;
+        const parsedRestore = parseReplyQuotesFromMessage(restore.text);
+        const renderedText = shellCommand ?? parsedRestore.body;
+        const currentText = editor.getText();
+        const currentImages = editor.getImages?.() ?? [];
+        const currentFiles = editor.getFiles?.() ?? [];
+        const hasContent =
+          currentText.length > 0 ||
+          currentImages.length > 0 ||
+          currentFiles.length > 0;
+        if (!hasContent) {
+          restorePayload(restore);
+        } else if (currentText === renderedText) {
+          if (
+            shellCommand !== undefined &&
+            !editor.isShellMode() &&
+            !editor.hasAttachments() &&
+            !editor.getTags?.().length &&
+            !editor.getReplyQuotes?.().length
+          ) {
+            editor.editShellCommand(shellCommand, {
+              focus: false,
+              suppressHistory: true,
+            });
+          }
+          const missingImages = (restore.images ?? []).filter(
+            (item) =>
+              !currentImages.some(
+                (current) =>
+                  current.media_type === item.media_type &&
+                  current.data === item.data,
+              ),
+          );
+          if (missingImages.length) editor.restoreImages(missingImages);
+          const missingFiles = (restore.files ?? []).filter(
+            (item) =>
+              !currentFiles.some(
+                (current) =>
+                  current.media_type === item.media_type &&
+                  current.name === item.name &&
+                  current.text === item.text &&
+                  current.attachmentId === item.attachmentId &&
+                  current.size === item.size,
+              ),
+          );
+          if (missingFiles.length) editor.restoreFiles(missingFiles);
+          if (restore.metadata?.inputAnnotations) {
+            const quoteOffset =
+              shellCommand === undefined && parsedRestore.quotes.length > 0
+                ? parsedRestore.bodyStartOffset
+                : 0;
+            const annotations =
+              quoteOffset > 0
+                ? restore.metadata.inputAnnotations
+                    .filter((annotation) => annotation.start >= quoteOffset)
+                    .map((annotation) => ({
+                      ...annotation,
+                      start: annotation.start - quoteOffset,
+                      end: annotation.end - quoteOffset,
+                    }))
+                : restore.metadata.inputAnnotations;
+            editor.restoreInputAnnotations?.(annotations);
+          }
+        }
       }
     }
     if (

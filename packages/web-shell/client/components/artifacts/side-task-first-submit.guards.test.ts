@@ -58,19 +58,30 @@ function handoff() {
     getInlineTags: vi.fn(() => []),
     getInputAnnotations: vi.fn(() => []),
     isShellMode: vi.fn(() => false),
-    editShellCommand: vi.fn(),
+    hasAttachments: vi.fn(
+      () => currentImages.length > 0 || currentFiles.length > 0,
+    ),
+    editShellCommand: vi.fn((command: string) => {
+      renderedText = command;
+      renderedQuotes = [];
+      currentImages = [];
+      currentFiles = [];
+    }),
     clearText: vi.fn(),
-    clearAttachments: vi.fn(),
+    clearAttachments: vi.fn(() => {
+      currentImages = [];
+      currentFiles = [];
+    }),
     setText: vi.fn((text: string) => {
       const parsed = parseReplyQuotesFromMessage(text);
       renderedText = parsed.body;
       renderedQuotes = parsed.quotes;
     }),
     restoreImages: vi.fn((next: readonly TestImage[]) => {
-      currentImages = [...next];
+      currentImages = [...currentImages, ...next];
     }),
     restoreFiles: vi.fn((next: readonly TestFile[]) => {
-      currentFiles = [...next];
+      currentFiles = [...currentFiles, ...next];
     }),
     restoreInputAnnotations: vi.fn(),
   };
@@ -210,6 +221,8 @@ it('restores an unmounted preparation handoff without resending', async () => {
   const setting = Promise.withResolvers<void>();
   options.actions.setModel.mockReturnValue(setting.promise);
   options.draft.pending!.text = 'echo first';
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
   options.draft.pending!.metadata = {
     shellMode: true,
     inputAnnotations: [],
@@ -255,6 +268,128 @@ it('restores an unmounted preparation handoff without resending', async () => {
     await Promise.resolve();
   });
   expect(options.draft.preparing).toBe(false);
+});
+
+it('does not overwrite or duplicate restored content on remount', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  expect(editor.getText()).toBe('question');
+  expect(editor.getImages?.()).toEqual(images);
+  expect(editor.getFiles?.()).toEqual(files);
+  const setTextCalls = editor.setText.mock.calls.length;
+  const restoreImageCalls = editor.restoreImages.mock.calls.length;
+  const restoreFileCalls = editor.restoreFiles.mock.calls.length;
+  first!.unmount();
+  await act(async () => {
+    run();
+  });
+  expect(editor.setText).toHaveBeenCalledTimes(setTextCalls);
+  expect(editor.restoreImages).toHaveBeenCalledTimes(restoreImageCalls);
+  expect(editor.restoreFiles).toHaveBeenCalledTimes(restoreFileCalls);
+  expect(editor.getImages?.()).toEqual(images);
+  expect(editor.getFiles?.()).toEqual(files);
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('restores missing attachments without overwriting restored text', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  const setTextCalls = editor.setText.mock.calls.length;
+  first!.unmount();
+  editor.clearAttachments();
+  await act(async () => {
+    run();
+  });
+  expect(editor.setText).toHaveBeenCalledTimes(setTextCalls);
+  expect(editor.restoreImages).toHaveBeenLastCalledWith(images);
+  expect(editor.restoreFiles).toHaveBeenLastCalledWith(files);
+  expect(editor.getImages?.()).toEqual(images);
+  expect(editor.getFiles?.()).toEqual(files);
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('preserves input typed while a restored draft waits to reconnect', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  editor.setText('typed while disconnected');
+  const setTextCalls = editor.setText.mock.calls.length;
+  await act(async () => {
+    run();
+  });
+  expect(editor.getText()).toBe('typed while disconnected');
+  expect(editor.setText).toHaveBeenCalledTimes(setTextCalls);
+  expect(options.draft.restore).toBeUndefined();
+  expect(options.submit).not.toHaveBeenCalled();
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('adjusts restored annotations for a reply-quote body', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  const quoted =
+    '> [Quoted reply](qwen-quote://v1/abc)\n> quoted body\n\nquestion';
+  const offset = parseReplyQuotesFromMessage(quoted).bodyStartOffset;
+  options.draft.pending!.text = quoted;
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.metadata = {
+    inputAnnotations: [
+      {
+        start: offset,
+        end: offset + 8,
+        text: 'question',
+        reference: { id: 'r1' },
+      },
+    ] as never,
+  };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  expect(editor.getText()).toBe('question');
+  expect(editor.setText).toHaveBeenCalledTimes(1);
+  first!.unmount();
+  const annotationCalls = editor.restoreInputAnnotations.mock.calls.length;
+  await act(async () => {
+    run();
+  });
+  expect(editor.setText).toHaveBeenCalledTimes(1);
+  expect(editor.restoreInputAnnotations).toHaveBeenCalledTimes(
+    annotationCalls + 1,
+  );
+  expect(editor.restoreInputAnnotations).toHaveBeenLastCalledWith([
+    expect.objectContaining({ start: 0, end: 8, text: 'question' }),
+  ]);
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
 });
 
 it('notifies listeners and clears preparing when the restore stays unconsumed', async () => {
