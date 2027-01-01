@@ -12,7 +12,6 @@ import type {
   ToolListUnion,
   CallableTool,
   FunctionResponse,
-  ContentListUnion,
   ContentUnion,
   PartUnion,
   Candidate,
@@ -603,8 +602,15 @@ export function convertLlmRequestToOpenAI(
   // Handle system instruction from config
   addSystemInstructionMessage(request, messages);
 
-  // Handle contents
-  processContents(request.contents, messages, requestContext);
+  const attachments: SplitAttachments = new Map();
+  const { contents } = request;
+  if (Array.isArray(contents)) {
+    for (const content of contents) {
+      processContent(content, messages, requestContext, attachments);
+    }
+  } else if (contents) {
+    processContent(contents, messages, requestContext, attachments);
+  }
 
   messages = normalizeAssistantMessages(messages);
   if (options.cleanOrphanToolCalls) {
@@ -617,6 +623,8 @@ export function convertLlmRequestToOpenAI(
   // accumulate across turns; without this a long look-closer trajectory
   // eventually sends >256 image parts and the API rejects the whole request.
   evictOldestImagesBeyondCap(messages);
+  // Orphan cleanup can discard a whole attachment while retaining some replies.
+  if (attachments.size) labelSplitImages(messages, attachments);
 
   return messages;
 }
@@ -738,20 +746,40 @@ function addSystemInstructionMessage(
   }
 }
 
-/**
- * Process contents and convert to OpenAI messages.
- */
-function processContents(
-  contents: ContentListUnion,
-  messages: ExtendedChatCompletionMessageParam[],
-  requestContext: RequestContext,
+type SplitResult = {
+  tool: OpenAI.Chat.ChatCompletionToolMessageParam;
+  lastPart: number;
+};
+type SplitAttachments = Map<
+  OpenAI.Chat.ChatCompletionUserMessageParam,
+  SplitResult[]
+>;
+
+function labelSplitImages(
+  messages: OpenAI.Chat.ChatCompletionMessageParam[],
+  attachments: SplitAttachments,
 ): void {
-  if (Array.isArray(contents)) {
-    for (const content of contents) {
-      processContent(content, messages, requestContext);
+  for (const message of messages) {
+    if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+    const results = attachments.get(message);
+    if (!results) continue;
+
+    // Eviction replaces images in place, so each result keeps its original span.
+    let index = 1; // Skip the shared caption.
+    let ordinal = 0;
+    for (const { tool, lastPart } of results) {
+      const start = ordinal;
+      for (; index <= lastPart; index++) {
+        if (message.content[index].type === 'image_url') ordinal++;
+      }
+      const count = ordinal - start;
+      if (!count || typeof tool.content !== 'string') continue;
+      const label =
+        count > 3
+          ? `${start + 1}-${ordinal}`
+          : Array.from({ length: count }, (_, i) => start + i + 1).join(',');
+      tool.content += `\n[images: ${label}]`;
     }
-  } else if (contents) {
-    processContent(contents, messages, requestContext);
   }
 }
 
@@ -762,6 +790,7 @@ function processContent(
   content: ContentUnion | PartUnion,
   messages: ExtendedChatCompletionMessageParam[],
   requestContext: RequestContext,
+  attachments: SplitAttachments,
 ): void {
   if (typeof content === 'string') {
     messages.push({ role: 'user' as const, content });
@@ -789,6 +818,7 @@ function processContent(
   // user message inline (after each tool message) would interleave and
   // break that contract when multiple parallel tool calls return media.
   const accumulatedSplitMedia: OpenAIContentPart[] = [];
+  const results: SplitResult[] = [];
 
   const flushAssistantMessage = () => {
     if (
@@ -970,6 +1000,12 @@ function processContent(
             toolMessage.content = toolContent.map((cp) => cp.text).join('\n');
           }
         }
+        if (requestContext.splitToolMedia) {
+          results.push({
+            tool: toolMessage,
+            lastPart: accumulatedSplitMedia.length,
+          });
+        }
         messages.push(toolMessage);
       }
     }
@@ -979,16 +1015,15 @@ function processContent(
   // tool messages in this group. Runs after the parts loop so all tool
   // messages remain contiguous (OpenAI requirement for parallel tool calls).
   if (accumulatedSplitMedia.length > 0) {
-    messages.push({
+    const attachment: OpenAI.Chat.ChatCompletionUserMessageParam = {
       role: 'user',
       content: [
-        {
-          type: 'text',
-          text: SPLIT_TOOL_MEDIA_TEXT,
-        },
+        { type: 'text', text: SPLIT_TOOL_MEDIA_TEXT },
         ...accumulatedSplitMedia,
-      ] as unknown as OpenAI.Chat.ChatCompletionContentPartText[],
-    });
+      ] as OpenAI.Chat.ChatCompletionContentPart[],
+    };
+    if (results.length > 1) attachments.set(attachment, results);
+    messages.push(attachment);
   }
 
   if (role === 'assistant') {
