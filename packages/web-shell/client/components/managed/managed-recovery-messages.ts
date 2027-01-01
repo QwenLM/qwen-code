@@ -27,6 +27,10 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     'Could not read recovery status from the control plane. Existing restrictions remain in effect. Refresh the session later.',
   'managed.recovery.workerOffline':
     'The Worker is offline. Check its connection, then refresh the session.',
+  'managed.recovery.accessDenied':
+    'You do not have permission for this action. Check your session access.',
+  'managed.recovery.turnActive':
+    'A turn is still active. Wait for it to finish, then refresh the session.',
   'managed.recovery.workspaceBusy':
     'The workspace is in use. Wait for it to become available, then refresh the session.',
   'managed.recovery.bindingChanged':
@@ -139,6 +143,10 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
     'コントロールプレーンから復旧状態を読み取れませんでした。制限は継続します。後でセッションを更新してください。',
   'managed.recovery.workerOffline':
     'Worker はオフラインです。接続を確認してセッションを更新してください。',
+  'managed.recovery.accessDenied':
+    'この操作の権限がありません。セッションのアクセス権を確認してください。',
+  'managed.recovery.turnActive':
+    'ターンが進行中です。終了を待ってセッションを更新してください。',
   'managed.recovery.workspaceBusy':
     'ワークスペースは使用中です。空いてからセッションを更新してください。',
   'managed.recovery.bindingChanged':
@@ -246,6 +254,8 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
     '无法从控制面读取恢复状态。现有限制仍然生效，请稍后刷新会话。',
   'managed.recovery.workerOffline':
     'Worker 已离线。请检查其连接，然后刷新会话。',
+  'managed.recovery.accessDenied': '没有执行此操作的权限。请检查会话访问权限。',
+  'managed.recovery.turnActive': '当前轮次仍在进行中。请等待结束后刷新会话。',
   'managed.recovery.workspaceBusy':
     '工作区正被占用。请等待工作区空闲后刷新会话。',
   'managed.recovery.bindingChanged':
@@ -349,6 +359,8 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
     '無法從控制平面讀取恢復狀態。現有限制仍然生效，請稍後重新整理會話。',
   'managed.recovery.workerOffline':
     'Worker 已離線。請檢查其連線，然後重新整理會話。',
+  'managed.recovery.accessDenied': '沒有執行此操作的權限。請檢查會話存取權限。',
+  'managed.recovery.turnActive': '目前回合仍在進行。請等待結束後重新整理會話。',
   'managed.recovery.workspaceBusy':
     '工作區正在使用中。請等待工作區可用後重新整理會話。',
   'managed.recovery.bindingChanged':
@@ -456,6 +468,10 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Не удалось получить статус восстановления от службы управления. Ограничения сохраняются. Обновите сеанс позже.',
   'managed.recovery.workerOffline':
     'Worker не в сети. Проверьте подключение и обновите сеанс.',
+  'managed.recovery.accessDenied':
+    'Недостаточно прав для этого действия. Проверьте доступ к сеансу.',
+  'managed.recovery.turnActive':
+    'Ход ещё выполняется. Дождитесь завершения и обновите сеанс.',
   'managed.recovery.workspaceBusy':
     'Рабочая область занята. Дождитесь освобождения и обновите сеанс.',
   'managed.recovery.bindingChanged':
@@ -568,6 +584,10 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     'تعذّرت قراءة حالة الاسترداد من مستوى التحكم. تبقى القيود سارية. حدّث الجلسة لاحقًا.',
   'managed.recovery.workerOffline':
     'العامل غير متصل. تحقّق من اتصاله ثم حدّث الجلسة.',
+  'managed.recovery.accessDenied':
+    'ليس لديك إذن بهذا الإجراء. تحقّق من صلاحية الوصول إلى الجلسة.',
+  'managed.recovery.turnActive':
+    'الدور لا يزال جاريًا. انتظر حتى ينتهي ثم حدّث الجلسة.',
   'managed.recovery.workspaceBusy':
     'مساحة العمل قيد الاستخدام. انتظر حتى تتاح ثم حدّث الجلسة.',
   'managed.recovery.bindingChanged':
@@ -650,6 +670,13 @@ import { useI18n } from '../../i18n';
 export type ManagedRecoveryMessageKey =
   keyof typeof MANAGED_RECOVERY_MESSAGES_EN;
 
+export function executionUnknown(code?: string) {
+  return (
+    code === 'runtime_broker_execution_unknown' ||
+    code === 'ssh_runtime_outcome_unknown'
+  );
+}
+
 export function sessionFailureKey(
   code: string | undefined,
 ): ManagedRecoveryMessageKey | undefined {
@@ -660,11 +687,16 @@ export function sessionFailureKey(
       return 'managed.recovery.workspaceBusy';
     case 'runtime_binding_changed':
       return 'managed.recovery.bindingChanged';
-    case 'runtime_broker_execution_unknown':
-    case 'ssh_runtime_outcome_unknown':
-      return 'managed.recovery.explanation.awaiting_evidence';
+    case 'session_not_found':
+      return 'managed.recovery.externalReattach.error.notFound';
+    case 'session_operation_forbidden':
+      return 'managed.recovery.accessDenied';
+    case 'turn_active':
+      return 'managed.recovery.turnActive';
     default:
-      return undefined;
+      return executionUnknown(code)
+        ? 'managed.recovery.explanation.awaiting_evidence'
+        : undefined;
   }
 }
 

@@ -4,11 +4,13 @@
 
 ## Problem and scope
 
-`use-managed-recovery.ts` already scopes verdicts and polls. External reattachment already requires server permission and explicit confirmation. `ManagedSessionsPage.tsx` instead shows some opaque failure codes and submit diagnostics. Explain them in the existing message stream and reuse the same translations in `external-reattach-recovery.ts` and `ConfirmExternalReattachDialog.tsx` instead of rendering diagnostic identifiers, without changing requests, actions, permissions, retry policy or storage.
+`use-managed-recovery.ts` already scopes verdicts and polls. External reattachment already requires server permission and explicit confirmation. `ManagedSessionsPage.tsx` instead shows some opaque failure codes and submit diagnostics. Explain them in the existing message stream and reuse the same translations in `external-reattach-recovery.ts` and `ConfirmExternalReattachDialog.tsx` instead of rendering diagnostic identifiers, without adding network requests, permissions or automatic retries.
 
 ## Decisions
 
 Use six local translations in `managed-recovery-messages.ts`. Match exact structured codes from the current summary, submission or recovery verdict: `personal_worker_offline` → check the Worker connection; `workspace_busy` → wait and refresh; `runtime_binding_changed` → refresh and reconnect when available; `runtime_broker_execution_unknown` or `ssh_runtime_outcome_unknown` → verify effects, never resubmit blindly. Keep the existing state guidance, including the uncertainty warning for `awaiting_evidence`. A failed recovery query means the control plane state could not be read, not that a Worker failed. Preserve known model guidance; never infer a cause from HTTP status, capability or free text.
+
+Keep specific billing, permission, active turn and missing session guidance. Distinguish unconfirmed admission (existing manual retry with the same key) from an explicitly unknown execution (no Retry or Ctrl+Y). For the latter, keep the pending draft with an optional `outcomeUnknown` flag across reloads, without storing diagnostics. Older records have no flag. Discard restores editing; this does not undo work. Test both paths, including switching conversations.
 
 ## Risks and acceptance
 

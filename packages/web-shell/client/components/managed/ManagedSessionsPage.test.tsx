@@ -8658,6 +8658,24 @@ describe('ManagedSessionsPage', () => {
     expect(messageErrors()[1].retryable).toBe(true);
   });
 
+  it.each([
+    [402, 'model_payment_required', 'billing'],
+    [409, 'workspace_busy', 'workspace is in use'],
+    [403, 'session_operation_forbidden', 'permission'],
+  ] as const)(
+    'explains submit refusal %s without diagnostics',
+    async (status, code, guidance) => {
+      mocks.client.submitPrompt.mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(status, code, 'private-diagnostic'),
+      );
+      await render('s1');
+      await input('Check');
+      await click('Send');
+      expect(messageErrorTexts().join()).toContain(guidance);
+      expect(messageErrorTexts().join()).not.toContain('private-diagnostic');
+    },
+  );
+
   it('shows a fresh action error alongside a sticky terminal stop', async () => {
     vi.useFakeTimers();
     mocks.client.getSession
@@ -8681,7 +8699,8 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const alerts = messageErrorTexts();
-    const actionError = sendError;
+    const actionError =
+      'Failed to send message\nA turn is still active. Wait for it to finish, then refresh the session.';
     expect(alerts).toEqual(['Not found', actionError]);
     const actionId = messageErrors().find(
       (message) => message.content === actionError,
@@ -8750,7 +8769,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual([sendError]);
+    expect(alerts).toEqual([
+      'Failed to send message\nThis Session was not found or is no longer accessible.',
+    ]);
     // 后续读取恢复时，同一错误保留消息 ID，避免重复追加消息。
     const standingId = messageErrors()[0].id;
     await act(async () => {

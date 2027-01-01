@@ -48,6 +48,8 @@ async function installRecovery(
     language?: 'en' | 'zh-CN' | 'ru';
     theme?: 'light' | 'dark';
     reattach?: boolean;
+    submitCode?: string;
+    reasonCode?: string;
     sessionCount?: number;
     rejectSessionEnded?: boolean;
     onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
@@ -295,7 +297,7 @@ async function installRecovery(
       summary.activeTurn!.status = 'cancelling';
       summary.recovery = {
         state: 'awaiting_evidence',
-        reasonCode: 'input_unsettled',
+        reasonCode: options.reasonCode ?? 'input_unsettled',
         turnId: 't2',
         nextTurnAllowed: false,
         actions: { recheck: true, cancel: false, continueInNewSession: true },
@@ -332,7 +334,7 @@ async function installRecovery(
         status: 503,
         json: {
           error: {
-            code: 'test_stop',
+            code: options.submitCode ?? 'test_stop',
             message: 'No real execution in browser fixture',
           },
         },
@@ -417,7 +419,11 @@ test('recovery read failure clears without replay on a narrow screen @smoke', as
 test('recovery evidence controls sending even after Java failure @smoke', async ({
   page,
 }) => {
-  const scenario = await installRecovery(page);
+  const scenario = await installRecovery(page, false, {
+    reasonCode: 'personal_worker_offline',
+  });
+  const worker = page.getByText(/The Worker is offline/);
+  await expect(worker).toBeVisible();
   const send = page.getByRole('button', { name: 'Send message', exact: true });
   const warning = page.getByText(/Do not submit it again/);
   await expect(warning).toBeVisible();
@@ -443,6 +449,7 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
     .fill('Verify effects before continuing');
   await expect(send).toBeEnabled();
   await expect(warning).toHaveCount(0);
+  await expect(worker).toHaveCount(0);
   expect(scenario.writes).toEqual([]);
   expect(scenario.errors).toEqual([]);
 });
@@ -1041,6 +1048,36 @@ for (const theme of ['light', 'dark'] as const) {
     });
   }
 }
+
+test('unknown execution does not offer a replay even after reload @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    state: 'ready',
+    submitCode: 'ssh_runtime_outcome_unknown',
+  });
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill('Continue inspection');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  const stream = page.locator('[data-web-shell-message-list]');
+  for (const reload of [false, true]) {
+    if (reload) {
+      await page.reload();
+      await page
+        .getByRole('button', { name: /^Recover original task\b/ })
+        .click();
+    }
+    await expect(stream).toContainText('Do not submit it again');
+    await expect(stream.getByRole('button', { name: /Ctrl\+Y/ })).toHaveCount(
+      0,
+    );
+    await page.keyboard.press('Control+y');
+    await expect(stream.getByText('Discard this request')).toBeVisible();
+  }
+  expect(scenario.writes).toHaveLength(1);
+  expect(scenario.errors).toEqual([]);
+});
 
 test('request failure stays in the message stream on a narrow English screen', async ({
   page,

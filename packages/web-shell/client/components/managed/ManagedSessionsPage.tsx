@@ -23,6 +23,7 @@ import { createPortal } from 'react-dom';
 import { languageDirection, useI18n } from '../../i18n';
 import { modelShortcutKey, recordModelSwitch } from '../model-shortcuts';
 import {
+  executionUnknown,
   sessionFailureKey,
   useManagedRecoveryText,
 } from './managed-recovery-messages';
@@ -1268,7 +1269,14 @@ function ManagedSessionsContent({
   const allowSnapshots = restoreSnapshotsFor(pendingHere);
   const canRestorePending =
     composerVisible && !restoreBusy && !pendingRestoreFailed && !busy;
+  const replayBlocked =
+    pendingHere?.outcomeUnknown ||
+    executionUnknown(currentSummary?.failure?.code) ||
+    recovery.value?.state === 'awaiting_evidence' ||
+    (recovery.value?.state !== 'ready' &&
+      executionUnknown(recovery.value?.reasonCode));
   const canRetryPending =
+    !replayBlocked &&
     !pendingAsset(pendingHere) &&
     (pendingHere?.snapshots?.length
       ? canRestorePending && allowSnapshots
@@ -1408,31 +1416,27 @@ function ManagedSessionsContent({
     () => messageProjector(detail.events, truncatedLabel),
     [messageProjector, detail.events, truncatedLabel],
   );
-  const failureMessage = !summary?.failure
-    ? undefined
-    : !Object.hasOwn(FAILURE_MESSAGES, summary.failure.code)
-      ? recoveryText(
-          sessionFailureKey(summary.failure.code) ?? 'managed.recovery.unknown',
-        )
-      : language === 'ar'
-        ? FAILURE_AR_MESSAGES[
-            summary.failure.code as keyof typeof FAILURE_MESSAGES
-          ]
-        : language === 'ja'
-          ? FAILURE_JA_MESSAGES[
-              summary.failure.code as keyof typeof FAILURE_MESSAGES
-            ]
-          : FAILURE_MESSAGES[
-              summary.failure.code as keyof typeof FAILURE_MESSAGES
-            ]?.[
-              language === 'zh-TW'
-                ? 2
-                : language === 'zh-CN'
-                  ? 1
-                  : language === 'ru'
-                    ? 3
-                    : 0
-            ];
+  function explainFailure(code?: string) {
+    if (!code || !Object.hasOwn(FAILURE_MESSAGES, code))
+      return recoveryText(
+        sessionFailureKey(code) ?? 'managed.recovery.unknown',
+      );
+    const key = code as keyof typeof FAILURE_MESSAGES;
+    if (language === 'ar') return FAILURE_AR_MESSAGES[key];
+    if (language === 'ja') return FAILURE_JA_MESSAGES[key];
+    return FAILURE_MESSAGES[key][
+      language === 'zh-TW'
+        ? 2
+        : language === 'zh-CN'
+          ? 1
+          : language === 'ru'
+            ? 3
+            : 0
+    ];
+  }
+  const failureMessage = currentSummary?.failure
+    ? explainFailure(currentSummary.failure.code)
+    : undefined;
   const currentLifecycleState =
     (sessionId ? lifecycle.states[sessionId] : undefined) ??
     fallbackLifecycleStateFromSummary(summary);
@@ -1441,7 +1445,9 @@ function ManagedSessionsContent({
     currentLifecycleState,
   );
   const reasonKey =
-    recovery.value?.state !== 'ready' && !recovery.error
+    recovery.value?.state !== 'ready' &&
+    recovery.value?.reasonCode !== 'turn_active' &&
+    !recovery.error
       ? sessionFailureKey(recovery.value?.reasonCode)
       : undefined;
   const recoveryReason = reasonKey && recoveryText(reasonKey);
@@ -1497,12 +1503,15 @@ function ManagedSessionsContent({
   const httpError =
     submitError instanceof JavaManagedAgentHttpError ? submitError : undefined;
   const submitMessage = submitError
-    ? `${t('chat.failedToSend')}\n${recoveryText(
-        sessionFailureKey(httpError?.code) ?? 'managed.recovery.unknown',
-      )}`
+    ? `${t('chat.failedToSend')}\n${explainFailure(httpError?.code)}`
     : undefined;
   const requestFailure =
-    requestError ?? (pendingHere && !busy ? t('managed.uncertain') : undefined);
+    requestError ??
+    (pendingHere && !busy
+      ? replayBlocked
+        ? recoveryText('managed.recovery.explanation.awaiting_evidence')
+        : t('managed.uncertain')
+      : undefined);
   const baseMessages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried via the pending key.
     // A transcript read failure or a recovery verdict describes a different
@@ -1550,7 +1559,7 @@ function ManagedSessionsContent({
             role: 'system',
             variant: 'error',
             ...(isTurnError ? { source: 'turn_error' as const } : {}),
-            retryable: content === requestFailure,
+            retryable: !replayBlocked && content === requestFailure,
             content:
               content === requestFailure && submitMessage
                 ? submitMessage
@@ -1566,6 +1575,7 @@ function ManagedSessionsContent({
     detail.stoppedReason,
     detail.error,
     requestFailure,
+    replayBlocked,
     submitMessage,
     failureMessage,
     recoveryReason,
@@ -1703,6 +1713,7 @@ function ManagedSessionsContent({
     failedRetryTurnRef.current = undefined;
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
+    !replayBlocked &&
     !pendingHere &&
     !pendingElsewhere &&
     !requestFailure &&
@@ -1916,9 +1927,11 @@ function ManagedSessionsContent({
       </Button>
     ) : undefined;
 
-  const hasRetryAction = pendingHere
-    ? canRetryPending
-    : Boolean(requestFailure || retryableTurnTarget);
+  const hasRetryAction =
+    !replayBlocked &&
+    (pendingHere
+      ? canRetryPending
+      : Boolean(requestFailure || retryableTurnTarget));
   useEffect(() => {
     if (
       !interactive ||
@@ -2831,7 +2844,20 @@ function ManagedSessionsContent({
         );
       }
       if (abort.signal.aborted) return;
-      if (isNonRetryableClientError(failure)) {
+      if (
+        failure instanceof JavaManagedAgentHttpError &&
+        executionUnknown(failure.code)
+      ) {
+        const blocked = { ...attempt, outcomeUnknown: true };
+        pendingRef.current = blocked;
+        setPending(blocked);
+        if (
+          !(await persistPending(pendingKey, blocked)) &&
+          !abort.signal.aborted
+        )
+          setPendingRestoreFailed(true);
+        if (abort.signal.aborted) return;
+      } else if (isNonRetryableClientError(failure)) {
         failedRetryTurnRef.current = attempt.retryTurn
           ? attempt.text
           : undefined;
@@ -3677,7 +3703,7 @@ function ManagedSessionsContent({
             row with the notice without squeezing it to a few chars. */}
         <p className="min-w-0 sm:flex-1">{t('managed.pendingElsewhere')}</p>
         <div className="flex flex-wrap items-center gap-2">
-          {!pendingAsset(pending) && (
+          {!pending?.outcomeUnknown && !pendingAsset(pending) && (
             <Button
               size="sm"
               onClick={() => runPendingElsewhereAction('retry')}
@@ -4282,7 +4308,7 @@ function ManagedSessionsContent({
                     !hasPendingActions &&
                     !busy &&
                     !compression.blocked,
-                  onRetryClick: retryMessage,
+                  onRetryClick: replayBlocked ? undefined : retryMessage,
                   tailContent: discardAction,
                   tailKey: 'managed-pending-discard',
                   onToolResultOpen:
