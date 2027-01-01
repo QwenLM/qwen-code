@@ -30,12 +30,16 @@ function currentMonth() {
 }
 
 export function openTeamUsage(directory: string) {
-  const store = openTeamJson<z.infer<typeof usage>>(
-    directory,
-    'team-usage.json',
-    usage,
-    { rows: [], budgets: [] },
-  );
+  // Usage storage must not prevent the team gateway from starting.
+  let persisted:
+    | ReturnType<typeof openTeamJson<z.infer<typeof usage>>>
+    | undefined;
+  function getStore() {
+    return (persisted ??= openTeamJson(directory, 'team-usage.json', usage, {
+      rows: [],
+      budgets: [],
+    }));
+  }
 
   return {
     record(
@@ -51,6 +55,7 @@ export function openTeamUsage(directory: string) {
         throw new Error('invalid_input');
       }
       const month = currentMonth();
+      const store = getStore();
       const state = store.read();
       const rows = state.rows.slice();
       const index = rows.findIndex(
@@ -89,6 +94,7 @@ export function openTeamUsage(directory: string) {
       ) {
         throw new Error('invalid_input');
       }
+      const store = getStore();
       const state = store.read();
       const budgets = state.budgets.filter((item) => item.actorId !== actorId);
       if (tokens !== null) budgets.push({ actorId, tokens });
@@ -102,7 +108,7 @@ export function openTeamUsage(directory: string) {
       ) {
         throw new Error('invalid_input');
       }
-      const state = store.read();
+      const state = getStore().read();
       const visible = (item: { actorId: string | null }) =>
         actorId === null || item.actorId === actorId;
       return {

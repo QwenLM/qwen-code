@@ -94,6 +94,19 @@ it('treats malformed usage responses as load failures', async () => {
   await screen.findByText(/Could not load usage/);
 });
 
+it('shows known zero tokens alongside unknown replies', async () => {
+  vi.stubGlobal(
+    'fetch',
+    request.mockResolvedValueOnce(
+      Response.json({ ...usage, rows: [{ ...row, unknown: 1 }] }),
+    ),
+  );
+  render(panel());
+  await screen.findByText('Model: local · Workspace: ws');
+  expect(screen.getAllByText('Known tokens: 0')).toHaveLength(2);
+  expect(screen.getAllByText('Unknown usage: 1')).toHaveLength(2);
+});
+
 it('sums known counts across models and members and warns at both limits', async () => {
   vi.stubGlobal(
     'fetch',

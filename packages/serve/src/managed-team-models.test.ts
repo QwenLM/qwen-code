@@ -5,7 +5,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -53,7 +59,11 @@ it('requires a grant, routes to the selected model and persists advisory usage w
   });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing port');
-  const models = ['one', 'two'].map((id) => ({
+  const extraIds = Array.from(
+    { length: 80 },
+    (_, index) => String(index).padStart(2, '0') + 'x'.repeat(62),
+  );
+  const models = ['one', 'two', ...extraIds].map((id) => ({
     id,
     model: id,
     legacy: false,
@@ -102,11 +112,15 @@ it('requires a grant, routes to the selected model and persists advisory usage w
   const alice = await login('alice');
   const bob = await login('bob');
   const actorId = users[1].actorId;
-  const update = (token: string, modelIds: string[]) =>
+  const update = (
+    token: string,
+    modelIds: string[],
+    expectedModelIds: string[] = [],
+  ) =>
     api
       .put('/team/models')
       .auth(token, { type: 'bearer' })
-      .send({ actorId, modelIds });
+      .send({ actorId, modelIds, expectedModelIds });
   const chat = (token: string, modelId?: string) =>
     api
       .post('/team/workspaces/sessions/chat')
@@ -130,8 +144,14 @@ it('requires a grant, routes to the selected model and persists advisory usage w
       .expect(204);
   await chat(alice).expect(200);
   await chat(alice, 'two').expect(200);
-  await update(admin, ['one']).expect(204);
-  await chat(alice, 'two').expect(403);
+  await update(admin, ['one'], ['one', 'two']).expect(204);
+  await update(admin, ['two'], ['one', 'two']).expect(409, {
+    error: 'conflict',
+  });
+  await chat(alice, 'two').expect(403, {
+    error: 'model_not_allowed',
+    models: [{ id: 'one', model: 'one' }],
+  });
   await chat(alice, 'one').expect(200);
   expect(seen).toEqual(['one', 'two', 'one']);
   const usage = async (token: string) =>
@@ -151,9 +171,9 @@ it('requires a grant, routes to the selected model and persists advisory usage w
   const assigns = records.filter(
     ({ operation }) => operation === 'models.assign',
   );
-  expect(assigns).toHaveLength(3);
-  expect(assigns.find(({ outcome }) => outcome === 'rejected')).toMatchObject({
-    status: 403,
+  expect(assigns).toHaveLength(4);
+  expect(assigns.find(({ status }) => status === 403)).toMatchObject({
+    outcome: 'rejected',
     actorId,
   });
   expect(
@@ -178,4 +198,28 @@ it('requires a grant, routes to the selected model and persists advisory usage w
     ],
     budgets: [{ actorId, tokens: 5 }],
   });
+
+  const newAdmin = await login('admin');
+  const wideGrant = ['one', ...extraIds];
+  await update(newAdmin, wideGrant, ['one']).expect(204);
+  await update(newAdmin, wideGrant.slice(0, -1), wideGrant).expect(204);
+  const { body: catalog } = await api
+    .get('/team/models')
+    .auth(newAdmin, { type: 'bearer' })
+    .expect(200);
+  expect(catalog.models.at(-1).actorIds).toEqual([]);
+
+  const usageFile = join(directory, 'team-usage.json');
+  renameSync(usageFile, join(directory, 'usage.bak'));
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  onTestFinished(() => stderr.mockRestore());
+  await chat(again, 'one').expect(200, { saved: true });
+  expect(String(java.mock.calls.at(-1)?.[0])).toMatch(/chat-commit$/);
+  expect(stderr).toHaveBeenCalledWith(expect.stringContaining('[team-usage]'));
+
+  writeFileSync(usageFile, '{', { mode: 0o600 });
+  api = open();
+  await chat(await login('alice'), 'one').expect(200, { saved: true });
+  expect(String(java.mock.calls.at(-1)?.[0])).toMatch(/chat-commit$/);
+  expect(readFileSync(usageFile, 'utf8')).toBe('{');
 });

@@ -63,13 +63,19 @@ function setup() {
   const stderr = vi
     .spyOn(process.stderr, 'write')
     .mockImplementation(() => true);
-  const chat = createTeamChat(() => ({ id: 'default', run: model }), resolve, {
-    javaUrl: 'http://127.0.0.1:1234',
-    signingKey: 'test',
-    tenantId: 'tenant',
-    actorId: randomUUID(),
-    agentId: 'agent',
-  });
+  const available = vi.fn(() => [{ id: 'default', model: 'default' }]);
+  const chat = createTeamChat(
+    () => ({ id: 'default', run: model }),
+    resolve,
+    {
+      javaUrl: 'http://127.0.0.1:1234',
+      signingKey: 'test',
+      tenantId: 'tenant',
+      actorId: randomUUID(),
+      agentId: 'agent',
+    },
+    available,
+  );
   const audit = vi.fn();
   const api = request(
     express()
@@ -88,7 +94,7 @@ function setup() {
       .post(`/team/workspaces/sessions/${route}`)
       .auth(token, { type: 'bearer' })
       .send(body);
-  return { ...chat, post, model, resolve, fetch, audit, stderr };
+  return { ...chat, post, model, resolve, fetch, audit, stderr, available };
 }
 
 afterEach(() => {
@@ -264,18 +270,25 @@ it('keeps context when the history tail is not an assistant-paired pair and fail
 });
 
 it('cancels only a removed model for the affected member', async () => {
-  const { post, model, revokeModels, fetch } = setup();
+  const { post, model, revokeModels, fetch, available } = setup();
   const pending = deferred<string>();
   model.mockReturnValue(pending.promise);
-  const running = post('chat', input).then((r) => r.status);
+  const running = post('chat', input).then((response) => response);
   await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
   revokeModels('other', []);
   revokeModels(member.actorId, ['default']);
   expect(model.mock.calls[0][1].aborted).toBe(false);
+  available.mockReturnValue([{ id: 'other', model: 'other' }]);
   revokeModels(member.actorId, []);
   expect(model.mock.calls[0][1].aborted).toBe(true);
   pending.resolve('late');
-  expect(await running).toBe(401);
+  expect(await running).toMatchObject({
+    status: 403,
+    body: {
+      error: 'model_not_allowed',
+      models: [{ id: 'other', model: 'other' }],
+    },
+  });
   expect(fetch).toHaveBeenCalledOnce();
 });
 

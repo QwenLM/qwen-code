@@ -16,6 +16,7 @@ import {
   type parseTeamModels,
 } from './managed-team-catalog.js';
 import { openTeamUsage } from './managed-team-usage.js';
+import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 import {
   reachesPasswordComparison,
   type TeamUser,
@@ -52,6 +53,11 @@ function publicUser({ actorId, username, role, enabled }: TeamUser) {
 }
 
 const MAX_CONCURRENT_LOGINS_PER_ADDRESS = 4;
+const jsonLimit = 8 * 1024;
+const largeJsonLimit = 32 * 1024;
+const modelIdList = z
+  .array(z.string())
+  .refine((ids) => Buffer.byteLength(JSON.stringify(ids)) <= jsonLimit);
 
 export function createTeamAuth(
   users: TeamUsers,
@@ -81,13 +87,20 @@ export function createTeamAuth(
             return {
               id,
               run: (messages, signal) =>
-                model(messages, signal, (tokens) =>
-                  usage.record(actorId, workspaceId, id, tokens),
-                ),
+                model(messages, signal, (tokens) => {
+                  try {
+                    usage.record(actorId, workspaceId, id, tokens);
+                  } catch {
+                    writeStderrLineSafe(
+                      '[team-usage] Could not record usage in team-usage.json',
+                    );
+                  }
+                }),
             };
           },
           resolve,
           workspace,
+          available,
         )
       : undefined;
   const sessions = new Map<
@@ -192,8 +205,8 @@ export function createTeamAuth(
 
   const audit = createTeamAudit();
   router.use(audit.observe);
-  const json = express.json({ limit: '8kb', inflate: false });
-  const chatJson = express.json({ limit: '32kb', inflate: false });
+  const json = express.json({ limit: jsonLimit, inflate: false });
+  const largeJson = express.json({ limit: largeJsonLimit, inflate: false });
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const origin = req.headers.origin;
@@ -216,19 +229,18 @@ export function createTeamAuth(
       return;
     }
     const length = Number(req.headers['content-length'] ?? 0);
-    const parser =
-      chat && /^\/workspaces\/sessions\/chat\/?$/iu.test(req.path)
-        ? chatJson
-        : json;
+    const largeBody =
+      (chat && /^\/workspaces\/sessions\/chat\/?$/iu.test(req.path)) ||
+      (catalog && req.method === 'PUT' && /^\/models\/?$/iu.test(req.path));
     if (
-      length > (parser === chatJson ? 32768 : 8192) ||
+      length > (largeBody ? largeJsonLimit : jsonLimit) ||
       ((length || req.headers['transfer-encoding']) &&
         !req.is('application/json'))
     ) {
       res.status(400).json({ error: 'invalid_input' });
       return;
     }
-    parser(req, res, (error) => {
+    (largeBody ? largeJson : json)(req, res, (error) => {
       if (error) res.status(400).json({ error: 'invalid_input' });
       else next();
     });
@@ -419,13 +431,22 @@ export function createTeamAuth(
       '/models',
       authenticated(async (req, res) => {
         const input = z
-          .strictObject({ actorId: z.uuid(), modelIds: z.array(z.string()) })
+          .strictObject({
+            actorId: z.uuid(),
+            modelIds: modelIdList,
+            expectedModelIds: modelIdList,
+          })
           .safeParse(req.body);
         if (!input.success || users.get(input.data.actorId)?.role !== 'MEMBER')
           throw new Error('invalid_input');
-        const { actorId, modelIds } = input.data;
+        const { actorId, modelIds, expectedModelIds } = input.data;
         res.locals['teamTargetActorId'] = actorId;
         const previous = catalog.allowed(actorId);
+        if (
+          previous.length !== expectedModelIds.length ||
+          previous.some((id) => !expectedModelIds.includes(id))
+        )
+          throw new Error('conflict');
         catalog.set(actorId, modelIds);
         if (previous.some((id) => !modelIds.includes(id)))
           chat?.revokeModels(actorId, modelIds);

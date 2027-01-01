@@ -33,6 +33,10 @@ interface Session {
   models?: { id: string; model: string }[];
 }
 
+type ChatFailure =
+  | { error: 'session_not_chattable' }
+  | { error: 'model_not_allowed'; models: NonNullable<Session['models']> };
+
 interface Page {
   hasMore: boolean;
   nextCursor?: string;
@@ -114,7 +118,7 @@ export function TeamSessions({
       action: 'query' | 'read' | 'share' | 'chat' | 'cancel',
       body: object,
       apply: (result: T) => void,
-      options?: { onError?: (failure?: 'session_not_chattable') => void },
+      options?: { onError?: (failure?: ChatFailure) => void },
     ) => {
       const previous = request.current;
       const controller = new AbortController();
@@ -125,7 +129,7 @@ export function TeamSessions({
       } else previous?.abort();
       request.current = controller;
       const { signal } = controller;
-      let failure: 'session_not_chattable' | undefined;
+      let failure: ChatFailure | undefined;
       setBusy(true);
       setFailed(false);
       if (action !== 'read') setNotice(undefined);
@@ -150,19 +154,43 @@ export function TeamSessions({
         )
           return setNotice('conflict');
         if (response.status === 401) return callbacks.current.onUnauthorized();
-        if (response.status === 403 || response.status === 404)
-          return callbacks.current.onRevoked();
         if (!response.ok) {
-          if (action === 'chat' && response.status === 409) {
-            const error: unknown = await response.json().catch(() => undefined);
-            if (
-              typeof error === 'object' &&
-              error !== null &&
-              'error' in error &&
-              error.error === 'session_not_chattable'
-            )
-              failure = 'session_not_chattable';
+          if (
+            action === 'chat' &&
+            (response.status === 403 || response.status === 409)
+          ) {
+            const body: unknown = await response.json().catch(() => undefined);
+            if (request.current !== controller || signal.aborted) return;
+            if (typeof body === 'object' && body !== null && 'error' in body) {
+              if (
+                response.status === 409 &&
+                body.error === 'session_not_chattable'
+              ) {
+                failure = { error: 'session_not_chattable' };
+              } else if (
+                response.status === 403 &&
+                body.error === 'model_not_allowed'
+              ) {
+                if (
+                  'models' in body &&
+                  Array.isArray(body.models) &&
+                  body.models.every(
+                    (model: unknown) =>
+                      typeof model === 'object' &&
+                      model !== null &&
+                      'id' in model &&
+                      typeof model.id === 'string' &&
+                      'model' in model &&
+                      typeof model.model === 'string',
+                  )
+                )
+                  failure = { error: 'model_not_allowed', models: body.models };
+                throw new Error();
+              }
+            }
           }
+          if (response.status === 403 || response.status === 404)
+            return callbacks.current.onRevoked();
           throw new Error();
         }
         const result = await response.json();
@@ -335,24 +363,26 @@ export function TeamSessions({
       },
       {
         onError: (failure) => {
-          if (failure === 'session_not_chattable') {
-            setSelected((current) =>
-              current?.sessionId === session.sessionId
-                ? { ...current, canChat: false }
-                : current,
-            );
-            setSessions((previous) =>
-              previous.map((item) =>
-                item.sessionId === session.sessionId
-                  ? { ...item, canChat: false }
-                  : item,
-              ),
-            );
+          if (failure) {
+            const models =
+              failure.error === 'model_not_allowed'
+                ? failure.models
+                : undefined;
+            const update = (item: Session) =>
+              item.sessionId === session.sessionId
+                ? { ...item, models, canChat: !!models?.length }
+                : item;
+            setSelected((current) => current && update(current));
+            setSessions((previous) => previous.map(update));
+            if (failure.error === 'model_not_allowed') {
+              setModelId(undefined);
+              return;
+            }
           }
           refresh(session, {
             reconcileText: sentText,
             baselineId,
-            chatFailure: failure !== 'session_not_chattable',
+            chatFailure: failure?.error !== 'session_not_chattable',
           });
         },
       },

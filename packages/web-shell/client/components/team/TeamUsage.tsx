@@ -186,7 +186,9 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
     return (
       <div className="flex flex-wrap gap-x-3">
         <span>
-          {copy.knownTokens(unknown && !tokens ? '—' : format.format(tokens))}
+          {copy.knownTokens(
+            requests > 0 && requests === unknown ? '—' : format.format(tokens),
+          )}
         </span>
         <span>{copy.unknownUsage(format.format(unknown))}</span>
         <span>{copy.requests(format.format(requests))}</span>

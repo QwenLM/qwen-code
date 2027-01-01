@@ -66,7 +66,13 @@ const errorEnvelope = z.object({
   error: z.object({ code: z.string() }),
 });
 
-type AbortReason = 'cancel' | 'disconnect' | 'logout' | 'revoke' | 'close';
+type AbortReason =
+  | 'cancel'
+  | 'disconnect'
+  | 'logout'
+  | 'revoke'
+  | 'model_revoke'
+  | 'close';
 type Stage = 'context' | 'model' | 'commit' | 'parse';
 type Job = {
   modelId: string;
@@ -88,6 +94,7 @@ export function createTeamChat(
   ) => { id: string; run: TeamTextModel } | undefined,
   resolve: (token: string) => TeamUser | undefined,
   config: TeamWorkspaceConfig,
+  available: (actorId: string) => Array<{ id: string; model: string }>,
 ) {
   const router: Router = Router();
   const jobs = new Map<string, Job>();
@@ -152,8 +159,14 @@ export function createTeamChat(
           ? input.data.modelId
           : undefined,
       );
+      function denyModel() {
+        res.status(403).json({
+          error: 'model_not_allowed',
+          models: available(actorId),
+        });
+      }
       if (!selected) {
-        res.status(403).json({ error: 'forbidden' });
+        denyModel();
         return;
       }
       if (closed) {
@@ -230,6 +243,7 @@ export function createTeamChat(
           } else {
             await response.body?.cancel();
           }
+          signal.throwIfAborted();
           res
             .status(response.status >= 400 ? response.status : 502)
             .json({ error });
@@ -243,10 +257,20 @@ export function createTeamChat(
         return (
           current?.enabled &&
           current.role === 'MEMBER' &&
-          current.actorId === actorId &&
-          !!select(actorId, workspaceId, selected.id)
+          current.actorId === actorId
         );
       };
+      function hasAccess(modelId: string) {
+        if (!stillMember()) {
+          res.status(401).json({ error: 'invalid_credentials' });
+          return false;
+        }
+        if (!select(actorId, workspaceId, modelId)) {
+          denyModel();
+          return false;
+        }
+        return true;
+      }
       let stage: Stage = 'context';
       try {
         const history = await post('context', { workspaceId, sessionId });
@@ -254,10 +278,7 @@ export function createTeamChat(
         stage = 'parse';
         const { version, messages } = context.parse(await history.json());
         signal.throwIfAborted();
-        if (!stillMember()) {
-          res.status(401).json({ error: 'invalid_credentials' });
-          return;
-        }
+        if (!hasAccess(selected.id)) return;
         stage = 'model';
         const prompt = { role: 'user' as const, content: text };
         const remainingBudget =
@@ -296,10 +317,7 @@ export function createTeamChat(
           throw new Error('Invalid team chat reply');
         }
         signal.throwIfAborted();
-        if (!stillMember()) {
-          res.status(401).json({ error: 'invalid_credentials' });
-          return;
-        }
+        if (!hasAccess(selected.id)) return;
         job.committing = true;
         stage = 'commit';
         const result = await post('commit', {
@@ -316,7 +334,13 @@ export function createTeamChat(
       } catch (error) {
         if (!res.destroyed) {
           const abortedBy = job.abortedBy;
-          if (abortedBy === 'logout' || abortedBy === 'revoke') {
+          if (abortedBy === 'model_revoke' && stillMember()) {
+            denyModel();
+          } else if (
+            abortedBy === 'logout' ||
+            abortedBy === 'revoke' ||
+            abortedBy === 'model_revoke'
+          ) {
             res.status(401).json({ error: 'invalid_credentials' });
           } else if (abortedBy === 'close') {
             res.status(503).json({ error: 'unavailable' });
@@ -349,7 +373,7 @@ export function createTeamChat(
     revokeModels(actorId: string, allowed: string[]) {
       for (const job of jobs.values())
         if (job.actorId === actorId && !allowed.includes(job.modelId))
-          abort(job, 'revoke');
+          abort(job, 'model_revoke');
     },
     logout(token: string) {
       for (const job of jobs.values())

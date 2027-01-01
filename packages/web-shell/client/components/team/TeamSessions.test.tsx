@@ -328,6 +328,37 @@ it('omits modelId on cancellation even for a model-specific chat', async () => {
   );
 });
 
+it('keeps the private session and draft when a model is revoked', async () => {
+  await openChat(models);
+  request.mockResolvedValueOnce(
+    Response.json(
+      { error: 'model_not_allowed', models: [models[1]] },
+      { status: 403 },
+    ),
+  );
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByRole('alert');
+  expect(unauthorized).not.toHaveBeenCalled();
+  expect(revoked).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(screen.getByLabelText<HTMLSelectElement>('Model').value).toBe('b');
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe(
+    'Hello',
+  );
+  reply({ saved: true });
+  reply({ items: [] });
+  fireEvent.click(screen.getByText('Send'));
+  await waitFor(() =>
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe(
+      '',
+    ),
+  );
+  expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toMatchObject({
+    modelId: 'b',
+    text: 'Hello',
+  });
+});
+
 it('preserves the legacy chat body when models are absent', async () => {
   await openChat();
   expect(screen.queryByRole('combobox')).toBeNull();

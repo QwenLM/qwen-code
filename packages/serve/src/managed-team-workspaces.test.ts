@@ -276,7 +276,11 @@ it.each(['granted', 'ungranted', 'legacy', 'disabled'] as const)(
       await api
         .put('/team/models')
         .auth(adminToken, { type: 'bearer' })
-        .send({ actorId: member.actorId, modelIds: ['small'] })
+        .send({
+          actorId: member.actorId,
+          modelIds: ['small'],
+          expectedModelIds: [],
+        })
         .expect(204);
     }
     const fetch = vi.spyOn(globalThis, 'fetch');

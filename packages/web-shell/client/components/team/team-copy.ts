@@ -62,6 +62,7 @@ export interface TeamCopy {
   models: {
     heading: string;
     saved: (username: string) => string;
+    conflict: string;
     legacyFixed: string;
     emptyCatalog: string;
   };
@@ -217,6 +218,7 @@ const EN: TeamCopy = {
   models: {
     heading: 'Model access',
     saved: (username) => `Model access saved for ${username}.`,
+    conflict: 'Model access changed. Review the updated grants and try again.',
     legacyFixed: 'Available to everyone, cannot be changed',
     emptyCatalog:
       'Set QWEN_TEAM_CHAT_MODELS to configure models for assignment.',
@@ -377,6 +379,7 @@ const ZH_CN: TeamCopy = {
   models: {
     heading: '模型分配',
     saved: (username) => `已保存 ${username} 的模型权限。`,
+    conflict: '模型权限已变更。请检查更新后的权限，再试一次。',
     legacyFixed: '全员可用，无法修改',
     emptyCatalog: '请设置 QWEN_TEAM_CHAT_MODELS 以配置可分配的模型。',
   },
@@ -532,6 +535,7 @@ const ZH_TW: TeamCopy = {
   models: {
     heading: '模型分配',
     saved: (username) => `已儲存 ${username} 的模型權限。`,
+    conflict: '模型權限已變更。請檢查更新後的權限，再試一次。',
     legacyFixed: '全員可用，無法修改',
     emptyCatalog: '請設定 QWEN_TEAM_CHAT_MODELS 以指定可分配的模型。',
   },
@@ -689,6 +693,8 @@ const JA: TeamCopy = {
   models: {
     heading: 'モデルアクセス',
     saved: (username) => `${username} のモデル権限を保存しました。`,
+    conflict:
+      'モデル権限が変更されました。最新の権限を確認してから、もう一度お試しください。',
     legacyFixed: '全員が利用可能、変更不可',
     emptyCatalog:
       '割り当て可能なモデルを設定するには QWEN_TEAM_CHAT_MODELS を設定してください。',
@@ -856,6 +862,8 @@ const RU: TeamCopy = {
   models: {
     heading: 'Доступ к моделям',
     saved: (username) => `Доступ к моделям для ${username} сохранён.`,
+    conflict:
+      'Доступ к моделям изменился. Проверьте обновлённые права и повторите попытку.',
     legacyFixed: 'Доступно всем, изменить нельзя',
     emptyCatalog:
       'Задайте QWEN_TEAM_CHAT_MODELS, чтобы настроить модели для назначения.',
@@ -1019,6 +1027,8 @@ const AR: TeamCopy = {
   models: {
     heading: 'صلاحية النماذج',
     saved: (username) => `تم حفظ صلاحية النماذج لـ ${username}.`,
+    conflict:
+      'تغيّرت صلاحيات النماذج. راجع الصلاحيات المحدّثة ثم حاول مرة أخرى.',
     legacyFixed: 'متاح للجميع ولا يمكن تغييره',
     emptyCatalog: 'اضبط QWEN_TEAM_CHAT_MODELS لإعداد النماذج القابلة للتعيين.',
   },

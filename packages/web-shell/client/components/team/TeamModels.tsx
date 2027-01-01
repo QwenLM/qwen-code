@@ -44,6 +44,7 @@ function ModelPanel({ token, onUnauthorized }: Props) {
   const [members, setMembers] = useState<User[]>([]);
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState('');
   const request = useRef<AbortController | null>(null);
   const unauthorized = useRef(onUnauthorized);
@@ -52,13 +53,18 @@ function ModelPanel({ token, onUnauthorized }: Props) {
   }, [onUnauthorized]);
 
   const run = useCallback(
-    async (grant?: { user: User; modelIds: string[] }) => {
+    async (grant?: {
+      user: User;
+      modelIds: string[];
+      expectedModelIds: string[];
+    }) => {
       request.current?.abort();
       const controller = new AbortController();
       request.current = controller;
       const { signal } = controller;
       setBusy(true);
       setFailed(false);
+      setConflict(false);
       setSaved('');
       async function send(path: string, body?: object) {
         const response = await fetch(path, {
@@ -77,29 +83,52 @@ function ModelPanel({ token, onUnauthorized }: Props) {
         });
         signal.throwIfAborted();
         if (response.status === 401) unauthorized.current();
-        if (!response.ok) throw new Error();
+        if (!response.ok && !(body && response.status === 409))
+          throw new Error();
         return response;
+      }
+      async function readModels() {
+        const { models }: { models: Model[] } = await (
+          await send('/team/models')
+        ).json();
+        signal.throwIfAborted();
+        if (!Array.isArray(models)) throw new Error();
+        return models;
       }
       try {
         if (grant) {
           const response = await send('/team/models', {
             actorId: grant.user.actorId,
             modelIds: grant.modelIds,
+            expectedModelIds: grant.expectedModelIds,
           });
+          if (response.status === 409) {
+            setModels(await readModels());
+            setConflict(true);
+            return;
+          }
           if (response.status !== 204) throw new Error();
-          if (!signal.aborted) setSaved(grant.user.username);
+          signal.throwIfAborted();
+          setModels((current) =>
+            current?.map((model) => {
+              if (model.legacy) return model;
+              const actorIds = model.actorIds.filter(
+                (actorId) => actorId !== grant.user.actorId,
+              );
+              if (grant.modelIds.includes(model.id))
+                actorIds.push(grant.user.actorId);
+              return { ...model, actorIds };
+            }),
+          );
+          setSaved(grant.user.username);
         } else {
           setModels(undefined);
-          const { models }: { models: Model[] } = await (
-            await send('/team/models')
-          ).json();
-          signal.throwIfAborted();
+          const models = await readModels();
           const { users }: { users: User[] } = await (
             await send('/team/users')
           ).json();
           signal.throwIfAborted();
-          if (!Array.isArray(models) || !Array.isArray(users))
-            throw new Error();
+          if (!Array.isArray(users)) throw new Error();
           setMembers(users.filter((user) => user.role === 'MEMBER'));
           setModels(models);
         }
@@ -142,6 +171,11 @@ function ModelPanel({ token, onUnauthorized }: Props) {
           {labels.failure}
         </p>
       )}
+      {conflict && (
+        <p role="alert" className="text-destructive">
+          {copy.conflict}
+        </p>
+      )}
       {models
         ?.filter((model) => model.legacy)
         .map(({ id, model }) => (
@@ -152,49 +186,58 @@ function ModelPanel({ token, onUnauthorized }: Props) {
       {catalog?.length === 0 && <p>{copy.emptyCatalog}</p>}
       {!!catalog?.length && !members.length && <p>{labels.noMembers}</p>}
       {!!catalog?.length &&
-        members.map((user) => (
-          <form
-            key={user.actorId}
-            className={styles.row}
-            onChange={() => setSaved('')}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (busy) return;
-              const modelIds = new FormData(event.currentTarget)
-                .getAll('model')
-                .map(String);
-              void run({ user, modelIds });
-            }}
-          >
-            <fieldset className="min-w-0 flex-1" disabled={busy}>
-              <legend className="font-semibold">
-                {user.username}
-                {!user.enabled && ` (${labels.disabled})`}
-              </legend>
-              {catalog.map(({ id, model, actorIds }) => (
-                <label key={id} className="flex min-h-10 items-center gap-2">
-                  <input
-                    type="checkbox"
-                    name="model"
-                    value={id}
-                    defaultChecked={actorIds.includes(user.actorId)}
-                  />
-                  <span>
-                    {model} ({id})
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-            <Button
-              type="submit"
-              variant="outline"
-              disabled={busy}
-              aria-label={`${save}: ${user.username}`}
+        members.map((user) => {
+          const expectedModelIds = catalog
+            .filter(({ actorIds }) => actorIds.includes(user.actorId))
+            .map(({ id }) => id);
+          return (
+            <form
+              key={user.actorId}
+              className={styles.row}
+              onChange={() => setSaved('')}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (busy) return;
+                const modelIds = new FormData(event.currentTarget)
+                  .getAll('model')
+                  .map(String);
+                void run({ user, modelIds, expectedModelIds });
+              }}
             >
-              {save}
-            </Button>
-          </form>
-        ))}
+              <fieldset
+                key={JSON.stringify(expectedModelIds)}
+                className="min-w-0 flex-1"
+                disabled={busy}
+              >
+                <legend className="font-semibold">
+                  {user.username}
+                  {!user.enabled && ` (${labels.disabled})`}
+                </legend>
+                {catalog.map(({ id, model, actorIds }) => (
+                  <label key={id} className="flex min-h-10 items-center gap-2">
+                    <input
+                      type="checkbox"
+                      name="model"
+                      value={id}
+                      defaultChecked={actorIds.includes(user.actorId)}
+                    />
+                    <span>
+                      {model} ({id})
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={busy}
+                aria-label={`${save}: ${user.username}`}
+              >
+                {save}
+              </Button>
+            </form>
+          );
+        })}
     </section>
   );
 }

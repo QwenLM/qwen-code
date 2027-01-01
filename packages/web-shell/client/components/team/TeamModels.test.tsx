@@ -56,8 +56,11 @@ it('replaces and clears only member catalog grants without including the fixed m
   expect(large.checked).toBe(false);
   fireEvent.click(fast);
   const save = screen.getByRole('button', { name: 'Save: Alice' });
-  for (const modelIds of [['b'], []]) {
-    fireEvent.click(large);
+  for (const { modelIds, expectedModelIds } of [
+    { modelIds: ['b'], expectedModelIds: ['a'] },
+    { modelIds: [], expectedModelIds: ['b'] },
+  ]) {
+    fireEvent.click(screen.getByLabelText('Large (b)'));
     request.mockResolvedValueOnce(new Response(null, { status: 204 }));
     fireEvent.click(save);
     await screen.findByText('Model access saved for Alice.');
@@ -65,7 +68,7 @@ it('replaces and clears only member catalog grants without including the fixed m
       '/team/models',
       expect.objectContaining({
         method: 'PUT',
-        body: JSON.stringify({ actorId: 'm', modelIds }),
+        body: JSON.stringify({ actorId: 'm', modelIds, expectedModelIds }),
       }),
     );
   }
@@ -85,6 +88,40 @@ it('replaces and clears only member catalog grants without including the fixed m
       headers: { Authorization: 'Bearer test' },
     });
   }
+});
+
+it('reloads a stale member grant on conflict before the administrator retries', async () => {
+  open();
+  fireEvent.click(await screen.findByLabelText('Large (b)'));
+  const save = screen.getByRole('button', { name: 'Save: Alice' });
+  request
+    .mockResolvedValueOnce(
+      Response.json({ error: 'conflict' }, { status: 409 }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        models: models.map((model) => ({ ...model, actorIds: [] })),
+      }),
+    );
+  fireEvent.click(save);
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    'Review the updated grants',
+  );
+  expect(screen.getByLabelText<HTMLInputElement>('Fast (a)').checked).toBe(
+    false,
+  );
+  expect(screen.getByLabelText<HTMLInputElement>('Large (b)').checked).toBe(
+    false,
+  );
+  fireEvent.click(screen.getByLabelText('Large (b)'));
+  request.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.click(save);
+  await screen.findByText('Model access saved for Alice.');
+  expect(JSON.parse(String(request.mock.lastCall?.[1]?.body))).toEqual({
+    actorId: 'm',
+    expectedModelIds: [],
+    modelIds: ['b'],
+  });
 });
 
 it('explains an empty catalog in Chinese', async () => {
