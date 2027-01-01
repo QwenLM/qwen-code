@@ -391,6 +391,8 @@ const EN: Messages = {
   'managed.queue.blocked': 'Delivery needs recovery',
   'managed.queue.imagesIdleOnly':
     'Wait for the current Turn to finish before sending images.',
+  'managed.queue.attachmentsIdleOnly':
+    'Wait for the current Turn to finish before sending attachments.',
   'managed.acp.attachments.imageUnsupported':
     'Image attachments are not supported by this session.',
   'managed.acp.attachments.fileUnsupported':

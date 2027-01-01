@@ -380,6 +380,7 @@ export const ZH: Messages = {
   'managed.queue.claimed': '正在准备投递',
   'managed.queue.blocked': '投递需要恢复',
   'managed.queue.imagesIdleOnly': '请等待当前 Turn 结束后再发送图片。',
+  'managed.queue.attachmentsIdleOnly': '请等待当前 Turn 结束后再发送附件。',
   'managed.acp.attachments.imageUnsupported': '当前会话不支持图片附件。',
   'managed.acp.attachments.fileUnsupported': '当前会话不支持文件附件。',
   'managed.acp.attachments.fileNotUtf8': (v) =>

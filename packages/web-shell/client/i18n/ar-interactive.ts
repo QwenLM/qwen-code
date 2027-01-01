@@ -277,6 +277,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.queue.attachmentsIdleOnly':
+    'انتظر انتهاء الدور الحالي قبل إرسال المرفقات.',
   'managed.acp.attachments.imageUnsupported':
     'مرفقات الصور غير مدعومة في هذه الجلسة.',
   'managed.acp.attachments.fileUnsupported':
