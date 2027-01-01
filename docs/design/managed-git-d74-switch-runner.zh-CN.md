@@ -73,12 +73,12 @@ D74 将 `checkPlan` 收紧为：
 
 全面核查链接会话工作区（`.qwen-managed-worktrees/<worktreeId>`，`scope.sessionFileScope() != null`）尝试触发 `switchBranch` 的所有入口：
 
-| 层级 | 保护行为 |
-| --- | --- |
-| `WorkspaceGitAccess.checkout`（第 225 行） | 只要 `scope.sessionFileScope() != null`，对 `"switchBranch".equals(operation)` 一律抛出 `409 workspace_git_scope_invalid`，同时覆盖 `resolve`、`recheck` 与 `recheckHeld`。 |
-| `WorkspaceGitAccess.checkout`（第 241 行） | 若直接传工作区定位器指向 `.qwen-managed-*` 目录，`WorkspaceGitProtocol.path(cwd)` 拒绝并抛出 `409 workspace_git_scope_invalid`。 |
-| `WorkspaceGitMutations.handle`（第 82、87 行） | 先执行 `access.resolve(..., "switchBranch")`（在写入 journal 和调用 runner 前即抛 `409 workspace_git_scope_invalid`）；第 87 行亦对 `.qwen-managed-worktrees/` 统一返回 `409 workspace_git_unsupported`。 |
-| `WorkspaceGitLocalRunner`（D74 纵深防御） | `inspect` 只允许 `preview`/`refs`（传入 `switchBranch` 抛 `503`）；`inspect` 与 `begin` 同时新增 `ordinaryCheckout(target)` 校验（`target.binding() != null` 时要求 `cwd` 为 `"."` 或通过 `WorkspaceGitProtocol.path(cwd)`），在接触 supervisor 前即 fail-closed 抛 `503`；此外 `request(...)` 仍独立校验 `root.resolve(".git")` 物理标识等于 `target.commonId()`。 |
+| 层级                                           | 保护行为                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WorkspaceGitAccess.checkout`（第 225 行）     | 只要 `scope.sessionFileScope() != null`，对 `"switchBranch".equals(operation)` 一律抛出 `409 workspace_git_scope_invalid`，同时覆盖 `resolve`、`recheck` 与 `recheckHeld`。                                                                                                                                                                                         |
+| `WorkspaceGitAccess.checkout`（第 241 行）     | 若直接传工作区定位器指向 `.qwen-managed-*` 目录，`WorkspaceGitProtocol.path(cwd)` 拒绝并抛出 `409 workspace_git_scope_invalid`。                                                                                                                                                                                                                                    |
+| `WorkspaceGitMutations.handle`（第 82、87 行） | 先执行 `access.resolve(..., "switchBranch")`（在写入 journal 和调用 runner 前即抛 `409 workspace_git_scope_invalid`）；第 87 行亦对 `.qwen-managed-worktrees/` 统一返回 `409 workspace_git_unsupported`。                                                                                                                                                           |
+| `WorkspaceGitLocalRunner`（D74 纵深防御）      | `inspect` 只允许 `preview`/`refs`（传入 `switchBranch` 抛 `503`）；`inspect` 与 `begin` 同时新增 `ordinaryCheckout(target)` 校验（`target.binding() != null` 时要求 `cwd` 为 `"."` 或通过 `WorkspaceGitProtocol.path(cwd)`），在接触 supervisor 前即 fail-closed 抛 `503`；此外 `request(...)` 仍独立校验 `root.resolve(".git")` 物理标识等于 `target.commonId()`。 |
 
 结论：不存在绕过链接会话工作区拒绝 `switchBranch` 的路径。
 
