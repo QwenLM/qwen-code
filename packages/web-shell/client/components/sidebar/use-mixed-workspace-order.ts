@@ -51,15 +51,14 @@ export function useMixedWorkspaceOrder({
     [key],
   );
   const active = useRef<typeof owner | undefined>(owner);
-  active.current = owner;
   const pending = useRef<typeof owner | undefined>(undefined);
-  useLayoutEffect(
-    () => () => {
-      active.current = undefined;
-      pending.current = undefined;
-    },
-    [],
-  );
+  useLayoutEffect(() => {
+    active.current = owner;
+    return () => {
+      if (active.current === owner) active.current = undefined;
+      if (pending.current === owner) pending.current = undefined;
+    };
+  }, [owner]);
   const [layout, setLayout] = useState({
     owner,
     slots: owner.initial,
@@ -102,6 +101,7 @@ export function useMixedWorkspaceOrder({
                 );
           if (!saved) return;
         }
+        if (active.current !== owner) return;
         success = true;
         if (key && canStoreLayout) {
           try {

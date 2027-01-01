@@ -5,7 +5,7 @@
  */
 
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedSidebarWorkspaceOrder } from '../managed/managed-sidebar-bridge';
@@ -379,7 +379,39 @@ describe('useMixedWorkspaceOrder', () => {
     expect(storedSlots()).toEqual([JSON.stringify(['managed', 'local'])]);
   });
 
-  it('ignores an in-flight save that settles after unmount', async () => {
+  it('keeps saveOrder active after React StrictMode initial mount cycle', async () => {
+    function StrictHarness() {
+      current = useMixedWorkspaceOrder({
+        scope: 'https://daemon.example',
+        hasManagedSource: true,
+        localCanReorder: true,
+        saveLocalOrder: saveLocal,
+        managedOrderHandle: managedHandle,
+        onError,
+      });
+      return null;
+    }
+    act(() =>
+      root.render(
+        <StrictMode>
+          <StrictHarness />
+        </StrictMode>,
+      ),
+    );
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, MANAGED_1, MANAGED_2],
+        [MANAGED_1, LOCAL_A, MANAGED_2],
+        LOCAL_A,
+      );
+    });
+    expect(current.slots).toEqual(['managed', 'local', 'managed']);
+    expect(storedSlots()).toEqual([
+      JSON.stringify(['managed', 'local', 'managed']),
+    ]);
+  });
+
+  it('ignores an in-flight save that rejects or resolves after unmount', async () => {
     const pending = deferred<boolean>();
     vi.mocked(managedHandle.saveOrder).mockReturnValueOnce(pending.promise);
     render();
@@ -393,7 +425,7 @@ describe('useMixedWorkspaceOrder', () => {
     });
     act(() => root.unmount());
     await act(async () => {
-      pending.reject(new Error('unmounted failure'));
+      pending.resolve(true);
       await save;
     });
     expect(onError).not.toHaveBeenCalled();

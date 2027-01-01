@@ -326,6 +326,29 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.order).toEqual(['ws-new-1', 'ws-new-2']);
   });
 
+  it('aborts an in-flight save on unmount so late settlement cannot report errors', async () => {
+    const pending = deferred<string[]>();
+    setOrder.mockReturnValueOnce(pending.promise);
+    renderHook({ scope: 'managed:unmount', serverSupported: true });
+    await flushReact();
+
+    let saving!: Promise<boolean>;
+    act(() => {
+      saving = current.saveOrder(['ws-a', 'ws-b']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const saveSignal = setOrder.mock.calls[0]![1]!.signal as AbortSignal;
+    act(() => root.unmount());
+    expect(saveSignal.aborted).toBe(true);
+    await act(async () => {
+      pending.reject(new Error('late error after unmount'));
+      expect(await saving).toBe(false);
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('keeps the loaded order and drag enabled while a revision retry reads', async () => {
     const retry = deferred<string[]>();
     const { rerender } = renderHook({ serverSupported: true, revision: 0 });

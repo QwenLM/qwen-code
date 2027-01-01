@@ -75,6 +75,8 @@ export function useWorkspaceDragReorder({
   dragStateRef.current = dragState;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const canDragKeyRef = useRef(canDragKey);
+  canDragKeyRef.current = canDragKey;
   const onReorderRef = useRef(onReorder);
   onReorderRef.current = onReorder;
   const onDragStartSideEffectRef = useRef(onDragStartSideEffect);
@@ -102,18 +104,25 @@ export function useWorkspaceDragReorder({
     const container = scrollContainerRef?.current;
     if (!container) return;
     container.scrollTop = scrollTop;
-    if (container.scrollTop < scrollTop) {
+    const clamped = container.scrollTop;
+    if (clamped < scrollTop) {
       // In hybrid mode, portaled managed groups expand on the passive host-sync
       // effect after layout commit, so retry once on the next frame if clamped.
       const frame = window.requestAnimationFrame(() => {
-        if (!dragStateRef.current && scrollContainerRef?.current) {
-          scrollContainerRef.current.scrollTop = scrollTop;
+        const el = scrollContainerRef?.current;
+        if (
+          !dragStateRef.current &&
+          !dragStartRef.current &&
+          el &&
+          el.scrollTop === clamped
+        ) {
+          el.scrollTop = scrollTop;
         }
       });
       return () => window.cancelAnimationFrame(frame);
     }
     return undefined;
-  }, [dragState, scrollContainerRef]);
+  }, [dragState, resetKey, scrollContainerRef]);
 
   useEffect(() => {
     const sourceKey = dragState?.key ?? dragStartRef.current?.key;
@@ -130,6 +139,12 @@ export function useWorkspaceDragReorder({
 
   const startDrag = useCallback(
     (key: string, event: DragEvent<HTMLElement>) => {
+      if (
+        !enabledRef.current ||
+        (canDragKeyRef.current !== undefined && !canDragKeyRef.current(key))
+      ) {
+        return;
+      }
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(DRAG_MIME, key);
       dragScrollTopRef.current = scrollContainerRef?.current?.scrollTop;

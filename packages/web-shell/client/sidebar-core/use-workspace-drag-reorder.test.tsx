@@ -17,6 +17,7 @@ interface DragHarnessProps {
   enabled: boolean;
   visibleKeys: readonly string[];
   canDragKey?: (key: string) => boolean;
+  resetKey?: string;
   scrollContainerRef?: RefObject<HTMLElement | null>;
   onReorder: (movedKey: string, targetKey: string, after: boolean) => void;
   onUpdate: (value: UseWorkspaceDragReorderResult) => void;
@@ -26,6 +27,7 @@ function DragHarness({
   enabled,
   visibleKeys,
   canDragKey,
+  resetKey,
   scrollContainerRef,
   onReorder,
   onUpdate,
@@ -35,6 +37,7 @@ function DragHarness({
       enabled,
       visibleKeys,
       canDragKey,
+      resetKey,
       scrollContainerRef,
       onReorder,
     }),
@@ -159,5 +162,89 @@ describe('useWorkspaceDragReorder', () => {
       queuedFrame?.(16);
     });
     expect(scrollValue).toBe(150);
+  });
+
+  it('cancels a queued scroll retry when resetKey changes or the user scrolls manually', async () => {
+    const keys = ['local:/a', 'managed:m1'];
+    let maxScroll = 200;
+    let scrollValue = 150;
+    const scroller = document.createElement('div');
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollValue,
+      set: (value: number) => {
+        scrollValue = Math.min(value, maxScroll);
+      },
+    });
+    const scrollRef: RefObject<HTMLElement | null> = { current: scroller };
+    let queuedFrame: FrameRequestCallback | undefined;
+    const cancelSpy = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => {
+        queuedFrame = undefined;
+      });
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      queuedFrame = cb;
+      return 7;
+    });
+
+    const mount = (resetKey: string) =>
+      act(() =>
+        root.render(
+          <DragHarness
+            enabled
+            visibleKeys={keys}
+            resetKey={resetKey}
+            scrollContainerRef={scrollRef}
+            onReorder={vi.fn()}
+            onUpdate={(value) => {
+              current = value;
+            }}
+          />,
+        ),
+      );
+    mount('host-a');
+    const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+    act(() => {
+      current.startDrag('local:/a', {
+        dataTransfer: transfer,
+      } as unknown as DragEvent<HTMLElement>);
+    });
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    maxScroll = 40;
+    scrollValue = 0;
+    act(() => {
+      current.endDrag();
+    });
+    expect(queuedFrame).toBeDefined();
+
+    // Switching resetKey must cancel the pending frame instead of restoring old scrollTop.
+    mount('host-b');
+    expect(cancelSpy).toHaveBeenCalledWith(7);
+    expect(queuedFrame).toBeUndefined();
+
+    // Manual scroll before the frame fires must not be overwritten.
+    maxScroll = 200;
+    scrollValue = 150;
+    act(() => {
+      current.startDrag('local:/a', {
+        dataTransfer: transfer,
+      } as unknown as DragEvent<HTMLElement>);
+    });
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    maxScroll = 40;
+    scrollValue = 0;
+    act(() => {
+      current.endDrag();
+    });
+    maxScroll = 200;
+    scrollValue = 12;
+    act(() => {
+      queuedFrame?.(16);
+    });
+    expect(scrollValue).toBe(12);
   });
 });
